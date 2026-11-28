@@ -22,6 +22,9 @@ STEP = 'Resolve the merged PR'
 REPO = 'fixture/project'
 SHA = 'a' * 40
 HEAD = 'b' * 40
+# The commit main held before the push, and an earlier commit of the same push.
+BEFORE = 'd' * 40
+EARLIER = 'e' * 40
 RELEASE_APP = 'pineforge-app[bot]'
 MAINTAINER = 'fixture-maintainer'
 RELEASE_FILES = ('VERSION', 'docker/run_failure_codes_diff.json')
@@ -31,6 +34,11 @@ DEFERRED = f'DEFERRED_NOT_FOUND: no merged PR found for {SHA} after 3 attempts; 
 REFUSAL_OUTPUT = f'::error title=baseline-promotion::{DEFERRED}\n'
 REFUSAL_SUMMARY = f'baseline promotion: {DEFERRED}\n'
 NO_MATCH_SKIP = '::notice::found {count} merged PRs with merge commit ' + SHA + ' and base main; skipping\n'
+NO_PAGE = 'merged PR response has no page'
+NO_PAGE_OUTPUT = f'::error title=authz::{NO_PAGE}\n'
+NO_PAGE_SUMMARY = f'authz: REFUSED: {NO_PAGE}\n'
+# The step asks for the commit's file list 100 records to a page.
+PER_PAGE = 100
 
 # Each request consumes the next reply; another request, or one too many,
 # exits 93 instead of reaching a real gh. The replies are part of this file:
@@ -100,14 +108,24 @@ def full_read(pr):
             'stdout': json.dumps(pr), 'status': 0}
 
 
-def commit_read(paths):
+def commit_read(paths=(), *, records=None, parents=(BEFORE,)):
     """The pushed commit's own answer. Its subject is release-shaped in every
-    row, so a refused row also shows that the subject alone never counts."""
-    commit = {'sha': SHA, 'commit': {'message': 'chore(release): v9.9.9'},
-              'files': [{'filename': path, 'status': 'modified'} for path in paths]}
+    row, so a refused row also shows that the subject alone never counts.
+
+    `paths` are modified files; `records` gives the file records themselves.
+    `parents` lists the parent commits, the first parent first: None leaves
+    the key out of the answer. Every page repeats the commit and carries the
+    next 100 file records, as the paged read returns them."""
+    if records is None:
+        records = [{'filename': path, 'status': 'modified'} for path in paths]
+    commit = {'sha': SHA, 'commit': {'message': 'chore(release): v9.9.9'}}
+    if parents is not None:
+        commit['parents'] = [{'sha': parent} for parent in parents]
+    pages = [dict(commit, files=records[start:start + PER_PAGE])
+             for start in range(0, max(len(records), 1), PER_PAGE)]
     return {'args': ['api', '--paginate', '--slurp',
                      f'repos/{REPO}/commits/{SHA}?per_page=100'],
-            'stdout': json.dumps([commit]), 'status': 0}
+            'stdout': json.dumps(pages), 'status': 0}
 
 
 def args_of(replies):
@@ -132,10 +150,13 @@ def write_tool(path, body):
     path.chmod(0o755)
 
 
-def run_step(tmp_path, replies, *, actor=MAINTAINER):
-    """Run the step as a push to main by `actor`, with only the fake transport."""
+def run_step(tmp_path, replies, *, actor=MAINTAINER, before=BEFORE):
+    """Run the step as a push to main by `actor`, with only the fake transport.
+
+    `before` is the commit the push event names as main's previous one. A row
+    that runs the step twice gives each run its own new directory."""
     tools = tmp_path / 'tools'
-    tools.mkdir()
+    tools.mkdir(parents=True)
     write_tool(tools / 'gh', f'REPLIES = {json.dumps(replies)!r}\n' + GH_BODY)
     write_tool(tools / 'sleep', SLEEP_BODY)
     output, summary = tmp_path / 'github-output', tmp_path / 'step-summary'
@@ -145,7 +166,7 @@ def run_step(tmp_path, replies, *, actor=MAINTAINER):
         'PATH': os.pathsep.join([str(tools), str(Path(sys.executable).parent), '/usr/bin', '/bin']),
         'LC_ALL': 'C', 'GH_TOKEN': 'fixture-token',
         'EVENT_NAME': 'push', 'REF': 'refs/heads/main', 'REPO': REPO, 'SHA': SHA,
-        'PUSH_ACTOR': actor,
+        'PUSH_ACTOR': actor, 'BEFORE': before,
         'INPUT_MERGE_SHA': '', 'INPUT_HEAD_SHA': '', 'INPUT_PR_NUMBER': '',
         'INPUT_PR_URL': '', 'INPUT_MERGED_AT': '',
         'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(summary),
@@ -253,6 +274,95 @@ def test_release_app_commit_with_one_extra_code_file_is_refused(tmp_path):
     assert ran.stdout == retry_notice(1) + retry_notice(2) + REFUSAL_OUTPUT
     assert ran.output == 'ok=false\n'
     assert ran.summary == REFUSAL_SUMMARY
+    assert ran.code == 1
+
+
+def assert_refused_after_the_commit_read(ran, replies):
+    """Three empty lookups, the commit read, then the same refusal as ever."""
+    assert ran.stderr == ''
+    assert ran.calls == args_of(replies)
+    assert ran.sleeps == [['20'], ['20']]
+    assert ran.stdout == retry_notice(1) + retry_notice(2) + REFUSAL_OUTPUT
+    assert ran.output == 'ok=false\n'
+    assert ran.summary == REFUSAL_SUMMARY
+    assert ran.code == 1
+
+
+def assert_skipped_as_a_release(ran, replies):
+    """Three empty lookups, the commit read, then the green release skip."""
+    assert ran.stderr == ''
+    assert ran.calls == args_of(replies)
+    assert ran.sleeps == [['20'], ['20']]
+    assert ran.stdout == retry_notice(1) + retry_notice(2) + RELEASE_SKIP
+    assert ran.output == 'ok=false\n'
+    assert ran.summary == ''
+    assert ran.code == 0
+
+
+def test_release_app_push_of_two_commits_with_a_release_only_tip_is_refused(tmp_path):
+    # One commit pushed: its first parent is the commit main held before.
+    replies = [lookup([[]]), lookup([[]]), lookup([[]]), commit_read(RELEASE_FILES)]
+    assert_skipped_as_a_release(
+        run_step(tmp_path / 'one-commit', replies, actor=RELEASE_APP), replies)
+    # Two commits pushed: the tip's first parent is the earlier pushed commit,
+    # whose changes the tip's file list does not show.
+    replies = [lookup([[]]), lookup([[]]), lookup([[]]),
+               commit_read(RELEASE_FILES, parents=(EARLIER,))]
+    assert_refused_after_the_commit_read(
+        run_step(tmp_path / 'two-commits', replies, actor=RELEASE_APP), replies)
+
+
+@pytest.mark.parametrize('parents', [None, ()], ids=['no-parents-key', 'empty-parents-list'])
+def test_commit_read_that_lists_no_parents_is_refused(tmp_path, parents):
+    replies = [lookup([[]]), lookup([[]]), lookup([[]]),
+               commit_read(RELEASE_FILES, parents=parents)]
+    ran = run_step(tmp_path, replies, actor=RELEASE_APP)
+    assert_refused_after_the_commit_read(ran, replies)
+
+
+def test_push_event_that_names_no_previous_commit_is_refused(tmp_path):
+    # The event names no previous commit. A first parent that is just as
+    # empty must not count as that commit.
+    replies = [lookup([[]]), lookup([[]]), lookup([[]]),
+               commit_read(RELEASE_FILES, parents=('',))]
+    ran = run_step(tmp_path, replies, actor=RELEASE_APP, before='')
+    assert_refused_after_the_commit_read(ran, replies)
+
+
+def test_renamed_record_without_previous_filename_is_refused(tmp_path):
+    # The new name is a release file; the name the record left is not given.
+    records = [{'filename': 'VERSION', 'status': 'modified'},
+               {'filename': 'CHANGELOG.md', 'status': 'renamed'}]
+    replies = [lookup([[]]), lookup([[]]), lookup([[]]), commit_read(records=records)]
+    ran = run_step(tmp_path, replies, actor=RELEASE_APP)
+    assert_refused_after_the_commit_read(ran, replies)
+
+
+def test_1500_renames_between_changelog_names_skip_green_and_3000_records_are_refused(tmp_path):
+    # 1,500 file records that carry 3,000 path names: under the limit.
+    renames = [{'filename': f'CHANGELOG-{index:04d}.md', 'status': 'renamed',
+                'previous_filename': f'CHANGELOG-{index:04d}.txt'} for index in range(1500)]
+    replies = [lookup([[]]), lookup([[]]), lookup([[]]), commit_read(records=renames)]
+    assert_skipped_as_a_release(
+        run_step(tmp_path / 'renames', replies, actor=RELEASE_APP), replies)
+    # The limit itself stands: 3,000 file records may be a cut list.
+    names = [f'CHANGELOG-{index:04d}.md' for index in range(3000)]
+    replies = [lookup([[]]), lookup([[]]), lookup([[]]), commit_read(names)]
+    assert_refused_after_the_commit_read(
+        run_step(tmp_path / 'limit', replies, actor=RELEASE_APP), replies)
+
+
+def test_three_answers_of_zero_pages_are_refused_at_once(tmp_path):
+    # Zero pages is no answer at all. The later replies, and the release skip
+    # the last one would earn, must never be asked for.
+    replies = [lookup([]), lookup([]), lookup([]), commit_read(RELEASE_FILES)]
+    ran = run_step(tmp_path, replies, actor=RELEASE_APP)
+    assert ran.stderr == ''
+    assert ran.calls == args_of(replies[:1])
+    assert ran.sleeps == []
+    assert ran.stdout == NO_PAGE_OUTPUT
+    assert ran.output == ''
+    assert ran.summary == NO_PAGE_SUMMARY
     assert ran.code == 1
 
 

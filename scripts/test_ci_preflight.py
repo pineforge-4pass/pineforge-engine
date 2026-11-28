@@ -2708,7 +2708,7 @@ class LightGkeRunnerPolicy(unittest.TestCase):
                               'on a pinned verification job')
         self.assertNotIn(credential_finding, ci_preflight.runner_findings(workflows))
         self.assertEqual(ci_preflight.runner_findings(workflows), [])
-        permission = '    permissions:\n      pull-requests: read\n'
+        permission = '    permissions:\n      contents: read\n      pull-requests: read\n'
         for replacement in ('', '    permissions: write-all\n',
                             '    permissions:\n      id-token: write\n'):
             changed = in_job(workflows[name], job, permission, replacement)
@@ -6192,13 +6192,45 @@ class PreflightFailures(unittest.TestCase):
                 self.assertNotEqual(changed[2], original[2])
                 self.assertEqual(ci_workflow_findings(*changed), [])
 
-    def test_promotion_guard_rejects_added_contents_read_permission(self):
+    def test_promotion_guard_permissions_are_exactly_the_two_reads(self):
+        # expectation corrected: a guard granting `contents: read` next to
+        # `pull-requests: read` refused -> required, because the guard now reads
+        # the pushed commit's parent and file list, which a private repository
+        # serves only with that grant.
         finding = 'baseline promotion must start with the pinned read-only promote-guard'
-        findings = self.mutated_file_findings(
-            2, 'promote-guard',
-            '    permissions:\n      pull-requests: read\n',
-            '    permissions:\n      contents: read\n      pull-requests: read\n')
-        self.assertIn(finding, findings)
+        granted = '    permissions:\n      contents: read\n      pull-requests: read\n'
+        comment = '    # a private repo needs both grants for them. No secrets or OIDC here.\n'
+        original = self.ci_sources()
+        self.assertEqual(
+            ci_preflight._job_values(_jobs(original[2])['promote-guard'], 'permissions'),
+            ['contents: read pull-requests: read'])
+        self.assertEqual(ci_preflight.PROMOTE_GUARD.count(granted), 1)
+        self.assertEqual(ci_preflight.PROMOTE_GUARD.count(comment), 1)
+
+        def findings_with_the_same_edit_in_the_pin(before, after):
+            """Only the permissions control can refuse an edit the pin carries too."""
+            changed = original.copy()
+            changed[2] = in_job(changed[2], 'promote-guard', before, after)
+            self.assertNotEqual(changed[2], original[2])
+            pinned = ci_preflight.PROMOTE_GUARD.replace(before, after)
+            self.assertEqual('  promote-guard:' + _jobs(changed[2])['promote-guard'], pinned)
+            with mock.patch.object(ci_preflight, 'PROMOTE_GUARD', pinned):
+                return ci_workflow_findings(*changed)
+
+        # The pin follows an edit made to both copies: a changed comment passes.
+        self.assertNotIn(finding, findings_with_the_same_edit_in_the_pin(
+            comment, '    # a private repo needs both grants for them.\n'))
+        for name, block in (
+                ('contents write', '    permissions:\n      contents: write\n      pull-requests: read\n'),
+                ('pull-requests write', '    permissions:\n      contents: read\n      pull-requests: write\n'),
+                ('one more write scope', granted + '      statuses: write\n'),
+                ('one more read scope', granted + '      statuses: read\n'),
+                ('pull-requests read alone', '    permissions:\n      pull-requests: read\n'),
+                ('contents read alone', '    permissions:\n      contents: read\n'),
+                ('the other order', '    permissions:\n      pull-requests: read\n      contents: read\n')):
+            with self.subTest(permissions=name):
+                self.assertIn(finding, findings_with_the_same_edit_in_the_pin(granted, block))
+                self.assertIn(finding, self.mutated_file_findings(2, 'promote-guard', granted, block))
 
     def test_promotion_guard_rejects_missing_pull_requests_read_permission(self):
         finding = 'baseline promotion must start with the pinned read-only promote-guard'
@@ -6210,8 +6242,11 @@ class PreflightFailures(unittest.TestCase):
         original = self.ci_sources()
         self.assertEqual(ci_workflow_findings(*original), [])
         jobs = _jobs(original[2])
+        # expectation corrected: ['pull-requests: read'] ->
+        # ['contents: read pull-requests: read'], because the guard also reads
+        # the pushed commit's parent and file list.
         self.assertEqual(ci_preflight._job_values(jobs['promote-guard'], 'permissions'),
-                         ['pull-requests: read'])
+                         ['contents: read pull-requests: read'])
         for forbidden in ('secrets.', 'checkout', 'id-token'):
             self.assertNotIn(forbidden, jobs['promote-guard'])
         self.assertEqual(ci_preflight._job_values(jobs['promote'], 'needs'), ['[promote-guard]'])
@@ -6230,7 +6265,7 @@ class PreflightFailures(unittest.TestCase):
                          '--jq .permission 2>/dev/null || echo none)\n')
         default = ('            *) fail "event $EVENT does not run baseline promotion '
                    '(only push and workflow_dispatch are allowed)" ;;\n')
-        permissions = '    permissions:\n      pull-requests: read\n'
+        permissions = '    permissions:\n      contents: read\n      pull-requests: read\n'
         mutations = [
             ('promote-guard', run_block, '        run: |\n          exit 0\n', guard_finding),
             ('promote-guard', fail, '          fail() { :; }\n', guard_finding),
@@ -10530,7 +10565,21 @@ class BaselinePromotionResolution(unittest.TestCase):
                 # expectation corrected: one lookup and a green skip -> three
                 # lookups, two 20-second sleeps and a refusal for the two empty
                 # answers, because only an empty association answer may be late.
-                empty = name in ('empty list', 'no pages')
+                if name == 'no pages':
+                    # expectation corrected: three lookups, two 20-second sleeps
+                    # and DEFERRED_NOT_FOUND -> one lookup, no sleep and the
+                    # authz refusal, because an answer with no page at all is
+                    # an anomaly that fails at once, never an empty answer.
+                    record = self.resolver_record(pages, expected_code=1)
+                    self.assertEqual(record['values'], {})
+                    self.assertEqual(record['resolver'].stdout,
+                                     '::error title=authz::merged PR response has no page\n')
+                    self.assertEqual(record['summary'],
+                                     'authz: REFUSED: merged PR response has no page\n')
+                    self.assertEqual(record['lookup'].splitlines(), [lookup])
+                    self.assertEqual(record['sleeps'], '')
+                    continue
+                empty = name == 'empty list'
                 record = self.resolver_record(pages, expected_code=1 if empty else 0)
                 self.assertEqual(record['values'], {'ok': 'false'})
                 if empty:
@@ -10697,17 +10746,20 @@ class BaselinePromotionResolution(unittest.TestCase):
 
     def test_push_unmatched_or_ambiguous_prs_never_reach_authorization(self):
         pr = self.merged_pr()
-        for pages in ([], [[dict(pr, merged_at=None)]], [[pr, self.merged_pr(number=466)]]):
+        # expectation corrected: the empty answer [] -> [[]], because an answer
+        # with no page at all now fails at once; one empty page is the empty
+        # answer that is retried and then refused.
+        for pages in ([[]], [[dict(pr, merged_at=None)]], [[pr, self.merged_pr(number=466)]]):
             with self.subTest(pages=pages):
                 # expectation corrected: exit 0 -> 1 and 1 -> 3 lookups for the
                 # empty answer, because it is retried and then refused.
                 record = self.resolver_record(pages, authorize=True,
-                                               expected_code=0 if pages else 1)
+                                               expected_code=0 if any(pages) else 1)
                 self.assertEqual(record['values'], {'ok': 'false'})
                 self.assertIsNone(record['authorization'])
                 self.assertEqual(record['authorized'], '')
                 self.assertIn('::notice::', record['resolver'].stdout)
-                self.assertEqual(len(record['lookup'].splitlines()), 1 if pages else 3)
+                self.assertEqual(len(record['lookup'].splitlines()), 1 if any(pages) else 3)
 
     def test_push_refuses_unreadable_full_pr_responses_and_api_failures(self):
         for raw in ('', '{', 'null', '[]', '231', 'NaN', '[' * 100_000):

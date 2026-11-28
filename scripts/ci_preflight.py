@@ -808,8 +808,10 @@ _CONTINUE_ON_ERROR = re.compile(r'\s*(?:-\s+)?["\']?continue-on-error["\']?\s*:'
 PROMOTE_GUARD = r'''  promote-guard:
     name: promote-guard
     runs-on: ubuntu-24.04
-    # Resolution needs read access in private repos; no secrets or OIDC here.
+    # Resolution reads pull request records and the pushed commit's file list:
+    # a private repo needs both grants for them. No secrets or OIDC here.
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       ok: ${{ steps.authorize.outputs.ok }}
@@ -834,6 +836,8 @@ PROMOTE_GUARD = r'''  promote-guard:
           INPUT_MERGED_AT: ${{ github.event.inputs.merged_at }}
           # The push event's actor, never the commit's author or committer.
           PUSH_ACTOR: ${{ github.actor }}
+          # The commit main pointed at before this push.
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           fail() { echo "::error title=authz::$1"; echo "authz: REFUSED: $1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
@@ -941,6 +945,10 @@ PROMOTE_GUARD = r'''  promote-guard:
                   or any(not isinstance(pr, dict) for page in pages for pr in page)):
               skip("invalid merged PR response page array")
               raise SystemExit(0)
+          # An answer with no page at all is an anomaly, never an empty result:
+          # it fails the run at once, with no retry and no release exemption.
+          if not pages:
+              fail("merged PR response has no page")
           matches = [pr for page in pages for pr in page
                      if pr.get("state") == "closed"
                      and pr.get("merged_at") is not None
@@ -948,7 +956,8 @@ PROMOTE_GUARD = r'''  promote-guard:
                      and isinstance(pr.get("base"), dict)
                      and pr["base"].get("ref") == "main"]
           if not matches and not any(pages):
-              # A valid empty result alone permits another lookup.
+              # A valid empty result alone permits another lookup: one or
+              # more pages, every one of them an empty list.
               raise SystemExit(3)
           if len(matches) != 1:
               skip(f"found {len(matches)} merged PRs with merge commit {sha} and base main")
@@ -1010,8 +1019,9 @@ PROMOTE_GUARD = r'''  promote-guard:
             fi
           done
           # A release commit has no pull request: release.yml pushes it with the
-          # release App's token. Only that push actor, with every changed path
-          # in RELEASE_COMMIT_PATHS, skips here; anything else is refused below.
+          # release App's token, one commit per push. Only that push actor,
+          # pushing one commit whose every changed path is in
+          # RELEASE_COMMIT_PATHS, skips here; anything else is refused below.
           RELEASE_PUSH_ACTOR='pineforge-app[bot]'
           release_status=1
           if [ "$PUSH_ACTOR" = "$RELEASE_PUSH_ACTOR" ]; then
@@ -1027,12 +1037,18 @@ PROMOTE_GUARD = r'''  promote-guard:
           # first two, and a root-level CHANGELOG* is the third.
           RELEASE_COMMIT_PATHS = re.compile(
               r"VERSION|docker/run_failure_codes_diff\.json|CHANGELOG[^/]*")
-          # The commit API lists at most 3000 files: a list that long may be cut.
+          # The commit API lists at most 3000 file records: a list that long may
+          # be cut. The limit counts records, never the path names they carry.
           FILE_LIST_LIMIT = 3000
 
           def reject_constant(value):
               raise ValueError(f"invalid JSON constant: {value}")
 
+          # A release is one commit, so its first parent is the commit main
+          # held before the push. A push event without that commit refuses.
+          before = os.environ.get("BEFORE", "")
+          if not re.fullmatch(r"[0-9a-f]{40}", before):
+              raise SystemExit(1)
           try:
               with open(3, encoding="utf-8") as stream:
                   pages = json.load(stream, parse_constant=reject_constant)
@@ -1040,19 +1056,33 @@ PROMOTE_GUARD = r'''  promote-guard:
               raise SystemExit(1)
           if not isinstance(pages, list) or not pages:
               raise SystemExit(1)
+          records = 0
           paths = []
           for page in pages:
               files = page.get("files") if isinstance(page, dict) else None
               if not isinstance(files, list) or page.get("sha") != os.environ["SHA"]:
                   raise SystemExit(1)
+              # An absent or unreadable first parent refuses, as does any
+              # parent other than the commit before the push: more than one
+              # commit was pushed, and only the last one is listed here.
+              parents = page.get("parents")
+              first = parents[0] if isinstance(parents, list) and parents else None
+              parent = first.get("sha") if isinstance(first, dict) else None
+              if not isinstance(parent, str) or parent != before:
+                  raise SystemExit(1)
+              records += len(files)
               for changed in files:
                   if not isinstance(changed, dict):
                       raise SystemExit(1)
                   paths.append(changed.get("filename"))
-                  if "previous_filename" in changed:
-                      # A rename also changes the path it leaves.
-                      paths.append(changed["previous_filename"])
-          if (not paths or len(paths) >= FILE_LIST_LIMIT
+                  if changed.get("status") == "renamed" or "previous_filename" in changed:
+                      # A rename also changes the path it leaves. A renamed
+                      # record that does not name that path refuses the read.
+                      previous = changed.get("previous_filename")
+                      if not isinstance(previous, str):
+                          raise SystemExit(1)
+                      paths.append(previous)
+          if (not paths or records >= FILE_LIST_LIMIT
                   or not all(isinstance(path, str) and RELEASE_COMMIT_PATHS.fullmatch(path)
                              for path in paths)):
               raise SystemExit(1)
@@ -5865,8 +5895,11 @@ def ci_workflow_findings(ci: str, native: str, promote: str, cmake: str,
         findings.append('baseline promotion promote-guard must not define job-level defaults')
     promotion_text = _jobs_text(promote) or ''
     promotion_headers = list(_JOB_HEADER.finditer(promotion_text))
+    # The guard's grants are exactly these two reads, in this order: the
+    # block's lines fold onto one value, so any other scope, a write level or
+    # a missing grant differs.
     if ([header.group(1) for header in promotion_headers] != ['promote-guard', 'promote']
-            or _job_values(guard_job, 'permissions') != ['pull-requests: read']
+            or _job_values(guard_job, 'permissions') != ['contents: read pull-requests: read']
             or promotion_text[promotion_headers[0].start():promotion_headers[1].start()]
             != PROMOTE_GUARD):
         findings.append('baseline promotion must start with the pinned read-only promote-guard')
