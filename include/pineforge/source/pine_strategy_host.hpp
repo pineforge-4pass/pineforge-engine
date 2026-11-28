@@ -405,7 +405,7 @@ struct PineSecurityEvalState {
     // state's current bucket is afterwards.
     int64_t last_published_label = 0;
     std::vector<DeferredAuxBar> deferred_aux;
-
+    bool chart_tf_resolved = false;  // this run's validation gave an empty requested timeframe the chart's
     // Narrow scalar finer-historical lookahead_on continuation sidecar. The
     // existing evaluator remains CURRENT/BASE and keeps its publication flag;
     // this metadata only identifies the first eligible value for SELECTED.
@@ -1619,16 +1619,16 @@ protected:
     // Scoped independently from request.security, so neither context leaks its
     // warmup mode into the other. Default ON; the key's value 0 switches it off.
     bool chart_ema_na_warmup_ = true;
-    // Independent opt-in HTF warmup parity. When enabled,
-    // request.security series aggregate from security_range_start_ms_ instead
-    // of the feed start and their embedded ta.ema na-warm per TV built-in
-    // semantics. The cut is taken per evaluator on HTF-BUCKET opens, not on
-    // input timestamps: an input bar is dropped when the D/W/M (or intraday
-    // grid) bucket it belongs to opened before the range start, so the first
-    // HTF bar every series sees is a whole bucket that opened at/after the
-    // range start (security_input_precedes_range_start). Default OFF;
-    // consulted only by pine_feed_security_eval_state, the auxiliary
-    // lower-timeframe slice and the historical lookahead projection builder.
+    // Opt-in HTF warmup parity with an explicit epoch. When enabled, every
+    // request.security series aggregates from security_range_start_ms_ and
+    // its embedded ta.ema na-warms per TV built-in semantics. The cut is
+    // taken per evaluator on HTF-BUCKET opens, not on input timestamps: an
+    // input bar is left out when the D/W/M (or intraday grid) bucket it
+    // belongs to opened before the range start, so the first HTF bar is a
+    // whole bucket (security_input_precedes_range_start). Default OFF, which
+    // is not the feed start and a first-value EMA everywhere: where a request
+    // feed holds a bar before the first chart bar, a chart-timeframe or coarser
+    // series takes the default cut below and security_ema_na_warmup's warm-up.
     bool security_range_start_na_warmup_ = false;
     int64_t security_range_start_ms_ = 0;
     // The run's first chart bar (0 outside a run). Without the flag above
