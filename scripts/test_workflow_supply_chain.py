@@ -9,9 +9,10 @@ install, so a workflow it cannot read never passes by silence.
 
 The rules:
 
-* Baseline promotion grants nothing at the workflow level. Each job of
-  promote-baseline.yml declares its own token scopes, and the OIDC grant is on
-  the promote job alone.
+* Baseline promotion grants nothing at the workflow level. The block there
+  names one scope, the OIDC token, as none, which leaves every scope it does
+  not name at none as well. Each job of promote-baseline.yml declares its own
+  token scopes, and the OIDC grant is on the promote job alone.
 * An npm or pip install runs no package install script in a job that already
   holds a credential: the step comes before every step that leaves a
   credential behind, or the install switches the scripts off (npm
@@ -212,8 +213,12 @@ class PromotionTokenScope(unittest.TestCase):
 
     def test_promotion_grants_no_token_scope_at_the_workflow_level(self) -> None:
         # A workflow-level grant reaches every job that declares none of its
-        # own, including a job added later.
-        self.assertEqual(top_level_block(self.text, 'permissions'), ['permissions: {}'])
+        # own, including a job added later. The block stays in block form and
+        # names the OIDC scope: scripts/ci_preflight.py reads it for a job that
+        # declares no scopes, and refuses a pinned job that would inherit a
+        # block naming that scope at any level.
+        self.assertEqual(top_level_block(self.text, 'permissions'),
+                         ['permissions:', '  id-token: none'])
 
     def test_promotion_oidc_grant_is_on_the_promote_job_alone(self) -> None:
         grants = {name: job_permissions(body) for name, body in jobs(self.text).items()}
