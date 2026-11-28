@@ -27,7 +27,7 @@ remains U1597, with one declaration and three grows, one node per configured
 live engine and no fixed bound on that population.
 
 The recut scratch owner and annotation append remain at
-`src/source/pine_strategy_host.cpp:2422` and :2459, with the replacement-count
+`src/source/pine_strategy_host.cpp:2424` and :2459, with the replacement-count
 check at :2565-2568. Main's cache invalidation is retained immediately after
 annotation replacement. Sealing invokes replay retirement at
 `src/native_execution_consumer.cpp:14096`. The original layout pins remain
