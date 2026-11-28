@@ -122,9 +122,9 @@ on:
         description: "UTC merge time in YYYY-MM-DDTHH:MM:SSZ form"
         required: true
 
-# No grant at the workflow level: each job below declares its own, so a job
-# added to this file starts with no token scope and no OIDC grant.
-permissions: {}
+permissions:
+  # Grants nothing, the OIDC token by name: naming one scope sets every other to none. Each job below declares its own.
+  id-token: none
 
 jobs:
   promote-guard:
