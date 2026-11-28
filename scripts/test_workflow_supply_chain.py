@@ -13,6 +13,9 @@ The rules:
   names one scope, the OIDC token, as none, which leaves every scope it does
   not name at none as well. Each job of promote-baseline.yml declares its own
   token scopes, and the OIDC grant is on the promote job alone.
+* Baseline promotion verifies its downloaded cloud-sql-proxy binary with
+  `sha256sum -c` against the pinned digest before making it executable or
+  running it.
 * An npm or pip install runs no package install script in a job that already
   holds a credential: the step comes before every step that leaves a
   credential behind, or the install switches the scripts off (npm
@@ -32,6 +35,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / '.github' / 'workflows'
 PROMOTION = 'promote-baseline.yml'
+CLOUD_SQL_PROXY_URL = (
+    'https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/'
+    'v2.14.1/cloud-sql-proxy.linux.amd64'
+)
+CLOUD_SQL_PROXY_SHA256 = (
+    'e48115261929445f468ae7ae86be199781bafda56837c9f33644892df8d46997'
+)
 # Actions whose result is a credential the rest of the job can use.
 CREDENTIAL_ACTIONS = (
     'actions/create-github-app-token',
@@ -48,6 +58,15 @@ _NODE_INSTALL = re.compile(
     r'|pnpm\s+(?:install|i|add)|npx|npm\s+exec|pnpm\s+dlx|yarn\s+dlx)(?![\w-])')
 _PIP_INSTALL = re.compile(r'(?<![\w./-])(?:pip3?|python3?\s+-m\s+pip)\s+install(?![\w-])')
 _DOCKER_LOGIN = re.compile(r'(?<![\w-])docker\s+login(?![\w-])')
+_CLOUD_SQL_PROXY_DOWNLOAD = re.compile(
+    r'(?<![\w./-])(?:curl|wget)\b.*\bcloud-sql-proxy\b')
+_DOWNLOAD_OUT = re.compile(
+    r'''(?:^|\s)(?:-[A-Za-z]*o|--output|-O|--output-document)(?:\s+|=)(['"]?)([^'"\s]+)\1''')
+_SHA256SUM_CHECK = re.compile(
+    r'(?<![\w./-])sha256sum\b(?:[^|;&]*\s)(?:-[A-Za-z]*c|--check)(?![\w-])')
+_HEX64 = re.compile(r'(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])')
+_CHMOD_OR_INSTALL = re.compile(r'(?<![\w./-])(?:chmod|install)\b')
+_PROXY_EXEC = re.compile(r'''^['"]?[\w/.-]*cloud-sql-proxy['"]?(?:\s|$)''')
 
 
 def _indent(line: str) -> int:
@@ -200,6 +219,70 @@ def install_script_exposures(text: str) -> list[str]:
             if credential is not None and not runs_no_install_script(command)]
 
 
+def _normalize_shell_path(path: str) -> str:
+    return re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', r'$\1', path)
+
+
+def _uses_downloaded_proxy(command: str, target: str) -> bool:
+    if _CHMOD_OR_INSTALL.search(command) or _PROXY_EXEC.search(command):
+        return True
+    normalized = _normalize_shell_path(command)
+    return re.match(rf'''^['"]?{re.escape(target)}['"]?(?:\s|$)''', normalized) is not None
+
+
+def _checks_pinned_digest(command: str, target: str) -> bool:
+    if (not _SHA256SUM_CHECK.search(command)
+            or '||' in command
+            or re.match(r'^if\b', command) is not None):
+        return False
+    if _HEX64.findall(command) != [CLOUD_SQL_PROXY_SHA256]:
+        return False
+    normalized = _normalize_shell_path(command)
+    return re.search(rf'''(?:^|[\s'"]){re.escape(target)}(?:$|[\s'"])''', normalized) is not None
+
+
+def cloud_sql_proxy_download_steps(text: str) -> list[tuple[str, str, list[str]]]:
+    """Every step that downloads cloud-sql-proxy: its job, name and commands."""
+    found = []
+    for job, body in jobs(text).items():
+        for step in steps(body):
+            commands = run_commands(step)
+            if any(_CLOUD_SQL_PROXY_DOWNLOAD.search(command) for command in commands):
+                name = step_keys(step).get('name', [''])[0].split('#')[0].strip()
+                found.append((job, name, commands))
+    return found
+
+
+def cloud_sql_proxy_digest_findings(text: str) -> list[str]:
+    """cloud-sql-proxy downloads without a pinned sha256sum -c check before chmod/use."""
+    findings = []
+    for job, name, commands in cloud_sql_proxy_download_steps(text):
+        for index, command in enumerate(commands):
+            if not _CLOUD_SQL_PROXY_DOWNLOAD.search(command):
+                continue
+            if CLOUD_SQL_PROXY_URL not in command:
+                findings.append(
+                    f'job {job} ({name}): download URL does not match pinned cloud-sql-proxy URL')
+                continue
+            target_match = _DOWNLOAD_OUT.search(command)
+            if not target_match:
+                findings.append(
+                    f'job {job} ({name}): cloud-sql-proxy download writes to no target path')
+                continue
+            target = _normalize_shell_path(target_match.group(2))
+            tail = commands[index + 1:]
+            first_use = next(
+                (offset for offset, follower in enumerate(tail)
+                 if _uses_downloaded_proxy(follower, target)),
+                len(tail))
+            if not any(_checks_pinned_digest(follower, target)
+                       for follower in tail[:first_use]):
+                findings.append(
+                    f'job {job} ({name}): cloud-sql-proxy download has no sha256sum -c check '
+                    f'against the pinned digest before chmod or execution')
+    return findings
+
+
 def workflow_texts() -> dict[str, str]:
     return {path.name: path.read_text(encoding='utf-8')
             for path in sorted(WORKFLOWS.glob('*.yml'))}
@@ -290,6 +373,59 @@ class InstallScripts(unittest.TestCase):
             with self.subTest(shape=name):
                 self.assertEqual(len(install_rows(text)), 1)
                 self.assertEqual(len(install_script_exposures(text)), exposed)
+
+
+class CloudSqlProxyDigest(unittest.TestCase):
+    """promote-baseline.yml: cloud-sql-proxy is verified against its pinned sha256."""
+
+    def test_promotion_cloud_sql_proxy_download_checks_pinned_sha256(self) -> None:
+        text = (WORKFLOWS / PROMOTION).read_text(encoding='utf-8')
+        population = [(job, name) for job, name, _ in cloud_sql_proxy_download_steps(text)]
+        self.assertEqual(population, [('promote', 'Start cloud-sql-proxy')])
+        self.assertEqual(cloud_sql_proxy_digest_findings(text), [])
+
+    def test_cloud_sql_proxy_digest_rule_decides_each_synthetic_shape(self) -> None:
+        def workflow(body: str) -> str:
+            return ('name: synthetic\n'
+                    'on: push\n'
+                    'permissions: {}\n'
+                    'jobs:\n'
+                    '  promote:\n'
+                    '    runs-on: ubuntu-24.04\n'
+                    '    steps:\n'
+                    '      - name: Start cloud-sql-proxy\n'
+                    '        run: |\n'
+                    '          set -euo pipefail\n'
+                    f'{body}')
+
+        download = (
+            '          proxy_tmp=$(mktemp "${RUNNER_TEMP:-/tmp}/cloud-sql-proxy.XXXXXX")\n'
+            '          curl -fsSLo "$proxy_tmp" \\\n'
+            f'            {CLOUD_SQL_PROXY_URL}\n'
+        )
+        wrong_digest = '0' * 64
+        pinned = f'          echo "{CLOUD_SQL_PROXY_SHA256}  ${{proxy_tmp}}" | sha256sum -c -\n'
+        wrong = f'          echo "{wrong_digest}  ${{proxy_tmp}}" | sha256sum -c -\n'
+        variable = '          echo "${PROXY_SHA256}  ${proxy_tmp}" | sha256sum -c -\n'
+        other_path = f'          echo "{CLOUD_SQL_PROXY_SHA256}  /tmp/other" | sha256sum -c -\n'
+        masked = f'          echo "{CLOUD_SQL_PROXY_SHA256}  ${{proxy_tmp}}" | sha256sum -c - || true\n'
+        activate = (
+            '          chmod +x "$proxy_tmp"\n'
+            '          mv -f "$proxy_tmp" /tmp/cloud-sql-proxy\n'
+            '          /tmp/cloud-sql-proxy --port 5433 instance &\n'
+        )
+        for name, body, expected_findings in (
+                ('pinned sha256 before chmod', download + pinned + activate, 0),
+                ('no sha256 check', download + activate, 1),
+                ('wrong sha256 digest', download + wrong + activate, 1),
+                ('variable digest instead of literal', download + variable + activate, 1),
+                ('sha256 check after chmod', download + activate + pinned, 1),
+                ('sha256 check on different path', download + other_path + activate, 1),
+                ('sha256 check failure masked', download + masked + activate, 1)):
+            with self.subTest(shape=name):
+                text = workflow(body)
+                self.assertEqual(len(cloud_sql_proxy_download_steps(text)), 1)
+                self.assertEqual(len(cloud_sql_proxy_digest_findings(text)), expected_findings)
 
 
 if __name__ == '__main__':
