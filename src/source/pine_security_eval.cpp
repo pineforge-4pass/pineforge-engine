@@ -303,6 +303,11 @@ void source::PineStrategyHost::dispatch_pine_request(
         pine.selected_request_available = true;
         pine.selected_request_delivery = delivery;
     }
+    // The chart's day partition while a site of the chart's own symbol runs
+    // (RequestedDayPartitionScope, pine_host_reads.hpp).
+    const detail::RequestedDayPartitionScope chart_day(
+        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+        foreign_context_ == nullptr);
     try {
         PineRequestDeliveryScope delivery_scope(*this, state.sec_id, delivery, bar.timestamp);
         dispatch_security_eval(state, bar, publication, requested_slot);
@@ -1012,6 +1017,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (pine.lower_tf_emulation) {
         std::vector<Bar> synthetic_bars =
             synthesize_lower_tf_bars(input_bar, pine.lower_tf_ratio, pine.lower_tf_seconds);
+        // The chart's day partition for the batch, as dispatch_pine_request holds
+        // it for one evaluation: the loop below also evaluates beside that door.
+        const detail::RequestedDayPartitionScope chart_day(
+            NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+            foreign_context_ == nullptr);
         if (synthetic_bars.empty()) {
             throw coded<std::runtime_error>(
                 RunFailureCode::request_timeframe_unsupported,
