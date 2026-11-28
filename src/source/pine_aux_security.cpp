@@ -288,10 +288,49 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             && same_calendar_timeframe(*requested_timeframe, *chart_timeframe)
             && !pine.heikinashi && !pine.lower_tf_array_requested);
     }
+    const std::size_t missing = std::numeric_limits<std::size_t>::max();
+    // A chart bar that lies before the request feed's first bar has no slice,
+    // and nothing is missing there for a request of the chart's own
+    // timeframe: its input is the chart bar itself, as it is on every bar of
+    // a calendar chart (the gate above). The rule reads the evidence the
+    // default cut (security_input_precedes_range_start) and the requested
+    // EMA's warm-up (security_ema_na_warmup) read, from the chart bar's side.
+    // A feed that holds a bar before the first chart bar leaves no chart bar
+    // before its own first bar: where they cut and warm up, this rule hands
+    // nothing over. A feed that starts later shows no earlier history: they
+    // keep every requested bar and the first-value seed, and the chart's
+    // earlier bars are those requested bars. The key is the feed's first bar,
+    // not the empty slice: a chart bar that has no slice once the feed has
+    // started (an early-close slot, a hole in the feed) holds the last value
+    // as before. The chart's own timeframe and no other: a coarser request,
+    // like a finer one, is fed nothing before the feed's first bar, as
+    // before. Intraday charts: a calendar chart keeps the gate above.
+    const bool precedes_request_feed = (begin == missing || end == missing)
+        && !aux_security_bars_.empty()
+        && calling_bar->timestamp < aux_security_bars_.front().timestamp
+        && script_tf_seconds_ > 0
+        && calendar_period_for(script_tf_) == CalendarPeriod::NONE;
     for (std::size_t state_index = 0; state_index < security_eval_states_.size();
          ++state_index) {
         auto& state = security_eval_states_[state_index];
-        if (!uses_native_chart[state_index]
+        bool chart_series = uses_native_chart[state_index];
+        if (precedes_request_feed && !chart_series) {
+            // The same two exclusions as the gate above, and a requested
+            // timeframe of the chart's own fixed length.
+            const auto& site = pine_security_state(state.sec_id);
+            if (!state.tf.empty() && !site.heikinashi
+                && !site.lower_tf_array_requested) {
+                int requested_seconds = 0;
+                try {
+                    requested_seconds = internal::tf_to_clock_seconds(state.tf);
+                } catch (...) {
+                    requested_seconds = 0;
+                }
+                chart_series = requested_seconds == script_tf_seconds_
+                    && calendar_period_for(state.tf) == CalendarPeriod::NONE;
+            }
+        }
+        if (!chart_series
             || security_input_precedes_range_start(state, calling_bar->timestamp)) {
             continue;
         }
@@ -312,7 +351,6 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         dispatch_pine_request(state, *calling_bar, true,
                               state.eval_complete_count - 1, true);
     }
-    const std::size_t missing = std::numeric_limits<std::size_t>::max();
     if (begin == missing || end == missing) return;
 
     security_calling_close_ms_ = aux_security_calling_close_ms();
