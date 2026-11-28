@@ -417,20 +417,20 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         // An empty request.security timeframe names the chart's timeframe:
         // the requested series is the chart's, one requested bar per chart
         // bar. Fed the chart's own bars, a passthrough of the input is that
-        // series and stays. Fed finer bars, a passthrough would evaluate the
-        // site on every one of them and each chart bar would read the last
-        // one inside it, so the site is served as the same request written
-        // with the chart's timeframe, by every rule below and after
-        // (aggregation, the chart's bars as its native feed, the range-start
-        // cut). request.security_lower_tf keeps its empty request: its
-        // lower-timeframe path refuses a timeframe that is not finer than
-        // the script's.
+        // series and stays. Fed finer bars, the site is served as the same
+        // request written with this run's chart timeframe, by every rule
+        // below and after. That holds for one run: the next validation first
+        // gives the site its empty registration back, so a host that registers
+        // once and runs again reads the new run's chart. request.security_lower_tf
+        // keeps its empty request (its path refuses a timeframe not finer than the script's).
+        if (pine.chart_tf_resolved) state.tf.clear();
+        pine.chart_tf_resolved = false;
         if (state.tf.empty() && intrabar_bars_supplied
             && !pine.lower_tf_array_requested) {
             state.tf = script_tf_;
+            pine.chart_tf_resolved = true;
         }
         if (state.tf.empty()) continue;
-
         // Deferred requests must also be checked before the emulation
         // predicate can parse their timeframe.
         const int requested_seconds =

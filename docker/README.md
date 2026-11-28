@@ -601,11 +601,22 @@ for both runners to agree.
   applies nothing: existing behaviour, report and fingerprint are unchanged.
   A library without `strategy_set_syminfo_metadata` fails with
   `strategy_library_incompatible`, as for `mincontract`.
-- Declaring this origin enables `security_range_start_na_warmup`:
-  `request.security` starts at the first whole bucket opening at or after
-  the origin, plain security expressions stay `na` until the first completed
-  higher-timeframe bar, and an EMA inside a `request.security` expression is
-  `na` for its first `length - 1` inputs and then SMA-seeded. It also
+- Declaring this origin enables `security_range_start_na_warmup`: every
+  `request.security` series starts at the first whole bucket opening at or
+  after the origin, plain security expressions stay `na` until the first
+  completed higher-timeframe bar, and an EMA inside a `request.security`
+  expression is `na` for its first `length - 1` inputs and then SMA-seeded.
+  An undeclared run is not without this everywhere. A request feed that
+  holds a bar before the run's first chart bar is taken as evidence that the
+  run is a window inside longer history. A request of the chart's timeframe
+  or a coarser one then starts at the first chart bar (a requested bar the
+  feed shows already in progress there is left out), and an EMA inside it
+  has the same warmup, counted in requested bars. Every other undeclared
+  request seeds its EMA from its first input: a run without a request feed,
+  a request feed that starts at or after the first chart bar, a request
+  finer than the chart, `request.security_lower_tf`, a request of another
+  symbol and a request whose timeframe changes from bar to bar. Declaring
+  the origin also
   switches the chart EMA warmup back on when a raw key had switched it off.
   The low-level raw keys remain available; a raw key set afterwards wins for
   its context.
