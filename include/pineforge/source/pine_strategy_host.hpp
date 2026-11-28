@@ -1630,6 +1630,7 @@ protected:
     // feed holds a bar before the first chart bar, a chart-timeframe or coarser
     // series takes the default cut below and security_ema_na_warmup's warm-up.
     bool security_range_start_na_warmup_ = false;
+    bool security_chart_only_range_ = false;  // the run declares a chart-only range window
     int64_t security_range_start_ms_ = 0;
     // The run's first chart bar (0 outside a run). Without the flag above
     // this is the default cut for every coarser-than-chart and chart-
