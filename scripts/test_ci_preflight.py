@@ -5198,7 +5198,8 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'selected-window-ownership-tests', 'report-outputs-key-tests', 'release-version-tests',
             'release-gate-tests', 'rerun-preempted-tests', 'prebuilt-bookworm-tests', 'prebuilt-glibc-tests',
             'run-failure-diff-tests', 'run-json-harness-tests', 'promote-guard-lookup-tests',
-            'docs-only-tests', 'design-inventory-tests', 'design-inventory',
+            'docs-only-tests', 'workflow-supply-chain-tests',
+            'design-inventory-tests', 'design-inventory',
             'detached-comments-tests', 'detached-comments', 'native-tempdir-tests',
             'dangling-comment-names-tests', 'doc-anchors-tests', 'doc-anchors',
             'doc-lint-tests', 'doc-lint', 'doc-reverts-tests', 'doc-reverts',
@@ -5220,8 +5221,10 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # the abi-pin-guard stage runs in the full and fast tiers.
             # expectation corrected: 74 -> 75 and 4 -> 5, because the
             # promote-guard-lookup-tests stage runs in the full and slow tiers.
-            self.assertEqual(len(expected) + 1, 75)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 69)
+            # expectation corrected: 75 -> 76, 69 -> 70 and 67 -> 68, because
+            # the workflow-supply-chain-tests stage runs in the full and fast tiers.
+            self.assertEqual(len(expected) + 1, 76)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 5)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5230,7 +5233,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 67)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 68)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):

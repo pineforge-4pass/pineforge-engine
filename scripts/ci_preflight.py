@@ -6442,6 +6442,11 @@ def check_commands(source: Path, output: Path | None = None,
         # change, and scripts/ci_docs_only.py's rule decides which that is.
         ('docs-only-tests',
          [sys.executable, str(source / 'scripts/test_ci_docs_only.py')]),
+        # Workflow supply chain: promote-baseline.yml's token scopes sit on its
+        # jobs, and no npm or pip install runs a package's install script in a
+        # job that already holds a credential.
+        ('workflow-supply-chain-tests',
+         [sys.executable, str(source / 'scripts/test_workflow_supply_chain.py')]),
         CheckCommand('design-inventory-tests',
                      [sys.executable, str(source / 'scripts/test_check_design_inventory.py')],
                      parallel=True),
