@@ -242,5 +242,46 @@ extern thread_local std::uint64_t lower_tf_index_lookups_for_test;
 extern thread_local bool force_lower_tf_index_lookup_for_test;
 #endif
 
+// The chart's native day partition around one requested evaluation of the
+// chart's own symbol. TradingView restarts a default-anchored ta.vwap inside
+// request.security(syminfo.tickerid, ...) where the chart's own ta.vwap
+// restarts: on the trade day of the chart's native daily bars, so a session a
+// holiday halted and the reopen after it are one day in both contexts. The
+// chart context reads that partition for the length of its publication
+// (scheduler_publish_source_bar); this is the same value for the length of a
+// requested evaluation, written the way internal::AmbientDayPartitionScope
+// writes it (the pump's block when it has one, the accessor otherwise) and
+// given back when the evaluation returns.
+// Nothing is written for a run without a partition, or for a site of another
+// symbol: both keep exactly the value in force, so the other symbol's day key
+// stays the nominal one whatever its clock.
+class RequestedDayPartitionScope {
+public:
+    RequestedDayPartitionScope(::pineforge::internal::RuntimeAmbient* block,
+                               const NativeDayPartition& chart, bool own_symbol) noexcept
+        : block_(block), active_(own_symbol && !chart.empty()),
+          prior_(active_ ? exchange(block, &chart) : nullptr) {}
+    ~RequestedDayPartitionScope() {
+        if (active_) exchange(block_, prior_);
+    }
+
+private:
+    // Not copyable: declared here and defined nowhere.
+    RequestedDayPartitionScope(const RequestedDayPartitionScope&);
+    RequestedDayPartitionScope& operator=(const RequestedDayPartitionScope&);
+
+    static const NativeDayPartition* exchange(::pineforge::internal::RuntimeAmbient* block,
+                                              const NativeDayPartition* value) noexcept {
+        if (block == nullptr) return ::pineforge::set_active_native_day_partition(value);
+        const NativeDayPartition* prior = block->day_partition;
+        block->day_partition = ::pineforge::internal::active_day_partition_value(value);
+        return prior;
+    }
+
+    ::pineforge::internal::RuntimeAmbient* block_;
+    bool active_;
+    const NativeDayPartition* prior_;
+};
+
 }  // namespace detail
 }  // namespace pineforge::source

@@ -2754,6 +2754,9 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     capture_security_timeframe_warnings(
         *this, security_input_tf_, security_eval_states_, pine_security_states_);
     security_first_chart_bar_ms_ = bars.empty() ? 0 : bars.front().timestamp;
+    // The chart's day partition first: the routing below reads it.
+    prepare_chart_day_partition(
+        bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
     if (declare_security_sites_to_kernel()) {
         // The kernel registers the declared sites after this callback returns
         // and prepares their feeds itself (begin_timeframe_subscriptions).
@@ -2761,8 +2764,6 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         security_next_input_ms_ = 0;
         security_calling_close_ms_ = 0;
         clear_historical_security_lookahead_projections();
-        prepare_chart_day_partition(
-            bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
         return;
     }
     init_security_eval_states_for_run(security_input_tf_);
@@ -2805,8 +2806,6 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
 #endif
     prepare_historical_security_lookahead_projections(
         bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()), input_tf_);
-    prepare_chart_day_partition(
-        bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
 }
 
 bool source::PineStrategyHost::security_sites_kernel_routed() const noexcept {
@@ -2879,6 +2878,10 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     if (stream_warmup_mode_ || scheduler_.bar_magnifier_enabled()) return false;
     if (security_range_start_na_warmup_ || historical_security_lookahead_projection_)
         return false;
+    // A run with a chart day partition keeps its sites on this host's own
+    // drive: the partition is in force while a site of the chart's own symbol
+    // runs (dispatch_pine_request), and the kernel's step opens no such scope.
+    if (!chart_day_partition_.empty()) return false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) return false;
 #endif
