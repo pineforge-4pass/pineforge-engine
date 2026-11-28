@@ -23,6 +23,7 @@ from typing import Callable, Mapping
 
 
 sys.dont_write_bytecode = True
+import check_corpus_source_hash  # noqa: E402
 from corpus_trades_identity import ALLOWED_EXTRA_COLUMNS  # noqa: E402
 
 
@@ -510,6 +511,7 @@ def _join_main(args: argparse.Namespace) -> int:
                              f"not {args.shards!r}") from problem
         for option, present in (("--shard", args.shard is not None),
                                 ("--records-only", args.records_only),
+                                ("--strict-source-hash", args.strict_source_hash),
                                 ("--work", args.work is not None),
                                 ("--subset", args.subset is not None)):
             if present:
@@ -780,6 +782,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shards", metavar="N",
                         help="Expected shard count for --join, a positive integer "
                              "without leading zeros.")
+    parser.add_argument("--strict-source-hash", action="store_true", default=False,
+                        help="Fail when a probe's recorded sourceArtifactHash differs from "
+                             "its strategy.pine (default: off; report mode).")
     joining = any(argument.split("=", 1)[0] in ("--join", "--shards")
                   for argument in (sys.argv[1:] if argv is None else argv))
     counts = dict(tapes=0, owned_entries=0, owned_hashes=0, lfs_pointers=0,
@@ -791,8 +796,11 @@ def main(argv: list[str] | None = None) -> int:
     error = False
     engine_commit = "unknown"
     build_started = None
+    source_hash_report = None
+    strict_source_hash = False
     try:
         args = parser.parse_args(argv)
+        strict_source_hash = bool(args.strict_source_hash)
         if args.join is not None or args.shards is not None:
             return _join_main(args)
         if args.shard is not None and args.records_only:
@@ -826,6 +834,12 @@ def main(argv: list[str] | None = None) -> int:
             counts.update(measured)
             pointers, counts["lfs_pointers"] = _lfs(corpus)
             findings.extend(pointers)
+            if probes:
+                source_hash_report = check_corpus_source_hash.inspect_corpus(corpus)
+                if strict_source_hash:
+                    findings.extend(
+                        check_corpus_source_hash.strict_findings(source_hash_report)
+                    )
         finally:
             if build_started is not None:
                 _time_line("census", build_started)
@@ -883,6 +897,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("COUNT " + " ".join(f"{name}={counts[name]}" for name in (
             "tapes", "owned_entries", "owned_hashes", "lfs_pointers", "feed", "tracked", "bound")))
+        if source_hash_report is not None:
+            print(check_corpus_source_hash.summary_line(
+                source_hash_report, strict=strict_source_hash
+            ))
     for finding in findings:
         print(f"FINDING {finding}")
     if clean:
