@@ -1,6 +1,6 @@
 # PineForge parity campaign — post-merge baseline promotion.
 #
-# Promotion runs in both product repos (the repo axis is auto-detected):
+# Install into BOTH product repos, unchanged (the repo axis is auto-detected):
 #   pineforge-engine/.github/workflows/promote-baseline.yml
 #   pineforge-codegen-oss/.github/workflows/promote-baseline.yml
 #
@@ -9,27 +9,56 @@
 # now on the base branch carries the gated PR head's TREE (a squash merge mints
 # a new commit; the strict up-to-date rule keeps its tree the head's), the gate
 # is green on that head, and `lab promote` finds the verdict that binds it:
-#   engine   pineforge/verify and pineforge/parity success on the PR head;
+#   engine   pineforge/verify and pineforge/parity success on the PR head (verify required in this product; the template's advisory rule (#375) is not applied here);
 #            lab promote adopts the pair the merge gate's parity verdict
 #            measured — the merged engine with the codegen the sweep measured
 #            (ruling R2, 2026-09-26), PASS or neutral alike
-#   codegen  required gate success and no failing current check-run on the PR
-#            head; lab promote needs a pr-gate PASS binding (baseline engine,
-#            merged codegen), exact head
-# An ineligible baseline exits green after the guard succeeds.
+#   codegen  the required `gate` context green (the trusted reporter's commit
+#            status, else the check-run) and no check-run on the PR head
+#            whose newest run (per app and name) failed; lab promote needs a pr-gate PASS binding (baseline
+#            engine, the PR head) and re-reads both trees from GitHub (the
+#            verdict records commits, not trees; GH_TOKEN below)
+# Otherwise the baseline stands. Exhausted empty PR lookups fail loudly.
+# A docs-only codegen receipt names no measured snapshot. lab promote refuses
+# it explicitly: the baseline stands, even when the required gate is green.
 #
-# It runs on hosted runners using MAIN's own copy at refs/heads/main.
-# The promotion identity's WIF condition pins job_workflow_ref to
+# It runs on a push to main, using MAIN's own copy at refs/heads/main. The
+# promotion identity's workload-identity condition pins job_workflow_ref to
 # `<repo>/.github/workflows/promote-baseline.yml@refs/heads/main` and the run
-# ref to refs/heads/main, with no event restriction
-# (terraform/gcp/github-wif.tf:133-134), so a push to main satisfies both gates.
-# The pushed SHA must resolve to exactly one merged PR with that merge commit
-# and base main; a non-empty answer with no match, or an ambiguous one, skips
-# promotion. An empty answer is looked up three times and then refused
-# (DEFERRED_NOT_FOUND), except for a release commit pushed as the only commit,
-# which skips; an answer with no page at all fails at once. A manual dispatch
-# must match the five fields of a PR merged into main. It checks out and runs
-# no PR code: it fetches the PR head's objects only to compare trees.
+# ref to refs/heads/main (terraform/gcp/github-wif.tf). The pushed SHA must
+# resolve to exactly one merged PR with that merge commit and base main.
+# A nonempty nonmatching result or ambiguity skips promotion. Empty results allow
+# three lookup attempts, 20 seconds apart, before failing; an answer with no page
+# at all fails at once. It checks out and runs no PR code:
+# it fetches the PR head's objects only to compare trees.
+#
+# A release commit has no pull request: each product's release.yml pushes it
+# with the org App's token. When all three lookups are empty and the push actor
+# is that App's bot, the run reads the pushed commit's parent and changed
+# files. It skips, green and without promoting, only when the push is that one
+# commit (its first parent is the commit main held before the push) and every
+# changed path belongs to this repository's release file set; the release_tag
+# route records that baseline.
+# The set is picked by the repo axis and is never the union of the two:
+#   engine   VERSION, docker/run_failure_codes_diff.json and a root-level
+#            CHANGELOG* file
+#   codegen  VERSION
+# Any other push actor, a push of more than one commit, any other changed
+# path, or a file list that cannot be read, fails as every other exhausted
+# lookup does.
+#
+# A manual dispatch is checked before it can promote. Its inputs must be well
+# formed: merge_commit and head_sha are 40 lowercase hex characters, pr_number
+# is a positive number, pr_url is exactly this repository's URL of that PR, and
+# merged_at is a UTC time in YYYY-MM-DDTHH:MM:SSZ form. The pull request API
+# must then show the same PR number, merged, with that merge commit, that head,
+# base main and that merge time, and the merge commit must list exactly that
+# one PR. Any mismatch refuses the run.
+#
+# The promote job holds one concurrency group, and a run in progress is never
+# cancelled: one promotion finishes before the next one starts. The lock is on
+# that job, not on the workflow, so a run queues only after its guard has
+# validated it: an invalid dispatch never queues.
 #
 # The plane is GCP: the
 # promotion reads the active baseline and the gate ledger from the Postgres
@@ -93,16 +122,13 @@ on:
         description: "UTC merge time in YYYY-MM-DDTHH:MM:SSZ form"
         required: true
 
-concurrency:
-  group: promote-baseline
-  cancel-in-progress: false
-
 permissions:
   contents: read
   # commits/{sha}/pulls needs pull-request read access for the repo-scoped
   # token, including when this unchanged workflow is installed in a private repo.
   pull-requests: read
-  # Both axes read commit statuses; the codegen axis also reads check-runs.
+  # The engine axis admits on pineforge/verify and pineforge/parity: verify required in this product; the template's advisory rule (#375) is not applied here.
+  # Read `statuses`; the codegen axis reads check-runs: `checks`.
   statuses: read
   checks: read
   # Workload identity federation mints the GCP credential from the job's own
@@ -149,26 +175,25 @@ jobs:
           [ "$REF" = refs/heads/main ] || fail "baseline promotion requires refs/heads/main"
           case "$EVENT_NAME" in
             workflow_dispatch)
-              for value in "$INPUT_MERGE_SHA" "$INPUT_HEAD_SHA" "$INPUT_PR_NUMBER" "$INPUT_PR_URL" "$INPUT_MERGED_AT"; do
-                [[ -n "${value//[[:space:]]/}" && "$value" != *$'\n'* && "$value" != *$'\r'* ]] || fail "empty or unreadable dispatch input"
-              done
-              [[ "$INPUT_MERGE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "merge_commit must be a full lowercase commit SHA"
-              [[ "$INPUT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "head_sha must be a full lowercase commit SHA"
-              [[ "$INPUT_PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || fail "pr_number must be a positive decimal integer"
-              [ "$INPUT_PR_URL" = "https://github.com/$REPO/pull/$INPUT_PR_NUMBER" ] || fail "pr_url must be the pull request URL in this repository"
-              [[ "$INPUT_MERGED_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail "merged_at must use YYYY-MM-DDTHH:MM:SSZ"
+              [[ "$INPUT_MERGE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+                fail "merge_commit must be exactly 40 lowercase hexadecimal characters"
+              [[ "$INPUT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+                fail "head_sha must be exactly 40 lowercase hexadecimal characters"
+              [[ "$INPUT_PR_NUMBER" =~ ^[1-9][0-9]*$ ]] ||
+                fail "pr_number must be a positive decimal integer"
+              expected_pr_url="https://github.com/$REPO/pull/$INPUT_PR_NUMBER"
+              [ "$INPUT_PR_URL" = "$expected_pr_url" ] ||
+                fail "pr_url must equal $expected_pr_url"
+              [[ "$INPUT_MERGED_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+                fail "merged_at must be an ISO-8601 UTC timestamp in YYYY-MM-DDTHH:MM:SSZ form"
               if ! dispatch_pr=$(gh api "repos/$REPO/pulls/$INPUT_PR_NUMBER"); then
                 fail "pr_number API lookup failed"
               fi
-              python3 - 3<<<"$dispatch_pr" <<'DISPATCH_PY'
+              [[ -n "${dispatch_pr//[[:space:]]/}" ]] ||
+                fail "pr_number API lookup returned an empty response"
+              if ! python3 - "$INPUT_PR_NUMBER" 3<<<"$dispatch_pr" <<'PY'
           import json
-          import os
-
-          def fail(reason):
-              print(f"::error title=authz::{reason}")
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                  summary.write(f"authz: REFUSED: {reason}\n")
-              raise SystemExit(1)
+          import sys
 
           def reject_constant(value):
               raise ValueError(f"invalid JSON constant: {value}")
@@ -176,26 +201,147 @@ jobs:
           try:
               with open(3, encoding="utf-8") as stream:
                   pr = json.load(stream, parse_constant=reject_constant)
-          except (OSError, ValueError, RecursionError):
-              fail("unreadable dispatch PR response")
+          except (OSError, RecursionError, ValueError):
+              raise SystemExit(1)
           number = pr.get("number") if isinstance(pr, dict) else None
-          if not (type(number) is int and str(number) == os.environ["INPUT_PR_NUMBER"]):
-              fail("pr_number does not match the PR API response")
-          base = pr.get("base")
-          if not (pr.get("state") == "closed" and pr.get("merged") is True
-                  and isinstance(base, dict) and base.get("ref") == "main"):
-              fail("dispatch PR is not merged into main")
-          head = pr.get("head")
-          fields = (
-              ("merge_commit", pr.get("merge_commit_sha"), "INPUT_MERGE_SHA"),
-              ("head_sha", head.get("sha") if isinstance(head, dict) else None, "INPUT_HEAD_SHA"),
-              ("pr_url", pr.get("html_url"), "INPUT_PR_URL"),
-              ("merged_at", pr.get("merged_at"), "INPUT_MERGED_AT"),
+          if not (type(number) is int and number == int(sys.argv[1])):
+              raise SystemExit(1)
+          PY
+              then
+                fail "pr_number does not match the PR API response"
+              fi
+              if ! python3 - 3<<<"$dispatch_pr" <<'PY'
+          import json
+
+          def reject_constant(value):
+              raise ValueError(f"invalid JSON constant: {value}")
+
+          try:
+              with open(3, encoding="utf-8") as stream:
+                  pr = json.load(stream, parse_constant=reject_constant)
+          except (OSError, RecursionError, ValueError):
+              raise SystemExit(1)
+          if not (isinstance(pr, dict) and pr.get("merged") is True):
+              raise SystemExit(1)
+          PY
+              then
+                fail "pr_number API record is not merged"
+              fi
+              if ! python3 - "$INPUT_MERGE_SHA" 3<<<"$dispatch_pr" <<'PY'
+          import json
+          import sys
+
+          def reject_constant(value):
+              raise ValueError(f"invalid JSON constant: {value}")
+
+          try:
+              with open(3, encoding="utf-8") as stream:
+                  pr = json.load(stream, parse_constant=reject_constant)
+          except (OSError, RecursionError, ValueError):
+              raise SystemExit(1)
+          if not (isinstance(pr, dict) and pr.get("merge_commit_sha") == sys.argv[1]):
+              raise SystemExit(1)
+          PY
+              then
+                fail "merge_commit does not match the PR merge_commit_sha"
+              fi
+              if ! python3 - "$INPUT_HEAD_SHA" 3<<<"$dispatch_pr" <<'PY'
+          import json
+          import sys
+
+          def reject_constant(value):
+              raise ValueError(f"invalid JSON constant: {value}")
+
+          try:
+              with open(3, encoding="utf-8") as stream:
+                  pr = json.load(stream, parse_constant=reject_constant)
+          except (OSError, RecursionError, ValueError):
+              raise SystemExit(1)
+          if not (
+              isinstance(pr, dict)
+              and isinstance(pr.get("head"), dict)
+              and pr["head"].get("sha") == sys.argv[1]
+          ):
+              raise SystemExit(1)
+          PY
+              then
+                fail "head_sha does not match the PR head.sha"
+              fi
+              if ! python3 - 3<<<"$dispatch_pr" <<'PY'
+          import json
+
+          def reject_constant(value):
+              raise ValueError(f"invalid JSON constant: {value}")
+
+          try:
+              with open(3, encoding="utf-8") as stream:
+                  pr = json.load(stream, parse_constant=reject_constant)
+          except (OSError, RecursionError, ValueError):
+              raise SystemExit(1)
+          if not (
+              isinstance(pr, dict)
+              and isinstance(pr.get("base"), dict)
+              and pr["base"].get("ref") == "main"
+          ):
+              raise SystemExit(1)
+          PY
+              then
+                fail "pr_number API record does not use base main"
+              fi
+              if ! python3 - "$INPUT_MERGED_AT" 3<<<"$dispatch_pr" <<'PY'
+          import json
+          import sys
+
+          def reject_constant(value):
+              raise ValueError(f"invalid JSON constant: {value}")
+
+          try:
+              with open(3, encoding="utf-8") as stream:
+                  pr = json.load(stream, parse_constant=reject_constant)
+          except (OSError, RecursionError, ValueError):
+              raise SystemExit(1)
+          if not (isinstance(pr, dict) and pr.get("merged_at") == sys.argv[1]):
+              raise SystemExit(1)
+          PY
+              then
+                fail "merged_at does not match the PR merged_at"
+              fi
+              if ! dispatch_pulls=$(gh api --paginate --slurp \
+                "repos/$REPO/commits/$INPUT_MERGE_SHA/pulls?per_page=100"); then
+                fail "merge_commit API lookup failed"
+              fi
+              [[ -n "${dispatch_pulls//[[:space:]]/}" ]] ||
+                fail "merge_commit API lookup returned an empty response"
+              if ! python3 - "$INPUT_PR_NUMBER" 3<<<"$dispatch_pulls" <<'PY'
+          import json
+          import sys
+
+          def reject_constant(value):
+              raise ValueError(f"invalid JSON constant: {value}")
+
+          try:
+              with open(3, encoding="utf-8") as stream:
+                  pages = json.load(stream, parse_constant=reject_constant)
+          except (OSError, RecursionError, ValueError):
+              raise SystemExit(1)
+          pulls = (
+              [pr for page in pages for pr in page]
+              if isinstance(pages, list) and all(isinstance(page, list) for page in pages)
+              else []
           )
-          for name, actual, input_name in fields:
-              if actual != os.environ[input_name]:
-                  fail(f"{name} does not match the merged PR")
-          DISPATCH_PY
+          if not (
+              isinstance(pages, list)
+              and all(isinstance(page, list) for page in pages)
+              and len(pulls) == 1
+              and isinstance(pulls[0], dict)
+              and type(pulls[0].get("number")) is int
+              and pulls[0].get("number") == int(sys.argv[1])
+          ):
+              raise SystemExit(1)
+          PY
+              then
+                fail "merge_commit must list exactly pull request $INPUT_PR_NUMBER"
+              fi
               printf '%s\n' "merge_sha=$INPUT_MERGE_SHA" "head_sha=$INPUT_HEAD_SHA" \
                 "pr_number=$INPUT_PR_NUMBER" "pr_url=$INPUT_PR_URL" \
                 "merged_at=$INPUT_MERGED_AT" "ok=true" >> "$GITHUB_OUTPUT"
@@ -338,10 +484,19 @@ jobs:
           import os
           import re
 
-          # The only paths a release commit changes: release.yml commits the
-          # first two, and a root-level CHANGELOG* is the third.
-          RELEASE_COMMIT_PATHS = re.compile(
+          # The only paths the engine's release commit changes: its release.yml
+          # commits the first two, and a root-level CHANGELOG* is the third.
+          ENGINE_RELEASE_PATHS = re.compile(
               r"VERSION|docker/run_failure_codes_diff\.json|CHANGELOG[^/]*")
+          # The only path the code generator's release commit changes: its
+          # release.yml commits VERSION alone.
+          CODEGEN_RELEASE_PATHS = re.compile(r"VERSION")
+          # One set per repository, never the union of the two. The axis rule is
+          # the "Determine repo axis" step's: a repository name containing
+          # `codegen` is the codegen axis, any other is the engine axis.
+          RELEASE_COMMIT_PATHS = (
+              CODEGEN_RELEASE_PATHS if "codegen" in os.environ["REPO"]
+              else ENGINE_RELEASE_PATHS)
           # The commit API lists at most 3000 file records: a list that long may
           # be cut. The limit counts records, never the path names they carry.
           FILE_LIST_LIMIT = 3000
@@ -465,6 +620,11 @@ jobs:
     if: ${{ needs.promote-guard.result == 'success' && needs.promote-guard.outputs.ok == 'true' }}
     runs-on: ubuntu-24.04
     environment: release-bot
+    # One promotion at a time, and a run in progress is never cancelled. The
+    # lock is on this job, so a run queues only after promote-guard passed it.
+    concurrency:
+      group: promote-baseline
+      cancel-in-progress: false
     steps:
       - name: Determine repo axis
         id: axis
@@ -533,10 +693,25 @@ jobs:
           else
             # A current gate status takes priority over the legacy gate
             # check-run. Evaluate only the latest check-run of each app/name.
+            # Every record is checked before any is read. A check-runs page
+            # must be an object with a numeric total_count and a check_runs
+            # list of objects, each with a numeric id, a string name, an app
+            # object with a numeric id, and a conclusion that is a string or
+            # null. Every page's total_count must equal the number of records
+            # over all pages. Anything else stops the step with no verdict.
             runs=$(gh api --paginate \
               "repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs?per_page=100")
             check_result=$(jq -ers '
-              if length == 0 or any(.[]; (.check_runs | type) != "array") then
+              def run_ok:
+                type == "object" and (.id | type) == "number" and (.name | type) == "string"
+                and (.app | type) == "object" and (.app.id | type) == "number"
+                and has("conclusion") and (.conclusion == null or (.conclusion | type) == "string");
+              def page_ok:
+                type == "object" and (.total_count | type) == "number"
+                and (.check_runs | type) == "array" and all(.check_runs[]; run_ok);
+              if length == 0 or (all(.[]; page_ok) | not)
+                 or (([.[].check_runs | length] | add) as $records
+                     | any(.[]; .total_count != $records)) then
                 error("invalid check-runs response")
               else
                 [.[].check_runs[]] | group_by([.app.id, .name]) | map(max_by(.id))
@@ -549,8 +724,13 @@ jobs:
             read -r gate bad <<< "$check_result"
             gate_statuses=$(gh api --paginate \
               "repos/${{ github.repository }}/commits/$HEAD_SHA/statuses?per_page=100")
+            # A statuses page must be a list of objects, each with a string
+            # context and a string state: a null record stops the step and is
+            # never read as an absent gate.
             gate_status=$(jq -ers '
-              if length == 0 or any(.[]; type != "array") then
+              def status_ok:
+                type == "object" and (.context | type) == "string" and (.state | type) == "string";
+              if length == 0 or (all(.[]; type == "array" and all(.[]; status_ok)) | not) then
                 error("invalid statuses response")
               else
                 [ .[][] | select(.context == "gate") ][0]
@@ -655,6 +835,10 @@ jobs:
           # No metadata server on a GitHub runner; mint GCS tokens from the
           # federated gcloud credential explicitly.
           PINEFORGE_GCP_TOKEN_CMD: gcloud auth print-access-token
+          # A codegen squash merge: lab promote reads the gated head's and the
+          # merge commit's trees from GitHub itself (gh api …/git/commits/<sha>)
+          # with the job's own read-only token.
+          GH_TOKEN: ${{ github.token }}
           MERGE_SHA: ${{ needs.promote-guard.outputs.merge_sha }}
           HEAD_SHA: ${{ needs.promote-guard.outputs.head_sha }}
           MERGE_TREE: ${{ steps.exacttree.outputs.merge_tree }}
@@ -674,9 +858,10 @@ jobs:
           set -e
           # Exit 2 is `refuse`: no verdict binds this merge as a single-axis
           # advance -- a cross-cutting engine+codegen change (gated as a composite
-          # the single axis cannot complete), an ungated merge, a squash-merged
-          # codegen PR (exact head only there), or an engine merge the diff rule
-          # cleared (nothing measured). Defer green, do not fail CI; a cross-cutting pair is promoted by
+          # the single axis cannot complete), an ungated merge, a codegen merge
+          # gated only neutral (lab promote takes a pr-gate PASS), a merge tree
+          # GitHub does not show as the gated head's, or an engine merge the
+          # diff rule cleared (nothing measured). Defer green, do not fail CI; a cross-cutting pair is promoted by
           # hand with `lab promote --composite` once both repos merge (see the
           # baseline-promote skill). Any other non-zero is a real error.
           if [ "$code" = "2" ]; then
