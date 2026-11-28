@@ -812,9 +812,12 @@ jobs:
         if: steps.ci.outputs.green == 'true'
         run: |
           set -euo pipefail
-          curl -fsSLo /tmp/cloud-sql-proxy \
+          proxy_tmp=$(mktemp "${RUNNER_TEMP:-/tmp}/cloud-sql-proxy.XXXXXX")
+          curl -fsSLo "$proxy_tmp" \
             https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.14.1/cloud-sql-proxy.linux.amd64
-          chmod +x /tmp/cloud-sql-proxy
+          echo "e48115261929445f468ae7ae86be199781bafda56837c9f33644892df8d46997  ${proxy_tmp}" | sha256sum -c -
+          chmod +x "$proxy_tmp"
+          mv -f "$proxy_tmp" /tmp/cloud-sql-proxy
           if ( : </dev/tcp/127.0.0.1/5433 ) 2>/dev/null; then
             echo "cloud-sql-proxy port 5433 is already in use" >&2
             exit 1
