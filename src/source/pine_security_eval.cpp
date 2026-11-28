@@ -2283,13 +2283,17 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 // Whether a ta.ema inside this evaluator's request.security expression warms
 // up as TradingView's built-in does: na for its first length - 1 requested
 // bars, then their simple average, then the recursion. True under
-// security_range_start_na_warmup_, and for every evaluator whose requested
-// series the default cut of security_input_precedes_range_start starts at the
-// run's first chart bar (security_first_chart_bar_ms_): a request feed is
-// attached and the requested timeframe is the chart's or coarser. No bar
-// precedes the first bar of such a series, so no earlier value can have
-// seeded its EMA. Every other evaluator keeps the seed from its first
-// requested value.
+// security_range_start_na_warmup_. Otherwise it follows the default cut of
+// security_input_precedes_range_start, by its gates and by its evidence: a
+// request feed is attached, the requested timeframe is the chart's or
+// coarser, and the request feed holds a bar before the run's first chart bar
+// (security_first_chart_bar_ms_). That bar is what tells the cut that the run
+// is a window inside longer history. The requested series then starts at the
+// first chart bar, no bar precedes its first one, and no earlier value can
+// have seeded its EMA. A request feed that starts at or after the first chart
+// bar is no such evidence: the cut keeps every requested bar, and the EMA
+// keeps the seed from its first requested value, as every other evaluator's
+// does.
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
     if (security_range_start_na_warmup_) return true;
@@ -2302,7 +2306,11 @@ bool source::PineStrategyHost::security_ema_na_warmup(
         return false;
     }
     const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
-    return requested_seconds == -1 || requested_seconds >= script_tf_seconds_;
+    // The cut asks whether the feed traded since one bucket's nominal open.
+    // This asks it of the whole feed: did it trade before the first chart bar?
+    return (requested_seconds == -1 || requested_seconds >= script_tf_seconds_)
+        && aux_security_traded_between(std::numeric_limits<int64_t>::min(),
+                                       security_first_chart_bar_ms_);
 #else
     return false;
 #endif
