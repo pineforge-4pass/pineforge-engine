@@ -1,18 +1,31 @@
 // An empty request.security timeframe with lookahead on reads the chart's own
 // series when the request is fed bars finer than the chart.
 //
-// Target (one): the bars a plain request.security site with its lookahead
-// argument on is evaluated on, and the requested bar each chart bar's script
-// body reads, when the site's timeframe is the empty string at run time and
-// the host feeds requests from a 1-minute feed beside a 15-minute chart: the
-// same bars as with the lookahead off.
+// Target (one): what a plain request.security site with its lookahead
+// argument on reads on each chart bar, when the site's timeframe is the empty
+// string at run time and the host feeds requests from a 1-minute feed beside
+// a 15-minute chart: that chart bar itself, exactly as the same site with the
+// chart's timeframe written out.
 //
 // In Pine an empty request timeframe names the chart's timeframe, whatever
 // the lookahead: the requested series is the chart's, one requested bar per
 // chart bar, and on a chart bar the requested bar of the chart's own
 // timeframe is that chart bar. The adapter's rule for the empty timeframe
 // does not ask for the lookahead, so a site with lookahead on must take it
-// exactly as a site with lookahead off does.
+// as the same site with the chart's timeframe written out does.
+//
+// How often the site is evaluated is not part of that. With lookahead on the
+// adapter evaluates a request on every bar of the request feed, on the
+// requested bar as it stands so far, and the last feed bar of a requested bar
+// carries the completed bar. A requested bar of fifteen 1-minute bars is
+// evaluated fifteen times: fourteen times in progress, once completed. State
+// inside the request starts over on each evaluation after a bar's first, so
+// it advances once per requested bar; that is stated by its values in
+// tests/test_requested_state_lookahead_on.cpp. An earlier form of this row
+// asked for one evaluation per chart bar. A lookahead-off site has that; this
+// one never had it, and nothing a script reads depends on it. The counts
+// below are the control: which evaluations a requested bar gets, and that
+// exactly one of them, the last, carries the completed bar.
 //
 // The run is the source host on a 15-minute chart with a 1-minute request
 // feed attached and one site: request.security(syminfo.tickerid, tf,
@@ -35,8 +48,12 @@
 //
 // Each run ends with
 //   summary tape=<name> spelling=<empty|15> chart_bars=.. evaluations=..
-//           evaluated_once=.. reads_own_bar=.. first_other_bar=..
-//           first_other_label_offset_ms=..
+//           per_input=.. completed_once=.. reads_own_bar=..
+//           first_other_bar=.. first_other_label_offset_ms=..
+// per_input counts chart bars the site was evaluated on once per bar of the
+// request feed; completed_once counts chart bars with exactly one completed
+// evaluation, their last; reads_own_bar counts chart bars whose body read
+// that chart bar itself.
 
 #include <pineforge/pineforge.h>
 #include <pineforge/bar.hpp>
@@ -237,9 +254,11 @@ Record run_case(const Tape& tape, bool chart_timeframe_written) {
     CHECK(where, host.other_sites == 0);
     CHECK(where, host.reads.size() == bars);
 
-    // Evaluations per chart bar, and whether every one of them was complete.
+    // Evaluations per chart bar: how many, how many of them carried a
+    // completed bar, and whether the last one did.
     std::vector<int> per_bar(bars, 0);
-    std::vector<int> partial(bars, 0);
+    std::vector<int> completed(bars, 0);
+    std::vector<int> last_completed(bars, 0);
     for (const LookaheadOnHost::Evaluation& evaluation : host.evaluations) {
         if (evaluation.chart_index < 0
             || evaluation.chart_index >= static_cast<long long>(bars)) {
@@ -247,14 +266,17 @@ Record run_case(const Tape& tape, bool chart_timeframe_written) {
         }
         const std::size_t i = static_cast<std::size_t>(evaluation.chart_index);
         ++per_bar[i];
-        if (!evaluation.complete) ++partial[i];
+        if (evaluation.complete) ++completed[i];
+        last_completed[i] = evaluation.complete ? 1 : 0;
     }
-    std::size_t evaluated_once = 0;
+    std::size_t per_input = 0;
+    std::size_t completed_once = 0;
     std::size_t reads_own_bar = 0;
     long long first_other_bar = -1;
     long long first_other_label_offset_ms = 0;
     for (std::size_t i = 0; i < bars; ++i) {
-        if (per_bar[i] == 1 && partial[i] == 0) ++evaluated_once;
+        if (per_bar[i] == kMinutesPerChartBar) ++per_input;
+        if (completed[i] == 1 && last_completed[i] == 1) ++completed_once;
         const bool own = i < host.reads.size() && host.reads[i].any
             && same_bar(host.reads[i].bar, tape.chart[i]);
         if (own) {
@@ -268,15 +290,17 @@ Record run_case(const Tape& tape, bool chart_timeframe_written) {
         }
     }
     std::printf("summary tape=%s spelling=%s chart_bars=%zu evaluations=%zu "
-                "evaluated_once=%zu reads_own_bar=%zu first_other_bar=%lld "
+                "per_input=%zu completed_once=%zu reads_own_bar=%zu first_other_bar=%lld "
                 "first_other_label_offset_ms=%lld\n", tape.name, spelling, bars,
-                host.evaluations.size(), evaluated_once, reads_own_bar, first_other_bar,
-                first_other_label_offset_ms);
+                host.evaluations.size(), per_input, completed_once, reads_own_bar,
+                first_other_bar, first_other_label_offset_ms);
 
-    // One requested bar per chart bar: the site is evaluated once on every
-    // chart bar, with that bar completed, and never in between.
-    CHECK(where, host.evaluations.size() == bars);
-    CHECK(where, evaluated_once == bars);
+    // The control of the counts. With lookahead on the site is evaluated on
+    // every bar of the request feed, fifteen times on each chart bar, and
+    // each chart bar's requested bar is completed once, by the last of them.
+    CHECK(where, host.evaluations.size() == tape.minutes.size());
+    CHECK(where, per_input == bars);
+    CHECK(where, completed_once == bars);
     // The requested series is the chart's: every chart bar's body reads that
     // chart bar itself, by its open time and its five values.
     CHECK(where, reads_own_bar == bars);
