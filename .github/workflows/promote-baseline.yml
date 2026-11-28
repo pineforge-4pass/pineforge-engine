@@ -122,18 +122,9 @@ on:
         description: "UTC merge time in YYYY-MM-DDTHH:MM:SSZ form"
         required: true
 
-permissions:
-  contents: read
-  # commits/{sha}/pulls needs pull-request read access for the repo-scoped
-  # token, including when this unchanged workflow is installed in a private repo.
-  pull-requests: read
-  # The engine axis admits on pineforge/verify and pineforge/parity: verify required in this product; the template's advisory rule (#375) is not applied here.
-  # Read `statuses`; the codegen axis reads check-runs: `checks`.
-  statuses: read
-  checks: read
-  # Workload identity federation mints the GCP credential from the job's own
-  # OIDC token; nothing here can promote without this repo's identity.
-  id-token: write
+# No grant at the workflow level: each job below declares its own, so a job
+# added to this file starts with no token scope and no OIDC grant.
+permissions: {}
 
 jobs:
   promote-guard:
@@ -620,6 +611,20 @@ jobs:
     if: ${{ needs.promote-guard.result == 'success' && needs.promote-guard.outputs.ok == 'true' }}
     runs-on: ubuntu-24.04
     environment: release-bot
+    # This job's own grants, and the only OIDC grant in this file. The reads:
+    # contents for the checkout, the PR head's objects and the trees lab
+    # promote compares; pull-requests for the PR record in a private
+    # repository; statuses and checks for the gate verdicts on the PR head
+    # (the engine axis admits on pineforge/verify and pineforge/parity, the
+    # codegen axis reads check-runs). The OIDC token is what workload identity
+    # federation exchanges for the GCP credential: nothing can promote without
+    # this repo's identity, and no other job can ask for that token.
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+      checks: read
+      id-token: write
     # One promotion at a time, and a run in progress is never cancelled. The
     # lock is on this job, so a run queues only after promote-guard passed it.
     concurrency:
@@ -784,8 +789,10 @@ jobs:
 
       - name: Install campaign dependencies
         if: steps.ci.outputs.green == 'true'
-        # Install before the auth action creates its GCP credentials.
-        run: npm ci --prefix .workflow/campaign
+        # Install before the auth action creates its GCP credentials. The job
+        # token the first checkout keeps and the App token minted above exist
+        # by now, so the install runs no dependency's install script.
+        run: npm ci --ignore-scripts --prefix .workflow/campaign
 
       - name: Authenticate to GCP
         if: steps.ci.outputs.green == 'true'
