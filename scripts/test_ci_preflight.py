@@ -2708,7 +2708,7 @@ class LightGkeRunnerPolicy(unittest.TestCase):
                               'on a pinned verification job')
         self.assertNotIn(credential_finding, ci_preflight.runner_findings(workflows))
         self.assertEqual(ci_preflight.runner_findings(workflows), [])
-        permission = '    permissions:\n      pull-requests: read\n'
+        permission = '    permissions:\n      contents: read\n      pull-requests: read\n'
         for replacement in ('', '    permissions: write-all\n',
                             '    permissions:\n      id-token: write\n'):
             changed = in_job(workflows[name], job, permission, replacement)
@@ -3405,7 +3405,9 @@ class PostFleetRunnerPolicy(unittest.TestCase):
         # expectation corrected: 2177 -> 2188, because the baseline promotion guard extends the CI guide.
         # expectation corrected: 2188 -> 2204, because the stamp guard section
         # for the C ABI and the engine layout adds sixteen lines to docs/ci.md.
-        self.assertEqual(len(docs.splitlines()), 2204)
+        # expectation corrected: 2204 -> 2211, because the promotion guard's lookup retry and
+        # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
+        self.assertEqual(len(docs.splitlines()), 2211)
         # The test-owned job catalog defines the protected label inventory.
         tables = re.findall(
             r"^\| Workflow \| Events/callers \| Inline jobs' `runs-on` \|\n"
@@ -5195,7 +5197,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'corpus-admission-variant-tests', 'report-schema-key-tests',
             'selected-window-ownership-tests', 'report-outputs-key-tests', 'release-version-tests',
             'release-gate-tests', 'rerun-preempted-tests', 'prebuilt-bookworm-tests', 'prebuilt-glibc-tests',
-            'run-failure-diff-tests', 'run-json-harness-tests',
+            'run-failure-diff-tests', 'run-json-harness-tests', 'promote-guard-lookup-tests',
             'docs-only-tests', 'design-inventory-tests', 'design-inventory',
             'detached-comments-tests', 'detached-comments', 'native-tempdir-tests',
             'dangling-comment-names-tests', 'doc-anchors-tests', 'doc-anchors',
@@ -5216,9 +5218,11 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # because both added-text stages run in the full and reduced tiers.
             # expectation corrected: 73 -> 74, 68 -> 69 and 66 -> 67, because
             # the abi-pin-guard stage runs in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 74)
+            # expectation corrected: 74 -> 75 and 4 -> 5, because the
+            # promote-guard-lookup-tests stage runs in the full and slow tiers.
+            self.assertEqual(len(expected) + 1, 75)
             self.assertEqual(len(check_commands(ROOT, tier='fast')), 69)
-            self.assertEqual(len(check_commands(ROOT, tier='slow')), 4)
+            self.assertEqual(len(check_commands(ROOT, tier='slow')), 5)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
             with mock.patch.object(ci_preflight.sys, 'platform', platform):
@@ -5913,7 +5917,9 @@ class PreflightFailures(unittest.TestCase):
         # expectation corrected: 2177 -> 2188, because the baseline promotion guard extends the CI guide.
         # expectation corrected: 2188 -> 2204, because the stamp guard section
         # for the C ABI and the engine layout adds sixteen lines to docs/ci.md.
-        self.assertEqual(len(text.splitlines()), 2204)
+        # expectation corrected: 2204 -> 2211, because the promotion guard's lookup retry and
+        # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
+        self.assertEqual(len(text.splitlines()), 2211)
         slices = tuple(name for name in EXPECTED_PR_SLOW_ROWS
                        if name.startswith('test_ci_verify_slice_'))
         self.assertTrue(slices, 'verifier slice inventory must not be empty')
@@ -6116,9 +6122,14 @@ class PreflightFailures(unittest.TestCase):
         )
         for name, statuses, runs, green in cases:
             with self.subTest(codegen_gate=name):
+                # expectation corrected: a check-runs page of its records alone ->
+                # each page also carries total_count, the number of records over
+                # all pages, because the gate now checks every page and record
+                # before it reads any and refuses a page without that count.
+                total = sum(len(page) for page in runs)
                 result, output, lookup = self.promotion_head_gate_result(
                     statuses, workflow=sources[2], axis='codegen',
-                    check_pages=[{'check_runs': page} for page in runs])
+                    check_pages=[{'total_count': total, 'check_runs': page} for page in runs])
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(output, f'green={str(green).lower()}\n')
                 prefix = 'api --paginate repos/owner/engine/commits/' + 'a' * 40
@@ -6186,13 +6197,45 @@ class PreflightFailures(unittest.TestCase):
                 self.assertNotEqual(changed[2], original[2])
                 self.assertEqual(ci_workflow_findings(*changed), [])
 
-    def test_promotion_guard_rejects_added_contents_read_permission(self):
+    def test_promotion_guard_permissions_are_exactly_the_two_reads(self):
+        # expectation corrected: a guard granting `contents: read` next to
+        # `pull-requests: read` refused -> required, because the guard now reads
+        # the pushed commit's parent and file list, which a private repository
+        # serves only with that grant.
         finding = 'baseline promotion must start with the pinned read-only promote-guard'
-        findings = self.mutated_file_findings(
-            2, 'promote-guard',
-            '    permissions:\n      pull-requests: read\n',
-            '    permissions:\n      contents: read\n      pull-requests: read\n')
-        self.assertIn(finding, findings)
+        granted = '    permissions:\n      contents: read\n      pull-requests: read\n'
+        comment = '    # a private repo needs both grants for them. No secrets or OIDC here.\n'
+        original = self.ci_sources()
+        self.assertEqual(
+            ci_preflight._job_values(_jobs(original[2])['promote-guard'], 'permissions'),
+            ['contents: read pull-requests: read'])
+        self.assertEqual(ci_preflight.PROMOTE_GUARD.count(granted), 1)
+        self.assertEqual(ci_preflight.PROMOTE_GUARD.count(comment), 1)
+
+        def findings_with_the_same_edit_in_the_pin(before, after):
+            """Only the permissions control can refuse an edit the pin carries too."""
+            changed = original.copy()
+            changed[2] = in_job(changed[2], 'promote-guard', before, after)
+            self.assertNotEqual(changed[2], original[2])
+            pinned = ci_preflight.PROMOTE_GUARD.replace(before, after)
+            self.assertEqual('  promote-guard:' + _jobs(changed[2])['promote-guard'], pinned)
+            with mock.patch.object(ci_preflight, 'PROMOTE_GUARD', pinned):
+                return ci_workflow_findings(*changed)
+
+        # The pin follows an edit made to both copies: a changed comment passes.
+        self.assertNotIn(finding, findings_with_the_same_edit_in_the_pin(
+            comment, '    # a private repo needs both grants for them.\n'))
+        for name, block in (
+                ('contents write', '    permissions:\n      contents: write\n      pull-requests: read\n'),
+                ('pull-requests write', '    permissions:\n      contents: read\n      pull-requests: write\n'),
+                ('one more write scope', granted + '      statuses: write\n'),
+                ('one more read scope', granted + '      statuses: read\n'),
+                ('pull-requests read alone', '    permissions:\n      pull-requests: read\n'),
+                ('contents read alone', '    permissions:\n      contents: read\n'),
+                ('the other order', '    permissions:\n      pull-requests: read\n      contents: read\n')):
+            with self.subTest(permissions=name):
+                self.assertIn(finding, findings_with_the_same_edit_in_the_pin(granted, block))
+                self.assertIn(finding, self.mutated_file_findings(2, 'promote-guard', granted, block))
 
     def test_promotion_guard_rejects_missing_pull_requests_read_permission(self):
         finding = 'baseline promotion must start with the pinned read-only promote-guard'
@@ -6204,8 +6247,11 @@ class PreflightFailures(unittest.TestCase):
         original = self.ci_sources()
         self.assertEqual(ci_workflow_findings(*original), [])
         jobs = _jobs(original[2])
+        # expectation corrected: ['pull-requests: read'] ->
+        # ['contents: read pull-requests: read'], because the guard also reads
+        # the pushed commit's parent and file list.
         self.assertEqual(ci_preflight._job_values(jobs['promote-guard'], 'permissions'),
-                         ['pull-requests: read'])
+                         ['contents: read pull-requests: read'])
         for forbidden in ('secrets.', 'checkout', 'id-token'):
             self.assertNotIn(forbidden, jobs['promote-guard'])
         self.assertEqual(ci_preflight._job_values(jobs['promote'], 'needs'), ['[promote-guard]'])
@@ -6224,7 +6270,7 @@ class PreflightFailures(unittest.TestCase):
                          '--jq .permission 2>/dev/null || echo none)\n')
         default = ('            *) fail "event $EVENT does not run baseline promotion '
                    '(only push and workflow_dispatch are allowed)" ;;\n')
-        permissions = '    permissions:\n      pull-requests: read\n'
+        permissions = '    permissions:\n      contents: read\n      pull-requests: read\n'
         mutations = [
             ('promote-guard', run_block, '        run: |\n          exit 0\n', guard_finding),
             ('promote-guard', fail, '          fail() { :; }\n', guard_finding),
@@ -6725,7 +6771,14 @@ exit "$lookup_exit"
         finding = 'baseline promotion must start with the pinned read-only promote-guard'
         for before, after in (
                 ('          [ "$REF" = refs/heads/main ] || fail "baseline promotion requires refs/heads/main"\n', ''),
-                ('[[ -n "${value//[[:space:]]/}" && "$value" != *$\'\\n\'* && "$value" != *$\'\\r\'* ]]',
+                # expectation corrected: the shared blank-input test -> the five
+                # format checks, because each dispatch input now has its own check
+                # and that loop is gone.
+                ('[[ "$INPUT_MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]', 'true'),
+                ('[[ "$INPUT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]', 'true'),
+                ('[[ "$INPUT_PR_NUMBER" =~ ^[1-9][0-9]*$ ]]', 'true'),
+                ('[ "$INPUT_PR_URL" = "$expected_pr_url" ]', 'true'),
+                ('[[ "$INPUT_MERGED_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]',
                  'true'),
                 ('except (ValueError, RecursionError):', 'except ValueError:'),
                 ('or any(ord(char) < 32 for char in obj)', 'or False'),
@@ -7007,7 +7060,8 @@ exit "$lookup_exit"
         # Expectations are independent of SLOW_PREFLIGHT_STAGES: losing a
         # classification must not also remove its control.
         slow_names = {'verifier-tests', 'kernel-residuals-tests',
-                      'unittest-shards-tests', 'run-json-harness-tests'}
+                      'unittest-shards-tests', 'run-json-harness-tests',
+                      'promote-guard-lookup-tests'}
         for event in ('pull_request', 'push', 'schedule', 'workflow_dispatch'):
             for answer in ('false', 'true', ''):
                 with self.subTest(event=event, answer=answer):
@@ -8979,19 +9033,98 @@ finally:
                 findings = self.mutated_file_findings(
                     2, None, '    branches: [main]\n', replacement)
                 self.assertIn(branch_finding, findings)
-        concurrency = ('concurrency:\n  group: promote-baseline\n'
-                       '  cancel-in-progress: false\n')
+        # expectation corrected: the lock's lines at the workflow's depth -> the
+        # same lines at the promote job's depth, because the lock moved from the
+        # workflow to the promote job. The row that took the whole lock away and
+        # the row that made it cancel a run in progress are the named rows
+        # below, each with the same mutation and the same finding.
         for before, after in (
-                (concurrency, ''),
-                ('  group: promote-baseline\n', '  group: promote-${{ github.sha }}\n'),
-                ('  cancel-in-progress: false\n', '  cancel-in-progress: true\n'),
-                ('  cancel-in-progress: false\n', ''),
+                ('      group: promote-baseline\n', '      group: promote-${{ github.sha }}\n'),
+                ('      cancel-in-progress: false\n', ''),
+                # A second lock key on the promote job, next to the required one.
                 ('    steps:\n', '    concurrency: other-group\n    steps:\n')):
             with self.subTest(concurrency=after):
-                job = 'promote' if before == '    steps:\n' else None
-                findings = self.mutated_file_findings(2, job, before, after)
-                self.assertIn('baseline promotion must queue in group promote-baseline '
-                              'without cancellation', findings)
+                findings = self.mutated_file_findings(2, 'promote', before, after)
+                self.assertIn(self.PROMOTE_LOCK_FINDING, findings)
+
+    # The promote job's lock as the shipped workflow carries it, the value the
+    # control reads from it, and the same lock in its old place: on the workflow.
+    PROMOTE_LOCK = ('    concurrency:\n      group: promote-baseline\n'
+                    '      cancel-in-progress: false\n')
+    PROMOTE_LOCK_VALUE = 'group: promote-baseline cancel-in-progress: false'
+    WORKFLOW_LOCK = 'concurrency:\n  group: promote-baseline\n  cancel-in-progress: false\n'
+    PROMOTE_LOCK_FINDING = ('baseline promotion must queue in group promote-baseline '
+                            'without cancellation')
+
+    @staticmethod
+    def with_workflow_lock(promote, lock):
+        """`promote` with `lock` on the workflow, ahead of its permissions."""
+        if '\n' + lock in promote:
+            return promote
+        return promote.replace('\npermissions:\n', '\n' + lock + '\npermissions:\n', 1)
+
+    def test_baseline_promotion_lock_refuses_the_workflow_level_form(self):
+        original, others = self.ci_sources(), self.other_sources()
+        shipped = original[2]
+        for name, promote, on_workflow, on_promote_job in (
+                # The old form: the lock on the workflow, none on the promote job.
+                ('the lock on the workflow alone',
+                 self.with_workflow_lock(shipped.replace(self.PROMOTE_LOCK, ''), self.WORKFLOW_LOCK),
+                 [self.PROMOTE_LOCK_VALUE], []),
+                # The promote job keeps its own lock: only the workflow's is refused.
+                ('the same lock on the workflow and on the promote job',
+                 self.with_workflow_lock(shipped, self.WORKFLOW_LOCK),
+                 [self.PROMOTE_LOCK_VALUE], [self.PROMOTE_LOCK_VALUE]),
+                ('the short form on the workflow, next to the promote job\'s lock',
+                 self.with_workflow_lock(shipped, 'concurrency: promote-baseline\n'),
+                 ['promote-baseline'], [self.PROMOTE_LOCK_VALUE])):
+            with self.subTest(workflow_level=name):
+                self.assertEqual(ci_preflight._job_values(promote, 'concurrency'), on_workflow)
+                self.assertEqual(ci_preflight._job_values(_jobs(promote)['promote'], 'concurrency'),
+                                 on_promote_job)
+                changed = original.copy()
+                changed[2] = promote
+                self.assertIn(self.PROMOTE_LOCK_FINDING,
+                              ci_workflow_findings(*changed, others=others))
+
+    def test_baseline_promotion_lock_refuses_a_promote_job_without_it(self):
+        # The shipped lock taken off the promote job: no lock is left anywhere.
+        findings = self.mutated_file_findings(2, 'promote', self.PROMOTE_LOCK, '')
+        self.assertIn(self.PROMOTE_LOCK_FINDING, findings)
+
+    def test_baseline_promotion_lock_refuses_cancelling_a_run_in_progress(self):
+        findings = self.mutated_file_findings(
+            2, 'promote', '      cancel-in-progress: false\n', '      cancel-in-progress: true\n')
+        self.assertIn(self.PROMOTE_LOCK_FINDING, findings)
+
+    def test_baseline_promotion_lock_refuses_a_lock_on_promote_guard(self):
+        original, others = self.ci_sources(), self.other_sources()
+        pin_finding = 'baseline promotion must start with the pinned read-only promote-guard'
+        anchor = '    steps:\n'
+        for name, lock in (('the promote job\'s own lock', self.PROMOTE_LOCK),
+                           ('the short form', '    concurrency: promote-guard\n')):
+            with self.subTest(guard_lock=name):
+                changed = original.copy()
+                changed[2] = in_job(changed[2], 'promote-guard', anchor, lock + anchor)
+                # The pin carries the same edit, so only the lock control can refuse it.
+                pinned = ci_preflight.PROMOTE_GUARD.replace(anchor, lock + anchor, 1)
+                self.assertEqual('  promote-guard:' + _jobs(changed[2])['promote-guard'], pinned)
+                with mock.patch.object(ci_preflight, 'PROMOTE_GUARD', pinned):
+                    findings = ci_workflow_findings(*changed, others=others)
+                self.assertNotIn(pin_finding, findings)
+                self.assertIn(self.PROMOTE_LOCK_FINDING, findings)
+
+    def test_baseline_promotion_lock_accepts_the_shipped_form(self):
+        original, others = self.ci_sources(), self.other_sources()
+        jobs = _jobs(original[2])
+        # The shipped workflow holds exactly one lock, on the promote job.
+        self.assertEqual(ci_preflight._job_values(jobs['promote'], 'concurrency'),
+                         [self.PROMOTE_LOCK_VALUE])
+        self.assertEqual(jobs['promote'].count(self.PROMOTE_LOCK), 1)
+        self.assertEqual(ci_preflight._job_values(jobs['promote-guard'], 'concurrency'), [])
+        self.assertEqual(ci_preflight._job_values(original[2], 'concurrency'), [])
+        self.assertNotIn(self.PROMOTE_LOCK_FINDING,
+                         ci_workflow_findings(*original, others=others))
 
     def test_baseline_promotion_keeps_resolution_and_guards_before_credentials(self):
         for before, after in (
@@ -9047,6 +9180,19 @@ finally:
             '"$HEAD_SHA:refs/remotes/origin/pr-head"')
         self.assertIn('baseline promotion must admit a squash merge by tree equality only', findings)
 
+    def test_baseline_promotion_requires_each_paged_read_by_its_own_call(self):
+        # One paged read cannot stand in for another: taking the paging off any
+        # one of the guard's three reads is the resolution finding.
+        for name, before in (
+                ('dispatch merge-commit PR list', 'dispatch_pulls=$(gh api --paginate --slurp'),
+                ('push PR-association lookup', ' pulls=$(gh api --paginate --slurp'),
+                ('release-commit file list', 'commit=$(gh api --paginate --slurp')):
+            with self.subTest(paged_read=name):
+                findings = self.mutated_file_findings(
+                    2, 'promote-guard', before, before.replace(' --paginate --slurp', ''))
+                self.assertIn('baseline promotion must resolve the pushed SHA or dispatch '
+                              'inputs without a PR payload', findings)
+
     def test_baseline_promotion_pins_python_selection_and_unique_match(self):
         for before, after in (
                 ('python3 - 3<<<"$pulls" <<\'PY\'', "python3 - <<'PY'"),
@@ -9058,7 +9204,9 @@ finally:
                 ('if pr.get("state") == "closed"', 'if True'),
                 ('and pr.get("merged_at") is not None', 'and True'),
                 ('and pr.get("merge_commit_sha") == sha', 'and True'),
-                ('and isinstance(pr.get("base"), dict)', 'and True'),
+                # The push selection's own line, by its depth: the dispatch check
+                # above it carries the same words at another depth.
+                (' ' * 21 + 'and isinstance(pr.get("base"), dict)', ' ' * 21 + 'and True'),
                 ('and pr["base"].get("ref") == "main"]', 'and True]'),
                 ('if len(matches) != 1:', 'if not matches:')):
             with self.subTest(selection=after):
@@ -10364,8 +10512,9 @@ class BaselinePromotionResolution(unittest.TestCase):
 
     def resolver_record(self, pages, *, sha=None, event='push', inputs=None, raw_json=None,
                         details=None, raw_details=None, detail_number=None, detail_exit=0, api_exit=0,
+                        merge_pages=None, raw_merge_pages=None, merge_exit=0,
                         ref='refs/heads/main', workflow=None, expected_code=0,
-                        authorize=False, permissions=None):
+                        authorize=False, permissions=None, actor='merger'):
         if workflow is None:
             workflow = (ROOT / CI_SOURCES[2]).read_text()
         script = job_script(workflow, 'promote-guard', 'Resolve the merged PR')
@@ -10380,21 +10529,30 @@ class BaselinePromotionResolution(unittest.TestCase):
             details = self.merged_pr(sha=sha) if details is None else details
             pages_text = json.dumps(pages) if raw_json is None else raw_json
             details_text = json.dumps(details) if raw_details is None else raw_details
+            # A dispatch also reads the pull requests its merge commit lists:
+            # unless a row says otherwise, that is the one PR the PR read describes.
+            if raw_merge_pages is None:
+                raw_merge_pages = json.dumps([[details]] if merge_pages is None else merge_pages)
             if detail_number is None:
                 detail_number = details.get('number', 231) if isinstance(details, dict) else 231
             permissions = {'author': ('write', 0), 'merger': ('write', 0)} if permissions is None else permissions
             gh.write_text('#!' + sys.executable + ' -I\n'
                 'import os, pathlib, sys\n'
                 f'pages = {pages_text!r}\ndetails = {details_text!r}\n'
+                f'merge_pages = {raw_merge_pages!r}\nmerge_exit = {merge_exit!r}\n'
                 f'api_exit = {api_exit!r}\ndetail_exit = {detail_exit!r}\n'
                 f'number = {detail_number!r}\npermissions = {permissions!r}\n'
                 'args = sys.argv[1:]\n'
                 'with pathlib.Path(__file__).with_name("lookup").open("a") as log:\n'
                 '    log.write(" ".join(args) + "\\n")\n'
-                'if args == ["api", "--paginate", "--slurp", '
-                '"repos/owner/engine/commits/" + os.environ["SHA"] + "/pulls?per_page=100"]:\n'
-                '    sys.stdout.write(pages)\n'
-                '    raise SystemExit(api_exit)\n'
+                # One paged PR list per event: a push asks for the pushed SHA,
+                # a dispatch for its merge_commit input, and neither gets the other's.
+                'dispatch = os.environ["EVENT_NAME"] == "workflow_dispatch"\n'
+                'if args == ["api", "--paginate", "--slurp", "repos/owner/engine/commits/"\n'
+                '            + os.environ["INPUT_MERGE_SHA" if dispatch else "SHA"]\n'
+                '            + "/pulls?per_page=100"]:\n'
+                '    sys.stdout.write(merge_pages if dispatch else pages)\n'
+                '    raise SystemExit(merge_exit if dispatch else api_exit)\n'
                 'if args == ["api", "repos/owner/engine/pulls/" + str(number)]:\n'
                 '    sys.stdout.write(details)\n'
                 '    raise SystemExit(detail_exit)\n'
@@ -10407,11 +10565,20 @@ class BaselinePromotionResolution(unittest.TestCase):
                 '    raise SystemExit(code)\n'
                 'raise SystemExit(2)\n')
             gh.chmod(0o755)
+            # The retry interval is recorded, never waited for.
+            sleeper = root / 'sleep'
+            sleeper.write_text('#!' + sys.executable + ' -I\n'
+                'import pathlib, sys\n'
+                'with pathlib.Path(__file__).with_name("sleeps").open("a") as log:\n'
+                '    log.write(" ".join(sys.argv[1:]) + "\\n")\n')
+            sleeper.chmod(0o755)
+            sleeps = root / 'sleeps'
             output = root / 'outputs'
             log = root / 'lookup'
             summary = root / 'summary'
             env = {**os.environ, 'EVENT_NAME': event, 'SHA': self.SHA if sha is None else sha,
                    'GH_TOKEN': 'fixture-token', 'REPO': 'owner/engine', 'REF': ref,
+                   'PUSH_ACTOR': actor,
                    'INPUT_MERGE_SHA': '', 'INPUT_HEAD_SHA': '', 'INPUT_PR_NUMBER': '',
                    'INPUT_PR_URL': '', 'INPUT_MERGED_AT': '', **(inputs or {}),
                    'GITHUB_STEP_SUMMARY': str(summary), 'GITHUB_OUTPUT': str(output),
@@ -10455,6 +10622,7 @@ class BaselinePromotionResolution(unittest.TestCase):
                     'authorization': authorization,
                     'authorized': allowed.read_text() if allowed.exists() else '',
                     'summary': summary.read_text() if summary.exists() else '',
+                    'sleeps': sleeps.read_text() if sleeps.exists() else '',
                     'lookup': log.read_text() if log.exists() else ''}
 
     def run_resolver(self, pages, **kwargs):
@@ -10508,14 +10676,46 @@ class BaselinePromotionResolution(unittest.TestCase):
             ('null base', [[dict(pr, base=None)]]),
             ('missing base', [[{key: value for key, value in pr.items() if key != 'base'}]]),
         )
+        lookup = f'api --paginate --slurp repos/owner/engine/commits/{self.SHA}/pulls?per_page=100'
+        refusal = (f'DEFERRED_NOT_FOUND: no merged PR found for {self.SHA} after 3 attempts; '
+                   'baseline unchanged')
         for name, pages in cases:
             with self.subTest(case=name):
-                values, stdout, called = self.run_resolver(pages)
-                self.assertEqual(values, {'ok': 'false'})
+                # expectation corrected: one lookup and a green skip -> three
+                # lookups, two 20-second sleeps and a refusal for the two empty
+                # answers, because only an empty association answer may be late.
+                if name == 'no pages':
+                    # expectation corrected: three lookups, two 20-second sleeps
+                    # and DEFERRED_NOT_FOUND -> one lookup, no sleep and the
+                    # authz refusal, because an answer with no page at all is
+                    # an anomaly that fails at once, never an empty answer.
+                    record = self.resolver_record(pages, expected_code=1)
+                    self.assertEqual(record['values'], {})
+                    self.assertEqual(record['resolver'].stdout,
+                                     '::error title=authz::merged PR response has no page\n')
+                    self.assertEqual(record['summary'],
+                                     'authz: REFUSED: merged PR response has no page\n')
+                    self.assertEqual(record['lookup'].splitlines(), [lookup])
+                    self.assertEqual(record['sleeps'], '')
+                    continue
+                empty = name == 'empty list'
+                record = self.resolver_record(pages, expected_code=1 if empty else 0)
+                self.assertEqual(record['values'], {'ok': 'false'})
+                if empty:
+                    self.assertEqual(record['resolver'].stdout, ''.join(
+                        f'::notice::No merged PR found for {self.SHA} (attempt {attempt}/3); '
+                        'retrying in 20 seconds\n' for attempt in (1, 2))
+                        + f'::error title=baseline-promotion::{refusal}\n')
+                    self.assertEqual(record['summary'], f'baseline promotion: {refusal}\n')
+                    self.assertEqual(record['lookup'].splitlines(), [lookup] * 3)
+                    self.assertEqual(record['sleeps'], '20\n20\n')
+                    continue
                 count = 2 if name.startswith('two matches') else 0
-                self.assertEqual(stdout, f'::notice::found {count} merged PRs with merge '
+                self.assertEqual(record['resolver'].stdout,
+                                 f'::notice::found {count} merged PRs with merge '
                                  f'commit {self.SHA} and base main; skipping\n')
-                self.assertTrue(called)
+                self.assertEqual(record['lookup'].splitlines(), [lookup])
+                self.assertEqual(record['sleeps'], '')
 
     def test_push_defers_on_malformed_json_without_metadata(self):
         valid_pages = json.dumps([[self.merged_pr()]])
@@ -10581,7 +10781,51 @@ class BaselinePromotionResolution(unittest.TestCase):
             'pr_url': 'https://github.com/owner/engine/pull/712',
             'merged_at': '2026-10-20T01:02:03Z', 'ok': 'true'})
         self.assertNotIn('::notice::', record['resolver'].stdout)
-        self.assertEqual(record['lookup'], 'api repos/owner/engine/pulls/712\n')
+        # expectation corrected: one read (the PR record) -> two reads, because a
+        # dispatch now also reads the pull requests its merge commit lists.
+        self.assertEqual(record['lookup'], self.DISPATCH_PR_READ + self.DISPATCH_MERGE_READ)
+
+    def test_dispatch_refuses_a_39_character_merge_commit_with_its_exact_message(self):
+        reason = 'merge_commit must be exactly 40 lowercase hexadecimal characters'
+        record = self.resolver_record(
+            [], event='workflow_dispatch', details=self.dispatch_pr(), expected_code=1,
+            inputs=dict(self.dispatch_inputs(), INPUT_MERGE_SHA='d' * 39))
+        self.assertEqual(record['resolver'].stdout, f'::error title=authz::{reason}\n')
+        self.assertEqual(record['summary'], f'authz: REFUSED: {reason}\n')
+        self.assertEqual(record['values'], {})
+        self.assertEqual(record['lookup'], '')
+
+    def test_dispatch_refuses_a_merge_commit_that_lists_another_pr_with_its_exact_message(self):
+        reason = 'merge_commit must list exactly pull request 712'
+        pr = self.dispatch_pr()
+        other = dict(pr, number=713, html_url='https://github.com/owner/engine/pull/713')
+        for name, merge_pages in (('another PR', [[other]]),
+                                  ('that PR and another', [[pr], [other]]),
+                                  ('no PR', [[]])):
+            with self.subTest(merge_commit_lists=name):
+                record = self.resolver_record(
+                    [], event='workflow_dispatch', inputs=self.dispatch_inputs(), details=pr,
+                    merge_pages=merge_pages, authorize=True, expected_code=1)
+                self.assertEqual(record['resolver'].stdout, f'::error title=authz::{reason}\n')
+                self.assertEqual(record['summary'], f'authz: REFUSED: {reason}\n')
+                self.assertEqual(record['values'], {})
+                self.assertIsNone(record['authorization'])
+                self.assertEqual(record['lookup'], self.DISPATCH_PR_READ + self.DISPATCH_MERGE_READ)
+
+    # What a dispatch reads, in order: the PR record its pr_number names, then
+    # the pull requests its merge_commit lists.
+    DISPATCH_PR_READ = 'api repos/owner/engine/pulls/712\n'
+    DISPATCH_MERGE_READ = ('api --paginate --slurp repos/owner/engine/commits/' + 'd' * 40
+                           + '/pulls?per_page=100\n')
+    # Each dispatch input is refused by its own format check, before any read.
+    DISPATCH_FORMAT_REFUSALS = {
+        'INPUT_MERGE_SHA': 'merge_commit must be exactly 40 lowercase hexadecimal characters',
+        'INPUT_HEAD_SHA': 'head_sha must be exactly 40 lowercase hexadecimal characters',
+        'INPUT_PR_NUMBER': 'pr_number must be a positive decimal integer',
+        'INPUT_PR_URL': 'pr_url must equal https://github.com/owner/engine/pull/712',
+        'INPUT_MERGED_AT': ('merged_at must be an ISO-8601 UTC timestamp in '
+                            'YYYY-MM-DDTHH:MM:SSZ form'),
+    }
 
     def dispatch_pr(self):
         return self.merged_pr(sha='d' * 40, head='e' * 40, number=712,
@@ -10665,14 +10909,20 @@ class BaselinePromotionResolution(unittest.TestCase):
 
     def test_push_unmatched_or_ambiguous_prs_never_reach_authorization(self):
         pr = self.merged_pr()
-        for pages in ([], [[dict(pr, merged_at=None)]], [[pr, self.merged_pr(number=466)]]):
+        # expectation corrected: the empty answer [] -> [[]], because an answer
+        # with no page at all now fails at once; one empty page is the empty
+        # answer that is retried and then refused.
+        for pages in ([[]], [[dict(pr, merged_at=None)]], [[pr, self.merged_pr(number=466)]]):
             with self.subTest(pages=pages):
-                record = self.resolver_record(pages, authorize=True)
+                # expectation corrected: exit 0 -> 1 and 1 -> 3 lookups for the
+                # empty answer, because it is retried and then refused.
+                record = self.resolver_record(pages, authorize=True,
+                                               expected_code=0 if any(pages) else 1)
                 self.assertEqual(record['values'], {'ok': 'false'})
                 self.assertIsNone(record['authorization'])
                 self.assertEqual(record['authorized'], '')
                 self.assertIn('::notice::', record['resolver'].stdout)
-                self.assertEqual(len(record['lookup'].splitlines()), 1)
+                self.assertEqual(len(record['lookup'].splitlines()), 1 if any(pages) else 3)
 
     def test_push_refuses_unreadable_full_pr_responses_and_api_failures(self):
         for raw in ('', '{', 'null', '[]', '231', 'NaN', '[' * 100_000):
@@ -10782,8 +11032,11 @@ class BaselinePromotionResolution(unittest.TestCase):
                          record['authorization'].stdout + record['authorization'].stderr)
         self.assertEqual(record['authorized'], 'ok=true\n')
         self.assertIn('authz: allowed (workflow_dispatch)', record['summary'])
-        self.assertEqual(record['lookup'], 'api repos/owner/engine/pulls/712\n')
-        for key in self.dispatch_inputs():
+        # expectation corrected: one read (the PR record) -> two reads, because a
+        # dispatch now also reads the pull requests its merge commit lists.
+        self.assertEqual(record['lookup'], self.DISPATCH_PR_READ + self.DISPATCH_MERGE_READ)
+        self.assertEqual(set(self.DISPATCH_FORMAT_REFUSALS), set(self.dispatch_inputs()))
+        for key, reason in self.DISPATCH_FORMAT_REFUSALS.items():
             for value in ('', '   ', 'bad\nok=true', 'bad\rvalue'):
                 with self.subTest(input=key, value=value):
                     inputs = dict(self.dispatch_inputs(), **{key: value})
@@ -10791,36 +11044,67 @@ class BaselinePromotionResolution(unittest.TestCase):
                         [], event='workflow_dispatch', inputs=inputs, expected_code=1)
                     self.assertEqual(values, {})
                     self.assertFalse(called)
-                    self.assertIn('empty or unreadable dispatch input', stdout)
+                    # expectation corrected: 'empty or unreadable dispatch input' ->
+                    # the input's own format message, because the shared blank-input
+                    # loop is gone and each input is refused by its own check.
+                    self.assertIn(reason, stdout)
+        # The pr_url input must be this repository's URL of that PR, exactly.
+        for value in ('https://github.com/owner/other/pull/712',
+                      'https://github.com/owner/engine/pull/713',
+                      'https://github.com/owner/engine/pull/712/'):
+            with self.subTest(pr_url=value):
+                values, stdout, called = self.run_resolver(
+                    [], event='workflow_dispatch', expected_code=1,
+                    inputs=dict(self.dispatch_inputs(), INPUT_PR_URL=value))
+                self.assertEqual(values, {})
+                self.assertFalse(called)
+                self.assertIn(self.DISPATCH_FORMAT_REFUSALS['INPUT_PR_URL'], stdout)
         pr = self.dispatch_pr()
+        # expectation corrected: a PR record whose html_url names another
+        # repository was refused ('pr_url does not match') -> it is accepted, and
+        # the recorded pr_url is the checked input, because the PR record's
+        # html_url is no longer read: the pr_url input must instead equal this
+        # repository's URL of that PR (the rows above).
+        moved = self.resolver_record(
+            [], event='workflow_dispatch', inputs=self.dispatch_inputs(),
+            details=dict(pr, html_url='https://github.com/owner/other/pull/712'), detail_number=712)
+        self.assertEqual(moved['values'], {
+            'merge_sha': 'd' * 40, 'head_sha': 'e' * 40, 'pr_number': '712',
+            'pr_url': 'https://github.com/owner/engine/pull/712',
+            'merged_at': '2026-10-20T01:02:03Z', 'ok': 'true'})
         cases = (
             ('pr_number', dict(pr, number=713), 'pr_number does not match'),
             ('merge_commit', dict(pr, merge_commit_sha='c' * 40), 'merge_commit does not match'),
             ('head_sha', dict(pr, head={'sha': 'c' * 40}), 'head_sha does not match'),
-            ('pr_url', dict(pr, html_url='https://github.com/owner/other/pull/712'),
-             'pr_url does not match'),
             ('merged_at', dict(pr, merged_at='2026-10-21T01:02:03Z'), 'merged_at does not match'),
-            ('unmerged', dict(pr, merged=False), 'dispatch PR is not merged into main'),
-            ('wrong base', dict(pr, base={'ref': 'other'}), 'dispatch PR is not merged into main'),
+            # expectation corrected: 'dispatch PR is not merged into main' (both
+            # rows) -> one message per check, because the merged flag and the
+            # base ref are now two separate checks.
+            ('unmerged', dict(pr, merged=False), 'pr_number API record is not merged'),
+            ('wrong base', dict(pr, base={'ref': 'other'}),
+             'pr_number API record does not use base main'),
         )
         for field, details, reason in cases:
             with self.subTest(api_field=field):
                 refused = self.resolver_record(
                     [], event='workflow_dispatch', inputs=self.dispatch_inputs(), details=details,
                     detail_number=712, authorize=True, expected_code=1)
-                self.assertEqual(refused['lookup'], 'api repos/owner/engine/pulls/712\n')
+                self.assertEqual(refused['lookup'], self.DISPATCH_PR_READ)
                 self.assertEqual(refused['values'], {})
                 self.assertIsNone(refused['authorization'])
                 self.assertIn('authz: REFUSED: ' + reason, refused['summary'])
         for raw_details, detail_exit, reason in (
-                ('', 0, 'unreadable dispatch PR response'),
+                # expectation corrected: 'unreadable dispatch PR response' ->
+                # 'pr_number API lookup returned an empty response', because an
+                # empty answer now has its own check before the record is parsed.
+                ('', 0, 'pr_number API lookup returned an empty response'),
                 ('{}', 0, 'pr_number does not match'),
                 (None, 1, 'pr_number API lookup failed')):
             with self.subTest(response=raw_details, exit_code=detail_exit):
                 refused = self.resolver_record(
                     [], event='workflow_dispatch', inputs=self.dispatch_inputs(), details=pr,
                     raw_details=raw_details, detail_exit=detail_exit, authorize=True, expected_code=1)
-                self.assertEqual(refused['lookup'], 'api repos/owner/engine/pulls/712\n')
+                self.assertEqual(refused['lookup'], self.DISPATCH_PR_READ)
                 self.assertEqual(refused['values'], {})
                 self.assertIsNone(refused['authorization'])
                 self.assertIn('authz: REFUSED: ' + reason, refused['summary'])
