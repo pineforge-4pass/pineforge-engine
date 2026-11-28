@@ -1,6 +1,8 @@
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_issue_1010_pooc_close_reversal_size)
     pineforge_add_unit_test(test_issue_1010_pooc_close_reversal_size)
+    list(APPEND TEST_SOURCES test_issue_1047_reused_id_reversal_exit)
+    pineforge_add_unit_test(test_issue_1047_reused_id_reversal_exit)
     list(APPEND TEST_SOURCES test_issue_1048_resting_entry_exit_after_reversal)
     pineforge_add_unit_test(test_issue_1048_resting_entry_exit_after_reversal)
     list(APPEND TEST_SOURCES test_issue_1052_same_id_entry_twice_after_close)
