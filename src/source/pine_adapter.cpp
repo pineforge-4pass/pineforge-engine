@@ -2916,7 +2916,7 @@ void PineExecutionAdapter::reset_for_run() {
     terminal_receipt_cursor_ = 0;
     materializing_relative_ = false;
     current_position_cycle_ = 0;
-    current_position_sign_ = 0;
+    current_position_sign_ = 0; whole_lot_qty_close_entry_seq_ = 0;
     next_sequential_group_ = 0;
     source_batch_mutated_ = false;
     coof_recalc_active_ = false;
@@ -2938,7 +2938,7 @@ void PineExecutionAdapter::reset_for_run() {
     pooc_open_script_bar_ = std::numeric_limits<std::int64_t>::min();
     close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
     close_first_script_bar_ = std::numeric_limits<std::int64_t>::min();
-    close_first_side_ = 0;
+    close_first_side_ = 0; whole_lot_qty_close_side_ = 0;
     last_fx_rate_ = kNaN;
     position_open_script_bar_ = std::numeric_limits<std::int64_t>::min();
     position_open_epoch_ = 0;
@@ -4051,10 +4051,10 @@ void PineExecutionAdapter::retire(native_order::RequestHandle handle) noexcept {
         pending_short_seed_ = {};
     }
     if (handle == short_seed_long_candidate_) short_seed_long_candidate_ = {};
-    if (short_seed_.active && (handle == short_seed_.long_entry
-        || handle == short_seed_.materialize_long || handle == short_seed_.final_short)) {
+    if (short_seed_.active && (handle == short_seed_.long_entry || handle == short_seed_.materialize_long || handle == short_seed_.final_short))
         short_seed_.active = false;
-    }
+    if (whole_lot_qty_close_entry_seq_ != 0) {
+        if (const auto found = placement_.find(handle.incarnation); found != placement_.end() && found->second.command_sequence == whole_lot_qty_close_entry_seq_) whole_lot_qty_close_entry_seq_ = 0; }
     refresh_pending_view();
 }
 
@@ -9208,19 +9208,19 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                                          "Pine source command sequence exhausted");
     }
     snapshot.command_sequence = ++source_command_sequence_;
-    // Reuse the durable level tuple for the parent trigger facts.  A deferred
-    // relative exit may safely arm from a non-gap LIMIT parent's known entry
-    // level before that parent is applied.
-    snapshot.exit_levels.limit = limit_price;
-    snapshot.exit_levels.stop = stop_price;
-    snapshot.birth = capture_order_birth();
-    snapshot.birth_reach = compat::pine::select_historical_birth_reach(
-        snapshot.birth, false);
+    // Reuse the durable level tuple for the parent trigger facts so a deferred
+    // relative exit may arm from a non-gap LIMIT parent before it applies.
+    snapshot.exit_levels.limit = limit_price; snapshot.exit_levels.stop = stop_price;
+    snapshot.birth = capture_order_birth(); snapshot.birth_reach = compat::pine::select_historical_birth_reach(snapshot.birth, false);
     snapshot.reverse_to = reverses || paired_all_in_reentry;
     snapshot.projection_after_close = close_precedes_entry;
-    if (pooc_flushed_close_before_order)
-        snapshot.pooc_old_exit_cancel_flip = true;
+    if (pooc_flushed_close_before_order) snapshot.pooc_old_exit_cancel_flip = true;
     snapshot.close_first_entry = close_first_fact;
+    if (!config_.close_entries_rule_any && source_point && current != 0.0 && ((current > 0.0) != is_long)
+        && !finite_positive(stop_price) && !(bar_magnifier_ && config_.calc_on_order_fills)
+        && whole_lot_qty_close_side_ == (current > 0.0 ? 1 : -1) && snapshot.command_sequence != 0
+        && snapshot.command_sequence <= std::numeric_limits<std::uint32_t>::max())
+        whole_lot_qty_close_entry_seq_ = static_cast<std::uint32_t>(snapshot.command_sequence);
     snapshot.signal_price_refused = signal_price_refused;
     snapshot.sizing = sizing_snapshot();
     if (finite_positive(coof_market_fill)) {
@@ -10899,9 +10899,11 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             }
         }
     }
-    record_close_first(!immediately && !std::isfinite(qty)
-                       && (!std::isfinite(qty_percent) || qty_percent >= 100.0)
-                       && (id.empty() || open_lot_of(id)));
+    record_close_first(!immediately && !std::isfinite(qty) && (!std::isfinite(qty_percent) || qty_percent >= 100.0) && (id.empty() || open_lot_of(id)));
+    if (!config_.close_entries_rule_any && !immediately && !id.empty() && finite_positive(qty) && (!std::isfinite(qty_percent) || qty_percent >= 100.0)) {
+        const double held = detail::callback_point(require_host()) ? detail::run_position(require_host()).signed_units : 0.0;
+        double id_open = 0.0; if (held != 0.0) { for (const auto& lot : require_host().native_open_lots(kNaN)) { if (lot.entry_label == id) id_open += std::abs(lot.signed_units); } }
+        if (id_open > 0.0 && std::abs(qty - id_open) <= internal::kQtyEpsilon && id_open + internal::kQtyEpsilon < std::abs(held)) whole_lot_qty_close_side_ = held > 0.0 ? 1 : -1; }
     reroute_fixed_entries_before_request();
     // The calc_on_order_fills recalculation of a fill inside a leg has no
     // current price to close at: TradingView fills its `immediately` close
@@ -10909,10 +10911,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // (lab tv tapes tests/fixtures/coof_immediate_close td-m1a, -c and -d
     // are one trade list; lane TAIL-D). A fill on a point of the path keeps
     // the close at that point.
-    if (immediately && coof_recalc_active_ && !coof_first_open_
-        && !coof_fill_on_path_point()) {
+    if (immediately && coof_recalc_active_ && !coof_first_open_ && !coof_fill_on_path_point())
         immediately = false;
-    }
     // The public empty-id spelling is the source route's full-position
     // strategy.close form.  It is not a cohort lookup (there is no empty
     // entry-id cohort), and it retains its caller-supplied report comment.
@@ -11848,7 +11848,7 @@ void PineExecutionAdapter::close_all() {
     // position read above; nothing between them moves either.
     if (point) {
         close_first_script_bar_ = point->decision.script_bar_open_ms;
-        close_first_side_ = held > 0.0 ? 1 : -1;
+        close_first_side_ = held > 0.0 ? 1 : -1; whole_lot_qty_close_side_ = 0; whole_lot_qty_close_entry_seq_ = 0;
         close_all_pending_script_bar_ = point->decision.script_bar_open_ms;
     }
     if (config_.calc_on_order_fills) {
@@ -16927,7 +16927,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     withdraw_anchored_relative_legs(&id, nullptr);
     withdraw_anchored_relative_legs(nullptr, &id);
     pending_write(pending_entries_).erase(std::remove_if(pending_entries_.begin(), pending_entries_.end(),
-        [&](const PendingEntry& entry) { return entry.snapshot.source_id == id; }), pending_entries_.end());
+        [&](const PendingEntry& entry) { if (entry.snapshot.source_id != id) return false; if (entry.snapshot.command_sequence == whole_lot_qty_close_entry_seq_) whole_lot_qty_close_entry_seq_ = 0; return true; }), pending_entries_.end());
     pending_write(pending_bracket_legs_).erase(std::remove_if(pending_bracket_legs_.begin(), pending_bracket_legs_.end(),
         [&](const PendingBracketLeg& leg) { return leg.snapshot.source_id == id; }),
         pending_bracket_legs_.end());
@@ -16996,7 +16996,7 @@ void PineExecutionAdapter::cancel_all() {
     deferred_open_marketable_sells_.clear();
     throttled_reopen_rearm_.clear();
     pending_write(pending_same_bar_commands_).clear();
-    pending_same_bar_close_qty_ = 0.0;
+    pending_same_bar_close_qty_ = 0.0; whole_lot_qty_close_side_ = 0; whole_lot_qty_close_entry_seq_ = 0;
     if (config_.process_orders_on_close) {
         // strategy.cancel_all() withdraws queued POOC strategy.close() orders
         // too (#1132).
@@ -18870,22 +18870,22 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
             && finite_positive(peer.exit_levels.stop)
             && !finite_positive(peer.exit_levels.limit);
     };
-    const bool flat_dual_candidate = created_side
-            == static_cast<std::int32_t>(PositionSide::FLAT)
-        && finite_positive(source.exit_levels.stop)
-        && !finite_positive(source.exit_levels.limit);
-    if (flat_dual_candidate)
-        PINEFORGE_AUDIT_PLACEMENT_SCAN(placement_, dual_stop_peer);
+    const bool flat_dual_candidate = created_side == static_cast<std::int32_t>(PositionSide::FLAT)
+        && finite_positive(source.exit_levels.stop) && !finite_positive(source.exit_levels.limit);
+    if (flat_dual_candidate) PINEFORGE_AUDIT_PLACEMENT_SCAN(placement_, dual_stop_peer);
     const bool flat_dual_stop = flat_dual_candidate
         && std::any_of(placement_.begin(), placement_.end(),
             [&](const auto& row) { return dual_stop_peer(row.first, row.second); });
     const bool non_stop_entry = !finite_positive(source.exit_levels.stop);
-    if ((source_close_precedes && !non_stop_entry) || replacement_transaction)
+    const bool read_reversal_shape = non_stop_entry
+        && !config_.close_entries_rule_any
+        && !(bar_magnifier_ && config_.calc_on_order_fills)
+        && (source.close_first_entry
+            || (source.command_sequence != 0
+                && source.command_sequence == whole_lot_qty_close_entry_seq_));
+    if ((source_close_precedes && !read_reversal_shape) || replacement_transaction)
         return native_order::OpeningShape::Transact;
-    return closes_only
-        ? native_order::OpeningShape::CloseOpposite
-        : flat_dual_stop ? native_order::OpeningShape::Transact
-        : native_order::OpeningShape::ReverseTo;
+    return closes_only ? native_order::OpeningShape::CloseOpposite : flat_dual_stop ? native_order::OpeningShape::Transact : native_order::OpeningShape::ReverseTo;
 }
 
 bool PineExecutionAdapter::partial_exit_sibling_live(
@@ -27061,7 +27061,7 @@ void PineExecutionAdapter::on_bar_close_policy(
     // The close-first fact lives for the script calculation that recorded
     // it: every entry() that reads it has run by now.
     close_first_script_bar_ = std::numeric_limits<std::int64_t>::min();
-    close_first_side_ = 0;
+    close_first_side_ = 0; whole_lot_qty_close_side_ = 0;
     // A carried process_orders_on_close short's follow-up owed to this close
     // is booked now, after the script and ahead of the close's fills
     // (book_owed_close_follow_up).

@@ -3040,6 +3040,7 @@ private:
     native_order::RequestHandle materializing_parent_{};
     std::int64_t current_position_cycle_ = 0;
     int current_position_sign_ = 0;
+    std::uint32_t whole_lot_qty_close_entry_seq_ = 0;
     std::uint64_t next_sequential_group_ = 0;
     bool source_batch_mutated_ = false;
     bool coof_recalc_active_ = false;
@@ -3067,11 +3068,10 @@ private:
     double pooc_open_basis_ = 0.0;
     std::int64_t pooc_open_script_bar_ = std::numeric_limits<std::int64_t>::min();
     std::int64_t close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
-    // The script bar on which the script last called strategy.close(<held
-    // id>) or strategy.close_all() while a position was open, and that
-    // position's side (+1 long, -1 short): the close-first fact entry() reads.
+    // Bar and side (+1 long, -1 short) of the script's close-first / whole-lot close fact.
     std::int64_t close_first_script_bar_ = std::numeric_limits<std::int64_t>::min();
     std::int32_t close_first_side_ = 0;
+    std::int32_t whole_lot_qty_close_side_ = 0;
     double last_fx_rate_ = std::numeric_limits<double>::quiet_NaN();
     std::int64_t position_open_script_bar_ = std::numeric_limits<std::int64_t>::min();
     std::uint64_t position_open_epoch_ = 0;
