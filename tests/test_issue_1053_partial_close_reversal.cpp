@@ -28,6 +28,10 @@ enum class Shape {
     CloseAndReverse,
     OppositeOnly,
     CloseOnly,
+    CloseAllCancelledBeforePartialClose,
+    ExplicitQtyPartialClose,
+    LimitOppositeAfterPartialClose,
+    FlattenedAndReopenedNewCycle,
 };
 
 enum class Schedule {
@@ -99,12 +103,19 @@ public:
         const bool opp_long = !lot_long;
         if (c_.schedule == Schedule::PoocStaggered) {
             if (i == 0) strategy_entry(tag + "-base", lot_long, kNaN, kNaN, 1.0);
-            else if (i == 1) strategy_entry(tag + "-extra", lot_long, kNaN, kNaN, 1.0);
+            else if (i == 1 && c_.shape != Shape::FlattenedAndReopenedNewCycle)
+                strategy_entry(tag + "-extra", lot_long, kNaN, kNaN, 1.0);
             else if (i == 2) {
                 pos_before = live_position_size();
-                if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
-                if (c_.shape != Shape::CloseOnly)
+                if (c_.shape == Shape::FlattenedAndReopenedNewCycle) {
+                    strategy_close(tag + "-base");
+                    strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, 1.0);
                     strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                } else {
+                    if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
+                    if (c_.shape != Shape::CloseOnly)
+                        strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                }
             } else if (i == 3) {
                 pos_after = live_position_size();
                 strategy_close_all();
@@ -119,8 +130,21 @@ public:
             else if (i == 1) strategy_entry(tag + "-extra", lot_long);
             else if (i == 3) {
                 pos_before = live_position_size();
-                if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
-                if (c_.shape != Shape::CloseOnly) strategy_entry(tag + "-turn", opp_long);
+                if (c_.shape == Shape::CloseAllCancelledBeforePartialClose) {
+                    strategy_close_all();
+                    strategy_cancel_all();
+                    strategy_close(tag + "-base");
+                    strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::ExplicitQtyPartialClose) {
+                    strategy_close(tag + "-base", "", 1.0);
+                    strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::LimitOppositeAfterPartialClose) {
+                    strategy_close(tag + "-base");
+                    strategy_entry(tag + "-turn", opp_long, 204.25);
+                } else {
+                    if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
+                    if (c_.shape != Shape::CloseOnly) strategy_entry(tag + "-turn", opp_long);
+                }
             } else if (i == 6) {
                 pos_after = live_position_size();
                 strategy_close_all();
@@ -176,6 +200,18 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, "__close__", c.lot_is_long, lot_qty},
         };
+    case Shape::CloseAllCancelledBeforePartialClose:
+    case Shape::ExplicitQtyPartialClose:
+    case Shape::LimitOppositeAfterPartialClose:
+        return {
+            {first, "__close__" + first, c.lot_is_long, lot_qty},
+            {second, turn, c.lot_is_long, lot_qty},
+        };
+    case Shape::FlattenedAndReopenedNewCycle:
+        return {
+            {first, "__close__" + first, c.lot_is_long, lot_qty},
+            {tag + "-reopen", turn, c.lot_is_long, lot_qty},
+        };
     }
     return {};
 }
@@ -192,7 +228,8 @@ int run_case(const Case& c) {
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
 
     const double lot_qty = c.schedule == Schedule::NextOpenSameBarPair ? 2.0 : 1.0;
-    const double expected_before = (c.lot_is_long ? 2.0 : -2.0) * lot_qty;
+    const double held_lots = c.shape == Shape::FlattenedAndReopenedNewCycle ? 1.0 : 2.0;
+    const double expected_before = (c.lot_is_long ? held_lots : -held_lots) * lot_qty;
     if (!host.last_error().empty() || !near(host.pos_before, expected_before)
         || std::isnan(host.pos_after) || std::isnan(host.pos_final)) {
         std::fprintf(
@@ -250,6 +287,14 @@ int main() {
         {"qk2", "same-bar-pair-control-opposite-only-short-to-long", Schedule::NextOpenSameBarPair, Shape::OppositeOnly, false, 2.0},
         {"qk3", "same-bar-pair-control-close-only-long", Schedule::NextOpenSameBarPair, Shape::CloseOnly, true, 2.0},
         {"qk4", "same-bar-pair-control-close-only-short", Schedule::NextOpenSameBarPair, Shape::CloseOnly, false, -2.0},
+        {"sc-reverse-to", "next-open-close-all-cancelled-before-partial-close-stays-flat",
+         Schedule::NextOpenStaggered, Shape::CloseAllCancelledBeforePartialClose, true, 0.0},
+        {"sc-close-first", "next-open-explicit-qty-partial-close-stays-flat",
+         Schedule::NextOpenStaggered, Shape::ExplicitQtyPartialClose, true, 0.0},
+        {"sc-market-only", "next-open-limit-opposite-entry-after-partial-close-stays-flat",
+         Schedule::NextOpenStaggered, Shape::LimitOppositeAfterPartialClose, true, 0.0},
+        {"sc-same-cycle", "pooc-flattened-and-reopened-new-cycle-stays-flat",
+         Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, true, 0.0},
     };
     int status = 0;
     for (const auto& c : cases) {
