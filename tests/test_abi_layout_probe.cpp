@@ -151,9 +151,9 @@ int main() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
     bool pins_hold = true;
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90760);
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90832);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 109840);
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 109912);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
