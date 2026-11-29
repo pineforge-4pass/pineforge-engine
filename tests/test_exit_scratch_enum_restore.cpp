@@ -71,7 +71,7 @@ struct Record {
         original.resize(static_cast<std::size_t>(row.value_bytes));
         same("read frozen payload", status_name(store.read(handle, pd::ScratchField::value, 0,
              {original.data(), original.size()})), "ok");
-        check_word("frozen schema", 0, 2);
+        check_word("frozen schema", 0, 3);
     }
     void check_word(const std::string& row, std::size_t offset, std::uint64_t expected) const {
         std::uint64_t actual = 0;
