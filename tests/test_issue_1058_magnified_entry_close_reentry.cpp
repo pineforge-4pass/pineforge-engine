@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -88,13 +89,16 @@ int run_case(const Case& c) {
 
     bool ok = host.after_pos == 0.0 && host.closed_trade_count() == 1U
         && host.live_position_size() == 0.0;
+    std::string base_exit_id;
     if (host.closed_trade_count() >= 1U) {
         const Trade t0 = host.get_trade(0);
-        ok = ok && t0.entry_id == "base" && t0.qty == 1.0 && t0.exit_bar_index == 3;
+        base_exit_id = t0.exit_id;
+        ok = ok && t0.entry_id == "base" && t0.exit_id == "turn"
+            && t0.qty == 1.0 && t0.exit_bar_index == 3;
     }
-    std::printf("%s %s: after_pos=%g (expected 0) trades=%zu\n",
+    std::printf("%s %s: after_pos=%g (expected 0) trades=%zu exit_id=%s\n",
                 ok ? "PASS" : "FAIL", c.name, host.after_pos,
-                host.closed_trade_count());
+                host.closed_trade_count(), base_exit_id.c_str());
     return ok ? 0 : 1;
 }
 } // namespace
