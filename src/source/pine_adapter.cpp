@@ -8383,41 +8383,35 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             const auto prior = placement_.find(handle.incarnation);
             if (prior == placement_.end()) continue;
             const auto& row = prior->second;
-            // Ignore a close already waiting on an earlier reversal entry of
-            // the same id (#1058): a same-id reissue of that reversal must
-            // replace its predecessor, not wait behind its predecessor's child
-            // close.
-            bool child_of_same_id_reversal = false;
-            if (row.paired_reversal_parent.incarnation != 0) {
-                const auto parent = placement_.find(row.paired_reversal_parent.incarnation);
-                child_of_same_id_reversal = parent != placement_.end()
-                    && parent->second.opening
-                    && parent->second.family == PineOrderFamily::Entry
-                    && parent->second.source_id == id;
-            }
+            // Ignore a close already waiting on an earlier reversal entry (#1058):
+            // a later opposite entry in the same calculation must not queue behind
+            // that child close.
             if ((row.family == PineOrderFamily::Close
                  || row.family == PineOrderFamily::CloseAll)
                 && !row.immediately
-                && !child_of_same_id_reversal
+                && row.paired_reversal_parent.incarnation == 0
                 && row.placement_script_open_ms
                     == source_point->decision.script_bar_open_ms) {
                 if (preceding_close_request.incarnation == 0) {
                     close_precedes_entry = true;
                     preceding_close_request = handle;
                 }
-                if (row.family == PineOrderFamily::CloseAll) {
-                    preceding_live_close_qty = std::abs(current);
-                } else if (finite_positive(row.projection_remaining_qty)) {
+                if (row.family == PineOrderFamily::Close
+                    && finite_positive(row.projection_remaining_qty)) {
                     preceding_live_close_qty += row.projection_remaining_qty;
                 }
             }
         }
     }
-    const bool close_flattens_before_same_side_market = !priced && close_precedes_entry
+    const bool named_close_flattens_same_side = !priced && close_precedes_entry
+        && config_.pyramiding > 0
         && !config_.process_orders_on_close && !config_.calc_on_order_fills
         && current != 0.0 && ((current > 0.0) == is_long)
         && (preceding_close_qty + preceding_live_close_qty) + internal::kQtyEpsilon
             >= std::abs(current);
+    const bool close_flattens_before_same_side_market = named_close_flattens_same_side
+        && open_ledger_records().value_or(detail::run_position(require_host()).lot_count)
+            >= static_cast<std::size_t>(config_.pyramiding);
     limit_price = source_level_on_price_grid(
         limit_price, staged_.syminfo.mintick, value_field::entry_limit_price);
     stop_price = source_level_on_price_grid(
@@ -8831,9 +8825,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const std::size_t post_close_entry_cap =
         static_cast<std::size_t>(std::max(1, config_.pyramiding));
     std::size_t queued_behind_close = 0;
-    if (close_flattens_before_same_side_market && preceding_close_request.incarnation != 0) {
+    if (named_close_flattens_same_side && preceding_close_request.incarnation != 0) {
         for (const auto& prior : pending_entries_) {
-            if (prior.snapshot.paired_reversal_parent == preceding_close_request
+            if ((prior.snapshot.paired_reversal_parent == preceding_close_request
+                 || prior.snapshot.paired_reversal_parent.incarnation == 0)
                 && prior.snapshot.opening
                 && prior.snapshot.family == PineOrderFamily::Entry
                 && prior.snapshot.is_long == is_long
@@ -8843,19 +8838,32 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 ++queued_behind_close;
             }
         }
+        if (source_point) {
+            for (const auto& handle : live_handles_) {
+                const auto prior = placement_.find(handle.incarnation);
+                if (prior != placement_.end()
+                    && prior->second.opening
+                    && prior->second.family == PineOrderFamily::Entry
+                    && prior->second.is_long == is_long
+                    && prior->second.source_id != id
+                    && prior->second.placement_script_open_ms
+                        == source_point->decision.script_bar_open_ms
+                    && !prior->second.projection_over_pyramiding
+                    && !pure_limit_entry(prior->second)) {
+                    ++queued_behind_close;
+                }
+            }
+        }
     }
     // Cap distinct same-side market entries queued behind one flattening close
     // at the pyramiding limit (#1055).
-    if (close_flattens_before_same_side_market
+    if (named_close_flattens_same_side
         && queued_behind_close >= post_close_entry_cap) {
-        if (config_.pyramiding == 0 && source_point)
-            observe_intraday_cap_noop(is_long, source_point->decision);
         return;
     }
     if (!same_bar_market_candidate && current != 0.0
         && ((current > 0.0) == is_long) && config_.pyramiding == 0
-        && !(priced && config_.process_orders_on_close) && !pooc_pass_flattens
-        && !close_flattens_before_same_side_market) {
+        && !(priced && config_.process_orders_on_close) && !pooc_pass_flattens) {
         // A zero pyramiding setting permits the flat opening but makes a
         // same-direction MARKET reissue a source no-op.  It must be dropped
         // before native matching so IntradayCap's factor-A policy observes no
@@ -10287,11 +10295,20 @@ void PineExecutionAdapter::submit_entry_with_policy(
     }
     if (config_.process_orders_on_close && !close_batch_callsites_.empty()
         && !priced && !coof_recalc_active_) {
-        // A strategy.cancel() between strategy.close() and this opposite
-        // explicit-qty entry clears pending_same_bar_close_qty_ while the
-        // POOC close batch is still queued (#1010).
-        if (reverses && config_.pyramiding == 0 && finite_positive(snapshot.requested_qty))
-            snapshot.projection_after_close = true;
+        // A strategy.cancel() between a flattening strategy.close() and this
+        // opposite explicit-qty entry clears pending_same_bar_close_qty_ while
+        // the POOC close batch is still queued (#1010).
+        if (reverses && config_.pyramiding == 0 && finite_positive(snapshot.requested_qty)
+            && !snapshot.projection_after_close) {
+            double close_batch_qty = 0.0;
+            for (const auto& row : close_batch_callsites_) {
+                if (row.second.active) close_batch_qty += row.second.target;
+            }
+            if (current != 0.0
+                && close_batch_qty + internal::kQtyEpsilon >= std::abs(current)) {
+                snapshot.projection_after_close = true;
+            }
+        }
         pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
         return;
     }
@@ -27568,6 +27585,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }
         }
         pending_write(pending_entries_).resize(remaining);
+        std::size_t released_paired_entries[2] = {0, 0};
         for (const auto version : after_close) {
             PendingEntry entry;
             std::as_const(versions).pending(version, entry.request, entry.snapshot, entry.replacement_key);
@@ -27656,20 +27674,21 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     entry.snapshot.is_long ? units : -units};
                 entry.request.owner = native_order::WaitForApplied{prior_flip_stop};
             }
-            // Enforce the pyramiding limit as entries release behind a filled
-            // close so a second same-side entry cannot exceed the cap (#1055).
-            if (marketable_now && prior_flip_stop.incarnation == 0
+            // Cap only entries paired at placement behind this close, counted
+            // per parent; entries re-queued by a later close_all keep their
+            // release (#1055).
+            const bool entry_is_long = entry.snapshot.is_long;
+            const bool cap_paired_release =
+                entry.snapshot.command_ordinal > placement_snapshot->command_ordinal
+                && marketable_now && prior_flip_stop.incarnation == 0
                 && entry.snapshot.opening
                 && entry.snapshot.family == PineOrderFamily::Entry
-                && !entry.snapshot.crosses_zero) {
-                const auto live_pos = detail::run_position(require_host());
-                if (live_pos.signed_units != 0.0
-                    && ((live_pos.signed_units > 0.0) == entry.snapshot.is_long)) {
-                    const std::size_t cap =
-                        static_cast<std::size_t>(std::max(1, config_.pyramiding));
-                    if (open_ledger_records().value_or(live_pos.lot_count) >= cap)
-                        continue;
-                }
+                && !entry.snapshot.crosses_zero;
+            if (cap_paired_release) {
+                const std::size_t cap =
+                    static_cast<std::size_t>(std::max(1, config_.pyramiding));
+                if (released_paired_entries[entry_is_long ? 1U : 0U] >= cap)
+                    continue;
             }
             const auto accepted = submit_or_replace(
                 std::move(entry.request), std::move(entry.snapshot), true,
@@ -27677,7 +27696,10 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             if (accepted && marketable_now && prior_flip_stop.incarnation == 0) {
                 const auto outcome = require_host().execute_current(
                     {*accepted, NativeCurrentPriceRule::NearestTick});
-                (void)outcome;
+                if (cap_paired_release
+                    && std::holds_alternative<native_order::ExecutionAppliedEvent>(outcome)) {
+                    ++released_paired_entries[entry_is_long ? 1U : 0U];
+                }
             }
         }
     }
