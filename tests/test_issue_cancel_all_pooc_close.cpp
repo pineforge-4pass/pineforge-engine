@@ -17,9 +17,12 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1794787200000LL;
 constexpr std::int64_t kChartMs = 900000LL;
 
-// Flip to true once a TradingView reading for the process_orders_on_close cases
-// is cited in this row.
-constexpr bool kPoocReadingCited = false;
+// TradingView reading (process_orders_on_close = true, entry, then on the next
+// bar strategy.close(id) followed by strategy.cancel_all()): the position is
+// unchanged on the following bar (+1 long, -1 short) and no close trade is
+// recorded, so cancel_all() withdraws the queued close, as it does without
+// process_orders_on_close.
+constexpr bool kPoocReadingCited = true;
 
 struct Case {
     const char* name;
