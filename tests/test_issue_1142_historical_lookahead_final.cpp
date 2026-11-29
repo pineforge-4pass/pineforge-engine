@@ -938,6 +938,78 @@ void test_default_lookahead_off_kernel_routes() {
                 host.chart_reads.size(), host.kernel_routed() ? 1 : 0, case_failures);
 }
 
+// Explicit-on vs default-on on a non-read-shape site (gaps_on) must produce
+// different broker state hashes even when both runs read identical progressive
+// bars (gaps_on skips projection at src/source/pine_scheduler.cpp:81).
+void test_explicit_vs_default_gaps_on_broker_state_hash() {
+    const char* case_name = "explicit_vs_default_gaps_on_broker_state_hash";
+    const auto bars = make_hourly_feed();
+    int case_failures = 0;
+
+    Lookahead240Host default_host(/*lookahead_on=*/true, /*gaps_on=*/true);
+    default_host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    if (!default_host.last_error().empty()) {
+        std::printf("FAIL: %s default run error: %s (line %d)\n",
+                    case_name, default_host.last_error().c_str(), __LINE__);
+        ++case_failures;
+    }
+
+    Lookahead240Host explicit_host(/*lookahead_on=*/true, /*gaps_on=*/true);
+    explicit_host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+    explicit_host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    if (!explicit_host.last_error().empty()) {
+        std::printf("FAIL: %s explicit run error: %s (line %d)\n",
+                    case_name, explicit_host.last_error().c_str(), __LINE__);
+        ++case_failures;
+    }
+
+    if (default_host.chart_reads.size() != bars.size()
+        || explicit_host.chart_reads.size() != bars.size()) {
+        std::printf("FAIL: %s chart bar count default=%zu explicit=%zu expected=%zu (line %d)\n",
+                    case_name, default_host.chart_reads.size(),
+                    explicit_host.chart_reads.size(), bars.size(), __LINE__);
+        ++case_failures;
+    }
+    for (std::size_t i = 0;
+         i < default_host.chart_reads.size() && i < explicit_host.chart_reads.size()
+             && i < bars.size();
+         ++i) {
+        if (!same(default_host.chart_reads[i], bars[i].close)
+            || !same(explicit_host.chart_reads[i], bars[i].close)) {
+            std::printf("FAIL: %s bar %zu expected=%.1f default=%.1f explicit=%.1f (line %d)\n",
+                        case_name, i, bars[i].close, default_host.chart_reads[i],
+                        explicit_host.chart_reads[i], __LINE__);
+            ++case_failures;
+        }
+    }
+
+    const std::uint64_t default_hash = default_host.broker_state_hash();
+    const std::uint64_t explicit_hash = explicit_host.broker_state_hash();
+    if (default_hash == explicit_hash) {
+        std::printf("FAIL: %s hashes unexpectedly equal (%016llx) (line %d)\n",
+                    case_name, static_cast<unsigned long long>(default_hash), __LINE__);
+        ++case_failures;
+    }
+
+    // Non-finite reset restores default-on and matches the unset run's digest.
+    Lookahead240Host reset_host(/*lookahead_on=*/true, /*gaps_on=*/true);
+    reset_host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+    reset_host.set_syminfo_metadata("historical_security_lookahead_projection",
+                                    std::numeric_limits<double>::quiet_NaN());
+    reset_host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    if (!reset_host.last_error().empty() || reset_host.broker_state_hash() != default_hash) {
+        std::printf("FAIL: %s NaN reset hash mismatch (line %d)\n", case_name, __LINE__);
+        ++case_failures;
+    }
+
+    failures += case_failures;
+    std::printf("ROW %s %s (default=%016llx, explicit=%016llx, failures=%d)\n",
+                case_name, case_failures == 0 ? "PASS" : "FAIL",
+                static_cast<unsigned long long>(default_hash),
+                static_cast<unsigned long long>(explicit_hash),
+                case_failures);
+}
+
 }  // namespace
 
 int main() {
@@ -956,6 +1028,7 @@ int main() {
     test_non_finite_option_keeps_default();
     test_explicit_option_1_matches_main_series_and_route();
     test_default_lookahead_off_kernel_routes();
+    test_explicit_vs_default_gaps_on_broker_state_hash();
     if (failures != 0) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
