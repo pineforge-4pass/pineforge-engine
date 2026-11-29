@@ -1,0 +1,6 @@
+list(APPEND TEST_SOURCES test_ta_kc_finite_mult_control)
+pineforge_add_unit_test(test_ta_kc_finite_mult_control)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_ta_kc_na_mult)
+    pineforge_add_unit_test(test_ta_kc_na_mult)
+endif()
