@@ -58,7 +58,7 @@ hash request would put the work on the per-bar path. The scheduler calls
 its quiet carried-callback branch
 (`src/source/pine_scheduler_native.cpp:758`,
 `src/source/pine_scheduler_native.cpp:805`). With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4163`).
+calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4170`).
 `on_native_bar` then refreshes the recorded row after the adapter's close
 (`src/source/pine_strategy_host.cpp:955`); its `recording` guard
 (`src/source/pine_strategy_host.cpp:973`) enables
@@ -70,8 +70,8 @@ Terminal input updates also call `capture_script_continuation_hash`
 does not call the broker hash; explicit broker/stream hash queries still do.
 Each broker hash reaches `hash_host_extension`
 (`src/engine_state_hash.cpp:155`); the adapter's `hash_state`
-(`src/source/pine_state_hash.cpp:358`) calls exactly one `fold_sorted`
-(`src/source/pine_state_hash.cpp:632`). A full-table lazy rebuild per dirty
+(`src/source/pine_state_hash.cpp:359`) calls exactly one `fold_sorted`
+(`src/source/pine_state_hash.cpp:633`). A full-table lazy rebuild per dirty
 bar is therefore unsuitable.
 
 `IdPairSlabFold` (`include/pineforge/detail/id_pair_slab_fold.hpp:21`)

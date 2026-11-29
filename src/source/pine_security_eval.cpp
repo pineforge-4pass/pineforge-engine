@@ -303,6 +303,11 @@ void source::PineStrategyHost::dispatch_pine_request(
         pine.selected_request_available = true;
         pine.selected_request_delivery = delivery;
     }
+    // The chart's day partition while a site of the chart's own symbol runs
+    // (RequestedDayPartitionScope, pine_host_reads.hpp).
+    const detail::RequestedDayPartitionScope chart_day(
+        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+        foreign_context_ == nullptr);
     try {
         PineRequestDeliveryScope delivery_scope(*this, state.sec_id, delivery, bar.timestamp);
         dispatch_security_eval(state, bar, publication, requested_slot);
@@ -417,20 +422,20 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         // An empty request.security timeframe names the chart's timeframe:
         // the requested series is the chart's, one requested bar per chart
         // bar. Fed the chart's own bars, a passthrough of the input is that
-        // series and stays. Fed finer bars, a passthrough would evaluate the
-        // site on every one of them and each chart bar would read the last
-        // one inside it, so the site is served as the same request written
-        // with the chart's timeframe, by every rule below and after
-        // (aggregation, the chart's bars as its native feed, the range-start
-        // cut). request.security_lower_tf keeps its empty request: its
-        // lower-timeframe path refuses a timeframe that is not finer than
-        // the script's.
+        // series and stays. Fed finer bars, the site is served as the same
+        // request written with this run's chart timeframe, by every rule
+        // below and after. That holds for one run: the next validation first
+        // gives the site its empty registration back, so a host that registers
+        // once and runs again reads the new run's chart. request.security_lower_tf
+        // keeps its empty request (its path refuses a timeframe not finer than the script's).
+        if (pine.chart_tf_resolved) state.tf.clear();
+        pine.chart_tf_resolved = false;
         if (state.tf.empty() && intrabar_bars_supplied
             && !pine.lower_tf_array_requested) {
             state.tf = script_tf_;
+            pine.chart_tf_resolved = true;
         }
         if (state.tf.empty()) continue;
-
         // Deferred requests must also be checked before the emulation
         // predicate can parse their timeframe.
         const int requested_seconds =
@@ -1012,6 +1017,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (pine.lower_tf_emulation) {
         std::vector<Bar> synthetic_bars =
             synthesize_lower_tf_bars(input_bar, pine.lower_tf_ratio, pine.lower_tf_seconds);
+        // The chart's day partition for the batch, as dispatch_pine_request holds
+        // it for one evaluation: the loop below also evaluates beside that door.
+        const detail::RequestedDayPartitionScope chart_day(
+            NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+            foreign_context_ == nullptr);
         if (synthetic_bars.empty()) {
             throw coded<std::runtime_error>(
                 RunFailureCode::request_timeframe_unsupported,
@@ -2297,6 +2307,27 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
     if (security_range_start_na_warmup_) return true;
+    // A declared chart-only range window: the run carries the syminfo
+    // metadata key security_chart_only_range (a value above 0), and no request
+    // feed is attached. The run states it; no feed bar is read to decide it.
+    // A run with a request feed keeps the rule below, whatever the key says.
+    bool chart_only_range = security_chart_only_range_;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    chart_only_range = chart_only_range && !aux_security_feed_enabled();
+#endif
+    if (chart_only_range) {
+        // The requested series is built from the chart feed, which starts at
+        // the range start, so no requested bar precedes its first one. The
+        // same evaluators as the request-feed rule below: the chart's
+        // timeframe or coarser, never a lower-timeframe request.
+        const PineSecurityEvalState& chart_only = pine_security_state(state.sec_id);
+        if (chart_only.lower_tf_requested || chart_only.lower_tf_array_requested
+            || script_tf_seconds_ <= 0) {
+            return false;
+        }
+        const int chart_only_seconds = safe_tf_to_clock_seconds(state.tf);
+        return chart_only_seconds == -1 || chart_only_seconds >= script_tf_seconds_;
+    }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // The same evaluators as the default cut's.
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);

@@ -1,0 +1,466 @@
+// test_requested_ema_chart_only_range -- a ta.ema inside request.security
+// warms up on a declared chart-only range window.
+//
+// A range run computed from the chart feed alone has no bar before its first
+// chart bar, on TradingView as in the engine: the requested series starts
+// there too. A ta.ema(x, length) inside the request then follows the built-in
+// rule for the first bars of a series: na for length - 1 requested bars, then
+// the simple average of the first length values, then the recursion. The
+// first-value seed answers a number on bars where TradingView answers na.
+//
+// The run states that it is such a window with the syminfo metadata key
+// "security_chart_only_range" (a value above 0). The adapter reads no feed bar
+// to decide it. The rule holds only while no request feed is attached; a run
+// with a request feed keeps the answer its feed gives it, whatever the key.
+//
+// The scripts the rows stand for, on a 15-minute chart with no request feed:
+//   R1  e = request.security(syminfo.tickerid, "D", ta.ema(close, 3))
+//   R2  c = request.security(syminfo.tickerid, "D", close)
+//       longOk = c > e, shortOk = not (c > e)
+//   R3  e = request.security(syminfo.tickerid, "60", ta.ema(close, 5)),
+//       lookahead off; ok = e >= e[1] and e[1] >= e[2] on the chart's bars
+//   R4  R1's request on a chart that trades round the clock, type forex
+//
+// Invented bars. Every bar of one requested bar carries one price, so the
+// requested close is that price.
+//
+// Controls, same bars (the range-start flag's own warm-up is pinned by
+// test_security_range_start_na_warmup and has no row here):
+//   the origin declared and the range-start flag written 0, the new key
+//     absent (what the reference driver writes): the first-value seed
+//   a request feed attached that starts three days after the first chart
+//     bar, with the key on and off: the first-value seed both times
+//   a request finer than the chart, with the key on and off: the same
+//     readings both times
+
+#include <pineforge/engine.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/na.hpp>
+#include <pineforge/pineforge.h>
+#include <pineforge/ta.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace pineforge;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond, row, tag) do { \
+    if (!(cond)) { \
+        std::printf("FAIL: %s: %s (line %d)\n", (row), (tag), __LINE__); \
+        ++failures; \
+    } \
+} while (0)
+
+constexpr std::int64_t kMinute = 60'000;
+constexpr std::int64_t kQuarter = 15 * kMinute;
+constexpr std::int64_t kDay = 1440 * kMinute;
+constexpr int kSessionBars = 26;
+constexpr const char* kRangeKey = "security_chart_only_range";
+constexpr const char* kWarmUp = "na for length - 1 requested bars, then their simple average";
+constexpr const char* kFirstValue = "seeded with the first requested close";
+
+// Unix ms of a UTC civil date-time (days_from_civil).
+std::int64_t utc_ms(int y, int m, int d, int h = 0, int mi = 0) {
+    y -= (m <= 2);
+    const long era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153u * static_cast<unsigned>(m + (m > 2 ? -3 : 9)) + 2) / 5
+        + static_cast<unsigned>(d) - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const long days = era * 146097L + static_cast<long>(doe) - 719468L;
+    return (static_cast<std::int64_t>(days) * 86400 + h * 3600 + mi * 60) * 1000;
+}
+
+// Equal within the rounding of one EMA step: alpha = 1/3 is no exact double.
+bool same_value(double a, double b) {
+    if (is_na(a) || is_na(b)) return is_na(a) && is_na(b);
+    return std::fabs(a - b) <= 1e-9;
+}
+
+using Keys = std::vector<std::pair<const char*, double>>;
+
+struct Market {
+    const char* timezone;
+    const char* session;
+    const char* type;
+};
+
+const Market kStock{"America/New_York", "0930-1600", "stock"};
+const Market kForex{"America/New_York", "1700-1700", "forex"};
+const Market kCrypto{"UTC", "24x7", "crypto"};
+
+// One lookahead_off request, registered at run time as a generated strategy
+// registers it. It reads every completed requested bar once (its open, its
+// close and ta.ema(close, length)), keeps the closes of the bars still in
+// progress, and notes on every script pass the last completed EMA value: what
+// the chart's bar carries.
+class RequestHost : public pineforge::source::PineStrategyHost {
+public:
+    RequestHost(const char* tf, int length) : tf_(tf), ema_(length) {}
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, tf_, input_tf_, false, false);
+    }
+    void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
+        if (sec_id != 0) return;
+        if (!is_complete) {
+            partial_closes.push_back(bar.close);
+            return;
+        }
+        if (!opens.empty() && opens.back() == bar.timestamp) return;
+        opens.push_back(bar.timestamp);
+        closes.push_back(bar.close);
+        carried_ = ema_.compute(bar.close);
+        emas.push_back(carried_);
+    }
+    void on_source_bar(const Bar&) override { on_chart.push_back(carried_); }
+
+    std::vector<std::int64_t> opens;
+    std::vector<double> closes;
+    std::vector<double> emas;
+    std::vector<double> partial_closes;
+    std::vector<double> on_chart;
+
+private:
+    std::string tf_;
+    ta::EMA ema_;
+    double carried_ = na<double>();
+};
+
+// Runs the chart with no request feed. Returns the run's error text, empty
+// when it succeeded.
+std::string run_chart_only(RequestHost& h, const std::vector<Bar>& chart, const Market& market,
+                           const Keys& keys, const char* chart_tf = "15") {
+    const auto s = static_cast<pf_strategy_t>(&h);
+    strategy_set_syminfo_timezone(s, market.timezone);
+    strategy_set_syminfo_session(s, market.session);
+    strategy_set_syminfo_type(s, market.type);
+    for (const auto& key : keys) strategy_set_syminfo_metadata(s, key.first, key.second);
+    try {
+        h.run(chart.data(), static_cast<int>(chart.size()), chart_tf, chart_tf, false, 4,
+              MagnifierDistribution::ENDPOINTS);
+    } catch (const std::exception& error) {
+        return std::string("exception: ") + error.what();
+    }
+    return h.last_error();
+}
+
+void expect_success(const std::string& error, const char* row) {
+    CHECK(error.empty(), row, "the run succeeds");
+    if (!error.empty()) std::printf("   engine error: %s\n", error.c_str());
+}
+
+void check_series(const RequestHost& h, const char* row, const double* want_close,
+                  const double* want_ema, std::size_t count, const char* seeding) {
+    CHECK(h.closes.size() >= count, row, "the requested bars complete");
+    for (std::size_t i = 0; i < count && i < h.closes.size(); ++i) {
+        CHECK(same_value(h.closes[i], want_close[i]), row,
+              "a requested bar closes at its own price");
+        if (!same_value(h.emas[i], want_ema[i])) {
+            std::printf("FAIL: %s: requested bar %zu: ta.ema reads %g, want %g (%s)\n",
+                        row, i + 1, h.emas[i], want_ema[i], seeding);
+            ++failures;
+        }
+    }
+}
+
+// The 0930-1600 New York session is 13:30Z-20:00Z in June: 26 bars of 15
+// minutes. Six sessions, Mon 2025-06-02 .. Fri 06-06 and Mon 06-09, one price
+// per session. The sixth only completes the fifth and is never read.
+const double kDailyClose[6] = {64.0, 96.0, 32.0, 80.0, 48.0, 112.0};
+
+std::vector<Bar> daily_shape_chart() {
+    const int day[6] = {2, 3, 4, 5, 6, 9};
+    std::vector<Bar> bars;
+    for (int s = 0; s < 6; ++s) {
+        const std::int64_t open = utc_ms(2025, 6, day[s], 13, 30);
+        const double px = kDailyClose[s];
+        for (int b = 0; b < kSessionBars; ++b) {
+            bars.push_back(Bar{px, px, px, px, 1.0, open + b * kQuarter});
+        }
+    }
+    return bars;
+}
+
+// Requested daily closes 64, 96, 32, 80, 48 give ta.ema(close, 3), with
+// alpha = 2 / (3 + 1) = 0.5 and every value an exact double:
+//   warm-up            na, na, (64 + 96 + 32) / 3 = 64, 72, 60
+//   first-value seed   64, 80, 56, 68, 58
+const double kDailyWarmUp[5] = {na<double>(), na<double>(), 64.0, 72.0, 60.0};
+const double kDailyFirstValue[5] = {64.0, 80.0, 56.0, 68.0, 58.0};
+
+// R1. A daily request on a session-bound 15-minute chart.
+void test_daily_request_warms_up() {
+    const char* row = "R1 daily request";
+    const int before = failures;
+    RequestHost h("D", 3);
+    expect_success(run_chart_only(h, daily_shape_chart(), kStock, {{kRangeKey, 1.0}}), row);
+    check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
+    std::printf("test_daily_request_warms_up: %s\n", failures > before ? "FAIL" : "ok");
+}
+
+// R2. The filter built on R1's series: "requested daily close above requested
+// daily EMA". A comparison with na is false, so before the seed the filter is
+// false and its negation true. With the closes above:
+//   warm-up            false, false, false (32 > 64), true (80 > 72), false
+//   first-value seed   false (64 > 64), true (96 > 80), false, true, false
+// The two differ on requested bar 2.
+void test_daily_comparison_before_seed() {
+    const char* row = "R2 daily comparison";
+    const int before = failures;
+    const bool want_above[5] = {false, false, false, true, false};
+    RequestHost h("D", 3);
+    expect_success(run_chart_only(h, daily_shape_chart(), kStock, {{kRangeKey, 1.0}}), row);
+    CHECK(h.closes.size() >= 5, row, "the requested bars complete");
+    for (std::size_t i = 0; i < 5 && i < h.closes.size(); ++i) {
+        const bool above = !is_na(h.emas[i]) && h.closes[i] > h.emas[i];
+        if (above != want_above[i]) {
+            std::printf("FAIL: %s: requested bar %zu: close above EMA reads %s, want %s\n",
+                        row, i + 1, above ? "true" : "false", want_above[i] ? "true" : "false");
+            ++failures;
+        }
+        if (i < 2) {
+            CHECK(is_na(h.emas[i]), row, "the EMA has no value before the seed");
+            CHECK(!above, row, "the negated filter is true before the seed");
+        }
+    }
+    std::printf("test_daily_comparison_before_seed: %s\n", failures > before ? "FAIL" : "ok");
+}
+
+// Two sessions, Mon 2025-06-02 and Tue 06-03, one price per hour counted from
+// the session open (the session's seventh hour is 30 minutes long): 10 .. 70,
+// then 80 .. 140. Requested bar n closes at 10 * n.
+std::vector<Bar> hourly_shape_chart() {
+    const int day[2] = {2, 3};
+    std::vector<Bar> bars;
+    for (int s = 0; s < 2; ++s) {
+        const std::int64_t open = utc_ms(2025, 6, day[s], 13, 30);
+        for (int b = 0; b < kSessionBars; ++b) {
+            const double px = 10.0 * (1 + s * 7 + b / 4);
+            bars.push_back(Bar{px, px, px, px, 1.0, open + b * kQuarter});
+        }
+    }
+    return bars;
+}
+
+// R3. An hourly request with lookahead off, and a check that its value did
+// not fall over three chart bars. ta.ema(close, 5), alpha = 2 / (5 + 1):
+//   bars 1 .. 4   na
+//   bar 5         (10 + 20 + 30 + 40 + 50) / 5 = 30
+//   bar n > 5     10 * (n - 3) + (10 * n - 10 * (n - 3)) / 3 = 10 * (n - 2)
+// The first-value seed reads 10 on bar 1 and a number on every bar after it.
+// The fifth requested bar is chart bars 17 .. 20 of the run. Its value
+// reaches the script on chart bar 20 or on the bar after it, so the first
+// chart bar that carries a value is bar 20 or 21 (index 19 or 20), and the
+// three-bar check is first true two chart bars later. Under the first-value
+// seed the first carrying bar is bar 4 or 5.
+void test_hourly_request_warms_up() {
+    const char* row = "R3 hourly request";
+    const int before = failures;
+    double want_close[10];
+    double want_ema[10];
+    for (int n = 1; n <= 10; ++n) {
+        want_close[n - 1] = 10.0 * n;
+        want_ema[n - 1] = n < 5 ? na<double>() : 10.0 * (n - 2);
+    }
+    const auto chart = hourly_shape_chart();
+    RequestHost h("60", 5);
+    expect_success(run_chart_only(h, chart, kStock, {{kRangeKey, 1.0}}), row);
+    check_series(h, row, want_close, want_ema, 10, kWarmUp);
+
+    CHECK(h.on_chart.size() == chart.size(), row, "one script pass per chart bar");
+    std::size_t first = h.on_chart.size();
+    for (std::size_t k = 0; k < h.on_chart.size(); ++k) {
+        if (!is_na(h.on_chart[k])) {
+            first = k;
+            break;
+        }
+    }
+    if (first != 19 && first != 20) {
+        std::printf("FAIL: %s: the first chart bar that carries a value is index %zu, "
+                    "want 19 or 20 (where the fifth requested bar completes)\n", row, first);
+        ++failures;
+    }
+    if (first < h.on_chart.size()) {
+        CHECK(same_value(h.on_chart[first], 30.0), row,
+              "the first carried value is the simple average of five requested closes");
+    }
+    std::size_t first_true = h.on_chart.size();
+    for (std::size_t k = 2; k < h.on_chart.size(); ++k) {
+        const double a = h.on_chart[k - 2];
+        const double b = h.on_chart[k - 1];
+        const double c = h.on_chart[k];
+        if (!is_na(a) && !is_na(b) && !is_na(c) && c >= b && b >= a) {
+            first_true = k;
+            break;
+        }
+    }
+    CHECK(first_true == first + 2, row,
+          "the three-bar check is first true on the third chart bar that carries a value");
+    std::printf("test_hourly_request_warms_up: %s\n", failures > before ? "FAIL" : "ok");
+}
+
+// 15-minute bars round the clock, Mon 2025-06-02 00:00Z .. Fri 06-06 23:45Z.
+// The New York day turns at 17:00, which is 21:00Z in June. The first chart
+// bar lies inside the session that opened on Sunday; its bars carry 40. The
+// four whole sessions after it carry 64, 96, 32, 80, and the hours after
+// Friday 21:00Z carry 48: they only complete the fourth and are never read.
+std::vector<Bar> forex_shape_chart() {
+    const std::int64_t first = utc_ms(2025, 6, 2);
+    const std::int64_t first_whole = utc_ms(2025, 6, 2, 21);
+    std::vector<Bar> bars;
+    for (std::int64_t t = first; t < first + 5 * kDay; t += kQuarter) {
+        const double px = t < first_whole ? 40.0 : kDailyClose[(t - first_whole) / kDay];
+        bars.push_back(Bar{px, px, px, px, 1.0, t});
+    }
+    return bars;
+}
+
+// R4. A daily request on a chart that trades round the clock, type forex. The
+// session in progress at the first chart bar gives no requested bar, with the
+// key or without it, so the first requested close is 64 and never 40. Over
+// 64, 96, 32, 80:
+//   warm-up            na, na, 64, 72
+//   first-value seed   64, 80, 56, 68
+void test_round_the_clock_daily_request_warms_up() {
+    const char* row = "R4 round-the-clock daily request";
+    const int before = failures;
+    RequestHost h("D", 3);
+    expect_success(run_chart_only(h, forex_shape_chart(), kForex, {{kRangeKey, 1.0}}), row);
+    check_series(h, row, kDailyClose, kDailyWarmUp, 4, kWarmUp);
+    std::printf("test_round_the_clock_daily_request_warms_up: %s\n",
+                failures > before ? "FAIL" : "ok");
+}
+
+// Control. What the reference driver writes for a tape run: the series origin,
+// then the range-start flag as 0. The new key is absent, so the requested EMA
+// keeps the first-value seed.
+void test_undeclared_run_keeps_first_value_seed() {
+    const char* row = "control: origin declared, flag written 0";
+    const int before = failures;
+    const auto chart = daily_shape_chart();
+    RequestHost h("D", 3);
+    expect_success(run_chart_only(
+        h, chart, kStock,
+        {{"series_origin_ms", static_cast<double>(chart.front().timestamp)},
+         {"security_range_start_na_warmup", 0.0}}), row);
+    check_series(h, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
+    std::printf("test_undeclared_run_keeps_first_value_seed: %s\n",
+                failures > before ? "FAIL" : "ok");
+}
+
+// Control. A run with a request feed keeps its answer, with the key on and
+// off. A daily chart of five bars, 24x7, UTC, type crypto, closing at 64, 96,
+// 32, 80, 48 from Mon 2025-06-02. The 1-minute request feed starts on the
+// fourth chart bar, three days after the first: it holds the 1440 minutes of
+// each of the last two chart bars. Every minute but the day's last carries
+// the chart close plus 1 (81, then 49), a price the chart never holds; the
+// last minute carries the chart close.
+// Expected: one requested bar per chart bar, and ta.ema(close, 3) seeded with
+// the first requested close: 64, 80, 56, 68, 58.
+// A reading of 81 or 49 on a bar still in progress can only come out of the
+// request feed. When the run gives no such reading the row says NOT COMPARED
+// for that part and does not count it.
+void test_request_feed_ignores_key() {
+    const char* row = "control: late request feed";
+    const int before = failures;
+    const std::int64_t first = utc_ms(2025, 6, 2);
+    std::vector<Bar> chart;
+    for (int d = 0; d < 5; ++d) {
+        const double px = kDailyClose[d];
+        chart.push_back(Bar{px, px, px, px, 1.0, first + d * kDay});
+    }
+    std::vector<Bar> request_feed;
+    for (int d = 3; d < 5; ++d) {
+        for (int m = 0; m < 1440; ++m) {
+            const double px = m == 1439 ? kDailyClose[d] : kDailyClose[d] + 1.0;
+            request_feed.push_back(Bar{px, px, px, px, 1.0, first + d * kDay + m * kMinute});
+        }
+    }
+    CHECK(request_feed.front().timestamp == chart.front().timestamp + 3 * kDay, row,
+          "the request feed starts three days after the first chart bar");
+    for (const double key_value : {0.0, 1.0}) {
+        RequestHost h("1D", 3);
+        const auto s = static_cast<pf_strategy_t>(&h);
+        strategy_set_syminfo_timezone(s, kCrypto.timezone);
+        strategy_set_syminfo_session(s, kCrypto.session);
+        strategy_set_syminfo_type(s, kCrypto.type);
+        strategy_set_syminfo_metadata(s, kRangeKey, key_value);
+        CHECK(strategy_set_aux_security_feed(
+                  s, reinterpret_cast<const pf_bar_t*>(request_feed.data()),
+                  static_cast<int>(request_feed.size()), "1") == 0,
+              row, "the 1-minute request feed is attached");
+        h.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D", false, 4,
+              MagnifierDistribution::ENDPOINTS);
+        expect_success(h.last_error(), row);
+        CHECK(h.closes.size() == chart.size(), row, "one requested bar per chart bar");
+        check_series(h, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
+        std::size_t from_feed = 0;
+        for (const double reading : h.partial_closes) {
+            if (reading == 81.0 || reading == 49.0) ++from_feed;
+        }
+        if (from_feed == 0) {
+            std::printf("NOT COMPARED: %s (key %g): no reading in progress at the request "
+                        "feed's own price; readings in progress: %zu, at 81 or 49: %zu\n",
+                        row, key_value, h.partial_closes.size(), from_feed);
+        }
+    }
+    std::printf("test_request_feed_ignores_key: %s\n", failures > before ? "FAIL" : "ok");
+}
+
+// Control. A request finer than the chart is outside the rule: with the key on
+// it reads what it reads with the key off, error text included. When neither
+// run completes a requested bar the row says NOT COMPARED and counts nothing.
+void test_finer_request_unmoved() {
+    const char* row = "control: finer request";
+    const int before = failures;
+    const auto chart = daily_shape_chart();
+    RequestHost off("5", 3);
+    RequestHost on("5", 3);
+    const std::string off_error = run_chart_only(off, chart, kStock, {{kRangeKey, 0.0}});
+    const std::string on_error = run_chart_only(on, chart, kStock, {{kRangeKey, 1.0}});
+    CHECK(off_error == on_error, row, "the same error text with the key off and on");
+    CHECK(off.emas.size() == on.emas.size(), row, "the same number of requested bars");
+    if (off.emas.empty() && on.emas.empty()) {
+        std::printf("NOT COMPARED: %s: no requested bar completed; key off: %zu (error \"%s\"), "
+                    "key on: %zu (error \"%s\")\n", row, off.emas.size(), off_error.c_str(),
+                    on.emas.size(), on_error.c_str());
+    }
+    for (std::size_t i = 0; i < off.emas.size() && i < on.emas.size(); ++i) {
+        if (!same_value(off.emas[i], on.emas[i]) || !same_value(off.closes[i], on.closes[i])) {
+            std::printf("FAIL: %s: requested bar %zu: ta.ema reads %g with the key on, "
+                        "%g with it off\n", row, i + 1, on.emas[i], off.emas[i]);
+            ++failures;
+        }
+    }
+    std::printf("test_finer_request_unmoved: %s\n", failures > before ? "FAIL" : "ok");
+}
+
+}  // namespace
+
+int main() {
+    test_daily_request_warms_up();
+    test_daily_comparison_before_seed();
+    test_hourly_request_warms_up();
+    test_round_the_clock_daily_request_warms_up();
+    test_undeclared_run_keeps_first_value_seed();
+    test_request_feed_ignores_key();
+    test_finer_request_unmoved();
+    if (failures) {
+        std::printf("%d check(s) FAILED\n", failures);
+        return 1;
+    }
+    std::printf("test_requested_ema_chart_only_range passed.\n");
+    return 0;
+}
