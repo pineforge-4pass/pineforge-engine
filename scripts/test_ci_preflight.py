@@ -14506,8 +14506,8 @@ class AbiPinGuardStage(unittest.TestCase):
     def test_abi_pin_guard_accepts_a_change_of_the_host_and_adapter_probe_only(self):
         result = self.judge(lambda repo: self.edit(
             repo, self.PROBE,
-            'static_assert(sizeof(Adapter) == 90760, "PineExecutionAdapter size changed");',
-            'static_assert(sizeof(Adapter) == 90800, "PineExecutionAdapter size changed");'))
+            'static_assert(sizeof(Adapter) == 90832, "PineExecutionAdapter size changed");',
+            'static_assert(sizeof(Adapter) == 90872, "PineExecutionAdapter size changed");'))
         self.assert_passed(result, changes={})
         self.assertNotIn('tests/', result[1])
 
