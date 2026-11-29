@@ -68,9 +68,9 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         if (!eligible) continue;
 
         // Without a native clock, a chart bar straddling two fixed periods cannot
-        // supply their closes. With that clock, a projection fills only missing rows.
-        if (!historical_security_lookahead_projection_
-            && period == CalendarPeriod::NONE
+        // supply their closes, even when the default historical projection is on.
+        // With that clock, a projection fills only missing rows.
+        if (period == CalendarPeriod::NONE
             && calendar_period_for(script_tf_) == CalendarPeriod::NONE
             && requested_seconds % script_seconds != 0
             && !pine_native_fixed_security_clock(state)) {
