@@ -1672,6 +1672,7 @@ protected:
     // 0 turns it off explicitly, and stream warmup/realtime deliberately ignore
     // this selector so future data can never leak into a live continuation.
     bool historical_security_lookahead_projection_ = true;
+    bool historical_security_lookahead_projection_explicit_ = false;
     bool historical_security_lookahead_projection_active_ = false;
 
     // Boundary-fallback publication replays the completed caller's already
