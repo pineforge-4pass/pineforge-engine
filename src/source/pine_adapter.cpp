@@ -2910,7 +2910,7 @@ void PineExecutionAdapter::reset_for_run() {
     close_batch_bar_ = -1;
     close_batch_queue_sequence_ = 0;
     close_batch_pending_debt_ = 0.0;
-    close_batch_admitted_total_ = 0.0; pooc_close_exit_scratch_ = PoocCloseExitScratch{};
+    close_batch_admitted_total_ = 0.0;
     receipt_cursor_ = 0;
     last_applied_ordinal_ = 0;
     terminal_receipt_cursor_ = 0;
@@ -8984,7 +8984,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         close_batch_queue_sequence_ = 0;
         close_batch_pending_debt_ = 0.0;
         close_batch_admitted_total_ = 0.0;
-        pooc_close_exit_scratch_ = PoocCloseExitScratch{};
         pending_same_bar_close_qty_ = 0.0;
         close_precedes_entry = false;
     }
@@ -10344,24 +10343,8 @@ void PineExecutionAdapter::submit_entry_with_policy(
     }
     if (config_.process_orders_on_close && !close_batch_callsites_.empty()
         && !priced && !coof_recalc_active_) {
-        // A strategy.cancel() of the old position's exit between a flattening
-        // strategy.close() and this opposite explicit-qty entry clears
-        // pending_same_bar_close_qty_ while the POOC close batch is still
-        // queued (#1010). Only a whole-position close batch and a cancel of
-        // the old exit qualify (not partial closes, unrelated cancels or
-        // cancel_all).
-        if (reverses && config_.pyramiding == 0 && finite_positive(snapshot.requested_qty)
-            && !snapshot.projection_after_close
-            && pooc_close_exit_scratch_.old_exit_cancelled) {
-            double close_batch_qty = 0.0;
-            for (const auto& row : close_batch_callsites_) {
-                if (row.second.active) close_batch_qty += row.second.target;
-            }
-            if (current != 0.0
-                && close_batch_qty + internal::kQtyEpsilon >= std::abs(current)) {
-                snapshot.projection_after_close = true;
-            }
-        }
+        if (reverses && config_.pyramiding == 0 && finite_positive(snapshot.requested_qty))
+            snapshot.projection_after_close = true;
         pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
         return;
     }
@@ -10469,7 +10452,6 @@ bool PineExecutionAdapter::enqueue_pooc_fifo_close(
         close_batch_callsites_.clear();
         close_batch_pending_debt_ = 0.0;
         close_batch_admitted_total_ = 0.0;
-        pooc_close_exit_scratch_ = PoocCloseExitScratch{};
     }
 
     auto existing = close_batch_callsites_.find(token);
@@ -10743,7 +10725,6 @@ void PineExecutionAdapter::flush_pending_closes() {
     close_batch_queue_sequence_ = 0;
     close_batch_pending_debt_ = 0.0;
     close_batch_admitted_total_ = 0.0;
-    pooc_close_exit_scratch_ = PoocCloseExitScratch{};
 }
 
 void PineExecutionAdapter::observe_close_ledger(
@@ -11504,23 +11485,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     if (batched_pooc_fifo) {
         const bool enqueued = enqueue_pooc_fifo_close(
             id, comment, callsite_token, command_ordinal);
-        if (enqueued && closes_full_position) {
-            for (const auto& handle : live_handles_) {
-                const auto found = placement_.find(handle.incarnation);
-                if (found == placement_.end()) continue;
-                const auto& row = found->second;
-                const bool exit_leg = row.family == PineOrderFamily::ExitLimit
-                    || row.family == PineOrderFamily::ExitStop
-                    || row.family == PineOrderFamily::ExitTrail;
-                if (exit_leg && row.from_entry == id
-                    && pooc_close_exit_scratch_.retired_exit_count
-                        < pooc_close_exit_scratch_.retired_exit_incarnations.size()) {
-                    pooc_close_exit_scratch_.retired_exit_incarnations[
-                        pooc_close_exit_scratch_.retired_exit_count++] = handle.incarnation;
-                }
-            }
+        if (enqueued && closes_full_position)
             cancel_exit_orders_for_full_close(id);
-        }
         return;
     }
     if (closes_full_position && !reversal_pair) {
@@ -17004,56 +16970,6 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
         }), pending_same_bar_commands_.end());
     if (pending_same_bar_commands_.size() != same_bar_before)
         source_batch_mutated_ = true;
-    if (!close_batch_callsites_.empty()) {
-        bool cancelled_old_exit = false;
-        for (std::uint8_t idx = 0; idx < pooc_close_exit_scratch_.retired_exit_count; ++idx) {
-            const auto found = placement_.find(
-                pooc_close_exit_scratch_.retired_exit_incarnations[idx]);
-            if (found != placement_.end() && found->second.source_id == id) {
-                cancelled_old_exit = true;
-                break;
-            }
-        }
-        if (!cancelled_old_exit) {
-            for (const auto& handle : live_handles_) {
-                const auto found = placement_.find(handle.incarnation);
-                if (found == placement_.end()) continue;
-                const auto& row = found->second;
-                const bool exit_leg = row.family == PineOrderFamily::ExitLimit
-                    || row.family == PineOrderFamily::ExitStop
-                    || row.family == PineOrderFamily::ExitTrail;
-                if (!exit_leg || row.source_id != id) continue;
-                const bool targets_closed = row.from_entry.empty()
-                    || std::any_of(close_batch_callsites_.begin(), close_batch_callsites_.end(),
-                        [&](const auto& site) {
-                            return site.second.active && site.second.id == row.from_entry;
-                        });
-                if (targets_closed) {
-                    cancelled_old_exit = true;
-                    break;
-                }
-            }
-        }
-        if (!cancelled_old_exit) {
-            for (const auto& leg : pending_bracket_legs_) {
-                const auto& row = leg.snapshot;
-                const bool exit_leg = row.family == PineOrderFamily::ExitLimit
-                    || row.family == PineOrderFamily::ExitStop
-                    || row.family == PineOrderFamily::ExitTrail;
-                if (!exit_leg || row.source_id != id) continue;
-                const bool targets_closed = row.from_entry.empty()
-                    || std::any_of(close_batch_callsites_.begin(), close_batch_callsites_.end(),
-                        [&](const auto& site) {
-                            return site.second.active && site.second.id == row.from_entry;
-                        });
-                if (targets_closed) {
-                    cancelled_old_exit = true;
-                    break;
-                }
-            }
-        }
-        if (cancelled_old_exit) pooc_close_exit_scratch_.old_exit_cancelled = true;
-    }
     pending_same_bar_close_qty_ = 0.0;
     for (const auto& command : pending_same_bar_commands_) {
         if (command.snapshot.frozen_market_targeted_close)
@@ -17142,7 +17058,6 @@ void PineExecutionAdapter::cancel_all() {
     throttled_reopen_rearm_.clear();
     pending_write(pending_same_bar_commands_).clear();
     pending_same_bar_close_qty_ = 0.0;
-    pooc_close_exit_scratch_ = PoocCloseExitScratch{};
     pending_relative_exits_.clear();
     withdraw_anchored_relative_legs(nullptr, nullptr);
     per_entry_exits_.clear();
@@ -18869,9 +18784,8 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
     // qty (R1, tests/fixtures/same_bar_reissue). The sell default-percent
     // scope before it is kept for a priced reissue.
     // Under process_orders_on_close with pyramiding=0, an explicit-qty opposite
-    // market entry placed after a named close and a cancel of the old exit
-    // carries the position it was sized to reverse when the close flattens
-    // first (#1010).
+    // market entry placed after a named close carries the position it was
+    // sized to reverse when the close flattens first (#1010).
     const bool pooc_named_close_flip_from_flat = config_.process_orders_on_close
         && !config_.calc_on_order_fills && config_.pyramiding == 0
         && source.family == PineOrderFamily::Entry && source.reverse_to

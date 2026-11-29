@@ -3534,17 +3534,6 @@ private:
         double adverse = 0.0;
     };
     LongTickOpenLot long_tick_open_lot_{};
-    // Per-bar POOC close-batch scratch for #1010: tracks exit legs retired by
-    // a flattening named close in this calculation so only a subsequent
-    // strategy.cancel() of one of those old exits (not an unrelated cancel or
-    // cancel_all) enables the deferred-flip doubling. Dead at every bar
-    // boundary; appended so existing member offsets remain stable.
-    struct PoocCloseExitScratch {
-        std::array<std::uint64_t, 8> retired_exit_incarnations{};
-        std::uint8_t retired_exit_count = 0;
-        bool old_exit_cancelled = false;
-    };
-    PoocCloseExitScratch pooc_close_exit_scratch_{};
     void note_long_tick_open_lot(const Bar&);
     bool submit_long_tick_margin_units(const Bar&, const double* path, int point, double mark,
                                        const NativeDecisionContext&, double units);
