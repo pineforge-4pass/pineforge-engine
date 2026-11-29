@@ -100,10 +100,15 @@ jobs:
         env:
           DOXYGEN_VERSION: "1.13.2"
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends graphviz
-          curl -sSL "https://github.com/doxygen/doxygen/releases/download/Release_1_13_2/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz" \
-            | sudo tar -xz -C /opt
+          doxygen_tmp=$(mktemp "${RUNNER_TEMP:-/tmp}/doxygen.XXXXXX")
+          curl -fsSLo "$doxygen_tmp" \
+            "https://github.com/doxygen/doxygen/releases/download/Release_1_13_2/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz"
+          echo "f2c0a349403bc5b5ade3f501301e32b49ea31b3182666954bc398452fbc0dd1c  ${doxygen_tmp}" | sha256sum -c -
+          sudo tar -xzf "$doxygen_tmp" -C /opt
+          rm -f "$doxygen_tmp"
           sudo ln -sf "/opt/doxygen-${DOXYGEN_VERSION}/bin/doxygen" /usr/local/bin/doxygen
           doxygen --version
           dot -V
