@@ -8381,7 +8381,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             const auto& handle = *it;
             const auto prior = placement_.find(handle.incarnation);
             if (prior == placement_.end()) continue;
-            const auto& row = prior->second;
+            const auto& row = prior->second; if (row.paired_reversal_parent.incarnation != 0) { const auto rev_parent_it = placement_.find(row.paired_reversal_parent.incarnation); if (rev_parent_it != placement_.end() && rev_parent_it->second.opening && rev_parent_it->second.family == PineOrderFamily::Entry && rev_parent_it->second.source_id == id) continue; }
             if ((row.family == PineOrderFamily::Close
                  || row.family == PineOrderFamily::CloseAll)
                 && !row.immediately
@@ -9896,7 +9896,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             pending_write(*queued) = PendingEntry{std::move(request), std::move(snapshot), id};
             return;
         }
-    }
+    } if (!close_all_precedes && preceding_close_all.incarnation != 0) { auto match_it = std::find_if(pending_entries_.begin(), pending_entries_.end(), [&](const PendingEntry& prior) { return prior.replacement_key == id && prior.snapshot.paired_reversal_parent == preceding_close_all; }); if (match_it != pending_entries_.end()) { if (!priced && std::holds_alternative<native_order::Market>(match_it->request.trigger)) { snapshot.replaced_opening = true; snapshot.replacement_predecessor_market = true; } pending_write(*match_it) = PendingEntry{std::move(request), std::move(snapshot), id}; return; } }
     if (same_bar_market_candidate && fixed_market_batch_candidate
         && !close_precedes_entry && pending_same_bar_close_qty_ == 0.0
         && !close_all_precedes) {
@@ -10220,7 +10220,7 @@ void PineExecutionAdapter::submit_entry_with_policy(
         return;
     }
     if (config_.process_orders_on_close && !close_batch_callsites_.empty()
-        && !priced && !coof_recalc_active_) {
+        && !priced && !coof_recalc_active_) { if (reverses && config_.pyramiding == 0 && finite_positive(snapshot.requested_qty)) snapshot.projection_after_close = true;
         pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
         return;
     }
@@ -11111,7 +11111,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 entry_snapshot.market_admission = {};
                 const auto result = require_host().cancel(handle);
                 if (result.status == native_order::CancelStatus::Cancelled) {
-                    retire(handle);
+                    retire(handle); if (entry_snapshot.replaced_opening && entry_snapshot.replacement_predecessor_market && entry_snapshot.is_long != (cur_pos > 0.0)) continue;
                     native_order::Request req;
                     req.intent = rebuilt_entry_intent(entry_snapshot);
                     req.label = entry_snapshot.source_id;
@@ -11128,7 +11128,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 if (it->opening && it->snapshot.family == PineOrderFamily::Entry
                     && !it->snapshot.projection_over_pyramiding
                     && it->snapshot.placement_script_open_ms == cur_pt->decision.script_bar_open_ms) {
-                    it->snapshot.paired_reversal_parent = *accepted;
+                    if (it->snapshot.replaced_opening && it->snapshot.replacement_predecessor_market && it->snapshot.is_long != (cur_pos > 0.0)) { it = pending_write(pending_same_bar_commands_).erase(it); continue; } it->snapshot.paired_reversal_parent = *accepted;
                     it->snapshot.market_admission = {};
                     pending_write(pending_entries_).push_back({std::move(it->request), std::move(it->snapshot), it->replacement_key});
                     it = pending_write(pending_same_bar_commands_).erase(it);
@@ -11888,7 +11888,7 @@ void PineExecutionAdapter::close_all() {
                 entry_snapshot.market_admission = {};
                 const auto result = require_host().cancel(handle);
                 if (result.status == native_order::CancelStatus::Cancelled) {
-                    retire(handle);
+                    retire(handle); if (entry_snapshot.replaced_opening && entry_snapshot.replacement_predecessor_market && entry_snapshot.is_long != (cur_pos > 0.0)) continue;
                     native_order::Request req;
                     req.intent = rebuilt_entry_intent(entry_snapshot);
                     req.label = entry_snapshot.source_id;
@@ -11905,7 +11905,7 @@ void PineExecutionAdapter::close_all() {
                 if (it->opening && it->snapshot.family == PineOrderFamily::Entry
                     && !it->snapshot.projection_over_pyramiding
                     && it->snapshot.placement_script_open_ms == cur_pt->decision.script_bar_open_ms) {
-                    it->snapshot.paired_reversal_parent = *accepted;
+                    if (it->snapshot.replaced_opening && it->snapshot.replacement_predecessor_market && it->snapshot.is_long != (cur_pos > 0.0)) { it = pending_write(pending_same_bar_commands_).erase(it); continue; } it->snapshot.paired_reversal_parent = *accepted;
                     it->snapshot.market_admission = {};
                     pending_write(pending_entries_).push_back({std::move(it->request), std::move(it->snapshot), it->replacement_key});
                     it = pending_write(pending_same_bar_commands_).erase(it);
@@ -18628,7 +18628,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         && ((source.projection_position_side
                 == static_cast<std::int32_t>(PositionSide::LONG)) != source.is_long)
         && (finite_positive(source.exit_levels.stop)
-            || finite_positive(source.exit_levels.limit))
+            || finite_positive(source.exit_levels.limit) || (config_.process_orders_on_close && !config_.calc_on_order_fills && config_.pyramiding == 0 && source.family == PineOrderFamily::Entry && source.reverse_to && source.projection_after_close && !source.affordability_close_only && finite_positive(source.requested_qty) && !finite_positive(source.exit_levels.stop) && !finite_positive(source.exit_levels.limit)))
         && finite_positive(source.projection_tv_carry_qty)
         && result.units && finite_positive(*result.units);
     if (deferred_flip_from_flat) {
