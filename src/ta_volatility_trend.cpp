@@ -600,7 +600,7 @@ KCResult KC::compute(double src, double high, double low, double close) {
     // including the first, where the range EMA has no value yet. The bands
     // exist where both do.
     result.middle = mid;
-    if (is_na(mid) || is_na(range_ema)) {
+    if (is_na(mid) || is_na(range_ema) || is_na(mult_)) {
         return result;
     }
 
@@ -851,7 +851,7 @@ KCResult KC::recompute(double src, double high, double low, double close) {
     prev_close_ = close;
 
     result.middle = mid;
-    if (is_na(mid) || is_na(range_ema)) return result;
+    if (is_na(mid) || is_na(range_ema) || is_na(mult_)) return result;
 
     result.upper = mid + mult_ * range_ema;
     result.lower = mid - mult_ * range_ema;

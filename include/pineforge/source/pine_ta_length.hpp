@@ -229,9 +229,9 @@ class PineKc {
     }
 
 public:
-    template <class Length>
-    PineKc(Length length, double mult, bool use_true_range = true)
-        : length_(ta_length_number(length)), mult_(mult), use_true_range_(use_true_range) {}
+    template <class Length, class Mult>
+    PineKc(Length length, Mult mult, bool use_true_range = true)
+        : length_(ta_length_number(length)), mult_(ta_number(mult)), use_true_range_(use_true_range) {}
     ta::KCResult compute(double src, double high, double low, double close) {
         return bound().compute(src, high, low, close);
     }
@@ -256,9 +256,9 @@ class PineKcw {
     }
 
 public:
-    template <class Length>
-    PineKcw(Length length, double mult, bool use_true_range = true)
-        : length_(ta_length_number(length)), mult_(mult), use_true_range_(use_true_range) {}
+    template <class Length, class Mult>
+    PineKcw(Length length, Mult mult, bool use_true_range = true)
+        : length_(ta_length_number(length)), mult_(ta_number(mult)), use_true_range_(use_true_range) {}
     double compute(double src, double high, double low, double close) {
         return bound().compute(src, high, low, close);
     }
