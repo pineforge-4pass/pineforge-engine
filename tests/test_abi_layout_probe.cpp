@@ -155,6 +155,19 @@ int main() {
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
 #endif
+    {
+        // PlacementSnapshot gained pooc_old_exit_cancel_flip after projection_after_close:
+        // the size is unchanged, the bools after it move by one byte.
+        using Snap = pineforge::source::PlacementSnapshot;
+        const Snap snap{};
+        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2040);
+        pins_hold &= pin("PlacementSnapshot::projection_after_close", member_offset(snap, &Snap::projection_after_close), 524);
+        pins_hold &= pin("PlacementSnapshot::pooc_old_exit_cancel_flip", member_offset(snap, &Snap::pooc_old_exit_cancel_flip), 525);
+        pins_hold &= pin("PlacementSnapshot::close_first_entry", member_offset(snap, &Snap::close_first_entry), 526);
+        pins_hold &= pin("PlacementSnapshot::projection_opposite_market_predecessor",
+                         member_offset(snap, &Snap::projection_opposite_market_predecessor), 529);
+        pins_hold &= pin("PlacementSnapshot::projection_predecessor", member_offset(snap, &Snap::projection_predecessor), 536);
+    }
     pins_hold &= pin("RetiredRowScratch::roots",
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::roots), 0);
     pins_hold &= pin("RetiredRowScratch::askable_origins",
