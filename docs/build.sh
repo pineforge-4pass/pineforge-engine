@@ -2,7 +2,7 @@
 # Build the PineForge API documentation site.
 #
 # Outputs:   docs/site/html/         (static HTML, ready to deploy)
-# Requires:  doxygen, dot (graphviz), curl, awk, python3
+# Requires:  doxygen, dot (graphviz), git, awk, python3
 #
 # CI usage (.github/workflows/docs.yml, build job, Build site step):
 #            bash docs/build.sh --self-test-seo
@@ -400,6 +400,8 @@ fi
 cd "$(dirname "$0")"
 
 DOXYGEN_AWESOME_VERSION="${DOXYGEN_AWESOME_VERSION:-v2.3.4}"
+DOXYGEN_AWESOME_COMMIT="568f56cde6ac78b6dfcc14acd380b2e745c301ea"
+DOXYGEN_AWESOME_REPO="https://github.com/jothepro/doxygen-awesome-css"
 THEME_DIR="_theme/doxygen-awesome"
 
 # Prefer Doxygen 1.13.2 if installed (matches CI). Falls back to whatever
@@ -408,15 +410,26 @@ if [[ -x "/Volumes/Doxygen/Doxygen.app/Contents/Resources/doxygen" ]]; then
     export PATH="/Volumes/Doxygen/Doxygen.app/Contents/Resources:$PATH"
 fi
 
-# 1. Fetch doxygen-awesome-css if missing or wrong version.
+# 1. Fetch doxygen-awesome-css if missing or wrong version/commit.
 if [[ ! -f "$THEME_DIR/.version" ]] \
-   || [[ "$(cat "$THEME_DIR/.version" 2>/dev/null)" != "$DOXYGEN_AWESOME_VERSION" ]]; then
+   || [[ "$(cat "$THEME_DIR/.version" 2>/dev/null)" != "$DOXYGEN_AWESOME_VERSION" ]] \
+   || [[ ! -f "$THEME_DIR/.commit" ]] \
+   || [[ "$(cat "$THEME_DIR/.commit" 2>/dev/null)" != "$DOXYGEN_AWESOME_COMMIT" ]]; then
     echo "==> Fetching doxygen-awesome-css $DOXYGEN_AWESOME_VERSION"
     rm -rf "$THEME_DIR"
     mkdir -p "$THEME_DIR"
-    curl -sSL "https://github.com/jothepro/doxygen-awesome-css/archive/refs/tags/${DOXYGEN_AWESOME_VERSION}.tar.gz" \
-        | tar -xz --strip-components=1 -C "$THEME_DIR"
+    git -C "$THEME_DIR" init -q
+    git -C "$THEME_DIR" fetch --depth 1 --no-tags \
+        "$DOXYGEN_AWESOME_REPO" \
+        "refs/tags/${DOXYGEN_AWESOME_VERSION}:refs/tags/${DOXYGEN_AWESOME_VERSION}"
+    ACTUAL_COMMIT="$(git -C "$THEME_DIR" rev-parse --verify "${DOXYGEN_AWESOME_VERSION}^{commit}")"
+    if [[ "$ACTUAL_COMMIT" != "$DOXYGEN_AWESOME_COMMIT" ]]; then
+        echo "==> FAIL: doxygen-awesome-css ${DOXYGEN_AWESOME_VERSION} resolved to ${ACTUAL_COMMIT}, expected ${DOXYGEN_AWESOME_COMMIT}" >&2
+        exit 1
+    fi
+    git -C "$THEME_DIR" -c advice.detachedHead=false checkout --detach "$DOXYGEN_AWESOME_COMMIT"
     echo "$DOXYGEN_AWESOME_VERSION" > "$THEME_DIR/.version"
+    echo "$DOXYGEN_AWESOME_COMMIT" > "$THEME_DIR/.commit"
 fi
 
 # 2. Label only a clean, exactly tagged checkout as a release.
