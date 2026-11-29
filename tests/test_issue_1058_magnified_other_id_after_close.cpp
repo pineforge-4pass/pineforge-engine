@@ -1,6 +1,7 @@
-// Issue #1058: with the bar magnifier on and pyramiding=2, skipping a close
-// paired to an earlier reversal entry applies only to a same-id reissue of
-// that reversal, not to a later opposite entry with a different id.
+// Issue #1058: with the bar magnifier on and pyramiding=2, an opposite entry
+// with another id after a reversal and a named close opens alongside the
+// reversal (leaving 2 lots on the reversed side), while a same-id reissue of
+// the reversal ends flat, matching TradingView in both directions.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -16,9 +17,16 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1794787200000LL;
 constexpr std::int64_t kSubMs = 300000LL;
 
+enum class Mode {
+    CloseBaseThenOther,
+    CloseTurnThenOther,
+    CloseBaseSameIdReissue,
+};
+
 struct Case {
     const char* name;
     bool seed_long;
+    Mode mode;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -46,8 +54,10 @@ public:
         if (i == 2) {
             before_pos = live_position_size();
             strategy_entry("turn", !c_.seed_long);
-            strategy_close("base");
-            strategy_entry("other", !c_.seed_long);
+            if (c_.mode == Mode::CloseTurnThenOther) strategy_close("turn");
+            else strategy_close("base");
+            if (c_.mode == Mode::CloseBaseSameIdReissue) strategy_entry("turn", !c_.seed_long);
+            else strategy_entry("other", !c_.seed_long);
         }
         if (i == 3) {
             after_pos = live_position_size();
@@ -79,20 +89,29 @@ int run_case(const Case& c) {
         return 2;
     }
 
-    const double expected_after = -sign;
+    const bool flat_reissue = c.mode == Mode::CloseBaseSameIdReissue;
+    const double expected_after = flat_reissue ? 0.0 : -2.0 * sign;
+    const std::size_t expected_trades = flat_reissue ? 1U : 3U;
     bool ok = host.after_pos == expected_after && host.pending_after == 0
-        && host.closed_trade_count() == 2U && host.live_position_size() == 0.0;
+        && host.closed_trade_count() == expected_trades
+        && host.live_position_size() == 0.0;
     std::string base_exit_id;
-    if (host.closed_trade_count() == 2U) {
+    if (host.closed_trade_count() == expected_trades) {
         const Trade t0 = host.get_trade(0);
-        const Trade t1 = host.get_trade(1);
         base_exit_id = t0.exit_id;
         ok = ok && t0.entry_id == "base" && t0.exit_id == "turn"
             && t0.is_long == c.seed_long && t0.qty == 1.0
-            && t0.entry_bar_index == 1 && t0.exit_bar_index == 3
-            && t1.entry_id == "turn" && t1.exit_id == "__close__"
-            && t1.is_long == !c.seed_long && t1.qty == 1.0
-            && t1.entry_bar_index == 3 && t1.exit_bar_index == 4;
+            && t0.entry_bar_index == 1 && t0.exit_bar_index == 3;
+        if (!flat_reissue) {
+            const Trade t1 = host.get_trade(1);
+            const Trade t2 = host.get_trade(2);
+            ok = ok && t1.entry_id == "turn" && t1.exit_id == "__close__"
+                && t1.is_long == !c.seed_long && t1.qty == 1.0
+                && t1.entry_bar_index == 3 && t1.exit_bar_index == 4
+                && t2.entry_id == "other" && t2.exit_id == "__close__"
+                && t2.is_long == !c.seed_long && t2.qty == 1.0
+                && t2.entry_bar_index == 3 && t2.exit_bar_index == 4;
+        }
     }
     std::printf("%s %s: after_pos=%g (expected %g) pending=%d trades=%zu exit_id=%s\n",
                 ok ? "PASS" : "FAIL", c.name, host.after_pos, expected_after,
@@ -103,8 +122,12 @@ int run_case(const Case& c) {
 
 int main() {
     const Case cases[] = {
-        {"long-base-magnifier-on", true},
-        {"short-base-magnifier-on", false},
+        {"long-base-close-base-other", true, Mode::CloseBaseThenOther},
+        {"short-base-close-base-other", false, Mode::CloseBaseThenOther},
+        {"long-base-close-turn-other", true, Mode::CloseTurnThenOther},
+        {"short-base-close-turn-other", false, Mode::CloseTurnThenOther},
+        {"long-base-same-id-pyr2", true, Mode::CloseBaseSameIdReissue},
+        {"short-base-same-id-pyr2", false, Mode::CloseBaseSameIdReissue},
     };
     int status = 0;
     for (const auto& c : cases) {
