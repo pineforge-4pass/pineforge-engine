@@ -201,6 +201,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     // digest.
     if (value.close_first_entry) f.u(0x636c6f7365666972ULL);
     if (value.signal_price_refused) f.u(0x7369677265667573ULL);
+    if (value.pooc_old_exit_cancel_flip) f.u(0x706f6f63666c6970ULL);
     f.b(value.projection_over_pyramiding);
     f.b(value.projection_opposite_market_predecessor);
     f.u(value.projection_predecessor);
@@ -708,6 +709,13 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.u(row.first); f.b(site.active); f.u(site.token); f.i(site.calls);
         f.s(site.first_id); f.s(site.id); f.s(site.comment);
         f.d(site.target); f.u(site.queue_sequence);
+        if (site.retired_exit_count != 0 || site.old_exit_cancelled) {
+            f.u(0x706f6f6378ULL);
+            f.u(site.retired_exit_count);
+            for (std::uint8_t idx = 0; idx < site.retired_exit_count; ++idx)
+                f.u(site.retired_exit_incarnations[idx]);
+            f.b(site.old_exit_cancelled);
+        }
     }
     f.i(close_batch_bar_); f.u(close_batch_queue_sequence_);
     f.d(close_batch_pending_debt_); f.d(close_batch_admitted_total_);
