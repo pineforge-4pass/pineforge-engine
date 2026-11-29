@@ -2,7 +2,7 @@
 // remain subject to the pyramiding cap at both placement and release (at P=1
 // and P>=2, with 1-lot and full 2-lot bases, default and explicit qty, and the
 // bar magnifier off and on). Opposite-side magnified releases and close_all
-// releases are labeled main-preservation controls (R2/R3).
+// releases report NOT COMPARED (exit 77) pending a TradingView reading.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -130,13 +130,18 @@ int run_case(const Case& c) {
         return 2;
     }
 
+    const bool main_release_control = close_all_mode
+        || (c.mode == Mode::OppositeSideAfterClose && c.magnified);
+    if (main_release_control) {
+        std::printf("NOT COMPARED %s: no TradingView reading for this case\n", c.name);
+        return 77;
+    }
+
     const bool opens_opposite =
         c.mode == Mode::OppositeSideAfterClose || close_all_mode;
     const bool open_is_long = opens_opposite ? !c.is_long : c.is_long;
     const double open_sign = open_is_long ? 1.0 : -1.0;
-    const bool main_release_control = close_all_mode
-        || (c.mode == Mode::OppositeSideAfterClose && c.magnified);
-    const int expected_lots = main_release_control ? 2 : (c.pyramiding >= 2 ? 2 : 1);
+    const int expected_lots = c.pyramiding >= 2 ? 2 : 1;
     const double expected_after = open_sign * static_cast<double>(expected_lots);
     const std::size_t base_trades = two_lot_base ? 2U : 1U;
     const std::size_t expected_trades = base_trades + static_cast<std::size_t>(expected_lots);
@@ -212,9 +217,9 @@ int main() {
         {"short-pyr2-full-2lot-base-mag-on", false, true, 2, false, false, Mode::TwoLotBaseSameSideAfterClose},
         {"short-close-then-two-long-capped-mag-off", false, false, 1, false, false, Mode::OppositeSideAfterClose},
         {"long-close-then-two-short-capped-mag-off", true, false, 1, false, false, Mode::OppositeSideAfterClose},
-        // Main-preservation controls (R2/R3): the #1055 release cap must not
-        // reach opposite-side magnified releases or close_all releases that
-        // main already released.
+        // Pending TradingView probe: these six cases previously pinned two lots
+        // at pyramiding=1 without a TradingView reading and report NOT COMPARED
+        // (exit 77).
         {"short-close-then-two-long-mag-on-main-release-control", false, true, 1, false, false, Mode::OppositeSideAfterClose},
         {"long-close-then-two-short-mag-on-main-release-control", true, true, 1, false, false, Mode::OppositeSideAfterClose},
         {"short-two-long-before-close-all-main-release-control", false, false, 1, false, false, Mode::EntriesBeforeCloseAll},
@@ -223,9 +228,14 @@ int main() {
         {"long-close-all-then-two-short-main-release-control", true, false, 1, false, false, Mode::EntriesAfterCloseAll},
     };
     int status = 0;
+    bool saw_not_compared = false;
     for (const auto& c : cases) {
         const int rc = run_case(c);
-        if (rc > status) status = rc;
+        if (rc == 77) {
+            saw_not_compared = true;
+        } else if (rc > status) {
+            status = rc;
+        }
     }
-    return status;
+    return status != 0 ? status : (saw_not_compared ? 77 : 0);
 }

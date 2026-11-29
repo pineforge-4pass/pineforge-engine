@@ -1,6 +1,7 @@
-// Issue #1058: with the bar magnifier on and pyramiding=1, skipping a close
-// paired to an earlier reversal entry applies only to a same-id reissue of
-// that reversal, not to a later opposite entry with a different id.
+// Issues #1058 / #1127: with the bar magnifier on and pyramiding=1, queuing
+// entry("turn", opposite), close("base"), and entry("other", opposite) on the
+// same bar reverses "base" via "turn" (1 lot) and caps "other" at the
+// pyramiding=1 limit (0 pending, 2 closed trades total).
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -94,8 +95,6 @@ int run_case(const Case& c) {
             && t1.is_long == !c.seed_long && t1.qty == 1.0
             && t1.entry_bar_index == 3 && t1.exit_bar_index == 4;
     }
-    std::printf("R1 pos_after=%g trades=%zu\n",
-                host.after_pos, host.closed_trade_count());
     std::printf("%s %s: after_pos=%g (expected %g) pending=%d trades=%zu exit_id=%s\n",
                 ok ? "PASS" : "FAIL", c.name, host.after_pos, expected_after,
                 host.pending_after, host.closed_trade_count(), base_exit_id.c_str());
