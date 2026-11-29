@@ -16,6 +16,9 @@ The rules:
 * Baseline promotion verifies its downloaded cloud-sql-proxy binary with
   `sha256sum -c` against the pinned digest before making it executable or
   running it.
+* The documentation workflows (`docs.yml` and `docs-post.yml`) verify their
+  downloaded doxygen 1.13.2 tarball with `sha256sum -c` against the pinned
+  digest before unpacking or using it.
 * An npm or pip install runs no package install script in a job that already
   holds a credential: the step comes before every step that leaves a
   credential behind, or the install switches the scripts off (npm
@@ -35,12 +38,21 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / '.github' / 'workflows'
 PROMOTION = 'promote-baseline.yml'
+DOCS_WORKFLOW = 'docs.yml'
+DOCS_POST_WORKFLOW = 'docs-post.yml'
 CLOUD_SQL_PROXY_URL = (
     'https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/'
     'v2.14.1/cloud-sql-proxy.linux.amd64'
 )
 CLOUD_SQL_PROXY_SHA256 = (
     'e48115261929445f468ae7ae86be199781bafda56837c9f33644892df8d46997'
+)
+DOXYGEN_URL = (
+    'https://github.com/doxygen/doxygen/releases/download/'
+    'Release_1_13_2/doxygen-1.13.2.linux.bin.tar.gz'
+)
+DOXYGEN_SHA256 = (
+    'f2c0a349403bc5b5ade3f501301e32b49ea31b3182666954bc398452fbc0dd1c'
 )
 # Actions whose result is a credential the rest of the job can use.
 CREDENTIAL_ACTIONS = (
@@ -60,6 +72,8 @@ _PIP_INSTALL = re.compile(r'(?<![\w./-])(?:pip3?|python3?\s+-m\s+pip)\s+install(
 _DOCKER_LOGIN = re.compile(r'(?<![\w-])docker\s+login(?![\w-])')
 _CLOUD_SQL_PROXY_DOWNLOAD = re.compile(
     r'(?<![\w./-])(?:curl|wget)\b.*\bcloud-sql-proxy\b')
+_DOXYGEN_DOWNLOAD = re.compile(
+    r'(?<![\w./-])(?:curl|wget)\b.*\bdoxygen\b')
 _DOWNLOAD_OUT = re.compile(
     r'''(?:^|\s)(?:-[A-Za-z]*o|--output|-O|--output-document)(?:\s+|=)(['"]?)([^'"\s]+)\1''')
 _SHA256SUM_CHECK = re.compile(
@@ -67,6 +81,9 @@ _SHA256SUM_CHECK = re.compile(
 _HEX64 = re.compile(r'(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])')
 _CHMOD_OR_INSTALL = re.compile(r'(?<![\w./-])(?:chmod|install)\b')
 _PROXY_EXEC = re.compile(r'''^['"]?[\w/.-]*cloud-sql-proxy['"]?(?:\s|$)''')
+_UNPACK_OR_USE_ARCHIVE = re.compile(
+    r'(?<![\w./-])(?:tar|bsdtar|gtar|gzip|gunzip|zcat|chmod|install|ln)\b')
+_DOXYGEN_EXEC = re.compile(r'''^['"]?[\w/.-]*doxygen['"]?(?:\s|$)''')
 
 
 def _indent(line: str) -> int:
@@ -173,6 +190,28 @@ def run_commands(step: list[str]) -> list[str]:
     return [' '.join(line.split()) for line in text.splitlines() if line.strip()]
 
 
+def step_env(step: list[str]) -> dict[str, str]:
+    """A step's literal env entries as name -> unquoted value."""
+    env: dict[str, str] = {}
+    for line in step_keys(step).get('env', []):
+        if not _is_code(line):
+            continue
+        match = re.match(
+            r'''^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*'''
+            r'''(?:'([^']*)'|"([^"]*)"|([^#\s][^#]*?))\s*(?:#.*)?$''',
+            line,
+        )
+        if not match:
+            continue
+        value = (
+            match.group(2) if match.group(2) is not None
+            else match.group(3) if match.group(3) is not None
+            else match.group(4).strip()
+        )
+        env[match.group(1)] = value
+    return env
+
+
 def leaves_a_credential(step: list[str]) -> str | None:
     """Why later steps of the job can reach a credential after this step."""
     keys = step_keys(step)
@@ -230,12 +269,16 @@ def _uses_downloaded_proxy(command: str, target: str) -> bool:
     return re.match(rf'''^['"]?{re.escape(target)}['"]?(?:\s|$)''', normalized) is not None
 
 
-def _checks_pinned_digest(command: str, target: str) -> bool:
+def _checks_pinned_digest(
+    command: str,
+    target: str,
+    expected_sha256: str = CLOUD_SQL_PROXY_SHA256,
+) -> bool:
     if (not _SHA256SUM_CHECK.search(command)
             or '||' in command
             or re.match(r'^if\b', command) is not None):
         return False
-    if _HEX64.findall(command) != [CLOUD_SQL_PROXY_SHA256]:
+    if _HEX64.findall(command) != [expected_sha256]:
         return False
     normalized = _normalize_shell_path(command)
     return re.search(rf'''(?:^|[\s'"]){re.escape(target)}(?:$|[\s'"])''', normalized) is not None
@@ -280,6 +323,71 @@ def cloud_sql_proxy_digest_findings(text: str) -> list[str]:
                 findings.append(
                     f'job {job} ({name}): cloud-sql-proxy download has no sha256sum -c check '
                     f'against the pinned digest before chmod or execution')
+    return findings
+
+
+def _expand_step_env(command: str, env: dict[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        return env.get(name, match.group(0))
+    return re.sub(
+        r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)',
+        replace,
+        command,
+    )
+
+
+def _uses_downloaded_doxygen(command: str, target: str) -> bool:
+    if _UNPACK_OR_USE_ARCHIVE.search(command) or _DOXYGEN_EXEC.search(command):
+        return True
+    normalized = _normalize_shell_path(command)
+    return re.match(rf'''^['"]?{re.escape(target)}['"]?(?:\s|$)''', normalized) is not None
+
+
+def doxygen_download_steps(text: str) -> list[tuple[str, str, dict[str, str], list[str]]]:
+    """Every step that downloads doxygen: its job, name, env and commands."""
+    found = []
+    for job, body in jobs(text).items():
+        for step in steps(body):
+            commands = run_commands(step)
+            if any(_DOXYGEN_DOWNLOAD.search(command) for command in commands):
+                name = step_keys(step).get('name', [''])[0].split('#')[0].strip()
+                found.append((job, name, step_env(step), commands))
+    return found
+
+
+def doxygen_digest_findings(text: str) -> list[str]:
+    """doxygen downloads without a pinned sha256sum -c check before unpack or use."""
+    findings = []
+    for job, name, env, commands in doxygen_download_steps(text):
+        for index, command in enumerate(commands):
+            if not _DOXYGEN_DOWNLOAD.search(command):
+                continue
+            if DOXYGEN_URL not in _expand_step_env(command, env):
+                findings.append(
+                    f'job {job} ({name}): download URL does not match pinned doxygen 1.13.2 URL')
+                continue
+            if '|' in command:
+                findings.append(
+                    f'job {job} ({name}): doxygen download pipes to another command '
+                    f'without a sha256sum -c check against the pinned digest')
+                continue
+            target_match = _DOWNLOAD_OUT.search(command)
+            if not target_match:
+                findings.append(
+                    f'job {job} ({name}): doxygen download writes to no target path')
+                continue
+            target = _normalize_shell_path(target_match.group(2))
+            tail = commands[index + 1:]
+            first_use = next(
+                (offset for offset, follower in enumerate(tail)
+                 if _uses_downloaded_doxygen(follower, target)),
+                len(tail))
+            if not any(_checks_pinned_digest(follower, target, DOXYGEN_SHA256)
+                       for follower in tail[:first_use]):
+                findings.append(
+                    f'job {job} ({name}): doxygen download has no sha256sum -c check '
+                    f'against the pinned digest before unpack or use')
     return findings
 
 
@@ -426,6 +534,78 @@ class CloudSqlProxyDigest(unittest.TestCase):
                 text = workflow(body)
                 self.assertEqual(len(cloud_sql_proxy_download_steps(text)), 1)
                 self.assertEqual(len(cloud_sql_proxy_digest_findings(text)), expected_findings)
+
+
+class DoxygenDigest(unittest.TestCase):
+    """docs.yml and docs-post.yml: doxygen 1.13.2 is verified against its pinned sha256."""
+
+    def _assert_workflow_checks_doxygen_sha256(self, workflow_name: str) -> None:
+        text = (WORKFLOWS / workflow_name).read_text(encoding='utf-8')
+        population = [(job, name) for job, name, _, _ in doxygen_download_steps(text)]
+        self.assertEqual(population, [('build', 'Install doxygen 1.13 + graphviz')])
+        self.assertEqual(doxygen_digest_findings(text), [])
+
+    def test_docs_workflow_doxygen_download_checks_pinned_sha256(self) -> None:
+        self._assert_workflow_checks_doxygen_sha256(DOCS_WORKFLOW)
+
+    def test_docs_post_workflow_doxygen_download_checks_pinned_sha256(self) -> None:
+        self._assert_workflow_checks_doxygen_sha256(DOCS_POST_WORKFLOW)
+
+    def test_doxygen_digest_rule_decides_each_synthetic_shape(self) -> None:
+        def workflow(body: str, version: str = '1.13.2') -> str:
+            return ('name: synthetic\n'
+                    'on: push\n'
+                    'permissions: {}\n'
+                    'jobs:\n'
+                    '  build:\n'
+                    '    runs-on: ubuntu-24.04\n'
+                    '    steps:\n'
+                    '      - name: Install doxygen 1.13 + graphviz\n'
+                    '        env:\n'
+                    f'          DOXYGEN_VERSION: "{version}"\n'
+                    '        run: |\n'
+                    '          set -euo pipefail\n'
+                    f'{body}')
+
+        url = (
+            '"https://github.com/doxygen/doxygen/releases/download/'
+            'Release_1_13_2/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz"'
+        )
+        download = (
+            '          doxygen_tmp=$(mktemp "${RUNNER_TEMP:-/tmp}/doxygen.XXXXXX")\n'
+            '          curl -fsSLo "$doxygen_tmp" \\\n'
+            f'            {url}\n'
+        )
+        piped = (
+            f'          curl -sSL {url} \\\n'
+            '            | sudo tar -xz -C /opt\n'
+        )
+        wrong_digest = '0' * 64
+        pinned = f'          echo "{DOXYGEN_SHA256}  ${{doxygen_tmp}}" | sha256sum -c -\n'
+        wrong = f'          echo "{wrong_digest}  ${{doxygen_tmp}}" | sha256sum -c -\n'
+        variable = '          echo "${DOXYGEN_SHA256}  ${doxygen_tmp}" | sha256sum -c -\n'
+        other_path = f'          echo "{DOXYGEN_SHA256}  /tmp/other" | sha256sum -c -\n'
+        masked = f'          echo "{DOXYGEN_SHA256}  ${{doxygen_tmp}}" | sha256sum -c - || true\n'
+        unpack = (
+            '          sudo tar -xzf "$doxygen_tmp" -C /opt\n'
+            '          rm -f "$doxygen_tmp"\n'
+            '          sudo ln -sf "/opt/doxygen-${DOXYGEN_VERSION}/bin/doxygen" /usr/local/bin/doxygen\n'
+            '          doxygen --version\n'
+        )
+        for name, text, expected_findings in (
+                ('pinned sha256 before unpack', workflow(download + pinned + unpack), 0),
+                ('piped directly to tar', workflow(piped), 1),
+                ('no sha256 check', workflow(download + unpack), 1),
+                ('wrong sha256 digest', workflow(download + wrong + unpack), 1),
+                ('variable digest instead of literal', workflow(download + variable + unpack), 1),
+                ('sha256 check after unpack', workflow(download + unpack + pinned), 1),
+                ('sha256 check on different path', workflow(download + other_path + unpack), 1),
+                ('sha256 check failure masked', workflow(download + masked + unpack), 1),
+                ('wrong doxygen version in env',
+                 workflow(download + pinned + unpack, version='1.14.0'), 1)):
+            with self.subTest(shape=name):
+                self.assertEqual(len(doxygen_download_steps(text)), 1)
+                self.assertEqual(len(doxygen_digest_findings(text)), expected_findings)
 
 
 if __name__ == '__main__':
