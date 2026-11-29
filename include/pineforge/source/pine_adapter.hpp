@@ -2631,8 +2631,10 @@ private:
     // observer reads it later; a later strategy.exit call's leg accepted
     // after it is not a sibling.
     void cancel_bracket_siblings(native_order::RequestHandle, std::uint64_t executed_at = 0);
-    void cancel_exit_orders_for_full_close(const SourceId& from_entry);
-    void cancel_exit_orders_for_full_close(const detail::ScratchByteSource& from_entry);
+    void cancel_exit_orders_for_full_close(const SourceId& from_entry,
+                                           bool preserve_resting_relative = false);
+    void cancel_exit_orders_for_full_close(const detail::ScratchByteSource& from_entry,
+                                           bool preserve_resting_relative = false);
     void retire_in_position_exits_at_flat(bool preserve_pending_parents,
                                           bool dormant_rows_only,
                                           const PlacementSnapshot* paired_close);

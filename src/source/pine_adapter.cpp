@@ -7114,13 +7114,13 @@ void PineExecutionAdapter::cancel_bracket_siblings(native_order::RequestHandle h
 }
 
 void PineExecutionAdapter::cancel_exit_orders_for_full_close(
-        const SourceId& from_entry) {
+        const SourceId& from_entry, bool preserve_resting_relative) {
     const auto text = detail::exit_scratch_text(from_entry);
-    cancel_exit_orders_for_full_close(text);
+    cancel_exit_orders_for_full_close(text, preserve_resting_relative);
 }
 
 void PineExecutionAdapter::cancel_exit_orders_for_full_close(
-        const detail::ScratchByteSource& from_entry) {
+        const detail::ScratchByteSource& from_entry, bool preserve_resting_relative) {
     // An exit bound to the id while it held no lot waits for the id's next
     // fill: a close of the id, or of the position, has nothing of it to close
     // (tests/fixtures/exit_binding close-pending-id, cancel-flat-replace).
@@ -7146,14 +7146,41 @@ void PineExecutionAdapter::cancel_exit_orders_for_full_close(
         std::remove_if(source_shadow_pending_.begin(), source_shadow_pending_.end(),
             [&](const SourceShadowPending& row) { return matches(row.snapshot); }),
         source_shadow_pending_.end());
-    pending_relative_exits_.erase(
-        std::remove_if(pending_relative_exits_.begin(), pending_relative_exits_.end(),
-            [&](const PendingRelativeExit& row) {
-                return detail::exit_scratch_equal(detail::exit_scratch_text(row.from_entry),
-                                                   from_entry);
-            }),
-        pending_relative_exits_.end());
-    if (from_entry.size() != 0) withdraw_anchored_relative_readers(nullptr, &from_entry);
+    // Keep relative exits bound to a resting priced entry order across a
+    // reversal of another position (#1048). When from_entry itself held an
+    // open lot or is closed by strategy.close(id), discard them instead.
+    const bool keep_resting_relative = preserve_resting_relative
+        && from_entry.size() != 0 && std::any_of(
+            live_handles_.begin(), live_handles_.end(),
+            [&](const native_order::RequestHandle& handle) {
+                const auto found = placement_.find(handle.incarnation);
+                if (found == placement_.end() || !found->second.opening
+                    || found->second.family != PineOrderFamily::Entry
+                    || !(finite_positive(found->second.exit_levels.limit)
+                         || finite_positive(found->second.exit_levels.stop))
+                    || !detail::exit_scratch_equal(
+                        detail::exit_scratch_text(found->second.source_id), from_entry)) {
+                    return false;
+                }
+                const auto cohort = cohorts_by_id_.find_resident(found->second.source_id);
+                return cohort == cohorts_by_id_.end()
+                    || (cohort->second.opened.empty()
+                        && std::none_of(cohort->second.live_units_by_origin.begin(),
+                            cohort->second.live_units_by_origin.end(),
+                            [](const auto& entry) {
+                                return entry.second > internal::kQtyEpsilon;
+                            }));
+            });
+    if (!keep_resting_relative) {
+        pending_relative_exits_.erase(
+            std::remove_if(pending_relative_exits_.begin(), pending_relative_exits_.end(),
+                [&](const PendingRelativeExit& row) {
+                    return detail::exit_scratch_equal(detail::exit_scratch_text(row.from_entry),
+                                                       from_entry);
+                }),
+            pending_relative_exits_.end());
+        if (from_entry.size() != 0) withdraw_anchored_relative_readers(nullptr, &from_entry);
+    }
 
     detail::ExitScratchRows<native_order::RequestHandle> handles(*this);
     for (const auto& handle : live_handles_) {
@@ -16810,9 +16837,15 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     if (token.entry_incarnation != 0) named_entry_cancel_tokens_[id] = token;
     else named_entry_cancel_tokens_.erase(id);
     const auto same_bar_before = pending_same_bar_commands_.size();
+    // strategy.cancel(id) cancels entry/order/exit orders, never strategy.close
+    // or strategy.close_all (#1057).
+    const auto is_close_family = [](PineOrderFamily family) noexcept {
+        return family == PineOrderFamily::Close || family == PineOrderFamily::CloseAll;
+    };
     pending_write(pending_same_bar_commands_).erase(std::remove_if(pending_same_bar_commands_.begin(),
         pending_same_bar_commands_.end(), [&](const PendingSameBarCommand& command) {
-            return command.snapshot.source_id == id;
+            return command.snapshot.source_id == id
+                && !is_close_family(command.snapshot.family);
         }), pending_same_bar_commands_.end());
     if (pending_same_bar_commands_.size() != same_bar_before)
         source_batch_mutated_ = true;
@@ -16827,13 +16860,19 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     withdraw_anchored_relative_legs(&id, nullptr);
     withdraw_anchored_relative_legs(nullptr, &id);
     pending_write(pending_entries_).erase(std::remove_if(pending_entries_.begin(), pending_entries_.end(),
-        [&](const PendingEntry& entry) { return entry.snapshot.source_id == id; }), pending_entries_.end());
+        [&](const PendingEntry& entry) {
+            return entry.snapshot.source_id == id
+                && !is_close_family(entry.snapshot.family);
+        }), pending_entries_.end());
     pending_write(pending_bracket_legs_).erase(std::remove_if(pending_bracket_legs_.begin(), pending_bracket_legs_.end(),
         [&](const PendingBracketLeg& leg) { return leg.snapshot.source_id == id; }),
         pending_bracket_legs_.end());
     delayed_market_orders_.erase(
         std::remove_if(delayed_market_orders_.begin(), delayed_market_orders_.end(),
-            [&](const DelayedMarketOrder& order) { return order.snapshot.source_id == id; }),
+            [&](const DelayedMarketOrder& order) {
+                return order.snapshot.source_id == id
+                    && !is_close_family(order.snapshot.family);
+            }),
         delayed_market_orders_.end());
     // A gapped stop waiting for a margin-call revival is withdrawn with the
     // rest of the id (retire_cancelled_exits).
@@ -16845,6 +16884,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     for (const auto& handle : live_handles_) {
         const auto snapshot = placement_.find(handle.incarnation);
         if (snapshot != placement_.end() && snapshot->second.source_id == id
+            && !is_close_family(snapshot->second.family)
             && !coof_leg_reaches_exit(snapshot->second)) {
             matches.push_back(handle);
         }
@@ -18706,7 +18746,9 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
         && ((signed_units > 0.0) != source.is_long);
     if (!opposite_at_fill) return std::nullopt;
     const bool closes_only = prior_cycle_close_only(source, signed_units, created_side);
-    const bool source_close_precedes = after_close;
+    // An opposite market entry after a named close still reverses any remaining
+    // opposite units left open by that close (#1053).
+    const bool source_close_precedes = after_close && !market_trigger;
     const bool replacement_transaction = source.reverse_to
         && source.replaced_opening
         && source.replacement_predecessor_market
@@ -31893,7 +31935,7 @@ void PineExecutionAdapter::cancel_reversal_exit_owners(
             if (!exempt(id)) selection.push_back(id);
         });
         selection.ordered_text([&](const detail::ExitScratchText& id) {
-            cancel_exit_orders_for_full_close(id);
+            cancel_exit_orders_for_full_close(id, /*preserve_resting_relative=*/true);
             return true;
         });
         return;
@@ -31988,7 +32030,7 @@ void PineExecutionAdapter::cancel_reversal_exit_owners(
 
     for (const auto& id : owners) {
         PINEFORGE_FULL_CLOSE_EXIT_CALL();
-        cancel_exit_orders_for_full_close(id);
+        cancel_exit_orders_for_full_close(id, /*preserve_resting_relative=*/true);
     }
     // A skipped cancel creates empty handles/removed scopes, but no records.
     // Their ordinals are not folded by hash_exit_scratch; preserve the final
