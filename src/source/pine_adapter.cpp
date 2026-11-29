@@ -8975,10 +8975,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     if (default_sized
         && config_.default_qty_type == static_cast<int>(QtyType::FIXED)
         && reverses && !priced && config_.process_orders_on_close
-        && !close_batch_callsites_.empty()) {
-        // A later opposite MARKET entry owns the same source transaction.
-        // The queued close remains a command-boundary observation only; the
-        // native ReverseTo supplies the one physical close/open settlement.
+        && !close_batch_callsites_.empty() && pooc_pass_flattens) {
+        // A later opposite MARKET entry owns the same source transaction when
+        // the queued close flattens the position; a partial close (#1053)
+        // keeps its own __close__<id> execution ahead of the reversal.
         close_batch_callsites_.clear();
         close_batch_bar_ = -1;
         close_batch_queue_sequence_ = 0;
