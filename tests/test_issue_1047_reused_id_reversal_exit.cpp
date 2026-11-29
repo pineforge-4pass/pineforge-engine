@@ -1,7 +1,7 @@
-// Issue #1047: a strategy.exit placed with a reversal strategy.entry keeps
-// working and exits the reversed lot before a later close_all, even when that
-// entry id previously traded and closed on the opposite side, in both
-// directions, matching TradingView.
+// Issue #1047 (fixed by #964, pinned here): a strategy.exit placed with a
+// reversal strategy.entry keeps working and exits the reversed lot before a
+// later close_all, even when that entry id previously traded and closed on the
+// opposite side, in both directions, matching TradingView.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
