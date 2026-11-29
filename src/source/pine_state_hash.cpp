@@ -711,6 +711,11 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     }
     f.i(close_batch_bar_); f.u(close_batch_queue_sequence_);
     f.d(close_batch_pending_debt_); f.d(close_batch_admitted_total_);
+    // The close batch's retired-exit scratch lives exactly as long as the batch.
+    f.u(pooc_close_exit_scratch_.retired_exit_count);
+    for (std::uint8_t idx = 0; idx < pooc_close_exit_scratch_.retired_exit_count; ++idx)
+        f.u(pooc_close_exit_scratch_.retired_exit_incarnations[idx]);
+    f.b(pooc_close_exit_scratch_.old_exit_cancelled);
     f.u(receipt_cursor_);
     f.u(last_applied_ordinal_);
     f.u(terminal_receipt_cursor_);
