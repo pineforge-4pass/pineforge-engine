@@ -213,7 +213,7 @@ kernel and own these quirks, each at its site:
 - **Seams the adapter overrides.** The kernel is driven, not patched. `PineStrategyHost` overrides
   `resolve_execution_terms` (`pine_strategy_host.cpp:1201`) for TV sizing and fill spelling;
   `validate_execution_precommit` (`pine_strategy_host.cpp:1226`), whose
-  `validate_precommit` (`pine_adapter.cpp:18782`) returns `AdmitWithHostMargin`
+  `validate_precommit` (`pine_adapter.cpp:18866`) returns `AdmitWithHostMargin`
   (`pine_adapter.cpp:19043`) to own the opening margin decision; `on_native_tick`
   (`pine_strategy_host.cpp:910`) / `on_native_applied` (`pine_strategy_host.cpp:988`) for
   `calc_on_order_fills` re-entry. It does not own lot excursions: since the adapter state consolidation it keeps
@@ -231,7 +231,7 @@ kernel and own these quirks, each at its site:
   `NativeCloseExecution::AfterCalculation` in the projected spec (`pine_adapter.cpp:3280`);
   calc cadence and language publication are `PineScheduler`'s (`pine_scheduler.hpp:26`).
 - **Batching and open-order priority.** Same-bar command batching and its deferred queues
-  (`PendingSameBarCommand` pine_adapter.hpp:2203, `pending_bracket_legs_` pine_adapter.hpp:2929); the retained parent-before-child ordering of live handles — an
+  (`PendingSameBarCommand` pine_adapter.hpp:2207, `pending_bracket_legs_` pine_adapter.hpp:2941); the retained parent-before-child ordering of live handles — an
   exactly-shaped entry and its `from_entry` exit, re-created after a named cancel, on a flat book
   under `process_orders_on_close` (`src/compat/pine/order_priority.cpp:13-59`, applied by
   `update_l4c_priority` `pine_adapter.cpp:1648-1718`). Kernel priority is acceptance/incarnation order.
@@ -262,8 +262,8 @@ kernel and own these quirks, each at its site:
   (`select_reservation_growth_sources` src/compat/pine/reservation_expansion.cpp:9).
 - **Margin.** The kernel owns the margin *mechanism* — the level solve, the check points, the
   kernel request, its re-pricing, the receipt — and the adapter answers its three policy hooks
-  with TradingView's: `margin_check_allowed` (`pine_adapter.cpp:20273`) for the scheduling,
-  `resolve_margin_requirement` (`pine_adapter.cpp:20342`) for the ten-significant-digit money,
+  with TradingView's: `margin_check_allowed` (`pine_adapter.cpp:20357`) for the scheduling,
+  `resolve_margin_requirement` (`pine_adapter.cpp:20426`) for the ten-significant-digit money,
   and `resolve_margin_call_units` for the lot-floored 4x restore. That hook answers every call
   on purpose (the margin and cancellation comparison): TradingView floors the restore onto the lot grid before the multiple,
   so on a gridded tape the kernel's own `ShortfallMultiple 4` books 5 lots where TradingView
