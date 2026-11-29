@@ -3734,14 +3734,33 @@ def _tv_metrics_path(strategy_dir: Path, meta: dict, tv_path: Path) -> Path:
     return tv_path.parent / "metrics.json"
 
 
-def _metrics_range_provenance(metrics: dict) -> tuple[dict | None, str | None]:
-    """The rangeProvenance dict and its member name, or (None, None)."""
+def _metrics_range_provenance(metrics: dict,
+                              side: str | None = None) -> tuple[object, str | None]:
+    """The tape's range record and its member name, or (None, None).
+
+    The one place that knows how a metrics.json spells that record. The
+    older records come first and are handed back as found. The ``range``
+    record is handed back with its two sides also under the older records'
+    names for them, so a reader takes one spelling whichever the tape has.
+
+    With ``side`` (``requested`` or ``returned``): that side as found, and
+    the key path it was read from. A side is ``{"from", "to"}`` in ms UTC
+    and means the same in either record. Nothing else of a record is read:
+    the runner does not judge coverage."""
     if not isinstance(metrics, dict):
         return None, None
+    older = {"requested": "requestedRange", "returned": "returnedRange"}
     for member in ("rangeProvenance", "wsProvenance"):
         provenance = metrics.get(member)
         if isinstance(provenance, dict):
-            return provenance, member
+            if side is None:
+                return provenance, member
+            return provenance.get(older[side]), f"{member}.{older[side]}"
+    record = metrics.get("range")
+    if isinstance(record, dict):
+        if side is None:
+            return {**record, **{older[name]: record.get(name) for name in older}}, "range"
+        return record.get(side), f"range.{side}"
     return None, None
 
 
@@ -3759,13 +3778,11 @@ def _tv_metrics_range_end(metrics: dict) -> tuple[int, str] | None:
     range (a hand-made metrics.json, or none)."""
     if not isinstance(metrics, dict):
         return None
-    provenance, member = _metrics_range_provenance(metrics)
-    if isinstance(provenance, dict):
-        requested = provenance.get("requestedRange")
-        if isinstance(requested, dict):
-            to_ms = requested.get("to")
-            if isinstance(to_ms, int) and not isinstance(to_ms, bool):
-                return int(to_ms), f"metrics.json {member}.requestedRange.to"
+    requested, key = _metrics_range_provenance(metrics, "requested")
+    if isinstance(requested, dict):
+        to_ms = requested.get("to")
+        if isinstance(to_ms, int) and not isinstance(to_ms, bool):
+            return int(to_ms), f"metrics.json {key}.to"
     to_date = str(metrics.get("to", "") or "").strip()
     if to_date:
         try:
@@ -4247,6 +4264,8 @@ def _feed_timestamps(csv_path: Path, *, ohlcv_start_ms: int | None = None,
 def _tv_first_bar(strategy_dir: Path, meta: dict) -> tuple[int, str] | None:
     """TradingView's first computed chart bar for the tape (UTC ms), with
     where it was read: metrics.json ``rangeProvenance.returnedRange.from``.
+    The ``range`` record carries the same bar as ``range.returned.from``
+    (_metrics_range_provenance).
 
     TradingView's deep backtest in a recorded reference run computes the
     script from the first chart bar at or after the requested ``from`` and
@@ -4275,12 +4294,11 @@ def _tv_first_bar(strategy_dir: Path, meta: dict) -> tuple[int, str] | None:
             metrics = json.load(f)
     except (OSError, ValueError):
         return None
-    provenance, member = _metrics_range_provenance(metrics)
-    returned = provenance.get("returnedRange") if isinstance(provenance, dict) else None
+    returned, key = _metrics_range_provenance(metrics, "returned")
     first = returned.get("from") if isinstance(returned, dict) else None
     if isinstance(first, bool) or not isinstance(first, int) or first <= 0:
         return None
-    return int(first), f"metrics.json {member}.returnedRange.from"
+    return int(first), f"metrics.json {key}.from"
 
 
 # The engine's syminfo metadata keys of the two warm-up contexts
