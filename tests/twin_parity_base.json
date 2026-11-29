@@ -8581,19 +8581,23 @@
         },
         {
           "line": 92,
-          "text": "CHECK(harness.dispatches.size() == 6, \"default lookahead dispatches every progressive child\")"
+          "text": "CHECK(harness.dispatches.size() == 2, \"default projects one dispatch per HTF bucket\")"
+        },
+        {
+          "line": 95,
+          "text": "CHECK(same(harness.dispatches[i].bar.close, expected_htf[i]), \"default projected close\")"
         },
         {
           "line": 96,
-          "text": "CHECK(same(harness.dispatches[i].bar.close, expected[i]), \"default progressive close sequence\")"
+          "text": "CHECK(harness.dispatches[i].complete == (i == 0), \"default projected completion cadence\")"
         },
         {
-          "line": 98,
-          "text": "CHECK(harness.dispatches[i].complete == (i == 3), \"default completion cadence\")"
+          "line": 99,
+          "text": "CHECK(harness.chart_values.size() == 6, \"default chart sees all children\")"
         },
         {
-          "line": 100,
-          "text": "CHECK(same(harness.chart_values[i], expected[i]), \"default chart sees progressive value\")"
+          "line": 101,
+          "text": "CHECK(same(harness.chart_values[i], expected_chart[i]), \"default chart holds final bucket\")"
         },
         {
           "line": 112,
@@ -8866,6 +8870,26 @@
         {
           "line": 365,
           "text": "CHECK(harness.stream_end(), \"stream ends cleanly\")"
+        },
+        {
+          "line": 375,
+          "text": "CHECK(harness.last_error().empty(), \"explicit option off run succeeds\")"
+        },
+        {
+          "line": 376,
+          "text": "CHECK(harness.dispatches.size() == 6, \"explicit option off dispatches every progressive child\")"
+        },
+        {
+          "line": 380,
+          "text": "CHECK(same(harness.dispatches[i].bar.close, expected[i]), \"explicit option off progressive close sequence\")"
+        },
+        {
+          "line": 382,
+          "text": "CHECK(harness.dispatches[i].complete == (i == 3), \"explicit option off completion cadence\")"
+        },
+        {
+          "line": 384,
+          "text": "CHECK(same(harness.chart_values[i], expected[i]), \"explicit option off chart sees progressive value\")"
         }
       ],
       "sourceSha256": "c08376558bbec794c7cbcbdd5c33220474fe077d2fc234d3f0c814824ffeb4dd"
