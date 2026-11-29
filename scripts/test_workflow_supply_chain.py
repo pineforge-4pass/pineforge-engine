@@ -428,6 +428,9 @@ def doxygen_digest_findings(text: str) -> list[str]:
                 findings.append(
                     f'job {job} ({name}): doxygen download has no sha256sum -c check '
                     f'against the pinned digest before unpack or use')
+    return findings
+
+
 def _shell_lines(text: str) -> list[str]:
     """Shell script text as logical lines: comments out, continuations joined."""
     lines = [line.strip() for line in text.splitlines() if _is_code(line)]
@@ -832,6 +835,8 @@ class DoxygenDigest(unittest.TestCase):
             with self.subTest(shape=name):
                 self.assertEqual(len(doxygen_download_steps(text)), 1)
                 self.assertEqual(len(doxygen_digest_findings(text)), expected_findings)
+
+
 class DoxygenAwesomeCommitPin(unittest.TestCase):
     """docs/build.sh: doxygen-awesome-css v2.3.4 is verified against its pinned commit."""
 
