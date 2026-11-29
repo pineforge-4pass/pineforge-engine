@@ -19,6 +19,10 @@ The rules:
 * The documentation workflows (`docs.yml` and `docs-post.yml`) verify their
   downloaded doxygen 1.13.2 tarball with `sha256sum -c` against the pinned
   digest before unpacking or using it.
+* The documentation build script (`docs/build.sh`) fetches
+  doxygen-awesome-css v2.3.4 via a shallow git tag fetch and verifies
+  `git rev-parse <tag>^{commit}` against the pinned commit before using any
+  file from it.
 * An npm or pip install runs no package install script in a job that already
   holds a credential: the step comes before every step that leaves a
   credential behind, or the install switches the scripts off (npm
@@ -54,6 +58,10 @@ DOXYGEN_URL = (
 DOXYGEN_SHA256 = (
     'f2c0a349403bc5b5ade3f501301e32b49ea31b3182666954bc398452fbc0dd1c'
 )
+DOCS_BUILD = ROOT / 'docs' / 'build.sh'
+DOXYGEN_AWESOME_REPO = 'https://github.com/jothepro/doxygen-awesome-css'
+DOXYGEN_AWESOME_VERSION = 'v2.3.4'
+DOXYGEN_AWESOME_COMMIT = '568f56cde6ac78b6dfcc14acd380b2e745c301ea'
 # Actions whose result is a credential the rest of the job can use.
 CREDENTIAL_ACTIONS = (
     'actions/create-github-app-token',
@@ -84,6 +92,38 @@ _PROXY_EXEC = re.compile(r'''^['"]?[\w/.-]*cloud-sql-proxy['"]?(?:\s|$)''')
 _UNPACK_OR_USE_ARCHIVE = re.compile(
     r'(?<![\w./-])(?:tar|bsdtar|gtar|gzip|gunzip|zcat|chmod|install|ln)\b')
 _DOXYGEN_EXEC = re.compile(r'''^['"]?[\w/.-]*doxygen['"]?(?:\s|$)''')
+_SHELL_LITERAL_ASSIGN = re.compile(
+    r'''^([A-Za-z_][A-Za-z0-9_]*)=(['"]?)([^'"\s$`\\]+)\2$''')
+_SHELL_ANY_ASSIGN = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=')
+_DOXYGEN_AWESOME_VERSION_DEFAULT = re.compile(
+    r'''^DOXYGEN_AWESOME_VERSION=(['"]?)\$\{DOXYGEN_AWESOME_VERSION:-v2\.3\.4\}\1$''')
+_DOXYGEN_AWESOME_ARCHIVE = re.compile(
+    r'(?:(?<![\w./-])(?:curl|wget)(?![\w-]).*doxygen-awesome-css'
+    r'|doxygen-awesome-css/archive/)')
+_DOXYGEN_AWESOME_GIT_FETCH = re.compile(
+    r'(?<![\w./-])git(?![\w-]).*(?<![\w-])fetch(?![\w-])')
+_DOXYGEN_AWESOME_REPO_URL = re.compile(
+    rf'{re.escape(DOXYGEN_AWESOME_REPO)}(?:\.git)?(?![\w/.-])')
+_SHALLOW_DEPTH = re.compile(r'(?:^|\s)--depth(?:=|\s+)1(?:\s|$)')
+_DOXYGEN_AWESOME_TAG_FETCH = re.compile(
+    r'''refs/tags/(?:\$\{DOXYGEN_AWESOME_VERSION\}|\$DOXYGEN_AWESOME_VERSION|v2\.3\.4)(?![\w.-])''')
+_GIT_DIR_FLAG = re.compile(
+    r'''(?:^|\s)-C(?:\s+|=)(['"]?)([^'"\s]+)\1''')
+_DOXYGEN_AWESOME_REV_PARSE_EXPR = re.compile(
+    r'''(?<![\w./-])git(?![\w-])[^|;&]*(?<![\w-])rev-parse(?![\w-])[^|;&]*'''
+    r'''['"]?(?:refs/tags/)?(?:\$\{DOXYGEN_AWESOME_VERSION\}|\$DOXYGEN_AWESOME_VERSION|v2\.3\.4)\^\{commit\}['"]?''')
+_REV_PARSE_ASSIGN = re.compile(
+    r'''^(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=['"]?\$\(([^)]+)\)['"]?$''')
+_IF_BRACKET_TEST = re.compile(
+    r'''^if\s+(?:\[\[\s*(.+?)\s*\]\]|\[\s*(.+?)\s*\])(?:\s*;\s*then)?$''')
+_BARE_BRACKET_TEST = re.compile(
+    r'''^(?:\[\[\s*(.+?)\s*\]\]|\[\s*(.+?)\s*\])$''')
+_DOXYGEN_AWESOME_USE = re.compile(
+    r'''(?<![\w./-])(?:git(?![\w-]).*(?<![\w-])(?:checkout|switch|reset|archive)(?![\w-])'''
+    r'''|run_doxygen_with_retry(?![\w-])|doxygen(?![\w-]))'''
+    r'''|>\s*['"]?[^'"\s]*/\.version['"]?''')
+_FAIL_EXIT = re.compile(
+    r'(?:^|[;&])\s*(?:exit\s+[1-9]\d*|return\s+[1-9]\d*|false)(?:\s*$|[;&])')
 
 
 def _indent(line: str) -> int:
@@ -388,6 +428,192 @@ def doxygen_digest_findings(text: str) -> list[str]:
                 findings.append(
                     f'job {job} ({name}): doxygen download has no sha256sum -c check '
                     f'against the pinned digest before unpack or use')
+def _shell_lines(text: str) -> list[str]:
+    """Shell script text as logical lines: comments out, continuations joined."""
+    lines = [line.strip() for line in text.splitlines() if _is_code(line)]
+    joined = re.sub(r'\\\n', ' ', '\n'.join(lines))
+    return [' '.join(line.split()) for line in joined.splitlines() if line.strip()]
+
+
+def _expand_shell_literals(command: str, literals: dict[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        return literals.get(name, match.group(0))
+
+    return re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)',
+                  replace, command)
+
+
+def _git_dir(command: str) -> str | None:
+    match = _GIT_DIR_FLAG.search(command)
+    return _normalize_shell_path(match.group(2)) if match else None
+
+
+def _unquote(operand: str) -> str:
+    value = operand.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _split_comparison(expr: str, op_regex: str) -> tuple[str, str] | None:
+    if '&&' in expr or '||' in expr:
+        return None
+    parts = re.split(op_regex, expr)
+    if len(parts) != 2:
+        return None
+    return parts[0].strip(), parts[1].strip()
+
+
+def _is_pinned_commit_operand(operand: str) -> bool:
+    return _unquote(operand) == DOXYGEN_AWESOME_COMMIT
+
+
+def _is_rev_parse_operand(
+        operand: str, rev_parse_vars: set[str], fetch_dir: str | None) -> bool:
+    value = _unquote(operand)
+    var_match = re.fullmatch(
+        r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)', value)
+    if var_match:
+        return (var_match.group(1) or var_match.group(2)) in rev_parse_vars
+    sub_match = re.fullmatch(r'\$\(([^)]+)\)', value)
+    if sub_match:
+        inner = sub_match.group(1)
+        return ('||' not in inner
+                and _DOXYGEN_AWESOME_REV_PARSE_EXPR.search(inner) is not None
+                and _git_dir(inner) == fetch_dir)
+    return False
+
+
+def _matches_commit_pair(
+        left: str, right: str, rev_parse_vars: set[str],
+        fetch_dir: str | None) -> bool:
+    return ((_is_rev_parse_operand(left, rev_parse_vars, fetch_dir)
+             and _is_pinned_commit_operand(right))
+            or (_is_rev_parse_operand(right, rev_parse_vars, fetch_dir)
+                and _is_pinned_commit_operand(left)))
+
+
+def _has_pinned_commit_check(
+        window: list[str], fetch_dir: str | None, has_errexit: bool) -> bool:
+    rev_parse_vars: set[str] = set()
+    for offset, line in enumerate(window):
+        assign = _REV_PARSE_ASSIGN.match(line)
+        if assign:
+            inner = assign.group(2)
+            if ('||' not in inner
+                    and _DOXYGEN_AWESOME_REV_PARSE_EXPR.search(inner) is not None
+                    and _git_dir(inner) == fetch_dir):
+                rev_parse_vars.add(assign.group(1))
+            else:
+                rev_parse_vars.discard(assign.group(1))
+            continue
+        any_assign = _SHELL_ANY_ASSIGN.match(line)
+        if any_assign:
+            rev_parse_vars.discard(any_assign.group(1))
+            continue
+
+        if_match = _IF_BRACKET_TEST.match(line)
+        if if_match:
+            expr = if_match.group(1) or if_match.group(2)
+            sides = _split_comparison(expr, r'\s+!=\s+')
+            if sides and _matches_commit_pair(
+                    sides[0], sides[1], rev_parse_vars, fetch_dir):
+                depth = 1
+                in_then = True
+                fails = False
+                closed = False
+                for body_line in window[offset + 1:]:
+                    if re.match(r'^if\s', body_line):
+                        depth += 1
+                    elif body_line == 'fi':
+                        depth -= 1
+                        if depth == 0:
+                            closed = True
+                            break
+                    elif depth == 1 and re.match(r'^(?:else(?:\s|$)|elif\s)', body_line):
+                        in_then = False
+                    elif (depth == 1
+                          and in_then
+                          and _FAIL_EXIT.search(body_line)
+                          and '||' not in body_line):
+                        fails = True
+                if closed and fails:
+                    return True
+            continue
+
+        if has_errexit:
+            bare_match = _BARE_BRACKET_TEST.match(line)
+            if bare_match:
+                expr = bare_match.group(1) or bare_match.group(2)
+                sides = _split_comparison(expr, r'\s+==?\s+')
+                if sides and _matches_commit_pair(
+                        sides[0], sides[1], rev_parse_vars, fetch_dir):
+                    return True
+    return False
+
+
+def doxygen_awesome_commit_findings(text: str) -> list[str]:
+    """docs/build.sh fetches doxygen-awesome-css via a shallow git tag fetch
+    and verifies git rev-parse <tag>^{commit} equals the pinned commit before use."""
+    raw_lines = _shell_lines(text)
+    findings: list[str] = []
+    if not any(_DOXYGEN_AWESOME_VERSION_DEFAULT.match(line) for line in raw_lines):
+        findings.append(
+            f'docs/build.sh must keep DOXYGEN_AWESOME_VERSION defaulting to '
+            f'{DOXYGEN_AWESOME_VERSION}')
+
+    has_errexit = any(re.match(r'^set\s+-[A-Za-z]*e', line) for line in raw_lines)
+    literals: dict[str, str] = {}
+    expanded_lines: list[str] = []
+    for line in raw_lines:
+        expanded = _expand_shell_literals(line, literals)
+        expanded_lines.append(expanded)
+        lit = _SHELL_LITERAL_ASSIGN.match(line)
+        if lit:
+            literals[lit.group(1)] = lit.group(3)
+        else:
+            any_assign = _SHELL_ANY_ASSIGN.match(line)
+            if any_assign:
+                literals.pop(any_assign.group(1), None)
+
+    for line in expanded_lines:
+        if _DOXYGEN_AWESOME_ARCHIVE.search(line):
+            findings.append(
+                'docs/build.sh downloads doxygen-awesome-css as an archive instead of '
+                'fetching the pinned git commit')
+
+    fetch_indices = [
+        index for index, line in enumerate(expanded_lines)
+        if (_DOXYGEN_AWESOME_GIT_FETCH.search(line)
+            and _DOXYGEN_AWESOME_REPO_URL.search(line))
+    ]
+    if not fetch_indices:
+        findings.append('docs/build.sh has no git fetch for doxygen-awesome-css')
+        return findings
+
+    for fetch_index in fetch_indices:
+        fetch_line = expanded_lines[fetch_index]
+        if '||' in fetch_line or re.match(r'^if\s', fetch_line) is not None:
+            findings.append(
+                'docs/build.sh masks failure of the doxygen-awesome-css git fetch')
+        if not _SHALLOW_DEPTH.search(fetch_line):
+            findings.append(
+                'docs/build.sh doxygen-awesome-css git fetch is not shallow (--depth 1)')
+        if not _DOXYGEN_AWESOME_TAG_FETCH.search(fetch_line):
+            findings.append(
+                'docs/build.sh doxygen-awesome-css git fetch does not fetch the version tag')
+        fetch_dir = _git_dir(fetch_line)
+        tail = expanded_lines[fetch_index + 1:]
+        first_use = next(
+            (offset for offset, follower in enumerate(tail)
+             if _DOXYGEN_AWESOME_USE.search(follower)),
+            len(tail))
+        if not _has_pinned_commit_check(tail[:first_use], fetch_dir, has_errexit):
+            findings.append(
+                'docs/build.sh fetches doxygen-awesome-css without verifying '
+                f'git rev-parse <tag>^{{commit}} equals {DOXYGEN_AWESOME_COMMIT} '
+                'before use')
     return findings
 
 
@@ -606,6 +832,102 @@ class DoxygenDigest(unittest.TestCase):
             with self.subTest(shape=name):
                 self.assertEqual(len(doxygen_download_steps(text)), 1)
                 self.assertEqual(len(doxygen_digest_findings(text)), expected_findings)
+class DoxygenAwesomeCommitPin(unittest.TestCase):
+    """docs/build.sh: doxygen-awesome-css v2.3.4 is verified against its pinned commit."""
+
+    def test_docs_build_doxygen_awesome_fetch_checks_pinned_commit(self) -> None:
+        text = DOCS_BUILD.read_text(encoding='utf-8')
+        self.assertEqual(doxygen_awesome_commit_findings(text), [])
+
+    def test_doxygen_awesome_commit_rule_decides_each_synthetic_shape(self) -> None:
+        def script(body: str, *,
+                   commit_decl: str = f'DOXYGEN_AWESOME_COMMIT="{DOXYGEN_AWESOME_COMMIT}"\n',
+                   version_decl: str = (
+                       f'DOXYGEN_AWESOME_VERSION="${{DOXYGEN_AWESOME_VERSION:-{DOXYGEN_AWESOME_VERSION}}}"\n'
+                   )) -> str:
+            return (
+                '#!/usr/bin/env bash\n'
+                'set -euo pipefail\n'
+                f'{version_decl}'
+                f'{commit_decl}'
+                f'DOXYGEN_AWESOME_REPO="{DOXYGEN_AWESOME_REPO}"\n'
+                'THEME_DIR="_theme/doxygen-awesome"\n'
+                f'{body}'
+            )
+
+        fetch = (
+            'git -C "$THEME_DIR" init -q\n'
+            'git -C "$THEME_DIR" fetch --depth 1 --no-tags \\\n'
+            '    "$DOXYGEN_AWESOME_REPO" \\\n'
+            '    "refs/tags/${DOXYGEN_AWESOME_VERSION}:refs/tags/${DOXYGEN_AWESOME_VERSION}"\n'
+        )
+        non_shallow_fetch = (
+            'git -C "$THEME_DIR" init -q\n'
+            'git -C "$THEME_DIR" fetch --no-tags \\\n'
+            '    "$DOXYGEN_AWESOME_REPO" \\\n'
+            '    "refs/tags/${DOXYGEN_AWESOME_VERSION}:refs/tags/${DOXYGEN_AWESOME_VERSION}"\n'
+        )
+        archive = (
+            'curl -sSL "https://github.com/jothepro/doxygen-awesome-css/archive/refs/tags/${DOXYGEN_AWESOME_VERSION}.tar.gz" \\\n'
+            '    | tar -xz --strip-components=1 -C "$THEME_DIR"\n'
+        )
+        check = (
+            'ACTUAL_COMMIT="$(git -C "$THEME_DIR" rev-parse --verify "${DOXYGEN_AWESOME_VERSION}^{commit}")"\n'
+            'if [[ "$ACTUAL_COMMIT" != "$DOXYGEN_AWESOME_COMMIT" ]]; then\n'
+            '    echo "==> FAIL: commit mismatch" >&2\n'
+            '    exit 1\n'
+            'fi\n'
+        )
+        check_no_peel = (
+            'ACTUAL_COMMIT="$(git -C "$THEME_DIR" rev-parse --verify "${DOXYGEN_AWESOME_VERSION}")"\n'
+            'if [[ "$ACTUAL_COMMIT" != "$DOXYGEN_AWESOME_COMMIT" ]]; then\n'
+            '    exit 1\n'
+            'fi\n'
+        )
+        check_warn_only = (
+            'ACTUAL_COMMIT="$(git -C "$THEME_DIR" rev-parse --verify "${DOXYGEN_AWESOME_VERSION}^{commit}")"\n'
+            'if [[ "$ACTUAL_COMMIT" != "$DOXYGEN_AWESOME_COMMIT" ]]; then\n'
+            '    echo "==> WARN: commit mismatch" >&2\n'
+            'fi\n'
+        )
+        check_other_dir = (
+            'ACTUAL_COMMIT="$(git -C "/tmp/other" rev-parse --verify "${DOXYGEN_AWESOME_VERSION}^{commit}")"\n'
+            'if [[ "$ACTUAL_COMMIT" != "$DOXYGEN_AWESOME_COMMIT" ]]; then\n'
+            '    exit 1\n'
+            'fi\n'
+        )
+        checkout = (
+            'git -C "$THEME_DIR" -c advice.detachedHead=false checkout --detach "$DOXYGEN_AWESOME_COMMIT"\n'
+            'echo "$DOXYGEN_AWESOME_VERSION" > "$THEME_DIR/.version"\n'
+        )
+        wrong_sha = '0' * 40
+        wrong_commit = f'DOXYGEN_AWESOME_COMMIT="{wrong_sha}"\n'
+        env_commit = f'DOXYGEN_AWESOME_COMMIT="${{DOXYGEN_AWESOME_COMMIT:-{DOXYGEN_AWESOME_COMMIT}}}"\n'
+
+        for name, text, expected_findings in (
+                ('pinned commit check before checkout',
+                 script(fetch + check + checkout), 0),
+                ('archive download without git fetch',
+                 script(archive), 2),
+                ('no commit check after git fetch',
+                 script(fetch + checkout), 1),
+                ('wrong commit sha',
+                 script(fetch + check + checkout, commit_decl=wrong_commit), 1),
+                ('env-overridable commit variable instead of literal',
+                 script(fetch + check + checkout, commit_decl=env_commit), 1),
+                ('commit check after checkout',
+                 script(fetch + checkout + check), 1),
+                ('rev-parse without commit peel',
+                 script(fetch + check_no_peel + checkout), 1),
+                ('mismatch branch does not exit non-zero',
+                 script(fetch + check_warn_only + checkout), 1),
+                ('commit check in different directory',
+                 script(fetch + check_other_dir + checkout), 1),
+                ('non-shallow git fetch',
+                 script(non_shallow_fetch + check + checkout), 1)):
+            with self.subTest(shape=name):
+                self.assertEqual(
+                    len(doxygen_awesome_commit_findings(text)), expected_findings)
 
 
 if __name__ == '__main__':
