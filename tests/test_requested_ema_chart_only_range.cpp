@@ -20,6 +20,10 @@
 //   R3  e = request.security(syminfo.tickerid, "60", ta.ema(close, 5)),
 //       lookahead off; ok = e >= e[1] and e[1] >= e[2] on the chart's bars
 //   R4  R1's request on a chart that trades round the clock, type forex
+//   R5  consistency: R1's and R2's requests on the same bars with
+//       series_origin_ms alone (equal to the first chart bar) vs with
+//       security_chart_only_range; every requested value, comparison and
+//       negation on every chart bar is equal between the two runs
 //
 // Invented bars. Every bar of one requested bar carries one price, so the
 // requested close is that price.
@@ -121,20 +125,26 @@ public:
         if (!opens.empty() && opens.back() == bar.timestamp) return;
         opens.push_back(bar.timestamp);
         closes.push_back(bar.close);
+        carried_close_ = bar.close;
         carried_ = ema_.compute(bar.close);
         emas.push_back(carried_);
     }
-    void on_source_bar(const Bar&) override { on_chart.push_back(carried_); }
+    void on_source_bar(const Bar&) override {
+        close_on_chart.push_back(carried_close_);
+        on_chart.push_back(carried_);
+    }
 
     std::vector<std::int64_t> opens;
     std::vector<double> closes;
     std::vector<double> emas;
     std::vector<double> partial_closes;
+    std::vector<double> close_on_chart;
     std::vector<double> on_chart;
 
 private:
     std::string tf_;
     ta::EMA ema_;
+    double carried_close_ = na<double>();
     double carried_ = na<double>();
 };
 
@@ -343,6 +353,87 @@ void test_round_the_clock_daily_request_warms_up() {
                 failures > before ? "FAIL" : "ok");
 }
 
+// R5. Consistency: R1's and R2's requests on the same bars, run once with
+// series_origin_ms alone (equal to the first chart bar) and once with the
+// key R1 and R2 already use. Every requested value, every comparison and its
+// negation, on every chart bar, must be equal between the two runs.
+void test_origin_matches_chart_only_key() {
+    const char* row = "R5 origin consistency";
+    const int before = failures;
+    const auto chart = daily_shape_chart();
+    RequestHost by_origin("D", 3);
+    RequestHost by_key("D", 3);
+    expect_success(
+        run_chart_only(by_origin, chart, kStock,
+                       {{"series_origin_ms", static_cast<double>(chart.front().timestamp)}}),
+        row);
+    expect_success(
+        run_chart_only(by_key, chart, kStock, {{kRangeKey, 1.0}}),
+        row);
+
+    CHECK(!by_origin.closes.empty(), row, "requested bars complete");
+    CHECK(by_origin.opens.size() == by_key.opens.size(), row,
+          "same count of completed requested bars");
+    CHECK(by_origin.closes.size() == by_key.closes.size(), row,
+          "same count of requested closes");
+    CHECK(by_origin.emas.size() == by_key.emas.size(), row,
+          "same count of requested EMAs");
+    for (std::size_t i = 0; i < by_origin.opens.size()
+                            && i < by_key.opens.size()
+                            && i < by_origin.closes.size()
+                            && i < by_key.closes.size()
+                            && i < by_origin.emas.size()
+                            && i < by_key.emas.size(); ++i) {
+        CHECK(by_origin.opens[i] == by_key.opens[i], row,
+              "requested bar open matches between origin and key runs");
+        CHECK(same_value(by_origin.closes[i], by_key.closes[i]), row,
+              "requested close matches between origin and key runs");
+        CHECK(same_value(by_origin.emas[i], by_key.emas[i]), row,
+              "requested EMA matches between origin and key runs");
+        const bool origin_above =
+            !is_na(by_origin.closes[i]) && !is_na(by_origin.emas[i])
+            && by_origin.closes[i] > by_origin.emas[i];
+        const bool key_above =
+            !is_na(by_key.closes[i]) && !is_na(by_key.emas[i])
+            && by_key.closes[i] > by_key.emas[i];
+        CHECK(origin_above == key_above, row,
+              "requested comparison matches between origin and key runs");
+        CHECK((!origin_above) == (!key_above), row,
+              "negated requested comparison matches between origin and key runs");
+    }
+
+    CHECK(by_origin.on_chart.size() == chart.size(), row,
+          "origin run carries one EMA reading per chart bar");
+    CHECK(by_key.on_chart.size() == chart.size(), row,
+          "key run carries one EMA reading per chart bar");
+    CHECK(by_origin.close_on_chart.size() == chart.size(), row,
+          "origin run carries one close reading per chart bar");
+    CHECK(by_key.close_on_chart.size() == chart.size(), row,
+          "key run carries one close reading per chart bar");
+    for (std::size_t k = 0; k < chart.size()
+                            && k < by_origin.on_chart.size()
+                            && k < by_key.on_chart.size()
+                            && k < by_origin.close_on_chart.size()
+                            && k < by_key.close_on_chart.size(); ++k) {
+        CHECK(same_value(by_origin.close_on_chart[k], by_key.close_on_chart[k]), row,
+              "carried daily close matches on every chart bar");
+        CHECK(same_value(by_origin.on_chart[k], by_key.on_chart[k]), row,
+              "carried daily EMA matches on every chart bar");
+        const bool origin_above =
+            !is_na(by_origin.close_on_chart[k]) && !is_na(by_origin.on_chart[k])
+            && by_origin.close_on_chart[k] > by_origin.on_chart[k];
+        const bool key_above =
+            !is_na(by_key.close_on_chart[k]) && !is_na(by_key.on_chart[k])
+            && by_key.close_on_chart[k] > by_key.on_chart[k];
+        CHECK(origin_above == key_above, row,
+              "carried comparison matches on every chart bar");
+        CHECK((!origin_above) == (!key_above), row,
+              "negated carried comparison matches on every chart bar");
+    }
+    std::printf("test_origin_matches_chart_only_key: %s\n",
+                failures > before ? "FAIL" : "ok");
+}
+
 // Control. What the reference driver writes for a tape run: the series origin,
 // then the range-start flag as 0. The new key is absent, so the requested EMA
 // keeps the first-value seed.
@@ -454,6 +545,7 @@ int main() {
     test_daily_comparison_before_seed();
     test_hourly_request_warms_up();
     test_round_the_clock_daily_request_warms_up();
+    test_origin_matches_chart_only_key();
     test_undeclared_run_keeps_first_value_seed();
     test_request_feed_ignores_key();
     test_finer_request_unmoved();

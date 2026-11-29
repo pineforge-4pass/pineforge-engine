@@ -17,9 +17,13 @@ What the rows hold apart:
   window opens on, not the loaded feed's first bar, not ``ohlcv_start_ms``;
 * the loaded feed is left as it is: bars loaded before the origin stay loaded,
   and a feed that starts after the origin is not padded;
-* the request.security warm-up is not switched on by the declaration: the
-  driver writes ``security_range_start_na_warmup`` = 0 after the origin unless
-  the probe sets that key itself;
+* when the driver declares the origin, the loaded chart feed starts on that
+  bar, no auxiliary or native request feed is attached, and the probe does not
+  set ``security_range_start_na_warmup`` itself, the driver writes no
+  ``security_range_start_na_warmup`` so the engine derives request.security
+  warm-up from ``series_origin_ms``; every other declared run writes
+  ``security_range_start_na_warmup`` = 0 after the origin unless the probe
+  sets that key itself;
 * a probe's own ``chart_ema_na_warmup``, ``security_range_start_na_warmup`` or
   ``series_origin_ms`` wins.
 
@@ -180,8 +184,10 @@ class DeclaredOriginTests(unittest.TestCase):
         printed, calls, feed = self._run(ORIGIN)
         self.assertEqual(len(calls), 1)
         metadata = _metadata(calls[0])
-        # The origin first, then the request.security warm-up left off.
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        # Chart-only feed starting on the origin: security_range_start_na_warmup
+        # is absent so the engine derives request.security warm-up from the origin.
+        self.assertEqual(list(metadata.items())[:1], [(ORIGIN_KEY, ORIGIN)])
+        self.assertNotIn(SECURITY_KEY, metadata)
         self.assertNotIn(CHART_KEY, metadata)
         self.assertEqual(calls[0]["bars_csv"], feed)
         self.assertIsNone(calls[0].get("ohlcv_start_ms"))
@@ -252,7 +258,10 @@ class DeclaredOriginTests(unittest.TestCase):
             ORIGIN, inputs={"runtime_overrides": {"syminfo_metadata": {CHART_KEY: 0}}})
         metadata = _metadata(calls[0])
         keys = list(metadata)
-        self.assertEqual(keys[:2], [ORIGIN_KEY, SECURITY_KEY])
+        # Chart-only feed starting on the origin: security_range_start_na_warmup
+        # is absent, so the probe's chart_ema_na_warmup follows the origin directly.
+        self.assertEqual(keys[:2], [ORIGIN_KEY, CHART_KEY])
+        self.assertNotIn(SECURITY_KEY, metadata)
         self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
         # Applied after the origin, so the engine's last writer is the probe.
         self.assertEqual(metadata.get(CHART_KEY), 0)
@@ -273,7 +282,10 @@ class DeclaredOriginTests(unittest.TestCase):
     def test_lot_metadata_is_kept(self) -> None:
         _, calls, _ = self._run(ORIGIN, inputs={"runtime_overrides": {"mincontract": 0.25}})
         metadata = _metadata(calls[0])
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        # Chart-only feed starting on the origin: security_range_start_na_warmup
+        # is absent, so the probe's lot metadata follows the origin directly.
+        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), ("mincontract", 0.25)])
+        self.assertNotIn(SECURITY_KEY, metadata)
         self.assertEqual(metadata.get("mincontract"), 0.25)
 
     def test_the_docker_runner_forwards_the_declared_origin_and_warmup(self) -> None:
@@ -292,8 +304,11 @@ class DeclaredOriginTests(unittest.TestCase):
                 printed = _run_main(d, feed, out, "--runner", "docker")
         launch.assert_called_once()
         metadata = launch.call_args.kwargs["syminfo"] or {}
-        self.assertEqual(list(metadata["syminfo_metadata"].items())[:2],
-                         [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        # Chart-only feed starting on the origin: security_range_start_na_warmup
+        # is absent, so only the origin precedes the forwarded probe metadata.
+        self.assertEqual(list(metadata["syminfo_metadata"].items())[:1],
+                         [(ORIGIN_KEY, ORIGIN)])
+        self.assertNotIn(SECURITY_KEY, metadata["syminfo_metadata"])
         self.assertEqual(metadata["syminfo_metadata"]["symbol_calendar_days"], 1)
         self.assertIn("--runner docker does not apply a declared bar magnifier or session calendar", printed)
         self.assertIn("--runner docker does not apply the declared series origin", printed)
@@ -354,10 +369,15 @@ class SeriesOriginPlanTests(unittest.TestCase):
 
     SOURCE = "metrics.json rangeProvenance.returnedRange.from"
 
-    def _plan(self, metadata, tv_first_bar, feed_ts):
+    def _plan(self, metadata, tv_first_bar, feed_ts, **kwargs):
         plan = getattr(run_strategy, "_series_origin_plan", None)
         self.assertIsNotNone(plan, "run_strategy._series_origin_plan is missing")
-        return plan(metadata, tv_first_bar, feed_ts)
+        if not kwargs:
+            return plan(metadata, tv_first_bar, feed_ts)
+        try:
+            return plan(metadata, tv_first_bar, feed_ts, **kwargs)
+        except TypeError as err:
+            self.fail(f"run_strategy._series_origin_plan refused {kwargs}: {err}")
 
     def test_the_declared_order(self) -> None:
         probe = {"qty_step": 0.5, CHART_KEY: 0, "mincontract": 0.25}
@@ -395,6 +415,158 @@ class SeriesOriginPlanTests(unittest.TestCase):
         self.assertTrue(plan.declared)
         self.assertEqual(plan.metadata.get(ORIGIN_KEY), ORIGIN)
         self.assertIn("no bar", plan.detail)
+
+    def test_d2_chart_only_feed_at_origin_omits_security_override(self) -> None:
+        probe = {"qty_step": 0.5, CHART_KEY: 0, "mincontract": 0.25}
+        before = dict(probe)
+        plan = self._plan(probe, (ORIGIN, self.SOURCE), _feed(ORIGIN), chart_only=True)
+        self.assertEqual(list(plan.metadata.items()), [
+            (ORIGIN_KEY, ORIGIN),
+            ("qty_step", 0.5), (CHART_KEY, 0), ("mincontract", 0.25)])
+        self.assertNotIn(SECURITY_KEY, plan.metadata)
+        self.assertTrue(plan.declared)
+        self.assertIn("request.security warm-up is the engine's own, from the declared origin",
+                      plan.detail)
+        # The probe's own mapping is not written to.
+        self.assertEqual(probe, before)
+
+
+class ChartOnlySecurityWarmupTests(unittest.TestCase):
+    """D1 and controls for omitting security_range_start_na_warmup on chart-only range runs."""
+
+    @staticmethod
+    def _write_csv(path: Path, stamps: list[int]) -> Path:
+        with path.open("w", encoding="utf-8") as f:
+            f.write("timestamp,open,high,low,close,volume\n")
+            for ts in stamps:
+                f.write(f"{ts},10,11,9,10.5,100\n")
+        return path
+
+    def test_d1_chart_only_feed_at_origin_omits_security_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = _probe(d, _feed(ORIGIN))
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            metadata = _metadata(_FakeStrategy.calls[0])
+            self.assertEqual(list(metadata.items())[:1], [(ORIGIN_KEY, ORIGIN)])
+            self.assertNotIn(SECURITY_KEY, metadata)
+            self.assertIn(
+                "request.security warm-up is the engine's own, from the declared origin",
+                _origin_line(printed))
+
+    def test_control_feed_starts_before_origin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = _probe(d, _feed(ORIGIN - 20 * MIN15))
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            metadata = _metadata(_FakeStrategy.calls[0])
+            self.assertEqual(list(metadata.items())[:2],
+                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+            self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+
+    def test_control_feed_starts_after_origin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = _probe(d, _feed(ORIGIN + 8 * MIN15))
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            metadata = _metadata(_FakeStrategy.calls[0])
+            self.assertEqual(list(metadata.items())[:2],
+                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+            self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+
+    def test_control_auxiliary_request_feed_attached(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            self._write_csv(d / "aux.csv", _feed(ORIGIN))
+            feed, out = _probe(d, _feed(ORIGIN), inputs={
+                "aux_security_ohlcv_csv": "aux.csv",
+                "aux_security_input_tf": "1",
+            })
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            metadata = _metadata(_FakeStrategy.calls[0])
+            self.assertEqual(list(metadata.items())[:2],
+                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+            self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+
+    def test_control_native_request_feed_attached(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            self._write_csv(d / "native_d.csv", [ORIGIN])
+            feed, out = _probe(d, _feed(ORIGIN), inputs={
+                "native_security_feeds": {"D": "native_d.csv"},
+            })
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            metadata = _metadata(_FakeStrategy.calls[0])
+            self.assertEqual(list(metadata.items())[:2],
+                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+            self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+
+    def test_control_probe_sets_security_warmup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = _probe(d, _feed(ORIGIN), inputs={
+                "runtime_overrides": {"syminfo_metadata": {SECURITY_KEY: 0}},
+            })
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            metadata = _metadata(_FakeStrategy.calls[0])
+            self.assertEqual(list(metadata.items())[:2],
+                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+            line = _origin_line(printed)
+            self.assertIn("as the probe sets it", line)
+            self.assertIn(f"{SECURITY_KEY}=0", line)
+
+    def test_control_probe_declares_own_origin(self) -> None:
+        own = ORIGIN - 4 * MIN15
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = _probe(d, _feed(own), inputs={
+                "runtime_overrides": {
+                    "syminfo_metadata": {ORIGIN_KEY: own, "mincontract": 0.25},
+                },
+            })
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            metadata = _metadata(_FakeStrategy.calls[0])
+            self.assertEqual(list(metadata.items())[:2],
+                             [(ORIGIN_KEY, own), ("mincontract", 0.25)])
+            self.assertNotIn(SECURITY_KEY, metadata)
+            self.assertIn("the probe's own series_origin_ms", _origin_line(printed))
+
+    def test_control_tape_without_recorded_first_bar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = _probe(d, _feed(ORIGIN), metrics=DATE_ONLY, inputs={
+                "runtime_overrides": {"mincontract": 0.25},
+            })
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            metadata = _metadata(_FakeStrategy.calls[0])
+            self.assertEqual(list(metadata.items())[:1], [("mincontract", 0.25)])
+            self.assertNotIn(ORIGIN_KEY, metadata)
+            self.assertNotIn(SECURITY_KEY, metadata)
+            self.assertIn("not declared", _origin_line(printed))
+
+    def test_control_no_trim_output_and_emit_window_ohlcv(self) -> None:
+        for extra in (("--no-trim-output",), ("--emit-window-ohlcv", "FEED")):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feed, out = _probe(d, _feed(ORIGIN), inputs={
+                    "runtime_overrides": {"mincontract": 0.25},
+                })
+                argv = [str(feed) if value == "FEED" else value for value in extra]
+                printed = _run_main(d, feed, out, *argv)
+                self.assertEqual(len(_FakeStrategy.calls), 1)
+                metadata = _metadata(_FakeStrategy.calls[0])
+                self.assertEqual(list(metadata.items())[:1], [("mincontract", 0.25)])
+                self.assertNotIn(ORIGIN_KEY, metadata)
+                self.assertNotIn(SECURITY_KEY, metadata)
+                self.assertEqual(_origin_line(printed), "")
 
 
 if __name__ == "__main__":
