@@ -8892,7 +8892,7 @@
           "text": "CHECK(same(harness.chart_values[i], expected[i]), \"explicit option off chart sees progressive value\")"
         }
       ],
-      "sourceSha256": "c08376558bbec794c7cbcbdd5c33220474fe077d2fc234d3f0c814824ffeb4dd"
+      "sourceSha256": "c1da3db8bab96c5360860c4f841d13e5395098d29b35ef2379119097e035d1ee"
     },
     "test_integer_flat_budget_tie": {
       "assertions": [
