@@ -197,9 +197,7 @@ public:
                 pf_pending_order_v1_t p{};
                 if (view.copy_v1(j, &p) == 0 && std::string(p.id) == "next") visible = true;
             }
-            // strategy.cancel(id) does not withdraw strategy.close(id) (#1057);
-            // cancel the working close handle directly, as TwoCloses does below.
-            if (end == End::Cancel && parent.incarnation) (void)cancel(parent);
+            if (end == End::Cancel) adapter.cancel("seed");
             if (end == End::Flat) {
                 // Flatten now, then evaluate the already accepted close at
                 // the same print, before the flatten's notification is drained.

@@ -1576,12 +1576,9 @@ public:
         if (bar_index_ == 0) strategy_entry("L", true);
         if (bar_index_ != 2) return;
         if (mode_ < 2) {
-            // expectation corrected: strategy_close("L") + strategy_cancel("L")
-            // no longer withdraws the close (#1057), so test a same-bar batched
-            // entry here to preserve the source-vs-kernel cancel comparison.
-            strategy_entry("S", false);
-            if (mode_ == 0) strategy_cancel("S");
-            else kernel_cancelled = cancel_where("S", NativeRequestField::Label);
+            strategy_close("L");
+            if (mode_ == 0) strategy_cancel("L");
+            else kernel_cancelled = cancel_where("L", NativeRequestField::Label);
         } else {
             strategy_entry("S", false);
             if (mode_ == 2) strategy_cancel_all();
@@ -1615,10 +1612,10 @@ void the_source_cancels_are_not_kernel_bulk_cancels() {
     std::printf("  [M27] strategy.cancel_all: pos=%g trades=%d | kernel cancel_all: "
                 "cancelled=%zu pos=%g trades=%d\n", position[2], trades[2], kernel[3],
                 position[3], trades[3]);
-    // strategy.cancel("S") withdraws the same-call entry; the kernel's by-label
-    // cancel finds nothing, and the reversal lands at the next open.
+    // strategy.cancel("L") withdraws the same-call close; the kernel's by-label
+    // cancel finds nothing, and the close flattens at the next open.
     CHECK(position[0] == 1.0 && trades[0] == 0);
-    CHECK(kernel[1] == 0 && position[1] == -1.0 && trades[1] == 1);
+    CHECK(kernel[1] == 0 && position[1] == 0.0 && trades[1] == 1);
     // strategy.cancel_all() withdraws the same-call reversal; the kernel's
     // cancel_all finds nothing, and the reversal lands.
     CHECK(position[2] == 1.0 && trades[2] == 0);
