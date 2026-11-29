@@ -1,0 +1,260 @@
+// Refs #1053: with two lots held, a same-bar strategy.close(<one lot's id>)
+// followed by an opposite strategy.entry closes the named lot by its own close,
+// reverses only the remaining lot through the new entry, and opens the new
+// entry's own quantity, for both process_orders_on_close true and false.
+// TradingView's trade list closes g1-base / x1-base / q1-A by
+// "Close entry(s) order <id>", closes g1-extra / x1-extra / q1-B by the
+// opposite entry id, and opens the opposite entry at its own quantity.
+#include <pineforge/bar.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr std::int64_t kStart = 1704067200000LL;
+constexpr std::int64_t kStep = 900000LL;
+
+bool near(double a, double b) { return std::fabs(a - b) <= 1e-6; }
+
+enum class Shape {
+    CloseAndReverse,
+    OppositeOnly,
+    CloseOnly,
+};
+
+enum class Schedule {
+    PoocStaggered,
+    NextOpenStaggered,
+    NextOpenSameBarPair,
+};
+
+struct ExpectedTrade {
+    std::string entry_id;
+    std::string exit_id;
+    bool is_long;
+    double qty;
+};
+
+struct Case {
+    const char* tag;
+    const char* name;
+    Schedule schedule;
+    Shape shape;
+    bool lot_is_long;
+    double expected_after;
+};
+
+class Host final : public source::PineStrategyHost {
+public:
+    explicit Host(const Case& c) : c_(c) {
+        source::PineStrategyConfig cfg;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.calc_on_order_fills = false;
+        cfg.margin_long = 100.0;
+        cfg.margin_short = 100.0;
+        cfg.commission_value = 0.0;
+        cfg.slippage = 0;
+        switch (c.schedule) {
+        case Schedule::PoocStaggered:
+            cfg.initial_capital = 100000.0;
+            cfg.pyramiding = 3;
+            cfg.default_qty_value = 1.0;
+            cfg.commission_type = static_cast<int>(CommissionType::PERCENT);
+            cfg.process_orders_on_close = true;
+            break;
+        case Schedule::NextOpenStaggered:
+            cfg.initial_capital = 100000.0;
+            cfg.pyramiding = 3;
+            cfg.default_qty_value = 1.0;
+            cfg.commission_type = static_cast<int>(CommissionType::PERCENT);
+            cfg.process_orders_on_close = false;
+            break;
+        case Schedule::NextOpenSameBarPair:
+            cfg.initial_capital = 10000.0;
+            cfg.pyramiding = 2;
+            cfg.default_qty_value = 2.0;
+            cfg.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+            cfg.process_orders_on_close = false;
+            break;
+        }
+        configure_pine_strategy(cfg);
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1.0);
+    }
+
+    void on_source_bar(const Bar&) override {
+        const int i = pine_bar_index();
+        const std::string tag(c_.tag);
+        const bool lot_long = c_.lot_is_long;
+        const bool opp_long = !lot_long;
+        if (c_.schedule == Schedule::PoocStaggered) {
+            if (i == 0) strategy_entry(tag + "-base", lot_long, kNaN, kNaN, 1.0);
+            else if (i == 1) strategy_entry(tag + "-extra", lot_long, kNaN, kNaN, 1.0);
+            else if (i == 2) {
+                pos_before = live_position_size();
+                if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
+                if (c_.shape != Shape::CloseOnly)
+                    strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+            } else if (i == 3) {
+                pos_after = live_position_size();
+                strategy_close_all();
+            } else if (i == 4) {
+                strategy_cancel_all();
+                pos_final = live_position_size();
+            }
+            return;
+        }
+        if (c_.schedule == Schedule::NextOpenStaggered) {
+            if (i == 0) strategy_entry(tag + "-base", lot_long);
+            else if (i == 1) strategy_entry(tag + "-extra", lot_long);
+            else if (i == 3) {
+                pos_before = live_position_size();
+                if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
+                if (c_.shape != Shape::CloseOnly) strategy_entry(tag + "-turn", opp_long);
+            } else if (i == 6) {
+                pos_after = live_position_size();
+                strategy_close_all();
+            } else if (i == 8) {
+                pos_final = live_position_size();
+            }
+            return;
+        }
+        if (i == 0) {
+            strategy_entry(tag + "-A", lot_long);
+            strategy_entry(tag + "-B", lot_long);
+        } else if (i == 3) {
+            pos_before = live_position_size();
+            if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-A");
+            if (c_.shape != Shape::CloseOnly) strategy_entry(tag + "-S", opp_long);
+        } else if (i == 6) {
+            pos_after = live_position_size();
+            strategy_close_all();
+        } else if (i == 8) {
+            strategy_cancel_all();
+            pos_final = live_position_size();
+        }
+    }
+
+    const Case& c_;
+    double pos_before = kNaN;
+    double pos_after = kNaN;
+    double pos_final = kNaN;
+};
+
+std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
+    const std::string tag(c.tag);
+    const bool pair = c.schedule == Schedule::NextOpenSameBarPair;
+    const std::string first = tag + (pair ? "-A" : "-base");
+    const std::string second = tag + (pair ? "-B" : "-extra");
+    const std::string turn = tag + (pair ? "-S" : "-turn");
+    const double lot_qty = pair ? 2.0 : 1.0;
+    switch (c.shape) {
+    case Shape::CloseAndReverse:
+        return {
+            {first, "__close__" + first, c.lot_is_long, lot_qty},
+            {second, turn, c.lot_is_long, lot_qty},
+            {turn, "__close__", !c.lot_is_long, lot_qty},
+        };
+    case Shape::OppositeOnly:
+        return {
+            {first, turn, c.lot_is_long, lot_qty},
+            {second, turn, c.lot_is_long, lot_qty},
+            {turn, "__close__", !c.lot_is_long, lot_qty},
+        };
+    case Shape::CloseOnly:
+        return {
+            {first, "__close__" + first, c.lot_is_long, lot_qty},
+            {second, "__close__", c.lot_is_long, lot_qty},
+        };
+    }
+    return {};
+}
+
+int run_case(const Case& c) {
+    const int n_bars = c.schedule == Schedule::PoocStaggered ? 6 : 9;
+    std::vector<Bar> bars;
+    bars.reserve(static_cast<std::size_t>(n_bars));
+    for (int i = 0; i < n_bars; ++i) {
+        const double p = 200.0 + i;
+        bars.push_back({p, p + 0.5, p - 0.5, p, 1000.0, kStart + i * kStep});
+    }
+    Host host(c);
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
+
+    const double lot_qty = c.schedule == Schedule::NextOpenSameBarPair ? 2.0 : 1.0;
+    const double expected_before = (c.lot_is_long ? 2.0 : -2.0) * lot_qty;
+    if (!host.last_error().empty() || !near(host.pos_before, expected_before)
+        || std::isnan(host.pos_after) || std::isnan(host.pos_final)) {
+        std::fprintf(
+            stderr,
+            "NOT COMPARED %s %s: error='%s' pos_before=%g expected=%g pos_after=%g pos_final=%g\n",
+            c.tag, c.name, host.last_error().c_str(), host.pos_before, expected_before,
+            host.pos_after, host.pos_final);
+        return 2;
+    }
+
+    const std::vector<ExpectedTrade> expected = expected_trades_for(c);
+    bool ok = near(host.pos_after, c.expected_after)
+        && near(host.pos_final, 0.0)
+        && host.closed_trade_count() == expected.size();
+    if (ok) {
+        for (std::size_t idx = 0; idx < expected.size(); ++idx) {
+            const Trade got = host.get_trade(static_cast<int>(idx));
+            const ExpectedTrade& want = expected[idx];
+            if (got.entry_id != want.entry_id || got.exit_id != want.exit_id
+                || got.is_long != want.is_long || !near(got.qty, want.qty)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    std::printf("%s %s %s: pos_after=%g (expected %g) trades=%zu (expected %zu)\n",
+                ok ? "PASS" : "FAIL", c.tag, c.name, host.pos_after, c.expected_after,
+                host.closed_trade_count(), expected.size());
+    if (!ok) {
+        for (std::size_t idx = 0; idx < host.closed_trade_count(); ++idx) {
+            const Trade got = host.get_trade(static_cast<int>(idx));
+            std::printf("  got[%zu]: entry=%s exit=%s side=%s qty=%g\n", idx,
+                        got.entry_id.c_str(), got.exit_id.c_str(),
+                        got.is_long ? "long" : "short", got.qty);
+        }
+    }
+    return ok ? 0 : 1;
+}
+} // namespace
+
+int main() {
+    const Case cases[] = {
+        {"g1", "pooc-close-then-reverse-long-to-short", Schedule::PoocStaggered, Shape::CloseAndReverse, true, -1.0},
+        {"g2", "pooc-close-then-reverse-short-to-long", Schedule::PoocStaggered, Shape::CloseAndReverse, false, 1.0},
+        {"gk1", "pooc-control-opposite-only-long-to-short", Schedule::PoocStaggered, Shape::OppositeOnly, true, -1.0},
+        {"gk2", "pooc-control-opposite-only-short-to-long", Schedule::PoocStaggered, Shape::OppositeOnly, false, 1.0},
+        {"gk3", "pooc-control-close-only-long", Schedule::PoocStaggered, Shape::CloseOnly, true, 1.0},
+        {"gk4", "pooc-control-close-only-short", Schedule::PoocStaggered, Shape::CloseOnly, false, -1.0},
+        {"x1", "next-open-close-then-reverse-long-to-short", Schedule::NextOpenStaggered, Shape::CloseAndReverse, true, -1.0},
+        {"x2", "next-open-close-then-reverse-short-to-long", Schedule::NextOpenStaggered, Shape::CloseAndReverse, false, 1.0},
+        {"xk1", "next-open-control-opposite-only-long-to-short", Schedule::NextOpenStaggered, Shape::OppositeOnly, true, -1.0},
+        {"q1", "same-bar-pair-close-then-reverse-long-to-short", Schedule::NextOpenSameBarPair, Shape::CloseAndReverse, true, -2.0},
+        {"q2", "same-bar-pair-close-then-reverse-short-to-long", Schedule::NextOpenSameBarPair, Shape::CloseAndReverse, false, 2.0},
+        {"qk1", "same-bar-pair-control-opposite-only-long-to-short", Schedule::NextOpenSameBarPair, Shape::OppositeOnly, true, -2.0},
+        {"qk2", "same-bar-pair-control-opposite-only-short-to-long", Schedule::NextOpenSameBarPair, Shape::OppositeOnly, false, 2.0},
+        {"qk3", "same-bar-pair-control-close-only-long", Schedule::NextOpenSameBarPair, Shape::CloseOnly, true, 2.0},
+        {"qk4", "same-bar-pair-control-close-only-short", Schedule::NextOpenSameBarPair, Shape::CloseOnly, false, -2.0},
+    };
+    int status = 0;
+    for (const auto& c : cases) {
+        const int rc = run_case(c);
+        if (rc > status) status = rc;
+    }
+    return status;
+}
