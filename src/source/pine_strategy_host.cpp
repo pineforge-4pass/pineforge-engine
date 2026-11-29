@@ -1613,6 +1613,16 @@ void source::PineStrategyHost::set_syminfo_metadata(
         config_.margin_long = (std::isfinite(value) && value > 0.0) ? value : 100.0;
     if (key == "margin_short" && config_.margin_short == 100.0)
         config_.margin_short = (std::isfinite(value) && value > 0.0) ? value : 100.0;
+    if (key == "backtest_fill_limits_assumption") {
+        if (std::isfinite(value) && value > 0.0) {
+            const double max_int = static_cast<double>(std::numeric_limits<int>::max());
+            config_.backtest_fill_limits_assumption = value >= max_int
+                ? std::numeric_limits<int>::max()
+                : static_cast<int>(std::llround(value));
+        } else {
+            config_.backtest_fill_limits_assumption = 0;
+        }
+    }
     adapter_.set_configuration(config_);
     adapter_.priority.metadata(key, value);
     adapter_.cap.metadata(key, value);

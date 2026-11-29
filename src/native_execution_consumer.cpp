@@ -367,6 +367,13 @@ void hash_spec(F& f, const NativeRunSpec& spec,
         f.u(0x4b554c5034544f4cULL);  // "KULP4TOL"
         f.d(*spec.quantity_tolerance);
     }
+    // Limit fill penetration folds only when nonzero, so every spec at the
+    // default 0 keeps its digest; a tag word first keeps it distinct from
+    // every other optional fold.
+    if (spec.limit_fill_penetration_ticks != 0u) {
+        f.u(0x4c494d495450454eULL);  // "LIMITPEN"
+        f.u(spec.limit_fill_penetration_ticks);
+    }
 }
 
 template <class F>
@@ -7297,15 +7304,20 @@ void NativeExecutionConsumer::match_path(
         } else if (std::holds_alternative<native_order::LimitReady>(state)
                    || std::holds_alternative<native_order::StopLimitLive>(state)) {
             double level = 0.0;
+            std::uint32_t penetration = 0u;
             if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
                 level = limit->price;
+                if (!limit->fill_through && spec->intrabar.is_none()) {
+                    penetration = spec->limit_fill_penetration_ticks;
+                }
             } else if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
                 level = sl->limit;
             } else {
                 return TriggerReach::Absent;
             }
-            hit = native_matching::first_region_entry(
-                from_price, to_price, start, level, buy, include_current, grid);
+            hit = native_matching::first_limit_entry(
+                from_price, to_price, start, level, buy, include_current, grid,
+                penetration, spec->price_tick);
             kind = Kind::Fill;
         } else if (std::holds_alternative<native_order::MarketReady>(state)
                    || std::holds_alternative<native_order::StopActive>(state)

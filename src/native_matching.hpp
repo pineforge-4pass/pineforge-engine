@@ -256,6 +256,69 @@ inline std::optional<GeometricHit> first_region_entry(
     return GeometricHit{*t_cross, level, true};
 }
 
+// Position on the instrument tick ladder, exact for ladder points so a decimal
+// literal k / n and k * tick share one coordinate.
+inline double tick_position(double price, double tick) noexcept {
+    const double exact = grid_exact_index(price, tick);
+    return !std::isnan(exact) ? exact : (price / tick);
+}
+
+// Whether `price` penetrates a resting limit at `level` by at least
+// `penetration_ticks` ticks on the fillable side (buy: below; sell: above).
+inline bool limit_penetration_reached(
+        double price, double level, bool buy,
+        std::uint32_t penetration_ticks, double price_tick) noexcept {
+    if (!std::isfinite(price) || !std::isfinite(level) || !grid_active(price_tick)) {
+        return false;
+    }
+    const double level_pos = tick_position(level, price_tick);
+    const double price_pos = tick_position(price, price_tick);
+    const double penetration = buy ? (level_pos - price_pos) : (price_pos - level_pos);
+    return penetration >= static_cast<double>(penetration_ticks);
+}
+
+// Limit-order segment entry with optional tick penetration
+// (NativeRunSpec::limit_fill_penetration_ticks). Zero penetration delegates
+// unchanged to first_region_entry; positive penetration requires the path to
+// reach at least `penetration_ticks` ticks beyond `level` while a crossing
+// still books at `level`.
+inline std::optional<GeometricHit> first_limit_entry(
+        double from, double to, const GeometricHit& start, double level, bool buy,
+        bool include_current, const GridThreshold& grid,
+        std::uint32_t penetration_ticks, double price_tick) noexcept {
+    if (penetration_ticks == 0u || !grid_active(price_tick)) {
+        return first_region_entry(from, to, start, level, buy, include_current, grid);
+    }
+    const double t_start = start.t;
+    const double current = start.price;
+    if (!std::isfinite(from) || !std::isfinite(to) || !std::isfinite(level)
+        || !std::isfinite(current) || !std::isfinite(t_start)
+        || t_start < 0.0 || t_start > 1.0) {
+        return std::nullopt;
+    }
+    if (include_current
+        && limit_penetration_reached(current, level, buy, penetration_ticks, price_tick)) {
+        return GeometricHit{t_start, current, false};
+    }
+    if (from == to) return std::nullopt;
+    if (!limit_penetration_reached(to, level, buy, penetration_ticks, price_tick)) {
+        return std::nullopt;
+    }
+    const double level_pos = tick_position(level, price_tick);
+    const double target_pos = buy
+        ? level_pos - static_cast<double>(penetration_ticks)
+        : level_pos + static_cast<double>(penetration_ticks);
+    const double from_pos = tick_position(from, price_tick);
+    const double to_pos = tick_position(to, price_tick);
+    const double denom = to_pos - from_pos;
+    if (denom == 0.0) return std::nullopt;
+    const double t_cross = (target_pos - from_pos) / denom;
+    if (!std::isfinite(t_cross) || !(t_cross > t_start) || t_cross > 1.0) {
+        return std::nullopt;
+    }
+    return GeometricHit{t_cross, level, true};
+}
+
 inline double apply_slippage(double raw, double slip, bool buy) noexcept {
     return buy ? raw + slip : raw - slip;
 }

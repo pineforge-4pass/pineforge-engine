@@ -3246,6 +3246,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.account_fx = staged.account_fx;
     spec.price_tick = staged.syminfo.mintick;
     spec.slippage_ticks = config.slippage < 0 ? 0U : static_cast<std::uint32_t>(config.slippage);
+    spec.limit_fill_penetration_ticks = config.backtest_fill_limits_assumption < 0
+        ? 0U : static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
     spec.fee_kind = fee_kind_for(config.commission_type);
     spec.fee_value = config.commission_value;
     spec.quantity_grid = staged.quantity_grid;
@@ -9016,7 +9018,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && coof_lower_path && !priced && coof_waits_for_next_sub_bar();
     double native_limit = limit_price;
     double native_stop = stop_price;
-    if (finite_positive(limit_price) && !finite_positive(stop_price)) {
+    if (finite_positive(limit_price) && !finite_positive(stop_price)
+        && (config_.backtest_fill_limits_assumption <= 0 || bar_magnifier_)) {
         // ab9714be pine_policy_members.cpp:11-17 + engine.hpp:1374-1381: every
         // entry limit, explicit-qty included, is tested against the
         // tick-quantized bar, so an off-grid level triggers on the half-up
@@ -13955,8 +13958,11 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             // toward the level cross a whole tick; source_trigger_threshold
             // resolves the same half-tick boundary with a bounded walk.
             if (family == PineOrderFamily::ExitLimit && finite_positive(limit_price)) {
-                trigger = native_order::Limit{source_trigger_threshold(
-                    limit_price, tick, /*is_buy=*/true, /*is_limit=*/true)};
+                trigger = native_order::Limit{
+                    (config_.backtest_fill_limits_assumption > 0 && !bar_magnifier_)
+                        ? limit_price
+                        : source_trigger_threshold(
+                            limit_price, tick, /*is_buy=*/true, /*is_limit=*/true)};
             } else if (family == PineOrderFamily::ExitStop
                        && finite_positive(stop_price)) {
                 trigger = native_order::Stop{source_trigger_threshold(
@@ -16644,7 +16650,10 @@ double PineExecutionAdapter::exit_limit_trigger(double limit_price, double tick,
     // opening fill's recalculation fills on that bar, whose H of 25.045
     // prints 25.05 (`lab tv` synthetics tests/fixtures/callback_lifecycle
     // newborn-limit-*, NYSE:F 15m, 4 identical exports each).
-    if (!finite_positive(tick)) return limit_price;
+    if (!finite_positive(tick)
+        || (config_.backtest_fill_limits_assumption > 0 && !bar_magnifier_)) {
+        return limit_price;
+    }
     const double threshold = source_trigger_threshold(limit_price, tick, exit_is_buy, true);
     if (config_.calc_on_order_fills && nearest_tick(limit_price, tick) == limit_price
         && !resting_limit_tick_reach(host_, threshold, exit_is_buy)) {
@@ -17054,7 +17063,8 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     request.label = id; request.comment = comment;
     double native_limit = limit_price;
     double native_stop = stop_price;
-    if (finite_positive(limit_price) && !finite_positive(stop_price)) {
+    if (finite_positive(limit_price) && !finite_positive(stop_price)
+        && (config_.backtest_fill_limits_assumption <= 0 || bar_magnifier_)) {
         native_limit = source_trigger_threshold(
             limit_price, staged_.syminfo.mintick, is_long, true, value_field::order_limit_price);
     } else if (finite_positive(stop_price) && !finite_positive(limit_price)
@@ -28155,9 +28165,12 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         row.exit_levels.stop, staged_.syminfo.mintick,
                         exit_is_buy, false)};
                 } else {
-                    request.trigger = native_order::Limit{source_trigger_threshold(
-                        row.exit_levels.limit, staged_.syminfo.mintick,
-                        exit_is_buy, true)};
+                    request.trigger = native_order::Limit{
+                        (config_.backtest_fill_limits_assumption > 0 && !bar_magnifier_)
+                            ? row.exit_levels.limit
+                            : source_trigger_threshold(
+                                row.exit_levels.limit, staged_.syminfo.mintick,
+                                exit_is_buy, true)};
                 }
                 const bool explicit_origin = std::isfinite(row.requested_qty)
                     && row.bracket_origin.incarnation != 0;

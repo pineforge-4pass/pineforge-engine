@@ -11,6 +11,8 @@
 #include <variant>
 #include <vector>
 
+#define PINEFORGE_HAS_LIMIT_FILL_PENETRATION_V1 1
+
 namespace pineforge {
 inline namespace native_run_spec_v3 {
 
@@ -724,6 +726,14 @@ struct NativeRunSpec {
     /// continuation digest is the pre-tolerance one; the value folds only
     /// when present (the representable-quantity refusal change).
     std::optional<double> quantity_tolerance;
+    /// Opt-in limit fill penetration, in price ticks. Zero (the default) keeps
+    /// touch fills on the limit level itself. When positive (with price_tick > 0),
+    /// a resting bounded limit on a plain bar path becomes fillable only once the
+    /// path reaches at least this many ticks beyond the limit (buy:
+    /// price <= level - N * price_tick; sell: price >= level + N * price_tick),
+    /// while a crossing still books at the limit price. Folded into the
+    /// continuation digest only when nonzero.
+    std::uint32_t limit_fill_penetration_ticks = 0;
 };
 
 /// Which field a validation refused, in deterministic first-error order. It is
