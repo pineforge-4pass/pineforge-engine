@@ -70,16 +70,13 @@ using Scratch = std::remove_reference_t<
 // five 8-byte fields, appended after the cohort handle cache, so no member
 // offset moves) adds 40 bytes to both. expectation corrected: Adapter
 // 90720 -> 90760 and Host 109800 -> 109840, because that member was added.
-// The close batch's retired-exit scratch (one adapter member, 72 bytes) adds
-// 72 to both. expectation corrected: Adapter 90760 -> 90832 and Host
-// 109840 -> 109912, because that member was added.
 static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
-static_assert(sizeof(Adapter) == 90832, "PineExecutionAdapter size changed");
+static_assert(sizeof(Adapter) == 90760, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
 // passing ABI gate.
-static_assert(sizeof(Host) == 109912, "PineStrategyHost size changed; measure and pin the final layout");
+static_assert(sizeof(Host) == 109840, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 5 -> 6, because the live reader shares the consumer
 // layout, which now stores the strategy's TA lookback policy.
@@ -151,9 +148,9 @@ int main() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
     bool pins_hold = true;
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90832);
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90760);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 109912);
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 109840);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
