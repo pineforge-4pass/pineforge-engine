@@ -287,13 +287,14 @@ int main() {
         {"qk2", "same-bar-pair-control-opposite-only-short-to-long", Schedule::NextOpenSameBarPair, Shape::OppositeOnly, false, 2.0},
         {"qk3", "same-bar-pair-control-close-only-long", Schedule::NextOpenSameBarPair, Shape::CloseOnly, true, 2.0},
         {"qk4", "same-bar-pair-control-close-only-short", Schedule::NextOpenSameBarPair, Shape::CloseOnly, false, -2.0},
-        {"sc-reverse-to", "next-open-close-all-cancelled-before-partial-close-stays-flat",
+        // Not compared with TradingView; this change leaves it as it was.
+        {"sc-reverse-to", "next-open-close-all-cancelled-before-partial-close-keeps-prior-outcome",
          Schedule::NextOpenStaggered, Shape::CloseAllCancelledBeforePartialClose, true, 0.0},
-        {"sc-close-first", "next-open-explicit-qty-partial-close-stays-flat",
+        {"sc-close-first", "next-open-explicit-qty-partial-close-keeps-prior-outcome",
          Schedule::NextOpenStaggered, Shape::ExplicitQtyPartialClose, true, 0.0},
-        {"sc-market-only", "next-open-limit-opposite-entry-after-partial-close-stays-flat",
+        {"sc-market-only", "next-open-limit-opposite-entry-after-partial-close-keeps-prior-outcome",
          Schedule::NextOpenStaggered, Shape::LimitOppositeAfterPartialClose, true, 0.0},
-        {"sc-same-cycle", "pooc-flattened-and-reopened-new-cycle-stays-flat",
+        {"sc-same-cycle", "pooc-flattened-and-reopened-new-cycle-keeps-prior-outcome",
          Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, true, 0.0},
     };
     int status = 0;
