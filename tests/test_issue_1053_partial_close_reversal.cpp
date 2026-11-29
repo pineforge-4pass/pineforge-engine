@@ -245,7 +245,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
                 {turn, "__close__", false, lot_qty},
             };
         }
-        // Trade attribution of the reopen/turn pair is tracked in #NNNN.
+        // Trade attribution of the reopen/turn pair is tracked in #1146.
         return {
             {first, "__close__" + first, false, lot_qty},
             {"", "", false, lot_qty, false},

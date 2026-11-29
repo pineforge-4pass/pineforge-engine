@@ -3068,7 +3068,9 @@ private:
     double pooc_open_basis_ = 0.0;
     std::int64_t pooc_open_script_bar_ = std::numeric_limits<std::int64_t>::min();
     std::int64_t close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
-    // Bar and side (+1 long, -1 short) of the script's close-first / whole-lot close fact.
+    // The script bar on which the script last called strategy.close(<held
+    // id>) or strategy.close_all() while a position was open, and that
+    // position's side (+1 long, -1 short): the close-first fact entry() reads.
     std::int64_t close_first_script_bar_ = std::numeric_limits<std::int64_t>::min();
     std::int32_t close_first_side_ = 0;
     std::int32_t whole_lot_qty_close_side_ = 0;
