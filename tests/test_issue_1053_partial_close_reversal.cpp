@@ -38,7 +38,12 @@ enum class Schedule {
     PoocStaggered,
     NextOpenStaggered,
     NextOpenSameBarPair,
+    NextOpenSameBarPairCoof,
 };
+
+bool is_same_bar_pair(Schedule s) {
+    return s == Schedule::NextOpenSameBarPair || s == Schedule::NextOpenSameBarPairCoof;
+}
 
 struct ExpectedTrade {
     std::string entry_id;
@@ -82,11 +87,13 @@ public:
             cfg.process_orders_on_close = false;
             break;
         case Schedule::NextOpenSameBarPair:
+        case Schedule::NextOpenSameBarPairCoof:
             cfg.initial_capital = 10000.0;
             cfg.pyramiding = 2;
             cfg.default_qty_value = 2.0;
             cfg.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
             cfg.process_orders_on_close = false;
+            cfg.calc_on_order_fills = c.schedule == Schedule::NextOpenSameBarPairCoof;
             break;
         }
         configure_pine_strategy(cfg);
@@ -140,7 +147,9 @@ public:
                     strategy_entry(tag + "-turn", opp_long);
                 } else if (c_.shape == Shape::LimitOppositeAfterPartialClose) {
                     strategy_close(tag + "-base");
-                    strategy_entry(tag + "-turn", opp_long, 204.25);
+                    // Bar 4 opens at 204.0 with [203.5, 204.5], so 204.25 (short)
+                    // and 203.75 (long) rest past the open close and fill intrabar.
+                    strategy_entry(tag + "-turn", opp_long, opp_long ? 203.75 : 204.25);
                 } else {
                     if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
                     if (c_.shape != Shape::CloseOnly) strategy_entry(tag + "-turn", opp_long);
@@ -148,6 +157,8 @@ public:
             } else if (i == 6) {
                 pos_after = live_position_size();
                 strategy_close_all();
+            } else if (i == 7) {
+                strategy_cancel_all();
             } else if (i == 8) {
                 pos_final = live_position_size();
             }
@@ -177,13 +188,16 @@ public:
 
 std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     const std::string tag(c.tag);
-    const bool pair = c.schedule == Schedule::NextOpenSameBarPair;
+    const bool pair = is_same_bar_pair(c.schedule);
     const std::string first = tag + (pair ? "-A" : "-base");
     const std::string second = tag + (pair ? "-B" : "-extra");
     const std::string turn = tag + (pair ? "-S" : "-turn");
     const double lot_qty = pair ? 2.0 : 1.0;
     switch (c.shape) {
     case Shape::CloseAndReverse:
+    case Shape::CloseAllCancelledBeforePartialClose:
+    case Shape::ExplicitQtyPartialClose:
+    case Shape::LimitOppositeAfterPartialClose:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -200,17 +214,18 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, "__close__", c.lot_is_long, lot_qty},
         };
-    case Shape::CloseAllCancelledBeforePartialClose:
-    case Shape::ExplicitQtyPartialClose:
-    case Shape::LimitOppositeAfterPartialClose:
-        return {
-            {first, "__close__" + first, c.lot_is_long, lot_qty},
-            {second, turn, c.lot_is_long, lot_qty},
-        };
     case Shape::FlattenedAndReopenedNewCycle:
+        if (c.lot_is_long) {
+            return {
+                {first, "__close__" + first, true, lot_qty},
+                {tag + "-reopen", turn, true, lot_qty},
+                {turn, "__close__", false, lot_qty},
+            };
+        }
         return {
-            {first, "__close__" + first, c.lot_is_long, lot_qty},
-            {tag + "-reopen", turn, c.lot_is_long, lot_qty},
+            {first, "__close__" + first, false, lot_qty},
+            {turn, tag + "-reopen", true, lot_qty},
+            {turn, "__close__", true, lot_qty},
         };
     }
     return {};
@@ -227,7 +242,7 @@ int run_case(const Case& c) {
     Host host(c);
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
 
-    const double lot_qty = c.schedule == Schedule::NextOpenSameBarPair ? 2.0 : 1.0;
+    const double lot_qty = is_same_bar_pair(c.schedule) ? 2.0 : 1.0;
     const double held_lots = c.shape == Shape::FlattenedAndReopenedNewCycle ? 1.0 : 2.0;
     const double expected_before = (c.lot_is_long ? held_lots : -held_lots) * lot_qty;
     if (!host.last_error().empty() || !near(host.pos_before, expected_before)
@@ -287,15 +302,28 @@ int main() {
         {"qk2", "same-bar-pair-control-opposite-only-short-to-long", Schedule::NextOpenSameBarPair, Shape::OppositeOnly, false, 2.0},
         {"qk3", "same-bar-pair-control-close-only-long", Schedule::NextOpenSameBarPair, Shape::CloseOnly, true, 2.0},
         {"qk4", "same-bar-pair-control-close-only-short", Schedule::NextOpenSameBarPair, Shape::CloseOnly, false, -2.0},
-        // Not compared with TradingView; this change leaves it as it was.
-        {"sc-reverse-to", "next-open-close-all-cancelled-before-partial-close-keeps-prior-outcome",
-         Schedule::NextOpenStaggered, Shape::CloseAllCancelledBeforePartialClose, true, 0.0},
-        {"sc-close-first", "next-open-explicit-qty-partial-close-keeps-prior-outcome",
-         Schedule::NextOpenStaggered, Shape::ExplicitQtyPartialClose, true, 0.0},
-        {"sc-market-only", "next-open-limit-opposite-entry-after-partial-close-keeps-prior-outcome",
-         Schedule::NextOpenStaggered, Shape::LimitOppositeAfterPartialClose, true, 0.0},
-        {"sc-same-cycle", "pooc-flattened-and-reopened-new-cycle-keeps-prior-outcome",
-         Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, true, 0.0},
+        {"q1c", "same-bar-pair-coof-close-then-reverse-long-to-short", Schedule::NextOpenSameBarPairCoof, Shape::CloseAndReverse, true, -2.0},
+        {"q2c", "same-bar-pair-coof-close-then-reverse-short-to-long", Schedule::NextOpenSameBarPairCoof, Shape::CloseAndReverse, false, 2.0},
+        {"qk1c", "same-bar-pair-coof-control-opposite-only-long-to-short", Schedule::NextOpenSameBarPairCoof, Shape::OppositeOnly, true, -2.0},
+        {"qk2c", "same-bar-pair-coof-control-opposite-only-short-to-long", Schedule::NextOpenSameBarPairCoof, Shape::OppositeOnly, false, 2.0},
+        {"qk3c", "same-bar-pair-coof-control-close-only-long", Schedule::NextOpenSameBarPairCoof, Shape::CloseOnly, true, 2.0},
+        {"qk4c", "same-bar-pair-coof-control-close-only-short", Schedule::NextOpenSameBarPairCoof, Shape::CloseOnly, false, -2.0},
+        {"sc-reverse-to", "next-open-close-all-cancelled-before-partial-close-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::CloseAllCancelledBeforePartialClose, true, -1.0},
+        {"sc-reverse-to-m", "next-open-close-all-cancelled-before-partial-close-short-to-long-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::CloseAllCancelledBeforePartialClose, false, 1.0},
+        {"sc-close-first", "next-open-explicit-qty-partial-close-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::ExplicitQtyPartialClose, true, -1.0},
+        {"sc-close-first-m", "next-open-explicit-qty-partial-close-short-to-long-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::ExplicitQtyPartialClose, false, 1.0},
+        {"sc-market-only", "next-open-limit-opposite-entry-after-partial-close-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::LimitOppositeAfterPartialClose, true, -1.0},
+        {"sc-market-only-m", "next-open-limit-opposite-entry-after-partial-close-short-to-long-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::LimitOppositeAfterPartialClose, false, 1.0},
+        {"sc-same-cycle", "pooc-flattened-and-reopened-new-cycle-follows-tradingview",
+         Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, true, -1.0},
+        {"sc-same-cycle-m", "pooc-flattened-and-reopened-new-cycle-short-to-long-follows-tradingview",
+         Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, false, 1.0},
     };
     int status = 0;
     for (const auto& c : cases) {
