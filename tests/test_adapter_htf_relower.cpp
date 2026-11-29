@@ -366,9 +366,11 @@ const std::vector<Expected> kHarvest = {
     // ticker.heikinashi
     Expected{64, {16}, {16}, {0}, {3},
              0xf9edc70c0bfa4460ull, 0xee6bd3cc3c7ecf4cull, 0xcbf29ce484222325ull, 0},
-    // barmerge.lookahead_on
-    Expected{64, {64}, {16}, {0}, {0},
-             0xd562b54226bbcda5ull, 0x18304b67090dd080ull, 0xcbf29ce484222325ull, 0},
+    // barmerge.lookahead_on (TradingView reading: default historical projection
+    // evaluates each complete 60m bucket once and reads its final close on all
+    // four 15m children)
+    Expected{64, {16}, {16}, {0}, {0},
+             0xff56acecdf84cda5ull, 0x18304b67090dd080ull, 0xcbf29ce484222325ull, 0},
     // request.security_lower_tf
     Expected{64, {960}, {960}, {0}, {0},
              0xd562b54226bbcda5ull, 0xab59448fa2064cf1ull, 0xcbf29ce484222325ull, 0},
@@ -509,8 +511,14 @@ void test_lookahead() {
     run_batch(host, bars, "15", "15");
     expect(host, want(kLookahead));
     expect_route(host, false, 1);
-    // The peeks: more evaluations than completions, no na bar.
-    CHECK(harvest || host.rec.evaluations[0] > host.rec.completions[0]);
+    // Default historical lookahead projection (TradingView reading, regular
+    // chart and Deep Backtesting): each complete 60m hour is evaluated once with
+    // its final close and read on all four 15m children, with no na bar.
+    std::uint64_t tv_final_fold = kFnvOffset;
+    for (std::size_t i = 0; i < bars.size(); ++i)
+        tv_final_fold = fold(tv_final_fold, bits(bars[(i / 4) * 4 + 3].close));
+    CHECK(harvest || host.rec.visible_fold == tv_final_fold);
+    CHECK(harvest || host.rec.evaluations[0] == host.rec.completions[0]);
 }
 
 void test_lower_timeframe() {

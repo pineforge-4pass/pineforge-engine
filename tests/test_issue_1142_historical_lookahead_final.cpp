@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,6 +28,7 @@ using namespace pineforge;
 namespace {
 
 constexpr std::int64_t kStartMs = 1'704'067'200'000LL;  // 2024-01-01T00:00:00Z
+constexpr std::int64_t kQuarterMs = 900'000LL;
 constexpr std::int64_t kHourMs = 3'600'000LL;
 constexpr int kBuckets = 3;
 constexpr int kChildrenPerBucket = 4;  // four 60m bars per 240m bucket
@@ -57,6 +59,18 @@ std::vector<Bar> make_hourly_feed() {
     return bars;
 }
 
+std::vector<Bar> make_quarter_hour_feed(int count) {
+    std::vector<Bar> bars;
+    bars.reserve(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const double close = static_cast<double>((i + 1) * 10);
+        const std::int64_t timestamp =
+            kStartMs + static_cast<std::int64_t>(i) * kQuarterMs;
+        bars.push_back(Bar{close - 0.5, close + 1.0, close - 1.0, close, 10.0, timestamp});
+    }
+    return bars;
+}
+
 double expected_bucket_final_close(std::size_t bar_index) {
     const std::size_t bucket = bar_index / static_cast<std::size_t>(kChildrenPerBucket);
     return static_cast<double>((bucket + 1) * 100 + static_cast<std::size_t>(kChildrenPerBucket));
@@ -70,23 +84,26 @@ struct Dispatch {
 class Lookahead240Host final : public pineforge::source::PineStrategyHost {
 public:
     explicit Lookahead240Host(bool lookahead_on = true, bool gaps_on = false,
-                              std::string foreign_symbol = {})
+                              std::string foreign_symbol = {},
+                              std::string requested_tf = "240")
         : lookahead_on_(lookahead_on),
           gaps_on_(gaps_on),
-          foreign_symbol_(std::move(foreign_symbol)) {
+          foreign_symbol_(std::move(foreign_symbol)),
+          requested_tf_(std::move(requested_tf)) {
         attach_pine_execution_adapter();
         configure_pine_strategy(source::PineStrategyConfig{});
     }
 
     // Plain generated form for:
-    //   request.security(syminfo.tickerid, "240", close, lookahead = ...)
+    //   request.security(syminfo.tickerid, requested_tf_, close, lookahead = ...)
     void configure_security_evaluators() override {
         security_eval_states_.clear();
+        series_seen = false;
         if (!foreign_symbol_.empty()) {
-            register_security_eval(0, foreign_symbol_, "240", input_tf_,
+            register_security_eval(0, foreign_symbol_, requested_tf_, input_tf_,
                                    lookahead_on_, gaps_on_, false);
         } else {
-            register_security_eval(0, "240", input_tf_, lookahead_on_, gaps_on_, false);
+            register_security_eval(0, requested_tf_, input_tf_, lookahead_on_, gaps_on_, false);
         }
     }
 
@@ -109,18 +126,32 @@ public:
 
     void on_source_bar(const Bar&) override {
         chart_reads.push_back(visible_close_);
+        if (native_series_bar(0).has_value()) series_seen = true;
+    }
+
+    bool kernel_routed() const {
+        const auto view = native_state();
+        return view.spec != nullptr && !view.spec->subscriptions.empty();
     }
 
     std::vector<Dispatch> dispatches;
     std::vector<double> chart_reads;
     int unexpected_sec_id_count = 0;
+    bool series_seen = false;
 
 private:
     bool lookahead_on_;
     bool gaps_on_;
     std::string foreign_symbol_;
+    std::string requested_tf_;
     double visible_close_ = na<double>();
 };
+
+void prime_crypto_utc(Lookahead240Host& host) {
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    host.set_syminfo_type("crypto");
+}
 
 void run_and_assert_final_closes(const char* case_name, bool set_projection_option) {
     Lookahead240Host host;
@@ -205,13 +236,12 @@ void test_control_projection_option_0_reads_progressive() {
                 host.chart_reads.size(), case_failures);
 }
 
-// Stream warmup and realtime continuation ignore the historical lookahead
-// projection selector so future bars never leak into a live continuation
+// Stream warmup ignores the historical lookahead projection selector so future
+// bars never leak into warmup dispatches or chart reads
 // (include/pineforge/source/pine_strategy_host.hpp:1669-1673,
-// src/source/pine_scheduler.cpp:51-54; drive form from
-// tests/test_historical_security_lookahead_projection.cpp:326-366).
-void test_option_default_no_future_leak() {
-    const char* case_name = "option_default_no_future_leak";
+// src/source/pine_scheduler.cpp:51-54).
+void test_option_default_stream_warmup_no_future_leak() {
+    const char* case_name = "option_default_stream_warmup_no_future_leak";
     Lookahead240Host host;
     const auto bars = make_hourly_feed();
     int case_failures = 0;
@@ -250,6 +280,35 @@ void test_option_default_no_future_leak() {
                         case_name, i, warmup_expected[i], host.chart_reads[i], __LINE__);
             ++case_failures;
         }
+    }
+    if (!host.stream_end()) {
+        std::printf("FAIL: %s stream_end failed: %s (line %d)\n",
+                    case_name, host.last_error().c_str(), __LINE__);
+        ++case_failures;
+    }
+    if (host.unexpected_sec_id_count != 0) {
+        std::printf("FAIL: %s unexpected sec_id dispatches=%d (line %d)\n",
+                    case_name, host.unexpected_sec_id_count, __LINE__);
+        ++case_failures;
+    }
+    failures += case_failures;
+    std::printf("ROW %s %s (dispatches=%zu, failures=%d)\n",
+                case_name, case_failures == 0 ? "PASS" : "FAIL",
+                host.dispatches.size(), case_failures);
+}
+
+// Stream realtime continuation ignores the historical lookahead projection
+// selector so each realtime bar reads its own developing value.
+void test_option_default_stream_realtime_no_future_leak() {
+    const char* case_name = "option_default_stream_realtime_no_future_leak";
+    Lookahead240Host host;
+    const auto bars = make_hourly_feed();
+    int case_failures = 0;
+
+    if (!host.stream_begin(bars.data(), 4, "60", "60")) {
+        std::printf("FAIL: %s stream_begin failed: %s (line %d)\n",
+                    case_name, host.last_error().c_str(), __LINE__);
+        ++case_failures;
     }
 
     if (!host.stream_push_tick(TradeTick{bars[4].timestamp, 1, 201.0, 10.0})) {
@@ -547,17 +606,356 @@ void test_boundary_input_tf_ne_script_tf_tv_not_read() {
                 host.chart_reads.size(), case_failures);
 }
 
+// The live runner's realtime-tail mode must not get the default projection;
+// confirmed bars in the forming hour read progressive in-progress values.
+void test_default_realtime_tail_reads_progressive() {
+    const char* case_name = "default_realtime_tail_reads_progressive";
+    Lookahead240Host host(/*lookahead_on=*/true, /*gaps_on=*/false, {}, "60");
+    const auto bars = make_quarter_hour_feed(6);  // 4 complete + 1 confirmed + 1 forming
+    int case_failures = 0;
+    if (!host.set_realtime_tail(true, static_cast<int>(bars.size()))) {
+        std::printf("FAIL: %s set_realtime_tail failed (line %d)\n", case_name, __LINE__);
+        ++case_failures;
+    }
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (!host.last_error().empty()) {
+        std::printf("FAIL: %s run error: %s (line %d)\n",
+                    case_name, host.last_error().c_str(), __LINE__);
+        ++case_failures;
+    }
+    if (host.chart_reads.size() != bars.size()) {
+        std::printf("FAIL: %s chart bar count expected=%zu observed=%zu (line %d)\n",
+                    case_name, bars.size(), host.chart_reads.size(), __LINE__);
+        ++case_failures;
+    }
+    for (std::size_t i = 0; i < host.chart_reads.size() && i < bars.size(); ++i) {
+        if (!same(host.chart_reads[i], bars[i].close)) {
+            std::printf("FAIL: %s bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                        case_name, i, bars[i].close, host.chart_reads[i], __LINE__);
+            ++case_failures;
+        }
+    }
+    if (host.dispatches.size() != bars.size()) {
+        std::printf("FAIL: %s dispatch count expected=%zu observed=%zu (line %d)\n",
+                    case_name, bars.size(), host.dispatches.size(), __LINE__);
+        ++case_failures;
+    }
+    failures += case_failures;
+    std::printf("ROW %s %s (bars=%zu, failures=%d)\n",
+                case_name, case_failures == 0 ? "PASS" : "FAIL",
+                host.chart_reads.size(), case_failures);
+}
+
+// The live runner's probe-suppress-tail mode must not get the default projection;
+// confirmed bars in the forming hour read progressive in-progress values.
+void test_default_probe_suppress_tail_reads_progressive() {
+    const char* case_name = "default_probe_suppress_tail_reads_progressive";
+    Lookahead240Host host(/*lookahead_on=*/true, /*gaps_on=*/false, {}, "60");
+    const auto bars = make_quarter_hour_feed(7);  // 4 complete + 2 confirmed + 1 suppressed
+    int case_failures = 0;
+    if (!host.set_probe_suppress_tail_logic(true)) {
+        std::printf("FAIL: %s set_probe_suppress_tail_logic failed (line %d)\n",
+                    case_name, __LINE__);
+        ++case_failures;
+    }
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (!host.last_error().empty()) {
+        std::printf("FAIL: %s run error: %s (line %d)\n",
+                    case_name, host.last_error().c_str(), __LINE__);
+        ++case_failures;
+    }
+    if (host.chart_reads.size() != 6) {
+        std::printf("FAIL: %s chart bar count expected=6 observed=%zu (line %d)\n",
+                    case_name, host.chart_reads.size(), __LINE__);
+        ++case_failures;
+    }
+    for (std::size_t i = 0; i < host.chart_reads.size() && i < 6; ++i) {
+        if (!same(host.chart_reads[i], bars[i].close)) {
+            std::printf("FAIL: %s bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                        case_name, i, bars[i].close, host.chart_reads[i], __LINE__);
+            ++case_failures;
+        }
+    }
+    if (host.dispatches.size() != bars.size()) {
+        std::printf("FAIL: %s dispatch count expected=%zu observed=%zu (line %d)\n",
+                    case_name, bars.size(), host.dispatches.size(), __LINE__);
+        ++case_failures;
+    }
+    failures += case_failures;
+    std::printf("ROW %s %s (bars=%zu, failures=%d)\n",
+                case_name, case_failures == 0 ? "PASS" : "FAIL",
+                host.chart_reads.size(), case_failures);
+}
+
+// Explicit option 1 keeps the previous straddle behaviour (15m chart, "20" request,
+// no native feed projects), while the default leaves non-dividing requests progressive.
+void test_explicit_option_1_straddle_20_on_15_no_native() {
+    const char* case_name = "explicit_option_1_straddle_20_on_15_no_native";
+    const auto bars = make_quarter_hour_feed(6);
+    int case_failures = 0;
+
+    Lookahead240Host explicit_host(/*lookahead_on=*/true, /*gaps_on=*/false, {}, "20");
+    explicit_host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+    explicit_host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (!explicit_host.last_error().empty()) {
+        std::printf("FAIL: %s explicit run error: %s (line %d)\n",
+                    case_name, explicit_host.last_error().c_str(), __LINE__);
+        ++case_failures;
+    }
+    const double expected_explicit[] = {20.0, 20.0, 30.0, 40.0, 60.0, 60.0};
+    if (explicit_host.chart_reads.size() != bars.size()) {
+        std::printf("FAIL: %s explicit chart count expected=%zu observed=%zu (line %d)\n",
+                    case_name, bars.size(), explicit_host.chart_reads.size(), __LINE__);
+        ++case_failures;
+    }
+    for (std::size_t i = 0; i < explicit_host.chart_reads.size() && i < bars.size(); ++i) {
+        if (!same(explicit_host.chart_reads[i], expected_explicit[i])) {
+            std::printf("FAIL: %s explicit bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                        case_name, i, expected_explicit[i], explicit_host.chart_reads[i], __LINE__);
+            ++case_failures;
+        }
+    }
+
+    Lookahead240Host default_host(/*lookahead_on=*/true, /*gaps_on=*/false, {}, "20");
+    default_host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (!default_host.last_error().empty()) {
+        std::printf("FAIL: %s default run error: %s (line %d)\n",
+                    case_name, default_host.last_error().c_str(), __LINE__);
+        ++case_failures;
+    }
+    if (default_host.chart_reads.size() != bars.size()) {
+        std::printf("FAIL: %s default chart count expected=%zu observed=%zu (line %d)\n",
+                    case_name, bars.size(), default_host.chart_reads.size(), __LINE__);
+        ++case_failures;
+    }
+    for (std::size_t i = 0; i < default_host.chart_reads.size() && i < bars.size(); ++i) {
+        if (!same(default_host.chart_reads[i], bars[i].close)) {
+            std::printf("FAIL: %s default bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                        case_name, i, bars[i].close, default_host.chart_reads[i], __LINE__);
+            ++case_failures;
+        }
+    }
+
+    failures += case_failures;
+    std::printf("ROW %s %s (bars=%zu, failures=%d)\n",
+                case_name, case_failures == 0 ? "PASS" : "FAIL",
+                explicit_host.chart_reads.size(), case_failures);
+}
+
+// Non-finite option values (NaN, +inf, -inf) keep the unset default (not an
+// explicit off and not an explicit on), while finite values <= 0 are explicit off.
+void test_non_finite_option_keeps_default() {
+    const char* case_name = "non_finite_option_keeps_default";
+    const auto bars = make_hourly_feed();
+    int case_failures = 0;
+
+    const double non_finite[] = {
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity(),
+    };
+    for (std::size_t k = 0; k < 3; ++k) {
+        Lookahead240Host host;
+        host.set_syminfo_metadata("historical_security_lookahead_projection", non_finite[k]);
+        host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        if (!host.last_error().empty() || host.chart_reads.size() != bars.size()) {
+            std::printf("FAIL: %s case %zu run/size error (line %d)\n",
+                        case_name, k, __LINE__);
+            ++case_failures;
+            continue;
+        }
+        for (std::size_t i = 0; i < bars.size(); ++i) {
+            if (!same(host.chart_reads[i], expected_bucket_final_close(i))) {
+                std::printf("FAIL: %s case %zu bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                            case_name, k, i, expected_bucket_final_close(i),
+                            host.chart_reads[i], __LINE__);
+                ++case_failures;
+            }
+        }
+    }
+
+    // NaN keeps the default (not explicit on), so lookahead_off still kernel-routes.
+    {
+        Lookahead240Host off_host(/*lookahead_on=*/false, /*gaps_on=*/false);
+        prime_crypto_utc(off_host);
+        off_host.set_syminfo_metadata("historical_security_lookahead_projection",
+                                      std::numeric_limits<double>::quiet_NaN());
+        off_host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        if (!off_host.last_error().empty() || !off_host.kernel_routed()) {
+            std::printf("FAIL: %s NaN lookahead_off did not kernel-route (line %d)\n",
+                        case_name, __LINE__);
+            ++case_failures;
+        }
+    }
+
+    // Finite <= 0 is an explicit off, as on main.
+    {
+        Lookahead240Host neg_host;
+        neg_host.set_syminfo_metadata("historical_security_lookahead_projection", -1.0);
+        neg_host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        if (!neg_host.last_error().empty() || neg_host.chart_reads.size() != bars.size()) {
+            std::printf("FAIL: %s negative run/size error (line %d)\n", case_name, __LINE__);
+            ++case_failures;
+        } else {
+            for (std::size_t i = 0; i < bars.size(); ++i) {
+                if (!same(neg_host.chart_reads[i], bars[i].close)) {
+                    std::printf("FAIL: %s negative bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                                case_name, i, bars[i].close, neg_host.chart_reads[i], __LINE__);
+                    ++case_failures;
+                }
+            }
+        }
+    }
+
+    failures += case_failures;
+    std::printf("ROW %s %s (failures=%d)\n",
+                case_name, case_failures == 0 ? "PASS" : "FAIL", case_failures);
+}
+
+// Explicit option 1 keeps main's exact visible series and routing (adapter-routed
+// for both lookahead_on and lookahead_off, matching main's explicit-on rows).
+void test_explicit_option_1_matches_main_series_and_route() {
+    const char* case_name = "explicit_option_1_matches_main_series_and_route";
+    const auto bars = make_hourly_feed();
+    int case_failures = 0;
+
+    {
+        Lookahead240Host on_host(/*lookahead_on=*/true, /*gaps_on=*/false);
+        prime_crypto_utc(on_host);
+        on_host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+        on_host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        if (!on_host.last_error().empty()) {
+            std::printf("FAIL: %s lookahead_on error: %s (line %d)\n",
+                        case_name, on_host.last_error().c_str(), __LINE__);
+            ++case_failures;
+        }
+        if (on_host.kernel_routed() || on_host.series_seen) {
+            std::printf("FAIL: %s lookahead_on unexpectedly kernel-routed (line %d)\n",
+                        case_name, __LINE__);
+            ++case_failures;
+        }
+        if (on_host.chart_reads.size() != bars.size() || on_host.dispatches.size() != 3) {
+            std::printf("FAIL: %s lookahead_on counts bars=%zu dispatches=%zu (line %d)\n",
+                        case_name, on_host.chart_reads.size(), on_host.dispatches.size(),
+                        __LINE__);
+            ++case_failures;
+        }
+        for (std::size_t i = 0; i < on_host.chart_reads.size() && i < bars.size(); ++i) {
+            if (!same(on_host.chart_reads[i], expected_bucket_final_close(i))) {
+                std::printf("FAIL: %s lookahead_on bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                            case_name, i, expected_bucket_final_close(i),
+                            on_host.chart_reads[i], __LINE__);
+                ++case_failures;
+            }
+        }
+    }
+
+    {
+        Lookahead240Host off_host(/*lookahead_on=*/false, /*gaps_on=*/false);
+        prime_crypto_utc(off_host);
+        off_host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+        off_host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        const double expected_off[] = {
+            na<double>(), na<double>(), na<double>(), 104.0,
+            104.0,        104.0,        104.0,        204.0,
+            204.0,        204.0,        204.0,        304.0,
+        };
+        if (!off_host.last_error().empty()) {
+            std::printf("FAIL: %s lookahead_off error: %s (line %d)\n",
+                        case_name, off_host.last_error().c_str(), __LINE__);
+            ++case_failures;
+        }
+        if (off_host.kernel_routed() || off_host.series_seen) {
+            std::printf("FAIL: %s explicit-on lookahead_off unexpectedly kernel-routed (line %d)\n",
+                        case_name, __LINE__);
+            ++case_failures;
+        }
+        if (off_host.chart_reads.size() != bars.size() || off_host.dispatches.size() != 3) {
+            std::printf("FAIL: %s lookahead_off counts bars=%zu dispatches=%zu (line %d)\n",
+                        case_name, off_host.chart_reads.size(), off_host.dispatches.size(),
+                        __LINE__);
+            ++case_failures;
+        }
+        for (std::size_t i = 0; i < off_host.chart_reads.size() && i < bars.size(); ++i) {
+            if (!same(off_host.chart_reads[i], expected_off[i])) {
+                std::printf("FAIL: %s lookahead_off bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                            case_name, i, expected_off[i], off_host.chart_reads[i], __LINE__);
+                ++case_failures;
+            }
+        }
+    }
+
+    failures += case_failures;
+    std::printf("ROW %s %s (failures=%d)\n",
+                case_name, case_failures == 0 ? "PASS" : "FAIL", case_failures);
+}
+
+// Under the default (option unset), a run with only lookahead_off sites has no
+// eligible projection site and must kernel-route exactly as on main.
+void test_default_lookahead_off_kernel_routes() {
+    const char* case_name = "default_lookahead_off_kernel_routes";
+    const auto bars = make_hourly_feed();
+    Lookahead240Host host(/*lookahead_on=*/false, /*gaps_on=*/false);
+    prime_crypto_utc(host);
+    host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+
+    const double expected_chart[] = {
+        na<double>(), na<double>(), na<double>(), 104.0,
+        104.0,        104.0,        104.0,        204.0,
+        204.0,        204.0,        204.0,        304.0,
+    };
+    int case_failures = 0;
+    if (!host.last_error().empty()) {
+        std::printf("FAIL: %s run error: %s (line %d)\n",
+                    case_name, host.last_error().c_str(), __LINE__);
+        ++case_failures;
+    }
+    if (!host.kernel_routed()) {
+        std::printf("FAIL: %s expected kernel_routed() == true (line %d)\n",
+                    case_name, __LINE__);
+        ++case_failures;
+    }
+    if (!host.series_seen) {
+        std::printf("FAIL: %s expected native_series_bar(0) seen (line %d)\n",
+                    case_name, __LINE__);
+        ++case_failures;
+    }
+    if (host.chart_reads.size() != bars.size()) {
+        std::printf("FAIL: %s chart bar count expected=%zu observed=%zu (line %d)\n",
+                    case_name, bars.size(), host.chart_reads.size(), __LINE__);
+        ++case_failures;
+    }
+    for (std::size_t i = 0; i < host.chart_reads.size() && i < bars.size(); ++i) {
+        if (!same(host.chart_reads[i], expected_chart[i])) {
+            std::printf("FAIL: %s bar %zu expected=%.1f observed=%.1f (line %d)\n",
+                        case_name, i, expected_chart[i], host.chart_reads[i], __LINE__);
+            ++case_failures;
+        }
+    }
+    failures += case_failures;
+    std::printf("ROW %s %s (bars=%zu, kernel_routed=%d, failures=%d)\n",
+                case_name, case_failures == 0 ? "PASS" : "FAIL",
+                host.chart_reads.size(), host.kernel_routed() ? 1 : 0, case_failures);
+}
+
 }  // namespace
 
 int main() {
     test_default_reads_final();
     test_control_projection_option_reads_bucket_final_close();
     test_control_projection_option_0_reads_progressive();
-    test_option_default_no_future_leak();
+    test_option_default_stream_warmup_no_future_leak();
+    test_option_default_stream_realtime_no_future_leak();
     test_lookahead_off_unchanged();
     test_boundary_another_symbol_tv_not_read();
     test_boundary_gaps_on_tv_not_read();
     test_boundary_input_tf_ne_script_tf_tv_not_read();
+    test_default_realtime_tail_reads_progressive();
+    test_default_probe_suppress_tail_reads_progressive();
+    test_explicit_option_1_straddle_20_on_15_no_native();
+    test_non_finite_option_keeps_default();
+    test_explicit_option_1_matches_main_series_and_route();
+    test_default_lookahead_off_kernel_routes();
     if (failures != 0) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
