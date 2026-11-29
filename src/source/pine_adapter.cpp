@@ -7113,6 +7113,17 @@ void PineExecutionAdapter::cancel_bracket_siblings(native_order::RequestHandle h
     }
 }
 
+// The one-argument forms keep their signatures: they close without preserving
+// a resting relative exit.
+void PineExecutionAdapter::cancel_exit_orders_for_full_close(const SourceId& from_entry) {
+    cancel_exit_orders_for_full_close(from_entry, false);
+}
+
+void PineExecutionAdapter::cancel_exit_orders_for_full_close(
+        const detail::ScratchByteSource& from_entry) {
+    cancel_exit_orders_for_full_close(from_entry, false);
+}
+
 void PineExecutionAdapter::cancel_exit_orders_for_full_close(
         const SourceId& from_entry, bool preserve_resting_relative) {
     const auto text = detail::exit_scratch_text(from_entry);
