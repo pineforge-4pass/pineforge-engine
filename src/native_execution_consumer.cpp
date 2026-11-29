@@ -7305,9 +7305,15 @@ void NativeExecutionConsumer::match_path(
                    || std::holds_alternative<native_order::StopLimitLive>(state)) {
             double level = 0.0;
             std::uint32_t penetration = 0u;
+            const bool intrabar_active = !spec->intrabar.is_none()
+                && (spec->intrabar.synthesized_path() != nullptr
+                    || (active_bar_views_.lower_path != nullptr
+                            ? active_bar_views_.lower_count > 0
+                            : (spec->intrabar.lower() != nullptr
+                               && !spec->intrabar.lower()->bars.empty())));
             if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
                 level = limit->price;
-                if (!limit->fill_through && spec->intrabar.is_none()) {
+                if (!limit->fill_through && !intrabar_active) {
                     penetration = spec->limit_fill_penetration_ticks;
                 }
             } else if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
@@ -7315,9 +7321,11 @@ void NativeExecutionConsumer::match_path(
             } else {
                 return TriggerReach::Absent;
             }
+            const bool is_open_point = !continuous
+                && point.coordinate.path_phase == NativePathPhase::Open;
             hit = native_matching::first_limit_entry(
                 from_price, to_price, start, level, buy, include_current, grid,
-                penetration, spec->price_tick);
+                penetration, spec->price_tick, is_open_point);
             kind = Kind::Fill;
         } else if (std::holds_alternative<native_order::MarketReady>(state)
                    || std::holds_alternative<native_order::StopActive>(state)

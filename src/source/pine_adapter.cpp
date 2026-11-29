@@ -3046,8 +3046,15 @@ PineExecutionAdapter::refresh_configuration_scopes(const PineStrategyConfig& con
 }
 
 void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) noexcept {
-    refresh_configuration_scopes(config);
-    config_ = config;
+    PineStrategyConfig normalized = config;
+    if (normalized.backtest_fill_limits_assumption < 0) {
+        std::fprintf(stderr,
+                     "pineforge: warning: backtest_fill_limits_assumption=%d clamped to 0\n",
+                     normalized.backtest_fill_limits_assumption);
+        normalized.backtest_fill_limits_assumption = 0;
+    }
+    refresh_configuration_scopes(normalized);
+    config_ = normalized;
 }
 void PineExecutionAdapter::set_staged_configuration(const StagedConfiguration& staged) {
     staged_ = staged;
@@ -5085,6 +5092,20 @@ bool opening_percent_limit(const PlacementSnapshot& row) noexcept {
 std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_replace(
         native_order::Request request, PlacementSnapshot snapshot, bool opening,
         const SourceId& replacement_key) {
+    // Only resting pure entry limits have measured penetration behaviour.
+    // Exits, strategy.order limits, COOF newborn limits and internal touch
+    // limits keep today's k = 0 touch semantics at every N until read.
+    if (config_.backtest_fill_limits_assumption > 0) {
+        if (auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
+            const bool entry_limit = snapshot.family == PineOrderFamily::Entry
+                && finite_positive(snapshot.exit_levels.limit)
+                && !finite_positive(snapshot.exit_levels.stop)
+                && !finite_positive(snapshot.forced_execution_price);
+            if (!entry_limit) {
+                limit->fill_through = true;
+            }
+        }
+    }
     // The accepted opening appends its cohort below. Hold the complete node
     // ticket before any host submit/replace or source placement/origin write.
     if (opening) cohorts_by_id_.require_insert(snapshot.source_id);
@@ -9018,8 +9039,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && coof_lower_path && !priced && coof_waits_for_next_sub_bar();
     double native_limit = limit_price;
     double native_stop = stop_price;
-    if (finite_positive(limit_price) && !finite_positive(stop_price)
-        && (config_.backtest_fill_limits_assumption <= 0 || bar_magnifier_)) {
+    if (finite_positive(limit_price) && !finite_positive(stop_price)) {
         // ab9714be pine_policy_members.cpp:11-17 + engine.hpp:1374-1381: every
         // entry limit, explicit-qty included, is tested against the
         // tick-quantized bar, so an off-grid level triggers on the half-up
@@ -13958,11 +13978,8 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             // toward the level cross a whole tick; source_trigger_threshold
             // resolves the same half-tick boundary with a bounded walk.
             if (family == PineOrderFamily::ExitLimit && finite_positive(limit_price)) {
-                trigger = native_order::Limit{
-                    (config_.backtest_fill_limits_assumption > 0 && !bar_magnifier_)
-                        ? limit_price
-                        : source_trigger_threshold(
-                            limit_price, tick, /*is_buy=*/true, /*is_limit=*/true)};
+                trigger = native_order::Limit{source_trigger_threshold(
+                    limit_price, tick, /*is_buy=*/true, /*is_limit=*/true)};
             } else if (family == PineOrderFamily::ExitStop
                        && finite_positive(stop_price)) {
                 trigger = native_order::Stop{source_trigger_threshold(
@@ -16414,7 +16431,8 @@ PineExecutionAdapter::relative_leg_shapes(const PendingRelativeExit& value,
     std::vector<RelativeLegShape> shapes;
     const double side = parent_long ? 1.0 : -1.0;
     if (finite_positive(value.profit_ticks)) {
-        shapes.push_back({PineOrderFamily::ExitLimit, native_order::Limit{0.0},
+        shapes.push_back({PineOrderFamily::ExitLimit,
+                          native_order::Limit{0.0, config_.backtest_fill_limits_assumption > 0},
                           side * value.profit_ticks, value.profit_ticks});
     }
     if (finite_positive(value.loss_ticks)) {
@@ -16435,9 +16453,12 @@ PineExecutionAdapter::relative_leg_shapes(const PendingRelativeExit& value,
                               side * trail_ticks, trail_ticks});
         } else if (trail_ticks >= 1.0 && (has_offset || !std::isfinite(value.trail_offset))) {
             // Omitted or explicit-zero offset: the one-shot activation touch,
-            // a fill-through limit when the zero shape slips.
+            // a fill-through limit when the zero shape slips or N > 0.
             shapes.push_back({PineOrderFamily::ExitTrail,
-                              native_order::Limit{0.0, has_offset && config_.slippage > 0},
+                              native_order::Limit{
+                                  0.0,
+                                  (has_offset && config_.slippage > 0)
+                                      || config_.backtest_fill_limits_assumption > 0},
                               side * trail_ticks, trail_ticks});
         }
     }
@@ -16650,10 +16671,7 @@ double PineExecutionAdapter::exit_limit_trigger(double limit_price, double tick,
     // opening fill's recalculation fills on that bar, whose H of 25.045
     // prints 25.05 (`lab tv` synthetics tests/fixtures/callback_lifecycle
     // newborn-limit-*, NYSE:F 15m, 4 identical exports each).
-    if (!finite_positive(tick)
-        || (config_.backtest_fill_limits_assumption > 0 && !bar_magnifier_)) {
-        return limit_price;
-    }
+    if (!finite_positive(tick)) return limit_price;
     const double threshold = source_trigger_threshold(limit_price, tick, exit_is_buy, true);
     if (config_.calc_on_order_fills && nearest_tick(limit_price, tick) == limit_price
         && !resting_limit_tick_reach(host_, threshold, exit_is_buy)) {
@@ -17063,8 +17081,7 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     request.label = id; request.comment = comment;
     double native_limit = limit_price;
     double native_stop = stop_price;
-    if (finite_positive(limit_price) && !finite_positive(stop_price)
-        && (config_.backtest_fill_limits_assumption <= 0 || bar_magnifier_)) {
+    if (finite_positive(limit_price) && !finite_positive(stop_price)) {
         native_limit = source_trigger_threshold(
             limit_price, staged_.syminfo.mintick, is_long, true, value_field::order_limit_price);
     } else if (finite_positive(stop_price) && !finite_positive(limit_price)
@@ -18059,6 +18076,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         result.resolved_price = source_forced_fill(source.forced_execution_price);
     } else if (const auto* touch = std::get_if<native_order::Limit>(&trigger);
                touch && touch->fill_through && trail_limit_one_shot
+               && explicit_zero_trail && config_.slippage > 0
                && std::isfinite(result.resolved_price)) {
         // ab9714be pine_policy_members.cpp:45-53 (apply_slippage): the
         // zero-offset one-shot trail's source print moves slippage ticks
@@ -28165,12 +28183,9 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         row.exit_levels.stop, staged_.syminfo.mintick,
                         exit_is_buy, false)};
                 } else {
-                    request.trigger = native_order::Limit{
-                        (config_.backtest_fill_limits_assumption > 0 && !bar_magnifier_)
-                            ? row.exit_levels.limit
-                            : source_trigger_threshold(
-                                row.exit_levels.limit, staged_.syminfo.mintick,
-                                exit_is_buy, true)};
+                    request.trigger = native_order::Limit{source_trigger_threshold(
+                        row.exit_levels.limit, staged_.syminfo.mintick,
+                        exit_is_buy, true)};
                 }
                 const bool explicit_origin = std::isfinite(row.requested_qty)
                     && row.bracket_origin.incarnation != 0;
