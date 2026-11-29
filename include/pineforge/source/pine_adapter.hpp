@@ -322,6 +322,10 @@ struct PlacementSnapshot {
     bool projection_created_bar_pinned = false;
     std::int32_t projection_position_side = static_cast<std::int32_t>(PositionSide::FLAT);
     bool projection_after_close = false;
+    // Set when a POOC explicit-qty opposite market entry under pyramiding=0
+    // follows both a named strategy.close() and a strategy.cancel() of an exit
+    // leg belonging to that closed entry (#1010, #1131).
+    bool pooc_old_exit_cancel_flip = false;
     // A close-first entry (MarginRuleSwitches::close_first_admission): the
     // script called strategy.close(<held id>) or strategy.close_all() of the
     // position this entry opposes earlier on the entry's own script bar.
@@ -2342,6 +2346,15 @@ private:
         std::string comment{};
         double target = 0.0;
         std::uint64_t queue_sequence = 0;
+        // Per-site POOC close-batch retired-exit scratch (#1010, #1131): tracks
+        // exit legs retired by this site's close so only a subsequent
+        // strategy.cancel() naming one of those exits (not an unrelated cancel
+        // or cancel_all) enables the deferred-flip carry. Stored in the map
+        // node value so adapter/host layouts are unchanged and lifetime matches
+        // the close batch exactly.
+        std::array<std::uint64_t, 8> retired_exit_incarnations{};
+        std::uint8_t retired_exit_count = 0;
+        bool old_exit_cancelled = false;
     };
 
     // One opening fill's share of the close ledger: the units entered under
