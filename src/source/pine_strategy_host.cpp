@@ -2879,7 +2879,7 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // re-shape inputs before the aggregator sees them.
     if (stream_warmup_mode_ || scheduler_.bar_magnifier_enabled()) return false;
     // A declared chart-only range window seeds its requested ta.ema in the adapter's own step.
-    if (security_range_start_na_warmup_
+    if (security_range_start_na_warmup_ || historical_security_lookahead_projection_
         || security_chart_only_range_)
         return false;
     // A run with a chart day partition keeps its sites on this host's own
