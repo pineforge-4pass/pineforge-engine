@@ -16997,6 +16997,15 @@ void PineExecutionAdapter::cancel_all() {
     throttled_reopen_rearm_.clear();
     pending_write(pending_same_bar_commands_).clear();
     pending_same_bar_close_qty_ = 0.0;
+    if (config_.process_orders_on_close) {
+        // strategy.cancel_all() withdraws queued POOC strategy.close() orders
+        // too (#1132).
+        close_batch_callsites_.clear();
+        close_batch_bar_ = -1;
+        close_batch_queue_sequence_ = 0;
+        close_batch_pending_debt_ = 0.0;
+        close_batch_admitted_total_ = 0.0;
+    }
     pending_relative_exits_.clear();
     withdraw_anchored_relative_legs(nullptr, nullptr);
     per_entry_exits_.clear();
