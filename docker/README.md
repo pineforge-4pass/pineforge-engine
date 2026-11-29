@@ -644,7 +644,7 @@ for both runners to agree.
   enables that warmup.
   `scripts/run_strategy.py`, the corpus driver, declares a tape's first
   computed bar this way when the tape's `metrics.json` records one
-  (`rangeProvenance.returnedRange.from`); a probe's own
+  (`rangeProvenance.returnedRange.from` or `range.returned.from`); a probe's own
   `chart_ema_na_warmup`, `security_range_start_na_warmup` or
   `series_origin_ms` wins, and the loaded feed is left as it is.
 - A flat origin declaration echoes `{"series_origin_ms": <v>}` in
