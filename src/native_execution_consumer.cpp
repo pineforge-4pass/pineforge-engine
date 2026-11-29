@@ -3707,7 +3707,10 @@ bool NativeExecutionConsumer::preflight_intrabar_path(BacktestEngine& engine) {
     const auto result = preflight_native_inputs(
         path_spec, lower.bars.empty() ? nullptr : lower.bars.data(),
         static_cast<int>(lower.bars.size()), NativeInputPolicy::Batch);
-    if (result) return true;
+    if (result) {
+        active_bar_views_.lower_count = count;
+        return true;
+    }
     present_refusal(engine, "native intrabar path failed validation",
                     RunFailureCode::run_options_rejected, {{"option", "intrabar_path"}});
     return false;
@@ -7307,10 +7310,8 @@ void NativeExecutionConsumer::match_path(
             std::uint32_t penetration = 0u;
             const bool intrabar_active = !spec->intrabar.is_none()
                 && (spec->intrabar.synthesized_path() != nullptr
-                    || (active_bar_views_.lower_path != nullptr
-                            ? active_bar_views_.lower_count > 0
-                            : (spec->intrabar.lower() != nullptr
-                               && !spec->intrabar.lower()->bars.empty())));
+                    || (spec->intrabar.lower() != nullptr
+                        && active_bar_views_.lower_count > 0));
             if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
                 level = limit->price;
                 if (!limit->fill_through && !intrabar_active) {

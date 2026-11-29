@@ -713,6 +713,136 @@ void test_magnifier_off_nondefault_samples() {
     }
 }
 
+void test_f5_intrabar_active_matrix() {
+    std::printf("test_f5_intrabar_active_matrix (F5)\n");
+    const double limit = 2357.29;
+    const double away = limit + 2.0;
+    const std::vector<Bar> touch_bars = {
+        away_bar(0, away),
+        probe_bar(1, away, limit, true, 0),
+    };
+    const std::vector<Bar> pen_bars = {
+        away_bar(0, away),
+        probe_bar(1, away, limit, true, 0),
+        probe_bar(2, away, limit, true, 3),
+    };
+
+    auto run_bare = [&](const NativeRunSpec& spec, const std::vector<Bar>& bars,
+                        bool expect_fill) {
+        BareLimitHost h;
+        h.units_ = 1.0;
+        h.limit_ = limit;
+        h.fill_through_ = false;
+        CHECK(h.configure_native(spec).status == NativeSetupStatus::Applied);
+        h.run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(h.native_state().kind == NativeLifecycleKind::Completed);
+        const auto pos = h.physical_position();
+        if (expect_fill) {
+            CHECK(pos.lot_count == 1u);
+            CHECK(near(pos.signed_units, 1.0));
+            CHECK(near(pos.average_price, limit));
+        } else {
+            CHECK(pos.lot_count == 0u);
+            CHECK(near(pos.signed_units, 0.0));
+        }
+    };
+
+    // 1. Magnifier off (IntrabarPath::none): k = 0 does not fill; k = 3 fills.
+    run_bare(make_bare_spec("f5-none-k0", 3u), touch_bars, false);
+    run_bare(make_bare_spec("f5-none-k3", 3u), pen_bars, true);
+
+    // 2. Magnifier off / inert lower_tf with empty owned bars: penetration stays active.
+    auto make_lower_spec = [](const char* key, const std::vector<Bar>& lower_bars) {
+        NativeRunSpec s = make_bare_spec(key, 3u);
+        IntrabarPath::lower_tf lower;
+        lower.tf = "1";
+        lower.bars = lower_bars;
+        lower.samples = 4;
+        lower.distribution = MagnifierDistribution::ENDPOINTS;
+        lower.volume_weighted = false;
+        lower.volume_weighted_min_samples = 2;
+        lower.volume_weighted_max_samples = 64;
+        lower.sample_eligibility = IntrabarPath::SampleEligibility::ContinuousSegments;
+        s.intrabar.value = lower;
+        return s;
+    };
+    run_bare(make_lower_spec("f5-lower-empty-k0", {}), touch_bars, false);
+    run_bare(make_lower_spec("f5-lower-empty-k3", {}), pen_bars, true);
+
+    // 3. Magnifier on / lower_tf with non-empty owned bars: k = 0 fills.
+    std::vector<Bar> owned_lower;
+    owned_lower.reserve(30);
+    for (int i = 0; i < 30; ++i) {
+        owned_lower.push_back(i == 15
+            ? probe_bar(i, away, limit, true, 0, k1m)
+            : away_bar(i, away, k1m));
+    }
+    run_bare(make_lower_spec("f5-lower-nonempty-k0", owned_lower),
+             touch_bars, true);
+
+    // 4. Magnifier on / synthesized path (bare kernel + Pine adapter): k = 0 fills.
+    {
+        NativeRunSpec s = make_bare_spec("f5-synth-k0", 3u);
+        IntrabarPath::synthesized synth;
+        synth.samples = 4;
+        synth.distribution = MagnifierDistribution::ENDPOINTS;
+        synth.volume_weighted = false;
+        synth.volume_weighted_min_samples = 2;
+        synth.volume_weighted_max_samples = 64;
+        s.intrabar.value = synth;
+        run_bare(s, touch_bars, true);
+    }
+    {
+        const std::vector<Bar> synth_bars = {
+            away_bar(0, away),
+            probe_bar(1, away, limit, true, 0),
+            away_bar(2, away),
+            away_bar(3, away),
+        };
+        LimitPenetrationProbe host(3, true, limit, kNaN, 1);
+        host.run(synth_bars.data(), static_cast<int>(synth_bars.size()),
+                 "15", "15", true, 4, MagnifierDistribution::ENDPOINTS);
+        CHECK(host.trade_count() == 1);
+        if (host.trade_count() == 1) {
+            CHECK(host.get_trade(0).entry_bar_index == 1);
+            CHECK(near(host.get_trade(0).entry_price, limit));
+        }
+    }
+
+    // 5. Pine adapter 1m -> 2m with bar_magnifier off + non-default samples (inert empty
+    // lower_tf) vs on (non-empty borrowed lower_path): off holds penetration, on fills at k = 0.
+    {
+        const std::vector<Bar> bars = {
+            away_bar(0, away, k1m),
+            away_bar(1, away, k1m),
+            probe_bar(2, away, limit, true, 0, k1m),
+            away_bar(3, away, k1m),
+            probe_bar(4, away, limit, true, 3, k1m),
+            away_bar(5, away, k1m),
+            away_bar(6, away, k1m),
+            away_bar(7, away, k1m),
+            away_bar(8, away, k1m),
+            away_bar(9, away, k1m),
+        };
+        LimitPenetrationProbe off_host(3, true, limit, kNaN, 3);
+        off_host.run(bars.data(), static_cast<int>(bars.size()),
+                     "1", "2", false, 8, MagnifierDistribution::ENDPOINTS);
+        CHECK(off_host.trade_count() == 1);
+        if (off_host.trade_count() == 1) {
+            CHECK(off_host.get_trade(0).entry_bar_index == 2);
+            CHECK(near(off_host.get_trade(0).entry_price, limit));
+        }
+        LimitPenetrationProbe on_host(3, true, limit, kNaN, 1);
+        on_host.run(bars.data(), static_cast<int>(bars.size()),
+                    "1", "2", true, 4, MagnifierDistribution::ENDPOINTS);
+        CHECK(on_host.trade_count() == 1);
+        if (on_host.trade_count() == 1) {
+            CHECK(on_host.get_trade(0).entry_bar_index == 1);
+            CHECK(near(on_host.get_trade(0).entry_price, limit));
+        }
+    }
+}
+
 class DirectConfigProbe : public pineforge::source::PineStrategyHost {
 public:
     double limit_;
@@ -842,6 +972,7 @@ int main() {
     test_quantized_penetration_and_off_grid_level();
     test_boundary_unread_limit_paths();
     test_magnifier_off_nondefault_samples();
+    test_f5_intrabar_active_matrix();
     test_negative_and_nonfinite_assumption_clamped();
     test_checked_overflow_at_positive_n();
 #endif
