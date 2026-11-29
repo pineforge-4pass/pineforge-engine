@@ -18870,20 +18870,20 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
             && finite_positive(peer.exit_levels.stop)
             && !finite_positive(peer.exit_levels.limit);
     };
-    const bool flat_dual_candidate = created_side == static_cast<std::int32_t>(PositionSide::FLAT)
-        && finite_positive(source.exit_levels.stop) && !finite_positive(source.exit_levels.limit);
+    const bool flat_dual_candidate = created_side
+            == static_cast<std::int32_t>(PositionSide::FLAT)
+        && finite_positive(source.exit_levels.stop)
+        && !finite_positive(source.exit_levels.limit);
     if (flat_dual_candidate)
         PINEFORGE_AUDIT_PLACEMENT_SCAN(placement_, dual_stop_peer);
     const bool flat_dual_stop = flat_dual_candidate
         && std::any_of(placement_.begin(), placement_.end(),
             [&](const auto& row) { return dual_stop_peer(row.first, row.second); });
-    const bool partial_close_reversal = source.reverse_to && source.close_first_entry
-        && market_trigger && !finite_positive(source.exit_levels.limit)
-        && !finite_positive(source.exit_levels.stop)
-        && source.placement_cycle == current_position_cycle_;
-    if ((source_close_precedes && !partial_close_reversal) || replacement_transaction)
+    const bool non_stop_entry = !finite_positive(source.exit_levels.stop);
+    if ((source_close_precedes && !non_stop_entry) || replacement_transaction)
         return native_order::OpeningShape::Transact;
-    return closes_only ? native_order::OpeningShape::CloseOpposite
+    return closes_only
+        ? native_order::OpeningShape::CloseOpposite
         : flat_dual_stop ? native_order::OpeningShape::Transact
         : native_order::OpeningShape::ReverseTo;
 }
