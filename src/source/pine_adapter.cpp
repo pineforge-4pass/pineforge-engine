@@ -12997,9 +12997,9 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     if (known_parent_level && finite_positive(entry_price) && finite_positive(tick)) {
         const bool long_side = physical.signed_units != 0.0 ? physical.signed_units > 0.0 : parent_long;
         // Keep the nearer of the tick distance and the price level for an exit
-        // resolved against an open position or a prearm re-arm; only a staged
-        // limit-entry parent keeps the price when both are given.
-        (void)prearm_rearm; const bool nearer_open_position = !level_from_staged_parent;
+        // resolved against an open position or a market entry's prearm re-arm;
+        // a staged-level or same-side re-arm keeps the price when both are given.
+        const bool nearer_open_position = !prearm_rearm && !level_from_staged_parent;
         if (!materializing_relative_ && finite_positive(profit_ticks)
             && (nearer_open_position || !finite_positive(limit_price))) {
             const double tick_limit = entry_price + (long_side ? 1.0 : -1.0) * profit_ticks * tick;
@@ -28278,7 +28278,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     rearm->requested_qty, rearm->oca_name,
                     rearm->exit_levels.profit_ticks,
                     rearm->exit_levels.loss_ticks,
-                    0, /*prearm_rearm=*/true);
+                    0, /*prearm_rearm=*/!source_market_entry(*placement_snapshot) || rearm->projection_position_side == static_cast<std::int32_t>(long_position ? PositionSide::LONG : PositionSide::SHORT));
             }
         }
         if (event.closed_units > 0.0 && event.opened_units > 0.0
