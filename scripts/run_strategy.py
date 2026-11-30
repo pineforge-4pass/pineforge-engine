@@ -4317,7 +4317,8 @@ class SeriesOriginPlan(NamedTuple):
 
 
 def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | None,
-                        feed_ts: list[int]) -> SeriesOriginPlan:
+                        feed_ts: list[int], *,
+                        chart_only: bool = False) -> SeriesOriginPlan:
     """The reference series' origin a TV tape run declares to the engine, as
     the run's syminfo metadata in the order Strategy.run applies it.
 
@@ -4341,11 +4342,16 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       computed, and nothing recovers them: its ta.ema is na for its first
       length - 1 loaded bars, where the reference's was already running.
       ``detail`` says which of the three the run is.
-    * The engine's ``series_origin_ms`` also switches the request.security
-      range-start warm-up on. That is a second rule, measured on its own, so
-      the declaration is followed by ``security_range_start_na_warmup`` = 0,
-      which leaves request.security as an undeclared run has it, unless the
-      probe sets that key itself.
+    * The engine's ``series_origin_ms`` also enables the request.security
+      range-start warm-up. When ``chart_only`` is true (no auxiliary, native
+      or pinned request feed is attached), the loaded feed starts on
+      ``tv_first_bar``, and the probe does not set
+      ``security_range_start_na_warmup`` itself, the driver writes no
+      ``security_range_start_na_warmup`` so the engine derives that warm-up
+      from the declared origin. Every other declared run follows the origin
+      with ``security_range_start_na_warmup`` = 0 unless the probe sets that
+      key itself (default ``chart_only=False`` keeps that behaviour for
+      callers that do not pass the feed route).
     * The probe's own metadata is applied after the origin, so its
       ``chart_ema_na_warmup`` (0 selects the first-value seed on purpose, the
       choice for a feed without the reference's earlier bars) and its
@@ -4364,7 +4370,12 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
             f"the probe's own {SERIES_ORIGIN_KEY} {probe[SERIES_ORIGIN_KEY]} is kept "
             f"(TV's first computed bar: {_fmt_utc_ms(origin_ms)}, {source})"), metadata)
     declared: dict = {SERIES_ORIGIN_KEY: int(origin_ms)}
-    if SECURITY_RANGE_START_KEY not in probe:
+    probe_sets_security = SECURITY_RANGE_START_KEY in probe
+    feed_starts_at_origin = bool(feed_ts) and feed_ts[0] == origin_ms
+    security_from_origin = (
+        chart_only and feed_starts_at_origin and not probe_sets_security
+    )
+    if not probe_sets_security and not security_from_origin:
         declared[SECURITY_RANGE_START_KEY] = 0
     declared.update(probe)
     detail = f"declared {_fmt_utc_ms(origin_ms)} = TV's first computed bar ({source})"
@@ -4385,9 +4396,11 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     if CHART_EMA_WARMUP_KEY in probe:
         detail += (f"; the probe's {CHART_EMA_WARMUP_KEY}={probe[CHART_EMA_WARMUP_KEY]} "
                    "is applied after it and wins")
-    if SECURITY_RANGE_START_KEY in probe:
+    if probe_sets_security:
         detail += ("; request.security warm-up as the probe sets it "
                    f"({SECURITY_RANGE_START_KEY}={probe[SECURITY_RANGE_START_KEY]})")
+    elif security_from_origin:
+        detail += "; request.security warm-up is the engine's own, from the declared origin"
     else:
         detail += f"; request.security warm-up left off ({SECURITY_RANGE_START_KEY}=0)"
     return SeriesOriginPlan(True, detail, declared)
@@ -5139,6 +5152,8 @@ def _main_run(args, resources) -> int:
     # Whether this run declares the tape's first computed bar to the engine
     # as the series origin (_series_origin_plan): only with a tape in use.
     origin_declared = False
+    tv_first_bar: tuple[int, str] | None = None
+    feed_ts: list[int] = []
     if args.no_trim_output:
         pass
     elif args.emit_window_ohlcv is not None:
@@ -5198,19 +5213,6 @@ def _main_run(args, resources) -> int:
             if signal_start - bar_interval_ms > feed_ts[0]:
                 signal_start_ms = signal_start
         print(f"  emit-window: {_describe_tv_entry_window(tv_window)}")
-        # The reference series' ORIGIN is TradingView's first computed bar when
-        # the tape records it: that bar is declared to the engine as
-        # series_origin_ms, whatever bar the window above opens on and wherever
-        # the loaded feed starts, and the feed is left as it is. The
-        # request.security warm-up is not switched on with it, the chart ta.ema
-        # default does not depend on it, and the probe's own metadata wins
-        # (_series_origin_plan has the rule). Like the range end, only with a
-        # tape in use.
-        origin_plan = _series_origin_plan(
-            run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts)
-        run_kwargs["syminfo_metadata"] = origin_plan.metadata
-        origin_declared = origin_plan.declared
-        print(f"  series-origin: {origin_plan.detail}")
     trade_start_ms = None
     if emit_window is not None and not args.allow_trading_before_window:
         if tv_window_used or args.disable_trading_before_window:
@@ -5269,10 +5271,6 @@ def _main_run(args, resources) -> int:
         if os.environ.get(MAGNIFIER_FEED_ENV) or os.environ.get(SESSION_CALENDAR_ENV):
             print("note: --runner docker does not apply a declared bar magnifier or session calendar; "
                   "use --runner ctypes", file=sys.stderr)
-        if origin_declared:
-            print("note: --runner docker does not apply the declared series origin (the image "
-                  "takes it only with the request.security warm-up); use --runner ctypes",
-                  file=sys.stderr)
 
         def run_engine(start_ms):
             return _run_via_docker(strategy_dir, ohlcv_path, params, run_kwargs,
@@ -5348,6 +5346,31 @@ def _main_run(args, resources) -> int:
             if isinstance(result, _SinkReport):
                 resources.callback(result.close)
             return result
+    if tv_window_used:
+        # The reference series' ORIGIN is TradingView's first computed bar when
+        # the tape records it: that bar is declared to the engine as
+        # series_origin_ms, whatever bar the window above opens on and wherever
+        # the loaded feed starts, and the feed is left as it is. On a chart-only
+        # run whose loaded feed starts on that bar (computed from the final
+        # run_kwargs, after any declared magnifier plan), request.security
+        # warm-up comes from the declared origin; otherwise it is left off
+        # unless the probe sets it, the chart ta.ema default does not depend on
+        # it, and the probe's own metadata wins (_series_origin_plan has the
+        # rule). Like the range end, only with a tape in use.
+        has_aux_feed = run_kwargs.get("aux_security_ohlcv_csv") is not None
+        has_native_feed = bool(run_kwargs.get("native_security_feeds"))
+        has_probe_requests = run_kwargs.get("probe_requests") is not None
+        origin_plan = _series_origin_plan(
+            run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts,
+            chart_only=(not has_aux_feed and not has_native_feed
+                        and not has_probe_requests))
+        run_kwargs["syminfo_metadata"] = origin_plan.metadata
+        origin_declared = origin_plan.declared
+        print(f"  series-origin: {origin_plan.detail}")
+    if args.runner == "docker" and origin_declared:
+        print("note: --runner docker does not apply the declared series origin (the image "
+              "takes it only with the request.security warm-up); use --runner ctypes",
+              file=sys.stderr)
     report = run_engine(trade_start_ms)
     if (signal_start_ms is not None and trade_start_ms is not None
             and trade_start_ms < signal_start_ms and report_window is not None):
