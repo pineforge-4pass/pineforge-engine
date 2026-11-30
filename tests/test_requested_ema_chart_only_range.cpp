@@ -24,6 +24,10 @@
 //       series_origin_ms alone (equal to the first chart bar) vs with
 //       security_chart_only_range; every requested value, comparison and
 //       negation on every chart bar is equal between the two runs
+//   R6  finer request under series_origin_ms alone: a "5" request inside
+//       ta.ema(close, 3) on a 15-minute chart fed by 5-minute bars with
+//       series_origin_ms equal to the first bar warms up as na first (unlike
+//       security_chart_only_range, which keeps the first-value seed)
 //
 // Invented bars. Every bar of one requested bar carries one price, so the
 // requested close is that price.
@@ -31,7 +35,8 @@
 // Controls, same bars (the range-start flag's own warm-up is pinned by
 // test_security_range_start_na_warmup and has no row here):
 //   the origin declared and the range-start flag written 0, the new key
-//     absent (what the reference driver writes): the first-value seed
+//     absent (what the reference driver writes when a request feed is
+//     attached or the feed does not start on the origin): the first-value seed
 //   a request feed attached that starts three days after the first chart
 //     bar, with the key on and off: the first-value seed both times
 //   a request finer than the chart, with the key on and off: the same
@@ -151,15 +156,16 @@ private:
 // Runs the chart with no request feed. Returns the run's error text, empty
 // when it succeeded.
 std::string run_chart_only(RequestHost& h, const std::vector<Bar>& chart, const Market& market,
-                           const Keys& keys, const char* chart_tf = "15") {
+                           const Keys& keys, const char* chart_tf = "15",
+                           const char* input_tf = nullptr) {
     const auto s = static_cast<pf_strategy_t>(&h);
     strategy_set_syminfo_timezone(s, market.timezone);
     strategy_set_syminfo_session(s, market.session);
     strategy_set_syminfo_type(s, market.type);
     for (const auto& key : keys) strategy_set_syminfo_metadata(s, key.first, key.second);
     try {
-        h.run(chart.data(), static_cast<int>(chart.size()), chart_tf, chart_tf, false, 4,
-              MagnifierDistribution::ENDPOINTS);
+        h.run(chart.data(), static_cast<int>(chart.size()), input_tf ? input_tf : chart_tf,
+              chart_tf, false, 4, MagnifierDistribution::ENDPOINTS);
     } catch (const std::exception& error) {
         return std::string("exception: ") + error.what();
     }
@@ -434,9 +440,53 @@ void test_origin_matches_chart_only_key() {
                 failures > before ? "FAIL" : "ok");
 }
 
-// Control. What the reference driver writes for a tape run: the series origin,
-// then the range-start flag as 0. The new key is absent, so the requested EMA
-// keeps the first-value seed.
+// R6. A finer "5" request inside ta.ema(close, 3) on a 15-minute chart fed by
+// 5-minute bars (chart-only, no request feed) with series_origin_ms equal to
+// the first bar:
+//   - set_syminfo_metadata (src/source/pine_strategy_host.cpp:1592-1596) turns
+//     on security_range_start_na_warmup_ and sets security_range_start_ms_ to
+//     the origin;
+//   - security_input_precedes_range_start (src/source/pine_security_eval.cpp:648-663,
+//     701; runtime cursor at src/source/pine_strategy_host.cpp:2631-2632) cuts
+//     input bars whose requested bucket opened before the origin (here every
+//     5-minute bar opens at or after the origin, so none are cut);
+//   - security_ema_na_warmup (src/source/pine_security_eval.cpp:2309) returns
+//     true for every request evaluator under security_range_start_na_warmup_,
+//     finer requests included, so ta.ema(close, 3) over 64, 96, 32, 80, 48
+//     reads na, na, 64, 72, 60;
+//   - by contrast, security_chart_only_range (src/source/pine_security_eval.cpp:2318-2329)
+//     warms only chart-timeframe-or-coarser evaluators (300 < 900 -> false), so
+//     the same bars keep the first-value seed: 64, 80, 56, 68, 58.
+void test_origin_finer_request_warms_up() {
+    const char* row = "R6 origin finer request";
+    const int before = failures;
+    const std::int64_t first = utc_ms(2025, 6, 2, 13, 30);
+    std::vector<Bar> bars;
+    for (int i = 0; i < 6; ++i) {
+        const double px = kDailyClose[i];
+        bars.push_back(Bar{px, px, px, px, 1.0, first + i * 5 * kMinute});
+    }
+    RequestHost by_origin("5", 3);
+    RequestHost by_key("5", 3);
+    expect_success(
+        run_chart_only(by_origin, bars, kStock,
+                       {{"series_origin_ms", static_cast<double>(bars.front().timestamp)}},
+                       "15", "5"),
+        row);
+    expect_success(
+        run_chart_only(by_key, bars, kStock, {{kRangeKey, 1.0}}, "15", "5"),
+        row);
+    check_series(by_origin, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
+    check_series(by_key, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
+    std::printf("test_origin_finer_request_warms_up: %s\n",
+                failures > before ? "FAIL" : "ok");
+}
+
+// Control. What the reference driver writes when a request feed is attached or
+// the loaded feed does not start on the origin: the series origin, then the
+// range-start flag as 0 (on a chart-only run starting on the origin it leaves
+// the flag out so the engine warms from the origin). The new key is absent, so
+// the requested EMA keeps the first-value seed.
 void test_undeclared_run_keeps_first_value_seed() {
     const char* row = "control: origin declared, flag written 0";
     const int before = failures;
@@ -546,6 +596,7 @@ int main() {
     test_hourly_request_warms_up();
     test_round_the_clock_daily_request_warms_up();
     test_origin_matches_chart_only_key();
+    test_origin_finer_request_warms_up();
     test_undeclared_run_keeps_first_value_seed();
     test_request_feed_ignores_key();
     test_finer_request_unmoved();
