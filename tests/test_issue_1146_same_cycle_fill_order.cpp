@@ -1084,7 +1084,7 @@ int main() {
             /*margin=*/100.0,
             /*default_qty_type=*/QtyType::PERCENT_OF_EQUITY,
         },
-        // BOUNDARY (not read; engine main's result): a turn called before a same-side reopen with no close
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_turn_first_no_close_p1", "btf", RowKind::MarketPair, 1,
                   CommissionType::CASH_PER_ORDER, true, false, true, 0.0, 0U,
@@ -1092,7 +1092,7 @@ int main() {
                    {"btf-turn", "btf-reopen", false, 1.0}}};
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): a relative exit pending on a same-bar candidate
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_pending_relative_exit", "bpx", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
@@ -1101,7 +1101,7 @@ int main() {
             r.with_pending_rel_exit_on_turn = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): unanchored relative exit pending on a same-bar candidate
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_pending_relative_exit_unanchored", "bpxu", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
@@ -1132,7 +1132,7 @@ int main() {
             r.bar2_close_qty = 2.0;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): other-id-close
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_other_id_close", "boic", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
@@ -1142,7 +1142,7 @@ int main() {
             r.with_other_id_close_setup = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): order-base
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_order_base", "bob", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1152,7 +1152,7 @@ int main() {
             r.base_via_order = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): partial-exit-base
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_partial_exit_base", "bpeb", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1164,7 +1164,7 @@ int main() {
             r.partial_exit_base_qty = 1.0;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): two-same-side
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_two_same_side_short", "btss", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1175,7 +1175,7 @@ int main() {
             r.with_second_reopen = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): two-same-side (two long candidates)
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_two_same_side_long", "btsl", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 2.0, 2U,
@@ -1307,7 +1307,7 @@ int main() {
             r.use_ls_ids = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): close-all with a quantity step
+        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
         []() {
             Row r{"boundary_close_all_qty_step", "bcaq", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
