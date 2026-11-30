@@ -860,7 +860,7 @@ if(PINEFORGE_BUILD_TESTS)
         ${PROJECT_SOURCE_DIR}/tests/test_native_live_order_events.cpp)
     target_include_directories(test_native_live_order_events PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
-    target_link_libraries(test_native_live_order_events PRIVATE pineforge_live_support)
+    target_link_libraries(test_native_live_order_events PRIVATE pineforge_live_support pineforge_live_report)
     target_compile_options(test_native_live_order_events PRIVATE -Wswitch -Werror=switch -UNDEBUG -ffp-contract=off)
     add_dependencies(test_native_live_order_events pineforge-live native_order_events_strategy)
     if(PINEFORGE_BUILD_SOURCE_LAYER)

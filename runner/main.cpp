@@ -1211,6 +1211,13 @@ int run(Config c) {
     if (apply_event_retention)
         pineforge::keep_live_event_window(*static_cast<pineforge::BacktestEngine*>(strategy.state),
                                           *c.native_event_retention);
+    else if (c.order_events && !c.native.present)
+        // PineStrategyHost projects Window retention and acknowledges command
+        // events inside on_native_bar() before retire_journal() runs; keep the
+        // command journal intact so OrderEventTracker::drain() observes every
+        // open/intrabar event after stream_push_bar() returns.
+        pineforge::keep_live_event_window(*static_cast<pineforge::BacktestEngine*>(strategy.state),
+                                          pineforge::NativeEventRetention::Commands);
     const auto settings_receipt = strategy.effective_settings();
     const auto capabilities_receipt = strategy.capabilities();
     const auto confirmed_bar_receipt = strategy.capabilities(true);

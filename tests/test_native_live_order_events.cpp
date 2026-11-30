@@ -395,6 +395,7 @@ PF_API int native_order_events_abi_version() { return pf_abi_version(); }
 #include "json.hpp"
 #include "order_events.hpp"
 #ifdef PF_TEST_HAS_SOURCE_LAYER
+#include "../src/live_report.hpp"
 #include <pineforge/source/pine_strategy_host.hpp>
 #endif
 
@@ -2134,6 +2135,37 @@ public:
     }
 };
 
+void require_pine_cmd_ok(const char* label, const RunResult& r,
+                         std::optional<std::uint64_t> expected_committed = std::nullopt) {
+    bool ok = (r.code == 0);
+    std::optional<std::uint64_t> actual_committed;
+    std::string parse_err;
+    if (ok && expected_committed) {
+        try {
+            actual_committed = parse_json(r.out).at("inputs_committed").integer<std::uint64_t>();
+            ok = (*actual_committed == *expected_committed);
+        } catch (const std::exception& e) {
+            ok = false;
+            parse_err = e.what();
+        }
+    }
+    if (!ok) {
+        std::cerr << "test_pine_anchored_e2e failed [" << label << "]: exit_code=" << r.code;
+        if (expected_committed) {
+            std::cerr << " expected_inputs_committed=" << *expected_committed;
+            if (actual_committed) {
+                std::cerr << " actual_inputs_committed=" << *actual_committed;
+            }
+        }
+        if (!parse_err.empty()) {
+            std::cerr << " parse_error=" << parse_err;
+        }
+        std::cerr << "\n--- stdout ---\n" << r.out
+                  << "\n--- stderr ---\n" << r.err << "\n--- end ---\n" << std::flush;
+        assert(false);
+    }
+}
+
 void test_pine_anchored_e2e(const std::string& runner, const std::string& pine_plugin,
                             const fs::path& tmp_path) {
     const fs::path warmup = tmp_path / "pine_warmup.csv";
@@ -2158,17 +2190,18 @@ void test_pine_anchored_e2e(const std::string& runner, const std::string& pine_p
 
     const fs::path one_shot_ledger = tmp_path / "pine_oneshot.sqlite3";
     const auto r1 = run_cmd(make_pine_args(one_shot_ledger));
-    assert(r1.code == 0 && parse_json(r1.out).at("inputs_committed").integer<std::uint64_t>() == 3);
+    require_pine_cmd_ok("one_shot", r1, 3);
 
     const fs::path split_ledger = tmp_path / "pine_split.sqlite3";
     const auto s1 = run_cmd(make_pine_args(split_ledger, {"--max-events", "1"}));
-    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 1);
+    require_pine_cmd_ok("split_part1", s1, 1);
     const auto s2 = run_cmd(make_pine_args(split_ledger));
-    assert(s2.code == 0 && parse_json(s2.out).at("inputs_committed").integer<std::uint64_t>() == 3);
+    require_pine_cmd_ok("split_part2", s2, 3);
 
     const auto one_act = run_cmd({runner, "actions", "--ledger", one_shot_ledger.string(), "--after", "0"});
+    require_pine_cmd_ok("one_shot_actions", one_act);
     const auto spl_act = run_cmd({runner, "actions", "--ledger", split_ledger.string(), "--after", "0"});
-    assert(one_act.code == 0 && spl_act.code == 0);
+    require_pine_cmd_ok("split_actions", spl_act);
     const auto lines = split_lines(one_act.out);
     const auto slines = split_lines(spl_act.out);
     assert(!lines.empty() && lines == slines);
@@ -2184,6 +2217,7 @@ void test_pine_anchored_e2e(const std::string& runner, const std::string& pine_p
     assert(host.set_syminfo_string("tickerid", "TEST:MOCK"));
     assert(host.set_syminfo_string("ticker", "MOCK"));
     host.set_syminfo_mintick(0.01);
+    pineforge::keep_live_event_window(host, pineforge::NativeEventRetention::Commands);
     const std::vector<pineforge::Bar> wbars = {{100.0, 101.0, 99.0, 100.0, 10.0, 0}};
     const std::vector<pineforge::Bar> lbars = {
         {100.0, 101.0, 99.0, 100.0, 10.0, 60000},
@@ -2248,6 +2282,33 @@ void test_pine_anchored_e2e(const std::string& runner, const std::string& pine_p
     assert(entry_inc > 0);
     assert(saw_tp_create && saw_sl_create);
     assert(saw_tp_arm && saw_sl_arm);
+
+    // Without the Commands retention override, PineStrategyHost's Window retention plus
+    // observe_terminal_receipts() retires bar 2's open-point events before drain();
+    // OrderEventTracker::drain must refuse by name instead of silently skipping them.
+    {
+        PineAnchoredReferenceStrategy window_host;
+        window_host.set_syminfo_timezone("UTC");
+        window_host.set_chart_timezone("UTC");
+        window_host.set_syminfo_session("24x7");
+        assert(window_host.set_syminfo_string("tickerid", "TEST:MOCK"));
+        assert(window_host.set_syminfo_string("ticker", "MOCK"));
+        window_host.set_syminfo_mintick(0.01);
+        assert(window_host.stream_begin(wbars.data(), static_cast<int>(wbars.size()), "1", "1"));
+        window_host.stream_order_actions_clear();
+        OrderEventTracker window_tracker;
+        window_tracker.sync_after_warmup(window_host);
+        assert(window_host.stream_push_bar(lbars[0]));
+        std::vector<Event> bar1_out;
+        window_tracker.drain(window_host, {}, 1, "dep", "strat", "TEST:MOCK", "1", bar1_out);
+        assert(bar1_out.size() == 3);
+        window_host.stream_order_actions_clear();
+        assert(window_host.stream_push_bar(lbars[1]));
+        expect_refusal([&] {
+            std::vector<Event> bar2_out;
+            window_tracker.drain(window_host, {}, 2, "dep", "strat", "TEST:MOCK", "1", bar2_out);
+        }, "kernel command journal retired past tracker cursor");
+    }
 }
 #endif
 

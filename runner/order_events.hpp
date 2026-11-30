@@ -362,6 +362,12 @@ public:
                const std::string& symbol,
                const std::string& timeframe,
                std::vector<Event>& out) {
+        const auto ws = host.native_event_window_start();
+        if (ws > 1 && ws - 1 > event_cursor_) {
+            throw std::runtime_error(
+                "order-events: kernel command journal retired past tracker cursor (window_start=" +
+                std::to_string(ws) + ", cursor=" + std::to_string(event_cursor_) + ")");
+        }
         const auto market_events = host.native_events(event_cursor_);
         const std::int64_t fallback_ts = host.native_decision_floor();
         drain_events(market_events, fallback_ts, fills, fallback_bar_index,
