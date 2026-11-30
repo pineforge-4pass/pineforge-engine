@@ -367,10 +367,10 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
                 {turn, "__close__", false, lot_qty},
             };
         }
-        // Trade attribution of the reopen/turn pair is tracked in #1146.
+        // TradingView fills the long turn first here, so the reopen closes the turn.
         return {
             {first, "__close__" + first, false, lot_qty},
-            {"", "", false, lot_qty, false},
+            {turn, tag + "-reopen", true, lot_qty},
             {turn, "__close__", true, lot_qty},
         };
     case Shape::NextOpenCancelFlag:
