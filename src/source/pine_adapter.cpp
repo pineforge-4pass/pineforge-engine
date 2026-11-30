@@ -17081,6 +17081,36 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
                     script_bar, point->decision.coordinate.interval_index, held)) {
                 cancelled_close_exit_bar_ = point->decision.coordinate.interval_index;
                 whole_lot_qty_close_entry_seq_ = 0;
+                if (config_.process_orders_on_close
+                    && !config_.calc_on_order_fills
+                    && config_.pyramiding >= 2
+                    && config_.default_qty_type == static_cast<int>(QtyType::FIXED)
+                    && !close_batch_callsites_.empty()
+                    && close_batch_bar_ == point->decision.coordinate.interval_index) {
+                    const auto is_default_fixed_turn = [&](const PlacementSnapshot& row) {
+                        return is_same_bar_opp(row)
+                            && row.reverse_to
+                            && row.projection_after_close
+                            && !std::isfinite(row.requested_qty)
+                            && std::isnan(row.exit_levels.limit)
+                            && std::isnan(row.exit_levels.stop);
+                    };
+                    if (std::any_of(pending_entries_.begin(), pending_entries_.end(),
+                            [&](const PendingEntry& pending_turn) {
+                                return is_default_fixed_turn(pending_turn.snapshot);
+                            })) {
+                        close_batch_callsites_.clear();
+                        close_batch_bar_ = -1;
+                        close_batch_queue_sequence_ = 0;
+                        close_batch_pending_debt_ = 0.0;
+                        close_batch_admitted_total_ = 0.0;
+                        pending_same_bar_close_qty_ = 0.0;
+                        for (auto& pending_turn : pending_write(pending_entries_)) {
+                            if (is_default_fixed_turn(pending_turn.snapshot))
+                                pending_turn.snapshot.projection_after_close = false;
+                        }
+                    }
+                }
             }
         }
     }

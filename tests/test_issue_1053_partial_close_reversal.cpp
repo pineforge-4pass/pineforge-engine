@@ -45,6 +45,7 @@ enum class Shape {
     NextOpenCancelFlag,
     NextOpenCancelBeforeClose,
     PoocCancelFlagPyr2,
+    PoocCancelAfterTurn,
     CloseAllReopen,
     PercentOfEquitySizing,
     PoeDefaultExplicitFixedEntry,
@@ -147,7 +148,8 @@ public:
             if (i == 0 && !placed_base_) {
                 placed_base_ = true;
                 strategy_entry(tag + "-base", lot_long, kNaN, kNaN, 1.0);
-                if (c_.shape == Shape::PoocCancelFlagPyr2) {
+                if (c_.shape == Shape::PoocCancelFlagPyr2
+                    || c_.shape == Shape::PoocCancelAfterTurn) {
                     strategy_exit(tag + "-base-x", tag + "-base",
                                   lot_long ? 250.0 : 150.0, lot_long ? 150.0 : 250.0);
                 }
@@ -182,6 +184,10 @@ public:
                     strategy_cancel(tag + "-base-x");
                     strategy_close(tag + "-base");
                     strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                } else if (c_.shape == Shape::PoocCancelAfterTurn) {
+                    strategy_close(tag + "-base");
+                    strategy_entry(tag + "-turn", opp_long);
+                    strategy_cancel(tag + "-base-x");
                 } else {
                     if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
                     if (c_.shape != Shape::CloseOnly)
@@ -326,6 +332,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::OppositeOnly:
     case Shape::SecondLotByOrderDefaultQty:
     case Shape::SecondLotByOrderDefaultQtyAlt:
+    case Shape::PoocCancelAfterTurn:
         return {
             {first, turn, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -575,6 +582,11 @@ int main() {
          Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, true, 0.0},
         {"nr-pooc-cancel-pyr2-m", "pooc-cancel-flag-pyr2-short-to-long-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, false, 0.0},
+        // not verified on TradingView; kept as today
+        {"nr-pooc-cancel-after-turn", "pooc-cancel-after-turn-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::PoocCancelAfterTurn, true, -1.0},
+        {"nr-pooc-cancel-after-turn-m", "pooc-cancel-after-turn-short-to-long-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::PoocCancelAfterTurn, false, 1.0},
         {"nr-cancel-before-close", "next-open-cancel-before-close-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, true, 0.0},
         {"nr-cancel-before-close-m", "next-open-cancel-before-close-short-to-long-not-read-keeps-main",
