@@ -66,6 +66,24 @@ struct Row {
     bool use_ls_ids = false;
     double margin = 100.0;
     QtyType default_qty_type = QtyType::FIXED;
+    double margin_long_override = kNaN;
+    double margin_short_override = kNaN;
+    bool with_pending_rel_exit_on_turn = false;
+    double pending_rel_exit_qty = kNaN;
+    bool with_bar2_close_all = false;
+    double bar2_close_qty = kNaN;
+    bool with_other_id_close_setup = false;
+    bool base_via_order = false;
+    double partial_exit_base_qty = 0.0;
+    bool with_second_reopen = false;
+    bool with_second_turn = false;
+    bool with_exit_limit_only = false;
+    bool with_exit_stop_only = false;
+    bool with_exit_trail_only = false;
+    bool with_oca_name_only = false;
+    bool with_oca_type_only = false;
+    bool with_bar2_entry_limit = false;
+    bool with_bar2_entry_stop = false;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -81,8 +99,8 @@ public:
         cfg.commission_type = static_cast<int>(r.commission_type);
         cfg.commission_value = r.commission_value;
         cfg.slippage = r.slippage;
-        cfg.margin_long = r.margin;
-        cfg.margin_short = r.margin;
+        cfg.margin_long = std::isfinite(r.margin_long_override) ? r.margin_long_override : r.margin;
+        cfg.margin_short = std::isfinite(r.margin_short_override) ? r.margin_short_override : r.margin;
         configure_pine_strategy(cfg);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -127,23 +145,75 @@ public:
             }
             return;
         }
+        if (r_.with_other_id_close_setup) {
+            if (i == 0) {
+                strategy_entry(tag + "-other", lot_long, kNaN, kNaN, r_.base_qty);
+            } else if (i == 1) {
+                strategy_entry(tag + "-base", lot_long, kNaN, kNaN, r_.base_qty);
+            } else if (i == 2) {
+                strategy_close(tag + "-base");
+            } else if (i == 3) {
+                pos_before = live_position_size();
+                strategy_close(tag + "-other");
+                strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, r_.entry_qty);
+                strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, r_.entry_qty);
+            } else if (i == 4) {
+                pos_after = live_position_size();
+                lots_after = physical_position().lot_count;
+                strategy_close_all();
+            } else if (i == 5) {
+                strategy_cancel_all();
+                pos_final = live_position_size();
+                lots_final = physical_position().lot_count;
+            }
+            return;
+        }
         if (i == 0) {
             if (r_.base_qty > 0.0) {
-                strategy_entry(tag + "-base", lot_long, kNaN, kNaN, r_.base_qty);
+                if (r_.base_via_order) {
+                    strategy_order(tag + "-base", lot_long, r_.base_qty);
+                } else {
+                    strategy_entry(tag + "-base", lot_long, kNaN, kNaN, r_.base_qty);
+                }
             }
         } else if (i == 1) {
             if (r_.base2_qty > 0.0) {
                 strategy_entry(tag + "-base2", lot_long, kNaN, kNaN, r_.base2_qty);
             }
+            if (r_.partial_exit_base_qty > 0.0) {
+                strategy_exit(tag + "-px", tag + "-base", lot_long ? 50.0 : 205.0, kNaN,
+                              kNaN, kNaN, kNaN, 100.0, {}, r_.partial_exit_base_qty);
+            }
             if (r_.with_exit_on_base) {
                 strategy_exit(tag + "-exit", tag + "-base", 50.0, 500.0);
+            }
+            if (r_.with_exit_limit_only) {
+                strategy_exit(tag + "-exit", tag + "-base", 50.0, kNaN);
+            }
+            if (r_.with_exit_stop_only) {
+                strategy_exit(tag + "-exit", tag + "-base", kNaN, 500.0);
+            }
+            if (r_.with_exit_trail_only) {
+                strategy_exit(tag + "-exit", tag + "-base", kNaN, kNaN, kNaN, 50.0, 50.0);
             }
             if (r_.with_oca_order) {
                 strategy_entry(tag + "-oca", true, 50.0, kNaN, 1.0, {}, tag + "-grp", 1);
             }
+            if (r_.with_oca_name_only) {
+                strategy_entry(tag + "-oca", true, 50.0, kNaN, 1.0, {}, tag + "-grp", 0);
+            }
+            if (r_.with_oca_type_only) {
+                strategy_entry(tag + "-oca", true, 50.0, kNaN, 1.0, {}, {}, 1);
+            }
         } else if (i == 2) {
             pos_before = live_position_size();
-            if (r_.with_close) strategy_close(tag + "-base");
+            if (r_.with_bar2_close_all) {
+                strategy_close_all();
+            } else if (std::isfinite(r_.bar2_close_qty)) {
+                strategy_close(tag + "-base", {}, r_.bar2_close_qty);
+            } else if (r_.with_close) {
+                strategy_close(tag + "-base");
+            }
             const std::string reopen_id = r_.use_ls_ids
                 ? (lot_long ? tag + "-L" : tag + "-S")
                 : (r_.base_qty == 0.0
@@ -159,10 +229,26 @@ public:
                 strategy_entry(reopen_id, lot_long, kNaN, kNaN, r_.entry_qty);
             } else {
                 strategy_entry(reopen_id, lot_long, kNaN, kNaN, r_.entry_qty);
+                if (r_.with_second_reopen) {
+                    strategy_entry(tag + "-reopen2", lot_long, kNaN, kNaN, r_.entry_qty);
+                }
                 strategy_entry(turn_id, opp_long, kNaN, kNaN, r_.entry_qty);
+                if (r_.with_second_turn) {
+                    strategy_entry(tag + "-turn2", opp_long, kNaN, kNaN, r_.entry_qty);
+                }
+            }
+            if (r_.with_pending_rel_exit_on_turn) {
+                strategy_exit(tag + "-px", turn_id, kNaN, kNaN, kNaN, kNaN, kNaN,
+                              100.0, {}, r_.pending_rel_exit_qty, {}, 100.0, 100.0);
             }
             if (r_.with_bar2_order_limit) {
                 strategy_order(tag + "-ord", true, 1.0, 50.0, kNaN);
+            }
+            if (r_.with_bar2_entry_limit) {
+                strategy_entry(tag + "-lim", true, 50.0, kNaN, 1.0);
+            }
+            if (r_.with_bar2_entry_stop) {
+                strategy_entry(tag + "-stp", true, kNaN, 500.0, 1.0);
             }
         } else if (i == 3) {
             pos_after = live_position_size();
@@ -199,7 +285,7 @@ int run_row(const Row& r) {
         host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
     }
 
-    const double total_base = r.base_qty + r.base2_qty;
+    const double total_base = r.base_qty + r.base2_qty - r.partial_exit_base_qty;
     const double expected_before = r.kind == RowKind::MarketPair
         ? (total_base > 0.0 ? (r.lot_is_long ? total_base : -total_base) : 0.0)
         : 0.0;
@@ -994,6 +1080,229 @@ int main() {
             /*margin=*/100.0,
             /*default_qty_type=*/QtyType::PERCENT_OF_EQUITY,
         },
+        // BOUNDARY (not read; kept as today): a turn called before a same-side reopen with no close
+        []() {
+            Row r{"boundary_turn_first_no_close_p1", "btf", RowKind::MarketPair, 1,
+                  CommissionType::CASH_PER_ORDER, true, false, true, 0.0, 0U,
+                  {{"btf-base", "btf-turn", true, 1.0},
+                   {"btf-turn", "btf-reopen", false, 1.0}}};
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): a relative exit pending on a same-bar candidate
+        []() {
+            Row r{"boundary_pending_relative_exit", "bpx", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
+                  {{"bpx-base", "__close__bpx-base", false, 1.0},
+                   {"bpx-reopen", "bpx-turn", false, 1.0}}};
+            r.with_pending_rel_exit_on_turn = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): unanchored relative exit pending on a same-bar candidate
+        []() {
+            Row r{"boundary_pending_relative_exit_unanchored", "bpxu", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
+                  {{"bpxu-base", "__close__bpxu-base", false, 1.0},
+                   {"bpxu-reopen", "bpxu-turn", false, 1.0}}};
+            r.with_pending_rel_exit_on_turn = true;
+            r.pending_rel_exit_qty = 1.0;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): close-all
+        []() {
+            Row r{"boundary_close_all", "bca", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
+                  {{"bca-base", "__close__", false, 1.0},
+                   {"bca-reopen", "bca-turn", false, 1.0}}};
+            r.with_bar2_close_all = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): partial-close
+        []() {
+            Row r{"boundary_partial_close", "bpc", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bpc-base", "__close__bpc-base", false, 2.0},
+                   {"bpc-base", "bpc-turn", false, 4.0},
+                   {"bpc-reopen", "bpc-turn", false, 1.0},
+                   {"bpc-turn", "__close__", true, 1.0}}};
+            r.base_qty = 6.0;
+            r.bar2_close_qty = 2.0;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): other-id-close
+        []() {
+            Row r{"boundary_other_id_close", "boic", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
+                  {{"boic-other", "__close__boic-base", false, 1.0},
+                   {"boic-base", "__close__boic-other", false, 1.0},
+                   {"boic-reopen", "boic-turn", false, 1.0}}};
+            r.with_other_id_close_setup = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): order-base
+        []() {
+            Row r{"boundary_order_base", "bob", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bob-base", "bob-turn", false, 1.0},
+                   {"bob-reopen", "bob-turn", false, 1.0},
+                   {"bob-turn", "__close__", true, 1.0}}};
+            r.base_via_order = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): partial-exit-base
+        []() {
+            Row r{"boundary_partial_exit_base", "bpeb", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bpeb-base", "bpeb-px", false, 1.0},
+                   {"bpeb-base", "bpeb-turn", false, 1.0},
+                   {"bpeb-reopen", "bpeb-turn", false, 1.0},
+                   {"bpeb-turn", "__close__", true, 1.0}}};
+            r.base_qty = 2.0;
+            r.partial_exit_base_qty = 1.0;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): two-same-side
+        []() {
+            Row r{"boundary_two_same_side_short", "btss", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"btss-base", "btss-turn", false, 1.0},
+                   {"btss-reopen", "btss-turn", false, 1.0},
+                   {"btss-reopen2", "btss-turn", false, 1.0},
+                   {"btss-turn", "__close__", true, 1.0}}};
+            r.with_second_reopen = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): two-same-side (two long candidates)
+        []() {
+            Row r{"boundary_two_same_side_long", "btsl", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 2.0, 2U,
+                  {{"btsl-base", "btsl-turn", false, 1.0},
+                   {"btsl-reopen", "btsl-turn", false, 1.0},
+                   {"btsl-turn", "__close__", true, 1.0},
+                   {"btsl-turn2", "__close__", true, 1.0}}};
+            r.with_second_turn = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): live exit limit leg only
+        []() {
+            Row r{"boundary_g_exit_limit_only", "bgl", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bgl-base", "bgl-turn", false, 1.0},
+                   {"bgl-reopen", "bgl-turn", false, 1.0},
+                   {"bgl-turn", "__close__", true, 1.0}}};
+            r.with_exit_limit_only = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): live exit stop leg only
+        []() {
+            Row r{"boundary_g_exit_stop_only", "bgs", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bgs-base", "bgs-turn", false, 1.0},
+                   {"bgs-reopen", "bgs-turn", false, 1.0},
+                   {"bgs-turn", "__close__", true, 1.0}}};
+            r.with_exit_stop_only = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): live exit trail leg only
+        []() {
+            Row r{"boundary_g_exit_trail_only", "bgt", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bgt-base", "bgt-turn", false, 1.0},
+                   {"bgt-reopen", "bgt-turn", false, 1.0},
+                   {"bgt-turn", "__close__", true, 1.0}}};
+            r.with_exit_trail_only = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): live OCA order with name only
+        []() {
+            Row r{"boundary_h_oca_name_only", "bhn", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bhn-base", "bhn-turn", false, 1.0},
+                   {"bhn-reopen", "bhn-turn", false, 1.0},
+                   {"bhn-turn", "__close__", true, 1.0}}};
+            r.with_oca_name_only = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): live OCA order with type only
+        []() {
+            Row r{"boundary_h_oca_type_only", "bht", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bht-base", "bht-turn", false, 1.0},
+                   {"bht-reopen", "bht-turn", false, 1.0},
+                   {"bht-turn", "__close__", true, 1.0}}};
+            r.with_oca_type_only = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): same-bar entry with a limit level
+        []() {
+            Row r{"boundary_i_same_bar_entry_limit", "bil", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bil-base", "bil-turn", false, 1.0},
+                   {"bil-reopen", "bil-turn", false, 1.0},
+                   {"bil-turn", "__close__", true, 1.0}}};
+            r.with_bar2_entry_limit = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): same-bar entry with a stop level
+        []() {
+            Row r{"boundary_i_same_bar_entry_stop", "bis", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bis-base", "bis-turn", false, 1.0},
+                   {"bis-reopen", "bis-turn", false, 1.0},
+                   {"bis-turn", "__close__", true, 1.0}}};
+            r.with_bar2_entry_stop = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): margin_long other than 100
+        []() {
+            Row r{"boundary_k_margin_long_25_only", "bkl", RowKind::MarketPair, 1,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bkl-S", "bkl-L", false, 1.0},
+                   {"bkl-L", "__close__", true, 1.0}}};
+            r.base_qty = 0.0;
+            r.entry_qty = kNaN;
+            r.use_ls_ids = true;
+            r.margin_long_override = 25.0;
+            r.margin_short_override = 100.0;
+            return r;
+        }(),
+        // BOUNDARY (not read; kept as today): margin_short other than 100
+        []() {
+            Row r{"boundary_k_margin_short_25_only", "bks", RowKind::MarketPair, 1,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  {{"bks-S", "bks-L", false, 1.0},
+                   {"bks-L", "__close__", true, 1.0}}};
+            r.base_qty = 0.0;
+            r.entry_qty = kNaN;
+            r.use_ls_ids = true;
+            r.margin_long_override = 100.0;
+            r.margin_short_override = 25.0;
+            return r;
+        }(),
+        // TradingView reading: long first, sized by call order.
+        []() {
+            Row r{"flat_p1_commission_01_pct_short_then_long", "cp1", RowKind::MarketPair, 1,
+                  CommissionType::PERCENT, false, false, false, 1.0, 1U,
+                  {{"cp1-L", "cp1-S", true, 1.0},
+                   {"cp1-L", "__close__", true, 1.0}}};
+            r.commission_value = 0.1;
+            r.base_qty = 0.0;
+            r.entry_qty = kNaN;
+            r.default_qty_value = 1.0;
+            r.use_ls_ids = true;
+            return r;
+        }(),
+        // TradingView reading: long first, sized by call order.
+        []() {
+            Row r{"flat_p3_qty5_short_then_long", "q5f", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 5.0, 1U,
+                  {{"q5f-L", "q5f-S", true, 5.0},
+                   {"q5f-L", "__close__", true, 5.0}}};
+            r.base_qty = 0.0;
+            r.entry_qty = kNaN;
+            r.default_qty_value = 5.0;
+            r.use_ls_ids = true;
+            return r;
+        }(),
     };
     int status = 0;
     for (const auto& r : rows) {

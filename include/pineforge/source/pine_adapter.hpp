@@ -3414,9 +3414,9 @@ private:
     void order_same_point_entries();
     void order_same_cycle_opposite_market_entries();
     bool same_cycle_opposite_market_read_shape(
-        const NativePhysicalPosition& base_pos, int cycle_bar,
-        std::int64_t cycle_open_ms, bool candidates_unit_qty,
-        const std::vector<NativeWorkingRequest>& live_requests) const;
+        const NativePhysicalPosition& base_pos, int cycle_bar, std::int64_t cycle_open_ms,
+        bool candidates_unit_qty, const std::vector<NativeWorkingRequest>& live_requests,
+        std::size_t long_count, std::size_t short_count, bool turn_called_before_reopen) const;
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
     // The configurations those flat-pair rules cover,
     // and whether a pair's opposite member fills next at the same price.
