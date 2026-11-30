@@ -12941,7 +12941,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         if (source_market_entry(parent)) waiting_market_entry = true;
         parent_long = parent.is_long;
         known_parent_level = finite_positive(parent.exit_levels.limit);
-        level_from_staged_parent = known_parent_level;
+        const auto staged_point = detail::callback_point(require_host()); level_from_staged_parent = known_parent_level && (!staged_point || parent.projection_created_bar < 0 || parent.projection_created_bar == projection_bar_index(staged_point->decision));
         if (known_parent_level) entry_price = parent.exit_levels.limit;
     };
     for (const auto& parent : pending_same_bar_commands_)
