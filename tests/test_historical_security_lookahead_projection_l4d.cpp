@@ -11,7 +11,7 @@
 #define coof_fill_recalc_active_ l4d_coof_fill_recalc_active()
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
-// Pins the default-off historical batch projection for regular HTF
+// Pins the default-on historical batch projection for regular HTF
 // request.security(..., gaps_off, lookahead_on) sites.
 
 #include <pineforge/engine.hpp>
@@ -96,22 +96,22 @@ std::vector<Bar> make_5m_feed() {
     return bars;
 }
 
-void test_default_remains_progressive() {
+void test_default_projects_final_bucket() {
     ProjectionHarness harness;
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
     CHECK(harness.last_error().empty(), "default run succeeds");
-    CHECK(harness.dispatches.size() == 6,
-          "default lookahead dispatches every progressive child");
-    const double expected[] = {10, 20, 30, 40, 50, 60};
-    for (std::size_t i = 0; i < harness.dispatches.size() && i < 6; ++i) {
-        CHECK(same(harness.dispatches[i].bar.close, expected[i]),
-              "default progressive close sequence");
-        CHECK(harness.dispatches[i].complete == (i == 3),
-              "default completion cadence");
-        CHECK(same(harness.chart_values[i], expected[i]),
-              "default chart sees progressive value");
+    CHECK(harness.dispatches.size() == 2, "default projects one dispatch per HTF bucket");
+    const double expected_htf[] = {40, 60};
+    for (std::size_t i = 0; i < harness.dispatches.size() && i < 2; ++i) {
+        CHECK(same(harness.dispatches[i].bar.close, expected_htf[i]), "default projected close");
+        CHECK(harness.dispatches[i].complete == (i == 0), "default projected completion cadence");
+    }
+    const double expected_chart[] = {40, 40, 40, 40, 60, 60};
+    CHECK(harness.chart_values.size() == 6, "default chart sees all children");
+    for (std::size_t i = 0; i < harness.chart_values.size() && i < 6; ++i) {
+        CHECK(same(harness.chart_values[i], expected_chart[i]), "default chart holds final bucket");
     }
 }
 
@@ -378,10 +378,31 @@ void test_stream_warmup_and_continuation_stay_progressive() {
     CHECK(harness.stream_end(), "stream ends cleanly");
 }
 
+void test_explicit_option_off_stays_progressive() {
+    ProjectionHarness harness;
+    harness.set_syminfo_metadata(
+        "historical_security_lookahead_projection", 0.0);
+    const auto bars = make_feed();
+    harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+
+    CHECK(harness.last_error().empty(), "explicit option off run succeeds");
+    CHECK(harness.dispatches.size() == 6,
+          "explicit option off dispatches every progressive child");
+    const double expected[] = {10, 20, 30, 40, 50, 60};
+    for (std::size_t i = 0; i < harness.dispatches.size() && i < 6; ++i) {
+        CHECK(same(harness.dispatches[i].bar.close, expected[i]),
+              "explicit option off progressive close sequence");
+        CHECK(harness.dispatches[i].complete == (i == 3),
+              "explicit option off completion cadence");
+        CHECK(same(harness.chart_values[i], expected[i]),
+              "explicit option off chart sees progressive value");
+    }
+}
+
 }  // namespace
 
 int main() {
-    test_default_remains_progressive();
+    test_default_projects_final_bucket();
     test_flag_projects_full_bucket_then_holds();
     test_incomplete_tail_projects_available_aggregate();
     test_lookahead_off_ignores_projection_flag();
@@ -392,6 +413,7 @@ int main() {
     test_range_start_warmup_composes_with_projection();
     test_range_start_inside_bucket_drops_whole_bucket_from_projection();
     test_stream_warmup_and_continuation_stay_progressive();
+    test_explicit_option_off_stays_progressive();
     if (failures != 0) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

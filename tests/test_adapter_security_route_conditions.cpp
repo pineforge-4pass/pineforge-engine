@@ -342,13 +342,12 @@ void test_run_shape_conditions() {
 // ---- 3. per-site conditions -------------------------------------------------
 
 void test_site_conditions() {
-    // lookahead_on (:1572) without the projection: the evaluator reads the
-    // hour in progress on every bar that completes none (index % 4 != 3), the
-    // kernel's lookahead rule the completed hour.
-    Ranges progressive;
-    for (int k = 0; k < 16; ++k) progressive.push_back({4 * k, 4 * k + 2});
-    progressive.push_back({64, 65});
-    condition("lookahead_on", grid_bars(66), Site{"60", true}, Shape{}, false, true, progressive);
+    // lookahead_on (:1572) under default historical projection
+    // (TradingView reading, 60m lookahead_on on a 15m chart): on complete historical hours (bars 0..63), every
+    // 15m child reads the hour's final close, matching the kernel's lookahead
+    // rule; only the incomplete tail hour (bars 64, 65) differs because the
+    // kernel never completes it.
+    condition("lookahead_on", grid_bars(66), Site{"60", true}, Shape{}, false, true, {{64, 65}});
     // ticker.heikinashi and request.security_lower_tf: no subscription spells them.
     condition("heikinashi", grid_bars(64), Site{"60", false, false, true}, Shape{}, false, false, {});
     condition("security_lower_tf", grid_bars(64), Site{"1", false, false, false, true}, Shape{},

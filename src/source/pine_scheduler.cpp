@@ -53,10 +53,26 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         return;
     }
 
+    const bool explicit_projection_on = historical_security_lookahead_projection_explicit_
+        && historical_security_lookahead_projection_;
+    const bool default_projection_on = !historical_security_lookahead_projection_explicit_
+        && historical_security_lookahead_projection_
+        && !realtime_tail_ && !probe_suppress_tail_logic_;
+    bool any_site_opt_in = false;
+    for (const auto& state : security_eval_states_) {
+        if (pine_security_state(state.sec_id).historical_lookahead_projection) {
+            any_site_opt_in = true;
+            break;
+        }
+    }
+
     const std::int64_t input_ms = static_cast<std::int64_t>(input_seconds) * 1000;
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
-        if (!historical_security_lookahead_projection_ && !pine.historical_lookahead_projection)
+        const bool site_default_projection = default_projection_on && !any_site_opt_in
+            && !pine.historical_lookahead_projection && state.native_feed_index < 0;
+        if (!explicit_projection_on && !pine.historical_lookahead_projection
+            && !site_default_projection)
             continue;
         const int requested_seconds = internal::tf_to_clock_seconds(state.tf);
         const auto period = calendar_period_for(state.tf);
@@ -68,12 +84,15 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         if (!eligible) continue;
 
         // Without a native clock, a chart bar straddling two fixed periods cannot
-        // supply their closes. With that clock, a projection fills only missing rows.
-        if (!historical_security_lookahead_projection_
+        // supply their closes. With that clock, a per-site projection fills only
+        // missing rows. Explicit option 1 keeps main's pre-straddle-gate behaviour;
+        // the default projection applies only when requested_tf is a whole multiple
+        // of script_tf.
+        if (!explicit_projection_on
             && period == CalendarPeriod::NONE
             && calendar_period_for(script_tf_) == CalendarPeriod::NONE
             && requested_seconds % script_seconds != 0
-            && !pine_native_fixed_security_clock(state)) {
+            && (site_default_projection || !pine_native_fixed_security_clock(state))) {
             continue;
         }
 
@@ -140,8 +159,11 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
             aggregate.volume += child.volume;
         };
         auto publish_group = [&](int begin, const Bar& aggregate, bool complete) {
+            Bar projected = aggregate;
+            if (site_default_projection && period != CalendarPeriod::NONE)
+                projected.timestamp = state.aggregator.bar_label_ms(aggregate.timestamp);
             pine.historical_projections.push_back(
-                HistoricalSecurityProjection{aggregate, child_instant_ms(begin), complete});
+                HistoricalSecurityProjection{projected, child_instant_ms(begin), complete});
             // Resolve the chart's official OHLCV once. Live substitutions and
             // their diagnostic counts still belong to the real completion.
             if (pine.separate_chart_publication && state.native_feed_index >= 0
