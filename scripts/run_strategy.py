@@ -4343,14 +4343,15 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       length - 1 loaded bars, where the reference's was already running.
       ``detail`` says which of the three the run is.
     * The engine's ``series_origin_ms`` also enables the request.security
-      range-start warm-up. When ``chart_only`` is true (no auxiliary or native
-      request feed is attached), the loaded feed starts on ``tv_first_bar``,
-      and the probe does not set ``security_range_start_na_warmup`` itself,
-      the driver writes no ``security_range_start_na_warmup`` so the engine
-      derives that warm-up from the declared origin. Every other declared run
-      follows the origin with ``security_range_start_na_warmup`` = 0 unless
-      the probe sets that key itself (default ``chart_only=False`` keeps that
-      behaviour for callers that do not pass the feed route).
+      range-start warm-up. When ``chart_only`` is true (no auxiliary, native
+      or pinned request feed is attached), the loaded feed starts on
+      ``tv_first_bar``, and the probe does not set
+      ``security_range_start_na_warmup`` itself, the driver writes no
+      ``security_range_start_na_warmup`` so the engine derives that warm-up
+      from the declared origin. Every other declared run follows the origin
+      with ``security_range_start_na_warmup`` = 0 unless the probe sets that
+      key itself (default ``chart_only=False`` keeps that behaviour for
+      callers that do not pass the feed route).
     * The probe's own metadata is applied after the origin, so its
       ``chart_ema_na_warmup`` (0 selects the first-value seed on purpose, the
       choice for a feed without the reference's earlier bars) and its
@@ -5151,6 +5152,8 @@ def _main_run(args, resources) -> int:
     # Whether this run declares the tape's first computed bar to the engine
     # as the series origin (_series_origin_plan): only with a tape in use.
     origin_declared = False
+    tv_first_bar: tuple[int, str] | None = None
+    feed_ts: list[int] = []
     if args.no_trim_output:
         pass
     elif args.emit_window_ohlcv is not None:
@@ -5210,23 +5213,6 @@ def _main_run(args, resources) -> int:
             if signal_start - bar_interval_ms > feed_ts[0]:
                 signal_start_ms = signal_start
         print(f"  emit-window: {_describe_tv_entry_window(tv_window)}")
-        # The reference series' ORIGIN is TradingView's first computed bar when
-        # the tape records it: that bar is declared to the engine as
-        # series_origin_ms, whatever bar the window above opens on and wherever
-        # the loaded feed starts, and the feed is left as it is. On a chart-only
-        # run whose loaded feed starts on that bar, request.security warm-up
-        # comes from the declared origin; otherwise it is left off unless the
-        # probe sets it, the chart ta.ema default does not depend on it, and
-        # the probe's own metadata wins (_series_origin_plan has the rule).
-        # Like the range end, only with a tape in use.
-        has_aux_feed = run_kwargs.get("aux_security_ohlcv_csv") is not None
-        has_native_feed = bool(run_kwargs.get("native_security_feeds"))
-        origin_plan = _series_origin_plan(
-            run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts,
-            chart_only=not has_aux_feed and not has_native_feed)
-        run_kwargs["syminfo_metadata"] = origin_plan.metadata
-        origin_declared = origin_plan.declared
-        print(f"  series-origin: {origin_plan.detail}")
     trade_start_ms = None
     if emit_window is not None and not args.allow_trading_before_window:
         if tv_window_used or args.disable_trading_before_window:
@@ -5285,10 +5271,6 @@ def _main_run(args, resources) -> int:
         if os.environ.get(MAGNIFIER_FEED_ENV) or os.environ.get(SESSION_CALENDAR_ENV):
             print("note: --runner docker does not apply a declared bar magnifier or session calendar; "
                   "use --runner ctypes", file=sys.stderr)
-        if origin_declared:
-            print("note: --runner docker does not apply the declared series origin (the image "
-                  "takes it only with the request.security warm-up); use --runner ctypes",
-                  file=sys.stderr)
 
         def run_engine(start_ms):
             return _run_via_docker(strategy_dir, ohlcv_path, params, run_kwargs,
@@ -5364,6 +5346,31 @@ def _main_run(args, resources) -> int:
             if isinstance(result, _SinkReport):
                 resources.callback(result.close)
             return result
+    if tv_window_used:
+        # The reference series' ORIGIN is TradingView's first computed bar when
+        # the tape records it: that bar is declared to the engine as
+        # series_origin_ms, whatever bar the window above opens on and wherever
+        # the loaded feed starts, and the feed is left as it is. On a chart-only
+        # run whose loaded feed starts on that bar (computed from the final
+        # run_kwargs, after any declared magnifier plan), request.security
+        # warm-up comes from the declared origin; otherwise it is left off
+        # unless the probe sets it, the chart ta.ema default does not depend on
+        # it, and the probe's own metadata wins (_series_origin_plan has the
+        # rule). Like the range end, only with a tape in use.
+        has_aux_feed = run_kwargs.get("aux_security_ohlcv_csv") is not None
+        has_native_feed = bool(run_kwargs.get("native_security_feeds"))
+        has_probe_requests = run_kwargs.get("probe_requests") is not None
+        origin_plan = _series_origin_plan(
+            run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts,
+            chart_only=(not has_aux_feed and not has_native_feed
+                        and not has_probe_requests))
+        run_kwargs["syminfo_metadata"] = origin_plan.metadata
+        origin_declared = origin_plan.declared
+        print(f"  series-origin: {origin_plan.detail}")
+    if args.runner == "docker" and origin_declared:
+        print("note: --runner docker does not apply the declared series origin (the image "
+              "takes it only with the request.security warm-up); use --runner ctypes",
+              file=sys.stderr)
     report = run_engine(trade_start_ms)
     if (signal_start_ms is not None and trade_start_ms is not None
             and trade_start_ms < signal_start_ms and report_window is not None):
