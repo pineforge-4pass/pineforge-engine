@@ -203,6 +203,10 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     if (value.signal_price_refused) f.u(0x7369677265667573ULL);
     if (value.pooc_old_exit_cancel_flip) f.u(0x706f6f63666c6970ULL);
     f.b(value.projection_over_pyramiding);
+    // Folded only when set, so every run without a co-placed #1141 stop keeps
+    // its established digest while a stop that carries the fact to a later bar
+    // stays distinct in the state hash.
+    if (value.coplaced_stop_over_pyramiding) f.u(0x636f706c61636564ULL);
     f.b(value.projection_opposite_market_predecessor);
     f.u(value.projection_predecessor);
     f.u(value.chain_origin_sequence);

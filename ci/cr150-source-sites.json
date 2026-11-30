@@ -33584,6 +33584,19 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "lots",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "std :: optional < native_order :: RequestHandle > PineExecutionAdapter :: submit_or_replace ( native_order :: Request request , PlacementSnapshot snapshot , bool opening , const SourceId & replacement_key ) #1",
+    "if ( ! snapshot . projection_over_pyramiding && opening && bar_magnifier_ && config_ . process_orders_on_close && ! config_ . calc_on_order_fills && ! snapshot . projection_after_close && config_ . pyramiding = = 1 && snapshot . family = = PineOrderFamily :: Entry && std :: isnan ( snapshot . exit_levels . limit ) && finite_positive ( snapshot . exit_levels . stop ) ) #1",
+    "const auto has_held_lot = [ & ] ( bool order_family ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "lots = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "admission_allocation",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -39582,6 +39595,19 @@
    ],
    "cls": "grow",
    "spelling": "throttled_reopen_rearm_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "lots",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "NativePrecommitVerdict PineExecutionAdapter :: validate_precommit ( const NativePrecommitView & view ) const #1",
+    "if ( snapshot ! = placement_ . end ( ) ) #1",
+    "if ( opposite_entry && source . opening && over_cap_at_placement && config_ . process_orders_on_close && ! config_ . calc_on_order_fills && std :: isnan ( source . exit_levels . limit ) && finite_positive ( source . exit_levels . stop ) && ( ! margins_disabled ( ) || detail :: exit_binding_rule_switches ( ) . priced_add_at_cap_not_placed ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "lots = . . .",
    "ordinal": 1
   },
   {
