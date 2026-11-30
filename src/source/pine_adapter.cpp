@@ -17125,7 +17125,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
                     }
                 }
             } else if (!has_opp && !config_.process_orders_on_close
-                       && !config_.calc_on_order_fills && !cancelled.empty()
+                       && !config_.calc_on_order_fills
                        && closed_lot_exit_cancelled_this_bar(
                            script_bar, point->decision.coordinate.interval_index, held, &id)) {
                 non_pooc_close_cancel_pending_ = true;
