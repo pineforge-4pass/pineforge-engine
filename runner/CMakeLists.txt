@@ -857,7 +857,19 @@ if(PINEFORGE_BUILD_TESTS)
     add_test(NAME test_native_live_replay_bars_native_config
         COMMAND test_native_live_replay_equivalence
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> bars-native-config)
-    set_tests_properties(test_native_live_replay_bars_native_config PROPERTIES TIMEOUT 0)
+    add_test(NAME test_native_live_replay_ticks_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> ticks-native-config)
+    add_test(NAME test_native_live_replay_batch_intake_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> batch-intake-native-config)
+    add_test(NAME test_native_live_replay_stop_resume_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> stop-resume-native-config)
+    set_tests_properties(test_native_live_replay_bars_native_config
+        test_native_live_replay_ticks_native_config
+        test_native_live_replay_batch_intake_native_config
+        test_native_live_replay_stop_resume_native_config PROPERTIES TIMEOUT 0)
     if(PINEFORGE_BUILD_SOURCE_LAYER)
         add_library(native_live_replay_pine_strategy MODULE
             ${PROJECT_SOURCE_DIR}/tests/native_live_replay_pine_strategy.cpp)
@@ -871,7 +883,17 @@ if(PINEFORGE_BUILD_TESTS)
         add_test(NAME test_native_live_replay_bars_chart_tf
             COMMAND test_native_live_replay_equivalence
             $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> bars-chart-tf)
+        add_test(NAME test_native_live_replay_ticks_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> ticks-pine)
+        add_test(NAME test_native_live_replay_batch_intake_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> batch-intake-pine)
+        add_test(NAME test_native_live_replay_stop_resume_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> stop-resume-pine)
         set_tests_properties(test_native_live_replay_bars_1m test_native_live_replay_bars_chart_tf
-            PROPERTIES TIMEOUT 0)
+            test_native_live_replay_ticks_pine test_native_live_replay_batch_intake_pine
+            test_native_live_replay_stop_resume_pine PROPERTIES TIMEOUT 0)
     endif()
 endif()
