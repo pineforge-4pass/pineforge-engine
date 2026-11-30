@@ -64,6 +64,7 @@ struct Row {
     double default_qty_value = 1.0;
     double base2_qty = 0.0;
     bool use_ls_ids = false;
+    double margin = 100.0;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -79,8 +80,8 @@ public:
         cfg.commission_type = static_cast<int>(r.commission_type);
         cfg.commission_value = r.commission_value;
         cfg.slippage = r.slippage;
-        cfg.margin_long = 100.0;
-        cfg.margin_short = 100.0;
+        cfg.margin_long = r.margin;
+        cfg.margin_short = r.margin;
         configure_pine_strategy(cfg);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -931,6 +932,36 @@ int main() {
             /*with_bar2_order_limit=*/false,
             /*default_qty_value=*/1.0,
             /*base2_qty=*/1.0,
+        },
+        // BOUNDARY (not read; kept as today): margin other than 100
+        {
+            "boundary_k_margin_25",
+            "bk",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"bk-S", "bk-L", false, 1.0},
+                {"bk-L", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/0.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/1.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
+            /*margin=*/25.0,
         },
     };
     int status = 0;
