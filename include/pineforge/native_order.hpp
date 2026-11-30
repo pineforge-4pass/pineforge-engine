@@ -256,9 +256,14 @@ struct Market {};
 /// `fill_through` makes the limit a touch trigger (market-if-touched): the
 /// level still gates when the request becomes executable, but its fill is not
 /// bounded by the level, so slippage may carry it past the level.
+/// `ignore_penetration` opts this limit out of run-level
+/// `NativeRunSpec::limit_fill_penetration_ticks` so it keeps touch-at-level
+/// matching while preserving limit price protection (`protect_limit` and
+/// limit-bounded terms validation).
 struct Limit {
     double price = 0.0;
     bool fill_through = false;
+    bool ignore_penetration = false;
 };
 /// A stop trigger: the modeled path has to reach `price` from the adverse side. A
 /// crossing books the level itself; a point already past it (a gapped open) books

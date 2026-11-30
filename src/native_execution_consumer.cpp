@@ -367,6 +367,13 @@ void hash_spec(F& f, const NativeRunSpec& spec,
         f.u(0x4b554c5034544f4cULL);  // "KULP4TOL"
         f.d(*spec.quantity_tolerance);
     }
+    // Limit fill penetration folds only when nonzero, so every spec at the
+    // default 0 keeps its digest; a tag word first keeps it distinct from
+    // every other optional fold.
+    if (spec.limit_fill_penetration_ticks != 0u) {
+        f.u(0x4c494d495450454eULL);  // "LIMITPEN"
+        f.u(spec.limit_fill_penetration_ticks);
+    }
 }
 
 template <class F>
@@ -781,6 +788,12 @@ void hash_trigger(F& f, const native_order::Trigger& trigger) noexcept {
         f.d(limit->price);
         // Folded only when set, so every bounded limit keeps its prior digest.
         if (limit->fill_through) f.b(true);
+        // Folded only when set, under its own tag so it cannot collide with
+        // fill_through and default limits keep their prior digest.
+        if (limit->ignore_penetration) {
+            f.s("ignore_penetration");
+            f.b(true);
+        }
     }
     if (const auto* stop = std::get_if<native_order::Stop>(&trigger)) f.d(stop->price);
     if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
@@ -3700,7 +3713,10 @@ bool NativeExecutionConsumer::preflight_intrabar_path(BacktestEngine& engine) {
     const auto result = preflight_native_inputs(
         path_spec, lower.bars.empty() ? nullptr : lower.bars.data(),
         static_cast<int>(lower.bars.size()), NativeInputPolicy::Batch);
-    if (result) return true;
+    if (result) {
+        active_bar_views_.lower_count = count;
+        return true;
+    }
     present_refusal(engine, "native intrabar path failed validation",
                     RunFailureCode::run_options_rejected, {{"option", "intrabar_path"}});
     return false;
@@ -7297,15 +7313,26 @@ void NativeExecutionConsumer::match_path(
         } else if (std::holds_alternative<native_order::LimitReady>(state)
                    || std::holds_alternative<native_order::StopLimitLive>(state)) {
             double level = 0.0;
+            std::uint32_t penetration = 0u;
+            const bool intrabar_active = !spec->intrabar.is_none()
+                && (spec->intrabar.synthesized_path() != nullptr
+                    || (spec->intrabar.lower() != nullptr
+                        && active_bar_views_.lower_count > 0));
             if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
                 level = limit->price;
+                if (!limit->fill_through && !limit->ignore_penetration && !intrabar_active) {
+                    penetration = spec->limit_fill_penetration_ticks;
+                }
             } else if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
                 level = sl->limit;
             } else {
                 return TriggerReach::Absent;
             }
-            hit = native_matching::first_region_entry(
-                from_price, to_price, start, level, buy, include_current, grid);
+            const bool is_open_point = !continuous
+                && point.coordinate.path_phase == NativePathPhase::Open;
+            hit = native_matching::first_limit_entry(
+                from_price, to_price, start, level, buy, include_current, grid,
+                penetration, spec->price_tick, is_open_point);
             kind = Kind::Fill;
         } else if (std::holds_alternative<native_order::MarketReady>(state)
                    || std::holds_alternative<native_order::StopActive>(state)

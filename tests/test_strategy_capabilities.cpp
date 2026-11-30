@@ -88,7 +88,7 @@ int main() {
     }
     auto changed = document;
     changed.members.at("declarations").members.at("backtest_fill_limits_assumption") = pineforge::live::Json::number("1");
-    refused(changed, "backtest_fill_limits_assumption");
+    refused(changed, "backtest_fill_limits_assumption (backtest-only limit penetration is not proven for the live stream)");
     changed = document;
     changed.members.at("declarations").members.erase("calc_on_every_tick");
     refused(changed, "calc_on_every_tick");

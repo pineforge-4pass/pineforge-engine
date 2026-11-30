@@ -91,6 +91,7 @@ struct PineStrategyConfig {
     double margin_short = 100.0;
     bool close_entries_rule_any = false;
     bool src_series_active = false;
+    int backtest_fill_limits_assumption = 0;
 };
 
 struct StrategyOverrides {

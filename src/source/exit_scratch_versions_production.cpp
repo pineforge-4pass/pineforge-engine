@@ -22,9 +22,10 @@ namespace {
 // All scalars are LE64, doubles preserve their bits, and variable values have
 // lengths/tags. Output borrows the caller only during put; input constructs the
 // returned value using a fixed byte window. Neither is retained by the provider.
-// Version 2 adds the placement admission fact. Use fresh per-run scratch;
-// earlier positional records are rejected before their fields are decoded.
-constexpr std::uint64_t payload_schema = 2;
+// Version 2 adds the placement admission fact; version 3 adds
+// Limit::ignore_penetration. Use fresh per-run scratch; earlier positional
+// records are rejected before their fields are decoded.
+constexpr std::uint64_t payload_schema = 3;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -349,7 +350,7 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
     } else if constexpr (std::is_same_v<V, native_order::EquityFraction>) {
         a(v.fraction);
     } else if constexpr (std::is_same_v<V, native_order::Limit>) {
-        a(v.price, v.fill_through);
+        a(v.price, v.fill_through, v.ignore_penetration);
     } else if constexpr (std::is_same_v<V, native_order::Stop>) {
         a(v.price);
     } else if constexpr (std::is_same_v<V, native_order::StopLimit>) {
