@@ -31768,14 +31768,16 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
                                    adapter_.staged_.quantity_grid);
     }
     auto sizing = adapter_.sizing_snapshot();
-    sizing.price = fill_price;
     if (!std::isfinite(fill_price) || fill_price == 0.0) return 0.0;
+    const double rounded_price =
+        nearest_tick(std::abs(fill_price), adapter_.staged_.syminfo.mintick);
+    if (!finite_positive(rounded_price)) return 0.0;
+    sizing.price = rounded_price;
     if (fill_price > 0.0) return adapter_.default_sizing_units(sizing);
-    sizing.price = -fill_price;
     const auto sized = adapter_.default_sizing_shape(sizing);
     if (!sized) return 0.0;
     const auto units = native_sized_units(
-        *sized, -fill_price, sizing.equity, sizing.fx);
+        *sized, rounded_price, sizing.equity, sizing.fx);
     // The core computes the positive-magnitude quotient once; apply the source
     // lot floor before restoring the negative hypothetical price's sign.
     return units ? -adapter_.default_sizing_lot_floor(*units) : 0.0;
