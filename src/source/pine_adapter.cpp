@@ -31495,6 +31495,28 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
     if (!point) return;
     const int bar = projection_bar_index(point->decision);
     const std::int64_t script_open_ms = point->decision.script_bar_open_ms;
+    // Quiet bars read no working requests unless both sides have a candidate row.
+    bool has_long_candidate = false;
+    bool has_short_candidate = false;
+    for (const auto& lh : live_handles_) {
+        const auto entry_it = placement_.find(lh.incarnation);
+        if (entry_it == placement_.end()) continue;
+        const auto& snap_ref = entry_it->second;
+        if (snap_ref.family != PineOrderFamily::Entry || !snap_ref.opening
+            || snap_ref.projection_created_bar != bar
+            || snap_ref.placement_script_open_ms != script_open_ms
+            || finite_positive(snap_ref.exit_levels.limit)
+            || finite_positive(snap_ref.exit_levels.stop)
+            || finite_positive(snap_ref.exit_levels.trail_points)
+            || finite_positive(snap_ref.exit_levels.trail_price)
+            || finite_positive(snap_ref.exit_levels.trail_offset)) {
+            continue;
+        }
+        if (snap_ref.is_long) has_long_candidate = true;
+        else has_short_candidate = true;
+        if (has_long_candidate && has_short_candidate) break;
+    }
+    if (!has_long_candidate || !has_short_candidate) return;
     const auto working = host.native_working_requests();
     const auto definition_of = [&](const native_order::RequestHandle& handle) {
         const auto row = std::find_if(working.begin(), working.end(),
