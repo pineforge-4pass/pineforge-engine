@@ -85,6 +85,9 @@ struct Row {
     bool with_bar2_entry_limit = false;
     bool with_bar2_entry_stop = false;
     double qty_step = kNaN;
+    double initial_capital = 100000.0;
+    bool default_sized_entries = false;
+    bool flat_bars_at_100 = false;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -93,7 +96,7 @@ public:
         source::PineStrategyConfig cfg;
         cfg.process_orders_on_close = r.process_orders_on_close;
         cfg.calc_on_order_fills = false;
-        cfg.initial_capital = 100000.0;
+        cfg.initial_capital = r.initial_capital;
         cfg.default_qty_type = static_cast<int>(r.default_qty_type);
         cfg.default_qty_value = r.default_qty_value;
         cfg.pyramiding = r.pyramiding;
@@ -228,7 +231,15 @@ public:
                 : (r_.base_qty == 0.0
                        ? (opp_long ? tag + "-long" : tag + "-short")
                        : (tag + "-turn"));
-            if (r_.turn_first) {
+            if (r_.default_sized_entries) {
+                if (r_.turn_first) {
+                    strategy_entry(turn_id, opp_long);
+                    strategy_entry(reopen_id, lot_long);
+                } else {
+                    strategy_entry(reopen_id, lot_long);
+                    strategy_entry(turn_id, opp_long);
+                }
+            } else if (r_.turn_first) {
                 strategy_entry(turn_id, opp_long, kNaN, kNaN, r_.entry_qty);
                 strategy_entry(reopen_id, lot_long, kNaN, kNaN, r_.entry_qty);
             } else {
@@ -278,8 +289,12 @@ int run_row(const Row& r) {
     std::vector<Bar> bars;
     bars.reserve(static_cast<std::size_t>(kBars));
     for (int i = 0; i < kBars; ++i) {
-        const double p = r.kind == RowKind::BoundaryStopPair ? 200.0 : (200.0 + i);
-        bars.push_back({p, p + 0.5, p - 0.5, p, 1000.0, kStart + i * kStep});
+        if (r.flat_bars_at_100) {
+            bars.push_back({100.0, 100.0, 100.0, 100.0, 1000.0, kStart + i * kStep});
+        } else {
+            const double p = r.kind == RowKind::BoundaryStopPair ? 200.0 : (200.0 + i);
+            bars.push_back({p, p + 0.5, p - 0.5, p, 1000.0, kStart + i * kStep});
+        }
     }
     Host host(r);
     if (r.bar_magnifier) {
@@ -1328,6 +1343,19 @@ int main() {
             r.base_qty = 6.0;
             r.bar2_close_qty = 2.0;
             r.qty_step = 1.0;
+            return r;
+        }(),
+        // BOUNDARY (not read): a long-first pair already in call order that the fill-time affordability check declines takes engine main's declined-reversal path
+        []() {
+            Row r{"boundary_noop_firing_fill_decline", "bnf", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, true, false, false, 0.0, 0U,
+                  {{"bnf-long", "bnf-short", true, 2.0}}};
+            r.commission_value = 3.0;
+            r.base_qty = 0.0;
+            r.initial_capital = 204.0;
+            r.default_qty_value = 2.0;
+            r.default_sized_entries = true;
+            r.flat_bars_at_100 = true;
             return r;
         }(),
     };
