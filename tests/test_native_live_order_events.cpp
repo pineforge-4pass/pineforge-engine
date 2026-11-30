@@ -1,10 +1,72 @@
 // SPDX-License-Identifier: Apache-2.0
-#ifdef PF_TEST_ORDER_EVENTS_PLUGIN
+#if defined(PF_TEST_ORDER_EVENTS_PINE_PLUGIN)
+
+#include <pineforge/engine.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <limits>
+#include <string>
+
+namespace {
+
+class PineAnchoredOrderEventsStrategy final : public pineforge::source::PineStrategyHost {
+public:
+    PineAnchoredOrderEventsStrategy() {
+        pineforge::source::PineStrategyConfig config;
+        config.initial_capital = 100000.0;
+        config.default_qty_value = 1.0;
+        configure_pine_strategy(config);
+    }
+
+    void on_source_bar(const pineforge::Bar&) override {
+        const double kNaN = std::numeric_limits<double>::quiet_NaN();
+        if (bar_index_ == 1) {
+            strategy_entry("L", true, kNaN, kNaN, kNaN, "pine_entry");
+            strategy_exit("X", "L", kNaN, kNaN, kNaN, kNaN, kNaN, 100.0,
+                          "tp_sl", kNaN, {}, 100.0, 50.0);
+        }
+    }
+};
+
+} // namespace
+
+extern "C" {
+PF_API void* strategy_create(const char*) {
+    try {
+        return new PineAnchoredOrderEventsStrategy;
+    } catch (...) {
+        return nullptr;
+    }
+}
+PF_API void strategy_free(void* s) { delete static_cast<PineAnchoredOrderEventsStrategy*>(s); }
+PF_API void strategy_set_input(void* s, const char* key, const char* value) {
+    static_cast<PineAnchoredOrderEventsStrategy*>(s)->set_input(key, value);
+}
+PF_API void strategy_set_override(void*, const char*, const char*) {}
+PF_API void run_backtest(void* s, pineforge::Bar* bars, int n, pineforge::ReportC* out) {
+    auto* strategy = static_cast<PineAnchoredOrderEventsStrategy*>(s);
+    strategy->run(bars, n);
+    strategy->fill_report(out);
+}
+PF_API void run_backtest_full(void* s, pineforge::Bar* bars, int n, const char* input_tf,
+                              const char* script_tf, int magnifier, int samples, int distribution,
+                              pineforge::ReportC* out) {
+    auto* strategy = static_cast<PineAnchoredOrderEventsStrategy*>(s);
+    strategy->run(bars, n, input_tf ? input_tf : "", script_tf ? script_tf : "", magnifier != 0,
+                  samples, static_cast<pineforge::MagnifierDistribution>(distribution));
+    strategy->fill_report(out);
+}
+PF_API void report_free(pineforge::ReportC* out) { pineforge::BacktestEngine::free_report(out); }
+PF_API int native_order_events_pine_abi_version() { return pf_abi_version(); }
+}
+
+#else
 
 #include <pineforge/native_host.hpp>
 
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -28,6 +90,9 @@ public:
     void on_native_run_begin() override {
         limit_handle_.reset();
         stop_handle_.reset();
+        aux_handle_1_.reset();
+        aux_handle_2_.reset();
+        aux_handle_3_.reset();
         oca_win_applied_ordinal_ = 0;
     }
 
@@ -41,6 +106,153 @@ public:
     void on_native_bar(const pineforge::Bar& bar,
                        const pineforge::NativeDecisionContext& ctx) override {
         const int idx = ctx.coordinate.interval_index;
+        if (bar.open >= 400.0) {
+            constexpr double kLargeLot = 100000.3;
+            const double three_lots = (kLargeLot + kLargeLot) + kLargeLot;
+            if (idx == 1) {
+                for (int i = 1; i <= 4; ++i) {
+                    const std::string lbl = "lot_" + std::to_string(i);
+                    const auto res = submit(make_transact(
+                        lbl.c_str(), "large lot", kLargeLot, pineforge::native_order::Market{}));
+                    assert(res.status == pineforge::native_order::SubmitStatus::Accepted);
+                }
+            } else if (idx == 2) {
+                pineforge::native_order::Request ex1;
+                ex1.intent = pineforge::native_order::Reduce{
+                    pineforge::native_order::ExplicitUnits{three_lots}};
+                ex1.label = "large_exit_1";
+                ex1.comment = "close three non-dyadic lots";
+                ex1.trigger = pineforge::native_order::Market{};
+                ex1.group = pineforge::native_order::Member{
+                    std::uint64_t{21}, 1, pineforge::native_order::GroupEffect::Cancel};
+                const auto r1 = submit(ex1);
+                assert(r1.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                pineforge::native_order::Request oca_sib;
+                oca_sib.intent = pineforge::native_order::Reduce{
+                    pineforge::native_order::ExplicitUnits{kLargeLot}};
+                oca_sib.label = "large_oca_sib";
+                oca_sib.comment = "oca sibling cancelled after exit 1";
+                oca_sib.trigger = pineforge::native_order::Limit{450.0};
+                oca_sib.group = pineforge::native_order::Member{
+                    std::uint64_t{21}, 2, pineforge::native_order::GroupEffect::Cancel};
+                const auto r2 = submit(oca_sib);
+                assert(r2.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                pineforge::native_order::Request ex2;
+                ex2.intent = pineforge::native_order::Flatten{};
+                ex2.label = "large_exit_2";
+                ex2.comment = "close fourth non-dyadic lot";
+                ex2.trigger = pineforge::native_order::Market{};
+                const auto r3 = submit(ex2);
+                assert(r3.status == pineforge::native_order::SubmitStatus::Accepted);
+            }
+            return;
+        }
+        if (bar.open >= 300.0) {
+            if (idx == 1) {
+                pineforge::native_order::Request flat_noop;
+                flat_noop.intent = pineforge::native_order::Flatten{};
+                flat_noop.label = "flat_noop";
+                flat_noop.comment = "flatten while flat";
+                flat_noop.trigger = pineforge::native_order::Market{};
+                const auto fn = submit(flat_noop);
+                assert(fn.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                const auto ent = submit(make_transact(
+                    "anc_entry", "anchored parent", 2.0, pineforge::native_order::Market{}));
+                assert(ent.status == pineforge::native_order::SubmitStatus::Accepted && ent.handle);
+
+                pineforge::native_order::Request tp;
+                tp.intent = pineforge::native_order::Reduce{
+                    pineforge::native_order::OwnerOpenedUnits{}};
+                tp.label = "anc_tp";
+                tp.comment = "anchored take profit";
+                tp.trigger = pineforge::native_order::Limit{0.0};
+                tp.owner = pineforge::native_order::WaitForApplied{
+                    *ent.handle,
+                    pineforge::native_order::NativeArmVisibility::PendingUntilArmed,
+                    pineforge::native_order::NativeArmFirstMatch::AfterArmPrint,
+                    pineforge::native_order::NativeArmScope::OwnerLot};
+                tp.group = pineforge::native_order::Member{
+                    std::uint64_t{11}, 1, pineforge::native_order::GroupEffect::Cancel};
+                tp.anchor = pineforge::native_order::FromOwnerFill{
+                    100.0, true, pineforge::native_order::NativeAnchorRounding::Directional};
+                const auto tpr = submit(tp);
+                assert(tpr.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                pineforge::native_order::Request sl;
+                sl.intent = pineforge::native_order::Reduce{
+                    pineforge::native_order::OwnerOpenedUnits{}};
+                sl.label = "anc_sl";
+                sl.comment = "anchored stop loss";
+                sl.trigger = pineforge::native_order::Stop{0.0};
+                sl.owner = pineforge::native_order::WaitForApplied{
+                    *ent.handle,
+                    pineforge::native_order::NativeArmVisibility::PendingUntilArmed,
+                    pineforge::native_order::NativeArmFirstMatch::AfterArmPrint,
+                    pineforge::native_order::NativeArmScope::OwnerLot};
+                sl.group = pineforge::native_order::Member{
+                    std::uint64_t{11}, 2, pineforge::native_order::GroupEffect::Cancel};
+                sl.anchor = pineforge::native_order::FromOwnerFill{
+                    -50.0, true, pineforge::native_order::NativeAnchorRounding::Directional};
+                const auto slr = submit(sl);
+                assert(slr.status == pineforge::native_order::SubmitStatus::Accepted);
+            } else if (idx == 3) {
+                pineforge::native_order::Request rev;
+                rev.intent = pineforge::native_order::ReverseTo{-1.0};
+                rev.label = "rev_to_short";
+                rev.comment = "reverse_to short";
+                rev.trigger = pineforge::native_order::Market{};
+                const auto rrev = submit(rev);
+                assert(rrev.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                pineforge::native_order::Request stplim = make_transact(
+                    "stp_lim_buy", "stop limit resting", 1.0,
+                    pineforge::native_order::StopLimit{305.0, 306.0});
+                const auto rsl = submit(stplim);
+                assert(rsl.status == pineforge::native_order::SubmitStatus::Accepted && rsl.handle);
+                aux_handle_1_ = rsl.handle;
+
+                pineforge::native_order::Trail tr{};
+                tr.offset = 5.0;
+                tr.arm_price = 290.0;
+                pineforge::native_order::Request tr_req = make_transact(
+                    "trail_buy", "resting trail", 1.0, tr);
+                const auto rtr = submit(tr_req);
+                assert(rtr.status == pineforge::native_order::SubmitStatus::Accepted && rtr.handle);
+                aux_handle_2_ = rtr.handle;
+
+                pineforge::native_order::Request sz;
+                pineforge::native_order::Sized sized{};
+                sized.side = pineforge::native_order::Side::Long;
+                sized.basis = pineforge::native_order::CashValue{300.0};
+                sz.intent = sized;
+                sz.label = "sized_buy";
+                sz.comment = "cash sized limit";
+                sz.trigger = pineforge::native_order::Limit{250.0};
+                const auto rsz = submit(sz);
+                assert(rsz.status == pineforge::native_order::SubmitStatus::Accepted && rsz.handle);
+                aux_handle_3_ = rsz.handle;
+            } else if (idx == 4) {
+                if (aux_handle_1_) {
+                    const auto c1 = cancel(*aux_handle_1_);
+                    assert(c1.status == pineforge::native_order::CancelStatus::Cancelled);
+                    aux_handle_1_.reset();
+                }
+                if (aux_handle_2_) {
+                    const auto c2 = cancel(*aux_handle_2_);
+                    assert(c2.status == pineforge::native_order::CancelStatus::Cancelled);
+                    aux_handle_2_.reset();
+                }
+                if (aux_handle_3_) {
+                    const auto c3 = cancel(*aux_handle_3_);
+                    assert(c3.status == pineforge::native_order::CancelStatus::Cancelled);
+                    aux_handle_3_.reset();
+                }
+            }
+            return;
+        }
         if (bar.open >= 190.0) {
             if (idx == 1) {
                 auto win = make_transact(
@@ -140,10 +352,15 @@ public:
 private:
     std::optional<pineforge::native_order::RequestHandle> limit_handle_;
     std::optional<pineforge::native_order::RequestHandle> stop_handle_;
+    std::optional<pineforge::native_order::RequestHandle> aux_handle_1_;
+    std::optional<pineforge::native_order::RequestHandle> aux_handle_2_;
+    std::optional<pineforge::native_order::RequestHandle> aux_handle_3_;
     std::uint64_t oca_win_applied_ordinal_ = 0;
 };
 
 } // namespace
+
+#ifdef PF_TEST_ORDER_EVENTS_PLUGIN
 
 extern "C" {
 PF_API void* strategy_create(const char*) {
@@ -177,6 +394,9 @@ PF_API int native_order_events_abi_version() { return pf_abi_version(); }
 
 #include "json.hpp"
 #include "order_events.hpp"
+#ifdef PF_TEST_HAS_SOURCE_LAYER
+#include <pineforge/source/pine_strategy_host.hpp>
+#endif
 
 #include <cassert>
 #include <cerrno>
@@ -476,6 +696,151 @@ void test_refusals_fail_closed() {
         std::vector<Event> out;
         drain_one({make_cmd_event(14, ev)}, {}, out);
     }, "nonfinite Limit::price");
+
+    // Anchored request refusals (F3).
+    expect_refusal([] {
+        auto req = make_test_request("bad_anchor_owner", 1.0, no::Limit{0.0});
+        req.anchor = no::FromOwnerFill{1.0, false, no::NativeAnchorRounding::Raw};
+        no::AcceptedEvent ev{};
+        ev.ordinal = 15;
+        ev.definition = make_test_def(1, 15, 60000, req);
+        std::vector<Event> out;
+        drain_one({make_cmd_event(15, ev)}, {}, out);
+    }, "FromOwnerFill anchor requires WaitForApplied owner");
+
+    expect_refusal([] {
+        auto req = make_test_request("bad_anchor_price", 1.0, no::Limit{10.0});
+        no::RequestHandle parent{};
+        parent.incarnation = 1;
+        req.owner = no::WaitForApplied{parent};
+        req.anchor = no::FromOwnerFill{1.0, false, no::NativeAnchorRounding::Raw};
+        no::AcceptedEvent ev{};
+        ev.ordinal = 16;
+        ev.definition = make_test_def(2, 16, 60000, req);
+        std::vector<Event> out;
+        drain_one({make_cmd_event(16, ev)}, {}, out);
+    }, "anchored Limit has nonzero price");
+
+    expect_refusal([] {
+        auto req = make_test_request("bad_anchor_round", 1.0, no::Limit{0.0});
+        no::RequestHandle parent{};
+        parent.incarnation = 1;
+        req.owner = no::WaitForApplied{parent};
+        req.anchor = no::FromOwnerFill{1.0, false, static_cast<no::NativeAnchorRounding>(99)};
+        no::AcceptedEvent ev{};
+        ev.ordinal = 17;
+        ev.definition = make_test_def(2, 17, 60000, req);
+        std::vector<Event> out;
+        drain_one({make_cmd_event(17, ev)}, {}, out);
+    }, "unknown NativeAnchorRounding");
+
+    // NoEffectEvent, QuantityBoundEvent, and ArmedEvent fail-closed refusals (F10, F3).
+    expect_refusal([] {
+        no::NoEffectEvent ev{};
+        ev.ordinal = 18;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(18, ev)}, {}, out);
+    }, "NoEffectEvent missing definition");
+
+    expect_refusal([] {
+        no::QuantityBoundEvent ev{};
+        ev.ordinal = 19;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(19, ev)}, {}, out);
+    }, "QuantityBoundEvent missing definition");
+
+    expect_refusal([] {
+        no::QuantityBoundEvent ev{};
+        ev.ordinal = 20;
+        ev.definition = make_test_def(2, 1, 60000, make_test_request("qb_bad_rem"));
+        ev.source.ordinal = 5;
+        ev.source_units = 1.0;
+        ev.remaining = no::RemainingProjectionUnbound{};
+        std::vector<Event> out;
+        drain_one({make_cmd_event(20, ev)}, {}, out);
+    }, "QuantityBoundEvent has invalid remaining units");
+
+    expect_refusal([] {
+        no::ArmedEvent ev{};
+        ev.ordinal = 21;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(21, ev)}, {}, out);
+    }, "ArmedEvent missing definition");
+
+    expect_refusal([] {
+        auto req = make_test_request("still_anchored", 1.0, no::Limit{0.0});
+        no::RequestHandle parent{};
+        parent.incarnation = 1;
+        req.owner = no::WaitForApplied{parent};
+        req.anchor = no::FromOwnerFill{1.0, false, no::NativeAnchorRounding::Raw};
+        no::ArmedEvent ev{};
+        ev.ordinal = 22;
+        ev.definition = make_test_def(2, 1, 60000, req);
+        ev.before = no::Wait{parent};
+        no::EnrollmentFromApplied enr{};
+        enr.cause.ordinal = 5;
+        ev.enrollment = enr;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(22, ev)}, {}, out);
+    }, "ArmedEvent definition still has FromOwnerFill anchor");
+
+    expect_refusal([] {
+        no::RequestHandle parent{};
+        parent.incarnation = 1;
+        no::ArmedEvent ev{};
+        ev.ordinal = 23;
+        ev.definition = make_test_def(2, 1, 60000, make_test_request("arm_bad_qres", 1.0, no::Limit{101.0}));
+        ev.before = no::Wait{parent};
+        no::EnrollmentFromApplied enr{};
+        enr.cause.ordinal = 5;
+        ev.enrollment = enr;
+        no::EventId qres{};
+        qres.ordinal = 999;
+        ev.quantity_resolution = qres;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(23, ev)}, {}, out);
+    }, "unknown quantity_resolution ordinal");
+
+    // F2 fill-pairing mismatches -> named refusals.
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 24;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("missing_exit"));
+        ev.closed_trade_count = 2;
+        ev.closed_units = 2.0;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(24, ev)}, {make_fill("only_one", false, 1.0, 1)}, out);
+    }, "fill buffer exhausted");
+
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 25;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("entry_not_exit"));
+        ev.closed_trade_count = 1;
+        ev.closed_units = 1.0;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(25, ev)}, {make_fill("wrong_leg", true, 1.0, 1)}, out);
+    }, "expected exit fill but got entry fill");
+
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 26;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("inc_mismatch"));
+        ev.opened_units = 1.0;
+        ev.opened_lot_incarnation = 7;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(26, ev)}, {make_fill("bad_inc", true, 1.0, 8)}, out);
+    }, "entry fill incarnation mismatch");
+
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 27;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("zero_lot_inc"));
+        ev.opened_units = 1.0;
+        ev.opened_lot_incarnation = 0;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(27, ev)}, {make_fill("ent", true, 1.0, 1)}, out);
+    }, "zero opened_lot_incarnation");
 }
 
 void test_named_reasons_and_non_emitted() {
@@ -620,7 +985,190 @@ void test_named_reasons_and_non_emitted() {
         assert(o.at("cause_ordinal").integer<std::uint64_t>() == self_ord);
     }
 
-    // All 12 non-emitted CommandEvent alternatives + Driver + Account are accepted silently.
+    // NoEffectEvent journals an end record (F10).
+    {
+        const std::uint64_t ne_ord = ord++;
+        no::Request flat_req;
+        flat_req.intent = no::Flatten{};
+        flat_req.label = "flat_noop_unit";
+        flat_req.comment = "flat while flat";
+        flat_req.trigger = no::Market{};
+        no::NoEffectEvent ev{};
+        ev.ordinal = ne_ord;
+        ev.definition = make_test_def(68, 1, 60000, flat_req);
+        ev.cursor.point.interval_index = 4;
+        ev.cursor.point.effective_time_ms = 240000;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(ne_ord, ev)}, {}, out);
+        assert(out.size() == 1);
+        const auto rec = parse_json(out[0].payload);
+        assert(rec.at("event").text() == "order_no_effect");
+        assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ne_ord);
+        assert(rec.at("bar_index").integer<std::int64_t>() == 4);
+        assert(rec.at("timestamp").integer<std::int64_t>() == 240000);
+        const auto& o = rec.at("order");
+        assert(o.at("id").text() == "flat_noop_unit");
+        assert(o.at("incarnation").integer<std::uint64_t>() == 68);
+        assert(o.at("intent").text() == "flatten");
+        assert(o.at("reduce_only").value == "true");
+    }
+
+    // Anchored create writes JSON null (never 0) and names anchor; QuantityBoundEvent and
+    // ArmedEvent journal the bound quantity and materialized levels (F3).
+    {
+        no::RequestHandle parent{};
+        parent.incarnation = 70;
+
+        no::Request tp_req;
+        tp_req.intent = no::Reduce{no::OwnerOpenedUnits{}};
+        tp_req.label = "anc_tp_unit";
+        tp_req.comment = "anchored tp";
+        tp_req.trigger = no::Limit{0.0};
+        tp_req.owner = no::WaitForApplied{parent};
+        tp_req.anchor = no::FromOwnerFill{1.0, false, no::NativeAnchorRounding::Directional};
+
+        no::Request sl_req;
+        sl_req.intent = no::HostSized{no::HostSizedKind::Close, std::nullopt};
+        sl_req.label = "anc_sl_unit";
+        sl_req.comment = "anchored sl";
+        sl_req.trigger = no::Stop{0.0};
+        sl_req.owner = no::WaitForApplied{parent};
+        sl_req.anchor = no::FromOwnerFill{-0.5, false, no::NativeAnchorRounding::HalfUp};
+
+        no::Request tr_req;
+        tr_req.intent = no::Reduce{no::OwnerOpenedUnits{}};
+        tr_req.label = "anc_tr_unit";
+        tr_req.comment = "anchored trail";
+        tr_req.trigger = no::Trail{0.25, 0.0};
+        tr_req.owner = no::WaitForApplied{parent};
+        tr_req.anchor = no::FromOwnerFill{0.75, false, no::NativeAnchorRounding::Raw};
+
+        const auto tp_def = make_test_def(71, ord, 60000, tp_req);
+        no::AcceptedEvent tp_acc{};
+        tp_acc.ordinal = ord++;
+        tp_acc.definition = tp_def;
+
+        const auto sl_def = make_test_def(72, ord, 60000, sl_req);
+        no::AcceptedEvent sl_acc{};
+        sl_acc.ordinal = ord++;
+        sl_acc.definition = sl_def;
+
+        const auto tr_def = make_test_def(73, ord, 60000, tr_req);
+        no::AcceptedEvent tr_acc{};
+        tr_acc.ordinal = ord++;
+        tr_acc.definition = tr_def;
+
+        const std::uint64_t app_ord = ord++;
+        no::ExecutionAppliedEvent parent_app{};
+        parent_app.ordinal = app_ord;
+        parent_app.definition = make_test_def(70, 1, 60000, make_test_request("parent_unit", 2.5));
+        parent_app.opened_units = 2.5;
+        parent_app.opened_lot_incarnation = 70;
+        parent_app.cursor.point.interval_index = 2;
+        parent_app.cursor.point.effective_time_ms = 120000;
+
+        const std::uint64_t qb_ord = ord++;
+        no::QuantityBoundEvent qb{};
+        qb.ordinal = qb_ord;
+        qb.definition = tp_def;
+        qb.source.ordinal = app_ord;
+        qb.source_units = 2.5;
+        qb.pending_total = 0.5;
+        qb.effective_deduction = 0.5;
+        qb.remaining = no::RemainingProjectionUnits{2.0};
+
+        no::Request tp_armed_req = tp_req;
+        tp_armed_req.trigger = no::Limit{101.0};
+        tp_armed_req.anchor = no::Absolute{};
+        const std::uint64_t tp_arm_ord = ord++;
+        no::ArmedEvent tp_arm{};
+        tp_arm.ordinal = tp_arm_ord;
+        tp_arm.definition = make_test_def(71, tp_acc.ordinal, 60000, tp_armed_req);
+        tp_arm.before = no::Wait{parent};
+        no::EnrollmentFromApplied tp_enr{};
+        tp_enr.cause.ordinal = app_ord;
+        tp_enr.cursor = parent_app.cursor;
+        tp_arm.enrollment = tp_enr;
+        no::EventId qres{};
+        qres.ordinal = qb_ord;
+        tp_arm.quantity_resolution = qres;
+
+        no::Request sl_armed_req = sl_req;
+        sl_armed_req.trigger = no::Stop{99.5};
+        sl_armed_req.anchor = no::Absolute{};
+        const std::uint64_t sl_arm_ord = ord++;
+        no::ArmedEvent sl_arm{};
+        sl_arm.ordinal = sl_arm_ord;
+        sl_arm.definition = make_test_def(72, sl_acc.ordinal, 60000, sl_armed_req);
+        sl_arm.before = no::Wait{parent};
+        sl_arm.enrollment = tp_enr;
+
+        std::vector<Event> out;
+        drain_one(
+            {make_cmd_event(tp_acc.ordinal, tp_acc),
+             make_cmd_event(sl_acc.ordinal, sl_acc),
+             make_cmd_event(tr_acc.ordinal, tr_acc),
+             make_cmd_event(app_ord, parent_app),
+             make_cmd_event(qb_ord, qb),
+             make_cmd_event(tp_arm_ord, tp_arm),
+             make_cmd_event(sl_arm_ord, sl_arm)},
+            {make_fill("parent_fill", true, 2.5, 70)},
+            out);
+        assert(out.size() == 7);
+
+        const auto r_tp = parse_json(out[0].payload);
+        assert(r_tp.at("event").text() == "order_create");
+        assert(r_tp.at("order").at("limit_price").kind == Json::Kind::Null);
+        assert(r_tp.at("order").at("anchor").at("kind").text() == "from_owner_fill");
+        assert(r_tp.at("order").at("anchor").at("owner_incarnation").integer<std::uint64_t>() == 70);
+        assert(r_tp.at("order").at("anchor").at("offset").real() == 1.0);
+        assert(r_tp.at("order").at("anchor").at("rounding").text() == "directional");
+        assert(r_tp.at("order").at("anchor").at("ticks").value == "false");
+
+        const auto r_sl = parse_json(out[1].payload);
+        assert(r_sl.at("event").text() == "order_create");
+        assert(r_sl.at("order").at("stop_price").kind == Json::Kind::Null);
+        assert(r_sl.at("order").at("anchor").at("rounding").text() == "half_up");
+        assert(r_sl.at("order").at("anchor").at("owner_incarnation").integer<std::uint64_t>() == 70);
+
+        const auto r_tr = parse_json(out[2].payload);
+        assert(r_tr.at("event").text() == "order_create");
+        assert(r_tr.at("order").at("trail_arm_price").kind == Json::Kind::Null);
+        assert(r_tr.at("order").at("trail_offset").real() == 0.25);
+        assert(r_tr.at("order").at("anchor").at("rounding").text() == "raw");
+
+        assert(out[3].id == "parent_fill");
+
+        const auto r_qb = parse_json(out[4].payload);
+        assert(r_qb.at("event").text() == "order_quantity_bound");
+        assert(r_qb.at("bar_index").integer<std::int64_t>() == 2);
+        assert(r_qb.at("timestamp").integer<std::int64_t>() == 120000);
+        assert(r_qb.at("order").at("quantity").real() == 2.0);
+        assert(r_qb.at("order").at("source_units").real() == 2.5);
+        assert(r_qb.at("order").at("effective_deduction").real() == 0.5);
+        assert(r_qb.at("order").at("source_ordinal").integer<std::uint64_t>() == app_ord);
+        assert(r_qb.at("order").at("limit_price").kind == Json::Kind::Null);
+
+        const auto r_tp_arm = parse_json(out[5].payload);
+        assert(r_tp_arm.at("event").text() == "order_arm");
+        assert(r_tp_arm.at("bar_index").integer<std::int64_t>() == 2);
+        assert(r_tp_arm.at("timestamp").integer<std::int64_t>() == 120000);
+        assert(r_tp_arm.at("order").at("limit_price").real() == 101.0);
+        assert(r_tp_arm.at("order").at("quantity").real() == 2.0);
+        assert(r_tp_arm.at("order").at("quantity_resolution_ordinal").integer<std::uint64_t>() == qb_ord);
+        assert(r_tp_arm.at("order").at("anchor").kind == Json::Kind::Null);
+        assert(r_tp_arm.at("order").at("owner_incarnation").integer<std::uint64_t>() == 70);
+        assert(r_tp_arm.at("order").at("cause_ordinal").integer<std::uint64_t>() == app_ord);
+
+        const auto r_sl_arm = parse_json(out[6].payload);
+        assert(r_sl_arm.at("event").text() == "order_arm");
+        assert(r_sl_arm.at("order").at("stop_price").real() == 99.5);
+        assert(r_sl_arm.at("order").at("quantity").kind == Json::Kind::Null);
+        assert(r_sl_arm.at("order").at("quantity_resolution_ordinal").kind == Json::Kind::Null);
+        assert(r_sl_arm.at("order").at("anchor").kind == Json::Kind::Null);
+    }
+
+    // All 9 non-emitted CommandEvent alternatives + Driver + Account are accepted silently.
     pineforge::NativeMarketEvent driver_ev{};
     driver_ev.kind = pineforge::NativeEventKind::Driver;
     driver_ev.ordinal = ord++;
@@ -632,13 +1180,10 @@ void test_named_reasons_and_non_emitted() {
         account_ev,
         make_cmd_event(ord++, no::NotWorkingEvent{}),
         make_cmd_event(ord++, no::InvalidHandleEvent{}),
-        make_cmd_event(ord++, no::NoEffectEvent{}),
         make_cmd_event(ord++, no::CloseBoundEvent{}),
         make_cmd_event(ord++, no::ActivatedEvent{}),
         make_cmd_event(ord++, no::ReservationReducedEvent{}),
         make_cmd_event(ord++, no::DeferredGroupAdjustmentEvent{}),
-        make_cmd_event(ord++, no::QuantityBoundEvent{}),
-        make_cmd_event(ord++, no::ArmedEvent{}),
         make_cmd_event(ord++, no::TermsResolvedEvent{}),
         make_cmd_event(ord++, no::MarginCallEvent{}),
         make_cmd_event(ord++, no::NativeRiskEvent{}),
@@ -792,11 +1337,60 @@ void test_fill_order_edge_cases() {
         assert(out[3].id == "long_entry");
     }
 
-    // Edge case 3a: leftover fill flushed right after the last ExecutionAppliedEvent,
-    // before a trailing lifecycle event in the same drain.
+    // Edge case 3 (F2): two exit ExecutionAppliedEvents in one drain with large non-dyadic lots.
+    // (100000.3 + 100000.3) + 100000.3 rounds up by 2^-36; subtracting 100000.3 three times
+    // leaves 2^-35 (~2.91e-11 > 1e-12), so float subtraction steals exit_4 before oca_cancel.
     {
+        constexpr double kLargeLot = 100000.3;
+        const double three_lots = (kLargeLot + kLargeLot) + kLargeLot;
+        const auto ex1_def = make_test_def(11, 29, 60000, make_test_request("large_ex1", -three_lots));
+        const auto oca_def = make_test_def(12, 30, 60000, make_test_request("large_oca", -kLargeLot));
+        const auto ex2_def = make_test_def(13, 31, 60000, make_test_request("large_ex2", -kLargeLot));
+
+        no::ExecutionAppliedEvent app1{};
+        app1.ordinal = 50;
+        app1.definition = ex1_def;
+        app1.closed_trade_count = 3;
+        app1.closed_units = three_lots;
+        app1.cursor.point.interval_index = 3;
+        app1.cursor.point.effective_time_ms = 180000;
+
+        no::CancelledEvent oca_can{};
+        oca_can.ordinal = 51;
+        oca_can.definition = oca_def;
+        oca_can.reason = no::CancelReason::Group;
+        no::EventId cause{};
+        cause.ordinal = 50;
+        oca_can.cause = cause;
+
+        no::ExecutionAppliedEvent app2{};
+        app2.ordinal = 52;
+        app2.definition = ex2_def;
+        app2.closed_trade_count = 1;
+        app2.closed_units = kLargeLot;
+        app2.cursor.point.interval_index = 3;
+        app2.cursor.point.effective_time_ms = 180000;
+
+        std::vector<Event> out;
+        drain_one(
+            {make_cmd_event(50, app1), make_cmd_event(51, oca_can), make_cmd_event(52, app2)},
+            {make_fill("large_exit_1", false, kLargeLot, 1),
+             make_fill("large_exit_2", false, kLargeLot, 2),
+             make_fill("large_exit_3", false, kLargeLot, 3),
+             make_fill("large_exit_4", false, kLargeLot, 4)},
+            out);
+        assert(out.size() == 5);
+        assert(out[0].id == "large_exit_1");
+        assert(out[1].id == "large_exit_2");
+        assert(out[2].id == "large_exit_3");
+        assert(parse_json(out[3].payload).at("event").text() == "order_cancel");
+        assert(parse_json(out[3].payload).at("kernel_ordinal").integer<std::uint64_t>() == 51);
+        assert(out[4].id == "large_exit_4");
+    }
+
+    // Edge case 4 (F2): unpaired leftover fills are refused by name, never flushed silently.
+    expect_refusal([] {
         const auto app_def = make_test_def(11, 29, 60000, make_test_request("last_app", 1.0));
-        const auto tail_def = make_test_def(12, 31, 120000, make_test_request("tail_ord", 1.0));
         no::ExecutionAppliedEvent app{};
         app.ordinal = 30;
         app.definition = app_def;
@@ -805,41 +1399,25 @@ void test_fill_order_edge_cases() {
         app.terminal = true;
         app.cursor.point.interval_index = 3;
         app.cursor.point.effective_time_ms = 180000;
-
-        no::AcceptedEvent tail_acc{};
-        tail_acc.ordinal = 31;
-        tail_acc.definition = tail_def;
-
         std::vector<Event> out;
         drain_one(
-            {make_cmd_event(30, app), make_cmd_event(31, tail_acc)},
+            {make_cmd_event(30, app)},
             {make_fill("matched_fill", true, 1.0, 11),
              make_fill("leftover_fill", true, 0.5, 999)},
             out);
-        assert(out.size() == 3);
-        assert(out[0].id == "matched_fill");
-        assert(out[1].id == "leftover_fill");
-        assert(parse_json(out[2].payload).at("event").text() == "order_create");
-        assert(parse_json(out[2].payload).at("kernel_ordinal").integer<std::uint64_t>() == 31);
-    }
+    }, "unpaired fill actions");
 
-    // Edge case 3b: leftover fill flushed at drain end when no ExecutionAppliedEvent occurred.
-    {
+    expect_refusal([] {
         const auto only_def = make_test_def(13, 40, 180000, make_test_request("only_ord", 1.0));
         no::AcceptedEvent only_acc{};
         only_acc.ordinal = 40;
         only_acc.definition = only_def;
-
         std::vector<Event> out;
         drain_one(
             {make_cmd_event(40, only_acc)},
             {make_fill("orphan_fill", true, 1.0, 888)},
             out);
-        assert(out.size() == 2);
-        assert(parse_json(out[0].payload).at("event").text() == "order_create");
-        assert(parse_json(out[0].payload).at("kernel_ordinal").integer<std::uint64_t>() == 40);
-        assert(out[1].id == "orphan_fill");
-    }
+    }, "unpaired fill actions");
 }
 
 struct RunResult {
@@ -951,6 +1529,288 @@ void assert_order_cancel_record(const Json& rec,
     }
 }
 
+pineforge::NativeRunSpec make_test_native_spec(const std::string& session_key,
+                                               double initial_capital,
+                                               double max_abs_units) {
+    pineforge::NativeRunSpec spec{};
+    spec.identity.session_key = session_key;
+    spec.identity.run_number = 1;
+    spec.input_tf = "1";
+    spec.script_tf = "1";
+    spec.ticker = "MOCK";
+    spec.tickerid = "TEST:MOCK";
+    spec.type = "crypto";
+    spec.currency = "USD";
+    spec.basecurrency = "BTC";
+    spec.description = "Mock";
+    spec.volumetype = "base";
+    spec.timezone = "UTC";
+    spec.session = "24x7";
+    spec.chart_timezone = "UTC";
+    spec.initial_capital = initial_capital;
+    spec.point_value = 1.0;
+    spec.account_fx = 1.0;
+    spec.price_tick = 0.01;
+    spec.slippage_ticks = 0;
+    spec.fee_kind = pineforge::NativeFeeKind::Percent;
+    spec.fee_value = 0.0;
+    spec.close_execution = pineforge::NativeCloseExecution::NextEligiblePoint;
+    spec.max_abs_units = max_abs_units;
+    spec.allowed_open_directions = pineforge::NativeOpenDirections::Both;
+    spec.event_retention = pineforge::NativeEventRetention::Full;
+    return spec;
+}
+
+std::vector<pineforge::NativeMarketEvent> collect_post_warmup_events(
+        pineforge::NativeStrategyHost& host,
+        const std::vector<pineforge::Bar>& warmup,
+        const std::vector<pineforge::Bar>& live_bars) {
+    assert(host.stream_begin(warmup.data(), static_cast<int>(warmup.size()), "1", "1"));
+    host.stream_order_actions_clear();
+    std::uint64_t cursor = 0;
+    const auto ws = host.native_event_window_start();
+    if (ws > 1) cursor = ws - 1;
+    for (const auto& m : host.native_events(cursor)) {
+        cursor = std::max(cursor, m.ordinal);
+    }
+    host.native_acknowledge_events(std::numeric_limits<std::uint64_t>::max());
+    std::vector<pineforge::NativeMarketEvent> collected;
+    for (const auto& bar : live_bars) {
+        assert(host.stream_push_bar(bar));
+        const auto batch = host.native_events(cursor);
+        for (const auto& m : batch) {
+            cursor = std::max(cursor, m.ordinal);
+            collected.push_back(m);
+        }
+        host.native_acknowledge_events(cursor);
+        host.stream_order_actions_clear();
+    }
+    return collected;
+}
+
+void assert_request_terms_match(const Json& o, const no::Request& req) {
+    assert(o.at("id").text() == req.label);
+    assert(o.at("comment").text() == req.comment);
+    if (std::holds_alternative<no::Flatten>(req.intent)) {
+        assert(o.at("intent").text() == "flatten");
+        assert(o.at("action").kind == Json::Kind::Null);
+        assert(o.at("quantity").kind == Json::Kind::Null);
+        assert(o.at("reduce_only").value == "true");
+    } else if (const auto* red = std::get_if<no::Reduce>(&req.intent)) {
+        assert(o.at("intent").text() == "reduce");
+        assert(o.at("action").kind == Json::Kind::Null);
+        assert(o.at("reduce_only").value == "true");
+        if (const auto* eu = std::get_if<no::ExplicitUnits>(&red->size)) {
+            assert(o.at("quantity").real() == eu->units);
+        } else {
+            assert(o.at("quantity").kind == Json::Kind::Null);
+        }
+    } else if (const auto* tx = std::get_if<no::Transact>(&req.intent)) {
+        assert(o.at("intent").text() == "transact");
+        assert(o.at("action").text() == (tx->signed_units > 0.0 ? "buy" : "sell"));
+        assert(o.at("quantity").real() == std::abs(tx->signed_units));
+        assert(o.at("reduce_only").value == "false");
+    } else if (const auto* rev = std::get_if<no::ReverseTo>(&req.intent)) {
+        assert(o.at("intent").text() == "reverse_to");
+        assert(o.at("action").text() == (rev->signed_units > 0.0 ? "buy" : "sell"));
+        assert(o.at("quantity").real() == std::abs(rev->signed_units));
+        assert(o.at("reduce_only").value == "false");
+    } else if (const auto* hs = std::get_if<no::HostSized>(&req.intent)) {
+        const bool is_close = hs->kind == no::HostSizedKind::Close;
+        assert(o.at("intent").text() == (is_close ? "host_sized_close" : "host_sized_open"));
+        assert(o.at("reduce_only").value == (is_close ? "true" : "false"));
+        assert(o.at("quantity").kind == Json::Kind::Null);
+        if (hs->side) {
+            assert(o.at("action").text() == (*hs->side == no::Side::Long ? "buy" : "sell"));
+        } else {
+            assert(o.at("action").kind == Json::Kind::Null);
+        }
+    } else if (const auto* sz = std::get_if<no::Sized>(&req.intent)) {
+        assert(o.at("intent").text() == "sized");
+        assert(o.at("action").text() == (sz->side == no::Side::Long ? "buy" : "sell"));
+        assert(o.at("quantity").kind == Json::Kind::Null);
+        assert(o.at("reduce_only").value == "false");
+    }
+
+    const auto* anc = std::get_if<no::FromOwnerFill>(&req.anchor);
+    if (anc) {
+        const auto& a = o.at("anchor");
+        assert(a.at("kind").text() == "from_owner_fill");
+        assert(a.at("offset").real() == anc->offset);
+        assert(a.at("owner_incarnation").integer<std::uint64_t>() ==
+               std::get<no::WaitForApplied>(req.owner).parent.incarnation);
+    } else {
+        assert(o.at("anchor").kind == Json::Kind::Null);
+    }
+
+    if (std::holds_alternative<no::Market>(req.trigger)) {
+        assert(o.at("trigger").text() == "market");
+        assert(o.at("limit_price").kind == Json::Kind::Null);
+        assert(o.at("stop_price").kind == Json::Kind::Null);
+    } else if (const auto* lim = std::get_if<no::Limit>(&req.trigger)) {
+        assert(o.at("trigger").text() == "limit");
+        if (anc) {
+            assert(o.at("limit_price").kind == Json::Kind::Null);
+        } else {
+            assert(o.at("limit_price").real() == lim->price);
+        }
+        assert(o.at("stop_price").kind == Json::Kind::Null);
+    } else if (const auto* stp = std::get_if<no::Stop>(&req.trigger)) {
+        assert(o.at("trigger").text() == "stop");
+        if (anc) {
+            assert(o.at("stop_price").kind == Json::Kind::Null);
+        } else {
+            assert(o.at("stop_price").real() == stp->price);
+        }
+        assert(o.at("limit_price").kind == Json::Kind::Null);
+    } else if (const auto* sl = std::get_if<no::StopLimit>(&req.trigger)) {
+        assert(o.at("trigger").text() == "stop_limit");
+        assert(o.at("stop_price").real() == sl->stop);
+        assert(o.at("limit_price").real() == sl->limit);
+    } else if (const auto* tr = std::get_if<no::Trail>(&req.trigger)) {
+        assert(o.at("trigger").text() == "trail");
+        assert(o.at("trail_offset").real() == tr->offset);
+        if (anc || !tr->arm_price) {
+            assert(o.at("trail_arm_price").kind == Json::Kind::Null);
+        } else {
+            assert(o.at("trail_arm_price").real() == *tr->arm_price);
+        }
+    }
+}
+
+void assert_journal_matches_kernel_events(
+        const std::vector<pineforge::NativeMarketEvent>& kernel_events,
+        const std::vector<Json>& journal_records) {
+    std::size_t j = 0;
+    std::map<std::uint64_t, double> bound_qty;
+    for (const auto& m : kernel_events) {
+        if (m.kind != pineforge::NativeEventKind::Command) continue;
+        assert(m.command.has_value());
+        if (const auto* ev = std::get_if<no::AcceptedEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_create");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const auto& o = rec.at("order");
+            assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
+            assert_request_terms_match(o, ev->definition->request);
+        } else if (const auto* ev = std::get_if<no::RejectedEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_reject");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const auto& o = rec.at("order");
+            assert(o.at("reject_stage").text() == "submit");
+            assert(o.at("id").text() == ev->request.label);
+            assert(o.at("comment").text() == ev->request.comment);
+            assert(o.at("reason_code").integer<std::uint64_t>() ==
+                   static_cast<std::uint64_t>(ev->reason));
+        } else if (const auto* ev = std::get_if<no::ReplacedEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_replace");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const auto& o = rec.at("order");
+            assert(o.at("incarnation").integer<std::uint64_t>() ==
+                   ev->successor_definition->handle.incarnation);
+            assert(o.at("predecessor_incarnation").integer<std::uint64_t>() ==
+                   ev->predecessor_definition->handle.incarnation);
+            assert_request_terms_match(o, ev->successor_definition->request);
+        } else if (const auto* ev = std::get_if<no::ReplaceRejectedEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_reject");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const auto& o = rec.at("order");
+            assert(o.at("reject_stage").text() == "replace");
+            assert(o.at("incarnation").integer<std::uint64_t>() ==
+                   ev->live_definition->handle.incarnation);
+            assert(o.at("reason_code").integer<std::uint64_t>() ==
+                   static_cast<std::uint64_t>(ev->reason));
+        } else if (const auto* ev = std::get_if<no::CancelledEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_cancel");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const auto& o = rec.at("order");
+            assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
+            assert(o.at("reason_code").integer<std::uint64_t>() ==
+                   static_cast<std::uint64_t>(ev->reason));
+            assert_request_terms_match(o, ev->definition->request);
+        } else if (const auto* ev = std::get_if<no::MatchRejectedEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_reject");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const auto& o = rec.at("order");
+            assert(o.at("reject_stage").text() == "match");
+            assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
+            assert(o.at("reason_code").integer<std::uint64_t>() ==
+                   static_cast<std::uint64_t>(ev->reason));
+            assert_request_terms_match(o, ev->definition->request);
+        } else if (const auto* ev = std::get_if<no::NoEffectEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_no_effect");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            assert(rec.at("bar_index").integer<std::int64_t>() == ev->cursor.point.interval_index);
+            assert(rec.at("timestamp").integer<std::int64_t>() == ev->cursor.point.effective_time_ms);
+            const auto& o = rec.at("order");
+            assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
+            assert_request_terms_match(o, ev->definition->request);
+        } else if (const auto* ev = std::get_if<no::QuantityBoundEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_quantity_bound");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const double q = std::get<no::RemainingProjectionUnits>(ev->remaining).q;
+            bound_qty[ev->ordinal] = q;
+            const auto& o = rec.at("order");
+            assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
+            assert(o.at("quantity").real() == q);
+            assert(o.at("source_ordinal").integer<std::uint64_t>() == ev->source.ordinal);
+            assert(o.at("source_units").real() == ev->source_units);
+        } else if (const auto* ev = std::get_if<no::ArmedEvent>(&*m.command)) {
+            assert(j < journal_records.size());
+            const auto& rec = journal_records[j++];
+            assert(rec.at("event").text() == "order_arm");
+            assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const auto& o = rec.at("order");
+            assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
+            assert(o.at("anchor").kind == Json::Kind::Null);
+            assert(o.at("owner_incarnation").integer<std::uint64_t>() ==
+                   std::get<no::Wait>(ev->before).parent.incarnation);
+            if (const auto* lim = std::get_if<no::Limit>(&ev->definition->request.trigger)) {
+                assert(o.at("limit_price").real() == lim->price);
+            } else if (const auto* stp = std::get_if<no::Stop>(&ev->definition->request.trigger)) {
+                assert(o.at("stop_price").real() == stp->price);
+            } else if (const auto* tr = std::get_if<no::Trail>(&ev->definition->request.trigger)) {
+                assert(tr->arm_price.has_value());
+                assert(o.at("trail_arm_price").real() == *tr->arm_price);
+            }
+            if (ev->quantity_resolution) {
+                assert(o.at("quantity").real() == bound_qty.at(ev->quantity_resolution->ordinal));
+            }
+        } else if (const auto* ev = std::get_if<no::ExecutionAppliedEvent>(&*m.command)) {
+            for (std::size_t k = 0; k < ev->closed_trade_count; ++k) {
+                assert(j < journal_records.size());
+                const auto& rec = journal_records[j++];
+                assert(rec.at("event").text() == "order_action");
+                assert(rec.at("order").at("leg").text() == "exit");
+            }
+            if (ev->opened_units != 0.0) {
+                assert(j < journal_records.size());
+                const auto& rec = journal_records[j++];
+                assert(rec.at("event").text() == "order_action");
+                assert(rec.at("order").at("leg").text() == "entry");
+                assert(rec.at("order").at("entry_incarnation").integer<std::uint64_t>() ==
+                       ev->opened_lot_incarnation);
+            }
+        }
+    }
+    assert(j == journal_records.size());
+}
+
 void test_caused_cancel_single_run(const std::string& runner, const std::string& plugin,
                                    const fs::path& tmp_path) {
     const fs::path cfg = tmp_path / "caused_config.json";
@@ -973,22 +1833,27 @@ void test_caused_cancel_single_run(const std::string& runner, const std::string&
         "{\"type\":\"bar\",\"bar\":{\"ts_open\":60000,\"o\":200,\"h\":201,\"l\":199,\"c\":200,\"v\":10}}\n"
         "{\"type\":\"bar\",\"bar\":{\"ts_open\":120000,\"o\":200,\"h\":201,\"l\":199,\"c\":200,\"v\":10}}\n");
 
-    const auto run_once = [&](const fs::path& ledger) {
-        return run_cmd({
+    const auto run_once = [&](const fs::path& ledger, const std::vector<std::string>& extra = {}) {
+        std::vector<std::string> a = {
             runner, "run", "--strategy", plugin, "--native-config", cfg.string(),
             "--warmup", warmup.string(), "--mode", "bars", "--feed", feed.string(),
-            "--ledger", ledger.string(), "--order-events"});
+            "--ledger", ledger.string(), "--order-events"};
+        for (const auto& e : extra) a.push_back(e);
+        return run_cmd(a);
     };
 
-    const fs::path single_ledger = tmp_path / "caused_single.sqlite3";
-    const auto s1 = run_once(single_ledger);
-    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 2);
+    // Split run (bar 1 then resume to bar 2) vs one-shot replay (F6).
+    const fs::path split_ledger = tmp_path / "caused_split.sqlite3";
+    const auto s1 = run_once(split_ledger, {"--max-events", "1"});
+    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 1);
+    const auto s2 = run_once(split_ledger);
+    assert(s2.code == 0 && parse_json(s2.out).at("inputs_committed").integer<std::uint64_t>() == 2);
 
     const fs::path replay_ledger = tmp_path / "caused_replay.sqlite3";
     const auto r1 = run_once(replay_ledger);
     assert(r1.code == 0 && parse_json(r1.out).at("inputs_committed").integer<std::uint64_t>() == 2);
 
-    const auto single_actions = run_cmd({runner, "actions", "--ledger", single_ledger.string(), "--after", "0"});
+    const auto single_actions = run_cmd({runner, "actions", "--ledger", split_ledger.string(), "--after", "0"});
     const auto replay_actions = run_cmd({runner, "actions", "--ledger", replay_ledger.string(), "--after", "0"});
     assert(single_actions.code == 0 && replay_actions.code == 0);
 
@@ -1052,6 +1917,340 @@ void test_caused_cancel_single_run(const std::string& runner, const std::string&
     assert(saw_oca_cancel && saw_user_cancel);
 }
 
+void test_anchored_and_lifecycle_e2e(const std::string& runner, const std::string& plugin,
+                                     const fs::path& tmp_path) {
+    const fs::path cfg = tmp_path / "anchored_config.json";
+    write_text(cfg,
+        "{\"run\":{\"session_key\":\"order-events-anchored\",\"run_number\":1},"
+        "\"clock\":{\"input_tf\":\"1\",\"script_tf\":\"1\",\"timezone\":\"UTC\","
+        "\"session\":\"24x7\",\"chart_timezone\":\"UTC\"},"
+        "\"instrument\":{\"ticker\":\"MOCK\",\"tickerid\":\"TEST:MOCK\",\"type\":\"crypto\","
+        "\"currency\":\"USD\",\"basecurrency\":\"BTC\",\"description\":\"Mock\",\"volumetype\":\"base\"},"
+        "\"execution\":{\"initial_capital\":100000,\"point_value\":1,\"account_fx\":1,"
+        "\"price_tick\":0.01,\"slippage_ticks\":0,\"fee_kind\":\"Percent\",\"fee_value\":0,"
+        "\"quantity_grid\":null,\"close_execution\":\"NextEligiblePoint\",\"max_abs_units\":20,"
+        "\"max_open_lots\":null,\"allowed_open_directions\":3,\"initial_margin_fraction\":null}}\n");
+
+    const fs::path warmup = tmp_path / "anchored_warmup.csv";
+    write_text(warmup, "timestamp,open,high,low,close,volume\n0,300,301,299,300,10\n");
+
+    const fs::path feed = tmp_path / "anchored_feed.jsonl";
+    write_text(feed,
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":60000,\"o\":300,\"h\":301,\"l\":299,\"c\":300,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":120000,\"o\":300,\"h\":300.4,\"l\":299.7,\"c\":300.1,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":180000,\"o\":300.2,\"h\":301.5,\"l\":300.0,\"c\":301.2,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":240000,\"o\":301.2,\"h\":302.0,\"l\":300.0,\"c\":301.0,\"v\":10}}\n");
+
+    // Also test a batch-record feed carrying the exact same 4 bars (F4).
+    const fs::path batch_feed = tmp_path / "anchored_batch_feed.jsonl";
+    write_text(batch_feed,
+        "[{\"type\":\"bar\",\"bar\":{\"ts_open\":60000,\"o\":300,\"h\":301,\"l\":299,\"c\":300,\"v\":10}},"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":120000,\"o\":300,\"h\":300.4,\"l\":299.7,\"c\":300.1,\"v\":10}}]\n"
+        "[{\"type\":\"bar\",\"bar\":{\"ts_open\":180000,\"o\":300.2,\"h\":301.5,\"l\":300.0,\"c\":301.2,\"v\":10}},"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":240000,\"o\":301.2,\"h\":302.0,\"l\":300.0,\"c\":301.0,\"v\":10}}]\n");
+
+    const fs::path ledger = tmp_path / "anchored.sqlite3";
+    const auto res = run_cmd({
+        runner, "run", "--strategy", plugin, "--native-config", cfg.string(),
+        "--warmup", warmup.string(), "--mode", "bars", "--feed", feed.string(),
+        "--ledger", ledger.string(), "--order-events"});
+    assert(res.code == 0 && parse_json(res.out).at("inputs_committed").integer<std::uint64_t>() == 4);
+
+    const fs::path batch_ledger = tmp_path / "anchored_batch.sqlite3";
+    const auto bres = run_cmd({
+        runner, "run", "--strategy", plugin, "--native-config", cfg.string(),
+        "--warmup", warmup.string(), "--mode", "bars", "--feed", batch_feed.string(),
+        "--ledger", batch_ledger.string(), "--order-events"});
+    assert(bres.code == 0 && parse_json(bres.out).at("inputs_committed").integer<std::uint64_t>() == 2);
+
+    const auto act = run_cmd({runner, "actions", "--ledger", ledger.string(), "--after", "0"});
+    const auto bact = run_cmd({runner, "actions", "--ledger", batch_ledger.string(), "--after", "0"});
+    assert(act.code == 0 && bact.code == 0);
+    const auto lines = split_lines(act.out);
+    const auto blines = split_lines(bact.out);
+    assert(!lines.empty() && lines == blines);
+
+    std::vector<Json> recs;
+    recs.reserve(lines.size());
+    for (const auto& l : lines) recs.push_back(parse_json(l));
+
+    // Compare journal record-by-record against the kernel's own native_events() (F5).
+    OrderEventsStrategy host;
+    const auto setup = host.configure_native(make_test_native_spec("order-events-anchored", 100000.0, 20.0));
+    assert(setup.status == pineforge::NativeSetupStatus::Applied);
+    const std::vector<pineforge::Bar> wbars = {{300.0, 301.0, 299.0, 300.0, 10.0, 0}};
+    const std::vector<pineforge::Bar> lbars = {
+        {300.0, 301.0, 299.0, 300.0, 10.0, 60000},
+        {300.0, 300.4, 299.7, 300.1, 10.0, 120000},
+        {300.2, 301.5, 300.0, 301.2, 10.0, 180000},
+        {301.2, 302.0, 300.0, 301.0, 10.0, 240000},
+    };
+    const auto kernel_events = collect_post_warmup_events(host, wbars, lbars);
+    assert_journal_matches_kernel_events(kernel_events, recs);
+
+    // Explicitly pin F3 (anchored null create + armed materialized levels + bound quantity)
+    // and F10 (NoEffectEvent end record).
+    bool saw_tp_create = false, saw_sl_create = false;
+    bool saw_tp_qb = false, saw_sl_qb = false;
+    bool saw_tp_arm = false, saw_sl_arm = false;
+    bool saw_no_effect = false;
+    std::uint64_t parent_inc = 0;
+    for (const auto& rec : recs) {
+        const auto ev = rec.at("event").text();
+        if (ev == "order_action") continue;
+        const auto& o = rec.at("order");
+        const auto id = o.at("id").text();
+        if (ev == "order_create") {
+            if (id == "anc_entry") parent_inc = o.at("incarnation").integer<std::uint64_t>();
+            if (id == "anc_tp") {
+                assert(o.at("limit_price").kind == Json::Kind::Null);
+                assert(o.at("anchor").at("kind").text() == "from_owner_fill");
+                assert(o.at("anchor").at("owner_incarnation").integer<std::uint64_t>() == parent_inc);
+                saw_tp_create = true;
+            }
+            if (id == "anc_sl") {
+                assert(o.at("stop_price").kind == Json::Kind::Null);
+                assert(o.at("anchor").at("kind").text() == "from_owner_fill");
+                assert(o.at("anchor").at("owner_incarnation").integer<std::uint64_t>() == parent_inc);
+                saw_sl_create = true;
+            }
+        } else if (ev == "order_quantity_bound") {
+            if (id == "anc_tp") {
+                assert(o.at("quantity").real() == 2.0);
+                saw_tp_qb = true;
+            }
+            if (id == "anc_sl") {
+                assert(o.at("quantity").real() == 2.0);
+                saw_sl_qb = true;
+            }
+        } else if (ev == "order_arm") {
+            if (id == "anc_tp") {
+                assert(o.at("limit_price").real() == 301.0);
+                assert(o.at("quantity").real() == 2.0);
+                assert(o.at("anchor").kind == Json::Kind::Null);
+                saw_tp_arm = true;
+            }
+            if (id == "anc_sl") {
+                assert(o.at("stop_price").real() == 299.5);
+                assert(o.at("quantity").real() == 2.0);
+                assert(o.at("anchor").kind == Json::Kind::Null);
+                saw_sl_arm = true;
+            }
+        } else if (ev == "order_no_effect") {
+            assert(id == "flat_noop");
+            saw_no_effect = true;
+        }
+    }
+    assert(parent_inc > 0);
+    assert(saw_tp_create && saw_sl_create);
+    assert(saw_tp_qb && saw_sl_qb);
+    assert(saw_tp_arm && saw_sl_arm);
+    assert(saw_no_effect);
+}
+
+void test_large_nondyadic_exit_order_e2e(const std::string& runner, const std::string& plugin,
+                                         const fs::path& tmp_path) {
+    const fs::path cfg = tmp_path / "large_config.json";
+    write_text(cfg,
+        "{\"run\":{\"session_key\":\"order-events-large-exit\",\"run_number\":1},"
+        "\"clock\":{\"input_tf\":\"1\",\"script_tf\":\"1\",\"timezone\":\"UTC\","
+        "\"session\":\"24x7\",\"chart_timezone\":\"UTC\"},"
+        "\"instrument\":{\"ticker\":\"MOCK\",\"tickerid\":\"TEST:MOCK\",\"type\":\"crypto\","
+        "\"currency\":\"USD\",\"basecurrency\":\"BTC\",\"description\":\"Mock\",\"volumetype\":\"base\"},"
+        "\"execution\":{\"initial_capital\":1000000000,\"point_value\":1,\"account_fx\":1,"
+        "\"price_tick\":0.01,\"slippage_ticks\":0,\"fee_kind\":\"Percent\",\"fee_value\":0,"
+        "\"quantity_grid\":null,\"close_execution\":\"NextEligiblePoint\",\"max_abs_units\":1000000,"
+        "\"max_open_lots\":null,\"allowed_open_directions\":3,\"initial_margin_fraction\":null}}\n");
+
+    const fs::path warmup = tmp_path / "large_warmup.csv";
+    write_text(warmup, "timestamp,open,high,low,close,volume\n0,400,401,399,400,10\n");
+
+    const fs::path feed = tmp_path / "large_feed.jsonl";
+    write_text(feed,
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":60000,\"o\":400,\"h\":401,\"l\":399,\"c\":400,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":120000,\"o\":400,\"h\":401,\"l\":399,\"c\":400,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":180000,\"o\":400,\"h\":401,\"l\":399,\"c\":400,\"v\":10}}\n");
+
+    const fs::path ledger = tmp_path / "large.sqlite3";
+    const auto res = run_cmd({
+        runner, "run", "--strategy", plugin, "--native-config", cfg.string(),
+        "--warmup", warmup.string(), "--mode", "bars", "--feed", feed.string(),
+        "--ledger", ledger.string(), "--order-events"});
+    assert(res.code == 0 && parse_json(res.out).at("inputs_committed").integer<std::uint64_t>() == 3);
+
+    const auto act = run_cmd({runner, "actions", "--ledger", ledger.string(), "--after", "0"});
+    assert(act.code == 0);
+    const auto lines = split_lines(act.out);
+    assert(!lines.empty());
+    std::vector<Json> recs;
+    recs.reserve(lines.size());
+    for (const auto& l : lines) recs.push_back(parse_json(l));
+
+    OrderEventsStrategy host;
+    const auto setup = host.configure_native(
+        make_test_native_spec("order-events-large-exit", 1000000000.0, 1000000.0));
+    assert(setup.status == pineforge::NativeSetupStatus::Applied);
+    const std::vector<pineforge::Bar> wbars = {{400.0, 401.0, 399.0, 400.0, 10.0, 0}};
+    const std::vector<pineforge::Bar> lbars = {
+        {400.0, 401.0, 399.0, 400.0, 10.0, 60000},
+        {400.0, 401.0, 399.0, 400.0, 10.0, 120000},
+        {400.0, 401.0, 399.0, 400.0, 10.0, 180000},
+    };
+    const auto kernel_events = collect_post_warmup_events(host, wbars, lbars);
+    assert_journal_matches_kernel_events(kernel_events, recs);
+
+    // Bar 3 tail must be: 3 exit fills from large_exit_1, then order_cancel(large_oca_sib),
+    // then 1 exit fill from large_exit_2.
+    assert(recs.size() >= 5);
+    const std::size_t base = recs.size() - 5;
+    for (std::size_t i = 0; i < 3; ++i) {
+        assert(recs[base + i].at("event").text() == "order_action");
+        assert(recs[base + i].at("order").at("leg").text() == "exit");
+    }
+    assert(recs[base + 3].at("event").text() == "order_cancel");
+    assert(recs[base + 3].at("order").at("id").text() == "large_oca_sib");
+    assert(recs[base + 3].at("order").at("reason").text() == "group");
+    assert(recs[base + 4].at("event").text() == "order_action");
+    assert(recs[base + 4].at("order").at("leg").text() == "exit");
+}
+
+#ifdef PF_TEST_HAS_SOURCE_LAYER
+class PineAnchoredReferenceStrategy final : public pineforge::source::PineStrategyHost {
+public:
+    PineAnchoredReferenceStrategy() {
+        pineforge::source::PineStrategyConfig config;
+        config.initial_capital = 100000.0;
+        config.default_qty_value = 1.0;
+        configure_pine_strategy(config);
+    }
+
+    void on_source_bar(const pineforge::Bar&) override {
+        const double kNaN = std::numeric_limits<double>::quiet_NaN();
+        if (bar_index_ == 1) {
+            strategy_entry("L", true, kNaN, kNaN, kNaN, "pine_entry");
+            strategy_exit("X", "L", kNaN, kNaN, kNaN, kNaN, kNaN, 100.0,
+                          "tp_sl", kNaN, {}, 100.0, 50.0);
+        }
+    }
+};
+
+void test_pine_anchored_e2e(const std::string& runner, const std::string& pine_plugin,
+                            const fs::path& tmp_path) {
+    const fs::path warmup = tmp_path / "pine_warmup.csv";
+    write_text(warmup, "timestamp,open,high,low,close,volume\n0,100,101,99,100,10\n");
+
+    const fs::path feed = tmp_path / "pine_feed.jsonl";
+    write_text(feed,
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":60000,\"o\":100,\"h\":101,\"l\":99,\"c\":100,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":120000,\"o\":100,\"h\":100.4,\"l\":99.7,\"c\":100.1,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":180000,\"o\":100.2,\"h\":101.5,\"l\":100.0,\"c\":101.2,\"v\":10}}\n");
+
+    const auto make_pine_args = [&](const fs::path& ledger,
+                                    const std::vector<std::string>& extra = {}) {
+        std::vector<std::string> a = {
+            runner, "run", "--strategy", pine_plugin, "--warmup", warmup.string(),
+            "--script-tf", "1", "--mode", "bars", "--symbol", "TEST:MOCK",
+            "--syminfo", "mintick=0.01", "--feed", feed.string(),
+            "--ledger", ledger.string(), "--order-events"};
+        for (const auto& e : extra) a.push_back(e);
+        return a;
+    };
+
+    const fs::path one_shot_ledger = tmp_path / "pine_oneshot.sqlite3";
+    const auto r1 = run_cmd(make_pine_args(one_shot_ledger));
+    assert(r1.code == 0 && parse_json(r1.out).at("inputs_committed").integer<std::uint64_t>() == 3);
+
+    const fs::path split_ledger = tmp_path / "pine_split.sqlite3";
+    const auto s1 = run_cmd(make_pine_args(split_ledger, {"--max-events", "1"}));
+    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 1);
+    const auto s2 = run_cmd(make_pine_args(split_ledger));
+    assert(s2.code == 0 && parse_json(s2.out).at("inputs_committed").integer<std::uint64_t>() == 3);
+
+    const auto one_act = run_cmd({runner, "actions", "--ledger", one_shot_ledger.string(), "--after", "0"});
+    const auto spl_act = run_cmd({runner, "actions", "--ledger", split_ledger.string(), "--after", "0"});
+    assert(one_act.code == 0 && spl_act.code == 0);
+    const auto lines = split_lines(one_act.out);
+    const auto slines = split_lines(spl_act.out);
+    assert(!lines.empty() && lines == slines);
+
+    std::vector<Json> recs;
+    recs.reserve(lines.size());
+    for (const auto& l : lines) recs.push_back(parse_json(l));
+
+    PineAnchoredReferenceStrategy host;
+    host.set_syminfo_timezone("UTC");
+    host.set_chart_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    assert(host.set_syminfo_string("tickerid", "TEST:MOCK"));
+    assert(host.set_syminfo_string("ticker", "MOCK"));
+    host.set_syminfo_mintick(0.01);
+    const std::vector<pineforge::Bar> wbars = {{100.0, 101.0, 99.0, 100.0, 10.0, 0}};
+    const std::vector<pineforge::Bar> lbars = {
+        {100.0, 101.0, 99.0, 100.0, 10.0, 60000},
+        {100.0, 100.4, 99.7, 100.1, 10.0, 120000},
+        {100.2, 101.5, 100.0, 101.2, 10.0, 180000},
+    };
+    const auto kernel_events = collect_post_warmup_events(host, wbars, lbars);
+    assert_journal_matches_kernel_events(kernel_events, recs);
+
+    double kernel_armed_tp = 0.0, kernel_armed_sl = 0.0;
+    for (const auto& m : kernel_events) {
+        if (m.kind != pineforge::NativeEventKind::Command || !m.command) continue;
+        if (const auto* arm = std::get_if<no::ArmedEvent>(&*m.command)) {
+            if (const auto* lim = std::get_if<no::Limit>(&arm->definition->request.trigger)) {
+                kernel_armed_tp = lim->price;
+            } else if (const auto* stp = std::get_if<no::Stop>(&arm->definition->request.trigger)) {
+                kernel_armed_sl = stp->price;
+            }
+        }
+    }
+    assert(kernel_armed_tp > 100.0 && kernel_armed_sl > 0.0 && kernel_armed_sl < 100.0);
+
+    bool saw_tp_create = false, saw_sl_create = false;
+    bool saw_tp_arm = false, saw_sl_arm = false;
+    std::uint64_t entry_inc = 0;
+    for (const auto& rec : recs) {
+        const auto ev = rec.at("event").text();
+        if (ev == "order_action") continue;
+        const auto& o = rec.at("order");
+        if (ev == "order_create") {
+            if (o.at("limit_price").kind == Json::Kind::Number) {
+                assert(o.at("limit_price").real() != 0.0);
+            }
+            if (o.at("stop_price").kind == Json::Kind::Number) {
+                assert(o.at("stop_price").real() != 0.0);
+            }
+            if (o.at("id").text() == "L") {
+                entry_inc = o.at("incarnation").integer<std::uint64_t>();
+            } else if (o.at("id").text() == "X" && o.at("trigger").text() == "limit") {
+                assert(o.at("limit_price").kind == Json::Kind::Null);
+                assert(o.at("anchor").at("kind").text() == "from_owner_fill");
+                assert(o.at("anchor").at("owner_incarnation").integer<std::uint64_t>() == entry_inc);
+                saw_tp_create = true;
+            } else if (o.at("id").text() == "X" && o.at("trigger").text() == "stop") {
+                assert(o.at("stop_price").kind == Json::Kind::Null);
+                assert(o.at("anchor").at("kind").text() == "from_owner_fill");
+                assert(o.at("anchor").at("owner_incarnation").integer<std::uint64_t>() == entry_inc);
+                saw_sl_create = true;
+            }
+        } else if (ev == "order_arm") {
+            if (o.at("id").text() == "X" && o.at("trigger").text() == "limit") {
+                assert(o.at("limit_price").real() == kernel_armed_tp);
+                assert(o.at("anchor").kind == Json::Kind::Null);
+                saw_tp_arm = true;
+            } else if (o.at("id").text() == "X" && o.at("trigger").text() == "stop") {
+                assert(o.at("stop_price").real() == kernel_armed_sl);
+                assert(o.at("anchor").kind == Json::Kind::Null);
+                saw_sl_arm = true;
+            }
+        }
+    }
+    assert(entry_inc > 0);
+    assert(saw_tp_create && saw_sl_create);
+    assert(saw_tp_arm && saw_sl_arm);
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1059,11 +2258,20 @@ int main(int argc, char** argv) {
     test_named_reasons_and_non_emitted();
     test_fill_order_edge_cases();
 
+#ifdef PF_TEST_HAS_SOURCE_LAYER
+    assert(argc == 4);
+#else
     assert(argc == 3);
+#endif
     const std::string runner = argv[1];
     const std::string plugin = argv[2];
     TempDir tmp;
     test_caused_cancel_single_run(runner, plugin, tmp.path);
+    test_anchored_and_lifecycle_e2e(runner, plugin, tmp.path);
+    test_large_nondyadic_exit_order_e2e(runner, plugin, tmp.path);
+#ifdef PF_TEST_HAS_SOURCE_LAYER
+    test_pine_anchored_e2e(runner, argv[3], tmp.path);
+#endif
 
     const fs::path cfg = tmp.path / "native_config.json";
     write_text(cfg,
@@ -1114,28 +2322,35 @@ int main(int argc, char** argv) {
     assert(r1.code == 0 && parse_json(r1.out).at("inputs_committed").integer<std::uint64_t>() == 6);
 
     const fs::path window_ledger = tmp.path / "window.sqlite3";
-    const auto w1 = run_cmd(make_run_args(window_ledger, true, {"--native-event-retention", "window"}));
-    assert(w1.code == 0 && parse_json(w1.out).at("inputs_committed").integer<std::uint64_t>() == 6);
+    const auto w1 = run_cmd(make_run_args(window_ledger, true,
+                                          {"--native-event-retention", "window", "--max-events", "2"}));
+    assert(w1.code == 0 && parse_json(w1.out).at("inputs_committed").integer<std::uint64_t>() == 2);
+    const auto w2 = run_cmd(make_run_args(window_ledger, true,
+                                          {"--native-event-retention", "window"}));
+    assert(w2.code == 0 && parse_json(w2.out).at("inputs_committed").integer<std::uint64_t>() == 6);
 
-    const fs::path single_ledger = tmp.path / "single.sqlite3";
-    const auto s1 = run_cmd(make_run_args(single_ledger, true));
-    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 6);
+    // Second split point (4 then resume to 6), distinct from one-shot replay (F6).
+    const fs::path split4_ledger = tmp.path / "split4.sqlite3";
+    const auto s1 = run_cmd(make_run_args(split4_ledger, true, {"--max-events", "4"}));
+    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 4);
+    const auto s2 = run_cmd(make_run_args(split4_ledger, true));
+    assert(s2.code == 0 && parse_json(s2.out).at("inputs_committed").integer<std::uint64_t>() == 6);
 
     const auto live_actions = run_cmd({runner, "actions", "--ledger", live_ledger.string(), "--after", "0"});
     const auto replay_actions = run_cmd({runner, "actions", "--ledger", replay_ledger.string(), "--after", "0"});
     const auto window_actions = run_cmd({runner, "actions", "--ledger", window_ledger.string(), "--after", "0"});
-    const auto single_actions = run_cmd({runner, "actions", "--ledger", single_ledger.string(), "--after", "0"});
+    const auto split4_actions = run_cmd({runner, "actions", "--ledger", split4_ledger.string(), "--after", "0"});
     assert(live_actions.code == 0 && replay_actions.code == 0 &&
-           window_actions.code == 0 && single_actions.code == 0);
+           window_actions.code == 0 && split4_actions.code == 0);
 
     const auto live_lines = split_lines(live_actions.out);
     const auto replay_lines = split_lines(replay_actions.out);
     const auto window_lines = split_lines(window_actions.out);
-    const auto single_lines = split_lines(single_actions.out);
+    const auto split4_lines = split_lines(split4_actions.out);
     assert(!live_lines.empty());
     assert(live_lines == replay_lines);
     assert(window_lines == live_lines);
-    assert(single_lines == replay_lines);
+    assert(split4_lines == replay_lines);
 
     std::size_t creates = 0, replaces = 0, cancels = 0, rejects = 0, fills = 0;
     bool saw_submit_reject = false, saw_replace_reject = false, saw_match_reject = false;
@@ -1247,6 +2462,25 @@ int main(int argc, char** argv) {
     assert(bar6_create.at("order").at("id").text() == "mkt_exit");
     assert(bar6_create.at("order").at("intent").text() == "flatten");
 
+    // Cross-check every record of the 6-bar run against the kernel's native_events() (F5).
+    {
+        OrderEventsStrategy main_host;
+        const auto setup = main_host.configure_native(
+            make_test_native_spec("order-events-test", 100000.0, 5.0));
+        assert(setup.status == pineforge::NativeSetupStatus::Applied);
+        const std::vector<pineforge::Bar> wbars = {{100.0, 101.0, 99.0, 100.0, 10.0, 0}};
+        const std::vector<pineforge::Bar> lbars = {
+            {100.0, 101.0, 99.0, 100.0, 10.0, 60000},
+            {100.0, 101.0, 98.0, 100.0, 10.0, 120000},
+            {100.0, 101.0, 96.0, 99.0, 10.0, 180000},
+            {99.0, 101.0, 98.0, 100.0, 10.0, 240000},
+            {100.0, 102.0, 99.0, 101.0, 10.0, 300000},
+            {101.0, 102.0, 100.0, 101.0, 10.0, 360000},
+        };
+        const auto main_kernel_events = collect_post_warmup_events(main_host, wbars, lbars);
+        assert_journal_matches_kernel_events(main_kernel_events, live_records);
+    }
+
     // Baseline run without --order-events keeps fills-only journal unchanged.
     const fs::path fills_ledger = tmp.path / "fills_only.sqlite3";
     const auto f1 = run_cmd(make_run_args(fills_ledger, false));
@@ -1270,4 +2504,5 @@ int main(int argc, char** argv) {
     return 0;
 }
 
+#endif
 #endif
