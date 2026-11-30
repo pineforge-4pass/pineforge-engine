@@ -4,7 +4,9 @@
 #include <pineforge/native_host.hpp>
 
 #include <cassert>
+#include <cstdint>
 #include <optional>
+#include <string>
 
 namespace {
 
@@ -26,12 +28,57 @@ public:
     void on_native_run_begin() override {
         limit_handle_.reset();
         stop_handle_.reset();
+        oca_win_applied_ordinal_ = 0;
+    }
+
+    void on_native_applied(const pineforge::native_order::ExecutionAppliedEvent& ev,
+                           const pineforge::NativeDecisionContext&) override {
+        if (ev.definition && ev.definition->request.label == "oca_win") {
+            oca_win_applied_ordinal_ = ev.ordinal;
+        }
     }
 
     void on_native_bar(const pineforge::Bar& bar,
                        const pineforge::NativeDecisionContext& ctx) override {
-        (void)bar;
         const int idx = ctx.coordinate.interval_index;
+        if (bar.open >= 190.0) {
+            if (idx == 1) {
+                auto win = make_transact(
+                    "oca_win", "oca winner", 1.0, pineforge::native_order::Market{});
+                win.group = pineforge::native_order::Member{
+                    std::uint64_t{7}, 1, pineforge::native_order::GroupEffect::Cancel};
+                const auto wres = submit(win);
+                assert(wres.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                pineforge::native_order::Limit lim{};
+                lim.price = 190.0;
+                auto lose = make_transact("oca_lose", "oca sibling", 1.0, lim);
+                lose.group = pineforge::native_order::Member{
+                    std::uint64_t{7}, 2, pineforge::native_order::GroupEffect::Cancel};
+                const auto lres = submit(lose);
+                assert(lres.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                const auto sres = submit(make_transact(
+                    "user_stop", "user cancel stop", -1.0, pineforge::native_order::Stop{180.0}));
+                assert(sres.status == pineforge::native_order::SubmitStatus::Accepted && sres.handle);
+                stop_handle_ = sres.handle;
+            } else if (idx == 2) {
+                assert(oca_win_applied_ordinal_ > 0);
+                assert(stop_handle_.has_value());
+                const auto can = cancel(*stop_handle_);
+                assert(can.status == pineforge::native_order::CancelStatus::Cancelled);
+                stop_handle_.reset();
+
+                pineforge::native_order::Request flat;
+                flat.intent = pineforge::native_order::Flatten{};
+                flat.label = "after_oca";
+                flat.comment = std::to_string(oca_win_applied_ordinal_);
+                flat.trigger = pineforge::native_order::Market{};
+                const auto ex = submit(flat);
+                assert(ex.status == pineforge::native_order::SubmitStatus::Accepted);
+            }
+            return;
+        }
         if (idx == 1) {
             const auto mkt = submit(make_transact(
                 "mkt_entry", "open market", 1.0, pineforge::native_order::Market{}));
@@ -93,6 +140,7 @@ public:
 private:
     std::optional<pineforge::native_order::RequestHandle> limit_handle_;
     std::optional<pineforge::native_order::RequestHandle> stop_handle_;
+    std::uint64_t oca_win_applied_ordinal_ = 0;
 };
 
 } // namespace
@@ -139,6 +187,7 @@ PF_API int native_order_events_abi_version() { return pf_abi_version(); }
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <poll.h>
 #include <sstream>
 #include <stdexcept>
@@ -550,6 +599,27 @@ void test_named_reasons_and_non_emitted() {
         }
     }
 
+    // Kernel direct cancel (CancelReason::User) sets self-cause (cause.ordinal == ordinal).
+    {
+        const std::uint64_t self_ord = ord++;
+        no::CancelledEvent ev{};
+        ev.ordinal = self_ord;
+        ev.definition = make_test_def(67, 1, 60000, make_test_request("user_self_can"));
+        ev.reason = no::CancelReason::User;
+        no::EventId self_cause{};
+        self_cause.ordinal = self_ord;
+        ev.cause = self_cause;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(self_ord, ev)}, {}, out);
+        assert(out.size() == 1);
+        const auto rec = parse_json(out[0].payload);
+        assert(rec.at("event").text() == "order_cancel");
+        const auto& o = rec.at("order");
+        assert(o.at("reason").text() == "user");
+        assert(o.at("reason_code").integer<std::uint64_t>() == 0);
+        assert(o.at("cause_ordinal").integer<std::uint64_t>() == self_ord);
+    }
+
     // All 12 non-emitted CommandEvent alternatives + Driver + Account are accepted silently.
     pineforge::NativeMarketEvent driver_ev{};
     driver_ev.kind = pineforge::NativeEventKind::Driver;
@@ -856,6 +926,132 @@ std::vector<std::string> split_lines(const std::string& text) {
     return lines;
 }
 
+void assert_order_cancel_record(const Json& rec,
+                                std::optional<std::uint64_t> expected_exec_cause = std::nullopt) {
+    const auto ord = rec.at("kernel_ordinal").integer<std::uint64_t>();
+    const auto& order = rec.at("order");
+    assert(order.at("incarnation").integer<std::uint64_t>() > 0);
+    const auto id = order.at("id").text();
+    if (id == "stp_order" || id == "user_stop") {
+        assert(order.at("reason").text() == "user");
+        assert(order.at("reason_code").integer<std::uint64_t>() == 0);
+        assert(order.at("cause_ordinal").kind == Json::Kind::Number);
+        assert(order.at("cause_ordinal").integer<std::uint64_t>() == ord);
+    } else if (id == "oca_lose") {
+        assert(order.at("reason").text() == "group");
+        assert(order.at("reason_code").integer<std::uint64_t>() == 1);
+        assert(order.at("cause_ordinal").kind == Json::Kind::Number);
+        const auto cause_ord = order.at("cause_ordinal").integer<std::uint64_t>();
+        assert(cause_ord > 0 && cause_ord < ord);
+        if (expected_exec_cause) {
+            assert(cause_ord == *expected_exec_cause);
+        }
+    } else {
+        assert(false && "unexpected order_cancel id");
+    }
+}
+
+void test_caused_cancel_single_run(const std::string& runner, const std::string& plugin,
+                                   const fs::path& tmp_path) {
+    const fs::path cfg = tmp_path / "caused_config.json";
+    write_text(cfg,
+        "{\"run\":{\"session_key\":\"order-events-caused-cancel\",\"run_number\":1},"
+        "\"clock\":{\"input_tf\":\"1\",\"script_tf\":\"1\",\"timezone\":\"UTC\","
+        "\"session\":\"24x7\",\"chart_timezone\":\"UTC\"},"
+        "\"instrument\":{\"ticker\":\"MOCK\",\"tickerid\":\"TEST:MOCK\",\"type\":\"crypto\","
+        "\"currency\":\"USD\",\"basecurrency\":\"BTC\",\"description\":\"Mock\",\"volumetype\":\"base\"},"
+        "\"execution\":{\"initial_capital\":100000,\"point_value\":1,\"account_fx\":1,"
+        "\"price_tick\":0.01,\"slippage_ticks\":0,\"fee_kind\":\"Percent\",\"fee_value\":0,"
+        "\"quantity_grid\":null,\"close_execution\":\"NextEligiblePoint\",\"max_abs_units\":5,"
+        "\"max_open_lots\":null,\"allowed_open_directions\":3,\"initial_margin_fraction\":null}}\n");
+
+    const fs::path warmup = tmp_path / "caused_warmup.csv";
+    write_text(warmup, "timestamp,open,high,low,close,volume\n0,200,201,199,200,10\n");
+
+    const fs::path feed = tmp_path / "caused_feed.jsonl";
+    write_text(feed,
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":60000,\"o\":200,\"h\":201,\"l\":199,\"c\":200,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":120000,\"o\":200,\"h\":201,\"l\":199,\"c\":200,\"v\":10}}\n");
+
+    const auto run_once = [&](const fs::path& ledger) {
+        return run_cmd({
+            runner, "run", "--strategy", plugin, "--native-config", cfg.string(),
+            "--warmup", warmup.string(), "--mode", "bars", "--feed", feed.string(),
+            "--ledger", ledger.string(), "--order-events"});
+    };
+
+    const fs::path single_ledger = tmp_path / "caused_single.sqlite3";
+    const auto s1 = run_once(single_ledger);
+    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 2);
+
+    const fs::path replay_ledger = tmp_path / "caused_replay.sqlite3";
+    const auto r1 = run_once(replay_ledger);
+    assert(r1.code == 0 && parse_json(r1.out).at("inputs_committed").integer<std::uint64_t>() == 2);
+
+    const auto single_actions = run_cmd({runner, "actions", "--ledger", single_ledger.string(), "--after", "0"});
+    const auto replay_actions = run_cmd({runner, "actions", "--ledger", replay_ledger.string(), "--after", "0"});
+    assert(single_actions.code == 0 && replay_actions.code == 0);
+
+    const auto lines = split_lines(single_actions.out);
+    const auto replay_lines = split_lines(replay_actions.out);
+    assert(!lines.empty() && lines == replay_lines);
+
+    std::vector<Json> recs;
+    recs.reserve(lines.size());
+    std::uint64_t expected_exec_ord = 0;
+    for (const auto& line : lines) {
+        const auto rec = parse_json(line);
+        if (rec.at("event").text() == "order_create" &&
+            rec.at("order").at("id").text() == "after_oca") {
+            expected_exec_ord = static_cast<std::uint64_t>(
+                std::stoull(rec.at("order").at("comment").text()));
+        }
+        recs.push_back(rec);
+    }
+    assert(expected_exec_ord > 0);
+
+    std::size_t creates = 0, cancels = 0, fills = 0;
+    bool saw_oca_cancel = false, saw_user_cancel = false;
+    std::uint64_t prev_ordinal = 0;
+    for (const auto& rec : recs) {
+        const auto kind = rec.at("event").text();
+        if (kind == "order_action") {
+            assert(rec.at("schema_version").text() == "pineforge-native-order-action/v1");
+            assert(rec.at("order").at("id").text() == "oca_win");
+            ++fills;
+            continue;
+        }
+        assert(rec.at("schema_version").text() == "pineforge-native-order-event/v1");
+        const auto ord = rec.at("kernel_ordinal").integer<std::uint64_t>();
+        assert(ord > prev_ordinal);
+        prev_ordinal = ord;
+        assert(rec.at("bar_index").integer<std::int64_t>() >= 1);
+        assert(rec.at("timestamp").integer<std::int64_t>() > 0);
+        const auto& order = rec.at("order");
+        if (kind == "order_create") {
+            ++creates;
+        } else if (kind == "order_cancel") {
+            assert_order_cancel_record(rec, expected_exec_ord);
+            const auto id = order.at("id").text();
+            if (id == "oca_lose") {
+                assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+                assert(order.at("trigger").text() == "limit");
+                assert(order.at("limit_price").real() == 190.0);
+                saw_oca_cancel = true;
+            } else if (id == "user_stop") {
+                assert(order.at("trigger").text() == "stop");
+                assert(order.at("stop_price").real() == 180.0);
+                saw_user_cancel = true;
+            }
+            ++cancels;
+        } else {
+            assert(false && "unexpected event kind in caused-cancel run");
+        }
+    }
+    assert(creates == 4 && cancels == 2 && fills == 1);
+    assert(saw_oca_cancel && saw_user_cancel);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -867,6 +1063,7 @@ int main(int argc, char** argv) {
     const std::string runner = argv[1];
     const std::string plugin = argv[2];
     TempDir tmp;
+    test_caused_cancel_single_run(runner, plugin, tmp.path);
 
     const fs::path cfg = tmp.path / "native_config.json";
     write_text(cfg,
@@ -982,10 +1179,7 @@ int main(int argc, char** argv) {
             }
             ++replaces;
         } else if (kind == "order_cancel") {
-            assert(order.at("incarnation").integer<std::uint64_t>() > 0);
-            assert(order.at("reason").text() == "user");
-            assert(order.at("reason_code").integer<std::uint64_t>() == 0);
-            assert(order.at("cause_ordinal").kind == Json::Kind::Null);
+            assert_order_cancel_record(rec);
             if (order.at("id").text() == "stp_order" && order.at("trigger").text() == "stop" &&
                 order.at("stop_price").real() == 90.0)
                 saw_stop_cancel = true;
