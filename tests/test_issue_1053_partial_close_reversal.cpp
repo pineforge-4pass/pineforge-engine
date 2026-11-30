@@ -311,6 +311,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::ExplicitQtyPartialClose:
     case Shape::LimitOppositeAfterPartialClose:
     case Shape::PoeDefaultExplicitFixedEntry:
+    case Shape::PoocAndCoof:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -346,7 +347,6 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::CloseEntriesRuleAny:
     case Shape::MagnifierCoofCloseAndReverse:
     case Shape::SecondLotByOrder:
-    case Shape::PoocAndCoof:
     case Shape::NextOpenCancelFlag:
     case Shape::NextOpenCancelBeforeClose:
     case Shape::PoocCancelFlagPyr2:
@@ -517,10 +517,12 @@ int main() {
          Schedule::PoocStaggered, Shape::SecondLotByOrder, true, 0.0},
         {"nr-order-lot-m", "second-lot-by-order-short-to-long-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::SecondLotByOrder, false, 0.0},
+        // Main reverses here (-1/+1, 3 trades): the close executes at once under
+        // process_orders_on_close, so no close precedes the turn (measured on main too).
         {"nr-pooc-coof", "pooc-and-coof-not-read-keeps-main",
-         Schedule::PoocStaggered, Shape::PoocAndCoof, true, 0.0},
+         Schedule::PoocStaggered, Shape::PoocAndCoof, true, -1.0},
         {"nr-pooc-coof-m", "pooc-and-coof-short-to-long-not-read-keeps-main",
-         Schedule::PoocStaggered, Shape::PoocAndCoof, false, 0.0},
+         Schedule::PoocStaggered, Shape::PoocAndCoof, false, 1.0},
         {"nr-cancel-flag", "next-open-cancel-flag-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, true, 0.0},
         {"nr-cancel-flag-m", "next-open-cancel-flag-short-to-long-not-read-keeps-main",
