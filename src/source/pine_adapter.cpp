@@ -31470,13 +31470,12 @@ bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
     if (!config_.process_orders_on_close) return false;
     if (bar_magnifier_) return false;
     if (config_.pyramiding != 1 && config_.pyramiding != 3) return false;
-    if (config_.commission_value != 0.0) return false;
     if (config_.slippage != 0) return false;
-    if (!candidates_unit_qty) return false;
     if (has_live_family(PineOrderFamily::ExitLimit) || has_live_family(PineOrderFamily::ExitStop) || has_live_family(PineOrderFamily::ExitTrail)) return false;
     if (has_live_oca()) return false;
     if (has_non_read_bar_request()) return false;
-    if (base_pos.lot_count != 1U || std::abs(base_pos.signed_units) != 1.0) return false;
+    if (base_pos.lot_count > 1U) return false;
+    if (base_pos.lot_count == 1U && std::abs(base_pos.signed_units) != 1.0 && std::abs(base_pos.signed_units) != 6.0) return false;
     return true;
 }
 

@@ -61,6 +61,9 @@ struct Row {
     bool with_exit_on_base = false;
     bool with_oca_order = false;
     bool with_bar2_order_limit = false;
+    double default_qty_value = 1.0;
+    double base2_qty = 0.0;
+    bool use_ls_ids = false;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -71,7 +74,7 @@ public:
         cfg.calc_on_order_fills = false;
         cfg.initial_capital = 100000.0;
         cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
-        cfg.default_qty_value = 1.0;
+        cfg.default_qty_value = r.default_qty_value;
         cfg.pyramiding = r.pyramiding;
         cfg.commission_type = static_cast<int>(r.commission_type);
         cfg.commission_value = r.commission_value;
@@ -127,6 +130,9 @@ public:
                 strategy_entry(tag + "-base", lot_long, kNaN, kNaN, r_.base_qty);
             }
         } else if (i == 1) {
+            if (r_.base2_qty > 0.0) {
+                strategy_entry(tag + "-base2", lot_long, kNaN, kNaN, r_.base2_qty);
+            }
             if (r_.with_exit_on_base) {
                 strategy_exit(tag + "-exit", tag + "-base", 50.0, 500.0);
             }
@@ -136,12 +142,16 @@ public:
         } else if (i == 2) {
             pos_before = live_position_size();
             if (r_.with_close) strategy_close(tag + "-base");
-            const std::string reopen_id = r_.base_qty == 0.0
-                ? (lot_long ? tag + "-long" : tag + "-short")
-                : (tag + "-reopen");
-            const std::string turn_id = r_.base_qty == 0.0
-                ? (opp_long ? tag + "-long" : tag + "-short")
-                : (tag + "-turn");
+            const std::string reopen_id = r_.use_ls_ids
+                ? (lot_long ? tag + "-L" : tag + "-S")
+                : (r_.base_qty == 0.0
+                       ? (lot_long ? tag + "-long" : tag + "-short")
+                       : (tag + "-reopen"));
+            const std::string turn_id = r_.use_ls_ids
+                ? (opp_long ? tag + "-L" : tag + "-S")
+                : (r_.base_qty == 0.0
+                       ? (opp_long ? tag + "-long" : tag + "-short")
+                       : (tag + "-turn"));
             if (r_.turn_first) {
                 strategy_entry(turn_id, opp_long, kNaN, kNaN, r_.entry_qty);
                 strategy_entry(reopen_id, lot_long, kNaN, kNaN, r_.entry_qty);
@@ -187,8 +197,9 @@ int run_row(const Row& r) {
         host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
     }
 
+    const double total_base = r.base_qty + r.base2_qty;
     const double expected_before = r.kind == RowKind::MarketPair
-        ? (r.base_qty > 0.0 ? (r.lot_is_long ? r.base_qty : -r.base_qty) : 0.0)
+        ? (total_base > 0.0 ? (r.lot_is_long ? total_base : -total_base) : 0.0)
         : 0.0;
     if (!host.last_error().empty() || !near(host.pos_before, expected_before)
         || std::isnan(host.pos_after) || std::isnan(host.pos_final)) {
@@ -591,12 +602,12 @@ int main() {
                 {"bc-turn", "__close__", true, 1.0},
             },
         },
-        // BOUNDARY (not read; kept as today): (d) commission_value 0.25.
+        // TradingView reading, case d2: long first, sized by call order.
         {
-            "boundary_d_commission_nonzero",
-            "bd",
+            "flat_p1_commission_025_short_then_long",
+            "d2",
             RowKind::MarketPair,
-            3,
+            1,
             CommissionType::CASH_PER_ORDER,
             false,
             false,
@@ -604,13 +615,21 @@ int main() {
             1.0,
             1U,
             {
-                {"bd-base", "bd-turn", false, 1.0},
-                {"bd-reopen", "bd-turn", false, 1.0},
-                {"bd-turn", "__close__", true, 1.0},
+                {"d2-L", "d2-S", true, 1.0},
+                {"d2-L", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/false,
             /*commission_value=*/0.25,
+            /*slippage=*/0,
+            /*base_qty=*/0.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/1.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
         },
         // BOUNDARY (not read; kept as today): (e) slippage 1.
         {
@@ -634,10 +653,10 @@ int main() {
             /*commission_value=*/0.0,
             /*slippage=*/1,
         },
-        // BOUNDARY (not read; kept as today): (f) candidate quantity 2.
+        // TradingView reading, case c2: long first, sized by call order.
         {
-            "boundary_f_qty_2",
-            "bf",
+            "flat_p3_qty2_short_then_long",
+            "c2",
             RowKind::MarketPair,
             3,
             CommissionType::CASH_PER_ORDER,
@@ -647,16 +666,21 @@ int main() {
             2.0,
             1U,
             {
-                {"bf-base", "bf-turn", false, 1.0},
-                {"bf-reopen", "bf-turn", false, 2.0},
-                {"bf-turn", "__close__", true, 2.0},
+                {"c2-L", "c2-S", true, 2.0},
+                {"c2-L", "__close__", true, 2.0},
             },
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/false,
             /*commission_value=*/0.0,
             /*slippage=*/0,
-            /*base_qty=*/1.0,
-            /*entry_qty=*/2.0,
+            /*base_qty=*/0.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/2.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
         },
         // BOUNDARY (not read; kept as today): (g) live strategy.exit leg on the base.
         {
@@ -736,50 +760,177 @@ int main() {
             /*with_oca_order=*/false,
             /*with_bar2_order_limit=*/true,
         },
-        // BOUNDARY (not read; kept as today): (j-flat) flat book before bar 2.
+        // TradingView reading, case a2: long first, sized by call order.
         {
-            "boundary_j_flat_book",
-            "bjf",
+            "flat_p3_qty1_short_then_long",
+            "a2",
             RowKind::MarketPair,
             3,
             CommissionType::CASH_PER_ORDER,
             false,
             false,
             false,
-            0.0,
-            0U,
+            1.0,
+            1U,
             {
-                {"bjf-short", "bjf-long", false, 1.0},
+                {"a2-L", "a2-S", true, 1.0},
+                {"a2-L", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/false,
             /*commission_value=*/0.0,
             /*slippage=*/0,
             /*base_qty=*/0.0,
-            /*entry_qty=*/1.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/1.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
         },
-        // BOUNDARY (not read; kept as today): (j-6) long base of 6 units before bar 2.
+        // TradingView reading, case b2: long first, sized by call order.
         {
-            "boundary_j_base_qty_6",
-            "bj6",
+            "flat_p1_qty1_short_then_long",
+            "b2",
             RowKind::MarketPair,
-            3,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"b2-L", "b2-S", true, 1.0},
+                {"b2-L", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/0.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/1.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
+        },
+        // TradingView reading, case e1: long first, sized by call order.
+        {
+            "base_long_6_p1_qty2_short_then_long",
+            "e1",
+            RowKind::MarketPair,
+            1,
             CommissionType::CASH_PER_ORDER,
             true,
             false,
             true,
-            0.0,
-            0U,
+            2.0,
+            1U,
             {
-                {"bj6-base", "bj6-turn", true, 6.0},
-                {"bj6-turn", "bj6-reopen", false, 1.0},
+                {"e1-base", "e1-S", true, 6.0},
+                {"e1-L", "e1-S", true, 2.0},
+                {"e1-L", "__close__", true, 2.0},
             },
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/false,
             /*commission_value=*/0.0,
             /*slippage=*/0,
             /*base_qty=*/6.0,
-            /*entry_qty=*/1.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/2.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
+        },
+        // TradingView reading, case g1: long first, sized by call order.
+        {
+            "base_long_6_p1_qty1_short_then_long",
+            "g1",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            false,
+            true,
+            1.0,
+            1U,
+            {
+                {"g1-base", "g1-S", true, 6.0},
+                {"g1-L", "g1-S", true, 1.0},
+                {"g1-L", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/6.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/1.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
+        },
+        // BOUNDARY (not read; kept as today): one base lot of an unread size.
+        {
+            "boundary_j2_base_qty_3",
+            "bj3",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            false,
+            true,
+            1.0,
+            1U,
+            {
+                {"bj3-base", "bj3-turn", true, 3.0},
+                {"bj3-turn", "bj3-reopen", false, 1.0},
+                {"bj3-reopen", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/3.0,
+            /*entry_qty=*/kNaN,
+        },
+        // BOUNDARY (not read; kept as today): a base of more than one lot.
+        {
+            "boundary_j1_two_base_lots",
+            "bj2",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            false,
+            true,
+            1.0,
+            1U,
+            {
+                {"bj2-base", "bj2-turn", true, 1.0},
+                {"bj2-base2", "bj2-turn", true, 1.0},
+                {"bj2-turn", "bj2-reopen", false, 1.0},
+                {"bj2-reopen", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/1.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/1.0,
+            /*base2_qty=*/1.0,
         },
     };
     int status = 0;
