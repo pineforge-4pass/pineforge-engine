@@ -8,7 +8,7 @@
 //   1a-ii. quiet carried slot triggering a bar-open margin check, compared
 //          record by record with a backtest of the same bars;
 //   1b-i.  tick-formed bar triggering a bar-open risk check (max_intraday_loss
-//          FlattenAndBlock and max_drawdown BlockEntries), compared record by
+//          FlattenAndBlock and max_drawdown BlockOpenings), compared record by
 //          record with a backtest of the same bars;
 //   1b-ii. quiet carried slot triggering a bar-open risk check
 //          (max_consecutive_loss_days across a UTC day boundary), compared
@@ -338,7 +338,7 @@ void row_1b_tick_formed_risk() {
     const Variant variants[] = {
         {"1164-r-intraday", true, NativeRiskAction::FlattenAndBlock,
          no::RiskLimitKind::MaxIntradayLoss, 0.0},
-        {"1164-r-drawdown", false, NativeRiskAction::BlockEntries,
+        {"1164-r-drawdown", false, NativeRiskAction::BlockOpenings,
          no::RiskLimitKind::MaxDrawdown, 100.0},
     };
     for (const auto& v : variants) {
@@ -386,7 +386,7 @@ void row_1b_quiet_carried_risk() {
     NativeRiskLimits limits;
     limits.max_consecutive_loss_days = 1;
     limits.day_basis = NativeRiskDay::CalendarDayInTimezone;
-    limits.action = NativeRiskAction::BlockEntries;
+    limits.action = NativeRiskAction::BlockOpenings;
     s.risk = limits;
 
     const std::int64_t day1_21 = T + 21 * kHour;

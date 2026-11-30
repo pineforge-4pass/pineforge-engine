@@ -73,12 +73,14 @@ void compare_pine_runs(const PineProbe& batch, const PineProbe& ticks) {
 class IntradayRiskStrategy final : public PineProbe {
 public:
     IntradayRiskStrategy() {
-        initial_capital_ = 100000.0;
-        syminfo_mintick_ = 0.01;
-        commission_type_ = CommissionType::PERCENT;
-        commission_value_ = 0.0;
-        pyramiding_ = 2;
-        margin_call_enabled_ = false;
+        source::PineStrategyConfig config;
+        config.initial_capital = 100000.0;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = 0.0;
+        config.pyramiding = 2;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
+        set_margin_call_enabled(false);
         set_pine_risk_max_intraday_loss(1000.0, false);
     }
 
@@ -126,12 +128,14 @@ void row_1b_pine_intraday_loss_tick_formed() {
 class MarginStrategy final : public PineProbe {
 public:
     MarginStrategy() {
-        initial_capital_ = 1000.0;
-        syminfo_mintick_ = 0.01;
-        commission_type_ = CommissionType::PERCENT;
-        commission_value_ = 0.0;
-        margin_long_ = 50.0;
-        margin_short_ = 100.0;
+        source::PineStrategyConfig config;
+        config.initial_capital = 1000.0;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = 0.0;
+        config.margin_long = 50.0;
+        config.margin_short = 100.0;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
         qty_step_ = 0.0;
     }
 
@@ -173,11 +177,13 @@ void row_1a_pine_margin_tick_formed() {
 class ControlStrategy final : public PineProbe {
 public:
     ControlStrategy() {
-        initial_capital_ = 100000.0;
-        syminfo_mintick_ = 0.01;
-        commission_type_ = CommissionType::PERCENT;
-        commission_value_ = 0.0;
-        margin_call_enabled_ = false;
+        source::PineStrategyConfig config;
+        config.initial_capital = 100000.0;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = 0.0;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
+        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar&) override {
