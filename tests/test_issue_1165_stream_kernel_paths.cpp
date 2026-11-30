@@ -195,12 +195,17 @@ void compare_orders_and_fills(const NativeStrategyHost& expected,
         CHECK(exp_fills[i].opened_lot_incarnation == act_fills[i].opened_lot_incarnation);
         CHECK(exp_fills[i].closed_trade_count == act_fills[i].closed_trade_count);
     }
-    const auto exp_working = expected.working_requests();
-    const auto act_working = actual.working_requests();
+    const auto exp_working = expected.native_working_requests();
+    const auto act_working = actual.native_working_requests();
     CHECK(exp_working.size() == act_working.size());
     for (std::size_t i = 0; i < exp_working.size() && i < act_working.size(); ++i) {
-        CHECK(exp_working[i].handle.incarnation == act_working[i].handle.incarnation);
-        CHECK(exp_working[i].request.label == act_working[i].request.label);
+        CHECK(exp_working[i].definition && act_working[i].definition);
+        if (exp_working[i].definition && act_working[i].definition) {
+            CHECK(exp_working[i].definition->handle.incarnation
+                  == act_working[i].definition->handle.incarnation);
+            CHECK(exp_working[i].definition->request.label
+                  == act_working[i].definition->request.label);
+        }
     }
 }
 
@@ -254,7 +259,8 @@ public:
             CHECK(submit_market(Request{order_action::Transact{2.0}, "open-a", "entry"}).status
                   == native_order::SubmitStatus::Accepted);
         } else if (idx == 5) {
-            CHECK(submit_market(Request{order_action::Reduce{1.0}, "part-a", "trim"}).status
+            CHECK(submit_market(Request{native_order::Reduce{native_order::ExplicitUnits{1.0}},
+                                        "part-a", "trim"}).status
                   == native_order::SubmitStatus::Accepted);
         } else if (idx == close_on_bar) {
             CHECK(submit_market(Request{execution::Flatten{}, "close-a", "tail-fill"}).status
@@ -441,7 +447,8 @@ public:
             CHECK(submit_market(Request{order_action::Transact{2.0}, "mm-long", "open-l"}).status
                   == native_order::SubmitStatus::Accepted);
         } else if (cycle == 4) {
-            CHECK(submit_market(Request{order_action::Reduce{1.0}, "mm-trim", "part-l"}).status
+            CHECK(submit_market(Request{native_order::Reduce{native_order::ExplicitUnits{1.0}},
+                                        "mm-trim", "part-l"}).status
                   == native_order::SubmitStatus::Accepted);
         } else if (cycle == 6) {
             CHECK(submit_market(Request{order_action::Transact{-3.0}, "mm-short", "rev-s"}).status
@@ -581,7 +588,8 @@ public:
             CHECK(submit_market(Request{order_action::Transact{2.0}, "d-entry", "m1"}).status
                   == native_order::SubmitStatus::Accepted);
         } else if (idx == 2) {
-            Request limit_req{order_action::Reduce{1.0}, "d-limit", "l1"};
+            Request limit_req{native_order::Reduce{native_order::ExplicitUnits{1.0}},
+                              "d-limit", "l1"};
             limit_req.trigger = native_order::Limit{bar.close + (perturb ? 0.25 : 2.0)};
             const auto res = submit(limit_req);
             CHECK(res.status == native_order::SubmitStatus::Accepted);
@@ -590,7 +598,8 @@ public:
             (void)cancel(*resting_limit);
             resting_limit.reset();
         } else if (idx == 7) {
-            CHECK(submit_market(Request{order_action::Reduce{1.0}, "d-part", "p1"}).status
+            CHECK(submit_market(Request{native_order::Reduce{native_order::ExplicitUnits{1.0}},
+                                        "d-part", "p1"}).status
                   == native_order::SubmitStatus::Accepted);
         } else if (idx == 10) {
             Request stop_req{order_action::Transact{-2.0}, "d-stop", "s1"};
