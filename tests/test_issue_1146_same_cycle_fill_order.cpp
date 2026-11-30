@@ -84,6 +84,7 @@ struct Row {
     bool with_oca_type_only = false;
     bool with_bar2_entry_limit = false;
     bool with_bar2_entry_stop = false;
+    double qty_step = kNaN;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -106,6 +107,9 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.01);
         set_syminfo_pointvalue(1.0);
+        if (std::isfinite(r.qty_step) && r.qty_step > 0.0) {
+            set_syminfo_metadata("qty_step", r.qty_step);
+        }
     }
 
     void on_source_bar(const Bar&) override {
@@ -1301,6 +1305,29 @@ int main() {
             r.entry_qty = kNaN;
             r.default_qty_value = 5.0;
             r.use_ls_ids = true;
+            return r;
+        }(),
+        // BOUNDARY (not read; engine main's result): close-all with a quantity step
+        []() {
+            Row r{"boundary_close_all_qty_step", "bcaq", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
+                  {{"bcaq-base", "__close__", false, 1.0},
+                   {"bcaq-reopen", "bcaq-turn", false, 1.0}}};
+            r.with_bar2_close_all = true;
+            r.qty_step = 1.0;
+            return r;
+        }(),
+        // BOUNDARY (not read; engine main's result): partial-close with a quantity step
+        []() {
+            Row r{"boundary_partial_close_qty_step", "bpcq", RowKind::MarketPair, 3,
+                  CommissionType::CASH_PER_ORDER, false, false, false, -4.0, 2U,
+                  {{"bpcq-base", "__close__bpcq-base", false, 2.0},
+                   {"bpcq-base", "bpcq-turn", false, 1.0},
+                   {"bpcq-base", "__close__", false, 3.0},
+                   {"bpcq-reopen", "__close__", false, 1.0}}};
+            r.base_qty = 6.0;
+            r.bar2_close_qty = 2.0;
+            r.qty_step = 1.0;
             return r;
         }(),
     };
