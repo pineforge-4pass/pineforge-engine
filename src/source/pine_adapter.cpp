@@ -9092,18 +9092,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // entry limit, explicit-qty included, is tested against the
         // tick-quantized bar, so an off-grid level triggers on the half-up
         // rounded print (synthetic NYSE:F limits 25.045 / 26.045 / 27.00).
+        // Keep this adapter-computed half-tick threshold at every N so the
+        // adapter (not the generic kernel) applies Pine's tick convention when
+        // mapping backtest_fill_limits_assumption onto kernel penetration
+        // (checked admission runs at every N; off-grid levels opt out via
+        // ignore_penetration in submit_or_replace).
         native_limit = source_trigger_threshold(
             limit_price, staged_.syminfo.mintick, is_long, true, value_field::entry_limit_price);
-        // At backtest_fill_limits_assumption > 0, an on-grid pure entry limit
-        // maps directly onto the kernel's generic plain-level penetration rule
-        // (checked admission above still runs first so overflow refusals match
-        // N = 0; off-grid levels keep the half-tick threshold and opt out of
-        // penetration in submit_or_replace).
-        if (config_.backtest_fill_limits_assumption > 0
-            && finite_positive(staged_.syminfo.mintick)
-            && source_bar_fill_tick(limit_price, staged_.syminfo.mintick) == limit_price) {
-            native_limit = limit_price;
-        }
     } else if (finite_positive(stop_price) && !finite_positive(limit_price)
                && !config_.calc_on_order_fills) {
         native_stop = source_trigger_threshold(

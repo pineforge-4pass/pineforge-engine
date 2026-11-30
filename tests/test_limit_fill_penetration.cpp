@@ -539,10 +539,13 @@ void test_quantized_penetration_and_off_grid_level() {
             }
         }
     }
-    // Sub-tick extremes on on-grid limits (not read): at N = 0 main's half-tick
-    // touch fill holds; at N = 1 the generic plain-level rule requires a full
-    // tick beyond the level (sub-tick 0.5 and 0.4 ticks through do not fill;
-    // 1.0 tick through fills at the limit).
+    // Sub-tick extremes on on-grid limits (not read; kept as today): the Pine
+    // adapter passes its half-up trigger threshold (source_trigger_threshold)
+    // to the generic kernel at every N. For sell limit 25.05 at N = 1, raw
+    // high 25.054 prints 25.05 (k = 0 -> no fill) while 25.055 and 25.06 print
+    // 25.06 (k = 1 -> fill at 25.05). For buy limit 25.05 at N = 1, raw lows
+    // 25.046 and 25.045 print 25.05 (k = 0 -> no fill) while 25.04 prints
+    // 25.04 (k = 1 -> fill at 25.05).
     {
         // Sell side: on-grid limit 25.05.
         const std::vector<Bar> n0_touch_bars = {
@@ -559,30 +562,31 @@ void test_quantized_penetration_and_off_grid_level() {
             CHECK(near(n0_sell.get_trade(0).entry_price, 25.05));
         }
 
-        for (double sub_high : {25.054, 25.055}) {
-            const std::vector<Bar> miss_bars = {
-                away_bar(0, 24.00),
-                mk_bar(1, 24.00, sub_high, 23.90, 24.00),
-                away_bar(2, 24.00),
-                away_bar(3, 24.00),
-            };
-            LimitPenetrationProbe miss_host(1, false, 25.05, kNaN, 2);
-            miss_host.run(miss_bars.data(), static_cast<int>(miss_bars.size()));
-            CHECK(miss_host.trade_count() == 0);
-            CHECK(near(miss_host.live_position_size(), 0.0));
-        }
-        const std::vector<Bar> sell_hit_bars = {
+        const std::vector<Bar> miss_bars = {
             away_bar(0, 24.00),
-            mk_bar(1, 24.00, 25.06, 23.90, 24.00),
+            mk_bar(1, 24.00, 25.054, 23.90, 24.00),
             away_bar(2, 24.00),
             away_bar(3, 24.00),
         };
-        LimitPenetrationProbe hit_sell(1, false, 25.05, kNaN, 2);
-        hit_sell.run(sell_hit_bars.data(), static_cast<int>(sell_hit_bars.size()));
-        CHECK(hit_sell.trade_count() == 1);
-        if (hit_sell.trade_count() == 1) {
-            CHECK(hit_sell.get_trade(0).entry_bar_index == 1);
-            CHECK(near(hit_sell.get_trade(0).entry_price, 25.05));
+        LimitPenetrationProbe miss_host(1, false, 25.05, kNaN, 2);
+        miss_host.run(miss_bars.data(), static_cast<int>(miss_bars.size()));
+        CHECK(miss_host.trade_count() == 0);
+        CHECK(near(miss_host.live_position_size(), 0.0));
+
+        for (double hit_high : {25.055, 25.06}) {
+            const std::vector<Bar> sell_hit_bars = {
+                away_bar(0, 24.00),
+                mk_bar(1, 24.00, hit_high, 23.90, 24.00),
+                away_bar(2, 24.00),
+                away_bar(3, 24.00),
+            };
+            LimitPenetrationProbe hit_sell(1, false, 25.05, kNaN, 2);
+            hit_sell.run(sell_hit_bars.data(), static_cast<int>(sell_hit_bars.size()));
+            CHECK(hit_sell.trade_count() == 1);
+            if (hit_sell.trade_count() == 1) {
+                CHECK(hit_sell.get_trade(0).entry_bar_index == 1);
+                CHECK(near(hit_sell.get_trade(0).entry_price, 25.05));
+            }
         }
     }
     {
