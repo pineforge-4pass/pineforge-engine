@@ -22,9 +22,9 @@ namespace {
 // All scalars are LE64, doubles preserve their bits, and variable values have
 // lengths/tags. Output borrows the caller only during put; input constructs the
 // returned value using a fixed byte window. Neither is retained by the provider.
-// Version 2 adds the placement admission fact. Use fresh per-run scratch;
-// earlier positional records are rejected before their fields are decoded.
-constexpr std::uint64_t payload_schema = 2;
+// Version 3 adds pooc_old_exit_cancel_flip (v2 added fresh_origin_bypass).
+// Use fresh per-run scratch; earlier positional records are rejected first.
+constexpr std::uint64_t payload_schema = 3;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -390,7 +390,7 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.close_first_carry_qty, v.close_retire_ledger_whole, v.close_pending_later_qty,
           v.placement_script_open_ms, v.placement_sub_open_ms, v.projection_created_bar,
           v.projection_created_bar_pinned, v.projection_position_side, v.projection_after_close,
-          v.close_first_entry, v.signal_price_refused, v.projection_over_pyramiding,
+          v.pooc_old_exit_cancel_flip, v.close_first_entry, v.signal_price_refused, v.projection_over_pyramiding,
           v.projection_opposite_market_predecessor, v.projection_predecessor,
           v.chain_origin_sequence, v.recreated_after_named_cancelled_entry_incarnation,
           v.named_cancel_surviving_exit_incarnation, v.retained_parent_topology,
