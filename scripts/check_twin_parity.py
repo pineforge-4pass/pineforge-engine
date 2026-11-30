@@ -41,6 +41,7 @@ RANGE_TABLE_HEADING = (
 ASSERTION_NAME = re.compile(
     r"\b((?:(?:CHECK|REQUIRE|EXPECT)(?:_[A-Za-z0-9_]+)?)|assert)\s*\(")
 DIRECTIVE = re.compile(r"^\s*#\s*define\b")
+LOCAL_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"[ \t]*\r?$', re.M)
 TABLE_ROW = re.compile(r"^\|(?P<body>.*)\|\s*$")
 COVERING_ROW = re.compile(
     r"(?P<path>tests/test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):"
@@ -226,10 +227,57 @@ def _balanced_call(text: str, start: int) -> int:
     raise ParityError("unbalanced assertion invocation")
 
 
-def extract_assertions(text: str, path: str) -> list[AssertionLiteral]:
+def _resolve_source_path(path: str, root: Path | None) -> Path | None:
+    candidate = Path(path)
+    if candidate.is_absolute():
+        return candidate.resolve() if candidate.parent.is_dir() else None
+    if root is not None:
+        rooted = root / candidate
+        return rooted.resolve() if rooted.parent.is_dir() else None
+    if candidate.is_file():
+        return candidate.resolve()
+    repo_candidate = ROOT / candidate
+    if repo_candidate.is_file():
+        return repo_candidate.resolve()
+    return None
+
+
+def _resolve_local_include(base_dir: Path, include_name: str) -> Path | None:
+    inc_path = Path(include_name)
+    if inc_path.is_absolute():
+        return None
+    target = (base_dir / inc_path).resolve()
+    if target.parent != base_dir or not target.is_file():
+        return None
+    return target
+
+
+def _extract_assertions_from(
+    text: str,
+    path: str,
+    base_dir: Path | None,
+    visited: set[Path],
+) -> list[AssertionLiteral]:
     masked = _mask_comments(text)
-    found: list[AssertionLiteral] = []
+    events: list[tuple[int, str, re.Match[str]]] = []
     for match in ASSERTION_NAME.finditer(masked):
+        events.append((match.start(), "assertion", match))
+    if base_dir is not None:
+        for match in LOCAL_INCLUDE.finditer(masked):
+            events.append((match.start(), "include", match))
+    events.sort(key=lambda item: item[0])
+
+    found: list[AssertionLiteral] = []
+    for _, kind, match in events:
+        if kind == "include" and base_dir is not None:
+            include_name = text[match.start(1):match.end(1)]
+            target = _resolve_local_include(base_dir, include_name)
+            if target is None or target in visited:
+                continue
+            visited.add(target)
+            found.extend(_extract_assertions_from(
+                target.read_text(), path, base_dir, visited))
+            continue
         line_start = masked.rfind("\n", 0, match.start()) + 1
         if DIRECTIVE.match(masked[line_start:match.start()]):
             continue
@@ -237,6 +285,14 @@ def extract_assertions(text: str, path: str) -> list[AssertionLiteral]:
         found.append(AssertionLiteral(path, _line_of(masked, match.start()),
                                       normalize(text[match.start():end])))
     return found
+
+
+def extract_assertions(text: str, path: str, *,
+                       root: Path | None = None) -> list[AssertionLiteral]:
+    source = _resolve_source_path(path, root)
+    base_dir = source.parent if source is not None else None
+    visited: set[Path] = {source} if source is not None else set()
+    return _extract_assertions_from(text, path, base_dir, visited)
 
 
 extract_checks = extract_assertions
@@ -419,7 +475,7 @@ def validate_covering_row(root: Path, row: LedgerLiteral | RangeLedgerLiteral) -
         if not path.is_file():
             raise ParityError("Appendix 5 covering twin is missing: " + match["path"])
         line = int(match["line"])
-        calls = extract_assertions(path.read_text(), match["path"])
+        calls = extract_assertions(path.read_text(), match["path"], root=root)
         if not any(call.line == line for call in calls):
             raise ParityError("Appendix 5 covering line has no assertion: "
                               + match.group(0).strip())
@@ -477,14 +533,14 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             continue
         base_path = "tests/" + name + ".cpp"
         if base_reader is not None:
-            base = extract_assertions(base_reader(name), base_path)
+            base = extract_assertions(base_reader(name), base_path, root=root)
         else:
             if manifest is None or name not in manifest:
                 raise ParityError("base manifest lacks " + name)
             base = manifest[name]
         twin = find_twin(root / "tests", name)
         twin_path = "tests/" + twin.name
-        twin_assertions = extract_assertions(twin.read_text(), twin_path)
+        twin_assertions = extract_assertions(twin.read_text(), twin_path, root=root)
         if name in RESTORED_CLONE_TWINS:
             if len(twin_assertions) < MIN_RESTORED_ASSERTIONS:
                 raise ParityError(
