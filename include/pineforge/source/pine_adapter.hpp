@@ -2561,7 +2561,7 @@ private:
                                        std::int32_t created_side) noexcept;
     std::optional<native_order::OpeningShape> opposite_opening_shape(
         const PlacementSnapshot&, std::uint64_t target_incarnation, double signed_units,
-        bool market_trigger, std::int32_t created_side, bool after_close) const;
+        bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
     double gain_loss_closed_equity() const;
     bool declined_reversal_at_open(const Bar&) const;
     bool schedule_margin_call_path(const Bar&, const NativeDecisionContext&);
@@ -3059,6 +3059,9 @@ private:
     NativeDecisionContext coof_context_{};
     Bar coof_script_bar_{};
     bool coof_script_bar_valid_ = false;
+    bool close_first_from_close_all_ = false;
+    bool non_pooc_close_exit_cancelled_ = false;
+    std::uint32_t non_pooc_cancel_flip_entry_seq_ = 0;
     // The per-script-bar POOC close basis was a log no
     // decision reads (the first basis each bar); v4 keeps the last bar key,
     // the count and a running digest of the first basis of each new bar.
@@ -3133,6 +3136,7 @@ private:
     // the constant it folds into the broker-state hash.
     std::int64_t pooc_close_checkpoint_deferred_ms_ = std::numeric_limits<std::int64_t>::min();
     std::int32_t signal_close_mc_event_bar_ = -1;
+    std::uint32_t close_all_close_first_entry_seq_ = 0;
     std::int64_t signal_close_mc_position_cycle_ = 0;
     std::uint64_t signal_close_mc_entry_incarnation_ = 0;
     std::uint64_t signal_close_mc_fill_seq_ = 0;
