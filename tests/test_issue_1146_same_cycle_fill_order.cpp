@@ -1,0 +1,511 @@
+// Refs #1146: same-cycle opposite-side market entry fill order under
+// process_orders_on_close = true, calc_on_order_fills = false, fixed qty 1,
+// commission 0, slippage 0. TradingView fills the long market entry before the
+// short one whatever the call order and whatever the base side.
+// Pinned values are TradingView readings (pineforge-engine#1146):
+//   - two same-bar pairs (t7, t8: trades 19-21 and 22-24),
+//   - 12 fill-cycle segments (pyramiding=3: f1-f4, fk1, fk2;
+//     pyramiding=1: h1-h4, hk1, hk2).
+// Two BOUNDARY rows (limit pair, stop pair) pin that non-market entries keep
+// their existing order ("TradingView not read; this change leaves it as it was").
+#include <pineforge/bar.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr std::int64_t kStart = 1704067200000LL;
+constexpr std::int64_t kStep = 900000LL;
+
+bool near(double a, double b) { return std::fabs(a - b) <= 1e-6; }
+
+enum class RowKind {
+    MarketPair,
+    BoundaryLimitPair,
+    BoundaryStopPair,
+};
+
+struct ExpectedTrade {
+    std::string entry_id;
+    std::string exit_id;
+    bool is_long;
+    double qty;
+};
+
+struct Row {
+    const char* row;
+    const char* tag;
+    RowKind kind;
+    int pyramiding;
+    CommissionType commission_type;
+    bool lot_is_long;
+    bool with_close;
+    bool turn_first;
+    double expected_pos;
+    std::size_t expected_lots;
+    std::vector<ExpectedTrade> expected_trades;
+};
+
+class Host final : public source::PineStrategyHost {
+public:
+    explicit Host(const Row& r) : r_(r) {
+        source::PineStrategyConfig cfg;
+        cfg.process_orders_on_close = true;
+        cfg.calc_on_order_fills = false;
+        cfg.initial_capital = 100000.0;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1.0;
+        cfg.pyramiding = r.pyramiding;
+        cfg.commission_type = static_cast<int>(r.commission_type);
+        cfg.commission_value = 0.0;
+        cfg.slippage = 0;
+        cfg.margin_long = 100.0;
+        cfg.margin_short = 100.0;
+        configure_pine_strategy(cfg);
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1.0);
+    }
+
+    void on_source_bar(const Bar&) override {
+        const int i = pine_bar_index();
+        const std::string tag(r_.tag);
+        const bool lot_long = r_.lot_is_long;
+        const bool opp_long = !lot_long;
+        if (r_.kind == RowKind::BoundaryLimitPair) {
+            if (i == 2) {
+                pos_before = live_position_size();
+                strategy_entry(tag + "-short", false, 200.0, kNaN, 1.0);
+                strategy_entry(tag + "-long", true, 205.0, kNaN, 1.0);
+            } else if (i == 3) {
+                pos_after = live_position_size();
+                lots_after = physical_position().lot_count;
+                strategy_close_all();
+            } else if (i == 4) {
+                strategy_cancel_all();
+                pos_final = live_position_size();
+                lots_final = physical_position().lot_count;
+            }
+            return;
+        }
+        if (r_.kind == RowKind::BoundaryStopPair) {
+            if (i == 2) {
+                pos_before = live_position_size();
+                strategy_entry(tag + "-short", false, kNaN, 199.75, 1.0);
+                strategy_entry(tag + "-long", true, kNaN, 200.25, 1.0);
+            } else if (i == 3) {
+                pos_after = live_position_size();
+                lots_after = physical_position().lot_count;
+                strategy_close_all();
+            } else if (i == 4) {
+                strategy_cancel_all();
+                pos_final = live_position_size();
+                lots_final = physical_position().lot_count;
+            }
+            return;
+        }
+        if (i == 0) {
+            strategy_entry(tag + "-base", lot_long, kNaN, kNaN, 1.0);
+        } else if (i == 2) {
+            pos_before = live_position_size();
+            if (r_.with_close) strategy_close(tag + "-base");
+            if (r_.turn_first) {
+                strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, 1.0);
+            } else {
+                strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, 1.0);
+                strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+            }
+        } else if (i == 3) {
+            pos_after = live_position_size();
+            lots_after = physical_position().lot_count;
+            strategy_close_all();
+        } else if (i == 4) {
+            strategy_cancel_all();
+            pos_final = live_position_size();
+            lots_final = physical_position().lot_count;
+        }
+    }
+
+    const Row& r_;
+    double pos_before = kNaN;
+    double pos_after = kNaN;
+    std::size_t lots_after = 0;
+    double pos_final = kNaN;
+    std::size_t lots_final = 0;
+};
+
+int run_row(const Row& r) {
+    constexpr int kBars = 6;
+    std::vector<Bar> bars;
+    bars.reserve(static_cast<std::size_t>(kBars));
+    for (int i = 0; i < kBars; ++i) {
+        const double p = r.kind == RowKind::BoundaryStopPair ? 200.0 : (200.0 + i);
+        bars.push_back({p, p + 0.5, p - 0.5, p, 1000.0, kStart + i * kStep});
+    }
+    Host host(r);
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
+
+    const double expected_before = r.kind == RowKind::MarketPair
+        ? (r.lot_is_long ? 1.0 : -1.0) : 0.0;
+    if (!host.last_error().empty() || !near(host.pos_before, expected_before)
+        || std::isnan(host.pos_after) || std::isnan(host.pos_final)) {
+        std::fprintf(
+            stderr,
+            "NOT COMPARED %s: error='%s' pos_before=%g expected=%g pos_after=%g pos_final=%g\n",
+            r.row, host.last_error().c_str(), host.pos_before, expected_before,
+            host.pos_after, host.pos_final);
+        return 2;
+    }
+
+    bool ok = near(host.pos_after, r.expected_pos)
+        && host.lots_after == r.expected_lots
+        && near(host.pos_final, 0.0)
+        && host.lots_final == 0U
+        && host.closed_trade_count() == r.expected_trades.size();
+    if (ok) {
+        for (std::size_t idx = 0; idx < r.expected_trades.size(); ++idx) {
+            const Trade got = host.get_trade(static_cast<int>(idx));
+            const ExpectedTrade& want = r.expected_trades[idx];
+            if (got.entry_id != want.entry_id || got.exit_id != want.exit_id
+                || got.is_long != want.is_long || !near(got.qty, want.qty)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    std::printf(
+        "%s %s: pos=%g (expected %g) lots=%zu (expected %zu) pos_final=%g lots_final=%zu trades=%zu (expected %zu)\n",
+        ok ? "PASS" : "FAIL", r.row, host.pos_after, r.expected_pos,
+        host.lots_after, r.expected_lots, host.pos_final, host.lots_final,
+        host.closed_trade_count(), r.expected_trades.size());
+    for (std::size_t idx = 0; idx < host.closed_trade_count(); ++idx) {
+        const Trade got = host.get_trade(static_cast<int>(idx));
+        std::printf("  got[%zu]: entry=%s exit=%s side=%s qty=%g\n", idx,
+                    got.entry_id.c_str(), got.exit_id.c_str(),
+                    got.is_long ? "long" : "short", got.qty);
+    }
+    return ok ? 0 : 1;
+}
+} // namespace
+
+int main() {
+    const std::vector<Row> rows = {
+        // TradingView reading, trades 19-21 (tag t7):
+        // long base -> bar 2 close(t7-base), entry(t7-reopen, long), entry(t7-turn, short)
+        // -> bar 3 pos=-1, lots=1, closed by strategy_close_all().
+        {
+            "t7_long_base_reopen_then_turn",
+            "t7",
+            RowKind::MarketPair,
+            3,
+            CommissionType::PERCENT,
+            true,
+            true,
+            false,
+            -1.0,
+            1U,
+            {
+                {"t7-base", "__close__t7-base", true, 1.0},
+                {"t7-reopen", "t7-turn", true, 1.0},
+                {"t7-turn", "__close__", false, 1.0},
+            },
+        },
+        // TradingView reading, trades 22-24 (tag t8):
+        // short base -> bar 2 close(t8-base), entry(t8-reopen, short), entry(t8-turn, long)
+        // -> bar 3 pos=+1, lots=1, closed by strategy_close_all().
+        {
+            "t8_short_base_turn_then_reopen",
+            "t8",
+            RowKind::MarketPair,
+            3,
+            CommissionType::PERCENT,
+            false,
+            true,
+            false,
+            1.0,
+            1U,
+            {
+                {"t8-base", "__close__t8-base", false, 1.0},
+                {"t8-turn", "t8-reopen", true, 1.0},
+                {"t8-turn", "__close__", true, 1.0},
+            },
+        },
+        // TradingView reading, tag f1, pyramiding 3:
+        // long base; bar 2 close, reopen(long), turn(short); tv_pos_bar3 = -1.
+        {
+            "f1_p3_long_base_close_reopen_turn",
+            "f1",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            true,
+            false,
+            -1.0,
+            1U,
+            {
+                {"f1-base", "__close__f1-base", true, 1.0},
+                {"f1-reopen", "f1-turn", true, 1.0},
+                {"f1-turn", "__close__", false, 1.0},
+            },
+        },
+        // TradingView reading, tag f2, pyramiding 3:
+        // long base; bar 2 close, turn(short), reopen(long); tv_pos_bar3 = +1.
+        {
+            "f2_p3_long_base_close_turn_reopen",
+            "f2",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            true,
+            true,
+            1.0,
+            1U,
+            {
+                {"f2-base", "__close__f2-base", true, 1.0},
+                {"f2-reopen", "f2-turn", true, 1.0},
+                {"f2-reopen", "__close__", true, 1.0},
+            },
+        },
+        // TradingView reading, tag f3, pyramiding 3:
+        // short base; bar 2 close, reopen(short), turn(long); tv_pos_bar3 = +1.
+        {
+            "f3_p3_short_base_close_reopen_turn",
+            "f3",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            true,
+            false,
+            1.0,
+            1U,
+            {
+                {"f3-base", "__close__f3-base", false, 1.0},
+                {"f3-turn", "f3-reopen", true, 1.0},
+                {"f3-turn", "__close__", true, 1.0},
+            },
+        },
+        // TradingView reading, tag f4, pyramiding 3:
+        // short base; bar 2 close, turn(long), reopen(short); tv_pos_bar3 = -1.
+        {
+            "f4_p3_short_base_close_turn_reopen",
+            "f4",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            true,
+            true,
+            -1.0,
+            1U,
+            {
+                {"f4-base", "__close__f4-base", false, 1.0},
+                {"f4-turn", "f4-reopen", true, 1.0},
+                {"f4-reopen", "__close__", false, 1.0},
+            },
+        },
+        // TradingView reading, tag fk1, pyramiding 3:
+        // long base; bar 2 reopen(long), turn(short) (no close); tv_pos_bar3 = -1.
+        {
+            "fk1_p3_long_base_no_close_reopen_turn",
+            "fk1",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            false,
+            false,
+            -1.0,
+            1U,
+            {
+                {"fk1-base", "fk1-turn", true, 1.0},
+                {"fk1-reopen", "fk1-turn", true, 1.0},
+                {"fk1-turn", "__close__", false, 1.0},
+            },
+        },
+        // TradingView reading, tag fk2, pyramiding 3:
+        // short base; bar 2 reopen(short), turn(long) (no close); tv_pos_bar3 = +1.
+        // Same position as engine main (+1), different attribution (turn closed by reopen).
+        {
+            "fk2_p3_short_base_no_close_reopen_turn",
+            "fk2",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"fk2-base", "fk2-turn", false, 1.0},
+                {"fk2-turn", "fk2-reopen", true, 1.0},
+                {"fk2-turn", "__close__", true, 1.0},
+            },
+        },
+        // TradingView reading, tag h1, pyramiding 1:
+        // long base; bar 2 close, reopen(long), turn(short); tv_pos_bar3 = -1.
+        {
+            "h1_p1_long_base_close_reopen_turn",
+            "h1",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            true,
+            false,
+            -1.0,
+            1U,
+            {
+                {"h1-base", "__close__h1-base", true, 1.0},
+                {"h1-reopen", "h1-turn", true, 1.0},
+                {"h1-turn", "__close__", false, 1.0},
+            },
+        },
+        // TradingView reading, tag h2, pyramiding 1:
+        // long base; bar 2 close, turn(short), reopen(long); tv_pos_bar3 = +1.
+        {
+            "h2_p1_long_base_close_turn_reopen",
+            "h2",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            true,
+            true,
+            1.0,
+            1U,
+            {
+                {"h2-base", "__close__h2-base", true, 1.0},
+                {"h2-reopen", "h2-turn", true, 1.0},
+                {"h2-reopen", "__close__", true, 1.0},
+            },
+        },
+        // TradingView reading, tag h3, pyramiding 1:
+        // short base; bar 2 close, reopen(short), turn(long); tv_pos_bar3 = +1.
+        {
+            "h3_p1_short_base_close_reopen_turn",
+            "h3",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            true,
+            false,
+            1.0,
+            1U,
+            {
+                {"h3-base", "__close__h3-base", false, 1.0},
+                {"h3-turn", "h3-reopen", true, 1.0},
+                {"h3-turn", "__close__", true, 1.0},
+            },
+        },
+        // TradingView reading, tag h4, pyramiding 1:
+        // short base; bar 2 close, turn(long), reopen(short); tv_pos_bar3 = -1.
+        {
+            "h4_p1_short_base_close_turn_reopen",
+            "h4",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            true,
+            true,
+            -1.0,
+            1U,
+            {
+                {"h4-base", "__close__h4-base", false, 1.0},
+                {"h4-turn", "h4-reopen", true, 1.0},
+                {"h4-reopen", "__close__", false, 1.0},
+            },
+        },
+        // TradingView reading, tag hk1, pyramiding 1:
+        // long base; bar 2 reopen(long), turn(short) (no close); tv_pos_bar3 = -1.
+        {
+            "hk1_p1_long_base_no_close_reopen_turn",
+            "hk1",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            false,
+            false,
+            -1.0,
+            1U,
+            {
+                {"hk1-base", "hk1-turn", true, 1.0},
+                {"hk1-turn", "__close__", false, 1.0},
+            },
+        },
+        // TradingView reading, tag hk2, pyramiding 1:
+        // short base; bar 2 reopen(short), turn(long) (no close); tv_pos_bar3 = +1.
+        {
+            "hk2_p1_short_base_no_close_reopen_turn",
+            "hk2",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"hk2-base", "hk2-turn", false, 1.0},
+                {"hk2-turn", "__close__", true, 1.0},
+            },
+        },
+        // BOUNDARY (TradingView not read; this change leaves it as it was):
+        // opposite-side limit pair keeps existing order (short limit first).
+        {
+            "boundary_limit_pair_keeps_existing_order",
+            "bl",
+            RowKind::BoundaryLimitPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            0.0,
+            0U,
+            {
+                {"bl-short", "bl-long", false, 1.0},
+            },
+        },
+        // BOUNDARY (TradingView not read; this change leaves it as it was):
+        // opposite-side stop pair keeps existing order (short stop first on O->L->H->C).
+        {
+            "boundary_stop_pair_keeps_existing_order",
+            "bs",
+            RowKind::BoundaryStopPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            0.0,
+            0U,
+            {
+                {"bs-short", "bs-long", false, 1.0},
+            },
+        },
+    };
+    int status = 0;
+    for (const auto& r : rows) {
+        const int rc = run_row(r);
+        if (rc > status) status = rc;
+    }
+    return status;
+}
