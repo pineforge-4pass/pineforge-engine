@@ -41,6 +41,7 @@ enum class Shape {
     SecondLotByOrderDefaultQty,
     SecondLotByOrderDefaultQtyAlt,
     PoocAndCoof,
+    PoocAndCoofRecalc,
     NextOpenCancelFlag,
     NextOpenCancelBeforeClose,
     PoocCancelFlagPyr2,
@@ -119,7 +120,8 @@ public:
             || c.shape == Shape::SecondLotByOrderDefaultQtyAlt) {
             cfg.pyramiding = 0;
         }
-        if (c.shape == Shape::PoocAndCoof) cfg.calc_on_order_fills = true;
+        if (c.shape == Shape::PoocAndCoof || c.shape == Shape::PoocAndCoofRecalc)
+            cfg.calc_on_order_fills = true;
         if (c.shape == Shape::PercentOfEquitySizing
             || c.shape == Shape::PoeDefaultExplicitFixedEntry) {
             cfg.initial_capital = 10000.0;
@@ -155,6 +157,10 @@ public:
                     || c_.shape == Shape::SecondLotByOrderDefaultQty
                     || c_.shape == Shape::SecondLotByOrderDefaultQtyAlt) {
                     strategy_order(tag + "-extra", lot_long, 1.0);
+                } else if (c_.shape == Shape::PoocAndCoofRecalc) {
+                    // Rests past bar 1 close (199.0 long / 201.0 short) and fills
+                    // at bar 2 open (198.0 / 202.0), triggering a fill recalculation.
+                    strategy_entry(tag + "-extra", lot_long, lot_long ? 198.25 : 201.75, kNaN, 1.0);
                 } else {
                     strategy_entry(tag + "-extra", lot_long, kNaN, kNaN, 1.0);
                 }
@@ -347,6 +353,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::CloseEntriesRuleAny:
     case Shape::MagnifierCoofCloseAndReverse:
     case Shape::SecondLotByOrder:
+    case Shape::PoocAndCoofRecalc:
     case Shape::NextOpenCancelFlag:
     case Shape::NextOpenCancelBeforeClose:
     case Shape::PoocCancelFlagPyr2:
@@ -393,7 +400,8 @@ int run_case(const Case& c) {
     std::vector<Bar> bars;
     bars.reserve(static_cast<std::size_t>(n_bars));
     const double step = ((c.shape == Shape::RestedLimitTurn && !c.lot_is_long)
-                         || c.shape == Shape::SecondLotByOrderDefaultQtyAlt) ? -1.0 : 1.0;
+                         || c.shape == Shape::SecondLotByOrderDefaultQtyAlt
+                         || (c.shape == Shape::PoocAndCoofRecalc && c.lot_is_long)) ? -1.0 : 1.0;
     for (int i = 0; i < n_bars; ++i) {
         const double p = 200.0 + step * i;
         bars.push_back({p, p + 0.5, p - 0.5, p, 1000.0, kStart + i * kStep});
@@ -523,6 +531,20 @@ int main() {
          Schedule::PoocStaggered, Shape::PoocAndCoof, true, -1.0},
         {"nr-pooc-coof-m", "pooc-and-coof-short-to-long-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::PoocAndCoof, false, 1.0},
+        // scope pin: not read by TradingView; kept as today
+        // Prior engine (e500569e) ends flat (0, 2 trades) when close and opposite
+        // entry run inside a fill recalculation under process_orders_on_close:
+        // bar 2 open fill schedules recalculation (src/source/pine_scheduler_native.cpp:885-912,
+        // 999-1046), coof_recalc_active_ disables pooc_immediate_fifo so the close stays
+        // pending (src/source/pine_adapter.cpp:11794-11797), place_entry marks
+        // projection_after_close and stages the turn behind the close (:8379-8395,
+        // :9145-9196, :10114-10117), on_applied releases and executes the turn after
+        // the close fills (:27517-27645), and opposite_opening_shape returns Transact
+        // (:18725, :18786-18828).
+        {"nr-pooc-coof-recalc", "pooc-and-coof-recalc-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, true, 0.0},
+        {"nr-pooc-coof-recalc-m", "pooc-and-coof-recalc-short-to-long-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, false, 0.0},
         {"nr-cancel-flag", "next-open-cancel-flag-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, true, 0.0},
         {"nr-cancel-flag-m", "next-open-cancel-flag-short-to-long-not-read-keeps-main",
