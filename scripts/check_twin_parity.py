@@ -242,13 +242,19 @@ def _resolve_source_path(path: str, root: Path | None) -> Path | None:
     return None
 
 
-def _resolve_local_include(base_dir: Path, include_name: str) -> Path | None:
+def _resolve_local_include(
+    base_dir: Path, include_name: str, includer: str = ""
+) -> Path | None:
     inc_path = Path(include_name)
     if inc_path.is_absolute():
         return None
-    target = (base_dir / inc_path).resolve()
-    if target.parent != base_dir or not target.is_file():
+    resolved_base = base_dir.resolve()
+    target = (resolved_base / inc_path).resolve()
+    if target.parent != resolved_base:
         return None
+    if not target.is_file():
+        source = includer or str(resolved_base)
+        raise ParityError(f"missing local include in {source}: {include_name}")
     return target
 
 
@@ -271,12 +277,13 @@ def _extract_assertions_from(
     for _, kind, match in events:
         if kind == "include" and base_dir is not None:
             include_name = text[match.start(1):match.end(1)]
-            target = _resolve_local_include(base_dir, include_name)
+            target = _resolve_local_include(base_dir, include_name, path)
             if target is None or target in visited:
                 continue
             visited.add(target)
+            include_path = str(Path(path).parent / target.name)
             found.extend(_extract_assertions_from(
-                target.read_text(), path, base_dir, visited))
+                target.read_text(), include_path, base_dir, visited))
             continue
         line_start = masked.rfind("\n", 0, match.start()) + 1
         if DIRECTIVE.match(masked[line_start:match.start()]):
@@ -476,7 +483,7 @@ def validate_covering_row(root: Path, row: LedgerLiteral | RangeLedgerLiteral) -
             raise ParityError("Appendix 5 covering twin is missing: " + match["path"])
         line = int(match["line"])
         calls = extract_assertions(path.read_text(), match["path"], root=root)
-        if not any(call.line == line for call in calls):
+        if not any(call.path == match["path"] and call.line == line for call in calls):
             raise ParityError("Appendix 5 covering line has no assertion: "
                               + match.group(0).strip())
 
@@ -533,6 +540,7 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             continue
         base_path = "tests/" + name + ".cpp"
         if base_reader is not None:
+            # base_reader resolves includes in the current tree's tests/, not the recorded commit's.
             base = extract_assertions(base_reader(name), base_path, root=root)
         else:
             if manifest is None or name not in manifest:
@@ -576,7 +584,8 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             if number and row.first_line <= ordered_ranges[number - 1].last_line:
                 raise ParityError("Appendix 5 ranges overlap: " + row.location)
             available = [index for index in sorted(remaining)
-                         if row.first_line <= base[index].line <= row.last_line]
+                         if base[index].path == row.path
+                         and row.first_line <= base[index].line <= row.last_line]
             # A whole-owner range (pending_order_identity and two A36 helpers)
             # is unobservable by definition; consume it before facade matching
             # so coincidental shared numeric literals cannot turn it into a
@@ -627,7 +636,8 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             if key in used_ranges:
                 continue
             candidates = [index for index in sorted(remaining)
-                          if row.first_line <= base[index].line <= row.last_line]
+                          if base[index].path == row.path
+                          and row.first_line <= base[index].line <= row.last_line]
             if len(candidates) < row.count:
                 raise ParityError(
                     f"Appendix 5 range {row.location} requires {row.count} unmatched "
