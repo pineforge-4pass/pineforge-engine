@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -72,6 +74,74 @@ class TwinParity(unittest.TestCase):
         twin.write_text(BASE)
         with mock.patch.dict(os.environ, {"PINEFORGE_PRIVATE_FIXTURES": pin}):
             self.assertEqual(compare()["matched"], 2)
+
+    def test_pinned_family_missing_local_include_skips_without_overlay(self) -> None:
+        twin_src = (
+            '#include "missing_fixture.hpp"\n'
+            'void test() { CHECK(alpha(1)); CHECK_NEAR(beta(2), 3, 0.1); }\n'
+        )
+        root, inventory, ledger = self.fixture(twin_src, "")
+        (root / "tests/test_case.cpp").write_text(BASE)
+        for pinned_row in ("test_case_l4d", "test_case"):
+            with self.subTest(pinned_row=pinned_row):
+                (root / "tests/private_fixture_rows.txt").write_text(pinned_row + "\n")
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, {"PINEFORGE_PRIVATE_FIXTURES": ""}), \
+                        contextlib.redirect_stderr(stderr):
+                    result = checker.check_inventory(
+                        root=root, inventory=inventory, ledger=ledger,
+                        base_reader=lambda _: BASE, names=["test_case"])
+                self.assertEqual(result["skipped"], 1)
+                self.assertIn(
+                    "private fixtures not present: tests/missing_fixture.hpp "
+                    "(family test_case)",
+                    stderr.getvalue(),
+                )
+
+    def test_unpinned_family_missing_local_include_raises(self) -> None:
+        twin_src = (
+            '#include "missing_fixture.hpp"\n'
+            'void test() { CHECK(alpha(1)); CHECK_NEAR(beta(2), 3, 0.1); }\n'
+        )
+        root, inventory, ledger = self.fixture(twin_src, "")
+        (root / "tests/test_case.cpp").write_text(BASE)
+        for pin_contents in (None, "other_family_l4d\n"):
+            with self.subTest(pin_contents=pin_contents):
+                if pin_contents is not None:
+                    (root / "tests/private_fixture_rows.txt").write_text(pin_contents)
+                with mock.patch.dict(os.environ, {"PINEFORGE_PRIVATE_FIXTURES": ""}):
+                    with self.assertRaises(checker.ParityError) as caught:
+                        checker.check_inventory(
+                            root=root, inventory=inventory, ledger=ledger,
+                            base_reader=lambda _: BASE, names=["test_case"])
+                message = str(caught.exception)
+                self.assertIn("tests/test_case_l4d.cpp", message)
+                self.assertIn("missing_fixture.hpp", message)
+
+    def test_pinned_family_missing_local_include_raises_with_overlay(self) -> None:
+        twin_src = (
+            '#include "missing_fixture.hpp"\n'
+            'void test() { CHECK(alpha(1)); CHECK_NEAR(beta(2), 3, 0.1); }\n'
+        )
+        root, inventory, ledger = self.fixture(twin_src, "")
+        (root / "tests/test_case.cpp").write_text(BASE)
+        (root / "tests/private_fixture_rows.txt").write_text("test_case_l4d\n")
+        pin = "d1" * 20
+        with mock.patch.dict(os.environ, {"PINEFORGE_PRIVATE_FIXTURES": pin}):
+            with self.assertRaises(checker.ParityError) as caught:
+                checker.check_inventory(
+                    root=root, inventory=inventory, ledger=ledger,
+                    base_reader=lambda _: BASE, names=["test_case"])
+        message = str(caught.exception)
+        self.assertIn(pin, message)
+        self.assertIn("tests/missing_fixture.hpp", message)
+        (root / "tests/missing_fixture.hpp").write_text("// overlay header\n")
+        with mock.patch.dict(os.environ, {"PINEFORGE_PRIVATE_FIXTURES": pin}):
+            result = checker.check_inventory(
+                root=root, inventory=inventory, ledger=ledger,
+                base_reader=lambda _: BASE, names=["test_case"])
+        self.assertEqual(result["skipped"], 0)
+        self.assertEqual(result["matched"], 2)
 
     def test_literal_twin_and_exact_ledger_cover_base(self) -> None:
         result = self.check(
