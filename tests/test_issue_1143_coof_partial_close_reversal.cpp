@@ -147,6 +147,8 @@ int run_case(const Case& c) {
 } // namespace
 
 int main() {
+    // TradingView's book for #1143 is the two-lot pair (xc1_two_lots / xc2_two_lots);
+    // the three-lot xc1 / xc2 rows reproduce the issue's engine figure (+1 / -1 before the fix).
     const Case cases[] = {
         {"xc1", true, false, false},
         {"xc2", false, false, false},

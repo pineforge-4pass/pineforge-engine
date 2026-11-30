@@ -37,6 +37,12 @@ enum class Shape {
     PercentPartialClose,
     SingleLotExplicitQtyWithAdd,
     MagnifierCoofCloseAndReverse,
+    SecondLotByOrder,
+    PoocAndCoof,
+    NextOpenCancelFlag,
+    CloseAllReopen,
+    PercentOfEquitySizing,
+    RestedLimitTurn,
 };
 
 enum class Schedule {
@@ -103,6 +109,13 @@ public:
             break;
         }
         cfg.close_entries_rule_any = c.shape == Shape::CloseEntriesRuleAny;
+        if (c.shape == Shape::SecondLotByOrder) cfg.pyramiding = 0;
+        if (c.shape == Shape::PoocAndCoof) cfg.calc_on_order_fills = true;
+        if (c.shape == Shape::PercentOfEquitySizing) {
+            cfg.initial_capital = 10000.0;
+            cfg.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+            cfg.default_qty_value = 9.0;
+        }
         configure_pine_strategy(cfg);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -116,33 +129,50 @@ public:
         const bool lot_long = c_.lot_is_long;
         const bool opp_long = !lot_long;
         if (c_.schedule == Schedule::PoocStaggered) {
-            if (i == 0) strategy_entry(tag + "-base", lot_long, kNaN, kNaN, 1.0);
-            else if (i == 1 && c_.shape != Shape::FlattenedAndReopenedNewCycle)
-                strategy_entry(tag + "-extra", lot_long, kNaN, kNaN, 1.0);
-            else if (i == 2) {
+            if (i == 0 && !placed_base_) {
+                placed_base_ = true;
+                strategy_entry(tag + "-base", lot_long, kNaN, kNaN, 1.0);
+            } else if (i == 1 && !placed_extra_ && c_.shape != Shape::FlattenedAndReopenedNewCycle) {
+                placed_extra_ = true;
+                if (c_.shape == Shape::SecondLotByOrder) {
+                    strategy_order(tag + "-extra", lot_long, 1.0);
+                } else {
+                    strategy_entry(tag + "-extra", lot_long, kNaN, kNaN, 1.0);
+                }
+            } else if (i == 2 && !acted_) {
+                acted_ = true;
                 pos_before = live_position_size();
                 if (c_.shape == Shape::FlattenedAndReopenedNewCycle) {
                     strategy_close(tag + "-base");
                     strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, 1.0);
+                    strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                } else if (c_.shape == Shape::ExplicitQtyPartialClose) {
+                    strategy_close(tag + "-base", "", 1.0);
                     strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
                 } else {
                     if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
                     if (c_.shape != Shape::CloseOnly)
                         strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
                 }
-            } else if (i == 3) {
+            } else if (i == 3 && std::isnan(pos_after)) {
                 pos_after = live_position_size();
                 strategy_close_all();
-            } else if (i == 4) {
+            } else if (i == 4 && std::isnan(pos_final)) {
                 strategy_cancel_all();
                 pos_final = live_position_size();
             }
             return;
         }
         if (c_.schedule == Schedule::NextOpenStaggered) {
-            if (i == 0) strategy_entry(tag + "-base", lot_long);
-            else if (i == 1) strategy_entry(tag + "-extra", lot_long);
-            else if (i == 3) {
+            if (i == 0) {
+                strategy_entry(tag + "-base", lot_long);
+                if (c_.shape == Shape::NextOpenCancelFlag) {
+                    strategy_exit(tag + "-base-x", tag + "-base",
+                                  lot_long ? 250.0 : 150.0, lot_long ? 150.0 : 250.0);
+                }
+            } else if (i == 1 && c_.shape != Shape::CloseAllReopen) {
+                strategy_entry(tag + "-extra", lot_long);
+            } else if (i == 3) {
                 pos_before = live_position_size();
                 if (c_.shape == Shape::CloseAllCancelledBeforePartialClose) {
                     strategy_close_all();
@@ -157,6 +187,19 @@ public:
                     // Bar 4 opens at 204.0 with [203.5, 204.5], so 204.25 (short)
                     // and 203.75 (long) rest past the open close and fill intrabar.
                     strategy_entry(tag + "-turn", opp_long, opp_long ? 203.75 : 204.25);
+                } else if (c_.shape == Shape::NextOpenCancelFlag) {
+                    strategy_close(tag + "-base");
+                    strategy_cancel(tag + "-base-x");
+                    strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::CloseAllReopen) {
+                    strategy_close_all();
+                    strategy_entry(tag + "-reopen", lot_long);
+                    strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::RestedLimitTurn) {
+                    strategy_close(tag + "-base");
+                    // Bar 4 stays inside [203.5, 204.5] (long-first) or [195.5, 196.5]
+                    // (short-first), so the limit rests until bar 5.
+                    strategy_entry(tag + "-turn", opp_long, opp_long ? 194.75 : 205.25);
                 } else {
                     if (c_.shape != Shape::OppositeOnly) strategy_close(tag + "-base");
                     if (c_.shape != Shape::CloseOnly) strategy_entry(tag + "-turn", opp_long);
@@ -204,6 +247,9 @@ public:
     }
 
     const Case& c_;
+    bool placed_base_ = false;
+    bool placed_extra_ = false;
+    bool acted_ = false;
     double pos_before = kNaN;
     double pos_after = kNaN;
     double pos_final = kNaN;
@@ -253,9 +299,23 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
         };
     case Shape::CloseEntriesRuleAny:
     case Shape::MagnifierCoofCloseAndReverse:
+    case Shape::SecondLotByOrder:
+    case Shape::PoocAndCoof:
+    case Shape::NextOpenCancelFlag:
+    case Shape::RestedLimitTurn:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
+        };
+    case Shape::CloseAllReopen:
+        return {
+            {first, "__close__", c.lot_is_long, lot_qty},
+            {tag + "-reopen", turn, c.lot_is_long, lot_qty},
+        };
+    case Shape::PercentOfEquitySizing:
+        return {
+            {first, "__close__" + first, c.lot_is_long, 4.0},
+            {second, turn, c.lot_is_long, 4.0},
         };
     case Shape::SubLotQtyPartialClose:
         return {
@@ -284,8 +344,9 @@ int run_case(const Case& c) {
     const int n_bars = c.schedule == Schedule::PoocStaggered ? 6 : 9;
     std::vector<Bar> bars;
     bars.reserve(static_cast<std::size_t>(n_bars));
+    const double step = (c.shape == Shape::RestedLimitTurn && !c.lot_is_long) ? -1.0 : 1.0;
     for (int i = 0; i < n_bars; ++i) {
-        const double p = 200.0 + i;
+        const double p = 200.0 + step * i;
         bars.push_back({p, p + 0.5, p - 0.5, p, 1000.0, kStart + i * kStep});
     }
     Host host(c);
@@ -296,10 +357,13 @@ int run_case(const Case& c) {
         host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
     }
 
-    const double lot_qty = c.shape == Shape::SingleLotExplicitQtyWithAdd
-        ? 1.0
-        : (is_same_bar_pair(c.schedule) ? 2.0 : 1.0);
+    const double lot_qty = c.shape == Shape::PercentOfEquitySizing
+        ? 4.0
+        : (c.shape == Shape::SingleLotExplicitQtyWithAdd
+               ? 1.0
+               : (is_same_bar_pair(c.schedule) ? 2.0 : 1.0));
     const double held_lots = (c.shape == Shape::FlattenedAndReopenedNewCycle
+                              || c.shape == Shape::CloseAllReopen
                               || c.shape == Shape::PercentPartialClose
                               || c.shape == Shape::SingleLotExplicitQtyWithAdd)
         ? 1.0
@@ -376,6 +440,10 @@ int main() {
          Schedule::NextOpenStaggered, Shape::ExplicitQtyPartialClose, true, -1.0},
         {"sc-close-first-m", "next-open-explicit-qty-partial-close-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::ExplicitQtyPartialClose, false, 1.0},
+        {"sc-close-first-pooc", "pooc-explicit-qty-partial-close-follows-tradingview",
+         Schedule::PoocStaggered, Shape::ExplicitQtyPartialClose, true, -1.0},
+        {"sc-close-first-pooc-m", "pooc-explicit-qty-partial-close-short-to-long-follows-tradingview",
+         Schedule::PoocStaggered, Shape::ExplicitQtyPartialClose, false, 1.0},
         {"sc-market-only", "next-open-limit-opposite-entry-after-partial-close-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::LimitOppositeAfterPartialClose, true, -1.0},
         {"sc-market-only-m", "next-open-limit-opposite-entry-after-partial-close-short-to-long-follows-tradingview",
@@ -384,7 +452,7 @@ int main() {
          Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, true, -1.0},
         {"sc-same-cycle-m", "pooc-flattened-and-reopened-new-cycle-short-to-long-follows-tradingview",
          Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, false, 1.0},
-        // Not read on TradingView; kept as today.
+        // scope pin: not read by TradingView; kept as today
         {"nr-any", "close-entries-rule-any-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::CloseEntriesRuleAny, true, 0.0},
         {"nr-subqty", "partial-close-by-qty-not-read-keeps-main",
@@ -395,6 +463,31 @@ int main() {
          Schedule::NextOpenSameBarPairCoof, Shape::SingleLotExplicitQtyWithAdd, true, -1.0},
         {"nr-mag-coof", "magnifier-coof-not-read-keeps-main",
          Schedule::NextOpenSameBarPairCoof, Shape::MagnifierCoofCloseAndReverse, true, 0.0},
+        // scope pin: not read by TradingView; kept as today
+        {"nr-order-lot", "second-lot-by-order-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::SecondLotByOrder, true, 0.0},
+        {"nr-order-lot-m", "second-lot-by-order-short-to-long-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::SecondLotByOrder, false, 0.0},
+        {"nr-pooc-coof", "pooc-and-coof-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::PoocAndCoof, true, 0.0},
+        {"nr-pooc-coof-m", "pooc-and-coof-short-to-long-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::PoocAndCoof, false, 0.0},
+        {"nr-cancel-flag", "next-open-cancel-flag-not-read-keeps-main",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, true, 0.0},
+        {"nr-cancel-flag-m", "next-open-cancel-flag-short-to-long-not-read-keeps-main",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, false, 0.0},
+        {"nr-close-all", "close-all-reopen-not-read-keeps-main",
+         Schedule::NextOpenStaggered, Shape::CloseAllReopen, true, 0.0},
+        {"nr-close-all-m", "close-all-reopen-short-to-long-not-read-keeps-main",
+         Schedule::NextOpenStaggered, Shape::CloseAllReopen, false, 0.0},
+        {"nr-poe", "percent-of-equity-not-read-keeps-main",
+         Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, true, 0.0},
+        {"nr-poe-m", "percent-of-equity-short-to-long-not-read-keeps-main",
+         Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, false, 0.0},
+        {"nr-rested-limit", "rested-limit-turn-not-read-keeps-main",
+         Schedule::NextOpenStaggered, Shape::RestedLimitTurn, true, 0.0},
+        {"nr-rested-limit-m", "rested-limit-turn-short-to-long-not-read-keeps-main",
+         Schedule::NextOpenStaggered, Shape::RestedLimitTurn, false, 0.0},
     };
     int status = 0;
     for (const auto& c : cases) {
