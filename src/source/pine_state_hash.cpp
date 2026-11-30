@@ -929,7 +929,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     fold_admission_events();
     f.u(admission_journal.sequence_frontier());
     f.u(admission_events_folded_); f.u(admission_events_digest_);
-    if (whole_lot_qty_close_side_ != 0) {
+    if (config_.calc_on_order_fills && whole_lot_qty_close_side_ != 0) {
         f.s("pineforge-whole-lot-qty-close-side/v1");
         f.i(whole_lot_qty_close_side_);
     }

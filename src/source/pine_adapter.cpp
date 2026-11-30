@@ -31647,6 +31647,7 @@ bool PineExecutionAdapter::same_point_two_leg_book(
 // batch of frozen transactions, which is what the tapes measure, widened by
 // same_point_pair_scope() to the configurations lane W6B-ENG-PAIRS measured.
 void PineExecutionAdapter::order_same_point_entries() {
+    if (!config_.calc_on_order_fills) whole_lot_qty_close_side_ = 0;
     if (!has_live_family(PineOrderFamily::Entry) || !host_ || live_handles_.size() < 2 || !same_point_pair_scope()) return;
     auto& host = require_host();
     if (detail::run_position(host).signed_units != 0.0) return;
