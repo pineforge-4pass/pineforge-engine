@@ -450,6 +450,18 @@ double directional_tick(double value, double tick, bool upward,
     return (upward ? std::ceil(scaled - 1e-9) : std::floor(scaled + 1e-9)) * tick;
 }
 
+// Where both a tick distance and a price level name the same exit leg, keep
+// whichever level the price reaches first from the entry:
+// - take-profit (is_stop == false): min for long, max for short;
+// - stop-loss   (is_stop == true):  max for long, min for short.
+// When only one operand is finite, std::fmin / std::fmax returns that one.
+double nearer_exit_level(double tick_level, double priced_level,
+                         bool is_long, bool is_stop) noexcept {
+    const bool take_lower = is_long ? !is_stop : is_stop;
+    return take_lower ? std::fmin(tick_level, priced_level)
+                      : std::fmax(tick_level, priced_level);
+}
+
 // ab9714be engine.hpp:1160-1180 and pine_policy_members.cpp:45-53:
 // round the raw bar print before applying the side's slippage.
 double source_bar_fill_price(double raw, double tick, int slippage, bool is_buy) {
@@ -12981,19 +12993,25 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     }
     if (known_parent_level && finite_positive(entry_price) && finite_positive(tick)) {
         const bool long_side = physical.signed_units != 0.0 ? physical.signed_units > 0.0 : parent_long;
-        if (!finite_positive(limit_price) && finite_positive(profit_ticks)) {
-            limit_price = entry_price + (long_side ? 1.0 : -1.0) * profit_ticks * tick;
-            if (!std::isfinite(limit_price)) {
+        if (!materializing_relative_ && finite_positive(profit_ticks)) {
+            const double tick_limit = entry_price + (long_side ? 1.0 : -1.0) * profit_ticks * tick;
+            if (!std::isfinite(tick_limit)) {
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             }
+            limit_price = finite_positive(limit_price)
+                ? nearer_exit_level(tick_limit, limit_price, long_side, false)
+                : tick_limit;
         }
-        if (!finite_positive(stop_price) && finite_positive(loss_ticks)) {
-            stop_price = entry_price - (long_side ? 1.0 : -1.0) * loss_ticks * tick;
-            if (!std::isfinite(stop_price)) {
+        if (!materializing_relative_ && finite_positive(loss_ticks)) {
+            const double tick_stop = entry_price - (long_side ? 1.0 : -1.0) * loss_ticks * tick;
+            if (!std::isfinite(tick_stop)) {
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             }
+            stop_price = finite_positive(stop_price)
+                ? nearer_exit_level(tick_stop, stop_price, long_side, true)
+                : tick_stop;
         }
         if (std::isfinite(source_trail_points)) {
             const double trail_ticks = source_trail_points_ticks(
@@ -16277,11 +16295,11 @@ PineExecutionAdapter::materialize_relative_exits(
         // keep the level reached first from the entry.
         if (market_fill && value.has_priced_limit) {
             const double price = standing_exit_price(value, PineOrderFamily::ExitLimit);
-            limit = opening.is_long ? std::fmin(limit, price) : std::fmax(limit, price);
+            limit = nearer_exit_level(limit, price, opening.is_long, false);
         }
         if (market_fill && value.has_priced_stop) {
             const double price = standing_exit_price(value, PineOrderFamily::ExitStop);
-            stop = opening.is_long ? std::fmax(stop, price) : std::fmin(stop, price);
+            stop = nearer_exit_level(stop, price, opening.is_long, true);
         }
         // An omitted trail_offset is a one-shot activation leg in Pine.  Do
         // not synthesize a trailing distance from trail_points here; an
