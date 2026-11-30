@@ -170,6 +170,7 @@ inline void fold(Fold& f, const no::Trigger& trigger) {
     if (const auto* limit = std::get_if<no::Limit>(&trigger)) {
         f.d(limit->price);
         f.b(limit->fill_through);
+        f.b(limit->ignore_penetration);
     }
     if (const auto* stop = std::get_if<no::Stop>(&trigger)) f.d(stop->price);
     if (const auto* stop_limit = std::get_if<no::StopLimit>(&trigger)) {

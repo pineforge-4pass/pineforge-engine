@@ -8,17 +8,38 @@
  * NDEBUG-PROOF: every assertion uses the returning CHECK macro.
  */
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
+#include <string>
 #include <vector>
+#include <unistd.h>
 
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#ifdef PINEFORGE_HAS_LIMIT_FILL_PENETRATION_V1
+#include <pineforge/detail/scratch_store.hpp>
+#include <pineforge/run_failure.hpp>
+#include <pineforge/source/exit_payload_readback.hpp>
+#include <pineforge/source/pine_adapter.hpp>
+#include "../src/native_journal_codec.hpp"
+#include "../src/source/exit_scratch_versions_production.hpp"
+
+namespace pineforge::source::detail {
+pineforge::detail::ScratchStatus freeze_request(
+    ExitScratchContext& context, std::uint64_t scope,
+    const native_order::Request& value, pineforge::detail::ScratchHandle& version);
+pineforge::detail::ScratchKeyOrder exit_payload_key_order() noexcept;
+}  // namespace pineforge::source::detail
+#endif
 
 using namespace pineforge;
 
@@ -1132,6 +1153,10 @@ void test_boundary_open_at_exact_limit() {
 
 class OmittedOffsetTrailExitProbe : public pineforge::source::PineStrategyHost {
 public:
+    std::uint64_t seen_ordinal_ = 0;
+    std::vector<native_order::MatchRejectReason> exit_reject_reasons_;
+    std::vector<native_order::CancelReason> exit_cancel_reasons_;
+
     explicit OmittedOffsetTrailExitProbe(int n_ticks) {
         pineforge::source::PineStrategyConfig cfg;
         cfg.initial_capital = 1'000'000.0;
@@ -1145,7 +1170,23 @@ public:
         set_syminfo_metadata("backtest_fill_limits_assumption",
                              static_cast<double>(n_ticks));
     }
+    void poll_exit_terminals() {
+        for (const auto& row : native_events(seen_ordinal_)) {
+            seen_ordinal_ = std::max(seen_ordinal_, row.ordinal);
+            if (!row.command) continue;
+            if (const auto* rejected = std::get_if<native_order::MatchRejectedEvent>(&*row.command)) {
+                if (rejected->definition && rejected->definition->request.label == "X") {
+                    exit_reject_reasons_.push_back(rejected->reason);
+                }
+            } else if (const auto* cancelled = std::get_if<native_order::CancelledEvent>(&*row.command)) {
+                if (cancelled->definition && cancelled->definition->request.label == "X") {
+                    exit_cancel_reasons_.push_back(cancelled->reason);
+                }
+            }
+        }
+    }
     void on_source_bar(const Bar&) override {
+        poll_exit_terminals();
         if (bar_index_ == 0 && position_side_ == PositionSide::FLAT) {
             strategy_entry("S", false, kNaN, kNaN, 1.0);
         } else if (bar_index_ == 1 && position_side_ == PositionSide::SHORT) {
@@ -1182,6 +1223,16 @@ void test_d1_non_entry_limit_keeps_price_protection() {
     CHECK(near(n0.live_position_size(), -1.0));
     CHECK(n1.trade_count() == n0.trade_count());
     CHECK(near(n1.live_position_size(), n0.live_position_size()));
+    // D9: assert the exit's terminal reason directly (not only zero trades):
+    // Bar 2 open 99.89 + slippage 2 -> directional_tick(99.905 - 1 ULP) = 99.91 > limit,
+    // so consume_matched_request terminates "X" with MatchRejectReason::InvalidTerms.
+    CHECK(n0.exit_cancel_reasons_.empty());
+    CHECK(n1.exit_cancel_reasons_.empty());
+    CHECK(n0.exit_reject_reasons_.size() == 1u);
+    if (n0.exit_reject_reasons_.size() == 1u) {
+        CHECK(n0.exit_reject_reasons_[0] == native_order::MatchRejectReason::InvalidTerms);
+    }
+    CHECK(n1.exit_reject_reasons_ == n0.exit_reject_reasons_);
 
     // Bare kernel companion: N = 1, slippage = 2, buy limit at L = 99.90 with
     // ignore_penetration = true (fill_through = false), bar 1 opens 1 tick
@@ -1222,6 +1273,353 @@ void test_d1_non_entry_limit_keeps_price_protection() {
         CHECK(near(pos.average_price, 99.91));
     }
 }
+
+class PerEntryTieProbe : public pineforge::source::PineStrategyHost {
+public:
+    bool two_open_longs_;
+    PerEntryTieProbe(int n_ticks, int pyramiding, bool two_open_longs)
+        : two_open_longs_(two_open_longs) {
+        pineforge::source::PineStrategyConfig cfg;
+        cfg.initial_capital = 1'000'000.0;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1.0;
+        cfg.commission_value = 0.0;
+        cfg.slippage = 0;
+        cfg.pyramiding = pyramiding;
+        configure_pine_strategy(cfg);
+        syminfo_mintick_ = kTick;
+        set_syminfo_metadata("backtest_fill_limits_assumption",
+                             static_cast<double>(n_ticks));
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("E1", true, kNaN, kNaN, 1.0);
+        } else if (!two_open_longs_ && bar_index_ == 1 && position_side_ == PositionSide::LONG) {
+            // Global relative exit (profit = 100 ticks -> 101.00, loss = 200 ticks -> 98.00)
+            // followed by a later buy-stop add so order_per_entry_point_ties() reorders
+            // and round-trips the live profit leg through exit_scratch_versions_production.
+            strategy_exit("X", "", kNaN, kNaN, kNaN, kNaN, kNaN, 100.0, "", kNaN, "",
+                          100.0, 200.0);
+            strategy_entry("E2", true, kNaN, 105.00, 1.0);
+        } else if (two_open_longs_ && bar_index_ == 1) {
+            strategy_entry("E2", true, kNaN, kNaN, 1.0);
+        } else if (two_open_longs_ && bar_index_ == 2 && position_side_ == PositionSide::LONG) {
+            strategy_exit("X", "", kNaN, kNaN, kNaN, kNaN, kNaN, 100.0, "", kNaN, "",
+                          100.0, 200.0);
+            strategy_entry("E3", true, kNaN, 105.00, 1.0);
+        }
+    }
+};
+
+void test_d6_ignore_penetration_round_trip() {
+    std::printf("test_d6_ignore_penetration_round_trip (D6)\n");
+    // 1a. N = 1, pyramiding 2: long E1 + global strategy.exit(profit=100, loss=200)
+    // + later buy-stop add E2; bar 2 touches 101.00 (k = 0 < N = 1).
+    // Expected values = main (N = 0): profit leg touch-fills on bar 2 at 101.00.
+    {
+        const std::vector<Bar> bars = {
+            mk_bar(0, 100.00, 100.05,  99.95, 100.00),
+            mk_bar(1, 100.00, 100.05,  99.95, 100.00),
+            mk_bar(2, 100.00, 101.00,  99.95, 100.00),
+            mk_bar(3, 100.00, 100.05,  99.95, 100.00),
+        };
+        PerEntryTieProbe main_n0(0, 2, false);
+        main_n0.run(bars.data(), static_cast<int>(bars.size()));
+        PerEntryTieProbe fix_n1(1, 2, false);
+        fix_n1.run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(main_n0.last_run_status() == 0);
+        CHECK(fix_n1.last_run_status() == 0);
+        CHECK(main_n0.trade_count() == 1);
+        CHECK(fix_n1.trade_count() == 1);
+        if (main_n0.trade_count() == 1 && fix_n1.trade_count() == 1) {
+            CHECK(main_n0.get_trade(0).exit_bar_index == 2);
+            CHECK(near(main_n0.get_trade(0).exit_price, 101.00));
+            CHECK(fix_n1.get_trade(0).exit_bar_index == main_n0.get_trade(0).exit_bar_index);
+            CHECK(near(fix_n1.get_trade(0).exit_price, main_n0.get_trade(0).exit_price));
+        }
+        CHECK(near(main_n0.live_position_size(), 0.0));
+        CHECK(near(fix_n1.live_position_size(), main_n0.live_position_size()));
+    }
+    // 1b. N = 1, pyramiding 3: two open longs (E1 @ 100.00, E2 @ 100.50) + global
+    // strategy.exit(profit=100, loss=200) creating per-entry legs + later buy-stop
+    // add E3; bar 3 touches E1's profit leg 101.00 (k = 0 < N = 1).
+    // Expected values = main (N = 0): E1 profit leg touch-fills on bar 3 at 101.00.
+    {
+        const std::vector<Bar> bars = {
+            mk_bar(0, 100.00, 100.05,  99.95, 100.00),
+            mk_bar(1, 100.00, 100.05,  99.95, 100.00),
+            mk_bar(2, 100.50, 100.55, 100.45, 100.50),
+            mk_bar(3, 100.50, 101.00, 100.45, 100.50),
+            mk_bar(4, 100.50, 100.55, 100.45, 100.50),
+        };
+        PerEntryTieProbe main_n0(0, 3, true);
+        main_n0.run(bars.data(), static_cast<int>(bars.size()));
+        PerEntryTieProbe fix_n1(1, 3, true);
+        fix_n1.run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(main_n0.last_run_status() == 0);
+        CHECK(fix_n1.last_run_status() == 0);
+        CHECK(main_n0.trade_count() == 1);
+        CHECK(fix_n1.trade_count() == 1);
+        if (main_n0.trade_count() == 1 && fix_n1.trade_count() == 1) {
+            CHECK(main_n0.get_trade(0).exit_bar_index == 3);
+            CHECK(near(main_n0.get_trade(0).exit_price, 101.00));
+            CHECK(fix_n1.get_trade(0).exit_bar_index == main_n0.get_trade(0).exit_bar_index);
+            CHECK(near(fix_n1.get_trade(0).exit_price, main_n0.get_trade(0).exit_price));
+        }
+        CHECK(near(main_n0.live_position_size(), 1.0));
+        CHECK(near(fix_n1.live_position_size(), main_n0.live_position_size()));
+    }
+    // 2. exit_payload_codec.inc: freeze_request must emit Limit::ignore_penetration.
+    {
+        using pineforge::detail::CommandScratchStore;
+        using pineforge::detail::FixedMemoryScratchBacking;
+        using pineforge::detail::PayloadType;
+        using pineforge::detail::ScratchField;
+        using pineforge::detail::ScratchHandle;
+        using pineforge::detail::ScratchOpenMode;
+        using pineforge::detail::ScratchRecordInfo;
+        using pineforge::detail::ScratchSpanSource;
+        using pineforge::detail::ScratchStatus;
+
+        const auto decode_le64 = [](const std::byte* p) -> std::uint64_t {
+            std::uint64_t w = 0;
+            for (unsigned i = 0; i < 8u; ++i) {
+                w |= static_cast<std::uint64_t>(std::to_integer<unsigned char>(p[i])) << (i * 8u);
+            }
+            return w;
+        };
+        std::vector<std::byte> storage(1024u * 1024u);
+        FixedMemoryScratchBacking backing({storage.data(), storage.size()}, 512u);
+        CommandScratchStore store(
+            {4u, 512u, 1u, 1u, pineforge::source::detail::exit_payload_key_order(),
+             ScratchOpenMode::create_empty},
+            &backing);
+        CHECK(store.status() == ScratchStatus::ok);
+        pineforge::source::detail::ExitScratchContext ctx{store, {"d6-payload", 1}};
+
+        for (bool flag : {true, false}) {
+            const std::uint64_t scope = flag ? 1u : 2u;
+            native_order::Request req;
+            req.intent = native_order::Transact{-1.0};
+            req.label = "X";
+            req.trigger = native_order::Limit{101.00, false, flag};
+            ScratchHandle version = 0;
+            CHECK(pineforge::source::detail::freeze_request(ctx, scope, req, version)
+                  == ScratchStatus::ok);
+
+            ScratchRecordInfo root_info{};
+            CHECK(store.point(version, root_info) == ScratchStatus::ok);
+            CHECK(root_info.value_bytes == 24u);
+            std::array<std::byte, 24> root_bytes{};
+            CHECK(store.read(version, ScratchField::value, 0,
+                             {root_bytes.data(), root_bytes.size()}) == ScratchStatus::ok);
+            const std::uint64_t field_count = decode_le64(root_bytes.data() + 16);
+            CHECK(field_count > 0u);
+
+            const std::array<std::uint64_t, 4> first_probe_words{
+                scope, pineforge::detail::payload_field_kind, 0u, 0u};
+            ScratchSpanSource first_probe(
+                {reinterpret_cast<const std::byte*>(first_probe_words.data()),
+                 sizeof(first_probe_words)});
+            ScratchHandle first_handle = 0;
+            CHECK(store.lower_bound(first_probe, first_handle) == ScratchStatus::ok);
+            std::array<std::uint64_t, 4> first_key{};
+            CHECK(store.read(first_handle, ScratchField::key, 0,
+                             {reinterpret_cast<std::byte*>(first_key.data()),
+                              sizeof(first_key)}) == ScratchStatus::ok);
+            CHECK(first_key[0] == scope
+                  && first_key[1] == pineforge::detail::payload_field_kind);
+            const std::uint64_t field_ver = first_key[2];
+
+            bool found_ignore = false;
+            std::uint64_t ignore_word = 2u;
+            for (std::uint64_t i = 0; i < field_count; ++i) {
+                const std::array<std::uint64_t, 4> key_words{
+                    scope, pineforge::detail::payload_field_kind, field_ver, i};
+                ScratchSpanSource probe(
+                    {reinterpret_cast<const std::byte*>(key_words.data()), sizeof(key_words)});
+                ScratchHandle h = 0;
+                if (store.lower_bound(probe, h) != ScratchStatus::ok) break;
+                ScratchRecordInfo info{};
+                if (store.point(h, info) != ScratchStatus::ok || info.value_bytes < 16u) continue;
+                std::vector<std::byte> raw(static_cast<std::size_t>(info.value_bytes));
+                if (store.read(h, ScratchField::value, 0, {raw.data(), raw.size()})
+                    != ScratchStatus::ok) {
+                    continue;
+                }
+                const std::uint64_t type = decode_le64(raw.data());
+                const std::uint64_t name_len = decode_le64(raw.data() + 8);
+                if (16u + name_len > raw.size()) continue;
+                const std::string name(reinterpret_cast<const char*>(raw.data() + 16),
+                                       static_cast<std::size_t>(name_len));
+                if (name == "ignore_penetration") {
+                    CHECK(type == static_cast<std::uint64_t>(PayloadType::boolean));
+                    CHECK(raw.size() == 16u + static_cast<std::size_t>(name_len) + 8u);
+                    if (raw.size() == 16u + static_cast<std::size_t>(name_len) + 8u) {
+                        ignore_word = decode_le64(raw.data() + 16 + name_len);
+                    }
+                    found_ignore = true;
+                }
+            }
+            CHECK(found_ignore);
+            CHECK(ignore_word == (flag ? 1u : 0u));
+        }
+    }
+    // 3. native_journal_codec.cpp: encode/decode must preserve Limit::ignore_penetration.
+    {
+        std::array<std::byte, 512> page{};
+        for (bool flag : {true, false}) {
+            native_order::Request req;
+            req.intent = native_order::Transact{-1.0};
+            req.label = "X";
+            req.trigger = native_order::Limit{101.00, false, flag};
+            const native_order::CommandEvent original{native_order::RejectedEvent{
+                1u, req, native_order::RequestRejectReason::InvalidTrigger,
+                native_order::CommandSurface::General}};
+            auto encoded = native_order::encode_journal_record(original);
+            native_order::CommandEvent decoded;
+            CHECK(native_order::decode_journal_record(
+                      encoded, {page.data(), page.size()}, decoded)
+                  == pineforge::detail::ScratchStatus::ok);
+            const auto* rej = std::get_if<native_order::RejectedEvent>(&decoded);
+            CHECK(rej != nullptr);
+            if (rej) {
+                const auto* lim = std::get_if<native_order::Limit>(&rej->request.trigger);
+                CHECK(lim != nullptr);
+                if (lim) {
+                    CHECK(near(lim->price, 101.00));
+                    CHECK(!lim->fill_through);
+                    CHECK(lim->ignore_penetration == flag);
+                }
+            }
+        }
+    }
+}
+
+template<class Fn>
+std::string capture_stderr(Fn&& fn) {
+    std::fflush(stderr);
+    int fds[2] = {-1, -1};
+    if (::pipe(fds) != 0) return {};
+    const int saved = ::dup(STDERR_FILENO);
+    if (saved < 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return {};
+    }
+    ::dup2(fds[1], STDERR_FILENO);
+    ::close(fds[1]);
+    try {
+        fn();
+    } catch (...) {
+        std::fflush(stderr);
+        ::dup2(saved, STDERR_FILENO);
+        ::close(saved);
+        ::close(fds[0]);
+        throw;
+    }
+    std::fflush(stderr);
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    std::string out;
+    char buf[512];
+    for (;;) {
+        const ssize_t n = ::read(fds[0], buf, sizeof(buf));
+        if (n <= 0) break;
+        out.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fds[0]);
+    return out;
+}
+
+std::size_t count_occurrences(const std::string& haystack, const std::string& needle) {
+    if (needle.empty()) return 0u;
+    std::size_t count = 0u;
+    std::size_t pos = 0u;
+    while ((pos = haystack.find(needle, pos)) != std::string::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    return count;
+}
+
+class TwoOffGridEntryLimitsProbe : public pineforge::source::PineStrategyHost {
+public:
+    explicit TwoOffGridEntryLimitsProbe(int n_ticks) {
+        pineforge::source::PineStrategyConfig cfg;
+        cfg.initial_capital = 1'000'000.0;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1.0;
+        cfg.commission_value = 0.0;
+        cfg.slippage = 0;
+        cfg.pyramiding = 2;
+        configure_pine_strategy(cfg);
+        syminfo_mintick_ = kTick;
+        set_syminfo_metadata("backtest_fill_limits_assumption",
+                             static_cast<double>(n_ticks));
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("OG1", true, 2357.296, kNaN, 1.0);
+            strategy_entry("OG2", true, 2357.286, kNaN, 1.0);
+        }
+        if (bar_index_ == 2 && position_side_ != PositionSide::FLAT) {
+            strategy_close_all();
+        }
+    }
+};
+
+void test_d7_off_grid_entry_limit_warns_once_per_run() {
+    std::printf("test_d7_off_grid_entry_limit_warns_once_per_run (D7)\n");
+    const std::vector<Bar> bars = {
+        away_bar(0, 2359.00),
+        mk_bar(1, 2359.00, 2359.10, 2357.276, 2359.00),
+        away_bar(2, 2359.00),
+        away_bar(3, 2359.00),
+    };
+    const std::string expected =
+        "pineforge: warning: backtest_fill_limits_assumption=1 ignored for "
+        "off-grid strategy.entry limit (using touch fill)";
+    // Run 1 with two off-grid entry limits at N = 1: emits warning exactly once.
+    {
+        TwoOffGridEntryLimitsProbe host(1);
+        const std::string err = capture_stderr([&] {
+            host.run(bars.data(), static_cast<int>(bars.size()));
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 2);
+        CHECK(count_occurrences(err, expected) == 1u);
+    }
+    // Run 2 on a fresh host: mask resets per run, so warning is emitted once again.
+    {
+        TwoOffGridEntryLimitsProbe host(1);
+        const std::string err = capture_stderr([&] {
+            host.run(bars.data(), static_cast<int>(bars.size()));
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 2);
+        CHECK(count_occurrences(err, expected) == 1u);
+    }
+    // Control at N = 0: no off-grid penetration warning.
+    {
+        TwoOffGridEntryLimitsProbe host(0);
+        const std::string err = capture_stderr([&] {
+            host.run(bars.data(), static_cast<int>(bars.size()));
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 2);
+        CHECK(count_occurrences(err, "off-grid strategy.entry limit") == 0u);
+    }
+    // Control on-grid entry limit at N = 1: no off-grid warning.
+    {
+        LimitPenetrationProbe host(1, true, 2357.29, kNaN, 2);
+        const std::string err = capture_stderr([&] {
+            host.run(bars.data(), static_cast<int>(bars.size()));
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(count_occurrences(err, "off-grid strategy.entry limit") == 0u);
+    }
+}
 #endif
 
 }  // namespace
@@ -1242,6 +1640,8 @@ int main() {
     test_checked_overflow_at_positive_n();
     test_boundary_open_at_exact_limit();
     test_d1_non_entry_limit_keeps_price_protection();
+    test_d6_ignore_penetration_round_trip();
+    test_d7_off_grid_entry_limit_warns_once_per_run();
 #endif
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
