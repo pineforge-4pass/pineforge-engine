@@ -3066,6 +3066,32 @@ void warn_non_entry_limit_ignores_penetration(int n_ticks, PineOrderFamily famil
                  "pineforge: warning: backtest_fill_limits_assumption=%d ignored for %s (using touch fill)\n",
                  n_ticks, kind);
 }
+
+enum class PenetrationIgnoredPath : std::uint8_t {
+    Intrabar = 16u,
+    StopLimit = 32u,
+};
+
+void warn_penetration_not_applied_on_path(int n_ticks, PenetrationIgnoredPath path) noexcept {
+    const std::uint8_t bit = static_cast<std::uint8_t>(path);
+    const char* path_name = nullptr;
+    switch (path) {
+    case PenetrationIgnoredPath::Intrabar:
+        path_name = "intrabar";
+        break;
+    case PenetrationIgnoredPath::StopLimit:
+        path_name = "stop-limit";
+        break;
+    default:
+        return;
+    }
+    auto& mask = non_entry_penetration_warn_mask();
+    if ((mask & bit) != 0u) return;
+    mask = static_cast<std::uint8_t>(mask | bit);
+    std::fprintf(stderr,
+                 "pineforge: warning: backtest_fill_limits_assumption=%d is not applied on the %s path (using touch fill)\n",
+                 n_ticks, path_name);
+}
 } // namespace
 
 // The configuration's conjuncts of the margin and admission scopes, formed
@@ -5173,6 +5199,22 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                     warn_non_entry_limit_ignores_penetration(
                         config_.backtest_fill_limits_assumption, snapshot.family);
                 }
+            } else if (bar_magnifier_) {
+                warn_penetration_not_applied_on_path(
+                    config_.backtest_fill_limits_assumption,
+                    PenetrationIgnoredPath::Intrabar);
+            }
+        } else if (std::holds_alternative<native_order::StopLimit>(request.trigger)) {
+            const bool stop_limit_order =
+                (snapshot.family == PineOrderFamily::Entry
+                 || snapshot.family == PineOrderFamily::Order)
+                && finite_positive(snapshot.exit_levels.limit)
+                && finite_positive(snapshot.exit_levels.stop)
+                && !finite_positive(snapshot.forced_execution_price);
+            if (stop_limit_order) {
+                warn_penetration_not_applied_on_path(
+                    config_.backtest_fill_limits_assumption,
+                    PenetrationIgnoredPath::StopLimit);
             }
         }
     }

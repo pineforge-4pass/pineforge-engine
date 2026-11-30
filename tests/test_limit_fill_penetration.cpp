@@ -1620,6 +1620,223 @@ void test_d7_off_grid_entry_limit_warns_once_per_run() {
         CHECK(count_occurrences(err, "off-grid strategy.entry limit") == 0u);
     }
 }
+
+class TwoPathPenetrationProbe : public pineforge::source::PineStrategyHost {
+public:
+    double limit_;
+    double stop_;
+    double extra_limit_;
+    double extra_stop_;
+    int close_signal_bar_;
+
+    TwoPathPenetrationProbe(int n_ticks, double limit, double stop,
+                            double extra_limit, double extra_stop,
+                            int close_signal_bar)
+        : limit_(limit),
+          stop_(stop),
+          extra_limit_(extra_limit),
+          extra_stop_(extra_stop),
+          close_signal_bar_(close_signal_bar) {
+        pineforge::source::PineStrategyConfig cfg;
+        cfg.initial_capital = 1'000'000.0;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1.0;
+        cfg.commission_value = 0.0;
+        cfg.slippage = 0;
+        cfg.pyramiding = 2;
+        configure_pine_strategy(cfg);
+        syminfo_mintick_ = kTick;
+        set_syminfo_metadata("backtest_fill_limits_assumption",
+                             static_cast<double>(n_ticks));
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("E1", true, limit_, stop_, 1.0);
+            strategy_entry("E2", true, extra_limit_, extra_stop_, 1.0);
+        }
+        if (bar_index_ == close_signal_bar_ && position_side_ != PositionSide::FLAT) {
+            strategy_close("E1");
+        }
+    }
+};
+
+void test_intrabar_and_stop_limit_penetration_warnings() {
+    std::printf("test_intrabar_and_stop_limit_penetration_warnings (#1174)\n");
+    const double limit = 2357.29;
+    const double away = limit + 2.0;
+    const std::string expected_intrabar =
+        "pineforge: warning: backtest_fill_limits_assumption=3 is not applied "
+        "on the intrabar path (using touch fill)";
+    const std::string expected_stop_limit =
+        "pineforge: warning: backtest_fill_limits_assumption=3 is not applied "
+        "on the stop-limit path (using touch fill)";
+
+    const std::vector<Bar> mag_bars = {
+        away_bar(0, away, k1m),
+        away_bar(1, away, k1m),
+        probe_bar(2, away, limit, true, 0, k1m),
+        away_bar(3, away, k1m),
+        away_bar(4, away, k1m),
+        away_bar(5, away, k1m),
+    };
+
+    const double stop = 2358.00;
+    const std::vector<Bar> sl_bars = {
+        mk_bar(0, 2356.00, 2356.50, 2355.50, 2356.00),
+        mk_bar(1, 2356.00, 2358.50, 2356.00, 2358.20),
+        mk_bar(2, 2358.20, 2358.50, limit,   2358.00),
+        mk_bar(3, 2358.00, 2358.40, 2357.80, 2358.00),
+        mk_bar(4, 2358.00, 2358.40, 2357.80, 2358.00),
+    };
+
+    // (c) Setting at 0 on both paths: no warning, and capture baseline fills.
+    double mag_n0_price = kNaN;
+    {
+        TwoPathPenetrationProbe host(0, limit, kNaN, 2355.00, kNaN, 1);
+        const std::string err = capture_stderr([&] {
+            host.run(mag_bars.data(), static_cast<int>(mag_bars.size()),
+                     "1", "2", true, 4, MagnifierDistribution::ENDPOINTS);
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 1);
+        if (host.trade_count() == 1) {
+            CHECK(host.get_trade(0).entry_bar_index == 1);
+            mag_n0_price = host.get_trade(0).entry_price;
+            CHECK(near(mag_n0_price, limit));
+        }
+        CHECK(count_occurrences(err, "intrabar path") == 0u);
+        CHECK(count_occurrences(err, "backtest_fill_limits_assumption") == 0u);
+    }
+    double sl_n0_price = kNaN;
+    {
+        TwoPathPenetrationProbe host(0, limit, stop, 2359.00, 2360.00, 3);
+        const std::string err = capture_stderr([&] {
+            host.run(sl_bars.data(), static_cast<int>(sl_bars.size()));
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 1);
+        if (host.trade_count() == 1) {
+            CHECK(host.get_trade(0).entry_bar_index == 2);
+            sl_n0_price = host.get_trade(0).entry_price;
+            CHECK(near(sl_n0_price, limit));
+        }
+        CHECK(count_occurrences(err, "stop-limit path") == 0u);
+        CHECK(count_occurrences(err, "backtest_fill_limits_assumption") == 0u);
+    }
+
+    // (a) Magnifier run (lower-timeframe intrabar path) at N = 3: warns once
+    // across two resting entry limits and keeps the N = 0 fill price.
+    {
+        TwoPathPenetrationProbe host(3, limit, kNaN, 2355.00, kNaN, 1);
+        const std::string err = capture_stderr([&] {
+            host.run(mag_bars.data(), static_cast<int>(mag_bars.size()),
+                     "1", "2", true, 4, MagnifierDistribution::ENDPOINTS);
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 1);
+        if (host.trade_count() == 1) {
+            CHECK(host.get_trade(0).entry_bar_index == 1);
+            CHECK(near(host.get_trade(0).entry_price, mag_n0_price));
+        }
+        CHECK(count_occurrences(err, expected_intrabar) == 1u);
+        CHECK(count_occurrences(err, "stop-limit path") == 0u);
+    }
+
+    // (a') Synthesized intrabar path at N = 3 also warns once and keeps the N = 0 fill.
+    {
+        const std::vector<Bar> synth_bars = {
+            away_bar(0, away),
+            probe_bar(1, away, limit, true, 0),
+            away_bar(2, away),
+            away_bar(3, away),
+        };
+        LimitPenetrationProbe host_n0(0, true, limit, kNaN, 1);
+        const std::string err_n0 = capture_stderr([&] {
+            host_n0.run(synth_bars.data(), static_cast<int>(synth_bars.size()),
+                        "15", "15", true, 4, MagnifierDistribution::ENDPOINTS);
+        });
+        CHECK(host_n0.last_run_status() == 0);
+        CHECK(host_n0.trade_count() == 1);
+        CHECK(count_occurrences(err_n0, "intrabar path") == 0u);
+
+        LimitPenetrationProbe host_n3(3, true, limit, kNaN, 1);
+        const std::string err_n3 = capture_stderr([&] {
+            host_n3.run(synth_bars.data(), static_cast<int>(synth_bars.size()),
+                        "15", "15", true, 4, MagnifierDistribution::ENDPOINTS);
+        });
+        CHECK(host_n3.last_run_status() == 0);
+        CHECK(host_n3.trade_count() == 1);
+        if (host_n0.trade_count() == 1 && host_n3.trade_count() == 1) {
+            CHECK(host_n3.get_trade(0).entry_bar_index == host_n0.get_trade(0).entry_bar_index);
+            CHECK(near(host_n3.get_trade(0).entry_price, host_n0.get_trade(0).entry_price));
+        }
+        CHECK(count_occurrences(err_n3, expected_intrabar) == 1u);
+    }
+
+    // (b) Stop-limit entry at N = 3: warns once across two stop-limit entries
+    // and keeps the N = 0 fill price.
+    {
+        TwoPathPenetrationProbe host(3, limit, stop, 2359.00, 2360.00, 3);
+        const std::string err = capture_stderr([&] {
+            host.run(sl_bars.data(), static_cast<int>(sl_bars.size()));
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 1);
+        if (host.trade_count() == 1) {
+            CHECK(host.get_trade(0).entry_bar_index == 2);
+            CHECK(near(host.get_trade(0).entry_price, sl_n0_price));
+        }
+        CHECK(count_occurrences(err, expected_stop_limit) == 1u);
+        CHECK(count_occurrences(err, "intrabar path") == 0u);
+    }
+
+    // (d) Second run in one process on each path: per-run reset holds.
+    {
+        TwoPathPenetrationProbe host(3, limit, kNaN, 2355.00, kNaN, 1);
+        const std::string err = capture_stderr([&] {
+            host.run(mag_bars.data(), static_cast<int>(mag_bars.size()),
+                     "1", "2", true, 4, MagnifierDistribution::ENDPOINTS);
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 1);
+        CHECK(count_occurrences(err, expected_intrabar) == 1u);
+    }
+    {
+        TwoPathPenetrationProbe host(3, limit, stop, 2359.00, 2360.00, 3);
+        const std::string err = capture_stderr([&] {
+            host.run(sl_bars.data(), static_cast<int>(sl_bars.size()));
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 1);
+        CHECK(count_occurrences(err, expected_stop_limit) == 1u);
+    }
+
+    // Control: magnifier off with non-default samples (inert lower_tf) at N = 3
+    // applies penetration and emits neither warning.
+    {
+        const std::vector<Bar> plain_bars = {
+            away_bar(0, away),
+            probe_bar(1, away, limit, true, 0),
+            probe_bar(2, away, limit, true, 3),
+            away_bar(3, away),
+            away_bar(4, away),
+        };
+        LimitPenetrationProbe host(3, true, limit, kNaN, 3);
+        const std::string err = capture_stderr([&] {
+            host.run(plain_bars.data(), static_cast<int>(plain_bars.size()),
+                     "15", "15", false, 8, MagnifierDistribution::ENDPOINTS);
+        });
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == 1);
+        if (host.trade_count() == 1) {
+            CHECK(host.get_trade(0).entry_bar_index == 2);
+            CHECK(near(host.get_trade(0).entry_price, limit));
+        }
+        CHECK(count_occurrences(err, "intrabar path") == 0u);
+        CHECK(count_occurrences(err, "stop-limit path") == 0u);
+    }
+}
 #endif
 
 }  // namespace
@@ -1642,6 +1859,7 @@ int main() {
     test_d1_non_entry_limit_keeps_price_protection();
     test_d6_ignore_penetration_round_trip();
     test_d7_off_grid_entry_limit_warns_once_per_run();
+    test_intrabar_and_stop_limit_penetration_warnings();
 #endif
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
