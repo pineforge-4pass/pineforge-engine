@@ -9,6 +9,7 @@
 #include "report.hpp"
 #include "service.hpp"
 #include "ledger_observability.hpp"
+#include "order_events.hpp"
 #include <pineforge/pineforge.h>
 #include <pineforge/native_calendar.hpp>
 #include "../src/native_calendar_memo.hpp"
@@ -142,7 +143,7 @@ struct Config {
     std::optional<pineforge::NativeEventRetention> native_event_retention;
     double ledger_warn_fraction = kDefaultLedgerWarnFreeFraction;
     long poll_ms = 1000;
-    bool check = false, allow_http = false, ledger_unbounded = false;
+    bool check = false, allow_http = false, ledger_unbounded = false, order_events = false;
     ReportJsonlMode report_jsonl = ReportJsonlMode::Off;
     std::optional<std::int64_t> max_output_series;
 };
@@ -165,6 +166,7 @@ void help() {
                  "         --native-config FILE (strict native run specification)\n"
                  "         --native-event-retention window|commands|full (native-config only; opt-in:\n"
                  "           absent keeps the spec's whole event record; window keeps only the unread window)\n"
+                 "         --order-events (emit order_create/order_replace/order_cancel/order_reject in the journal)\n"
                  "         --check (one HTTP snapshot) --poll-ms 1000\n"
                  "         --report-jsonl[=full] (mirror cumulative reports to stdout)\n"
                  "         --report-jsonl=delta (mirror committed report deltas to stdout)\n"
@@ -260,6 +262,10 @@ Config args(int argc, char **argv) {
         }
         if (a == "--allow-insecure-http") {
             c.allow_http = true;
+            continue;
+        }
+        if (a == "--order-events") {
+            c.order_events = true;
             continue;
         }
         if (i + 1 == argc)
@@ -563,6 +569,7 @@ class Strategy {
     decltype(&strategy_stream_state_hash) hash = nullptr;
     decltype(&strategy_stream_fill_report) fill_report = nullptr;
     decltype(&report_free) free_report = nullptr;
+    decltype(&strategy_script_bars_processed) script_bars_processed = nullptr;
     int contract = 1;
     bool has_configure_native = false;
     bool has_current_engine_layout = false;
@@ -612,6 +619,8 @@ class Strategy {
             free_report = optional_symbol<decltype(free_report)>("report_free");
             if (!free_report)
                 free_report = symbol<decltype(free_report)>("strategy_native_report_free_v1");
+            script_bars_processed =
+                optional_symbol<decltype(script_bars_processed)>("strategy_script_bars_processed");
             begin_ = symbol<decltype(&strategy_stream_begin)>("strategy_stream_begin");
             auto capabilities_version = optional_symbol<decltype(&strategy_capabilities_api_version)>(
                 "strategy_capabilities_api_version");
@@ -988,8 +997,9 @@ void finished_trade_text(const Config& config, const Strategy& strategy,
     close.fd = -1;
     if (::close(fd) != 0) throw std::runtime_error("trade text companion close failed");
 }
-std::vector<Event> actions(Strategy &s, const Config &c, const std::string &deployment) {
-    std::vector<Event> out;
+std::vector<PreparedFillAction> prepared_fill_actions(Strategy &s, const Config &c,
+                                                      const std::string &deployment) {
+    std::vector<PreparedFillAction> out;
     int n = s.count(s.state);
     if (n < 0 || n > 1000000)
         throw std::runtime_error("invalid native action count");
@@ -1031,8 +1041,16 @@ std::vector<Event> actions(Strategy &s, const Config &c, const std::string &depl
             payload.members["order"].members["kind"] = Json::string(kind);
             payload.members["order"].members["side"] = Json::string(side);
         }
-        out.push_back({std::move(id), payload.dump(), target, delivery_id});
+        out.push_back({a.is_entry != 0, a.quantity, a.entry_incarnation,
+                       Event{std::move(id), payload.dump(), target, delivery_id}});
     }
+    return out;
+}
+std::vector<Event> actions(Strategy &s, const Config &c, const std::string &deployment) {
+    std::vector<Event> out;
+    auto fills = prepared_fill_actions(s, c, deployment);
+    out.reserve(fills.size());
+    for (auto &fill : fills) out.push_back(std::move(fill.event));
     return out;
 }
 void apply_record(Strategy &strategy, const Config &c, Cursor &cursor, const Json &record) {
@@ -1046,6 +1064,34 @@ void apply_record(Strategy &strategy, const Config &c, Cursor &cursor, const Jso
         throw std::runtime_error("normalized batch requires 1..1024 events");
     for (const auto &event : events.items)
         apply(strategy, c, cursor, event);
+}
+std::vector<Event> apply_record_with_order_events(Strategy &strategy, const Config &c,
+                                                  Cursor &cursor, const Json &record,
+                                                  const std::string &deployment,
+                                                  OrderEventTracker &tracker) {
+    std::vector<Event> out;
+    auto *host = static_cast<pineforge::NativeStrategyHost *>(
+        static_cast<pineforge::BacktestEngine *>(strategy.state));
+    const auto step = [&](const Json &item) {
+        apply(strategy, c, cursor, item);
+        auto fills = prepared_fill_actions(strategy, c, deployment);
+        const std::int64_t bars_done = strategy.script_bars_processed
+            ? strategy.script_bars_processed(strategy.state)
+            : static_cast<const pineforge::BacktestEngine *>(strategy.state)->script_bars_processed();
+        const std::int64_t fallback_bar = bars_done > 0 ? bars_done - 1 : 0;
+        tracker.drain(*host, fills, fallback_bar, deployment, c.name, c.symbol, c.script_tf, out);
+        strategy.clear(strategy.state);
+    };
+    if (record.at("type").text() != "batch") {
+        step(record);
+        return out;
+    }
+    only_fields(record, {"type", "events"});
+    const auto &events = record.at("events");
+    if (events.kind != Json::Kind::Array || events.items.empty() || events.items.size() > 1024)
+        throw std::runtime_error("normalized batch requires 1..1024 events");
+    for (const auto &event : events.items) step(event);
+    return out;
 }
 void require_feed_event(const Json &event) {
     const auto type = event.at("type").text();
@@ -1136,6 +1182,12 @@ int run(Config c) {
     // Known at load, so refuse before the run rather than after its stop is recorded.
     if (!c.trade_text_path.empty() && !strategy.has_current_engine_layout)
         throw std::runtime_error("trade-text requires the current engine layout; rebuild strategy");
+    if (c.order_events) {
+        if (!strategy.has_current_engine_layout)
+            throw std::runtime_error("order-events requires the current engine layout; rebuild strategy");
+        if (!static_cast<const pineforge::BacktestEngine*>(strategy.state)->native_bound())
+            throw std::runtime_error("order-events requires a native-bound strategy");
+    }
     strategy.require_contract(c);
     auto warmup = history(original, !pine_minute_input(c));
     if (chart_delivery(c)) {
@@ -1206,6 +1258,8 @@ int run(Config c) {
     // same interval. The default keeps the historical deployment identity.
     if (c.ratio_interval > 1)
         deployment = sha256_hex(deployment + ":ratio-interval-v1:" + std::to_string(c.ratio_interval));
+    if (c.order_events)
+        deployment = sha256_hex(deployment + ":order-events-v1");
     try {
         // A switched PineStrategyHost is native-bound but owns its run spec
         // through prepare_native_begin.  Let that provider admit the stream
@@ -1229,6 +1283,11 @@ int run(Config c) {
     }
     if (c.native.present)
         require_native_warmup(c.native, warmup);
+    OrderEventTracker order_event_tracker;
+    if (c.order_events)
+        order_event_tracker.sync_after_warmup(
+            *static_cast<pineforge::NativeStrategyHost*>(
+                static_cast<pineforge::BacktestEngine*>(strategy.state)));
     ControlDirectory controls(c.control_dir);
     LedgerOptions ledger_options;
     ledger_options.report_checkpoint_interval = c.checkpoint_interval;
@@ -1367,8 +1426,15 @@ int run(Config c) {
         auto row = ledger.input(i);
         if (!row)
             throw std::runtime_error("ledger input hole");
-        apply_record(strategy, c, cursor, parse_json(row->canonical_json));
-        auto events = actions(strategy, c, deployment);
+        const auto parsed_input = parse_json(row->canonical_json);
+        std::vector<Event> events;
+        if (c.order_events) {
+            events = apply_record_with_order_events(
+                strategy, c, cursor, parsed_input, deployment, order_event_tracker);
+        } else {
+            apply_record(strategy, c, cursor, parsed_input);
+            events = actions(strategy, c, deployment);
+        }
         if (row->state_hash != std::to_string(strategy.hash(strategy.state)) ||
             events.size() != row->events.size())
             throw std::runtime_error("native replay state/action count mismatch");
@@ -1470,9 +1536,16 @@ int run(Config c) {
             // The entire feed message advances in memory before one
             // input/state/outbox transaction. Failure discards this instance;
             // interruption and delivery begin only after every event commits.
-            try { apply_record(strategy, c, cursor, frame); }
-            catch (const InputGap&) { service.input_gap(); throw; }
-            auto events = actions(strategy, c, deployment);
+            std::vector<Event> events;
+            try {
+                if (c.order_events) {
+                    events = apply_record_with_order_events(
+                        strategy, c, cursor, frame, deployment, order_event_tracker);
+                } else {
+                    apply_record(strategy, c, cursor, frame);
+                    events = actions(strategy, c, deployment);
+                }
+            } catch (const InputGap&) { service.input_gap(); throw; }
             const bool last = final_input || (c.max_events && processed + 1 >= c.max_events);
             auto report = cumulative_report(strategy, deployment, index + 1, report_deltas,
                 report_accumulator, {}, last, [&](const std::string& payload) {
