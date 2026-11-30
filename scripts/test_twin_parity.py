@@ -199,7 +199,7 @@ void test() {
             "CHECK(second == 2)",
             "REQUIRE(third == 3)",
         ])
-        self.assertTrue(all(item.path == str(forwarder) for item in assertions))
+        self.assertTrue(all(item.path == str(target) for item in assertions))
 
     def test_non_local_includes_are_not_followed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="pf-twin-nonlocal-") as directory:
@@ -215,17 +215,39 @@ void test() {
                 "void b() { CHECK(nested_only == 2); }\n")
             (sibling / "outside_target.cpp").write_text(
                 "void c() { CHECK(outside_only == 3); }\n")
+            abs_target = outer / "abs_target.cpp"
+            abs_target.write_text("void d() { CHECK(abs_only == 4); }\n")
             source = local_dir / "test_nonlocal.cpp"
             source.write_text(
                 '#include <angle_target.cpp>\n'
-                '#include "missing_local.cpp"\n'
+                f'#include "{abs_target}"\n'
                 '#include "sub/nested_target.cpp"\n'
                 '#include "../sibling/outside_target.cpp"\n'
                 'void test() { CHECK(own_fact == 7); }\n')
+            self.assertIsNone(
+                checker._resolve_local_include(local_dir, str(abs_target)))
+            self.assertIsNone(
+                checker._resolve_local_include(local_dir, "sub/missing_nested.cpp"))
+            self.assertIsNone(
+                checker._resolve_local_include(local_dir, "../sibling/missing_outside.cpp"))
             assertions = checker.extract_assertions(
                 source.read_text(), str(source))
         self.assertEqual([item.text for item in assertions],
                          ["CHECK(own_fact == 7)"])
+
+    def test_missing_local_include_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pf-twin-missing-") as directory:
+            local_dir = Path(directory) / "tests"
+            local_dir.mkdir(parents=True)
+            source = local_dir / "test_nonlocal.cpp"
+            source.write_text(
+                '#include "missing_local.cpp"\n'
+                'void test() { CHECK(own_fact == 7); }\n')
+            with self.assertRaises(checker.ParityError) as caught:
+                checker.extract_assertions(source.read_text(), str(source))
+        message = str(caught.exception)
+        self.assertIn(str(source), message)
+        self.assertIn("missing_local.cpp", message)
 
     def test_self_and_mutual_local_includes_terminate_once(self) -> None:
         with tempfile.TemporaryDirectory(prefix="pf-twin-cycle-") as directory:
@@ -251,8 +273,8 @@ void test() {
                          ["CHECK(self_once == 1)"])
         self.assertEqual([item.text for item in mutual_assertions],
                          ["CHECK(from_b == 2)", "CHECK(from_a == 1)"])
-        self.assertTrue(
-            all(item.path == str(file_a) for item in mutual_assertions))
+        self.assertEqual([item.path for item in mutual_assertions],
+                         [str(file_b), str(file_a)])
 
     def test_live_pending_order_mirror_matches_included_target_on_real_tree(
             self) -> None:
@@ -267,9 +289,69 @@ void test() {
         self.assertEqual([item.text for item in mirror_assertions],
                          [item.text for item in native_assertions])
         self.assertTrue(
-            all(item.path == mirror_rel for item in mirror_assertions))
+            all(item.path == native_rel for item in mirror_assertions))
         manifest = checker.load_base_manifest(checker.BASE_MANIFEST)
         self.assertEqual(len(manifest["test_live_pending_order_mirror"]), 73)
+
+    def test_included_assertion_keeps_included_path_on_line_collision(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pf-twin-path-") as directory:
+            root = Path(directory)
+            header = root / "shared_helper.hpp"
+            header.write_text(
+                "// line 1 in header\n"
+                "void helper() { CHECK(from_header == 1); }\n")
+            includer = root / "test_includer.cpp"
+            includer.write_text(
+                '#include "shared_helper.hpp"\n'
+                "void test() { CHECK(from_includer == 2); }\n")
+            assertions = checker.extract_assertions(
+                includer.read_text(), str(includer))
+        includer_line_2 = [
+            item for item in assertions
+            if item.path == str(includer) and item.line == 2
+        ]
+        header_line_2 = [
+            item for item in assertions
+            if item.path == str(header) and item.line == 2
+        ]
+        self.assertEqual([item.text for item in includer_line_2],
+                         ["CHECK(from_includer == 2)"])
+        self.assertEqual([item.text for item in header_line_2],
+                         ["CHECK(from_header == 1)"])
+
+    def test_covering_row_and_range_ledger_ignore_included_line_numbers(
+            self) -> None:
+        root, inventory, ledger = self.fixture(
+            '#include "shared_helper.hpp"\n'
+            'void empty_line_two() {}\n'
+            'void test() { CHECK(alpha(1)); }\n',
+            '| tests/test_case.cpp:4 | CHECK_NEAR(beta(2), 3, 0.1) | '
+            'owner-private | tests/test_case_l4d.cpp:2 included line |\n')
+        (root / "tests/shared_helper.hpp").write_text(
+            "// line 1\n"
+            "void helper() { CHECK(from_header(9)); }\n")
+        with self.assertRaisesRegex(checker.ParityError,
+                                    "covering line has no assertion"):
+            checker.check_inventory(
+                root=root, inventory=inventory, ledger=ledger,
+                base_reader=lambda _: BASE, names=["test_case"])
+
+        base_with_include = (
+            '#include "shared_helper.hpp"\n'
+            'void test() { CHECK(owner_private_a()); }\n')
+        root2, inventory2, ledger2 = self.fixture(
+            'void test() { CHECK(from_header(9)); }\n',
+            '| tests/test_case.cpp:2-2 | 2 CHECKs | retired owner helper | '
+            'no public projection | tests/test_case_l4d.cpp:1 public row |\n',
+            base=base_with_include)
+        (root2 / "tests/shared_helper.hpp").write_text(
+            "// line 1\n"
+            "void helper() { CHECK(from_header(9)); }\n")
+        with self.assertRaisesRegex(checker.ParityError,
+                                    "requires 2 unmatched.*found only 1"):
+            checker.check_inventory(
+                root=root2, inventory=inventory2, ledger=ledger2,
+                base_reader=lambda _: base_with_include, names=["test_case"])
 
 
 if __name__ == "__main__":
