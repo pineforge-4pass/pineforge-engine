@@ -44,6 +44,8 @@ enum class Shape {
     PoocAndCoofRecalc,
     NextOpenCancelFlag,
     NextOpenCancelBeforeClose,
+    NextOpenCancelUnplacedId,
+    NextOpenCancelGoneExit,
     PoocCancelFlagPyr2,
     PoocCancelAfterTurn,
     CloseAllReopen,
@@ -210,7 +212,9 @@ public:
                     strategy_entry(tag + "-base", lot_long);
                 }
                 if (c_.shape == Shape::NextOpenCancelFlag
-                    || c_.shape == Shape::NextOpenCancelBeforeClose) {
+                    || c_.shape == Shape::NextOpenCancelBeforeClose
+                    || c_.shape == Shape::NextOpenCancelUnplacedId
+                    || c_.shape == Shape::NextOpenCancelGoneExit) {
                     strategy_exit(tag + "-base-x", tag + "-base",
                                   lot_long ? 250.0 : 150.0, lot_long ? 150.0 : 250.0);
                 }
@@ -220,6 +224,8 @@ public:
                 } else {
                     strategy_entry(tag + "-extra", lot_long);
                 }
+            } else if (i == 2 && c_.shape == Shape::NextOpenCancelGoneExit) {
+                strategy_cancel(tag + "-base-x");
             } else if (i == 3) {
                 pos_before = live_position_size();
                 if (c_.shape == Shape::CloseAllCancelledBeforePartialClose) {
@@ -242,6 +248,15 @@ public:
                 } else if (c_.shape == Shape::NextOpenCancelBeforeClose) {
                     strategy_cancel(tag + "-base-x");
                     strategy_close(tag + "-base");
+                    strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::NextOpenCancelUnplacedId) {
+                    strategy_cancel(tag + "-base-x");
+                    strategy_close(tag + "-base");
+                    strategy_cancel(tag + "-unplaced");
+                    strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::NextOpenCancelGoneExit) {
+                    strategy_close(tag + "-base");
+                    strategy_cancel(tag + "-base-x");
                     strategy_entry(tag + "-turn", opp_long);
                 } else if (c_.shape == Shape::CloseAllReopen) {
                     strategy_close_all();
@@ -324,6 +339,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::LimitOppositeAfterPartialClose:
     case Shape::PoeDefaultExplicitFixedEntry:
     case Shape::PoocAndCoof:
+    case Shape::NextOpenCancelGoneExit:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -368,6 +384,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::SecondLotByOrder:
     case Shape::PoocAndCoofRecalc:
     case Shape::NextOpenCancelBeforeClose:
+    case Shape::NextOpenCancelUnplacedId:
     case Shape::PoocCancelFlagPyr2:
     case Shape::RestedLimitTurn:
         return {
@@ -598,6 +615,16 @@ int main() {
          Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, true, 0.0},
         {"nr-cancel-before-close-m", "next-open-cancel-before-close-short-to-long-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, false, 0.0},
+        // scope pin: not read; a cancel that matches no exit cancelled with this bar's close must not change the result
+        {"nr-cancel-unplaced-id", "next-open-cancel-unplaced-id-does-not-carry",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelUnplacedId, true, 0.0},
+        {"nr-cancel-unplaced-id-m", "next-open-cancel-unplaced-id-short-to-long-does-not-carry",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelUnplacedId, false, 0.0},
+        // scope pin: not read; a cancel that matches no exit cancelled with this bar's close must not change the result
+        {"nr-cancel-gone-exit", "next-open-cancel-gone-exit-does-not-carry",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelGoneExit, true, -1.0},
+        {"nr-cancel-gone-exit-m", "next-open-cancel-gone-exit-short-to-long-does-not-carry",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelGoneExit, false, 1.0},
         // Explicit fixed entry qty on a percent_of_equity strategy follows the read rule.
         {"sc-poe-default-fixed-entry", "poe-default-explicit-fixed-entry-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, true, -1.0},
