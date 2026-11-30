@@ -93,6 +93,7 @@ public:
         aux_handle_1_.reset();
         aux_handle_2_.reset();
         aux_handle_3_.reset();
+        fill_rep_target_.reset();
         oca_win_applied_ordinal_ = 0;
     }
 
@@ -101,11 +102,57 @@ public:
         if (ev.definition && ev.definition->request.label == "oca_win") {
             oca_win_applied_ordinal_ = ev.ordinal;
         }
+        if (ev.definition && ev.definition->request.label == "fill_trigger") {
+            pineforge::native_order::Limit bad_sub{};
+            bad_sub.price = -5.0;
+            const auto rsub = submit(make_transact(
+                "fill_bad_submit", "submit reject at fill", 1.0, bad_sub));
+            assert(rsub.status == pineforge::native_order::SubmitStatus::Rejected);
+
+            assert(fill_rep_target_.has_value());
+            pineforge::native_order::Limit bad_rep{};
+            bad_rep.price = -5.0;
+            const auto rrep = replace(
+                *fill_rep_target_,
+                make_transact("fill_bad_replace", "replace reject at fill", 1.0, bad_rep));
+            assert(rrep.status == pineforge::native_order::ReplaceStatus::ReplaceRejected);
+
+            const auto can = cancel(*fill_rep_target_);
+            assert(can.status == pineforge::native_order::CancelStatus::Cancelled);
+            fill_rep_target_.reset();
+        }
     }
 
     void on_native_bar(const pineforge::Bar& bar,
                        const pineforge::NativeDecisionContext& ctx) override {
         const int idx = ctx.coordinate.interval_index;
+        if (bar.open >= 500.0) {
+            if (idx == 1) {
+                auto trig = make_transact(
+                    "fill_trigger", "trigger fill at bar 2 open", 1.0,
+                    pineforge::native_order::Market{});
+                trig.group = pineforge::native_order::Member{
+                    std::uint64_t{31}, 1, pineforge::native_order::GroupEffect::Cancel};
+                const auto r1 = submit(trig);
+                assert(r1.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                pineforge::native_order::Limit oca_lim{};
+                oca_lim.price = 450.0;
+                auto sib = make_transact("fill_oca_sib", "oca cancelled at fill", 1.0, oca_lim);
+                sib.group = pineforge::native_order::Member{
+                    std::uint64_t{31}, 2, pineforge::native_order::GroupEffect::Cancel};
+                const auto r2 = submit(sib);
+                assert(r2.status == pineforge::native_order::SubmitStatus::Accepted);
+
+                pineforge::native_order::Limit rep_lim{};
+                rep_lim.price = 450.0;
+                const auto r3 = submit(make_transact(
+                    "fill_rep_target", "target for fill-point replace/cancel", 1.0, rep_lim));
+                assert(r3.status == pineforge::native_order::SubmitStatus::Accepted && r3.handle);
+                fill_rep_target_ = r3.handle;
+            }
+            return;
+        }
         if (bar.open >= 400.0) {
             constexpr double kLargeLot = 100000.3;
             const double three_lots = (kLargeLot + kLargeLot) + kLargeLot;
@@ -355,6 +402,7 @@ private:
     std::optional<pineforge::native_order::RequestHandle> aux_handle_1_;
     std::optional<pineforge::native_order::RequestHandle> aux_handle_2_;
     std::optional<pineforge::native_order::RequestHandle> aux_handle_3_;
+    std::optional<pineforge::native_order::RequestHandle> fill_rep_target_;
     std::uint64_t oca_win_applied_ordinal_ = 0;
 };
 
@@ -414,6 +462,7 @@ PF_API int native_order_events_abi_version() { return pf_abi_version(); }
 #include <stdexcept>
 #include <string>
 #include <sys/wait.h>
+#include <type_traits>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -1679,11 +1728,20 @@ void assert_request_terms_match(const Json& o, const no::Request& req) {
     }
 }
 
+template <class T, class = void>
+struct HasDecisionCoords : std::false_type {};
+template <class T>
+struct HasDecisionCoords<
+    T, std::void_t<decltype(std::declval<const T&>().decision_bar_index),
+                   decltype(std::declval<const T&>().decision_time_ms)>>
+    : std::true_type {};
+
 void assert_journal_matches_kernel_events(
         const std::vector<pineforge::NativeMarketEvent>& kernel_events,
         const std::vector<Json>& journal_records) {
     std::size_t j = 0;
     std::map<std::uint64_t, double> bound_qty;
+    std::map<std::uint64_t, std::pair<std::int64_t, std::int64_t>> applied_coords;
     for (const auto& m : kernel_events) {
         if (m.kind != pineforge::NativeEventKind::Command) continue;
         assert(m.command.has_value());
@@ -1692,6 +1750,8 @@ void assert_journal_matches_kernel_events(
             const auto& rec = journal_records[j++];
             assert(rec.at("event").text() == "order_create");
             assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            assert(rec.at("timestamp").integer<std::int64_t>() ==
+                   ev->definition->birth.decision_time_lower_bound);
             const auto& o = rec.at("order");
             assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
             assert_request_terms_match(o, ev->definition->request);
@@ -1700,6 +1760,11 @@ void assert_journal_matches_kernel_events(
             const auto& rec = journal_records[j++];
             assert(rec.at("event").text() == "order_reject");
             assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            if constexpr (HasDecisionCoords<no::RejectedEvent>::value) {
+                assert(ev->decision_bar_index >= 0);
+                assert(rec.at("bar_index").integer<std::int64_t>() == ev->decision_bar_index);
+                assert(rec.at("timestamp").integer<std::int64_t>() == ev->decision_time_ms);
+            }
             const auto& o = rec.at("order");
             assert(o.at("reject_stage").text() == "submit");
             assert(o.at("id").text() == ev->request.label);
@@ -1711,6 +1776,8 @@ void assert_journal_matches_kernel_events(
             const auto& rec = journal_records[j++];
             assert(rec.at("event").text() == "order_replace");
             assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            assert(rec.at("timestamp").integer<std::int64_t>() ==
+                   ev->successor_definition->birth.decision_time_lower_bound);
             const auto& o = rec.at("order");
             assert(o.at("incarnation").integer<std::uint64_t>() ==
                    ev->successor_definition->handle.incarnation);
@@ -1722,6 +1789,11 @@ void assert_journal_matches_kernel_events(
             const auto& rec = journal_records[j++];
             assert(rec.at("event").text() == "order_reject");
             assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            if constexpr (HasDecisionCoords<no::ReplaceRejectedEvent>::value) {
+                assert(ev->decision_bar_index >= 0);
+                assert(rec.at("bar_index").integer<std::int64_t>() == ev->decision_bar_index);
+                assert(rec.at("timestamp").integer<std::int64_t>() == ev->decision_time_ms);
+            }
             const auto& o = rec.at("order");
             assert(o.at("reject_stage").text() == "replace");
             assert(o.at("incarnation").integer<std::uint64_t>() ==
@@ -1733,6 +1805,11 @@ void assert_journal_matches_kernel_events(
             const auto& rec = journal_records[j++];
             assert(rec.at("event").text() == "order_cancel");
             assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            if constexpr (HasDecisionCoords<no::CancelledEvent>::value) {
+                assert(ev->decision_bar_index >= 0);
+                assert(rec.at("bar_index").integer<std::int64_t>() == ev->decision_bar_index);
+                assert(rec.at("timestamp").integer<std::int64_t>() == ev->decision_time_ms);
+            }
             const auto& o = rec.at("order");
             assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
             assert(o.at("reason_code").integer<std::uint64_t>() ==
@@ -1743,6 +1820,8 @@ void assert_journal_matches_kernel_events(
             const auto& rec = journal_records[j++];
             assert(rec.at("event").text() == "order_reject");
             assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            assert(rec.at("bar_index").integer<std::int64_t>() == ev->cursor.point.interval_index);
+            assert(rec.at("timestamp").integer<std::int64_t>() == ev->cursor.point.effective_time_ms);
             const auto& o = rec.at("order");
             assert(o.at("reject_stage").text() == "match");
             assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
@@ -1764,6 +1843,9 @@ void assert_journal_matches_kernel_events(
             const auto& rec = journal_records[j++];
             assert(rec.at("event").text() == "order_quantity_bound");
             assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            const auto& src_coords = applied_coords.at(ev->source.ordinal);
+            assert(rec.at("bar_index").integer<std::int64_t>() == src_coords.first);
+            assert(rec.at("timestamp").integer<std::int64_t>() == src_coords.second);
             const double q = std::get<no::RemainingProjectionUnits>(ev->remaining).q;
             bound_qty[ev->ordinal] = q;
             const auto& o = rec.at("order");
@@ -1776,6 +1858,10 @@ void assert_journal_matches_kernel_events(
             const auto& rec = journal_records[j++];
             assert(rec.at("event").text() == "order_arm");
             assert(rec.at("kernel_ordinal").integer<std::uint64_t>() == ev->ordinal);
+            if (const auto* enr = std::get_if<no::EnrollmentFromApplied>(&ev->enrollment)) {
+                assert(rec.at("bar_index").integer<std::int64_t>() == enr->cursor.point.interval_index);
+                assert(rec.at("timestamp").integer<std::int64_t>() == enr->cursor.point.effective_time_ms);
+            }
             const auto& o = rec.at("order");
             assert(o.at("incarnation").integer<std::uint64_t>() == ev->definition->handle.incarnation);
             assert(o.at("anchor").kind == Json::Kind::Null);
@@ -1793,16 +1879,22 @@ void assert_journal_matches_kernel_events(
                 assert(o.at("quantity").real() == bound_qty.at(ev->quantity_resolution->ordinal));
             }
         } else if (const auto* ev = std::get_if<no::ExecutionAppliedEvent>(&*m.command)) {
+            applied_coords[ev->ordinal] = {
+                ev->cursor.point.interval_index, ev->cursor.point.effective_time_ms};
             for (std::size_t k = 0; k < ev->closed_trade_count; ++k) {
                 assert(j < journal_records.size());
                 const auto& rec = journal_records[j++];
                 assert(rec.at("event").text() == "order_action");
+                assert(rec.at("bar_index").integer<std::int64_t>() == ev->cursor.point.interval_index);
+                assert(rec.at("timestamp").integer<std::int64_t>() == ev->cursor.point.effective_time_ms);
                 assert(rec.at("order").at("leg").text() == "exit");
             }
             if (ev->opened_units != 0.0) {
                 assert(j < journal_records.size());
                 const auto& rec = journal_records[j++];
                 assert(rec.at("event").text() == "order_action");
+                assert(rec.at("bar_index").integer<std::int64_t>() == ev->cursor.point.interval_index);
+                assert(rec.at("timestamp").integer<std::int64_t>() == ev->cursor.point.effective_time_ms);
                 assert(rec.at("order").at("leg").text() == "entry");
                 assert(rec.at("order").at("entry_incarnation").integer<std::uint64_t>() ==
                        ev->opened_lot_incarnation);
@@ -2115,6 +2207,204 @@ void test_large_nondyadic_exit_order_e2e(const std::string& runner, const std::s
     assert(recs[base + 4].at("order").at("leg").text() == "exit");
 }
 
+void test_fill_point_rejects_and_cancel_e2e(const std::string& runner, const std::string& plugin,
+                                            const fs::path& tmp_path) {
+    const fs::path cfg = tmp_path / "fill_point_config.json";
+    write_text(cfg,
+        "{\"run\":{\"session_key\":\"order-events-fill-point\",\"run_number\":1},"
+        "\"clock\":{\"input_tf\":\"1\",\"script_tf\":\"1\",\"timezone\":\"UTC\","
+        "\"session\":\"24x7\",\"chart_timezone\":\"UTC\"},"
+        "\"instrument\":{\"ticker\":\"MOCK\",\"tickerid\":\"TEST:MOCK\",\"type\":\"crypto\","
+        "\"currency\":\"USD\",\"basecurrency\":\"BTC\",\"description\":\"Mock\",\"volumetype\":\"base\"},"
+        "\"execution\":{\"initial_capital\":100000,\"point_value\":1,\"account_fx\":1,"
+        "\"price_tick\":0.01,\"slippage_ticks\":0,\"fee_kind\":\"Percent\",\"fee_value\":0,"
+        "\"quantity_grid\":null,\"close_execution\":\"NextEligiblePoint\",\"max_abs_units\":20,"
+        "\"max_open_lots\":null,\"allowed_open_directions\":3,\"initial_margin_fraction\":null}}\n");
+
+    const fs::path warmup = tmp_path / "fill_point_warmup.csv";
+    write_text(warmup, "timestamp,open,high,low,close,volume\n0,500,501,499,500,10\n");
+
+    const fs::path feed = tmp_path / "fill_point_feed.jsonl";
+    write_text(feed,
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":60000,\"o\":500,\"h\":501,\"l\":499,\"c\":500,\"v\":10}}\n"
+        "{\"type\":\"bar\",\"bar\":{\"ts_open\":120000,\"o\":500,\"h\":501,\"l\":499,\"c\":500,\"v\":10}}\n");
+
+    const auto run_once = [&](const fs::path& ledger, const std::vector<std::string>& extra = {}) {
+        std::vector<std::string> a = {
+            runner, "run", "--strategy", plugin, "--native-config", cfg.string(),
+            "--warmup", warmup.string(), "--mode", "bars", "--feed", feed.string(),
+            "--ledger", ledger.string(), "--order-events"};
+        for (const auto& e : extra) a.push_back(e);
+        return run_cmd(a);
+    };
+
+    const fs::path ledger = tmp_path / "fill_point.sqlite3";
+    const auto r1 = run_once(ledger);
+    assert(r1.code == 0 && parse_json(r1.out).at("inputs_committed").integer<std::uint64_t>() == 2);
+
+    const fs::path split_ledger = tmp_path / "fill_point_split.sqlite3";
+    const auto s1 = run_once(split_ledger, {"--max-events", "1"});
+    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 1);
+    const auto s2 = run_once(split_ledger);
+    assert(s2.code == 0 && parse_json(s2.out).at("inputs_committed").integer<std::uint64_t>() == 2);
+
+    const auto act = run_cmd({runner, "actions", "--ledger", ledger.string(), "--after", "0"});
+    const auto sact = run_cmd({runner, "actions", "--ledger", split_ledger.string(), "--after", "0"});
+    assert(act.code == 0 && sact.code == 0);
+    const auto lines = split_lines(act.out);
+    assert(!lines.empty() && lines == split_lines(sact.out));
+
+    std::vector<Json> recs;
+    recs.reserve(lines.size());
+    for (const auto& l : lines) recs.push_back(parse_json(l));
+
+    OrderEventsStrategy host;
+    const auto setup = host.configure_native(
+        make_test_native_spec("order-events-fill-point", 100000.0, 20.0));
+    assert(setup.status == pineforge::NativeSetupStatus::Applied);
+    const std::vector<pineforge::Bar> wbars = {{500.0, 501.0, 499.0, 500.0, 10.0, 0}};
+    const std::vector<pineforge::Bar> lbars = {
+        {500.0, 501.0, 499.0, 500.0, 10.0, 60000},
+        {500.0, 501.0, 499.0, 500.0, 10.0, 120000},
+    };
+    const auto kernel_events = collect_post_warmup_events(host, wbars, lbars);
+    assert_journal_matches_kernel_events(kernel_events, recs);
+
+    // At bar 2 open (bar_index=2, effective_time_ms=120000), fill_trigger fills and
+    // on_native_applied triggers a submit reject, a replace reject and a user cancel.
+    // By drain time after bar 2 close, decision_floor has advanced to 180000.
+    bool saw_submit_rej = false, saw_replace_rej = false;
+    bool saw_user_cancel = false, saw_group_cancel = false;
+    for (const auto& rec : recs) {
+        const auto kind = rec.at("event").text();
+        if (kind == "order_action") continue;
+        const auto& o = rec.at("order");
+        const auto id = o.at("id").text();
+        if (kind == "order_reject" && o.at("reject_stage").text() == "submit" &&
+            id == "fill_bad_submit") {
+            assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+            assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+            saw_submit_rej = true;
+        } else if (kind == "order_reject" && o.at("reject_stage").text() == "replace" &&
+                   id == "fill_bad_replace") {
+            assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+            assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+            saw_replace_rej = true;
+        } else if (kind == "order_cancel" && id == "fill_rep_target") {
+            assert(o.at("reason").text() == "user");
+            assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+            assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+            saw_user_cancel = true;
+        } else if (kind == "order_cancel" && id == "fill_oca_sib") {
+            assert(o.at("reason").text() == "group");
+            assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+            assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+            saw_group_cancel = true;
+        }
+    }
+    assert(saw_submit_rej && saw_replace_rej && saw_user_cancel && saw_group_cancel);
+}
+
+void test_cross_drain_decision_coords() {
+    OrderEventsStrategy host;
+    const auto setup = host.configure_native(
+        make_test_native_spec("order-events-cross-drain", 100000.0, 20.0));
+    assert(setup.status == pineforge::NativeSetupStatus::Applied);
+
+    const std::vector<pineforge::Bar> warmup = {{500.0, 501.0, 499.0, 500.0, 10.0, 0}};
+    assert(host.stream_begin(warmup.data(), static_cast<int>(warmup.size()), "1", "1"));
+    host.stream_order_actions_clear();
+
+    OrderEventTracker tracker;
+    tracker.sync_after_warmup(host);
+
+    // Bar 1 places fill_trigger, fill_oca_sib and fill_rep_target.
+    assert(host.stream_push_bar({500.0, 501.0, 499.0, 500.0, 10.0, 60000}));
+    std::vector<Event> bar1_out;
+    tracker.drain(host, {}, 1, "dep", "strat", "TEST:MOCK", "1", bar1_out);
+    host.stream_order_actions_clear();
+    assert(bar1_out.size() == 3);
+
+    std::uint64_t bar1_cursor = 0;
+    for (const auto& m : host.native_events(0)) {
+        bar1_cursor = std::max(bar1_cursor, m.ordinal);
+    }
+
+    // Bar 2 fills fill_trigger at bar 2 open (bar_index=2, ts=120000), group-cancels
+    // fill_oca_sib, and in on_native_applied produces fill_bad_submit, fill_bad_replace
+    // and user cancel of fill_rep_target.
+    assert(host.stream_push_bar({500.0, 501.0, 499.0, 500.0, 10.0, 120000}));
+    const auto bar2_events = host.native_events(bar1_cursor);
+    host.stream_order_actions_clear();
+
+    std::size_t applied_pos = bar2_events.size();
+    std::uint64_t fill_inc = 0;
+    for (std::size_t i = 0; i < bar2_events.size(); ++i) {
+        if (bar2_events[i].kind != pineforge::NativeEventKind::Command || !bar2_events[i].command) {
+            continue;
+        }
+        if (const auto* app = std::get_if<no::ExecutionAppliedEvent>(&*bar2_events[i].command)) {
+            applied_pos = i;
+            fill_inc = app->opened_lot_incarnation;
+            break;
+        }
+    }
+    assert(applied_pos < bar2_events.size() && fill_inc > 0);
+
+    // Drain 1 stops right after ExecutionAppliedEvent; Drain 2 runs after bar 3 advances
+    // decision_floor to 240000 and fallback_bar_index to 3.
+    const std::vector<pineforge::NativeMarketEvent> drain1_events(
+        bar2_events.begin(), bar2_events.begin() + static_cast<std::ptrdiff_t>(applied_pos + 1));
+    const std::vector<pineforge::NativeMarketEvent> drain2_events(
+        bar2_events.begin() + static_cast<std::ptrdiff_t>(applied_pos + 1), bar2_events.end());
+    assert(!drain2_events.empty());
+
+    std::vector<Event> drain1_out;
+    tracker.drain_events(drain1_events, host.native_decision_floor(),
+                         {make_fill("bar2_open_fill", true, 1.0, fill_inc)}, 2,
+                         "dep", "strat", "TEST:MOCK", "1", drain1_out);
+    assert(drain1_out.size() == 1);
+
+    assert(host.stream_push_bar({500.0, 501.0, 499.0, 500.0, 10.0, 180000}));
+    const std::int64_t bar3_floor = host.native_decision_floor();
+    assert(bar3_floor == 240000);
+
+    std::vector<Event> drain2_out;
+    tracker.drain_events(drain2_events, bar3_floor, {}, 3,
+                         "dep", "strat", "TEST:MOCK", "1", drain2_out);
+
+    bool saw_group_cancel = false, saw_user_cancel = false;
+    bool saw_submit_rej = false, saw_replace_rej = false;
+    for (const auto& ev : drain2_out) {
+        const auto rec = parse_json(ev.payload);
+        const auto kind = rec.at("event").text();
+        const auto& o = rec.at("order");
+        const auto id = o.at("id").text();
+        if (kind == "order_cancel" && id == "fill_oca_sib") {
+            assert(o.at("reason").text() == "group");
+            assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+            assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+            saw_group_cancel = true;
+        } else if (kind == "order_cancel" && id == "fill_rep_target") {
+            assert(o.at("reason").text() == "user");
+            assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+            assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+            saw_user_cancel = true;
+        } else if (kind == "order_reject" && o.at("reject_stage").text() == "submit" &&
+                   id == "fill_bad_submit") {
+            assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+            assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+            saw_submit_rej = true;
+        } else if (kind == "order_reject" && o.at("reject_stage").text() == "replace" &&
+                   id == "fill_bad_replace") {
+            assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+            assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+            saw_replace_rej = true;
+        }
+    }
+    assert(saw_group_cancel && saw_user_cancel && saw_submit_rej && saw_replace_rej);
+}
+
 #ifdef PF_TEST_HAS_SOURCE_LAYER
 class PineAnchoredReferenceStrategy final : public pineforge::source::PineStrategyHost {
 public:
@@ -2318,6 +2608,7 @@ int main(int argc, char** argv) {
     test_refusals_fail_closed();
     test_named_reasons_and_non_emitted();
     test_fill_order_edge_cases();
+    test_cross_drain_decision_coords();
 
 #ifdef PF_TEST_HAS_SOURCE_LAYER
     assert(argc == 4);
@@ -2330,6 +2621,7 @@ int main(int argc, char** argv) {
     test_caused_cancel_single_run(runner, plugin, tmp.path);
     test_anchored_and_lifecycle_e2e(runner, plugin, tmp.path);
     test_large_nondyadic_exit_order_e2e(runner, plugin, tmp.path);
+    test_fill_point_rejects_and_cancel_e2e(runner, plugin, tmp.path);
 #ifdef PF_TEST_HAS_SOURCE_LAYER
     test_pine_anchored_e2e(runner, argv[3], tmp.path);
 #endif
