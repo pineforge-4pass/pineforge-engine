@@ -1269,6 +1269,12 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.u(aux_security_chart_begin_.size()); f.u(aux_security_chart_end_.size());
     f.u(aux_security_digest_);
 #endif
+    // Folded only when explicitly set so runs that never set the option keep
+    // their digests.
+    if (historical_security_lookahead_projection_explicit_) {
+        f.s("historical-lookahead-projection-explicit/v1");
+        f.b(historical_security_lookahead_projection_explicit_);
+    }
     // Per-site request.security semantics, in sec_id order. Folded under
     // their own domain and only when a site is registered, so a run without
     // request.security keeps the hash it had.

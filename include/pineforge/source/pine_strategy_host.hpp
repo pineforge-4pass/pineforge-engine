@@ -1666,12 +1666,13 @@ protected:
     // (TimeframeAggregator::feed(bar, next_input_ms, calling_close_ms)).
     int64_t security_calling_close_ms_ = 0;
 
-    // Opt-in historical-only request.security lookahead projection. TradingView
-    // can merge a completed higher-timeframe bar onto the first chart child
-    // when a finite historical batch is already known. The normal path
-    // remains progressive, and stream warmup/realtime deliberately ignore this
-    // selector so future data can never leak into a live continuation.
-    bool historical_security_lookahead_projection_ = false;
+    // Default-on historical-only request.security lookahead projection:
+    // TradingView reads the requested bucket's final value on historical bars
+    // on both its regular chart and Deep Backtesting routes. Run option value
+    // 0 turns it off explicitly, and stream warmup/realtime deliberately ignore
+    // this selector so future data can never leak into a live continuation.
+    bool historical_security_lookahead_projection_ = true;
+    bool historical_security_lookahead_projection_explicit_ = false;
     bool historical_security_lookahead_projection_active_ = false;
 
     // Boundary-fallback publication replays the completed caller's already
