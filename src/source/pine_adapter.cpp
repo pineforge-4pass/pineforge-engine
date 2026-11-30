@@ -23472,7 +23472,8 @@ void PineExecutionAdapter::defer_declined_reversal_exits_at_adverse(
 }
 
 bool PineExecutionAdapter::submit_intraday_loss_close(
-        double mark_price, const NativeDecisionContext& context, bool execute_current) {
+        double mark_price, const NativeDecisionContext& context, bool execute_current,
+        bool use_limit) {
     if (!intraday_loss_breached(mark_price)
         || detail::run_position(require_host()).signed_units == 0.0) {
         return false;
@@ -23482,7 +23483,10 @@ bool PineExecutionAdapter::submit_intraday_loss_close(
     // The legacy forced-close report has an empty exit id and this exact
     // comment.  An empty generic label is supported by the request algebra.
     request.comment = kIntradayLossComment;
-    if (!execute_current) request.trigger = native_order::Stop{mark_price};
+    if (!execute_current) {
+        if (use_limit) request.trigger = native_order::Limit{mark_price, true};
+        else request.trigger = native_order::Stop{mark_price};
+    }
     PlacementSnapshot snapshot;
     snapshot.family = PineOrderFamily::Risk;
     snapshot.source_id = "__intraday_loss__";
@@ -23507,11 +23511,39 @@ void PineExecutionAdapter::schedule_intraday_loss_path(
         const Bar& bar, const NativeDecisionContext& context) {
     const auto position = detail::run_position(require_host());
     if (position.signed_units == 0.0) return;
-    const double adverse = position.signed_units > 0.0 ? bar.low : bar.high;
-    if (!finite_positive(adverse) || adverse == bar.open) return;
-    if (position.signed_units > 0.0 ? !(adverse < bar.open) : !(adverse > bar.open))
+    const bool high_first = source_path_uses_high_first(bar);
+    struct Waypoint { NativePathPhase phase; double price; };
+    const Waypoint path[] = {
+        {NativePathPhase::Open, bar.open},
+        {high_first ? NativePathPhase::High : NativePathPhase::Low,
+         high_first ? bar.high : bar.low},
+        {high_first ? NativePathPhase::Low : NativePathPhase::High,
+         high_first ? bar.low : bar.high},
+        {NativePathPhase::Close, bar.close},
+    };
+    int current = 0;
+    for (int index = 0; index < 4; ++index) {
+        if (path[index].phase == context.coordinate.path_phase) {
+            current = index;
+            break;
+        }
+    }
+    const double reference = path[current].price;
+    if (!finite_positive(reference)) return;
+    const bool buy = position.signed_units < 0.0;
+    bool saw_distinct = false;
+    for (int index = current + 1; index < 4; ++index) {
+        const double mark = path[index].price;
+        if (!finite_positive(mark) || mark == reference) continue;
+        saw_distinct = true;
+        if (!intraday_loss_breached(mark)) continue;
+        const bool use_stop = buy ? (mark > reference) : (mark < reference);
+        (void)submit_intraday_loss_close(mark, context, false, !use_stop);
         return;
-    (void)submit_intraday_loss_close(adverse, context, false);
+    }
+    if (current == 0 && !saw_distinct && finite_positive(bar.close) && bar.close == reference) {
+        (void)submit_intraday_loss_close(bar.close, context, true);
+    }
 }
 
 void PineExecutionAdapter::execute_due_cap_close(const NativeDecisionContext& context) {
@@ -23589,81 +23621,83 @@ void PineExecutionAdapter::observe_intraday_cap(
             }
             std::vector<compat::pine::ContinuationCandidate> candidates;
             std::optional<native_order::RequestHandle> continuation;
-            std::optional<PlacementSnapshot> continuation_snapshot;
-            std::size_t continuation_index = 0;
-            std::uint64_t continuation_sequence =
-                std::numeric_limits<std::uint64_t>::max();
-            for (const auto& handle : live_handles_) {
-                if (handle == event.handle()) continue;
-                const auto found = placement_.find(handle.incarnation);
-                if (found == placement_.end()) continue;
-                const auto& candidate = found->second;
-                const bool market = candidate.family == PineOrderFamily::Entry
-                    && !finite_positive(candidate.exit_levels.limit)
-                    && !finite_positive(candidate.exit_levels.stop)
-                    && !finite_positive(candidate.exit_levels.trail_offset);
-                candidates.push_back({
-                    market ? compat::pine::OrderKind::Market
-                           : (candidate.family == PineOrderFamily::Entry
-                                ? compat::pine::OrderKind::Entry
-                                : compat::pine::OrderKind::Other),
-                    candidate.projection_created_bar, candidate.is_long,
-                    static_cast<std::int64_t>(candidate.command_sequence),
-                    handle.incarnation});
-                if (market && candidate.is_long != (before == compat::pine::Side::Long)
-                    && candidate.projection_created_bar == calculation.bar
-                    && candidate.command_sequence < continuation_sequence) {
-                    continuation = handle;
-                    continuation_snapshot = candidate;
-                    continuation_index = candidates.size() - 1U;
-                    continuation_sequence = candidate.command_sequence;
+            if (ordinary_full_close) {
+                std::optional<PlacementSnapshot> continuation_snapshot;
+                std::size_t continuation_index = 0;
+                std::uint64_t continuation_sequence =
+                    std::numeric_limits<std::uint64_t>::max();
+                for (const auto& handle : live_handles_) {
+                    if (handle == event.handle()) continue;
+                    const auto found = placement_.find(handle.incarnation);
+                    if (found == placement_.end()) continue;
+                    const auto& candidate = found->second;
+                    const bool market = candidate.family == PineOrderFamily::Entry
+                        && !finite_positive(candidate.exit_levels.limit)
+                        && !finite_positive(candidate.exit_levels.stop)
+                        && !finite_positive(candidate.exit_levels.trail_offset);
+                    candidates.push_back({
+                        market ? compat::pine::OrderKind::Market
+                               : (candidate.family == PineOrderFamily::Entry
+                                    ? compat::pine::OrderKind::Entry
+                                    : compat::pine::OrderKind::Other),
+                        candidate.projection_created_bar, candidate.is_long,
+                        static_cast<std::int64_t>(candidate.command_sequence),
+                        handle.incarnation});
+                    if (market && candidate.is_long != (before == compat::pine::Side::Long)
+                        && candidate.projection_created_bar == calculation.bar
+                        && candidate.command_sequence < continuation_sequence) {
+                        continuation = handle;
+                        continuation_snapshot = candidate;
+                        continuation_index = candidates.size() - 1U;
+                        continuation_sequence = candidate.command_sequence;
+                    }
                 }
-            }
-            double continuation_units = continuation_snapshot
-                ? continuation_snapshot->frozen_market_own_units : kNaN;
-            bool size_at_fill = false;
-            if (continuation_snapshot && !finite_positive(continuation_units)) {
-                if (std::isfinite(continuation_snapshot->requested_qty)) {
-                    if (has_requested_units(*continuation_snapshot))
-                        continuation_units = continuation_snapshot->requested_qty;
-                    else
-                        size_at_fill = true;
-                } else if (config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
-                    continuation_units = config_.default_qty_value;
-                } else {
-                    continuation_units = continuation_snapshot->sizing.frozen_units;
+                double continuation_units = continuation_snapshot
+                    ? continuation_snapshot->frozen_market_own_units : kNaN;
+                bool size_at_fill = false;
+                if (continuation_snapshot && !finite_positive(continuation_units)) {
+                    if (std::isfinite(continuation_snapshot->requested_qty)) {
+                        if (has_requested_units(*continuation_snapshot))
+                            continuation_units = continuation_snapshot->requested_qty;
+                        else
+                            size_at_fill = true;
+                    } else if (config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
+                        continuation_units = config_.default_qty_value;
+                    } else {
+                        continuation_units = continuation_snapshot->sizing.frozen_units;
+                    }
                 }
-            }
-            if (candidates.size() != 1U) continuation.reset();
-            if (candidates.size() == 1U && continuation && continuation_snapshot
-                && (size_at_fill || finite_positive(continuation_units))) {
-                const auto old = *continuation;
-                const auto cancelled = require_host().cancel(old);
-                if (cancelled.status == native_order::CancelStatus::Cancelled) retire(old);
-                native_order::Request request;
-                request.intent = entry_transaction(*continuation_snapshot,
-                                                   size_at_fill ? kNaN : continuation_units);
-                request.label = continuation_snapshot->source_id;
-                request.comment = continuation_snapshot->comment;
-                request.group = group_for(continuation_snapshot->oca_name, continuation_snapshot->oca_type);
-                request.trigger = native_order::Market{};
-                continuation_snapshot->projection_predecessor = old.incarnation;
-                continuation_snapshot->projection_predecessor_market = true;
-                // This is an adapter-created continuation request, not a
-                // second binding of the original immutable admission draft.
-                // Give the successor its own journal event while retaining
-                // predecessor provenance on the placement snapshot.
-                continuation_snapshot->market_admission = {};
-                const auto accepted = submit_or_replace(
-                    std::move(request), *continuation_snapshot, true,
-                    continuation_snapshot->source_id);
-                if (accepted) {
-                    continuation = *accepted;
-                    candidates[continuation_index].incarnation = accepted->incarnation;
-                } else {
-                    continuation.reset();
-                    candidates.erase(candidates.begin()
-                        + static_cast<std::ptrdiff_t>(continuation_index));
+                if (candidates.size() != 1U) continuation.reset();
+                if (candidates.size() == 1U && continuation && continuation_snapshot
+                    && (size_at_fill || finite_positive(continuation_units))) {
+                    const auto old = *continuation;
+                    const auto cancelled = require_host().cancel(old);
+                    if (cancelled.status == native_order::CancelStatus::Cancelled) retire(old);
+                    native_order::Request request;
+                    request.intent = entry_transaction(*continuation_snapshot,
+                                                       size_at_fill ? kNaN : continuation_units);
+                    request.label = continuation_snapshot->source_id;
+                    request.comment = continuation_snapshot->comment;
+                    request.group = group_for(continuation_snapshot->oca_name, continuation_snapshot->oca_type);
+                    request.trigger = native_order::Market{};
+                    continuation_snapshot->projection_predecessor = old.incarnation;
+                    continuation_snapshot->projection_predecessor_market = true;
+                    // This is an adapter-created continuation request, not a
+                    // second binding of the original immutable admission draft.
+                    // Give the successor its own journal event while retaining
+                    // predecessor provenance on the placement snapshot.
+                    continuation_snapshot->market_admission = {};
+                    const auto accepted = submit_or_replace(
+                        std::move(request), *continuation_snapshot, true,
+                        continuation_snapshot->source_id);
+                    if (accepted) {
+                        continuation = *accepted;
+                        candidates[continuation_index].incarnation = accepted->incarnation;
+                    } else {
+                        continuation.reset();
+                        candidates.erase(candidates.begin()
+                            + static_cast<std::ptrdiff_t>(continuation_index));
+                    }
                 }
             }
             if (observe_close) {
@@ -28799,7 +28833,8 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 // (ab9714be pine_strategy_host.cpp:245-251), so the bracket
                 // retires with the rest instead of surviving into the next lot
                 // that reuses the id.
-                || family == PineOrderFamily::Margin) {
+                || family == PineOrderFamily::Margin
+                || family == PineOrderFamily::Risk) {
                 // A margin call placed again for the next open is sized at
                 // placement, not an exit of the book it was sized on: it fills
                 // as placed on the book a close order flattened
