@@ -1298,6 +1298,69 @@ void a_staged_fx_series_keeps_sized_where_the_rates_agree() {
 #endif
 }
 
+// ===========================================================================
+// 13. Cash and percent-of-equity lot floor with a declared 0.0001 step (#1181).
+// ===========================================================================
+void cash_and_percent_declared_step_long_and_short() {
+    struct Row {
+        const char* name;
+        QtyType type;
+        double value;
+        double cash_budget;
+        double close;
+        double qty_step;
+        double expected_floored;
+    };
+    const Row rows[] = {
+        {"cash full step 0.0001", QtyType::CASH, 10000.0, 10000.0, 2416.56, 0.0001, 4.1381},
+        {"percent full step 0.0001", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0, 2416.56, 0.0001,
+         4.1381},
+        {"cash full no-step control", QtyType::CASH, 10000.0, 10000.0, 2416.56, 0.0, 4.1381},
+        {"percent full no-step control", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0, 2416.56, 0.0,
+         4.1381},
+        {"cash halved step 0.0001", QtyType::CASH, 5000.0, 5000.0, 2419.92, 0.0001, 2.0661},
+        {"percent halved step 0.0001", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0, 2419.92, 0.0001,
+         2.0661},
+        {"cash halved no-step control", QtyType::CASH, 5000.0, 5000.0, 2419.92, 0.0, 2.0661},
+        {"percent halved no-step control", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0, 2419.92, 0.0,
+         2.0661},
+    };
+    for (const Row& row : rows) {
+        for (bool is_long : {true, false}) {
+            Account account;
+            account.capital = 100000.0;
+            account.qty_step = row.qty_step;
+            const auto bars = flat_bars(row.close, 4);
+
+            PineProbe pine(account, row.type, row.value);
+            pine.script = is_long ? "L.C." : "S.C.";
+            pine.run(bars.data(), static_cast<int>(bars.size()));
+            REQUIRE(pine.trade_count() == 1);
+            REQUIRE(pine.core_sized_at_command.size() == 1);
+            CHECK(pine.core_sized_at_command[0] == 1);
+            const double adapter_units = pine.rows()[0].qty;
+
+            const auto core = core_opened_units(
+                account, "r2-declared-step",
+                core_sized_open(source_sizing_cash(account, row.type, row.value, account.capital),
+                                is_long ? no::Side::Long : no::Side::Short,
+                                /*reserve_fee=*/false, no::SizePrice::SignalOnTick, "step-open"),
+                [&](double q) { return source_lot_floor(account, row.type, q); },
+                bars, 2);
+            CHECK(core.terms_passes == 1);
+            CHECK(std::fabs(core.units - adapter_units) <= 1e-12);
+            if (row.qty_step > 0.0) {
+                CHECK(std::fabs(adapter_units - row.expected_floored) <= 1e-12);
+            } else {
+                CHECK(adapter_units > row.expected_floored + 1e-5);
+                CHECK(std::fabs(adapter_units - row.cash_budget / row.close) <= 1e-9);
+            }
+            std::printf("  [step %-28s %-5s] adapter=%.17g core=%.17g\n",
+                        row.name, is_long ? "long" : "short", adapter_units, core.units);
+        }
+    }
+}
+
 void test(const char* name, void (*fn)()) {
     const int before = failures;
     std::printf("-- %s\n", name);
@@ -1325,6 +1388,8 @@ int main() {
          a_typed_quantity_is_the_kernel_quotient_under_the_source_floor);
     test("a staged FX series keeps Sized where the rates agree",
          a_staged_fx_series_keeps_sized_where_the_rates_agree);
+    test("cash and percent declared step long and short",
+         cash_and_percent_declared_step_long_and_short);
     std::printf("R5 R2 adapter sizing re-lowering: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

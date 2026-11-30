@@ -396,6 +396,117 @@ void test_oca_cancel_floored_opposite_bound() {
     }
 }
 
+// #1181: pins cash and percent-of-equity lot flooring once a run declares
+// qty_step or mincontract on syminfo metadata (and the unfloored control when
+// neither key is declared).
+class CashPercentStepProbe final : public pineforge::source::PineStrategyHost {
+public:
+    CashPercentStepProbe(QtyType qty_type, double qty_value, bool is_long,
+                         const char* metadata_key, double step)
+        : is_long_(is_long) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 100000.0;
+        config.default_qty_type = static_cast<int>(qty_type);
+        config.default_qty_value = qty_value;
+        config.pyramiding = 4;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = 0.0;
+        config.margin_long = 100.0;
+        config.margin_short = 100.0;
+        config.slippage = 0;
+        config.process_orders_on_close = false;
+        config.calc_on_order_fills = false;
+        configure_pine_strategy(config);
+        syminfo_.pointvalue = 1.0;
+        syminfo_mintick_ = 0.01;
+        if (metadata_key != nullptr && step > 0.0) {
+            set_syminfo_metadata(metadata_key, step);
+        }
+        set_margin_call_enabled(false);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            strategy_entry(is_long_ ? "L" : "S", is_long_);
+        } else if (pine_bar_index() == 2) {
+            strategy_close_all();
+        }
+    }
+
+private:
+    bool is_long_;
+};
+
+void test_cash_and_percent_qty_step_floor() {
+    std::printf("test_cash_and_percent_qty_step_floor\n");
+    struct Row {
+        const char* label;
+        QtyType qty_type;
+        double qty_value;
+        double cash_budget;
+        double entry_price;
+        double price_delta;
+        double expected_qty;
+        double expected_value;
+        double expected_pnl;
+        const char* metadata_key;
+        double step;
+    };
+    const Row rows[] = {
+        {"cash full qty_step 0.0001", QtyType::CASH, 10000.0, 10000.0,
+         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, "qty_step", 0.0001},
+        {"percent full qty_step 0.0001", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0,
+         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, "qty_step", 0.0001},
+        {"cash full mincontract 0.0001", QtyType::CASH, 10000.0, 10000.0,
+         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, "mincontract", 0.0001},
+        {"percent full mincontract 0.0001", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0,
+         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, "mincontract", 0.0001},
+        {"cash full no-step control", QtyType::CASH, 10000.0, 10000.0,
+         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, nullptr, 0.0},
+        {"percent full no-step control", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0,
+         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, nullptr, 0.0},
+        {"cash halved qty_step 0.0001", QtyType::CASH, 5000.0, 5000.0,
+         2419.92, 10.0, 2.0661, 4999.796712, 20.661, "qty_step", 0.0001},
+        {"percent halved qty_step 0.0001", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0,
+         2419.92, 10.0, 2.0661, 4999.796712, 20.661, "qty_step", 0.0001},
+        {"cash halved no-step control", QtyType::CASH, 5000.0, 5000.0,
+         2419.92, 10.0, 2.0661, 4999.796712, 20.661, nullptr, 0.0},
+        {"percent halved no-step control", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0,
+         2419.92, 10.0, 2.0661, 4999.796712, 20.661, nullptr, 0.0},
+    };
+    for (const Row& row : rows) {
+        for (bool is_long : {true, false}) {
+            std::printf("  %s %s\n", row.label, is_long ? "long" : "short");
+            const double exit_price = is_long
+                ? row.entry_price + row.price_delta
+                : row.entry_price - row.price_delta;
+            const std::vector<Bar> bars = {
+                {row.entry_price, row.entry_price, row.entry_price, row.entry_price, 1.0, 0},
+                {row.entry_price, row.entry_price, row.entry_price, row.entry_price, 1.0, 300000LL},
+                {exit_price, exit_price, exit_price, exit_price, 1.0, 600000LL},
+                {exit_price, exit_price, exit_price, exit_price, 1.0, 900000LL},
+            };
+            CashPercentStepProbe probe(row.qty_type, row.qty_value, is_long,
+                                       row.metadata_key, row.step);
+            probe.run(bars.data(), static_cast<int>(bars.size()));
+            CHECK(probe.last_error().empty());
+            CHECK(probe.trade_count() == 1);
+            if (probe.trade_count() != 1) continue;
+            const auto trade = probe.get_trade(0);
+            CHECK(trade.is_long == is_long);
+            CHECK(!trade.open_at_end);
+            if (row.step > 0.0) {
+                CHECK(std::fabs(trade.qty - row.expected_qty) <= 1e-12);
+                CHECK(std::fabs(trade.qty * trade.entry_price - row.expected_value) <= 1e-6);
+                CHECK(std::fabs(trade.pnl - row.expected_pnl) <= 1e-6);
+            } else {
+                CHECK(trade.qty > row.expected_qty + 1e-5);
+                CHECK(std::fabs(trade.qty - row.cash_budget / row.entry_price) <= 1e-9);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -403,6 +514,7 @@ int main(int argc, char** argv) {
         test_explicit_entry_path();
         test_explicit_order_decimal_boundary();
         test_oca_cancel_floored_opposite_bound();
+        test_cash_and_percent_qty_step_floor();
     } else if (argc == 3 && std::strcmp(argv[1], "--oca-cancel-control") == 0) {
         test_explicit_order_decimal_boundary(argv[2]);
     } else {
