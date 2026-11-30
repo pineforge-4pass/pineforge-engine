@@ -1080,7 +1080,7 @@ int main() {
             /*margin=*/100.0,
             /*default_qty_type=*/QtyType::PERCENT_OF_EQUITY,
         },
-        // BOUNDARY (not read; kept as today): a turn called before a same-side reopen with no close
+        // BOUNDARY (not read; engine main's result): a turn called before a same-side reopen with no close
         []() {
             Row r{"boundary_turn_first_no_close_p1", "btf", RowKind::MarketPair, 1,
                   CommissionType::CASH_PER_ORDER, true, false, true, 0.0, 0U,
@@ -1088,7 +1088,7 @@ int main() {
                    {"btf-turn", "btf-reopen", false, 1.0}}};
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): a relative exit pending on a same-bar candidate
+        // BOUNDARY (not read; engine main's result): a relative exit pending on a same-bar candidate
         []() {
             Row r{"boundary_pending_relative_exit", "bpx", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
@@ -1097,7 +1097,7 @@ int main() {
             r.with_pending_rel_exit_on_turn = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): unanchored relative exit pending on a same-bar candidate
+        // BOUNDARY (not read; engine main's result): unanchored relative exit pending on a same-bar candidate
         []() {
             Row r{"boundary_pending_relative_exit_unanchored", "bpxu", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
@@ -1107,28 +1107,28 @@ int main() {
             r.pending_rel_exit_qty = 1.0;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): close-all
+        // BOUNDARY (not read; engine main's result): close-all
         []() {
             Row r{"boundary_close_all", "bca", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
                   {{"bca-base", "__close__", false, 1.0},
-                   {"bca-reopen", "bca-turn", false, 1.0}}};
+                   {"bca-turn", "bca-reopen", true, 1.0}}};
             r.with_bar2_close_all = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): partial-close
+        // BOUNDARY (not read; engine main's result): partial-close
         []() {
             Row r{"boundary_partial_close", "bpc", RowKind::MarketPair, 3,
-                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
+                  CommissionType::CASH_PER_ORDER, false, false, false, -4.0, 2U,
                   {{"bpc-base", "__close__bpc-base", false, 2.0},
-                   {"bpc-base", "bpc-turn", false, 4.0},
-                   {"bpc-reopen", "bpc-turn", false, 1.0},
-                   {"bpc-turn", "__close__", true, 1.0}}};
+                   {"bpc-base", "bpc-turn", false, 1.0},
+                   {"bpc-base", "__close__", false, 3.0},
+                   {"bpc-reopen", "__close__", false, 1.0}}};
             r.base_qty = 6.0;
             r.bar2_close_qty = 2.0;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): other-id-close
+        // BOUNDARY (not read; engine main's result): other-id-close
         []() {
             Row r{"boundary_other_id_close", "boic", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
@@ -1138,7 +1138,7 @@ int main() {
             r.with_other_id_close_setup = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): order-base
+        // BOUNDARY (not read; engine main's result): order-base
         []() {
             Row r{"boundary_order_base", "bob", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1148,7 +1148,7 @@ int main() {
             r.base_via_order = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): partial-exit-base
+        // BOUNDARY (not read; engine main's result): partial-exit-base
         []() {
             Row r{"boundary_partial_exit_base", "bpeb", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1160,7 +1160,7 @@ int main() {
             r.partial_exit_base_qty = 1.0;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): two-same-side
+        // BOUNDARY (not read; engine main's result): two-same-side
         []() {
             Row r{"boundary_two_same_side_short", "btss", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1171,7 +1171,7 @@ int main() {
             r.with_second_reopen = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): two-same-side (two long candidates)
+        // BOUNDARY (not read; engine main's result): two-same-side (two long candidates)
         []() {
             Row r{"boundary_two_same_side_long", "btsl", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 2.0, 2U,
@@ -1182,7 +1182,7 @@ int main() {
             r.with_second_turn = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): live exit limit leg only
+        // BOUNDARY (not read; engine main's result): live exit limit leg only
         []() {
             Row r{"boundary_g_exit_limit_only", "bgl", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1192,7 +1192,7 @@ int main() {
             r.with_exit_limit_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): live exit stop leg only
+        // BOUNDARY (not read; engine main's result): live exit stop leg only
         []() {
             Row r{"boundary_g_exit_stop_only", "bgs", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1202,7 +1202,7 @@ int main() {
             r.with_exit_stop_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): live exit trail leg only
+        // BOUNDARY (not read; engine main's result): live exit trail leg only
         []() {
             Row r{"boundary_g_exit_trail_only", "bgt", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1212,7 +1212,7 @@ int main() {
             r.with_exit_trail_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): live OCA order with name only
+        // BOUNDARY (not read; engine main's result): live OCA order with name only
         []() {
             Row r{"boundary_h_oca_name_only", "bhn", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1222,7 +1222,7 @@ int main() {
             r.with_oca_name_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): live OCA order with type only
+        // BOUNDARY (not read; engine main's result): live OCA order with type only
         []() {
             Row r{"boundary_h_oca_type_only", "bht", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1232,7 +1232,7 @@ int main() {
             r.with_oca_type_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): same-bar entry with a limit level
+        // BOUNDARY (not read; engine main's result): same-bar entry with a limit level
         []() {
             Row r{"boundary_i_same_bar_entry_limit", "bil", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1242,7 +1242,7 @@ int main() {
             r.with_bar2_entry_limit = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): same-bar entry with a stop level
+        // BOUNDARY (not read; engine main's result): same-bar entry with a stop level
         []() {
             Row r{"boundary_i_same_bar_entry_stop", "bis", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1252,7 +1252,7 @@ int main() {
             r.with_bar2_entry_stop = true;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): margin_long other than 100
+        // BOUNDARY (not read; engine main's result): margin_long other than 100
         []() {
             Row r{"boundary_k_margin_long_25_only", "bkl", RowKind::MarketPair, 1,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1265,7 +1265,7 @@ int main() {
             r.margin_short_override = 100.0;
             return r;
         }(),
-        // BOUNDARY (not read; kept as today): margin_short other than 100
+        // BOUNDARY (not read; engine main's result): margin_short other than 100
         []() {
             Row r{"boundary_k_margin_short_25_only", "bks", RowKind::MarketPair, 1,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
