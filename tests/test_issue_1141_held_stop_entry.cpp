@@ -7,6 +7,7 @@
 // TradingView readings (pineforge-engine#1141): a first round (r1, r2, rk1,
 // rk2) and a second round (u1, u2, uk1, uk2,
 // r1, r2, rk1, rk2, w1, w2).
+// With process_orders_on_close=false the same stop entry never fills either, every fill one bar later (x1/x2); at pyramiding=2 it fills (y1/y2).
 // Setup form follows tests/test_reversal_exit_owner_gate.cpp:201-215.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -59,6 +60,9 @@ enum class Shape {
     CoplacedWhileHoldingEntry,
     CoplacedWhileHoldingOrder,
     LimitReversalCloseAllHeldBar,
+    Margin0CoplacedCloseThenStop,
+    StopReversalNextBarStop,
+    MarketReversalStopExitAfterReversal,
 };
 
 struct Case {
@@ -87,6 +91,7 @@ struct Case {
     const char* held_oca_name = "";
     int held_oca_type = 0;
     bool bind_reversal_exit = false;
+    bool process_orders_on_close = true;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -97,7 +102,7 @@ public:
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = c_.default_qty_value;
         config.pyramiding = c_.pyramiding;
-        config.process_orders_on_close = true;
+        config.process_orders_on_close = c_.process_orders_on_close;
         config.calc_on_order_fills = false;
         config.margin_long = c_.margin_long;
         config.margin_short = c_.margin_short;
@@ -198,8 +203,6 @@ public:
             } else if (i == 1) {
                 pos_at_stop = live_position_size();
                 strategy_entry(tag + "-stop", c_.stop_is_long, kNaN, stop_px);
-                strategy_exit(tag + "-x", tag + "-stop", kNaN, kNaN, kNaN, kNaN, kNaN,
-                              100.0, {}, kNaN, {}, kNaN, kLossTicks);
                 const double tp_px = c_.base_price + dir * 2.0;
                 strategy_exit(tag + "-tp", tag + "-held", tp_px, kNaN, kNaN, kNaN, kNaN,
                               100.0, {}, kNaN, {}, kNaN, kNaN);
@@ -311,6 +314,66 @@ public:
                 pos_before_close_all = live_position_size();
                 strategy_close_all();
             } else if (i == 7) {
+                pos_final = live_position_size();
+                strategy_cancel_all();
+            }
+            return;
+        }
+
+        if (c_.shape == Shape::Margin0CoplacedCloseThenStop) {
+            if (i == 0) {
+                pos_at_stop = live_position_size();
+                strategy_entry(tag + "-A", c_.stop_is_long);
+                strategy_entry(tag + "-S", c_.stop_is_long, kNaN, stop_px);
+            } else if (i == 1) {
+                pos_after_held = live_position_size();
+                strategy_close(tag + "-A");
+            } else if (i == 3) {
+                pos_before_close_all = live_position_size();
+                strategy_close_all();
+            } else if (i == 4) {
+                pos_final = live_position_size();
+                strategy_cancel_all();
+            }
+            return;
+        }
+
+        if (c_.shape == Shape::StopReversalNextBarStop) {
+            if (i == 0) {
+                strategy_entry(tag + "-held", c_.stop_is_long);
+            } else if (i == 1) {
+                pos_at_stop = live_position_size();
+                strategy_entry(tag + "-stop", c_.stop_is_long, kNaN, stop_px);
+                const double rev_stop_px = c_.base_price - dir * 2.0;
+                strategy_entry(tag + "-rev", !c_.stop_is_long, kNaN, rev_stop_px);
+            } else if (i == 2) {
+                pos_after_held = live_position_size();
+            } else if (i == 4) {
+                pos_before_close_all = live_position_size();
+                strategy_close_all();
+            } else if (i == 5) {
+                pos_final = live_position_size();
+                strategy_cancel_all();
+            }
+            return;
+        }
+
+        if (c_.shape == Shape::MarketReversalStopExitAfterReversal) {
+            if (i == 0) {
+                strategy_entry(tag + "-held", c_.stop_is_long);
+            } else if (i == 1) {
+                pos_at_stop = live_position_size();
+                strategy_entry(tag + "-stop", c_.stop_is_long, kNaN, stop_px);
+            } else if (i == 2) {
+                strategy_entry(tag + "-rev", !c_.stop_is_long);
+            } else if (i == 3) {
+                pos_after_held = live_position_size();
+                strategy_exit(tag + "-x", tag + "-stop", kNaN, kNaN, kNaN, kNaN, kNaN,
+                              100.0, {}, kNaN, {}, kNaN, kLossTicks);
+            } else if (i == 5) {
+                pos_before_close_all = live_position_size();
+                strategy_close_all();
+            } else if (i == 6) {
                 pos_final = live_position_size();
                 strategy_cancel_all();
             }
@@ -490,6 +553,60 @@ std::vector<Bar> bars_for(const Case& c) {
             mk(7, close_px, close_px + 0.5, close_px - 0.5, close_px),
         };
     }
+    if (c.shape == Shape::Margin0CoplacedCloseThenStop) {
+        const double close_px = stop_px - dir * 2.0;
+        const Bar reach = c.stop_is_long
+            ? mk(2, base + 2.0, stop_px, base + 1.0, stop_px - 1.0)
+            : mk(2, base - 2.0, base - 1.0, stop_px, stop_px + 1.0);
+        const Bar close_bar = c.stop_is_long
+            ? mk(3, stop_px - 1.0, stop_px - 0.5, stop_px - 3.0, close_px)
+            : mk(3, stop_px + 1.0, stop_px + 3.0, stop_px + 0.5, close_px);
+        return {
+            mk(0, base, base + 1.0, base - 1.0, base),
+            mk(1, base, base + 1.0, base - 1.0, base),
+            reach,
+            close_bar,
+            mk(4, close_px, close_px + 1.0, close_px - 1.0, close_px),
+        };
+    }
+    if (c.shape == Shape::StopReversalNextBarStop) {
+        const double close_px = stop_px - dir * 2.0;
+        const Bar rev_bar = c.stop_is_long
+            ? mk(2, base, base + 1.0, base - 3.0, base - 2.0)
+            : mk(2, base, base + 3.0, base - 1.0, base + 2.0);
+        const Bar reach = c.stop_is_long
+            ? mk(3, base - 1.0, stop_px, base - 1.5, stop_px - 1.0)
+            : mk(3, base + 1.0, base + 1.5, stop_px, stop_px + 1.0);
+        const Bar close_bar = c.stop_is_long
+            ? mk(4, stop_px - 1.0, stop_px - 0.5, stop_px - 3.0, close_px)
+            : mk(4, stop_px + 1.0, stop_px + 3.0, stop_px + 0.5, close_px);
+        return {
+            mk(0, base, base + 1.0, base - 1.0, base),
+            mk(1, base, base + 1.0, base - 1.0, base),
+            rev_bar,
+            reach,
+            close_bar,
+            mk(5, close_px, close_px + 1.0, close_px - 1.0, close_px),
+        };
+    }
+    if (c.shape == Shape::MarketReversalStopExitAfterReversal) {
+        const double close_px = stop_px - dir * 2.0;
+        const Bar reach = c.stop_is_long
+            ? mk(4, base + 2.0, stop_px, base + 1.0, stop_px - 1.0)
+            : mk(4, base - 2.0, base - 1.0, stop_px, stop_px + 1.0);
+        const Bar close_bar = c.stop_is_long
+            ? mk(5, stop_px - 1.0, stop_px - 0.5, stop_px - 3.0, close_px)
+            : mk(5, stop_px + 1.0, stop_px + 3.0, stop_px + 0.5, close_px);
+        return {
+            mk(0, base, base + 1.0, base - 1.0, base),
+            mk(1, base, base + 1.0, base - 1.0, base),
+            mk(2, base, base + 1.0, base - 1.0, base),
+            mk(3, base, base + 1.0, base - 1.0, base),
+            reach,
+            close_bar,
+            mk(6, close_px, close_px + 1.0, close_px - 1.0, close_px),
+        };
+    }
     const double loss_px = stop_px - dir * kLossDistance;
     const double end_px = loss_px + (c.stop_is_long ? 0.5 : -0.5);
     const Bar fill_bar = c.stop_is_long
@@ -519,6 +636,13 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             };
         }
         const double close_px = base + dir * 6.0;
+        if (!c.process_orders_on_close) {
+            const double rev_px = base + dir * 2.0;
+            return {
+                {tag + "-held", tag + "-rev", c.stop_is_long, c.default_qty_value, 1, 3, base, rev_px, false},
+                {tag + "-rev", "__close__", !c.stop_is_long, c.default_qty_value, 3, 5, rev_px, close_px, false},
+            };
+        }
         return {
             {tag + "-held", tag + "-rev", c.stop_is_long, c.default_qty_value, 0, 2, base, base, false},
             {tag + "-rev", "__close__", !c.stop_is_long, c.default_qty_value, 2, 4, base, close_px, false},
@@ -590,6 +714,26 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {tag + "-B", tag + "-S", !c.stop_is_long, c.default_qty_value, 3, 3, c.limit_price, c.stop_price, false},
         };
     }
+    if (c.shape == Shape::Margin0CoplacedCloseThenStop) {
+        const double close_px = stop_px - dir * 2.0;
+        return {
+            {tag + "-A", "__close__" + tag + "-A", c.stop_is_long, c.default_qty_value, 0, 1, base, base, false},
+            {tag + "-S", "__close__", c.stop_is_long, c.default_qty_value, 2, 3, stop_px, close_px, false},
+        };
+    }
+    if (c.shape == Shape::StopReversalNextBarStop) {
+        const double rev_stop_px = base - dir * 2.0;
+        return {
+            {tag + "-held", tag + "-rev", c.stop_is_long, c.default_qty_value, 0, 2, base, rev_stop_px, false},
+            {tag + "-rev", tag + "-stop", !c.stop_is_long, c.default_qty_value, 2, 3, rev_stop_px, stop_px, false},
+        };
+    }
+    if (c.shape == Shape::MarketReversalStopExitAfterReversal) {
+        return {
+            {tag + "-held", tag + "-rev", c.stop_is_long, c.default_qty_value, 0, 2, base, base, false},
+            {tag + "-rev", tag + "-stop", !c.stop_is_long, c.default_qty_value, 2, 4, base, stop_px, false},
+        };
+    }
     const double loss_px = stop_px - dir * kLossDistance;
     return {
         {tag + "-stop", tag + "-x", c.stop_is_long, c.default_qty_value, 1, 2, stop_px, loss_px, true},
@@ -607,7 +751,9 @@ int run_case(const Case& c) {
          || c.shape == Shape::LimitReversalSameBarStop
          || c.shape == Shape::LimitReversalCloseAllHeldBar
          || c.shape == Shape::MarketReversalMultipleOppositeEntries
-         || c.shape == Shape::UnreversedOppositePosition)
+         || c.shape == Shape::UnreversedOppositePosition
+         || c.shape == Shape::StopReversalNextBarStop
+         || c.shape == Shape::MarketReversalStopExitAfterReversal)
             ? dir * c.default_qty_value
             : (c.shape == Shape::MarketReversalPyr2AtCap
                 ? dir * 2.0 * c.default_qty_value
@@ -617,14 +763,18 @@ int run_case(const Case& c) {
                     : 0.0));
     const bool shape_setup_ok =
         (c.shape == Shape::MarketReversalSameBarStop
+         || c.shape == Shape::Margin0CoplacedCloseThenStop
          || c.shape == Shape::CoplacedWhileHoldingEntry
          || c.shape == Shape::CoplacedWhileHoldingOrder)
              ? near(host.pos_after_held, dir * c.default_qty_value)
-             : (c.shape == Shape::UnreversedOppositePosition
-                    ? near(host.pos_after_held, 0.0)
-                    : (c.shape == Shape::FlatStopControl
-                           ? near(host.pos_after_fill, dir * c.default_qty_value)
-                           : true));
+             : ((c.shape == Shape::StopReversalNextBarStop
+                 || c.shape == Shape::MarketReversalStopExitAfterReversal)
+                    ? near(host.pos_after_held, -dir * c.default_qty_value)
+                    : (c.shape == Shape::UnreversedOppositePosition
+                           ? near(host.pos_after_held, 0.0)
+                           : (c.shape == Shape::FlatStopControl
+                                  ? near(host.pos_after_fill, dir * c.default_qty_value)
+                                  : true)));
     const bool setup_ok = host.last_run_status() == 0 && host.last_error().empty()
         && near(host.pos_at_stop, expected_at_stop) && shape_setup_ok;
     if (!setup_ok) {
@@ -788,6 +938,53 @@ int main() {
         {"g7", "boundary-g7-held-lot-opened-on-close-all-bar", Shape::LimitReversalCloseAllHeldBar,
          true, true, true, false, 1, 100000.0, 2.0, 0.1, 25.0, 100.0,
          2316.00, 0.0, 2318.03, 2320.07, 2321.81, 2321.00, 0.0},
+
+        // Round 6 review rows (not read; kept as today / main).
+        // M0: not read; kept as today (margins 0, POOC, pyr=1, qty=1, bar t from flat
+        // entry("A", long) + entry("S", long, stop), bar t+1 close("A"), bar t+2 reach S).
+        // Derived from main (e500569e:src/source/pine_adapter.cpp:5109-5115, 12171):
+        // S has projection_over_pyramiding=false on main so withdraw_unplaced_cap_adds
+        // leaves S live at bar 1 open; close("A") closes A at bar 1 close (base); S opens
+        // long from flat at bar 2 (stop_px) and close_all closes S at bar 3 (close_px).
+        {"m0", "margin0-coplaced-close-then-stop", Shape::Margin0CoplacedCloseThenStop,
+         true, true, true, true, 1, kCapital, 1.0, 0.0, 0.0, 0.0,
+         2046.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
+        // N2: not read; kept as today (stop co-placed from flat with bar magnifier off;
+        // r1/r2/u1/u2 read held next-bar stops with magnifier off while r1-mag1/r2-mag1/w1/w2
+        // read flat co-placement only with magnifier on).
+        {"n2", "boundary-n2-coplaced-magnifier-off", Shape::MarketReversalSameBarStop,
+         false, true, true, false, 1, 100000.0, 1.0, 0.0, 100.0, 100.0,
+         2060.0, 8.0, kNaN, kNaN, kNaN, kNaN, 0.0},
+        // G4K: not read; kept as today (held position reversed by a stop entry, not a read
+        // market or unmagnified limit reversal; split from reversed_held_position).
+        {"g4k", "boundary-g4k-stop-entry-reversal", Shape::StopReversalNextBarStop,
+         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
+        // G6S: not read; kept as today (exit bound by from_entry to the stop itself pending
+        // when the stop triggers; split from no_bound_exit_pending_for_stop_or_reversal).
+        {"g6s", "boundary-g6s-bound-exit-pending-for-stop", Shape::MarketReversalStopExitAfterReversal,
+         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
+
+        // Third TradingView reading for #1141's shape (engine issue #1128).
+        // x rows: process_orders_on_close=false, pyramiding=1, magnifier off.
+        // y rows: process_orders_on_close=true, pyramiding=2, magnifier off.
+        // x1 TradingView trades held->rev 1.0000, rev->close_all 1.0000; position 1; each fill one bar after r1's.
+        {"x1", "held-short-stop-after-long-reversal-next-open", Shape::MarketReversalNextBarStop,
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0, "", 0, "", 0, false, false},
+        // x2 TradingView trades held->rev 1.0000, rev->close_all 1.0000; position -1; each fill one bar after r2's.
+        {"x2", "held-long-stop-after-short-reversal-next-open", Shape::MarketReversalNextBarStop,
+         true, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2046.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, -1.0, "", 0, "", 0, false, false},
+        // y1 TradingView trades held->rev 1.0000, rev->stop 1.0000; position flat.
+        {"y1", "held-short-stop-after-long-reversal-pyr2-fills", Shape::MarketReversalNextBarStop,
+         false, true, true, false, 2, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0, "", 0, "", 0, false, true},
+        // y2 TradingView trades held->rev 1.0000, rev->stop 1.0000; position flat.
+        {"y2", "held-long-stop-after-short-reversal-pyr2-fills", Shape::MarketReversalNextBarStop,
+         true, true, true, false, 2, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2046.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0, "", 0, "", 0, false, true},
     };
     int status = 0;
     for (const auto& c : cases) {

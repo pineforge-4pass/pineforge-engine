@@ -337,6 +337,14 @@ struct PlacementSnapshot {
     bool signal_price_refused = false;
     bool projection_over_pyramiding = false;
     bool projection_opposite_market_predecessor = false;
+    // Set when a pure stop entry under process_orders_on_close (pyramiding=1,
+    // bar magnifier on, fixed unit qty, no OCA) is co-placed from flat on the
+    // same bar as an earlier same-direction market entry (#1141). Kept separate
+    // from projection_over_pyramiding so only validate_precommit's #1141 guard
+    // reads it; margin-0 withdrawal, exit reservations and observers keep
+    // main's projection_over_pyramiding value. It sits in the padding before
+    // projection_predecessor so every pinned PlacementSnapshot offset holds.
+    bool coplaced_stop_over_pyramiding = false;
     std::uint64_t projection_predecessor = 0;
     // The source_sequence of the oldest row reached by following
     // projection_predecessor from this one (this row's own when it has
@@ -3412,6 +3420,11 @@ private:
     // After a source evaluation, queue this bar's marketable
     // flat entries in TradingView's order at their shared fill point.
     void order_same_point_entries();
+    void order_same_cycle_opposite_market_entries();
+    bool same_cycle_opposite_market_read_shape(
+        const NativePhysicalPosition& base_pos, int cycle_bar,
+        std::int64_t cycle_open_ms, bool candidates_unit_qty,
+        const std::vector<NativeWorkingRequest>& live_requests) const;
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
     // The configurations those flat-pair rules cover,
     // and whether a pair's opposite member fills next at the same price.
