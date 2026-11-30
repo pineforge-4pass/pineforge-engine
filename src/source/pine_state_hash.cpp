@@ -937,21 +937,9 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.s("pineforge-whole-lot-qty-close-entry/v1");
         f.u(whole_lot_qty_close_entry_seq_);
     }
-    if (close_first_from_close_all_) {
-        f.s("pineforge-close-first-from-close-all/v1");
-        f.b(close_first_from_close_all_);
-    }
-    if (non_pooc_close_exit_cancelled_) {
-        f.s("pineforge-non-pooc-close-exit-cancelled/v1");
-        f.b(non_pooc_close_exit_cancelled_);
-    }
-    if (non_pooc_cancel_flip_entry_seq_ != 0) {
-        f.s("pineforge-non-pooc-cancel-flip-entry/v1");
-        f.u(non_pooc_cancel_flip_entry_seq_);
-    }
-    if (close_all_close_first_entry_seq_ != 0) {
-        f.s("pineforge-close-all-close-first-entry/v1");
-        f.u(close_all_close_first_entry_seq_);
+    if (cancelled_close_exit_bar_ >= 0) {
+        f.s("pineforge-cancelled-close-exit-bar/v1");
+        f.i(cancelled_close_exit_bar_);
     }
 }
 

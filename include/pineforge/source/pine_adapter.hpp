@@ -3059,9 +3059,7 @@ private:
     NativeDecisionContext coof_context_{};
     Bar coof_script_bar_{};
     bool coof_script_bar_valid_ = false;
-    bool close_first_from_close_all_ = false;
-    bool non_pooc_close_exit_cancelled_ = false;
-    std::uint32_t non_pooc_cancel_flip_entry_seq_ = 0;
+    std::int32_t cancelled_close_exit_bar_ = -1;
     // The per-script-bar POOC close basis was a log no
     // decision reads (the first basis each bar); v4 keeps the last bar key,
     // the count and a running digest of the first basis of each new bar.
@@ -3136,7 +3134,6 @@ private:
     // the constant it folds into the broker-state hash.
     std::int64_t pooc_close_checkpoint_deferred_ms_ = std::numeric_limits<std::int64_t>::min();
     std::int32_t signal_close_mc_event_bar_ = -1;
-    std::uint32_t close_all_close_first_entry_seq_ = 0;
     std::int64_t signal_close_mc_position_cycle_ = 0;
     std::uint64_t signal_close_mc_entry_incarnation_ = 0;
     std::uint64_t signal_close_mc_fill_seq_ = 0;
@@ -3556,6 +3553,9 @@ private:
     void observe_retirement_expiry(const PlacementSnapshot&, std::int64_t interval) noexcept;
     void sweep_retired_rows(const NativeDecisionContext&, RetirementWork&);
     void finish_retirement_phases();
+    bool open_lots_include_raw_order() const;
+    bool closed_lot_exit_cancelled_this_bar(std::int64_t script_bar, int bar_index,
+                                            double held) const;
     bool another_child_fills_on_leg(const PlacementSnapshot&, const native_order::ExecutionAppliedEvent&,
                                     const NativeDecisionContext&, bool closing_long) const;
     // Whether a default percent-of-equity long stop entry that fills at the
