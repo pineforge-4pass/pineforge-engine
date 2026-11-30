@@ -843,3 +843,24 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:trade_text_strategy>
         ${CMAKE_CURRENT_BINARY_DIR}/trade-text)
 endif()
+
+if(PINEFORGE_BUILD_TESTS)
+    add_library(native_order_events_strategy MODULE
+        ${PROJECT_SOURCE_DIR}/tests/test_native_live_order_events.cpp)
+    target_compile_definitions(native_order_events_strategy PRIVATE PF_TEST_ORDER_EVENTS_PLUGIN=1)
+    target_link_libraries(native_order_events_strategy PRIVATE PineForge::pineforge)
+    target_compile_options(native_order_events_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+    if(APPLE)
+        target_link_options(native_order_events_strategy PRIVATE "LINKER:-u,_pf_abi_version")
+    else()
+        target_link_options(native_order_events_strategy PRIVATE "LINKER:-u,pf_abi_version")
+    endif()
+    set_target_properties(native_order_events_strategy PROPERTIES PREFIX "")
+    add_executable(test_native_live_order_events
+        ${PROJECT_SOURCE_DIR}/tests/test_native_live_order_events.cpp)
+    target_include_directories(test_native_live_order_events PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(test_native_live_order_events PRIVATE -UNDEBUG -ffp-contract=off)
+    add_dependencies(test_native_live_order_events pineforge-live native_order_events_strategy)
+    add_test(NAME test_native_live_order_events COMMAND test_native_live_order_events
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_order_events_strategy>)
+endif()
