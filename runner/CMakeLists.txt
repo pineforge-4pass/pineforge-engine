@@ -843,3 +843,35 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:trade_text_strategy>
         ${CMAKE_CURRENT_BINARY_DIR}/trade-text)
 endif()
+if(PINEFORGE_BUILD_TESTS)
+    add_library(native_live_replay_native_strategy MODULE
+        ${PROJECT_SOURCE_DIR}/tests/native_live_replay_native_strategy.cpp)
+    target_link_libraries(native_live_replay_native_strategy PRIVATE PineForge::pineforge)
+    target_compile_options(native_live_replay_native_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+    set_target_properties(native_live_replay_native_strategy PROPERTIES PREFIX "")
+    add_executable(test_native_live_replay_equivalence
+        ${PROJECT_SOURCE_DIR}/tests/test_native_live_replay_equivalence.cpp)
+    target_link_libraries(test_native_live_replay_equivalence PRIVATE pineforge_live_startup ${CMAKE_DL_LIBS})
+    target_compile_options(test_native_live_replay_equivalence PRIVATE -UNDEBUG -ffp-contract=off)
+    add_dependencies(test_native_live_replay_equivalence pineforge-live native_live_replay_native_strategy)
+    add_test(NAME test_native_live_replay_bars_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> bars-native-config)
+    set_tests_properties(test_native_live_replay_bars_native_config PROPERTIES TIMEOUT 0)
+    if(PINEFORGE_BUILD_SOURCE_LAYER)
+        add_library(native_live_replay_pine_strategy MODULE
+            ${PROJECT_SOURCE_DIR}/tests/native_live_replay_pine_strategy.cpp)
+        target_link_libraries(native_live_replay_pine_strategy PRIVATE PineForge::pineforge)
+        target_compile_options(native_live_replay_pine_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+        set_target_properties(native_live_replay_pine_strategy PROPERTIES PREFIX "")
+        add_dependencies(test_native_live_replay_equivalence native_live_replay_pine_strategy)
+        add_test(NAME test_native_live_replay_bars_1m
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> bars-1m)
+        add_test(NAME test_native_live_replay_bars_chart_tf
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> bars-chart-tf)
+        set_tests_properties(test_native_live_replay_bars_1m test_native_live_replay_bars_chart_tf
+            PROPERTIES TIMEOUT 0)
+    endif()
+endif()
