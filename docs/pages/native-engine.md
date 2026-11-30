@@ -2891,6 +2891,15 @@ range-start cut), the calling-bar completions and the deferred first-bucket
 publication are state and code of `source::PineStrategyHost`
 (`src/source/pine_aux_security.cpp`) and are not reachable from a native host.
 
+**Limit.** A run takes at most one auxiliary request feed — whether configured
+through `BacktestEngine::set_aux_security_feed` (C export
+`strategy_set_aux_security_feed`) or `NativeRunSpec::auxiliary_feed`. Attaching
+several auxiliary request feeds in one run — for example, a seconds feed
+alongside a 1-minute feed — is not supported
+([#1111](https://github.com/pineforge-4pass/pineforge-engine/issues/1111)). As
+a result, a request finer than the attached feed has no history before the feed
+starts ([#1108](https://github.com/pineforge-4pass/pineforge-engine/issues/1108)).
+
 **The Pine adapter keeps its own auxiliary drive — retained, measured.** The
 adapter's plain sites already run on kernel subscriptions
 where the kernel step *is* the Pine step ("The Pine adapter on subscriptions"
