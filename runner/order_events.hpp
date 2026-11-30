@@ -514,7 +514,7 @@ public:
                         throw std::runtime_error(
                             "order-events: ExecutionAppliedEvent has invalid closed_units");
                     }
-                    if (!std::isfinite(ev.opened_units) || ev.opened_units < 0.0) {
+                    if (!std::isfinite(ev.opened_units)) {
                         throw std::runtime_error(
                             "order-events: ExecutionAppliedEvent has invalid opened_units");
                     }
@@ -531,7 +531,7 @@ public:
                     const std::uint64_t expected_entry_inc =
                         ev.opened_lot_incarnation != 0 ? ev.opened_lot_incarnation : inc;
                     if (fill_idx < fills.size() && fills[fill_idx].is_entry &&
-                        ev.opened_units > 0.0 &&
+                        ev.opened_units != 0.0 &&
                         fills[fill_idx].entry_incarnation == expected_entry_inc) {
                         out.push_back(fills[fill_idx].event);
                         ++fill_idx;
