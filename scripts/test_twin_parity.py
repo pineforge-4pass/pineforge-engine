@@ -178,6 +178,99 @@ void test() {
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("not a git repository", result.stdout + result.stderr)
 
+    def test_local_include_forwarder_extracts_included_assertions(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pf-twin-include-") as directory:
+            root = Path(directory)
+            target = root / "test_target.cpp"
+            target.write_text(
+                '#define CHECK(x) do {} while (0)\n'
+                'void test() {\n'
+                '    CHECK(first == 1);\n'
+                '    CHECK(second == 2);\n'
+                '    REQUIRE(third == 3);\n'
+                '}\n')
+            forwarder = root / "test_forwarder.cpp"
+            forwarder.write_text('#include "test_target.cpp"\n')
+            assertions = checker.extract_assertions(
+                forwarder.read_text(), str(forwarder))
+        self.assertEqual(len(assertions), 3)
+        self.assertEqual([item.text for item in assertions], [
+            "CHECK(first == 1)",
+            "CHECK(second == 2)",
+            "REQUIRE(third == 3)",
+        ])
+        self.assertTrue(all(item.path == str(forwarder) for item in assertions))
+
+    def test_non_local_includes_are_not_followed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pf-twin-nonlocal-") as directory:
+            outer = Path(directory)
+            local_dir = outer / "tests"
+            subdir = local_dir / "sub"
+            sibling = outer / "sibling"
+            subdir.mkdir(parents=True)
+            sibling.mkdir(parents=True)
+            (local_dir / "angle_target.cpp").write_text(
+                "void a() { CHECK(angle_only == 1); }\n")
+            (subdir / "nested_target.cpp").write_text(
+                "void b() { CHECK(nested_only == 2); }\n")
+            (sibling / "outside_target.cpp").write_text(
+                "void c() { CHECK(outside_only == 3); }\n")
+            source = local_dir / "test_nonlocal.cpp"
+            source.write_text(
+                '#include <angle_target.cpp>\n'
+                '#include "missing_local.cpp"\n'
+                '#include "sub/nested_target.cpp"\n'
+                '#include "../sibling/outside_target.cpp"\n'
+                'void test() { CHECK(own_fact == 7); }\n')
+            assertions = checker.extract_assertions(
+                source.read_text(), str(source))
+        self.assertEqual([item.text for item in assertions],
+                         ["CHECK(own_fact == 7)"])
+
+    def test_self_and_mutual_local_includes_terminate_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pf-twin-cycle-") as directory:
+            root = Path(directory)
+            self_file = root / "test_self.cpp"
+            self_file.write_text(
+                '#include "test_self.cpp"\n'
+                'void test() { CHECK(self_once == 1); }\n')
+            self_assertions = checker.extract_assertions(
+                self_file.read_text(), str(self_file))
+
+            file_a = root / "test_mutual_a.cpp"
+            file_b = root / "test_mutual_b.cpp"
+            file_a.write_text(
+                '#include "test_mutual_b.cpp"\n'
+                'void a() { CHECK(from_a == 1); }\n')
+            file_b.write_text(
+                '#include "test_mutual_a.cpp"\n'
+                'void b() { CHECK(from_b == 2); }\n')
+            mutual_assertions = checker.extract_assertions(
+                file_a.read_text(), str(file_a))
+        self.assertEqual([item.text for item in self_assertions],
+                         ["CHECK(self_once == 1)"])
+        self.assertEqual([item.text for item in mutual_assertions],
+                         ["CHECK(from_b == 2)", "CHECK(from_a == 1)"])
+        self.assertTrue(
+            all(item.path == str(file_a) for item in mutual_assertions))
+
+    def test_live_pending_order_mirror_matches_included_target_on_real_tree(
+            self) -> None:
+        mirror_rel = "tests/test_live_pending_order_mirror.cpp"
+        native_rel = "tests/test_native_l4c_pending_mirror.cpp"
+        mirror_assertions = checker.extract_assertions(
+            (checker.ROOT / mirror_rel).read_text(), mirror_rel)
+        native_assertions = checker.extract_assertions(
+            (checker.ROOT / native_rel).read_text(), native_rel)
+        self.assertGreater(len(native_assertions), 0)
+        self.assertEqual(len(mirror_assertions), len(native_assertions))
+        self.assertEqual([item.text for item in mirror_assertions],
+                         [item.text for item in native_assertions])
+        self.assertTrue(
+            all(item.path == mirror_rel for item in mirror_assertions))
+        manifest = checker.load_base_manifest(checker.BASE_MANIFEST)
+        self.assertEqual(len(manifest["test_live_pending_order_mirror"]), 73)
+
 
 if __name__ == "__main__":
     unittest.main()
