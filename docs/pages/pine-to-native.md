@@ -28,7 +28,7 @@ that inventory collapses into a single row.
 
 | group | offered | covered | of which native | of which ruled *none* |
 | --- | ---: | ---: | ---: | ---: |
-| `strategy()` declaration parameters | 19 | 19 | 14 | 5 |
+| `strategy()` declaration parameters | 19 | 19 | 15 | 4 |
 | `strategy()` and the sizing constants | 7 | 7 | 6 | 1 |
 | order commands and their constants | 16 | 16 | 16 | 0 |
 | `strategy.risk.*` | 6 | 6 | 6 | 0 |
@@ -36,7 +36,7 @@ that inventory collapses into a single row.
 | `strategy.opentrades.*` | 15 | 15 | 15 | 0 |
 | `strategy.closedtrades.*` | 20 | 20 | 19 | 1 |
 | `request.*` and `barmerge.*` | 15 | 15 | 6 | 9 |
-| **total** | **131** | **131** | **113** | **18** |
+| **total** | **131** | **131** | **114** | **17** |
 
 `offered == covered`: a *ruled none* row is covered, not missing. It says the
 kernel has no counterpart, names the reason, and names where the behaviour
