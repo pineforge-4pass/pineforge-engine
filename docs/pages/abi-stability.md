@@ -48,10 +48,10 @@ need to know the script host's layout.
 | Consumer and library from different majors, or from different 0.x minors. | **No guarantee.** Check `pf_abi_version()` and rebuild. |
 | A generated strategy or native host is compiled with headers from one release and linked with the archive from another. | **Not supported.** The host's private layout can change between releases. Rebuild the C++ object with the headers that match the archive. |
 
-`pineforge-live` opens the module (`runner/main.cpp:581`), checks the C ABI,
-and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:585-590`).
+`pineforge-live` opens the module (`runner/main.cpp:588`), checks the C ABI,
+and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:592-597`).
 Before creating a strategy, it compares the module's optional layout stamp
-with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:591-601`).
+with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:598-608`).
 A different nonzero stamp is refused. If the stamp is absent or zero, the
 runner uses the module's C report function (`runner/main.cpp:948`).
 A matching stamp lets the runner read the engine base and its execution
