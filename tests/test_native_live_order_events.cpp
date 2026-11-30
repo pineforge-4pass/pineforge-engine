@@ -325,6 +325,52 @@ void test_refusals_fail_closed() {
         drain_one({make_cmd_event(8, ev)}, {}, out);
     }, "ExecutionAppliedEvent missing definition");
 
+    // Nonfinite opened_units and negative/nonfinite closed_units on ExecutionAppliedEvent -> named refusal.
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 81;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("inf_open"));
+        ev.opened_units = std::numeric_limits<double>::infinity();
+        std::vector<Event> out;
+        drain_one({make_cmd_event(81, ev)}, {}, out);
+    }, "ExecutionAppliedEvent has invalid opened_units");
+
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 82;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("ninf_open"));
+        ev.opened_units = -std::numeric_limits<double>::infinity();
+        std::vector<Event> out;
+        drain_one({make_cmd_event(82, ev)}, {}, out);
+    }, "ExecutionAppliedEvent has invalid opened_units");
+
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 83;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("nan_open"));
+        ev.opened_units = std::numeric_limits<double>::quiet_NaN();
+        std::vector<Event> out;
+        drain_one({make_cmd_event(83, ev)}, {}, out);
+    }, "ExecutionAppliedEvent has invalid opened_units");
+
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 84;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("neg_close"));
+        ev.closed_units = -1.0;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(84, ev)}, {}, out);
+    }, "ExecutionAppliedEvent has invalid closed_units");
+
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 85;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("nan_close"));
+        ev.closed_units = std::numeric_limits<double>::quiet_NaN();
+        std::vector<Event> out;
+        drain_one({make_cmd_event(85, ev)}, {}, out);
+    }, "ExecutionAppliedEvent has invalid closed_units");
+
     // Unknown reason enum codes -> named refusal, never "code_<N>".
     expect_refusal([] {
         no::RejectedEvent ev{};
@@ -594,7 +640,7 @@ void test_fill_order_edge_cases() {
         app_rev.definition = rev_def;
         app_rev.closed_trade_count = 2;
         app_rev.closed_units = 2.0;
-        app_rev.opened_units = 1.0;
+        app_rev.opened_units = -1.0;
         app_rev.opened_lot_incarnation = 9;
         app_rev.terminal = true;
         app_rev.cursor.point.interval_index = 2;
@@ -620,6 +666,60 @@ void test_fill_order_edge_cases() {
         assert(out[3].id == "rev_entry_1");
         assert(parse_json(out[4].payload).at("event").text() == "order_create");
         assert(parse_json(out[4].payload).at("kernel_ordinal").integer<std::uint64_t>() == 22);
+    }
+
+    // Edge case 2b: negative opened_units (short opening) pairs its entry fill on a non-final
+    // applied event, and -0.0 opened_units (no lot opened) does not steal a later entry fill.
+    {
+        const auto short_def = make_test_def(9, 24, 60000, make_test_request("short_ord", -1.0));
+        const auto reopen_def = make_test_def(10, 27, 120000, make_test_request("reopen_ord", 1.0));
+        no::ExecutionAppliedEvent app_short{};
+        app_short.ordinal = 25;
+        app_short.definition = short_def;
+        app_short.opened_units = -1.0;
+        app_short.opened_lot_incarnation = 9;
+        app_short.terminal = true;
+        app_short.cursor.point.interval_index = 2;
+        app_short.cursor.point.effective_time_ms = 120000;
+
+        no::ExecutionAppliedEvent app_close{};
+        app_close.ordinal = 26;
+        app_close.definition = reopen_def;
+        app_close.closed_trade_count = 1;
+        app_close.closed_units = 1.0;
+        app_close.opened_units = -0.0;
+        app_close.opened_lot_incarnation = 0;
+        app_close.terminal = true;
+        app_close.cursor.point.interval_index = 2;
+        app_close.cursor.point.effective_time_ms = 120000;
+
+        no::AcceptedEvent acc_mid{};
+        acc_mid.ordinal = 27;
+        acc_mid.definition = reopen_def;
+
+        no::ExecutionAppliedEvent app_long{};
+        app_long.ordinal = 28;
+        app_long.definition = reopen_def;
+        app_long.opened_units = 1.0;
+        app_long.opened_lot_incarnation = 10;
+        app_long.terminal = true;
+        app_long.cursor.point.interval_index = 2;
+        app_long.cursor.point.effective_time_ms = 120000;
+
+        std::vector<Event> out;
+        drain_one(
+            {make_cmd_event(25, app_short), make_cmd_event(26, app_close),
+             make_cmd_event(27, acc_mid), make_cmd_event(28, app_long)},
+            {make_fill("short_entry", true, 1.0, 9),
+             make_fill("short_exit", false, 1.0, 9),
+             make_fill("long_entry", true, 1.0, 10)},
+            out);
+        assert(out.size() == 4);
+        assert(out[0].id == "short_entry");
+        assert(out[1].id == "short_exit");
+        assert(parse_json(out[2].payload).at("event").text() == "order_create");
+        assert(parse_json(out[2].payload).at("kernel_ordinal").integer<std::uint64_t>() == 27);
+        assert(out[3].id == "long_entry");
     }
 
     // Edge case 3a: leftover fill flushed right after the last ExecutionAppliedEvent,
@@ -820,17 +920,25 @@ int main(int argc, char** argv) {
     const auto w1 = run_cmd(make_run_args(window_ledger, true, {"--native-event-retention", "window"}));
     assert(w1.code == 0 && parse_json(w1.out).at("inputs_committed").integer<std::uint64_t>() == 6);
 
+    const fs::path single_ledger = tmp.path / "single.sqlite3";
+    const auto s1 = run_cmd(make_run_args(single_ledger, true));
+    assert(s1.code == 0 && parse_json(s1.out).at("inputs_committed").integer<std::uint64_t>() == 6);
+
     const auto live_actions = run_cmd({runner, "actions", "--ledger", live_ledger.string(), "--after", "0"});
     const auto replay_actions = run_cmd({runner, "actions", "--ledger", replay_ledger.string(), "--after", "0"});
     const auto window_actions = run_cmd({runner, "actions", "--ledger", window_ledger.string(), "--after", "0"});
-    assert(live_actions.code == 0 && replay_actions.code == 0 && window_actions.code == 0);
+    const auto single_actions = run_cmd({runner, "actions", "--ledger", single_ledger.string(), "--after", "0"});
+    assert(live_actions.code == 0 && replay_actions.code == 0 &&
+           window_actions.code == 0 && single_actions.code == 0);
 
     const auto live_lines = split_lines(live_actions.out);
     const auto replay_lines = split_lines(replay_actions.out);
     const auto window_lines = split_lines(window_actions.out);
+    const auto single_lines = split_lines(single_actions.out);
     assert(!live_lines.empty());
     assert(live_lines == replay_lines);
     assert(window_lines == live_lines);
+    assert(single_lines == replay_lines);
 
     std::size_t creates = 0, replaces = 0, cancels = 0, rejects = 0, fills = 0;
     bool saw_submit_reject = false, saw_replace_reject = false, saw_match_reject = false;
