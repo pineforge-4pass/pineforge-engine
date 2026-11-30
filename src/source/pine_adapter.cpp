@@ -12593,7 +12593,8 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         double limit_price, double stop_price, double trail_points,
         double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
-        double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence) {
+        double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
+        bool prearm_rearm) {
     const double requested_qty_percent = qty_percent;
     const double requested_qty = qty;
     // The one opening this call places an order for, when it is made at that
@@ -12889,6 +12890,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     const double tick = staged_.syminfo.mintick;
     bool parent_long = physical.signed_units > 0.0;
     bool known_parent_level = physical.signed_units != 0.0;
+    bool level_from_staged_parent = false;
     bool waiting_market_entry = false;
     // ab9714be src/source/pine_fills.cpp:4560-4564 (pending_order_level_resolved)
     // and 7208-7229: an exit's relative operands resolve against the LIVE
@@ -12939,6 +12941,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         if (source_market_entry(parent)) waiting_market_entry = true;
         parent_long = parent.is_long;
         known_parent_level = finite_positive(parent.exit_levels.limit);
+        level_from_staged_parent = known_parent_level;
         if (known_parent_level) entry_price = parent.exit_levels.limit;
     };
     for (const auto& parent : pending_same_bar_commands_)
@@ -12993,7 +12996,12 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     }
     if (known_parent_level && finite_positive(entry_price) && finite_positive(tick)) {
         const bool long_side = physical.signed_units != 0.0 ? physical.signed_units > 0.0 : parent_long;
-        if (!materializing_relative_ && finite_positive(profit_ticks)) {
+        // Keep the nearer of the tick distance and the price level only for an
+        // exit resolved against an open position; a prearm re-arm and a staged
+        // limit-entry parent keep the price when both are given.
+        const bool nearer_open_position = !prearm_rearm && !level_from_staged_parent;
+        if (!materializing_relative_ && finite_positive(profit_ticks)
+            && (nearer_open_position || !finite_positive(limit_price))) {
             const double tick_limit = entry_price + (long_side ? 1.0 : -1.0) * profit_ticks * tick;
             if (!std::isfinite(tick_limit)) {
                 engine_command_value_invalid_or_count("relative_price.level",
@@ -13003,7 +13011,8 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 ? nearer_exit_level(tick_limit, limit_price, long_side, false)
                 : tick_limit;
         }
-        if (!materializing_relative_ && finite_positive(loss_ticks)) {
+        if (!materializing_relative_ && finite_positive(loss_ticks)
+            && (nearer_open_position || !finite_positive(stop_price))) {
             const double tick_stop = entry_price - (long_side ? 1.0 : -1.0) * loss_ticks * tick;
             if (!std::isfinite(tick_stop)) {
                 engine_command_value_invalid_or_count("relative_price.level",
@@ -28258,16 +28267,18 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     && (long_position ? event.resolved_price >= rearm->exit_levels.limit
                                       : event.resolved_price <= rearm->exit_levels.limit)
                     && event.resolved_price != rearm->exit_levels.limit;
-                exit(rearm->source_id, rearm->from_entry,
-                     limit_wrong_side ? kNaN : rearm->exit_levels.limit,
-                     stop_wrong_side ? kNaN : rearm->exit_levels.stop,
-                     rearm->exit_levels.trail_points,
-                     rearm->exit_levels.trail_offset,
-                     rearm->exit_levels.trail_price,
-                     rearm->qty_percent, rearm->comment,
-                     rearm->requested_qty, rearm->oca_name,
-                     rearm->exit_levels.profit_ticks,
-                     rearm->exit_levels.loss_ticks);
+                exit_with_reservation_sequence(
+                    rearm->source_id, rearm->from_entry,
+                    limit_wrong_side ? kNaN : rearm->exit_levels.limit,
+                    stop_wrong_side ? kNaN : rearm->exit_levels.stop,
+                    rearm->exit_levels.trail_points,
+                    rearm->exit_levels.trail_offset,
+                    rearm->exit_levels.trail_price,
+                    rearm->qty_percent, rearm->comment,
+                    rearm->requested_qty, rearm->oca_name,
+                    rearm->exit_levels.profit_ticks,
+                    rearm->exit_levels.loss_ticks,
+                    0, /*prearm_rearm=*/true);
             }
         }
         if (event.closed_units > 0.0 && event.opened_units > 0.0
