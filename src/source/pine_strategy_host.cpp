@@ -1607,8 +1607,15 @@ void source::PineStrategyHost::set_syminfo_metadata(
         chart_ema_na_warmup_ = std::isfinite(value) && value > 0.0;
     if (key == "security_chart_only_range")
         security_chart_only_range_ = std::isfinite(value) && value > 0.0;
-    if (key == "historical_security_lookahead_projection")
-        historical_security_lookahead_projection_ = std::isfinite(value) && value > 0.0;
+    if (key == "historical_security_lookahead_projection") {
+        if (std::isfinite(value)) {
+            historical_security_lookahead_projection_ = value > 0.0;
+            historical_security_lookahead_projection_explicit_ = true;
+        } else {
+            historical_security_lookahead_projection_ = true;
+            historical_security_lookahead_projection_explicit_ = false;
+        }
+    }
     if (key == "margin_long" && config_.margin_long == 100.0)
         config_.margin_long = (std::isfinite(value) && value > 0.0) ? value : 100.0;
     if (key == "margin_short" && config_.margin_short == 100.0)
@@ -2874,12 +2881,17 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // sites from realtime prints (the kernel takes confirmed bars only); an
     // aggregated chart or the bar magnifier can hold an input back until the
     // calling bar's callback has run (PineScheduler::input's deferrals); the
-    // auxiliary slice is fed per chart bar; the range-start cut, the
-    // historical lookahead projection and the OTC-daily pins veto or
-    // re-shape inputs before the aggregator sees them.
+    // auxiliary slice is fed per chart bar; the range-start cut, an explicit
+    // historical lookahead projection or an active default projection, and the
+    // OTC-daily pins veto or re-shape inputs before the aggregator sees them.
+    // An unset default projection does not veto runs with no eligible site
+    // (lookahead_on sites are also kept on the adapter by the per-site check below).
     if (stream_warmup_mode_ || scheduler_.bar_magnifier_enabled()) return false;
     // A declared chart-only range window seeds its requested ta.ema in the adapter's own step.
-    if (security_range_start_na_warmup_ || historical_security_lookahead_projection_
+    if (security_range_start_na_warmup_
+        || (historical_security_lookahead_projection_explicit_
+            && historical_security_lookahead_projection_)
+        || historical_security_lookahead_projection_active_
         || security_chart_only_range_)
         return false;
     // A run with a chart day partition keeps its sites on this host's own

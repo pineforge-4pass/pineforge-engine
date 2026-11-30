@@ -7,8 +7,10 @@
  *
  * reads, on every chart bar of a requested bar, that requested bar's final
  * value. The registration of a same-symbol request site takes an optional
- * seventh argument that asks for this on that one site. Without it, and on
- * a stream, the site reads the developing value, as before.
+ * seventh argument that asks for this on that one site. Since #1142
+ * (a TradingView reading), a single plain six-argument historical lookahead_on
+ * site reads the final value by default too; explicit option 0, mixed per-site
+ * runs, and streams keep the developing value.
  *
  * The daily rows use the reported BTCUSDT hourly feed and TradingView readings.
  * Smaller feeds distinguish evaluator dispatch, history slots and chart reads.
@@ -547,31 +549,29 @@ int main() {
         finish(row, pass);
     }
 
-    // ---- Control: the six-argument registration reads the developing close -
+    // ---- Control: single plain six-argument site under default projection ---
+    // TradingView reading (regular chart and Deep Backtesting): on historical bars,
+    // a 15m chart requesting 60m close with lookahead_on reads each hour's
+    // final close on all four 15m children (one completed evaluation per hour).
     {
         const RunResult plain = run_batch({site_of(true, false, false)}, bars, false, false);
         check_chart("B5.control.six-argument.chart-reads-developing-close", "control", plain, 0,
-                    developing, false);
+                    projected, false);
 
         const char* row = "B5.control.six-argument.evaluator-gets-every-bar";
         const Observed empty;
         const Observed& site = plain.sites.empty() ? empty : plain.sites[0];
         const std::vector<double> closes = dispatch_closes(site);
         const std::string completion = completion_text(site);
-        // The bar that closes an hour is the completed evaluation.
-        std::string want_completion;
-        for (std::size_t index = 0; index < bars.size(); ++index) {
-            const bool closes_hour = index + 1 == bars.size()
-                || hour_of(bars[index + 1]) != hour_of(bars[index]);
-            want_completion += closes_hour ? "1" : "0";
-        }
-        const bool pass = plain.error.empty() && same_values(closes, developing)
+        const std::vector<double> want_closes = {40.0, 80.0, 120.0};
+        const std::string want_completion = "111";
+        const bool pass = plain.error.empty() && same_values(closes, want_closes)
             && completion == want_completion;
         std::printf("[694-B5] ROW %s RUN kind=control registration=six-argument\n", row);
         std::printf("[694-B5] ROW %s OBSERVED dispatch_closes=%s completion=%s error=\"%s\"\n",
                     row, text_of(closes).c_str(), completion.c_str(), plain.error.c_str());
         std::printf("[694-B5] ROW %s EXPECTED dispatch_closes=%s completion=%s\n", row,
-                    text_of(developing).c_str(), want_completion.c_str());
+                    text_of(want_closes).c_str(), want_completion.c_str());
         finish(row, pass);
     }
 
