@@ -74,22 +74,30 @@ metadata, because together they are TradingView's count: TradingView's own
 tapes of synthetic probes (the private fixture set `intraday_cap_tv`, lane
 W10-DIAG-UNKNOWN rule CAP-ON) charge neither a held-direction no-op entry nor
 anything but the fills, take the cap's process-on-close close at the next
-open, and charge a filled `strategy.close`. A declared switch keeps its value.
-C's slot transfer goes only to an opposite MARKET entry the script placed
-before the close (rule CAP-ORDER): one placed after it opens from flat and is a
-fill of its own.
+open, and charge a filled `strategy.close`. Outside `process_orders_on_close`,
+a Pine script's committed full direct close also counts toward the quota, so
+the fill that reaches the cap closes immediately on that fill bar and latches
+the day's budget, admitting no further fill that day (#1177). A declared switch
+keeps its value. C's slot transfer goes only to an opposite MARKET entry the
+script placed before the close (rule CAP-ORDER): one placed after it opens from
+flat and is a fill of its own.
 No strategy name, winning-probe selector or alternate unused reducer is used.
 
 * A filters only a same-direction MARKET attempt at live pyramiding capacity.
   Otherwise the established quota can charge a matched attempt before it has
   an economic effect. It is not a universal committed-execution count.
-* B selects next-ordinary-open timing only for the established historical
-  POOC/same-bar MARKET shape. Default immediate fill/extreme prices and the
-  existing COOF, magnifier and stream exclusions are preserved.
-* C counts the eligible committed full direct close and selects the earliest
-  co-queued opposite MARKET incarnation. Its one-use quota transfer binds day,
-  source bar and latest committed close sequence. The close and opposite entry
-  remain separate broker events; FIFO row count is independent.
+* B uses next-ordinary-open timing only for the established historical
+  POOC/same-bar MARKET shape (still latching the day's budget on the fill bar
+  so no further fill is admitted that day). Outside that shape, the fill that
+  reaches the cap closes on the fill bar itself; default immediate fill/extreme
+  prices and the existing COOF, magnifier and stream exclusions are preserved.
+* C counts the eligible committed full direct close — on both ordinary and
+  `process_orders_on_close` charts when adopted by the script's own risk
+  statement, and POOC-only when declared via host metadata — and picks the
+  earliest co-queued opposite MARKET incarnation on a POOC bar. Its one-use
+  quota transfer binds day, source bar and latest committed close sequence.
+  The close and opposite entry remain separate broker events; FIFO row count
+  is independent.
 
 Positive limit activates quota enforcement. Existing shortcut guards that
 required exactly zero still distinguish a negative disabled limit from zero.
