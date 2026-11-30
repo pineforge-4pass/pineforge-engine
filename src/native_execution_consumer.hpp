@@ -1538,6 +1538,9 @@ private:
     void apply_excursion(BacktestEngine& engine, double price);
     void invoke_bar_open_callback(BacktestEngine& engine, const Bar& bar,
                                   const NativeDriverPoint& point);
+    void deliver_bar_open_checks(BacktestEngine& engine, const Bar& bar,
+                                 const NativeDriverPoint& point, double price,
+                                 bool clear_margin_path);
     // L5 calculation timing. Every calculation of the run is routed through
     // invoke_recalculation, whose BarClose reason is the script bar's own
     // calculation; the default host forwarding keeps on_native_bar exactly
@@ -1925,6 +1928,10 @@ private:
     // Records the handle a submit or replace left live while the scope is open,
     // whatever its trigger kind; a no-op outside the scope.
     void record_activation_birth(BacktestEngine&, const native_order::RequestHandle&);
+    // Grants a kernel liquidation armed at an observed tick or carried open
+    // immediate eligibility at that same point's match.
+    void grant_bar_open_liquidation(BacktestEngine&, const native_order::RequestHandle&,
+                                    const NativeCoordinate&);
     // Drops one handle's grant; a no-op for a handle holding none.
     void revoke_activation_birth(const native_order::RequestHandle&);
     void note_committed_events(const native_order::EventRange& events) noexcept;

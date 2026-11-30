@@ -4711,7 +4711,13 @@ void NativeExecutionConsumer::maintain_margin_at(
         }
         withdraw_margin_liquidation(engine);
         if (failed()) return;
-        kernel_submit_liquidation(engine, resting, *units, cursor.point.effective_time_ms);
+        if (kernel_submit_liquidation(engine, resting, *units, cursor.point.effective_time_ms)
+            && kind == NativeMarginCheckKind::BarOpen
+            && (cursor.point.provenance == NativePriceProvenance::ObservedPrint
+                || cursor.point.provenance == NativePriceProvenance::CarriedOpen)
+            && margin_liquidation_) {
+            grant_bar_open_liquidation(engine, margin_liquidation_->handle, cursor.point);
+        }
     } catch (const std::exception& e) {
         if (!failed()) {
             fail(engine, NativeFailure{NativeFailureCode::CallbackException,
@@ -5728,10 +5734,13 @@ void NativeExecutionConsumer::end_open_activation() noexcept {
 bool NativeExecutionConsumer::open_activation_granted(
         const native_order::RequestHandle& handle, const NativeCoordinate& at) const noexcept {
     if (activation_births_.empty() || activation_birth_point_ordinal_ != at.ordinal
-        || activation_birth_time_ms_ != at.effective_time_ms
-        || at.path_phase != NativePathPhase::Open) {
+        || activation_birth_time_ms_ != at.effective_time_ms) {
         return false;
     }
+    const bool phase_ok = at.path_phase == NativePathPhase::Open
+        || (at.provenance == NativePriceProvenance::ObservedPrint
+            && margin_liquidation_ && margin_liquidation_->handle == handle);
+    if (!phase_ok) return false;
     return std::find(activation_births_.begin(), activation_births_.end(), handle)
         != activation_births_.end();
 }
@@ -5749,6 +5758,28 @@ void NativeExecutionConsumer::record_activation_birth(
         fail(engine, NativeFailure{NativeFailureCode::Allocation, NativeFailureOperation::Command});
         render_exception(engine, e);
         throw;
+    }
+}
+
+void NativeExecutionConsumer::grant_bar_open_liquidation(
+        BacktestEngine& engine, const native_order::RequestHandle& handle,
+        const NativeCoordinate& at) {
+    if (activation_birth_point_ordinal_ != at.ordinal
+        || activation_birth_time_ms_ != at.effective_time_ms) {
+        activation_births_.clear();
+        activation_birth_point_ordinal_ = at.ordinal;
+        activation_birth_time_ms_ = at.effective_time_ms;
+    }
+    if (std::find(activation_births_.begin(), activation_births_.end(), handle)
+        != activation_births_.end()) {
+        return;
+    }
+    try {
+        activation_births_.push_back(handle);
+    } catch (const std::exception& e) {
+        fail(engine, NativeFailure{NativeFailureCode::Allocation,
+                                   NativeFailureOperation::Settlement});
+        render_exception(engine, e);
     }
 }
 
@@ -9373,6 +9404,23 @@ std::optional<int64_t> NativeExecutionConsumer::pumped_script_label(int index) c
     return script->open_ms;
 }
 
+void NativeExecutionConsumer::deliver_bar_open_checks(
+        BacktestEngine& engine, const Bar& bar, const NativeDriverPoint& point,
+        double price, bool clear_margin_path) {
+    invoke_bar_open_callback(engine, bar, point);
+    if (failed()) return;
+    if (clear_margin_path) has_margin_path_ = false;
+    maintain_margin_liquidation(engine, make_cursor(point, 0.0), point.coordinate.path_phase,
+                                price, NativeMarginCheckKind::BarOpen);
+    if (failed()) return;
+    // L9: the script bar's own open is one of the two risk evaluation
+    // points. Not entered at all for a run that declares no limits.
+    if (risk_limits() != nullptr) {
+        risk_evaluate(engine, point_frame_view(point), CallbackPhase::PreOpen);
+        if (failed()) return;
+    }
+}
+
 void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, const Bar& bar,
                                                        const NativeCoordinate& base) {
     const auto* spec = spec_ptr();
@@ -9411,17 +9459,8 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
             // A discrete point IS its own cursor, so the bar so far is folded
             // before the callbacks that decide at it.
             note_partial_point(base.open_ms, price, 0.0);
-            invoke_bar_open_callback(engine, bar, point);
+            deliver_bar_open_checks(engine, bar, point, price, false);
             if (failed()) return;
-            maintain_margin_liquidation(engine, make_cursor(point, 0.0), phase, price,
-                                        NativeMarginCheckKind::BarOpen);
-            if (failed()) return;
-            // L9: the script bar's own open is one of the two risk evaluation
-            // points. Not entered at all for a run that declares no limits.
-            if (risk_limits() != nullptr) {
-                risk_evaluate(engine, point_frame_view(point), CallbackPhase::PreOpen);
-                if (failed()) return;
-            }
         }
         match_discrete(engine, point);
         raise_floor(time);
@@ -9700,17 +9739,8 @@ void NativeExecutionConsumer::deliver_intrabar_script(
                 note_partial_point(base.open_ms, price, 0.0);
             }
             if (sub_index == 0 && sample_index == 0) {
-                invoke_bar_open_callback(engine, script_bar, point);
+                deliver_bar_open_checks(engine, script_bar, point, price, true);
                 if (failed()) return;
-                has_margin_path_ = false;
-                maintain_margin_liquidation(
-                    engine, make_cursor(point, 0.0), point.coordinate.path_phase, price,
-                    NativeMarginCheckKind::BarOpen);
-                if (failed()) return;
-                if (risk_limits() != nullptr) {
-                    risk_evaluate(engine, point_frame_view(point), CallbackPhase::PreOpen);
-                    if (failed()) return;
-                }
             } else if (!distribution_samples) {
                 // No whole-bar waypoint model here, so every later sample of a
                 // continuous path is a check point of its own, measured at its
@@ -12146,10 +12176,27 @@ bool NativeExecutionConsumer::emit_quiet_carried_open(
     point.raw_price = last_price_;
     point.matching = true;
     record_driver(point);
+    const Bar quiet{last_price_, last_price_, last_price_, last_price_, 0.0, interval.open_ms};
+    const auto script_interval = script_interval_at(interval.open_ms);
+    const int64_t script_open_ms = script_interval ? script_interval->open_ms : interval.open_ms;
+    if (!partial_has_ || partial_script_open_ms_ != script_open_ms) {
+        calculating_bar_ = quiet;
+        calculating_bar_has_ = true;
+        callback_context_ = NativeDecisionContext{};
+        callback_context_.sub_index = 0;
+        callback_context_.sub_count = 1;
+        callback_context_.is_terminal_sub_bar = true;
+        callback_context_.sub_bar_open_ms = script_open_ms;
+        callback_context_.script_bar_open_ms = script_open_ms;
+        callback_context_.driver_statistics = driver_statistics_;
+        present_session_day(callback_context_, script_open_ms);
+        note_partial_point(script_open_ms, last_price_, 0.0);
+        deliver_bar_open_checks(engine, quiet, point, last_price_, true);
+        if (failed()) return false;
+    }
     match_point(engine, point);
     next_tradable_synthesis_cursor_ = interval.open_ms;
     if (failed()) return false;
-    Bar quiet{last_price_, last_price_, last_price_, last_price_, 0.0, interval.open_ms};
     if (!contribute_input(engine, quiet, interval, next_interval_index_,
                           InputContribution::QuietCarried)) {
         return false;
@@ -12308,11 +12355,22 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
     // folds its price and its quantity before the observation hook runs.
     const auto* spec = spec_ptr();
     const auto step = spec ? spec->quantity_grid : std::optional<double>{};
-    if (!partial_has_ || partial_script_open_ms_ != tick_context.decision.script_bar_open_ms)
-        partial_tick_volume_.reset(step);
-    note_partial_point(tick_context.decision.script_bar_open_ms, tick.price, 0.0);
+    const int64_t script_open_ms = tick_context.decision.script_bar_open_ms;
+    const bool opens_script_bar = !partial_has_ || partial_script_open_ms_ != script_open_ms;
+    if (opens_script_bar) partial_tick_volume_.reset(step);
+    note_partial_point(script_open_ms, tick.price, 0.0);
     partial_tick_volume_.add(tick.quantity);
     partial_.volume = partial_tick_volume_.value();
+    if (opens_script_bar) {
+        callback_context_ = tick_context.decision;
+        callback_context_.sub_bar_open_ms = script_open_ms;
+        const Bar open_bar{tick.price, tick.price, tick.price, tick.price, 0.0, script_open_ms};
+        deliver_bar_open_checks(engine, open_bar, point, tick.price, true);
+        if (failed()) {
+            processing_input_ = false;
+            return false;
+        }
+    }
     if (!invoke_tick_callback(engine, tick_bar, tick_context)) {
         processing_input_ = false;
         return false;
