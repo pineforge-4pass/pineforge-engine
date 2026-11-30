@@ -118,6 +118,18 @@ inline std::string side_action_name(pineforge::native_order::Side side) {
         std::to_string(static_cast<std::uint64_t>(side)));
 }
 
+inline std::string anchor_rounding_name(pineforge::native_order::NativeAnchorRounding rounding) {
+    using R = pineforge::native_order::NativeAnchorRounding;
+    switch (rounding) {
+    case R::Raw: return "raw";
+    case R::HalfUp: return "half_up";
+    case R::Directional: return "directional";
+    }
+    throw std::runtime_error(
+        "order-events: unknown NativeAnchorRounding " +
+        std::to_string(static_cast<std::uint64_t>(rounding)));
+}
+
 inline Json order_terms_json(std::uint64_t incarnation,
                              const pineforge::native_order::Request& req,
                              bool require_valid_terms) {
@@ -128,6 +140,12 @@ inline Json order_terms_json(std::uint64_t incarnation,
     if (req.trigger.valueless_by_exception()) {
         throw std::runtime_error("order-events: Request trigger variant is valueless");
     }
+    if (req.anchor.valueless_by_exception()) {
+        throw std::runtime_error("order-events: Request anchor variant is valueless");
+    }
+    if (req.owner.valueless_by_exception()) {
+        throw std::runtime_error("order-events: Request owner variant is valueless");
+    }
     const auto real_field = [&](double value, const char* name) {
         return require_valid_terms ? require_finite_real(value, name) : finite_real_or_null(value);
     };
@@ -137,6 +155,8 @@ inline Json order_terms_json(std::uint64_t incarnation,
     Json qty_json;
     bool reduce_only = false;
 
+    static_assert(std::variant_size_v<no::OrderIntent> == 6,
+                  "order-events: update OrderIntent visitor for new alternative");
     std::visit(Overloaded{
         [&](const no::Flatten&) {
             intent_name = "flatten";
@@ -148,15 +168,14 @@ inline Json order_terms_json(std::uint64_t incarnation,
             if (intent.size.valueless_by_exception()) {
                 throw std::runtime_error("order-events: Reduce size variant is valueless");
             }
+            static_assert(std::variant_size_v<no::ReductionSize> == 3,
+                          "order-events: update ReductionSize visitor for new alternative");
             std::visit(Overloaded{
                 [&](const no::ExplicitUnits& u) {
                     qty_json = real_field(u.units, "Reduce::ExplicitUnits::units");
                 },
                 [&](const no::OwnerOpenedUnits&) {},
                 [&](const no::ScopeFraction&) {},
-                [&](const auto&) {
-                    throw std::runtime_error("order-events: unknown ReductionSize alternative");
-                },
             }, intent.size);
         },
         [&](const no::Transact& intent) {
@@ -207,27 +226,82 @@ inline Json order_terms_json(std::uint64_t incarnation,
             intent_name = "sized";
             action_json = Json::string(side_action_name(intent.side));
         },
-        [&](const auto&) {
-            throw std::runtime_error("order-events: unknown OrderIntent alternative");
-        },
     }, req.intent);
+
+    bool anchored = false;
+    Json anchor_json;
+    static_assert(std::variant_size_v<no::TriggerAnchor> == 2,
+                  "order-events: update TriggerAnchor visitor for new alternative");
+    std::visit(Overloaded{
+        [&](const no::Absolute&) {},
+        [&](const no::FromOwnerFill& anchor) {
+            anchored = true;
+            Json owner_inc_json;
+            if (const auto* wait = std::get_if<no::WaitForApplied>(&req.owner)) {
+                if (wait->parent.incarnation != 0) {
+                    owner_inc_json = Json::number(std::to_string(wait->parent.incarnation));
+                } else if (require_valid_terms) {
+                    throw std::runtime_error(
+                        "order-events: FromOwnerFill anchor has zero WaitForApplied parent incarnation");
+                }
+            } else if (require_valid_terms) {
+                throw std::runtime_error(
+                    "order-events: FromOwnerFill anchor requires WaitForApplied owner");
+            }
+            anchor_json = Json::object({
+                {"kind", Json::string("from_owner_fill")},
+                {"offset", real_field(anchor.offset, "FromOwnerFill::offset")},
+                {"owner_incarnation", std::move(owner_inc_json)},
+                {"rounding", Json::string(anchor_rounding_name(anchor.rounding))},
+                {"ticks", Json::boolean(anchor.ticks)},
+            });
+        },
+    }, req.anchor);
 
     std::string trigger_name;
     Json limit_price, stop_price, trail_offset, trail_arm_price;
 
+    static_assert(std::variant_size_v<no::Trigger> == 5,
+                  "order-events: update Trigger visitor for new alternative");
     std::visit(Overloaded{
         [&](const no::Market&) {
+            if (anchored && require_valid_terms) {
+                throw std::runtime_error("order-events: anchored Market trigger is invalid");
+            }
             trigger_name = "market";
         },
         [&](const no::Limit& trigger) {
             trigger_name = "limit";
-            limit_price = real_field(trigger.price, "Limit::price");
+            if (anchored) {
+                if (trigger.price == 0.0) {
+                    limit_price = Json{};
+                } else if (require_valid_terms) {
+                    throw std::runtime_error("order-events: anchored Limit has nonzero price");
+                } else {
+                    limit_price = finite_real_or_null(trigger.price);
+                }
+            } else {
+                limit_price = real_field(trigger.price, "Limit::price");
+            }
         },
         [&](const no::Stop& trigger) {
             trigger_name = "stop";
-            stop_price = real_field(trigger.price, "Stop::price");
+            if (anchored) {
+                if (trigger.price == 0.0) {
+                    stop_price = Json{};
+                } else if (require_valid_terms) {
+                    throw std::runtime_error("order-events: anchored Stop has nonzero price");
+                } else {
+                    stop_price = finite_real_or_null(trigger.price);
+                }
+            } else {
+                stop_price = real_field(trigger.price, "Stop::price");
+            }
         },
         [&](const no::StopLimit& trigger) {
+            if (anchored && require_valid_terms) {
+                throw std::runtime_error("order-events: anchored StopLimit trigger is invalid");
+            }
             trigger_name = "stop_limit";
             stop_price = real_field(trigger.stop, "StopLimit::stop");
             limit_price = real_field(trigger.limit, "StopLimit::limit");
@@ -235,17 +309,23 @@ inline Json order_terms_json(std::uint64_t incarnation,
         [&](const no::Trail& trigger) {
             trigger_name = "trail";
             trail_offset = real_field(trigger.offset, "Trail::offset");
-            if (trigger.arm_price) {
+            if (anchored) {
+                if (!trigger.arm_price || *trigger.arm_price == 0.0) {
+                    trail_arm_price = Json{};
+                } else if (require_valid_terms) {
+                    throw std::runtime_error("order-events: anchored Trail has nonzero arm_price");
+                } else {
+                    trail_arm_price = finite_real_or_null(*trigger.arm_price);
+                }
+            } else if (trigger.arm_price) {
                 trail_arm_price = real_field(*trigger.arm_price, "Trail::arm_price");
             }
-        },
-        [&](const auto&) {
-            throw std::runtime_error("order-events: unknown Trigger alternative");
         },
     }, req.trigger);
 
     return Json::object({
         {"action", std::move(action_json)},
+        {"anchor", std::move(anchor_json)},
         {"comment", Json::string(req.comment)},
         {"id", Json::string(req.label)},
         {"incarnation", Json::number(std::to_string(incarnation))},
@@ -301,18 +381,10 @@ public:
         namespace no = pineforge::native_order;
         using namespace detail_order_events;
 
-        std::size_t applied_total = 0;
-        for (const auto& m : market_events) {
-            if (m.kind == pineforge::NativeEventKind::Command && m.command &&
-                !m.command->valueless_by_exception() &&
-                std::holds_alternative<no::ExecutionAppliedEvent>(*m.command)) {
-                ++applied_total;
-            }
-        }
-        std::size_t applied_seen = 0;
         std::size_t fill_idx = 0;
         std::uint64_t next_cursor = event_cursor_;
         std::map<std::uint64_t, std::pair<std::int64_t, std::int64_t>> ordinal_coords;
+        std::map<std::uint64_t, double> bound_quantities;
 
         const auto emit_record = [&](const char* kind, std::uint64_t ordinal,
                                      std::int64_t bar_index, std::int64_t timestamp_ms,
@@ -363,6 +435,8 @@ public:
                     std::to_string(m.ordinal));
             }
 
+            static_assert(std::variant_size_v<no::CommandEvent> == 19,
+                          "order-events: update CommandEvent visitor for new alternative");
             std::visit(Overloaded{
                 [&](const no::AcceptedEvent& ev) {
                     if (ev.ordinal == 0) {
@@ -518,48 +592,228 @@ public:
                         throw std::runtime_error(
                             "order-events: ExecutionAppliedEvent has invalid opened_units");
                     }
-                    ++applied_seen;
+                    if ((ev.closed_units > 0.0) != (ev.closed_trade_count > 0)) {
+                        throw std::runtime_error(
+                            "order-events: ExecutionAppliedEvent closed_units / closed_trade_count mismatch at ordinal " +
+                            std::to_string(ev.ordinal));
+                    }
                     ordinal_coords[ev.ordinal] = {
                         ev.cursor.point.interval_index, ev.cursor.point.effective_time_ms};
-                    double remaining_closed = ev.closed_units;
-                    while (fill_idx < fills.size() && !fills[fill_idx].is_entry &&
-                           remaining_closed > 1e-12) {
+                    for (std::size_t closed_i = 0; closed_i < ev.closed_trade_count; ++closed_i) {
+                        if (fill_idx >= fills.size()) {
+                            throw std::runtime_error(
+                                "order-events: ExecutionAppliedEvent expected " +
+                                std::to_string(ev.closed_trade_count) +
+                                " exit fills but fill buffer exhausted at ordinal " +
+                                std::to_string(ev.ordinal));
+                        }
+                        if (fills[fill_idx].is_entry) {
+                            throw std::runtime_error(
+                                "order-events: ExecutionAppliedEvent expected exit fill but got entry fill at ordinal " +
+                                std::to_string(ev.ordinal));
+                        }
                         out.push_back(fills[fill_idx].event);
-                        remaining_closed -= fills[fill_idx].quantity;
                         ++fill_idx;
                     }
-                    const std::uint64_t expected_entry_inc =
-                        ev.opened_lot_incarnation != 0 ? ev.opened_lot_incarnation : inc;
-                    if (fill_idx < fills.size() && fills[fill_idx].is_entry &&
-                        ev.opened_units != 0.0 &&
-                        fills[fill_idx].entry_incarnation == expected_entry_inc) {
+                    if (ev.opened_units != 0.0) {
+                        if (ev.opened_lot_incarnation == 0) {
+                            throw std::runtime_error(
+                                "order-events: ExecutionAppliedEvent opened_units nonzero with zero opened_lot_incarnation at ordinal " +
+                                std::to_string(ev.ordinal));
+                        }
+                        if (fill_idx >= fills.size()) {
+                            throw std::runtime_error(
+                                "order-events: ExecutionAppliedEvent expected entry fill for incarnation " +
+                                std::to_string(ev.opened_lot_incarnation) +
+                                " but fill buffer exhausted at ordinal " +
+                                std::to_string(ev.ordinal));
+                        }
+                        if (!fills[fill_idx].is_entry) {
+                            throw std::runtime_error(
+                                "order-events: ExecutionAppliedEvent expected entry fill but got exit fill at ordinal " +
+                                std::to_string(ev.ordinal));
+                        }
+                        if (fills[fill_idx].entry_incarnation != ev.opened_lot_incarnation) {
+                            throw std::runtime_error(
+                                "order-events: ExecutionAppliedEvent entry fill incarnation mismatch: expected " +
+                                std::to_string(ev.opened_lot_incarnation) + " got " +
+                                std::to_string(fills[fill_idx].entry_incarnation) + " at ordinal " +
+                                std::to_string(ev.ordinal));
+                        }
                         out.push_back(fills[fill_idx].event);
                         ++fill_idx;
-                    }
-                    if (applied_seen == applied_total) {
-                        while (fill_idx < fills.size()) out.push_back(fills[fill_idx++].event);
+                    } else if (ev.opened_lot_incarnation != 0) {
+                        throw std::runtime_error(
+                            "order-events: ExecutionAppliedEvent zero opened_units with nonzero opened_lot_incarnation at ordinal " +
+                            std::to_string(ev.ordinal));
                     }
                 },
                 [&](const no::NotWorkingEvent&) {},
                 [&](const no::InvalidHandleEvent&) {},
-                [&](const no::NoEffectEvent&) {},
+                [&](const no::NoEffectEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error("order-events: NoEffectEvent has zero ordinal");
+                    }
+                    if (!ev.definition) {
+                        throw std::runtime_error("order-events: NoEffectEvent missing definition");
+                    }
+                    const std::uint64_t inc = ev.definition->handle.incarnation;
+                    if (inc == 0) {
+                        throw std::runtime_error("order-events: NoEffectEvent has zero incarnation");
+                    }
+                    emit_record("order_no_effect", ev.ordinal, ev.cursor.point.interval_index,
+                                ev.cursor.point.effective_time_ms,
+                                order_terms_json(inc, ev.definition->request, true));
+                },
                 [&](const no::CloseBoundEvent&) {},
                 [&](const no::ActivatedEvent&) {},
                 [&](const no::ReservationReducedEvent&) {},
                 [&](const no::DeferredGroupAdjustmentEvent&) {},
-                [&](const no::QuantityBoundEvent&) {},
-                [&](const no::ArmedEvent&) {},
+                [&](const no::QuantityBoundEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent has zero ordinal");
+                    }
+                    if (!ev.definition) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent missing definition");
+                    }
+                    const std::uint64_t inc = ev.definition->handle.incarnation;
+                    if (inc == 0) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent has zero incarnation");
+                    }
+                    if (ev.source.ordinal == 0) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent has zero source ordinal");
+                    }
+                    if (!std::isfinite(ev.source_units) || ev.source_units <= 0.0) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent has invalid source_units");
+                    }
+                    if (!std::isfinite(ev.pending_total) || ev.pending_total < 0.0) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent has invalid pending_total");
+                    }
+                    if (!std::isfinite(ev.effective_deduction) || ev.effective_deduction < 0.0) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent has invalid effective_deduction");
+                    }
+                    if (ev.remaining.valueless_by_exception()) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent remaining variant is valueless");
+                    }
+                    const auto* units = std::get_if<no::RemainingProjectionUnits>(&ev.remaining);
+                    if (!units || !std::isfinite(units->q) || units->q < 0.0) {
+                        throw std::runtime_error(
+                            "order-events: QuantityBoundEvent has invalid remaining units");
+                    }
+                    bound_quantities[ev.ordinal] = units->q;
+                    std::int64_t bar = fallback_bar_index;
+                    std::int64_t ts = fallback_ts;
+                    const auto found = ordinal_coords.find(ev.source.ordinal);
+                    if (found != ordinal_coords.end()) {
+                        bar = found->second.first;
+                        ts = found->second.second;
+                    }
+                    auto order = order_terms_json(inc, ev.definition->request, true);
+                    order.members["effective_deduction"] = require_finite_real(
+                        ev.effective_deduction, "QuantityBoundEvent::effective_deduction");
+                    order.members["pending_total"] = require_finite_real(
+                        ev.pending_total, "QuantityBoundEvent::pending_total");
+                    order.members["quantity"] = require_finite_real(
+                        units->q, "QuantityBoundEvent::remaining");
+                    order.members["source_ordinal"] =
+                        Json::number(std::to_string(ev.source.ordinal));
+                    order.members["source_units"] = require_finite_real(
+                        ev.source_units, "QuantityBoundEvent::source_units");
+                    emit_record("order_quantity_bound", ev.ordinal, bar, ts, std::move(order));
+                },
+                [&](const no::ArmedEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error("order-events: ArmedEvent has zero ordinal");
+                    }
+                    if (!ev.definition) {
+                        throw std::runtime_error("order-events: ArmedEvent missing definition");
+                    }
+                    const std::uint64_t inc = ev.definition->handle.incarnation;
+                    if (inc == 0) {
+                        throw std::runtime_error("order-events: ArmedEvent has zero incarnation");
+                    }
+                    if (std::holds_alternative<no::FromOwnerFill>(ev.definition->request.anchor)) {
+                        throw std::runtime_error(
+                            "order-events: ArmedEvent definition still has FromOwnerFill anchor");
+                    }
+                    if (ev.before.valueless_by_exception()) {
+                        throw std::runtime_error(
+                            "order-events: ArmedEvent before authority is valueless");
+                    }
+                    const auto* wait = std::get_if<no::Wait>(&ev.before);
+                    if (!wait || wait->parent.incarnation == 0) {
+                        throw std::runtime_error(
+                            "order-events: ArmedEvent missing Wait parent incarnation");
+                    }
+                    if (ev.enrollment.valueless_by_exception()) {
+                        throw std::runtime_error(
+                            "order-events: ArmedEvent enrollment variant is valueless");
+                    }
+                    static_assert(std::variant_size_v<no::Enrollment> == 2,
+                                  "order-events: update Enrollment visitor for new alternative");
+                    std::int64_t bar = fallback_bar_index;
+                    std::int64_t ts = fallback_ts;
+                    std::uint64_t cause_ord = 0;
+                    std::visit(Overloaded{
+                        [&](const no::EnrollmentFromApplied& e) {
+                            if (e.cause.ordinal == 0) {
+                                throw std::runtime_error(
+                                    "order-events: ArmedEvent has zero enrollment cause ordinal");
+                            }
+                            cause_ord = e.cause.ordinal;
+                            bar = e.cursor.point.interval_index;
+                            ts = e.cursor.point.effective_time_ms;
+                        },
+                        [&](const no::EnrollmentFromCommand& e) {
+                            if (e.accepted.ordinal == 0) {
+                                throw std::runtime_error(
+                                    "order-events: ArmedEvent has zero enrollment accepted ordinal");
+                            }
+                            cause_ord = e.accepted.ordinal;
+                        },
+                    }, ev.enrollment);
+                    auto order = order_terms_json(inc, ev.definition->request, true);
+                    if (ev.quantity_resolution) {
+                        if (ev.quantity_resolution->ordinal == 0) {
+                            throw std::runtime_error(
+                                "order-events: ArmedEvent has zero quantity_resolution ordinal");
+                        }
+                        const auto qit = bound_quantities.find(ev.quantity_resolution->ordinal);
+                        if (qit == bound_quantities.end()) {
+                            throw std::runtime_error(
+                                "order-events: ArmedEvent references unknown quantity_resolution ordinal " +
+                                std::to_string(ev.quantity_resolution->ordinal));
+                        }
+                        order.members["quantity"] = require_finite_real(
+                            qit->second, "ArmedEvent::quantity");
+                        order.members["quantity_resolution_ordinal"] =
+                            Json::number(std::to_string(ev.quantity_resolution->ordinal));
+                    } else {
+                        order.members["quantity_resolution_ordinal"] = Json{};
+                    }
+                    order.members["cause_ordinal"] = Json::number(std::to_string(cause_ord));
+                    order.members["owner_incarnation"] =
+                        Json::number(std::to_string(wait->parent.incarnation));
+                    emit_record("order_arm", ev.ordinal, bar, ts, std::move(order));
+                },
                 [&](const no::TermsResolvedEvent&) {},
                 [&](const no::MarginCallEvent&) {},
                 [&](const no::NativeRiskEvent&) {},
-                [&](const auto&) {
-                    throw std::runtime_error(
-                        "order-events: unknown CommandEvent alternative at ordinal " +
-                        std::to_string(m.ordinal));
-                },
             }, *m.command);
         }
-        while (fill_idx < fills.size()) out.push_back(fills[fill_idx++].event);
+        if (fill_idx != fills.size()) {
+            throw std::runtime_error(
+                "order-events: unpaired fill actions remaining after drain: " +
+                std::to_string(fills.size() - fill_idx));
+        }
         event_cursor_ = next_cursor;
     }
 

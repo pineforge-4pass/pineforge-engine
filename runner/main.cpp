@@ -166,7 +166,7 @@ void help() {
                  "         --native-config FILE (strict native run specification)\n"
                  "         --native-event-retention window|commands|full (native-config only; opt-in:\n"
                  "           absent keeps the spec's whole event record; window keeps only the unread window)\n"
-                 "         --order-events (emit order_create/order_replace/order_cancel/order_reject in the journal)\n"
+                 "         --order-events (emit order lifecycle events in the journal; changes deployment identity and fill event_ids)\n"
                  "         --check (one HTTP snapshot) --poll-ms 1000\n"
                  "         --report-jsonl[=full] (mirror cumulative reports to stdout)\n"
                  "         --report-jsonl=delta (mirror committed report deltas to stdout)\n"
@@ -1182,12 +1182,8 @@ int run(Config c) {
     // Known at load, so refuse before the run rather than after its stop is recorded.
     if (!c.trade_text_path.empty() && !strategy.has_current_engine_layout)
         throw std::runtime_error("trade-text requires the current engine layout; rebuild strategy");
-    if (c.order_events) {
-        if (!strategy.has_current_engine_layout)
-            throw std::runtime_error("order-events requires the current engine layout; rebuild strategy");
-        if (!static_cast<const pineforge::BacktestEngine*>(strategy.state)->native_bound())
-            throw std::runtime_error("order-events requires a native-bound strategy");
-    }
+    if (c.order_events && !strategy.has_current_engine_layout)
+        throw std::runtime_error("order-events requires the current engine layout; rebuild strategy");
     strategy.require_contract(c);
     auto warmup = history(original, !pine_minute_input(c));
     if (chart_delivery(c)) {

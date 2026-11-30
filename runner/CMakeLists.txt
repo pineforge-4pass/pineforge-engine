@@ -37,7 +37,7 @@ add_executable(pineforge-live main.cpp)
 target_include_directories(pineforge-live PRIVATE
     ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
 target_link_libraries(pineforge-live PRIVATE pineforge_live_startup ${CMAKE_DL_LIBS})
-target_compile_options(pineforge-live PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+target_compile_options(pineforge-live PRIVATE -Wall -Wextra -Wpedantic -Werror=switch -ffp-contract=off)
 install(TARGETS pineforge-live RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # examples/strategy.cpp derives from pineforge::source::PineStrategyHost, so
 # it is the one example that a kernel-only build cannot compile.
@@ -790,7 +790,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     add_executable(pineforge-live-observed main.cpp
         ${PROJECT_SOURCE_DIR}/tests/native_live_ledger_work_observer.cpp)
     target_link_libraries(pineforge-live-observed PRIVATE pineforge_live_startup ${CMAKE_DL_LIBS})
-    target_compile_options(pineforge-live-observed PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+    target_compile_options(pineforge-live-observed PRIVATE -Wall -Wextra -Wpedantic -Werror=switch -ffp-contract=off)
     set(_pf_live_ratio_symbol
         "_ZN9pineforge7metrics20compute_equity_statsEPK17pf_equity_point_sldRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEddld")
     target_link_options(pineforge-live-observed PRIVATE
@@ -861,8 +861,27 @@ if(PINEFORGE_BUILD_TESTS)
     target_include_directories(test_native_live_order_events PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
     target_link_libraries(test_native_live_order_events PRIVATE pineforge_live_support)
-    target_compile_options(test_native_live_order_events PRIVATE -UNDEBUG -ffp-contract=off)
+    target_compile_options(test_native_live_order_events PRIVATE -Wswitch -Werror=switch -UNDEBUG -ffp-contract=off)
     add_dependencies(test_native_live_order_events pineforge-live native_order_events_strategy)
-    add_test(NAME test_native_live_order_events COMMAND test_native_live_order_events
-        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_order_events_strategy>)
+    if(PINEFORGE_BUILD_SOURCE_LAYER)
+        add_library(native_order_events_pine_strategy MODULE
+            ${PROJECT_SOURCE_DIR}/tests/test_native_live_order_events.cpp)
+        target_compile_definitions(native_order_events_pine_strategy PRIVATE PF_TEST_ORDER_EVENTS_PINE_PLUGIN=1)
+        target_link_libraries(native_order_events_pine_strategy PRIVATE PineForge::pineforge)
+        target_compile_options(native_order_events_pine_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+        if(APPLE)
+            target_link_options(native_order_events_pine_strategy PRIVATE "LINKER:-u,_pf_abi_version")
+        else()
+            target_link_options(native_order_events_pine_strategy PRIVATE "LINKER:-u,pf_abi_version")
+        endif()
+        set_target_properties(native_order_events_pine_strategy PROPERTIES PREFIX "")
+        target_compile_definitions(test_native_live_order_events PRIVATE PF_TEST_HAS_SOURCE_LAYER=1)
+        add_dependencies(test_native_live_order_events native_order_events_pine_strategy)
+        add_test(NAME test_native_live_order_events COMMAND test_native_live_order_events
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_order_events_strategy>
+            $<TARGET_FILE:native_order_events_pine_strategy>)
+    else()
+        add_test(NAME test_native_live_order_events COMMAND test_native_live_order_events
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_order_events_strategy>)
+    endif()
 endif()
