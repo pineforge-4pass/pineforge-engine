@@ -3970,9 +3970,14 @@ native_order::Trigger PineExecutionAdapter::trigger_for(double limit_price,
 native_order::Group PineExecutionAdapter::group_for(const std::string& name, int type,
                                                      std::int64_t cohort) const {
     if (name.empty() || type == 0) return native_order::NoGroup{};
-    const auto group = fnv_string(name);
-    return native_order::Member{group == 0 ? 1 : group, cohort,
-        type == 1 ? native_order::GroupEffect::Cancel : native_order::GroupEffect::Reduce};
+    // Key an OCA group by both its name and its effect type (cancel vs reduce)
+    // so orders sharing oca_name with distinct oca_type values stay independent (#1182).
+    const auto effect = type == 1
+        ? native_order::GroupEffect::Cancel
+        : native_order::GroupEffect::Reduce;
+    const char type_tag[2] = {'\0', type == 1 ? '\x01' : '\x02'};
+    const auto group = fnv_append(fnv_string(name), type_tag, sizeof(type_tag));
+    return native_order::Member{group == 0 ? 1 : group, cohort, effect};
 }
 
 void PineExecutionAdapter::remember(const native_order::RequestHandle& handle,
