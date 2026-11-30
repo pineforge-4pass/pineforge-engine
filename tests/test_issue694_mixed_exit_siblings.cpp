@@ -581,13 +581,26 @@ int main() {
                script_of(false, "E", {}, {exit_call(95.0, kNaN, 1000.0, kNaN)}), falling,
                std::max(95.0, fill_price(falling) - 1000.0 * kTick), 3);
 
-    // ---- Boundary rows for the two with-entry paths -----------------------
-    // Prearm re-arm: not compared with TradingView, kept as today (engine main
-    // 3a671cc9: src/source/pine_adapter.cpp:28243-28252 re-arms the prearmed
-    // exit at the entry fill and :12991-12997 keeps the given stop price 95.0
-    // when finite positive instead of taking the nearer tick stop 98.0).
-    check_exit("boundary.prearm-rearm.priced-stop-kept", "control",
-               script_of(true, "E", {exit_call(kNaN, 95.0, kNaN, 200.0)}), falling, 95.0, 3);
+    // ---- Prearm re-arm: exit called on the market entry's own bar ---------
+    // When an exit with both a price level and a loss in ticks is called on
+    // its market entry's bar before the fill, TradingView takes the nearer of
+    // the two at the entry fill, and exits on the fill bar itself if that bar
+    // reaches the nearer level.
+    check_exit("prearm-rearm.long.nearer-tick-stop", "red-on-base",
+               script_of(true, "E", {exit_call(kNaN, 95.0, kNaN, 200.0)}), falling,
+               std::max(95.0, fill_price(falling) - 200.0 * kTick), 2);
+    auto fill_bar_dip = falling;
+    fill_bar_dip[1] = bar_at(1, 100.0, 100.5, 97.0, 99.0);
+    check_exit("prearm-rearm.long.nearer-tick-stop-on-fill-bar", "red-on-base",
+               script_of(true, "E", {exit_call(kNaN, 80.0, kNaN, 200.0)}), fill_bar_dip,
+               fill_price(fill_bar_dip) - 200.0 * kTick, 1);
+    auto fill_bar_rise = rising;
+    fill_bar_rise[1] = bar_at(1, 100.0, 103.0, 99.5, 101.0);
+    check_exit("prearm-rearm.short.nearer-tick-stop-on-fill-bar", "red-on-base",
+               script_of(false, "E", {exit_call(kNaN, 120.0, kNaN, 200.0)}), fill_bar_rise,
+               fill_price(fill_bar_rise) + 200.0 * kTick, 1);
+
+    // ---- Boundary row for a staged limit-entry parent ---------------------
     check_staged_limit_parent_boundary();
 
     // ---- The call repeated or changed before the entry fills --------------
