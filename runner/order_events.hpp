@@ -16,8 +16,8 @@
 #include <map>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -33,203 +33,12 @@ struct PreparedFillAction {
 
 namespace detail_order_events {
 
-template <class T, class = void>
-struct has_definition : std::false_type {};
-template <class T>
-struct has_definition<T, std::void_t<decltype(std::declval<const T&>().definition)>>
-    : std::is_convertible<decltype(std::declval<const T&>().definition),
-                          pineforge::native_order::DefinitionRef> {};
-
-template <class T, class = void>
-struct has_successor_definition : std::false_type {};
-template <class T>
-struct has_successor_definition<
-    T, std::void_t<decltype(std::declval<const T&>().successor_definition)>>
-    : std::is_convertible<decltype(std::declval<const T&>().successor_definition),
-                          pineforge::native_order::DefinitionRef> {};
-
-template <class T, class = void>
-struct has_birth : std::false_type {};
-template <class T>
-struct has_birth<T, std::void_t<decltype(std::declval<const T&>().birth)>>
-    : std::is_same<std::decay_t<decltype(std::declval<const T&>().birth)>,
-                   pineforge::native_order::Birth> {};
-
-template <class T, class = void>
-struct has_reason : std::false_type {};
-template <class T>
-struct has_reason<T, std::void_t<decltype(std::declval<const T&>().reason)>> : std::true_type {};
-
-template <class T, class = void>
-struct has_cause : std::false_type {};
-template <class T>
-struct has_cause<T, std::void_t<decltype(std::declval<const T&>().cause)>> : std::true_type {};
-
-template <class T>
-struct is_handle_or_opt : std::bool_constant<
-    std::is_same_v<std::decay_t<T>, pineforge::native_order::RequestHandle> ||
-    std::is_same_v<std::decay_t<T>, std::optional<pineforge::native_order::RequestHandle>>> {};
-
-inline std::optional<pineforge::native_order::RequestHandle> to_opt_handle(
-        const pineforge::native_order::RequestHandle& h) { return h; }
-inline std::optional<pineforge::native_order::RequestHandle> to_opt_handle(
-        const std::optional<pineforge::native_order::RequestHandle>& h) { return h; }
-
-template <class T, class = void>
-struct has_handle_field : std::false_type {};
-template <class T>
-struct has_handle_field<T, std::void_t<decltype(std::declval<const T&>().handle)>>
-    : is_handle_or_opt<decltype(std::declval<const T&>().handle)> {};
-
-template <class T, class = void>
-struct has_handle_method : std::false_type {};
-template <class T>
-struct has_handle_method<T, std::void_t<decltype(std::declval<const T&>().handle())>>
-    : is_handle_or_opt<decltype(std::declval<const T&>().handle())> {};
-
-template <class T, class = void>
-struct has_target_field : std::false_type {};
-template <class T>
-struct has_target_field<T, std::void_t<decltype(std::declval<const T&>().target)>>
-    : is_handle_or_opt<decltype(std::declval<const T&>().target)> {};
-
-template <class T, class = void>
-struct has_recipient_field : std::false_type {};
-template <class T>
-struct has_recipient_field<T, std::void_t<decltype(std::declval<const T&>().recipient)>>
-    : is_handle_or_opt<decltype(std::declval<const T&>().recipient)> {};
-
-template <class T, class = void>
-struct has_request_handle_field : std::false_type {};
-template <class T>
-struct has_request_handle_field<T, std::void_t<decltype(std::declval<const T&>().request)>>
-    : is_handle_or_opt<decltype(std::declval<const T&>().request)> {};
-
-template <class T>
-struct is_request_or_opt : std::bool_constant<
-    std::is_same_v<std::decay_t<T>, pineforge::native_order::Request> ||
-    std::is_same_v<std::decay_t<T>, std::optional<pineforge::native_order::Request>>> {};
-
-inline const pineforge::native_order::Request* to_req_ptr(
-        const pineforge::native_order::Request& r) { return &r; }
-inline const pineforge::native_order::Request* to_req_ptr(
-        const std::optional<pineforge::native_order::Request>& r) { return r ? &*r : nullptr; }
-
-template <class T, class = void>
-struct has_request_field : std::false_type {};
-template <class T>
-struct has_request_field<T, std::void_t<decltype(std::declval<const T&>().request)>>
-    : is_request_or_opt<decltype(std::declval<const T&>().request)> {};
-
-template <class T, class = void>
-struct has_attempted_field : std::false_type {};
-template <class T>
-struct has_attempted_field<T, std::void_t<decltype(std::declval<const T&>().attempted)>>
-    : is_request_or_opt<decltype(std::declval<const T&>().attempted)> {};
-
-template <class T, class = void>
-struct has_attempted_request_field : std::false_type {};
-template <class T>
-struct has_attempted_request_field<
-    T, std::void_t<decltype(std::declval<const T&>().attempted_request)>>
-    : is_request_or_opt<decltype(std::declval<const T&>().attempted_request)> {};
-
-template <class T, class = void>
-struct has_replacement_field : std::false_type {};
-template <class T>
-struct has_replacement_field<T, std::void_t<decltype(std::declval<const T&>().replacement)>>
-    : is_request_or_opt<decltype(std::declval<const T&>().replacement)> {};
-
-template <class T>
-struct is_cursor_or_opt : std::bool_constant<
-    std::is_same_v<std::decay_t<T>, pineforge::native_order::MatchCursor> ||
-    std::is_same_v<std::decay_t<T>, std::optional<pineforge::native_order::MatchCursor>>> {};
-
-inline const pineforge::native_order::MatchCursor* to_cursor_ptr(
-        const pineforge::native_order::MatchCursor& c) { return &c; }
-inline const pineforge::native_order::MatchCursor* to_cursor_ptr(
-        const std::optional<pineforge::native_order::MatchCursor>& c) { return c ? &*c : nullptr; }
-
-template <class T, class = void>
-struct has_cursor_field : std::false_type {};
-template <class T>
-struct has_cursor_field<T, std::void_t<decltype(std::declval<const T&>().cursor)>>
-    : is_cursor_or_opt<decltype(std::declval<const T&>().cursor)> {};
-
-template <class T, class = void>
-struct has_decision_time_ms : std::false_type {};
-template <class T>
-struct has_decision_time_ms<T, std::void_t<decltype(std::declval<const T&>().decision_time_ms)>>
-    : std::is_integral<std::decay_t<decltype(std::declval<const T&>().decision_time_ms)>> {};
-
-template <class T>
-pineforge::native_order::DefinitionRef extract_definition(const T& ev) {
-    (void)ev;
-    if constexpr (has_definition<T>::value) {
-        return ev.definition;
-    } else if constexpr (has_successor_definition<T>::value) {
-        return ev.successor_definition;
-    } else {
-        return nullptr;
-    }
-}
-
-template <class T>
-std::optional<pineforge::native_order::RequestHandle> extract_handle(const T& ev) {
-    (void)ev;
-    if constexpr (has_definition<T>::value) {
-        if (ev.definition) return ev.definition->handle;
-    }
-    if constexpr (has_successor_definition<T>::value) {
-        if (ev.successor_definition) return ev.successor_definition->handle;
-    }
-    if constexpr (has_handle_method<T>::value) {
-        return to_opt_handle(ev.handle());
-    } else if constexpr (has_handle_field<T>::value) {
-        return to_opt_handle(ev.handle);
-    } else if constexpr (has_target_field<T>::value) {
-        return to_opt_handle(ev.target);
-    } else if constexpr (has_recipient_field<T>::value) {
-        return to_opt_handle(ev.recipient);
-    } else if constexpr (has_request_handle_field<T>::value) {
-        return to_opt_handle(ev.request);
-    }
-    return std::nullopt;
-}
-
-template <class T>
-const pineforge::native_order::Request* extract_request(const T& ev) {
-    (void)ev;
-    if constexpr (has_request_field<T>::value) {
-        if (const auto* r = to_req_ptr(ev.request)) return r;
-    }
-    if constexpr (has_attempted_field<T>::value) {
-        if (const auto* r = to_req_ptr(ev.attempted)) return r;
-    }
-    if constexpr (has_attempted_request_field<T>::value) {
-        if (const auto* r = to_req_ptr(ev.attempted_request)) return r;
-    }
-    if constexpr (has_replacement_field<T>::value) {
-        if (const auto* r = to_req_ptr(ev.replacement)) return r;
-    }
-    if constexpr (has_definition<T>::value) {
-        if (ev.definition) return &ev.definition->request;
-    }
-    if constexpr (has_successor_definition<T>::value) {
-        if (ev.successor_definition) return &ev.successor_definition->request;
-    }
-    return nullptr;
-}
-
-template <class T>
-const pineforge::native_order::MatchCursor* extract_cursor(const T& ev) {
-    (void)ev;
-    if constexpr (has_cursor_field<T>::value) {
-        return to_cursor_ptr(ev.cursor);
-    } else {
-        return nullptr;
-    }
-}
+template <class... Ts>
+struct Overloaded : Ts... {
+    using Ts::operator()...;
+};
+template <class... Ts>
+Overloaded(Ts...) -> Overloaded<Ts...>;
 
 inline Json finite_real_or_null(double value) {
     if (!std::isfinite(value)) return Json{};
@@ -240,105 +49,205 @@ inline Json finite_real_or_null(double value) {
     return Json::number(s.str());
 }
 
+inline Json require_finite_real(double value, const char* context) {
+    if (!std::isfinite(value)) {
+        throw std::runtime_error(std::string("order-events: nonfinite ") + context);
+    }
+    return finite_real_or_null(value);
+}
+
+inline std::string request_reject_reason_name(pineforge::native_order::RequestRejectReason reason) {
+    using R = pineforge::native_order::RequestRejectReason;
+    switch (reason) {
+    case R::InvalidQuantity: return "invalid_quantity";
+    case R::OffGrid: return "off_grid";
+    case R::InvalidTrigger: return "invalid_trigger";
+    case R::InvalidCapacity: return "invalid_capacity";
+    case R::InvalidOwner: return "invalid_owner";
+    case R::InvalidQuantityBasis: return "invalid_quantity_basis";
+    case R::InvalidGroup: return "invalid_group";
+    case R::PlacementAdmission: return "placement_admission";
+    }
+    throw std::runtime_error(
+        "order-events: unknown RequestRejectReason " +
+        std::to_string(static_cast<std::uint64_t>(reason)));
+}
+
 inline std::string match_reject_reason_name(pineforge::native_order::MatchRejectReason reason) {
     using R = pineforge::native_order::MatchRejectReason;
     switch (reason) {
-    case R::RiskLimit: return "risk_limit";
+    case R::NonpositivePrice: return "nonpositive_price";
     case R::OpeningDirection: return "opening_direction";
     case R::MaxAbsUnits: return "max_abs_units";
     case R::MaxOpenLots: return "max_open_lots";
     case R::InitialMargin: return "initial_margin";
-    case R::InvalidTerms: return "invalid_terms";
     case R::TermsUnresolved: return "terms_unresolved";
+    case R::InvalidTerms: return "invalid_terms";
     case R::NoOppositeExposure: return "no_opposite_exposure";
-    case R::NonpositivePrice: return "nonpositive_price";
-    case R::UnrepresentableQuantity: return "unrepresentable_quantity";
     case R::HostPrecommit: return "host_precommit";
-    default: return "code_" + std::to_string(static_cast<std::uint64_t>(reason));
+    case R::RiskLimit: return "risk_limit";
+    case R::UnrepresentableQuantity: return "unrepresentable_quantity";
     }
+    throw std::runtime_error(
+        "order-events: unknown MatchRejectReason " +
+        std::to_string(static_cast<std::uint64_t>(reason)));
 }
 
-inline std::string cancel_reason_name(pineforge::native_order::CancelReason reason, bool has_cause) {
+inline std::string cancel_reason_name(pineforge::native_order::CancelReason reason) {
     using R = pineforge::native_order::CancelReason;
     switch (reason) {
-    case R::Superseded: return "superseded";
+    case R::User: return "user";
     case R::Group: return "group";
-    default: return has_cause ? "cascade" : "cancelled";
+    case R::OwnerGone: return "owner_gone";
+    case R::UnsupportedRelation: return "unsupported_relation";
+    case R::Superseded: return "superseded";
     }
+    throw std::runtime_error(
+        "order-events: unknown CancelReason " +
+        std::to_string(static_cast<std::uint64_t>(reason)));
+}
+
+inline std::string side_action_name(pineforge::native_order::Side side) {
+    using S = pineforge::native_order::Side;
+    switch (side) {
+    case S::Long: return "buy";
+    case S::Short: return "sell";
+    }
+    throw std::runtime_error(
+        "order-events: unknown Side " +
+        std::to_string(static_cast<std::uint64_t>(side)));
 }
 
 inline Json order_terms_json(std::uint64_t incarnation,
-                             const pineforge::native_order::Request* req) {
-    std::string intent_name = "unknown";
+                             const pineforge::native_order::Request& req,
+                             bool require_valid_terms) {
+    namespace no = pineforge::native_order;
+    if (req.intent.valueless_by_exception()) {
+        throw std::runtime_error("order-events: Request intent variant is valueless");
+    }
+    if (req.trigger.valueless_by_exception()) {
+        throw std::runtime_error("order-events: Request trigger variant is valueless");
+    }
+    const auto real_field = [&](double value, const char* name) {
+        return require_valid_terms ? require_finite_real(value, name) : finite_real_or_null(value);
+    };
+
+    std::string intent_name;
     Json action_json;
     Json qty_json;
     bool reduce_only = false;
-    std::string trigger_name = "unknown";
+
+    std::visit(Overloaded{
+        [&](const no::Flatten&) {
+            intent_name = "flatten";
+            reduce_only = true;
+        },
+        [&](const no::Reduce& intent) {
+            intent_name = "reduce";
+            reduce_only = true;
+            if (intent.size.valueless_by_exception()) {
+                throw std::runtime_error("order-events: Reduce size variant is valueless");
+            }
+            std::visit(Overloaded{
+                [&](const no::ExplicitUnits& u) {
+                    qty_json = real_field(u.units, "Reduce::ExplicitUnits::units");
+                },
+                [&](const no::OwnerOpenedUnits&) {},
+                [&](const no::ScopeFraction&) {},
+                [&](const auto&) {
+                    throw std::runtime_error("order-events: unknown ReductionSize alternative");
+                },
+            }, intent.size);
+        },
+        [&](const no::Transact& intent) {
+            intent_name = "transact";
+            if (std::isfinite(intent.signed_units) && intent.signed_units != 0.0) {
+                action_json = Json::string(intent.signed_units > 0.0 ? "buy" : "sell");
+                qty_json = finite_real_or_null(std::abs(intent.signed_units));
+            } else if (require_valid_terms) {
+                throw std::runtime_error("order-events: Transact has zero or nonfinite signed_units");
+            } else {
+                qty_json = finite_real_or_null(intent.signed_units);
+            }
+        },
+        [&](const no::ReverseTo& intent) {
+            intent_name = "reverse_to";
+            if (std::isfinite(intent.signed_units) && intent.signed_units != 0.0) {
+                action_json = Json::string(intent.signed_units > 0.0 ? "buy" : "sell");
+                qty_json = finite_real_or_null(std::abs(intent.signed_units));
+            } else if (require_valid_terms && !std::isfinite(intent.signed_units)) {
+                throw std::runtime_error("order-events: ReverseTo has nonfinite signed_units");
+            } else {
+                qty_json = finite_real_or_null(intent.signed_units);
+            }
+        },
+        [&](const no::HostSized& intent) {
+            switch (intent.kind) {
+            case no::HostSizedKind::Open:
+                reduce_only = false;
+                intent_name = "host_sized_open";
+                break;
+            case no::HostSizedKind::Close:
+                reduce_only = true;
+                intent_name = "host_sized_close";
+                break;
+            }
+            if (intent_name.empty()) {
+                throw std::runtime_error(
+                    "order-events: unknown HostSizedKind " +
+                    std::to_string(static_cast<std::uint64_t>(intent.kind)));
+            }
+            if (intent.side) {
+                action_json = Json::string(side_action_name(*intent.side));
+            } else if (require_valid_terms && !reduce_only) {
+                throw std::runtime_error("order-events: HostSized Open missing side");
+            }
+        },
+        [&](const no::Sized& intent) {
+            intent_name = "sized";
+            action_json = Json::string(side_action_name(intent.side));
+        },
+        [&](const auto&) {
+            throw std::runtime_error("order-events: unknown OrderIntent alternative");
+        },
+    }, req.intent);
+
+    std::string trigger_name;
     Json limit_price, stop_price, trail_offset, trail_arm_price;
-    if (req) {
-        std::visit([&](const auto& intent) {
-            (void)intent;
-            using I = std::decay_t<decltype(intent)>;
-            if constexpr (std::is_same_v<I, pineforge::native_order::Flatten>) {
-                intent_name = "flatten";
-                reduce_only = true;
-            } else if constexpr (std::is_same_v<I, pineforge::native_order::Reduce>) {
-                intent_name = "reduce";
-                reduce_only = true;
-                if (const auto* u = std::get_if<pineforge::native_order::ExplicitUnits>(&intent.size))
-                    qty_json = finite_real_or_null(u->units);
-            } else if constexpr (std::is_same_v<I, pineforge::native_order::Transact>) {
-                intent_name = "transact";
-                if (std::isfinite(intent.signed_units) && intent.signed_units != 0.0) {
-                    action_json = Json::string(intent.signed_units > 0.0 ? "buy" : "sell");
-                    qty_json = finite_real_or_null(std::abs(intent.signed_units));
-                } else {
-                    qty_json = finite_real_or_null(intent.signed_units);
-                }
-            } else if constexpr (std::is_same_v<I, pineforge::native_order::ReverseTo>) {
-                intent_name = "reverse_to";
-                if (std::isfinite(intent.signed_units) && intent.signed_units != 0.0) {
-                    action_json = Json::string(intent.signed_units > 0.0 ? "buy" : "sell");
-                    qty_json = finite_real_or_null(std::abs(intent.signed_units));
-                } else {
-                    qty_json = finite_real_or_null(intent.signed_units);
-                }
-            } else if constexpr (std::is_same_v<I, pineforge::native_order::HostSized>) {
-                reduce_only = intent.kind == pineforge::native_order::HostSizedKind::Close;
-                intent_name = reduce_only ? "host_sized_close" : "host_sized_open";
-                if (intent.side)
-                    action_json = Json::string(*intent.side == pineforge::native_order::Side::Long ? "buy" : "sell");
-            } else if constexpr (std::is_same_v<I, pineforge::native_order::Sized>) {
-                intent_name = "sized";
-                action_json = Json::string(intent.side == pineforge::native_order::Side::Long ? "buy" : "sell");
+
+    std::visit(Overloaded{
+        [&](const no::Market&) {
+            trigger_name = "market";
+        },
+        [&](const no::Limit& trigger) {
+            trigger_name = "limit";
+            limit_price = real_field(trigger.price, "Limit::price");
+        },
+        [&](const no::Stop& trigger) {
+            trigger_name = "stop";
+            stop_price = real_field(trigger.price, "Stop::price");
+        },
+        [&](const no::StopLimit& trigger) {
+            trigger_name = "stop_limit";
+            stop_price = real_field(trigger.stop, "StopLimit::stop");
+            limit_price = real_field(trigger.limit, "StopLimit::limit");
+        },
+        [&](const no::Trail& trigger) {
+            trigger_name = "trail";
+            trail_offset = real_field(trigger.offset, "Trail::offset");
+            if (trigger.arm_price) {
+                trail_arm_price = real_field(*trigger.arm_price, "Trail::arm_price");
             }
-        }, req->intent);
-        std::visit([&](const auto& trigger) {
-            (void)trigger;
-            using Tr = std::decay_t<decltype(trigger)>;
-            if constexpr (std::is_same_v<Tr, pineforge::native_order::Market>) {
-                trigger_name = "market";
-            } else if constexpr (std::is_same_v<Tr, pineforge::native_order::Limit>) {
-                trigger_name = "limit";
-                limit_price = finite_real_or_null(trigger.price);
-            } else if constexpr (std::is_same_v<Tr, pineforge::native_order::Stop>) {
-                trigger_name = "stop";
-                stop_price = finite_real_or_null(trigger.price);
-            } else if constexpr (std::is_same_v<Tr, pineforge::native_order::StopLimit>) {
-                trigger_name = "stop_limit";
-                stop_price = finite_real_or_null(trigger.stop);
-                limit_price = finite_real_or_null(trigger.limit);
-            } else if constexpr (std::is_same_v<Tr, pineforge::native_order::Trail>) {
-                trigger_name = "trail";
-                trail_offset = finite_real_or_null(trigger.offset);
-                if (trigger.arm_price) trail_arm_price = finite_real_or_null(*trigger.arm_price);
-            }
-        }, req->trigger);
-    }
+        },
+        [&](const auto&) {
+            throw std::runtime_error("order-events: unknown Trigger alternative");
+        },
+    }, req.trigger);
+
     return Json::object({
         {"action", std::move(action_json)},
-        {"comment", Json::string(req ? req->comment : "")},
-        {"id", Json::string(req ? req->label : "")},
+        {"comment", Json::string(req.comment)},
+        {"id", Json::string(req.label)},
         {"incarnation", Json::number(std::to_string(incarnation))},
         {"intent", Json::string(intent_name)},
         {"limit_price", std::move(limit_price)},
@@ -356,19 +265,11 @@ inline Json order_terms_json(std::uint64_t incarnation,
 class OrderEventTracker {
 public:
     void sync_after_warmup(pineforge::NativeStrategyHost& host) {
-        definitions_.clear();
-        requests_.clear();
-        for (const auto& row : host.native_working_requests()) {
-            if (row.definition)
-                definitions_[row.definition->handle.incarnation] = row.definition;
-        }
         event_cursor_ = 0;
         const auto ws = host.native_event_window_start();
         if (ws > 1) event_cursor_ = ws - 1;
         for (const auto& m : host.native_events(event_cursor_)) {
             event_cursor_ = std::max(event_cursor_, m.ordinal);
-            if (m.kind == pineforge::NativeEventKind::Command && m.command)
-                cache_command_definition(*m.command);
         }
         host.native_acknowledge_events(std::numeric_limits<std::uint64_t>::max());
     }
@@ -381,18 +282,36 @@ public:
                const std::string& symbol,
                const std::string& timeframe,
                std::vector<Event>& out) {
-        using namespace detail_order_events;
         const auto market_events = host.native_events(event_cursor_);
         const std::int64_t fallback_ts = host.native_decision_floor();
+        drain_events(market_events, fallback_ts, fills, fallback_bar_index,
+                     deployment, strategy_name, symbol, timeframe, out);
+        host.native_acknowledge_events(event_cursor_);
+    }
+
+    void drain_events(const std::vector<pineforge::NativeMarketEvent>& market_events,
+                      std::int64_t fallback_ts,
+                      const std::vector<PreparedFillAction>& fills,
+                      std::int64_t fallback_bar_index,
+                      const std::string& deployment,
+                      const std::string& strategy_name,
+                      const std::string& symbol,
+                      const std::string& timeframe,
+                      std::vector<Event>& out) {
+        namespace no = pineforge::native_order;
+        using namespace detail_order_events;
+
         std::size_t applied_total = 0;
         for (const auto& m : market_events) {
             if (m.kind == pineforge::NativeEventKind::Command && m.command &&
-                std::holds_alternative<pineforge::native_order::ExecutionAppliedEvent>(*m.command)) {
+                !m.command->valueless_by_exception() &&
+                std::holds_alternative<no::ExecutionAppliedEvent>(*m.command)) {
                 ++applied_total;
             }
         }
         std::size_t applied_seen = 0;
         std::size_t fill_idx = 0;
+        std::uint64_t next_cursor = event_cursor_;
         std::map<std::uint64_t, std::pair<std::int64_t, std::int64_t>> ordinal_coords;
 
         const auto emit_record = [&](const char* kind, std::uint64_t ordinal,
@@ -417,11 +336,188 @@ public:
         };
 
         for (const auto& m : market_events) {
-            event_cursor_ = std::max(event_cursor_, m.ordinal);
-            if (m.kind != pineforge::NativeEventKind::Command || !m.command) continue;
-            std::visit([&](const auto& ev) {
-                using T = std::decay_t<decltype(ev)>;
-                if constexpr (std::is_same_v<T, pineforge::native_order::ExecutionAppliedEvent>) {
+            next_cursor = std::max(next_cursor, m.ordinal);
+            bool is_command = false;
+            switch (m.kind) {
+            case pineforge::NativeEventKind::Driver:
+            case pineforge::NativeEventKind::Account:
+                continue;
+            case pineforge::NativeEventKind::Command:
+                is_command = true;
+                break;
+            }
+            if (!is_command) {
+                throw std::runtime_error(
+                    "order-events: unknown NativeEventKind " +
+                    std::to_string(static_cast<std::uint64_t>(m.kind)) +
+                    " at ordinal " + std::to_string(m.ordinal));
+            }
+            if (!m.command) {
+                throw std::runtime_error(
+                    "order-events: Command market event missing payload at ordinal " +
+                    std::to_string(m.ordinal));
+            }
+            if (m.command->valueless_by_exception()) {
+                throw std::runtime_error(
+                    "order-events: CommandEvent variant is valueless at ordinal " +
+                    std::to_string(m.ordinal));
+            }
+
+            std::visit(Overloaded{
+                [&](const no::AcceptedEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error("order-events: AcceptedEvent has zero ordinal");
+                    }
+                    if (!ev.definition) {
+                        throw std::runtime_error("order-events: AcceptedEvent missing definition");
+                    }
+                    const std::uint64_t inc = ev.definition->handle.incarnation;
+                    if (inc == 0) {
+                        throw std::runtime_error("order-events: AcceptedEvent has zero incarnation");
+                    }
+                    emit_record("order_create", ev.ordinal, fallback_bar_index,
+                                ev.definition->birth.decision_time_lower_bound,
+                                order_terms_json(inc, ev.definition->request, true));
+                },
+                [&](const no::RejectedEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error("order-events: RejectedEvent has zero ordinal");
+                    }
+                    const auto code = static_cast<std::uint64_t>(ev.reason);
+                    const auto reason_text = request_reject_reason_name(ev.reason);
+                    auto order = order_terms_json(0, ev.request, false);
+                    order.members["reason"] = Json::string(reason_text);
+                    order.members["reason_code"] = Json::number(std::to_string(code));
+                    order.members["reject_stage"] = Json::string("submit");
+                    emit_record("order_reject", ev.ordinal, fallback_bar_index, fallback_ts,
+                                std::move(order));
+                },
+                [&](const no::ReplacedEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error("order-events: ReplacedEvent has zero ordinal");
+                    }
+                    if (!ev.predecessor_definition) {
+                        throw std::runtime_error(
+                            "order-events: ReplacedEvent missing predecessor_definition");
+                    }
+                    if (!ev.successor_definition) {
+                        throw std::runtime_error(
+                            "order-events: ReplacedEvent missing successor_definition");
+                    }
+                    const std::uint64_t pred = ev.predecessor_definition->handle.incarnation;
+                    const std::uint64_t inc = ev.successor_definition->handle.incarnation;
+                    if (pred == 0) {
+                        throw std::runtime_error(
+                            "order-events: ReplacedEvent has zero predecessor incarnation");
+                    }
+                    if (inc == 0) {
+                        throw std::runtime_error(
+                            "order-events: ReplacedEvent has zero successor incarnation");
+                    }
+                    auto order = order_terms_json(inc, ev.successor_definition->request, true);
+                    order.members["kept_handle"] = Json::boolean(ev.kept_handle());
+                    order.members["predecessor_incarnation"] = Json::number(std::to_string(pred));
+                    emit_record("order_replace", ev.ordinal, fallback_bar_index,
+                                ev.successor_definition->birth.decision_time_lower_bound,
+                                std::move(order));
+                },
+                [&](const no::ReplaceRejectedEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error("order-events: ReplaceRejectedEvent has zero ordinal");
+                    }
+                    if (!ev.live_definition) {
+                        throw std::runtime_error(
+                            "order-events: ReplaceRejectedEvent missing live_definition");
+                    }
+                    const std::uint64_t inc = ev.live_definition->handle.incarnation;
+                    if (inc == 0) {
+                        throw std::runtime_error(
+                            "order-events: ReplaceRejectedEvent has zero target incarnation");
+                    }
+                    const auto code = static_cast<std::uint64_t>(ev.reason);
+                    const auto reason_text = request_reject_reason_name(ev.reason);
+                    auto order = order_terms_json(inc, ev.attempted, false);
+                    order.members["reason"] = Json::string(reason_text);
+                    order.members["reason_code"] = Json::number(std::to_string(code));
+                    order.members["reject_stage"] = Json::string("replace");
+                    emit_record("order_reject", ev.ordinal, fallback_bar_index, fallback_ts,
+                                std::move(order));
+                },
+                [&](const no::CancelledEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error("order-events: CancelledEvent has zero ordinal");
+                    }
+                    if (!ev.definition) {
+                        throw std::runtime_error("order-events: CancelledEvent missing definition");
+                    }
+                    const std::uint64_t inc = ev.definition->handle.incarnation;
+                    if (inc == 0) {
+                        throw std::runtime_error("order-events: CancelledEvent has zero incarnation");
+                    }
+                    if (ev.cause && ev.cause->ordinal == 0) {
+                        throw std::runtime_error("order-events: CancelledEvent has zero cause ordinal");
+                    }
+                    std::int64_t bar = fallback_bar_index;
+                    std::int64_t ts = fallback_ts;
+                    if (ev.cause) {
+                        const auto found = ordinal_coords.find(ev.cause->ordinal);
+                        if (found != ordinal_coords.end()) {
+                            bar = found->second.first;
+                            ts = found->second.second;
+                        }
+                    }
+                    const auto code = static_cast<std::uint64_t>(ev.reason);
+                    const auto reason_text = cancel_reason_name(ev.reason);
+                    auto order = order_terms_json(inc, ev.definition->request, true);
+                    order.members["cause_ordinal"] = ev.cause
+                        ? Json::number(std::to_string(ev.cause->ordinal)) : Json{};
+                    order.members["reason"] = Json::string(reason_text);
+                    order.members["reason_code"] = Json::number(std::to_string(code));
+                    emit_record("order_cancel", ev.ordinal, bar, ts, std::move(order));
+                },
+                [&](const no::MatchRejectedEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error("order-events: MatchRejectedEvent has zero ordinal");
+                    }
+                    if (!ev.definition) {
+                        throw std::runtime_error("order-events: MatchRejectedEvent missing definition");
+                    }
+                    const std::uint64_t inc = ev.definition->handle.incarnation;
+                    if (inc == 0) {
+                        throw std::runtime_error(
+                            "order-events: MatchRejectedEvent has zero incarnation");
+                    }
+                    const auto code = static_cast<std::uint64_t>(ev.reason);
+                    const auto reason_text = match_reject_reason_name(ev.reason);
+                    auto order = order_terms_json(inc, ev.definition->request, true);
+                    order.members["reason"] = Json::string(reason_text);
+                    order.members["reason_code"] = Json::number(std::to_string(code));
+                    order.members["reject_stage"] = Json::string("match");
+                    emit_record("order_reject", ev.ordinal, ev.cursor.point.interval_index,
+                                ev.cursor.point.effective_time_ms, std::move(order));
+                },
+                [&](const no::ExecutionAppliedEvent& ev) {
+                    if (ev.ordinal == 0) {
+                        throw std::runtime_error(
+                            "order-events: ExecutionAppliedEvent has zero ordinal");
+                    }
+                    if (!ev.definition) {
+                        throw std::runtime_error(
+                            "order-events: ExecutionAppliedEvent missing definition");
+                    }
+                    const std::uint64_t inc = ev.definition->handle.incarnation;
+                    if (inc == 0) {
+                        throw std::runtime_error(
+                            "order-events: ExecutionAppliedEvent has zero incarnation");
+                    }
+                    if (!std::isfinite(ev.closed_units) || ev.closed_units < 0.0) {
+                        throw std::runtime_error(
+                            "order-events: ExecutionAppliedEvent has invalid closed_units");
+                    }
+                    if (!std::isfinite(ev.opened_units) || ev.opened_units < 0.0) {
+                        throw std::runtime_error(
+                            "order-events: ExecutionAppliedEvent has invalid opened_units");
+                    }
                     ++applied_seen;
                     ordinal_coords[ev.ordinal] = {
                         ev.cursor.point.interval_index, ev.cursor.point.effective_time_ms};
@@ -432,171 +528,43 @@ public:
                         remaining_closed -= fills[fill_idx].quantity;
                         ++fill_idx;
                     }
+                    const std::uint64_t expected_entry_inc =
+                        ev.opened_lot_incarnation != 0 ? ev.opened_lot_incarnation : inc;
                     if (fill_idx < fills.size() && fills[fill_idx].is_entry &&
-                        fills[fill_idx].entry_incarnation == ev.handle().incarnation) {
+                        ev.opened_units > 0.0 &&
+                        fills[fill_idx].entry_incarnation == expected_entry_inc) {
                         out.push_back(fills[fill_idx].event);
                         ++fill_idx;
                     }
                     if (applied_seen == applied_total) {
                         while (fill_idx < fills.size()) out.push_back(fills[fill_idx++].event);
                     }
-                    if (ev.terminal) {
-                        definitions_.erase(ev.handle().incarnation);
-                        requests_.erase(ev.handle().incarnation);
-                    }
-                } else if constexpr (std::is_same_v<T, pineforge::native_order::ReplacedEvent>) {
-                    const auto def = ev.successor_definition;
-                    const std::uint64_t inc = def ? def->handle.incarnation : 0;
-                    const std::uint64_t pred =
-                        def && def->predecessor ? def->predecessor->incarnation : inc;
-                    if (!ev.kept_handle() && pred != 0 && pred != inc) {
-                        definitions_.erase(pred);
-                        requests_.erase(pred);
-                    }
-                    if (def && inc != 0) definitions_[inc] = def;
-                    const std::int64_t ts = def ? def->birth.decision_time_lower_bound : fallback_ts;
-                    const std::int64_t bar = fallback_bar_index;
-                    auto order = order_terms_json(inc, def ? &def->request : nullptr);
-                    order.members["kept_handle"] = Json::boolean(ev.kept_handle());
-                    order.members["predecessor_incarnation"] = Json::number(std::to_string(pred));
-                    emit_record("order_replace", ev.ordinal, bar, ts, std::move(order));
-                } else if constexpr (std::is_same_v<T, pineforge::native_order::CancelledEvent>) {
-                    const auto def = extract_definition(ev);
-                    const auto handle = extract_handle(ev);
-                    const std::uint64_t inc = handle ? handle->incarnation : 0;
-                    const pineforge::native_order::Request* req = lookup_request(ev, def, inc);
-                    std::int64_t bar = fallback_bar_index;
-                    std::int64_t ts = fallback_ts;
-                    if (const auto* cur = extract_cursor(ev)) {
-                        bar = cur->point.interval_index;
-                        ts = cur->point.effective_time_ms;
-                    } else if (ev.cause) {
-                        const auto found = ordinal_coords.find(ev.cause->ordinal);
-                        if (found != ordinal_coords.end()) {
-                            bar = found->second.first;
-                            ts = found->second.second;
-                        }
-                    }
-                    auto order = order_terms_json(inc, req);
-                    order.members["cause_ordinal"] = ev.cause
-                        ? Json::number(std::to_string(ev.cause->ordinal)) : Json{};
-                    order.members["reason"] = Json::string(
-                        cancel_reason_name(ev.reason, ev.cause.has_value()));
-                    order.members["reason_code"] = Json::number(
-                        std::to_string(static_cast<std::uint64_t>(ev.reason)));
-                    emit_record("order_cancel", ev.ordinal, bar, ts, std::move(order));
-                    if (inc != 0) {
-                        definitions_.erase(inc);
-                        requests_.erase(inc);
-                    }
-                } else if constexpr (std::is_same_v<T, pineforge::native_order::RejectedEvent> ||
-                                     std::is_same_v<T, pineforge::native_order::ReplaceRejectedEvent> ||
-                                     std::is_same_v<T, pineforge::native_order::MatchRejectedEvent>) {
-                    const auto def = extract_definition(ev);
-                    const auto handle = extract_handle(ev);
-                    const std::uint64_t inc = handle ? handle->incarnation : 0;
-                    const pineforge::native_order::Request* req = lookup_request(ev, def, inc);
-                    std::int64_t bar = fallback_bar_index;
-                    std::int64_t ts = fallback_ts;
-                    if (const auto* cur = extract_cursor(ev)) {
-                        bar = cur->point.interval_index;
-                        ts = cur->point.effective_time_ms;
-                    } else if constexpr (has_decision_time_ms<T>::value) {
-                        ts = static_cast<std::int64_t>(ev.decision_time_ms);
-                    }
-                    const auto code = static_cast<std::uint64_t>(ev.reason);
-                    std::string stage = "submit";
-                    std::string reason_text = "code_" + std::to_string(code);
-                    if constexpr (std::is_same_v<T, pineforge::native_order::ReplaceRejectedEvent>) {
-                        stage = "replace";
-                    } else if constexpr (std::is_same_v<T, pineforge::native_order::MatchRejectedEvent>) {
-                        stage = "match";
-                        reason_text = match_reject_reason_name(ev.reason);
-                    }
-                    auto order = order_terms_json(inc, req);
-                    order.members["reason"] = Json::string(reason_text);
-                    order.members["reason_code"] = Json::number(std::to_string(code));
-                    order.members["reject_stage"] = Json::string(stage);
-                    emit_record("order_reject", ev.ordinal, bar, ts, std::move(order));
-                    if constexpr (std::is_same_v<T, pineforge::native_order::MatchRejectedEvent>) {
-                        if (inc != 0) {
-                            definitions_.erase(inc);
-                            requests_.erase(inc);
-                        }
-                    }
-                } else if constexpr (std::is_same_v<T, pineforge::native_order::ActivatedEvent> ||
-                                     std::is_same_v<T, pineforge::native_order::NativeRiskEvent> ||
-                                     std::is_same_v<T, pineforge::native_order::NoEffectEvent> ||
-                                     std::is_same_v<T, pineforge::native_order::MarginCallEvent>) {
-                    (void)ev;
-                } else {
-                    bool is_create = false;
-                    const auto def = extract_definition(ev);
-                    if constexpr (has_definition<T>::value) {
-                        is_create = def && def->birth.acceptance_ordinal == ev.ordinal &&
-                                    !def->predecessor.has_value();
-                    } else if constexpr (has_birth<T>::value) {
-                        is_create = ev.birth.acceptance_ordinal == ev.ordinal;
-                    } else if constexpr ((has_handle_field<T>::value || has_handle_method<T>::value ||
-                                          has_target_field<T>::value) &&
-                                         has_request_field<T>::value &&
-                                         !has_reason<T>::value && !has_cause<T>::value) {
-                        is_create = true;
-                    }
-                    if (is_create) {
-                        const auto handle = extract_handle(ev);
-                        const std::uint64_t inc = handle ? handle->incarnation : 0;
-                        const pineforge::native_order::Request* req = extract_request(ev);
-                        if (def && inc != 0) definitions_[inc] = def;
-                        else if (req && inc != 0) requests_[inc] = *req;
-                        std::int64_t bar = fallback_bar_index;
-                        std::int64_t ts = fallback_ts;
-                        if (def) {
-                            ts = def->birth.decision_time_lower_bound;
-                        } else if constexpr (has_birth<T>::value) {
-                            ts = ev.birth.decision_time_lower_bound;
-                        } else if constexpr (has_decision_time_ms<T>::value) {
-                            ts = static_cast<std::int64_t>(ev.decision_time_ms);
-                        }
-                        emit_record("order_create", ev.ordinal, bar, ts, order_terms_json(inc, req));
-                    }
-                }
+                },
+                [&](const no::NotWorkingEvent&) {},
+                [&](const no::InvalidHandleEvent&) {},
+                [&](const no::NoEffectEvent&) {},
+                [&](const no::CloseBoundEvent&) {},
+                [&](const no::ActivatedEvent&) {},
+                [&](const no::ReservationReducedEvent&) {},
+                [&](const no::DeferredGroupAdjustmentEvent&) {},
+                [&](const no::QuantityBoundEvent&) {},
+                [&](const no::ArmedEvent&) {},
+                [&](const no::TermsResolvedEvent&) {},
+                [&](const no::MarginCallEvent&) {},
+                [&](const no::NativeRiskEvent&) {},
+                [&](const auto&) {
+                    throw std::runtime_error(
+                        "order-events: unknown CommandEvent alternative at ordinal " +
+                        std::to_string(m.ordinal));
+                },
             }, *m.command);
         }
         while (fill_idx < fills.size()) out.push_back(fills[fill_idx++].event);
-        host.native_acknowledge_events(event_cursor_);
+        event_cursor_ = next_cursor;
     }
 
 private:
-    template <class T>
-    const pineforge::native_order::Request* lookup_request(
-            const T& ev, const pineforge::native_order::DefinitionRef& def,
-            std::uint64_t inc) const {
-        if (const auto* r = detail_order_events::extract_request(ev)) return r;
-        if (def) return &def->request;
-        if (inc != 0) {
-            if (const auto it = definitions_.find(inc); it != definitions_.end() && it->second)
-                return &it->second->request;
-            if (const auto it = requests_.find(inc); it != requests_.end())
-                return &it->second;
-        }
-        return nullptr;
-    }
-
-    void cache_command_definition(const pineforge::native_order::CommandEvent& cmd) {
-        using namespace detail_order_events;
-        std::visit([&](const auto& ev) {
-            const auto def = extract_definition(ev);
-            const auto handle = extract_handle(ev);
-            const std::uint64_t inc = handle ? handle->incarnation : 0;
-            if (def && inc != 0) definitions_[inc] = def;
-            else if (const auto* r = extract_request(ev); r && inc != 0) requests_[inc] = *r;
-        }, cmd);
-    }
-
     std::uint64_t event_cursor_ = 0;
-    std::map<std::uint64_t, pineforge::native_order::DefinitionRef> definitions_;
-    std::map<std::uint64_t, pineforge::native_order::Request> requests_;
 };
 
 } // namespace pineforge::live
