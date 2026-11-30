@@ -220,12 +220,13 @@ double fill_price(const std::vector<Bar>& bars) { return bars[1].open; }
 
 // One closed trade of the whole entry quantity, at `want_exit`.
 void check_exit(const char* row, const char* kind, const Script& script,
-                const std::vector<Bar>& bars, double want_exit, int want_exit_bar = -1) {
+                const std::vector<Bar>& bars, double want_exit, int want_exit_bar = -1,
+                int want_entry_bar = 1) {
     const Outcome got = run_script(script, bars);
-    const double want_entry = fill_price(bars);
+    const double want_entry = bars[static_cast<std::size_t>(want_entry_bar)].open;
     const bool pass = got.error.empty() && got.closed == 1 && got.open_rows == 0
         && got.entry_id == "E" && got.exit_id == "X" && got.is_long == script.is_long
-        && got.entry_bar == 1 && near(got.entry_price, want_entry)
+        && got.entry_bar == want_entry_bar && near(got.entry_price, want_entry)
         && near(got.exit_price, want_exit) && near(got.quantity, kQty)
         && (want_exit_bar < 0 || got.exit_bar == want_exit_bar);
     ++rows_run;
@@ -236,9 +237,9 @@ void check_exit(const char* row, const char* kind, const Script& script,
                 row, got.closed, got.open_rows, side_name(got.is_long), got.entry_price,
                 got.exit_price, got.quantity, got.entry_bar, got.exit_bar, got.entry_id.c_str(),
                 got.exit_id.c_str(), got.error.c_str());
-    std::printf("[694-B1] ROW %s EXPECTED closed=1 open_rows=0 entry_bar=1 side=%s "
+    std::printf("[694-B1] ROW %s EXPECTED closed=1 open_rows=0 entry_bar=%d side=%s "
                 "entry=%.8f exit=%.8f qty=%.8f ids=\"E\",\"X\"",
-                row, side_name(script.is_long), want_entry, want_exit, kQty);
+                row, want_entry_bar, side_name(script.is_long), want_entry, want_exit, kQty);
     if (want_exit_bar >= 0) std::printf(" exit_bar=%d", want_exit_bar);
     std::printf("\n");
     std::printf("[694-B1] ROW %s %s\n", row, pass ? "PASS" : "FAIL");
@@ -438,82 +439,6 @@ void check_reserved_pair() {
     if (!pass) ++rows_failed;
 }
 
-// Boundary row for a staged limit-entry parent: not compared with TradingView,
-// kept as today (engine main 3a671cc9: src/source/pine_adapter.cpp:12929-12930
-// reads entry_price from observe_staged_parent and :12991-12997 keeps the given
-// stop price when finite positive instead of taking the nearer tick level).
-void check_staged_limit_parent_boundary() {
-    class Host final : public source::PineStrategyHost {
-    public:
-        Host() {
-            attach_pine_execution_adapter();
-            source::PineStrategyConfig config{};
-            config.initial_capital = 1000000.0;
-            config.default_qty_type = static_cast<int>(QtyType::FIXED);
-            config.default_qty_value = kQty;
-            config.pyramiding = 1;
-            configure_pine_strategy(config);
-            set_syminfo_session("24x7");
-            set_syminfo_timezone("Etc/UTC");
-            set_syminfo_mintick(kTick);
-        }
-        void on_source_bar(const Bar&) override {
-            const int bar = pine_bar_index();
-            if (bar == 0) {
-                strategy_entry("E", true, 99.0, kNaN, kQty);
-            } else if (bar == 1) {
-                strategy_exit("X", "", kNaN, 94.0, kNaN, kNaN, kNaN, 100.0,
-                              "", kNaN, "", kNaN, 200.0);
-            }
-        }
-    };
-    // Bar 0 places a resting long limit entry at 99; bar 1 stays above 99 so
-    // the limit entry is still waiting when the unnamed exit (stop=94,
-    // loss=200 -> tick stop 97) is called on a different bar (so the fill-bar
-    // prearm re-arm does not fire on bar 2). Bar 2 fills the entry at 99;
-    // bar 3 dips through 97 without touching 94; bar 4 touches 94.
-    const std::vector<Bar> bars = {
-        bar_at(0, 100.0, 100.5, 99.5, 100.0),
-        bar_at(1, 100.0, 100.5, 99.5, 100.0),
-        bar_at(2,  99.0,  99.5, 98.5,  99.0),
-        bar_at(3,  99.0,  99.5, 96.0,  98.0),
-        bar_at(4,  98.0,  98.5, 93.0,  95.0),
-        bar_at(5,  95.0,  95.5, 94.5,  95.0),
-    };
-    const char* row = "boundary.staged-limit-parent.priced-stop-kept";
-    Host host;
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    int closed = 0;
-    int open_rows = 0;
-    Trade first{};
-    for (int index = 0; index < host.report_trade_count(); ++index) {
-        const Trade trade = host.get_report_trade(index);
-        if (trade.open_at_end) {
-            ++open_rows;
-            continue;
-        }
-        if (closed == 0) first = trade;
-        ++closed;
-    }
-    const bool pass = host.last_error().empty() && closed == 1 && open_rows == 0
-        && first.entry_id == "E" && first.exit_id == "X" && first.is_long
-        && first.entry_bar_index == 2 && first.exit_bar_index == 4
-        && near(first.entry_price, 99.0) && near(first.exit_price, 94.0)
-        && near(first.qty, kQty);
-    ++rows_run;
-    if (!pass) ++rows_failed;
-    std::printf("[694-B1] ROW %s RUN kind=control\n", row);
-    std::printf("[694-B1] ROW %s OBSERVED closed=%d open_rows=%d side=%s entry=%.8f exit=%.8f "
-                "qty=%.8f entry_bar=%d exit_bar=%d ids=\"%s\",\"%s\" error=\"%s\"\n",
-                row, closed, open_rows, side_name(first.is_long), first.entry_price,
-                first.exit_price, first.qty, first.entry_bar_index, first.exit_bar_index,
-                first.entry_id.c_str(), first.exit_id.c_str(), host.last_error().c_str());
-    std::printf("[694-B1] ROW %s EXPECTED closed=1 open_rows=0 entry_bar=2 side=long "
-                "entry=99.00000000 exit=94.00000000 qty=%.8f ids=\"E\",\"X\" exit_bar=4\n",
-                row, kQty);
-    std::printf("[694-B1] ROW %s %s\n", row, pass ? "PASS" : "FAIL");
-}
-
 }  // namespace
 
 int main() {
@@ -618,8 +543,37 @@ int main() {
                script_of(true, "E", {exit_call(kNaN, 94.0, kNaN, 200.0)}, {}, 99.0),
                staged_limit_bars, 94.0, 3);
 
-    // ---- Boundary row for a staged limit-entry parent ---------------------
-    check_staged_limit_parent_boundary();
+    // ---- Resting limit-entry parent: exit placed on a later bar -----------
+    // Bar 0 places a resting limit entry; bar 1 stays away from it so the
+    // entry is still waiting when the unnamed exit (priced stop beside
+    // loss = 200) is placed on a later bar (so the fill-bar prearm re-arm
+    // does not fire on bar 2). Bar 2 fills the entry; bar 3 crosses the
+    // nearer tick stop without touching the given stop; bar 4 touches the
+    // given stop.
+    const std::vector<Bar> resting_long_limit_bars = {
+        bar_at(0, 100.0, 100.5, 99.5, 100.0),
+        bar_at(1, 100.0, 100.5, 99.5, 100.0),
+        bar_at(2,  99.0,  99.5, 98.5,  99.0),
+        bar_at(3,  99.0,  99.5, 96.0,  98.0),
+        bar_at(4,  98.0,  98.5, 93.0,  95.0),
+        bar_at(5,  95.0,  95.5, 94.5,  95.0),
+    };
+    check_exit("resting-limit-parent.long.nearer-tick-stop", "red-on-base",
+               script_of(true, "", {}, {exit_call(kNaN, 94.0, kNaN, 200.0)}, 99.0),
+               resting_long_limit_bars,
+               std::max(94.0, resting_long_limit_bars[2].open - 200.0 * kTick), 3, 2);
+    const std::vector<Bar> resting_short_limit_bars = {
+        bar_at(0, 100.0, 100.5,  99.5, 100.0),
+        bar_at(1, 100.0, 100.5,  99.5, 100.0),
+        bar_at(2, 101.0, 101.5, 100.5, 101.0),
+        bar_at(3, 101.0, 104.0, 100.5, 102.0),
+        bar_at(4, 102.0, 107.0, 101.5, 105.0),
+        bar_at(5, 105.0, 105.5, 104.5, 105.0),
+    };
+    check_exit("resting-limit-parent.short.nearer-tick-stop", "red-on-base",
+               script_of(false, "", {}, {exit_call(kNaN, 106.0, kNaN, 200.0)}, 101.0),
+               resting_short_limit_bars,
+               std::min(106.0, resting_short_limit_bars[2].open + 200.0 * kTick), 3, 2);
 
     // ---- The call repeated or changed before the entry fills --------------
     // The second call moves the priced stop to 96: that is the stop at the fill.
