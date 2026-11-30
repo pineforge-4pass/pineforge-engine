@@ -485,7 +485,7 @@
 // before that commit passes the table above. Every other row is retained byte for byte. This table is the engine's own
 // transcript, not a TradingView measurement.
 constexpr std::uint64_t kTranscriptDigests[] = {
-    9277161421615356719ull,  // reversals seed 104729, 113 trades, 388 commands, 433 rows placed
+    8742168866778658880ull,  // reversals seed 104729, 113 trades, 388 commands, 429 rows placed
     6673515823183289519ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
     14009527213747133101ull,  // reversals seed 314187, 231 trades, 722 commands, 738 rows placed
     14525987028154133345ull,  // reversals seed 418916, 106 trades, 372 commands, 373 rows placed
