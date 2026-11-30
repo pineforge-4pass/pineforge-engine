@@ -65,6 +65,7 @@ struct Row {
     double base2_qty = 0.0;
     bool use_ls_ids = false;
     double margin = 100.0;
+    QtyType default_qty_type = QtyType::FIXED;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -74,7 +75,7 @@ public:
         cfg.process_orders_on_close = r.process_orders_on_close;
         cfg.calc_on_order_fills = false;
         cfg.initial_capital = 100000.0;
-        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_type = static_cast<int>(r.default_qty_type);
         cfg.default_qty_value = r.default_qty_value;
         cfg.pyramiding = r.pyramiding;
         cfg.commission_type = static_cast<int>(r.commission_type);
@@ -962,6 +963,36 @@ int main() {
             /*base2_qty=*/0.0,
             /*use_ls_ids=*/true,
             /*margin=*/25.0,
+        },
+        // BOUNDARY (not read; kept as today): a default quantity type other than fixed
+        {
+            "boundary_l_qty_type_percent",
+            "bqt",
+            RowKind::MarketPair,
+            1,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            0.0,
+            0U,
+            {
+                {"bqt-S", "bqt-L", false, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/0.0,
+            /*entry_qty=*/1.0,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/1.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
+            /*margin=*/100.0,
+            /*default_qty_type=*/QtyType::PERCENT_OF_EQUITY,
         },
     };
     int status = 0;

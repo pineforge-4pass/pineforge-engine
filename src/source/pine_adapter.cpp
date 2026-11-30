@@ -31477,6 +31477,7 @@ bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
     if (base_pos.lot_count > 1U) return false;
     if (base_pos.lot_count == 1U && std::abs(base_pos.signed_units) != 1.0 && std::abs(base_pos.signed_units) != 6.0) return false;
     if (config_.margin_long != 100.0 || config_.margin_short != 100.0) return false;
+    if (config_.default_qty_type != static_cast<int>(QtyType::FIXED)) return false;
     return true;
 }
 
