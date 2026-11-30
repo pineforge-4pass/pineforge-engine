@@ -498,8 +498,8 @@ void test_boundary_second_same_level_limit() {
 }
 
 void test_quantized_penetration_and_off_grid_level() {
-    std::printf("BOUNDARY [TradingView not read; kept as today]: "
-                "sub-tick extremes and off-grid levels (D3)\n");
+    std::printf("BOUNDARY [TradingView not read]: off-grid levels kept as today; "
+                "sub-tick extremes follow the adapter's Pine half-tick rounding (D3)\n");
     // Off-grid limit levels (not read; kept as today: touch fill at every N).
     // Buy off-grid limit 2357.296 (quantized limit tick 2357.29): raw low
     // 2357.286 prints 2357.29 (k = 0) -> fills at 2357.29 for N in {0, 1, 3}.
@@ -539,8 +539,9 @@ void test_quantized_penetration_and_off_grid_level() {
             }
         }
     }
-    // Sub-tick extremes on on-grid limits (not read; kept as today): the Pine
-    // adapter passes its half-up trigger threshold (source_trigger_threshold)
+    // Sub-tick extremes on on-grid limits (adapter applies Pine's half-tick
+    // rounding; TradingView not read; a k = 0 extreme no longer fills at N > 0,
+    // where the touch rule would fill it): the Pine adapter passes its half-up trigger threshold (source_trigger_threshold)
     // to the generic kernel at every N. For sell limit 25.05 at N = 1, raw
     // high 25.054 prints 25.05 (k = 0 -> no fill) while 25.055 and 25.06 print
     // 25.06 (k = 1 -> fill at 25.05). For buy limit 25.05 at N = 1, raw lows
