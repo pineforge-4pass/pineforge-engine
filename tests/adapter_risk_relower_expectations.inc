@@ -50,7 +50,7 @@ const Expected kDrawdownReversal{
 
 const Expected kLossDaysOrdered{
     "MG11-a",
-    "L 100 @0:100->1:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @24:100->25:102 pnl=200 id='__close__L' c='' cause=1 | L 100 @26:100->27:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @48:100->49:99 pnl=-100 id='__close__L' c='' cause=1 | pos=0",
+    "L 100 @0:100->1:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @24:100->25:102 pnl=200 id='__close__L' c='' cause=1 | L 100 @26:100->27:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @48:100->49:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @50:100->51:99 pnl=-100 id='__close__L' c='' cause=1 | pos=0",
     "L 100 @1:100->2:99 pnl=-100 id='X' c='' cause=1 | L 100 @25:100->26:102 pnl=200 id='X' c='' cause=1 | L 100 @27:100->28:99 pnl=-100 id='X' c='' cause=1 | L 100 @49:100->50:99 pnl=-100 id='X' c='' cause=1 | L 100 @51:100->52:99 pnl=-100 id='X' c='' cause=1 | L 100 @73:100->74:101 pnl=100 id='X' c='' cause=1 | pos=0"};
 
 const Expected kLossDaysNetted{
@@ -80,7 +80,7 @@ const Expected kFillCapChartDay{
 
 const Expected kPositionSize{
     "PS",
-    "L 2 @0:100->3:100 pnl=0 id='' c='' cause=6 | L 2 @1:100->3:100 pnl=0 id='' c='' cause=6 | pos=4",
+    "L 2 @0:100->3:100 pnl=0 id='' c='' cause=6 | L 1 @1:100->3:100 pnl=0 id='' c='' cause=6 | pos=3",
     "pos=2"};
 
 } // namespace

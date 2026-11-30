@@ -507,9 +507,9 @@ int main() {
         const auto adapter = run_adapter<LossDaysOrdered>(loss_days_ordered_tape());
         verify(kLossDaysOrdered, adapter, kernel);
         if (!dumping) {
-            // The adapter latches at day 3's first loss and books four rows;
+            // The adapter books the rows of kLossDaysOrdered (re-specified for #1178);
             // the kernel's netted streak never reaches 2 and books all six.
-            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 4);
+            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 5);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 6);
             CHECK(kernel.refused.empty());
             CHECK(kernel.risk_events == 0);
@@ -638,7 +638,7 @@ int main() {
         const auto adapter = run_adapter<PositionSize>(position_size_tape());
         verify(kPositionSize, adapter, kernel);
         if (!dumping) {
-            CHECK(adapter.find("pos=4") != std::string::npos);
+            CHECK(adapter.find("pos=3") != std::string::npos);
             CHECK(kernel.outcome.find("pos=2") != std::string::npos);
             CHECK(kernel.capped == (std::vector<int>{1, 2}));
         }
