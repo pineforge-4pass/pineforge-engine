@@ -475,6 +475,36 @@ int main() {
     check_exit("short.nearer-priced-limit", "red-on-base",
                script_of(false, "E", {exit_call(95.0, kNaN, 1000.0, 500.0)}), falling, 95.0);
 
+    // ---- Same pair called after the entry fills, the position open --------
+    // Long stop-loss: max(stop, fill - loss * mintick).
+    check_exit("in-position.long.nearer-tick-stop", "red-on-base",
+               script_of(true, "E", {}, {exit_call(kNaN, 95.0, kNaN, 200.0)}), falling,
+               std::max(95.0, fill_price(falling) - 200.0 * kTick));
+    check_exit("in-position.long.nearer-priced-stop", "control",
+               script_of(true, "E", {}, {exit_call(kNaN, 95.0, kNaN, 800.0)}), falling,
+               std::max(95.0, fill_price(falling) - 800.0 * kTick));
+    // Short stop-loss: min(stop, fill + loss * mintick).
+    check_exit("in-position.short.nearer-tick-stop", "red-on-base",
+               script_of(false, "E", {}, {exit_call(kNaN, 105.0, kNaN, 200.0)}), rising,
+               std::min(105.0, fill_price(rising) + 200.0 * kTick));
+    check_exit("in-position.short.nearer-priced-stop", "control",
+               script_of(false, "E", {}, {exit_call(kNaN, 105.0, kNaN, 800.0)}), rising,
+               std::min(105.0, fill_price(rising) + 800.0 * kTick));
+    // Long take-profit: min(limit, fill + profit * mintick).
+    check_exit("in-position.long.nearer-tick-limit", "red-on-base",
+               script_of(true, "E", {}, {exit_call(110.0, kNaN, 200.0, kNaN)}), rising,
+               std::min(110.0, fill_price(rising) + 200.0 * kTick));
+    check_exit("in-position.long.nearer-priced-limit", "control",
+               script_of(true, "E", {}, {exit_call(105.0, kNaN, 1000.0, kNaN)}), rising,
+               std::min(105.0, fill_price(rising) + 1000.0 * kTick));
+    // Short take-profit: max(limit, fill - profit * mintick).
+    check_exit("in-position.short.nearer-tick-limit", "red-on-base",
+               script_of(false, "E", {}, {exit_call(95.0, kNaN, 200.0, kNaN)}), falling,
+               std::max(95.0, fill_price(falling) - 200.0 * kTick));
+    check_exit("in-position.short.nearer-priced-limit", "control",
+               script_of(false, "E", {}, {exit_call(95.0, kNaN, 1000.0, kNaN)}), falling,
+               std::max(95.0, fill_price(falling) - 1000.0 * kTick));
+
     // ---- The call repeated or changed before the entry fills --------------
     // The second call moves the priced stop to 96: that is the stop at the fill.
     check_exit("B1.long.priced-stop-changed-before-fill", "red-on-base",
