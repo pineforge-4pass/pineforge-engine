@@ -3040,6 +3040,10 @@ void warn_non_entry_limit_ignores_penetration(int n_ticks, PineOrderFamily famil
         kind = "strategy.exit trail one-shot limit";
         bit = 4u;
         break;
+    case PineOrderFamily::Entry:
+        kind = "off-grid strategy.entry limit";
+        bit = 8u;
+        break;
     default:
         return;
     }
@@ -5142,11 +5146,18 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                 && !finite_positive(snapshot.exit_levels.stop)
                 && !finite_positive(snapshot.forced_execution_price)
                 && on_grid_limit;
+            const bool off_grid_entry_limit = snapshot.family == PineOrderFamily::Entry
+                && finite_positive(snapshot.exit_levels.limit)
+                && !finite_positive(snapshot.exit_levels.stop)
+                && !finite_positive(snapshot.forced_execution_price)
+                && !on_grid_limit;
             if (!entry_limit) {
                 limit->ignore_penetration = true;
-                if (!finite_positive(snapshot.forced_execution_price)
-                    && (snapshot.family != PineOrderFamily::Order
-                        || finite_positive(snapshot.exit_levels.limit))) {
+                if (off_grid_entry_limit
+                    || (!finite_positive(snapshot.forced_execution_price)
+                        && snapshot.family != PineOrderFamily::Entry
+                        && (snapshot.family != PineOrderFamily::Order
+                            || finite_positive(snapshot.exit_levels.limit)))) {
                     warn_non_entry_limit_ignores_penetration(
                         config_.backtest_fill_limits_assumption, snapshot.family);
                 }
