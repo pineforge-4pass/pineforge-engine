@@ -55,6 +55,12 @@ public:
                 *limit_handle_, make_transact("lim_entry", "replaced limit", 1.0, lim));
             assert(rep.status == pineforge::native_order::ReplaceStatus::Replaced && rep.successor);
             limit_handle_ = rep.successor;
+
+            pineforge::native_order::Limit bad_rep{};
+            bad_rep.price = -5.0;
+            const auto rrej = replace(
+                *limit_handle_, make_transact("lim_entry", "invalid replace price", 1.0, bad_rep));
+            assert(rrej.status == pineforge::native_order::ReplaceStatus::ReplaceRejected);
         } else if (idx == 3) {
             assert(stop_handle_.has_value());
             const auto can = cancel(*stop_handle_);
@@ -70,6 +76,10 @@ public:
                 "cap_entry", "exceeds max units", 10.0, pineforge::native_order::Market{}));
             assert(cap.status == pineforge::native_order::SubmitStatus::Accepted);
         } else if (idx == 5) {
+            const auto rev = submit(make_transact(
+                "rev_short", "reverse to short", -3.0, pineforge::native_order::Market{}));
+            assert(rev.status == pineforge::native_order::SubmitStatus::Accepted);
+        } else if (idx == 6) {
             pineforge::native_order::Request flat;
             flat.intent = pineforge::native_order::Flatten{};
             flat.label = "mkt_exit";
@@ -118,6 +128,7 @@ PF_API int native_order_events_abi_version() { return pf_abi_version(); }
 #else
 
 #include "json.hpp"
+#include "order_events.hpp"
 
 #include <cassert>
 #include <cerrno>
@@ -126,18 +137,540 @@ PF_API int native_order_events_abi_version() { return pf_abi_version(); }
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <poll.h>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
 
 namespace fs = std::filesystem;
+namespace no = pineforge::native_order;
+using pineforge::live::Event;
 using pineforge::live::Json;
+using pineforge::live::OrderEventTracker;
+using pineforge::live::PreparedFillAction;
 using pineforge::live::parse_json;
+
+no::Request make_test_request(const char* label, double signed_units = 1.0,
+                              no::Trigger trigger = no::Market{}) {
+    no::Request req;
+    no::Transact t{};
+    t.signed_units = signed_units;
+    req.intent = t;
+    req.label = label;
+    req.comment = "unit";
+    req.trigger = trigger;
+    return req;
+}
+
+no::DefinitionRef make_test_def(std::uint64_t inc, std::uint64_t ord, std::int64_t ts,
+                                const no::Request& req,
+                                std::optional<std::uint64_t> pred_inc = std::nullopt) {
+    auto def = std::make_shared<no::RequestDefinition>();
+    def->handle.incarnation = inc;
+    def->request = req;
+    def->birth.acceptance_ordinal = ord;
+    def->birth.decision_time_lower_bound = ts;
+    if (pred_inc) {
+        no::RequestHandle pred{};
+        pred.incarnation = *pred_inc;
+        def->predecessor = pred;
+    }
+    return def;
+}
+
+pineforge::NativeMarketEvent make_cmd_event(std::uint64_t ordinal, no::CommandEvent cmd) {
+    pineforge::NativeMarketEvent m{};
+    m.kind = pineforge::NativeEventKind::Command;
+    m.ordinal = ordinal;
+    m.command = std::move(cmd);
+    return m;
+}
+
+PreparedFillAction make_fill(const std::string& id, bool is_entry, double qty,
+                             std::uint64_t entry_inc) {
+    Event ev;
+    ev.id = id;
+    ev.payload = Json::object({
+        {"event", Json::string("order_action")},
+        {"event_id", Json::string(id)},
+        {"schema_version", Json::string("pineforge-native-order-action/v1")},
+    }).dump();
+    ev.target_id = std::nullopt;
+    ev.delivery_id = id;
+    return PreparedFillAction{is_entry, qty, entry_inc, std::move(ev)};
+}
+
+template <class Fn>
+void expect_refusal(Fn&& fn, const char* expected_substr) {
+    bool threw = false;
+    try {
+        fn();
+    } catch (const std::runtime_error& e) {
+        const std::string msg = e.what();
+        assert(msg.rfind("order-events: ", 0) == 0);
+        assert(msg.find(expected_substr) != std::string::npos);
+        threw = true;
+    }
+    assert(threw);
+}
+
+void drain_one(const std::vector<pineforge::NativeMarketEvent>& events,
+               const std::vector<PreparedFillAction>& fills,
+               std::vector<Event>& out) {
+    OrderEventTracker tracker;
+    tracker.drain_events(events, 60000, fills, 1, "dep", "strat", "TEST:MOCK", "1", out);
+}
+
+void test_refusals_fail_closed() {
+    // Missing definition on AcceptedEvent -> named refusal (not silent skip).
+    expect_refusal([] {
+        no::AcceptedEvent ev{};
+        ev.ordinal = 1;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(1, ev)}, {}, out);
+    }, "AcceptedEvent missing definition");
+
+    // Zero ordinal on AcceptedEvent.
+    expect_refusal([] {
+        no::AcceptedEvent ev{};
+        ev.ordinal = 0;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("a"));
+        std::vector<Event> out;
+        drain_one({make_cmd_event(0, ev)}, {}, out);
+    }, "AcceptedEvent has zero ordinal");
+
+    // Zero incarnation on AcceptedEvent.
+    expect_refusal([] {
+        no::AcceptedEvent ev{};
+        ev.ordinal = 1;
+        ev.definition = make_test_def(0, 1, 60000, make_test_request("a"));
+        std::vector<Event> out;
+        drain_one({make_cmd_event(1, ev)}, {}, out);
+    }, "AcceptedEvent has zero incarnation");
+
+    // Command market event with empty command payload.
+    expect_refusal([] {
+        pineforge::NativeMarketEvent m{};
+        m.kind = pineforge::NativeEventKind::Command;
+        m.ordinal = 2;
+        std::vector<Event> out;
+        drain_one({m}, {}, out);
+    }, "missing payload");
+
+    // Unknown NativeEventKind.
+    expect_refusal([] {
+        pineforge::NativeMarketEvent m{};
+        m.kind = static_cast<pineforge::NativeEventKind>(99);
+        m.ordinal = 3;
+        std::vector<Event> out;
+        drain_one({m}, {}, out);
+    }, "unknown NativeEventKind");
+
+    // Missing predecessor_definition / successor_definition on ReplacedEvent.
+    expect_refusal([] {
+        no::ReplacedEvent ev{};
+        ev.ordinal = 4;
+        ev.successor_definition = make_test_def(2, 4, 60000, make_test_request("r"), 1);
+        std::vector<Event> out;
+        drain_one({make_cmd_event(4, ev)}, {}, out);
+    }, "ReplacedEvent missing predecessor_definition");
+
+    expect_refusal([] {
+        no::ReplacedEvent ev{};
+        ev.ordinal = 4;
+        ev.predecessor_definition = make_test_def(1, 1, 60000, make_test_request("r"));
+        std::vector<Event> out;
+        drain_one({make_cmd_event(4, ev)}, {}, out);
+    }, "ReplacedEvent missing successor_definition");
+
+    // Missing live_definition on ReplaceRejectedEvent.
+    expect_refusal([] {
+        no::ReplaceRejectedEvent ev{};
+        ev.ordinal = 5;
+        ev.attempted = make_test_request("rr");
+        ev.reason = no::RequestRejectReason::InvalidTrigger;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(5, ev)}, {}, out);
+    }, "ReplaceRejectedEvent missing live_definition");
+
+    // Missing definition on CancelledEvent / MatchRejectedEvent / ExecutionAppliedEvent.
+    expect_refusal([] {
+        no::CancelledEvent ev{};
+        ev.ordinal = 6;
+        ev.reason = no::CancelReason::User;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(6, ev)}, {}, out);
+    }, "CancelledEvent missing definition");
+
+    expect_refusal([] {
+        no::MatchRejectedEvent ev{};
+        ev.ordinal = 7;
+        ev.reason = no::MatchRejectReason::MaxAbsUnits;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(7, ev)}, {}, out);
+    }, "MatchRejectedEvent missing definition");
+
+    expect_refusal([] {
+        no::ExecutionAppliedEvent ev{};
+        ev.ordinal = 8;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(8, ev)}, {}, out);
+    }, "ExecutionAppliedEvent missing definition");
+
+    // Unknown reason enum codes -> named refusal, never "code_<N>".
+    expect_refusal([] {
+        no::RejectedEvent ev{};
+        ev.ordinal = 9;
+        ev.request = make_test_request("bad_submit_code");
+        ev.reason = static_cast<no::RequestRejectReason>(99);
+        std::vector<Event> out;
+        drain_one({make_cmd_event(9, ev)}, {}, out);
+    }, "unknown RequestRejectReason");
+
+    expect_refusal([] {
+        no::ReplaceRejectedEvent ev{};
+        ev.ordinal = 10;
+        ev.live_definition = make_test_def(1, 1, 60000, make_test_request("live"));
+        ev.attempted = make_test_request("bad_replace_code");
+        ev.reason = static_cast<no::RequestRejectReason>(99);
+        std::vector<Event> out;
+        drain_one({make_cmd_event(10, ev)}, {}, out);
+    }, "unknown RequestRejectReason");
+
+    expect_refusal([] {
+        no::MatchRejectedEvent ev{};
+        ev.ordinal = 11;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("bad_match_code"));
+        ev.reason = static_cast<no::MatchRejectReason>(99);
+        std::vector<Event> out;
+        drain_one({make_cmd_event(11, ev)}, {}, out);
+    }, "unknown MatchRejectReason");
+
+    expect_refusal([] {
+        no::CancelledEvent ev{};
+        ev.ordinal = 12;
+        ev.definition = make_test_def(1, 1, 60000, make_test_request("bad_cancel_code"));
+        ev.reason = static_cast<no::CancelReason>(99);
+        std::vector<Event> out;
+        drain_one({make_cmd_event(12, ev)}, {}, out);
+    }, "unknown CancelReason");
+
+    // Accepted order with invalid required numeric term (zero signed_units or NaN price).
+    expect_refusal([] {
+        no::AcceptedEvent ev{};
+        ev.ordinal = 13;
+        ev.definition = make_test_def(1, 13, 60000, make_test_request("zero_qty", 0.0));
+        std::vector<Event> out;
+        drain_one({make_cmd_event(13, ev)}, {}, out);
+    }, "zero or nonfinite signed_units");
+
+    expect_refusal([] {
+        no::Limit bad_lim{};
+        bad_lim.price = std::numeric_limits<double>::quiet_NaN();
+        no::AcceptedEvent ev{};
+        ev.ordinal = 14;
+        ev.definition = make_test_def(1, 14, 60000, make_test_request("nan_lim", 1.0, bad_lim));
+        std::vector<Event> out;
+        drain_one({make_cmd_event(14, ev)}, {}, out);
+    }, "nonfinite Limit::price");
+}
+
+void test_named_reasons_and_non_emitted() {
+    // All RequestRejectReason values mapped on both submit and replace stages.
+    const std::vector<std::pair<no::RequestRejectReason, const char*>> request_reasons = {
+        {no::RequestRejectReason::InvalidQuantity, "invalid_quantity"},
+        {no::RequestRejectReason::OffGrid, "off_grid"},
+        {no::RequestRejectReason::InvalidTrigger, "invalid_trigger"},
+        {no::RequestRejectReason::InvalidCapacity, "invalid_capacity"},
+        {no::RequestRejectReason::InvalidOwner, "invalid_owner"},
+        {no::RequestRejectReason::InvalidQuantityBasis, "invalid_quantity_basis"},
+        {no::RequestRejectReason::InvalidGroup, "invalid_group"},
+        {no::RequestRejectReason::PlacementAdmission, "placement_admission"},
+    };
+    std::uint64_t ord = 100;
+    for (const auto& [reason, name] : request_reasons) {
+        {
+            no::RejectedEvent ev{};
+            ev.ordinal = ord;
+            ev.request = make_test_request("sub_rej");
+            ev.reason = reason;
+            std::vector<Event> out;
+            drain_one({make_cmd_event(ord++, ev)}, {}, out);
+            assert(out.size() == 1);
+            const auto rec = parse_json(out[0].payload);
+            assert(rec.at("event").text() == "order_reject");
+            const auto& o = rec.at("order");
+            assert(o.at("reject_stage").text() == "submit");
+            assert(o.at("reason").text() == name);
+            assert(o.at("reason_code").integer<std::uint64_t>() ==
+                   static_cast<std::uint64_t>(reason));
+            assert(o.at("incarnation").integer<std::uint64_t>() == 0);
+        }
+        {
+            no::ReplaceRejectedEvent ev{};
+            ev.ordinal = ord;
+            ev.live_definition = make_test_def(42, 1, 60000, make_test_request("live"));
+            ev.attempted = make_test_request("rep_rej");
+            ev.reason = reason;
+            std::vector<Event> out;
+            drain_one({make_cmd_event(ord++, ev)}, {}, out);
+            assert(out.size() == 1);
+            const auto rec = parse_json(out[0].payload);
+            assert(rec.at("event").text() == "order_reject");
+            const auto& o = rec.at("order");
+            assert(o.at("reject_stage").text() == "replace");
+            assert(o.at("reason").text() == name);
+            assert(o.at("reason_code").integer<std::uint64_t>() ==
+                   static_cast<std::uint64_t>(reason));
+            assert(o.at("incarnation").integer<std::uint64_t>() == 42);
+        }
+    }
+
+    // All MatchRejectReason values mapped on match stage.
+    const std::vector<std::pair<no::MatchRejectReason, const char*>> match_reasons = {
+        {no::MatchRejectReason::NonpositivePrice, "nonpositive_price"},
+        {no::MatchRejectReason::OpeningDirection, "opening_direction"},
+        {no::MatchRejectReason::MaxAbsUnits, "max_abs_units"},
+        {no::MatchRejectReason::MaxOpenLots, "max_open_lots"},
+        {no::MatchRejectReason::InitialMargin, "initial_margin"},
+        {no::MatchRejectReason::TermsUnresolved, "terms_unresolved"},
+        {no::MatchRejectReason::InvalidTerms, "invalid_terms"},
+        {no::MatchRejectReason::NoOppositeExposure, "no_opposite_exposure"},
+        {no::MatchRejectReason::HostPrecommit, "host_precommit"},
+        {no::MatchRejectReason::RiskLimit, "risk_limit"},
+        {no::MatchRejectReason::UnrepresentableQuantity, "unrepresentable_quantity"},
+    };
+    for (const auto& [reason, name] : match_reasons) {
+        no::MatchRejectedEvent ev{};
+        ev.ordinal = ord;
+        ev.reason = reason;
+        ev.definition = make_test_def(55, 1, 60000, make_test_request("match_rej"));
+        ev.cursor.point.interval_index = 2;
+        ev.cursor.point.effective_time_ms = 120000;
+        std::vector<Event> out;
+        drain_one({make_cmd_event(ord++, ev)}, {}, out);
+        assert(out.size() == 1);
+        const auto rec = parse_json(out[0].payload);
+        assert(rec.at("event").text() == "order_reject");
+        assert(rec.at("bar_index").integer<std::int64_t>() == 2);
+        assert(rec.at("timestamp").integer<std::int64_t>() == 120000);
+        const auto& o = rec.at("order");
+        assert(o.at("reject_stage").text() == "match");
+        assert(o.at("reason").text() == name);
+        assert(o.at("reason_code").integer<std::uint64_t>() ==
+               static_cast<std::uint64_t>(reason));
+        assert(o.at("incarnation").integer<std::uint64_t>() == 55);
+    }
+
+    // All CancelReason values mapped with explicit names.
+    const std::vector<std::pair<no::CancelReason, const char*>> cancel_reasons = {
+        {no::CancelReason::User, "user"},
+        {no::CancelReason::Group, "group"},
+        {no::CancelReason::OwnerGone, "owner_gone"},
+        {no::CancelReason::UnsupportedRelation, "unsupported_relation"},
+        {no::CancelReason::Superseded, "superseded"},
+    };
+    for (const auto& [reason, name] : cancel_reasons) {
+        no::CancelledEvent ev{};
+        ev.ordinal = ord;
+        ev.definition = make_test_def(66, 1, 60000, make_test_request("can"));
+        ev.reason = reason;
+        if (reason != no::CancelReason::User) {
+            no::EventId cause{};
+            cause.ordinal = ord - 1;
+            ev.cause = cause;
+        }
+        std::vector<Event> out;
+        drain_one({make_cmd_event(ord++, ev)}, {}, out);
+        assert(out.size() == 1);
+        const auto rec = parse_json(out[0].payload);
+        assert(rec.at("event").text() == "order_cancel");
+        const auto& o = rec.at("order");
+        assert(o.at("reason").text() == name);
+        assert(o.at("reason_code").integer<std::uint64_t>() ==
+               static_cast<std::uint64_t>(reason));
+        if (reason == no::CancelReason::User) {
+            assert(o.at("cause_ordinal").kind == Json::Kind::Null);
+        } else {
+            assert(o.at("cause_ordinal").integer<std::uint64_t>() == ord - 2);
+        }
+    }
+
+    // All 12 non-emitted CommandEvent alternatives + Driver + Account are accepted silently.
+    pineforge::NativeMarketEvent driver_ev{};
+    driver_ev.kind = pineforge::NativeEventKind::Driver;
+    driver_ev.ordinal = ord++;
+    pineforge::NativeMarketEvent account_ev{};
+    account_ev.kind = pineforge::NativeEventKind::Account;
+    account_ev.ordinal = ord++;
+    std::vector<pineforge::NativeMarketEvent> non_emitted = {
+        driver_ev,
+        account_ev,
+        make_cmd_event(ord++, no::NotWorkingEvent{}),
+        make_cmd_event(ord++, no::InvalidHandleEvent{}),
+        make_cmd_event(ord++, no::NoEffectEvent{}),
+        make_cmd_event(ord++, no::CloseBoundEvent{}),
+        make_cmd_event(ord++, no::ActivatedEvent{}),
+        make_cmd_event(ord++, no::ReservationReducedEvent{}),
+        make_cmd_event(ord++, no::DeferredGroupAdjustmentEvent{}),
+        make_cmd_event(ord++, no::QuantityBoundEvent{}),
+        make_cmd_event(ord++, no::ArmedEvent{}),
+        make_cmd_event(ord++, no::TermsResolvedEvent{}),
+        make_cmd_event(ord++, no::MarginCallEvent{}),
+        make_cmd_event(ord++, no::NativeRiskEvent{}),
+    };
+    std::vector<Event> out;
+    drain_one(non_emitted, {}, out);
+    assert(out.empty());
+}
+
+void test_fill_order_edge_cases() {
+    // Edge case 1: two fills of one order in one cycle (single drain),
+    // separated by an intermediate order_create and followed by order_cancel.
+    {
+        const auto ord7_def = make_test_def(7, 1, 60000, make_test_request("split_order", 2.0));
+        const auto ord8_def = make_test_def(8, 11, 60000, make_test_request("mid_order", 1.0));
+        no::ExecutionAppliedEvent app1{};
+        app1.ordinal = 10;
+        app1.definition = ord7_def;
+        app1.opened_units = 1.0;
+        app1.opened_lot_incarnation = 7;
+        app1.terminal = false;
+        app1.cursor.point.interval_index = 2;
+        app1.cursor.point.effective_time_ms = 120000;
+
+        no::AcceptedEvent mid_acc{};
+        mid_acc.ordinal = 11;
+        mid_acc.definition = ord8_def;
+
+        no::ExecutionAppliedEvent app2{};
+        app2.ordinal = 12;
+        app2.definition = ord7_def;
+        app2.opened_units = 1.0;
+        app2.opened_lot_incarnation = 7;
+        app2.terminal = true;
+        app2.cursor.point.interval_index = 2;
+        app2.cursor.point.effective_time_ms = 120000;
+
+        no::CancelledEvent after_can{};
+        after_can.ordinal = 13;
+        after_can.definition = ord8_def;
+        after_can.reason = no::CancelReason::User;
+
+        std::vector<Event> out;
+        drain_one(
+            {make_cmd_event(10, app1), make_cmd_event(11, mid_acc),
+             make_cmd_event(12, app2), make_cmd_event(13, after_can)},
+            {make_fill("split_fill_1", true, 1.0, 7),
+             make_fill("split_fill_2", true, 1.0, 7)},
+            out);
+        assert(out.size() == 4);
+        assert(out[0].id == "split_fill_1");
+        assert(parse_json(out[1].payload).at("event").text() == "order_create");
+        assert(parse_json(out[1].payload).at("kernel_ordinal").integer<std::uint64_t>() == 11);
+        assert(out[2].id == "split_fill_2");
+        assert(parse_json(out[3].payload).at("event").text() == "order_cancel");
+        assert(parse_json(out[3].payload).at("kernel_ordinal").integer<std::uint64_t>() == 13);
+    }
+
+    // Edge case 2: exits and an entry on the SAME ExecutionAppliedEvent (reversal).
+    {
+        const auto rev_def = make_test_def(9, 20, 60000, make_test_request("rev_order", -3.0));
+        const auto next_def = make_test_def(10, 22, 120000, make_test_request("after_rev", 1.0));
+        no::AcceptedEvent acc_rev{};
+        acc_rev.ordinal = 20;
+        acc_rev.definition = rev_def;
+
+        no::ExecutionAppliedEvent app_rev{};
+        app_rev.ordinal = 21;
+        app_rev.definition = rev_def;
+        app_rev.closed_trade_count = 2;
+        app_rev.closed_units = 2.0;
+        app_rev.opened_units = 1.0;
+        app_rev.opened_lot_incarnation = 9;
+        app_rev.terminal = true;
+        app_rev.cursor.point.interval_index = 2;
+        app_rev.cursor.point.effective_time_ms = 120000;
+
+        no::AcceptedEvent acc_after{};
+        acc_after.ordinal = 22;
+        acc_after.definition = next_def;
+
+        std::vector<Event> out;
+        drain_one(
+            {make_cmd_event(20, acc_rev), make_cmd_event(21, app_rev),
+             make_cmd_event(22, acc_after)},
+            {make_fill("rev_exit_1", false, 1.0, 1),
+             make_fill("rev_exit_2", false, 1.0, 2),
+             make_fill("rev_entry_1", true, 1.0, 9)},
+            out);
+        assert(out.size() == 5);
+        assert(parse_json(out[0].payload).at("event").text() == "order_create");
+        assert(parse_json(out[0].payload).at("kernel_ordinal").integer<std::uint64_t>() == 20);
+        assert(out[1].id == "rev_exit_1");
+        assert(out[2].id == "rev_exit_2");
+        assert(out[3].id == "rev_entry_1");
+        assert(parse_json(out[4].payload).at("event").text() == "order_create");
+        assert(parse_json(out[4].payload).at("kernel_ordinal").integer<std::uint64_t>() == 22);
+    }
+
+    // Edge case 3a: leftover fill flushed right after the last ExecutionAppliedEvent,
+    // before a trailing lifecycle event in the same drain.
+    {
+        const auto app_def = make_test_def(11, 29, 60000, make_test_request("last_app", 1.0));
+        const auto tail_def = make_test_def(12, 31, 120000, make_test_request("tail_ord", 1.0));
+        no::ExecutionAppliedEvent app{};
+        app.ordinal = 30;
+        app.definition = app_def;
+        app.opened_units = 1.0;
+        app.opened_lot_incarnation = 11;
+        app.terminal = true;
+        app.cursor.point.interval_index = 3;
+        app.cursor.point.effective_time_ms = 180000;
+
+        no::AcceptedEvent tail_acc{};
+        tail_acc.ordinal = 31;
+        tail_acc.definition = tail_def;
+
+        std::vector<Event> out;
+        drain_one(
+            {make_cmd_event(30, app), make_cmd_event(31, tail_acc)},
+            {make_fill("matched_fill", true, 1.0, 11),
+             make_fill("leftover_fill", true, 0.5, 999)},
+            out);
+        assert(out.size() == 3);
+        assert(out[0].id == "matched_fill");
+        assert(out[1].id == "leftover_fill");
+        assert(parse_json(out[2].payload).at("event").text() == "order_create");
+        assert(parse_json(out[2].payload).at("kernel_ordinal").integer<std::uint64_t>() == 31);
+    }
+
+    // Edge case 3b: leftover fill flushed at drain end when no ExecutionAppliedEvent occurred.
+    {
+        const auto only_def = make_test_def(13, 40, 180000, make_test_request("only_ord", 1.0));
+        no::AcceptedEvent only_acc{};
+        only_acc.ordinal = 40;
+        only_acc.definition = only_def;
+
+        std::vector<Event> out;
+        drain_one(
+            {make_cmd_event(40, only_acc)},
+            {make_fill("orphan_fill", true, 1.0, 888)},
+            out);
+        assert(out.size() == 2);
+        assert(parse_json(out[0].payload).at("event").text() == "order_create");
+        assert(parse_json(out[0].payload).at("kernel_ordinal").integer<std::uint64_t>() == 40);
+        assert(out[1].id == "orphan_fill");
+    }
+}
 
 struct RunResult {
     int code = -1;
@@ -226,6 +759,10 @@ std::vector<std::string> split_lines(const std::string& text) {
 } // namespace
 
 int main(int argc, char** argv) {
+    test_refusals_fail_closed();
+    test_named_reasons_and_non_emitted();
+    test_fill_order_edge_cases();
+
     assert(argc == 3);
     const std::string runner = argv[1];
     const std::string plugin = argv[2];
@@ -296,12 +833,15 @@ int main(int argc, char** argv) {
     assert(window_lines == live_lines);
 
     std::size_t creates = 0, replaces = 0, cancels = 0, rejects = 0, fills = 0;
-    bool saw_submit_reject = false, saw_match_reject = false;
+    bool saw_submit_reject = false, saw_replace_reject = false, saw_match_reject = false;
     bool saw_limit_replace_97 = false, saw_stop_cancel = false;
+    std::uint64_t mkt_entry_inc = 0, replaced_limit_inc = 0, rev_short_inc = 0;
     std::uint64_t prev_ordinal = 0;
+    std::vector<Json> live_records;
     std::vector<Json> live_fill_records;
     for (const auto& line : live_lines) {
         const auto rec = parse_json(line);
+        live_records.push_back(rec);
         const auto kind = rec.at("event").text();
         if (kind == "order_action") {
             assert(rec.at("schema_version").text() == "pineforge-native-order-action/v1");
@@ -318,36 +858,92 @@ int main(int argc, char** argv) {
         assert(!rec.at("event_id").text().empty());
         const auto& order = rec.at("order");
         if (kind == "order_create") {
-            assert(order.at("incarnation").integer<std::uint64_t>() > 0);
+            const auto inc = order.at("incarnation").integer<std::uint64_t>();
+            assert(inc > 0);
+            if (order.at("id").text() == "mkt_entry") mkt_entry_inc = inc;
+            if (order.at("id").text() == "rev_short") rev_short_inc = inc;
             ++creates;
         } else if (kind == "order_replace") {
             const auto inc = order.at("incarnation").integer<std::uint64_t>();
             const auto pred = order.at("predecessor_incarnation").integer<std::uint64_t>();
             assert(inc > 0 && pred > 0 && inc != pred);
             assert(order.at("kept_handle").value == "false");
-            if (order.at("id").text() == "lim_entry" && order.at("limit_price").real() == 97.0)
+            if (order.at("id").text() == "lim_entry" && order.at("limit_price").real() == 97.0) {
                 saw_limit_replace_97 = true;
+                replaced_limit_inc = inc;
+            }
             ++replaces;
         } else if (kind == "order_cancel") {
             assert(order.at("incarnation").integer<std::uint64_t>() > 0);
+            assert(order.at("reason").text() == "user");
+            assert(order.at("reason_code").integer<std::uint64_t>() == 0);
+            assert(order.at("cause_ordinal").kind == Json::Kind::Null);
             if (order.at("id").text() == "stp_order" && order.at("trigger").text() == "stop" &&
                 order.at("stop_price").real() == 90.0)
                 saw_stop_cancel = true;
             ++cancels;
         } else if (kind == "order_reject") {
             const auto stage = order.at("reject_stage").text();
-            if (stage == "submit") saw_submit_reject = true;
-            if (stage == "match" && order.at("reason").text() == "max_abs_units") saw_match_reject = true;
+            if (stage == "submit") {
+                assert(order.at("incarnation").integer<std::uint64_t>() == 0);
+                assert(order.at("id").text() == "bad_limit");
+                assert(order.at("reason").text() == "invalid_trigger");
+                assert(order.at("reason_code").integer<std::uint64_t>() == 2);
+                saw_submit_reject = true;
+            } else if (stage == "replace") {
+                assert(replaced_limit_inc > 0);
+                assert(order.at("incarnation").integer<std::uint64_t>() == replaced_limit_inc);
+                assert(order.at("id").text() == "lim_entry");
+                assert(order.at("reason").text() == "invalid_trigger");
+                assert(order.at("reason_code").integer<std::uint64_t>() == 2);
+                saw_replace_reject = true;
+            } else if (stage == "match") {
+                assert(order.at("incarnation").integer<std::uint64_t>() > 0);
+                assert(order.at("id").text() == "cap_entry");
+                assert(order.at("reason").text() == "max_abs_units");
+                assert(order.at("reason_code").integer<std::uint64_t>() == 2);
+                saw_match_reject = true;
+            } else {
+                assert(false && "unexpected reject_stage");
+            }
             ++rejects;
         } else {
             assert(false && "unexpected event kind");
         }
     }
-    assert(creates == 5);
+    assert(creates == 6);
     assert(replaces == 1 && saw_limit_replace_97);
     assert(cancels == 1 && saw_stop_cancel);
-    assert(rejects == 2 && saw_submit_reject && saw_match_reject);
-    assert(fills >= 3);
+    assert(rejects == 3 && saw_submit_reject && saw_replace_reject && saw_match_reject);
+    assert(fills == 5);
+    assert(mkt_entry_inc > 0 && replaced_limit_inc > 0 && rev_short_inc > 0);
+
+    // Pin exact bar-6 reversal record order: two long exits + one short entry
+    // on the same ExecutionAppliedEvent, followed by the bar-6 mkt_exit order_create.
+    assert(live_records.size() == 16);
+    const auto& rev_exit_1 = live_records[12];
+    const auto& rev_exit_2 = live_records[13];
+    const auto& rev_entry = live_records[14];
+    const auto& bar6_create = live_records[15];
+    assert(rev_exit_1.at("event").text() == "order_action");
+    assert(rev_exit_1.at("order").at("leg").text() == "exit");
+    assert(rev_exit_1.at("order").at("action").text() == "sell");
+    assert(rev_exit_1.at("order").at("contracts").real() == 1.0);
+    assert(rev_exit_1.at("order").at("entry_incarnation").integer<std::uint64_t>() == mkt_entry_inc);
+    assert(rev_exit_2.at("event").text() == "order_action");
+    assert(rev_exit_2.at("order").at("leg").text() == "exit");
+    assert(rev_exit_2.at("order").at("action").text() == "sell");
+    assert(rev_exit_2.at("order").at("contracts").real() == 1.0);
+    assert(rev_exit_2.at("order").at("entry_incarnation").integer<std::uint64_t>() == replaced_limit_inc);
+    assert(rev_entry.at("event").text() == "order_action");
+    assert(rev_entry.at("order").at("leg").text() == "entry");
+    assert(rev_entry.at("order").at("action").text() == "sell");
+    assert(rev_entry.at("order").at("contracts").real() == 1.0);
+    assert(rev_entry.at("order").at("id").text() == "rev_short");
+    assert(rev_entry.at("order").at("entry_incarnation").integer<std::uint64_t>() == rev_short_inc);
+    assert(bar6_create.at("event").text() == "order_create");
+    assert(bar6_create.at("order").at("id").text() == "mkt_exit");
+    assert(bar6_create.at("order").at("intent").text() == "flatten");
 
     // Baseline run without --order-events keeps fills-only journal unchanged.
     const fs::path fills_ledger = tmp.path / "fills_only.sqlite3";

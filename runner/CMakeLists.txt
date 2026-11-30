@@ -830,8 +830,8 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     set_tests_properties(native_live_ledger_behavior_e2e PROPERTIES
         LABELS "slow;live_ledger" TIMEOUT 0)
 endif()
-# The finished trade text companion (--trade-text) is the last block of this
-# file, so the line numbers that the design docs cite above stay where they are.
+# The finished trade text companion (--trade-text) and later opt-in test blocks
+# stay at the end of this file so the cited line numbers above do not shift.
 if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     add_library(trade_text_strategy MODULE
         ${PROJECT_SOURCE_DIR}/tests/test_trade_text_strategy.cpp)
@@ -858,7 +858,9 @@ if(PINEFORGE_BUILD_TESTS)
     set_target_properties(native_order_events_strategy PROPERTIES PREFIX "")
     add_executable(test_native_live_order_events
         ${PROJECT_SOURCE_DIR}/tests/test_native_live_order_events.cpp)
-    target_include_directories(test_native_live_order_events PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(test_native_live_order_events PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+    target_link_libraries(test_native_live_order_events PRIVATE pineforge_live_support)
     target_compile_options(test_native_live_order_events PRIVATE -UNDEBUG -ffp-contract=off)
     add_dependencies(test_native_live_order_events pineforge-live native_order_events_strategy)
     add_test(NAME test_native_live_order_events COMMAND test_native_live_order_events
