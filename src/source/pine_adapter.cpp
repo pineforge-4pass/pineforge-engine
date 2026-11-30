@@ -5098,6 +5098,13 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
         request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
             snapshot.is_long ? native_order::Side::Long : native_order::Side::Short};
     }
+    if (risk_.max_position_size > 0.0 && snapshot.family == PineOrderFamily::Entry
+        && finite_positive(snapshot.requested_qty)
+        && (std::holds_alternative<native_order::Transact>(request.intent)
+            || std::holds_alternative<native_order::ReverseTo>(request.intent))) {
+        request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
+            snapshot.is_long ? native_order::Side::Long : native_order::Side::Short};
+    }
     const NativePhysicalPosition physical = detail::run_position(host);
     snapshot.projection_position_side = physical.signed_units > 0.0
         ? static_cast<std::int32_t>(PositionSide::LONG)
@@ -17223,6 +17230,42 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_terms(
         if (snapshot != placement_.end())
             apply_frozen_reversal_close(snapshot->second, facts, result);
     }
+    if (risk_.max_position_size > 0.0 && result.units && finite_positive(*result.units)) {
+        const auto snapshot = placement_.find(facts.target.incarnation);
+        if (snapshot != placement_.end()
+            && snapshot->second.family == PineOrderFamily::Entry) {
+            const auto& source = snapshot->second;
+            const auto cap_room = [&](double raw_room) noexcept {
+                if (!finite_positive(raw_room)) return 0.0;
+                if (!staged_.quantity_grid || !finite_positive(*staged_.quantity_grid))
+                    return raw_room;
+                const double grid = *staged_.quantity_grid;
+                const double snapped = std::floor(raw_room / grid + 1e-9) * grid;
+                return snapped <= raw_room + 1e-9 * std::max(1.0, grid)
+                    ? snapped
+                    : floor_quantity_grid(raw_room, staged_.quantity_grid);
+            };
+            const double held_signed = facts.position.signed_units;
+            const bool opposite = held_signed != 0.0
+                && ((held_signed > 0.0) != source.is_long);
+            if (result.shape == native_order::OpeningShape::ReverseTo) {
+                const double room = cap_room(risk_.max_position_size);
+                if (*result.units > room) result.units = room;
+            } else if (result.shape == native_order::OpeningShape::Transact) {
+                if (opposite) {
+                    const double max_tx = std::abs(held_signed)
+                        + cap_room(risk_.max_position_size);
+                    if (*result.units > max_tx) result.units = max_tx;
+                } else {
+                    const double held = std::abs(held_signed);
+                    if (held < risk_.max_position_size) {
+                        const double room = cap_room(risk_.max_position_size - held);
+                        if (*result.units > room) result.units = room;
+                    }
+                }
+            }
+        }
+    }
     return result;
 }
 
@@ -25167,6 +25210,19 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
     day_ledger_.current_day = chart_day_key(context.sub_bar_open_ms);
     if (day_ledger_.intraday_loss_day != day_ledger_.current_day) {
+        if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()
+            && day_ledger_.last_loss_day == day_ledger_.intraday_loss_day) {
+            if (day_ledger_.consecutive_loss_days
+                == std::numeric_limits<int>::max()) {
+                throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
+                                                 "closed trade counter exhausted");
+            }
+            ++day_ledger_.consecutive_loss_days;
+            if (risk_.max_cons_loss_days > 0
+                && day_ledger_.consecutive_loss_days >= risk_.max_cons_loss_days) {
+                risk_.halted = true;
+            }
+        }
         day_ledger_.intraday_loss_day = day_ledger_.current_day;
         day_ledger_.intraday_start_equity = require_host().native_marked_equity(bar.open);
         day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
@@ -28875,15 +28931,10 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 if (index >= static_cast<std::size_t>(host.trade_count())) continue;
                 const double pnl = host.get_trade(static_cast<int>(index)).pnl;
                 day_ledger_.intraday_realized += pnl;
-                if (pnl < 0.0 && day != day_ledger_.last_loss_day) {
+                if (pnl < 0.0) {
                     day_ledger_.last_loss_day = day;
-                    if (day_ledger_.consecutive_loss_days
-                        == std::numeric_limits<int>::max()) {
-                        throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
-                                                         "closed trade counter exhausted");
-                    }
-                    ++day_ledger_.consecutive_loss_days;
                 } else if (pnl > 0.0) {
+                    day_ledger_.last_loss_day = std::numeric_limits<std::int64_t>::min();
                     day_ledger_.consecutive_loss_days = 0;
                 }
             }
