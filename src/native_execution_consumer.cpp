@@ -788,6 +788,12 @@ void hash_trigger(F& f, const native_order::Trigger& trigger) noexcept {
         f.d(limit->price);
         // Folded only when set, so every bounded limit keeps its prior digest.
         if (limit->fill_through) f.b(true);
+        // Folded only when set, under its own tag so it cannot collide with
+        // fill_through and default limits keep their prior digest.
+        if (limit->ignore_penetration) {
+            f.s("ignore_penetration");
+            f.b(true);
+        }
     }
     if (const auto* stop = std::get_if<native_order::Stop>(&trigger)) f.d(stop->price);
     if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
@@ -7314,7 +7320,7 @@ void NativeExecutionConsumer::match_path(
                         && active_bar_views_.lower_count > 0));
             if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
                 level = limit->price;
-                if (!limit->fill_through && !intrabar_active) {
+                if (!limit->fill_through && !limit->ignore_penetration && !intrabar_active) {
                     penetration = spec->limit_fill_penetration_ticks;
                 }
             } else if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {

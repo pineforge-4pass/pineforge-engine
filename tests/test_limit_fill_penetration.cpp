@@ -307,6 +307,7 @@ public:
     double units_ = 1.0;
     double limit_ = 0.0;
     bool fill_through_ = false;
+    bool ignore_penetration_ = false;
     int bar_count_ = 0;
 
     void on_native_run_begin() override { bar_count_ = 0; }
@@ -315,12 +316,13 @@ public:
         native_order::Request req;
         req.intent = native_order::Transact{units_};
         req.label = "bare_limit";
-        req.trigger = native_order::Limit{limit_, fill_through_};
+        req.trigger = native_order::Limit{limit_, fill_through_, ignore_penetration_};
         (void)submit(req);
     }
 };
 
-NativeRunSpec make_bare_spec(const char* key, std::uint32_t penetration_ticks) {
+NativeRunSpec make_bare_spec(const char* key, std::uint32_t penetration_ticks,
+                             std::uint32_t slippage_ticks = 0u) {
     NativeRunSpec s;
     s.identity = {key, 1};
     s.input_tf = "15";
@@ -332,6 +334,7 @@ NativeRunSpec make_bare_spec(const char* key, std::uint32_t penetration_ticks) {
     s.point_value = 1.0;
     s.account_fx = 1.0;
     s.price_tick = kTick;
+    s.slippage_ticks = slippage_ticks;
     s.fee_kind = NativeFeeKind::Percent;
     s.fee_value = 0.0;
     s.limit_fill_penetration_ticks = penetration_ticks;
@@ -356,13 +359,15 @@ void test_generic_kernel_option() {
         std::uint32_t n;
         int k;
         bool fill_through;
+        bool ignore_penetration;
         bool expect_fill;
     } cases[] = {
-        {"bare-buy-n3-k2",  true,  2357.29, 3u, 2, false, false},
-        {"bare-buy-n3-k3",  true,  2357.29, 3u, 3, false, true},
-        {"bare-sell-n3-k2", false, 2393.25, 3u, 2, false, false},
-        {"bare-sell-n3-k3", false, 2393.25, 3u, 3, false, true},
-        {"bare-mit-n3-k0",  true,  2357.29, 3u, 0, true,  true},
+        {"bare-buy-n3-k2",        true,  2357.29, 3u, 2, false, false, false},
+        {"bare-buy-n3-k3",        true,  2357.29, 3u, 3, false, false, true},
+        {"bare-sell-n3-k2",       false, 2393.25, 3u, 2, false, false, false},
+        {"bare-sell-n3-k3",       false, 2393.25, 3u, 3, false, false, true},
+        {"bare-mit-n3-k0",        true,  2357.29, 3u, 0, true,  false, true},
+        {"bare-ignore-pen-n3-k0", true,  2357.29, 3u, 0, false, true,  true},
     };
     for (const auto& c : cases) {
         const double away = c.is_buy ? (c.limit + 2.0) : (c.limit - 2.0);
@@ -374,6 +379,7 @@ void test_generic_kernel_option() {
         h.units_ = c.is_buy ? 1.0 : -1.0;
         h.limit_ = c.limit;
         h.fill_through_ = c.fill_through;
+        h.ignore_penetration_ = c.ignore_penetration;
         CHECK(h.configure_native(make_bare_spec(c.key, c.n)).status
               == NativeSetupStatus::Applied);
         h.run(bars.data(), static_cast<int>(bars.size()));
@@ -387,6 +393,29 @@ void test_generic_kernel_option() {
             CHECK(pos.lot_count == 0u);
             CHECK(near(pos.signed_units, 0.0));
         }
+    }
+
+    // D2: a generic native host whose buy limit sits on a half-tick boundary
+    // (100.005 - 1 ULP) is treated as a plain level, not decoded as a ladder
+    // index; bar 1 opening at 100.003 <= limit fills at the open.
+    {
+        const double half_tick_limit = std::nextafter(100.005, 0.0);
+        const double open_inside = 100.003;
+        const std::vector<Bar> bars = {
+            away_bar(0, 102.00),
+            mk_bar(1, open_inside, 100.50, open_inside, 100.20),
+        };
+        BareLimitHost h;
+        h.units_ = 1.0;
+        h.limit_ = half_tick_limit;
+        CHECK(h.configure_native(make_bare_spec("bare-d2-plain-half-tick", 1u)).status
+              == NativeSetupStatus::Applied);
+        h.run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(h.native_state().kind == NativeLifecycleKind::Completed);
+        const auto pos = h.physical_position();
+        CHECK(pos.lot_count == 1u);
+        CHECK(near(pos.signed_units, 1.0));
+        CHECK(near(pos.average_price, open_inside));
     }
 }
 
@@ -469,63 +498,134 @@ void test_boundary_second_same_level_limit() {
 }
 
 void test_quantized_penetration_and_off_grid_level() {
-    std::printf("test_quantized_penetration_and_off_grid_level (F3)\n");
-    // Sell limit 25.05, N = 1: raw high 25.055 prints 25.06 (1 tick through) -> fills at 25.05;
-    // raw high 25.054 prints 25.05 (0 ticks through) -> no fill.
+    std::printf("BOUNDARY [TradingView not read; kept as today]: "
+                "sub-tick extremes and off-grid levels (D3)\n");
+    // Off-grid limit levels (not read; kept as today: touch fill at every N).
+    // Buy off-grid limit 2357.296 (quantized limit tick 2357.29): raw low
+    // 2357.286 prints 2357.29 (k = 0) -> fills at 2357.29 for N in {0, 1, 3}.
     {
-        const std::vector<Bar> hit_bars = {
-            away_bar(0, 24.00),
-            mk_bar(1, 24.00, 25.055, 23.90, 24.00),
-            away_bar(2, 24.00),
-            away_bar(3, 24.00),
-        };
-        LimitPenetrationProbe hit_host(1, false, 25.05, kNaN, 2);
-        hit_host.run(hit_bars.data(), static_cast<int>(hit_bars.size()));
-        CHECK(hit_host.trade_count() == 1);
-        if (hit_host.trade_count() == 1) {
-            CHECK(hit_host.get_trade(0).entry_bar_index == 1);
-            CHECK(near(hit_host.get_trade(0).entry_price, 25.05));
-        }
-
-        const std::vector<Bar> miss_bars = {
-            away_bar(0, 24.00),
-            mk_bar(1, 24.00, 25.054, 23.90, 24.00),
-            away_bar(2, 24.00),
-            away_bar(3, 24.00),
-        };
-        LimitPenetrationProbe miss_host(1, false, 25.05, kNaN, 2);
-        miss_host.run(miss_bars.data(), static_cast<int>(miss_bars.size()));
-        CHECK(miss_host.trade_count() == 0);
-        CHECK(near(miss_host.live_position_size(), 0.0));
-    }
-    // Off-grid buy limit 2357.296, N = 1: quantized limit tick is 2357.29;
-    // raw low 2357.284 prints 2357.28 (1 tick through) -> fills and books 2357.29;
-    // raw low 2357.286 prints 2357.29 (0 ticks through) -> no fill.
-    {
-        const std::vector<Bar> hit_bars = {
-            away_bar(0, 2359.00),
-            mk_bar(1, 2359.00, 2359.10, 2357.284, 2359.00),
-            away_bar(2, 2359.00),
-            away_bar(3, 2359.00),
-        };
-        LimitPenetrationProbe hit_host(1, true, 2357.296, kNaN, 2);
-        hit_host.run(hit_bars.data(), static_cast<int>(hit_bars.size()));
-        CHECK(hit_host.trade_count() == 1);
-        if (hit_host.trade_count() == 1) {
-            CHECK(hit_host.get_trade(0).entry_bar_index == 1);
-            CHECK(near(hit_host.get_trade(0).entry_price, 2357.29));
-        }
-
-        const std::vector<Bar> miss_bars = {
+        const std::vector<Bar> buy_bars = {
             away_bar(0, 2359.00),
             mk_bar(1, 2359.00, 2359.10, 2357.286, 2359.00),
             away_bar(2, 2359.00),
             away_bar(3, 2359.00),
         };
-        LimitPenetrationProbe miss_host(1, true, 2357.296, kNaN, 2);
-        miss_host.run(miss_bars.data(), static_cast<int>(miss_bars.size()));
-        CHECK(miss_host.trade_count() == 0);
-        CHECK(near(miss_host.live_position_size(), 0.0));
+        for (int n_ticks : {0, 1, 3}) {
+            LimitPenetrationProbe host(n_ticks, true, 2357.296, kNaN, 2);
+            host.run(buy_bars.data(), static_cast<int>(buy_bars.size()));
+            CHECK(host.trade_count() == 1);
+            if (host.trade_count() == 1) {
+                CHECK(host.get_trade(0).entry_bar_index == 1);
+                CHECK(near(host.get_trade(0).entry_price, 2357.29));
+            }
+        }
+    }
+    // Sell off-grid limit 2393.254 (quantized limit tick 2393.26): raw high
+    // 2393.256 prints 2393.26 (k = 0) -> fills at 2393.26 for N in {0, 1, 3}.
+    {
+        const std::vector<Bar> sell_bars = {
+            away_bar(0, 2391.25),
+            mk_bar(1, 2391.25, 2393.256, 2391.15, 2391.25),
+            away_bar(2, 2391.25),
+            away_bar(3, 2391.25),
+        };
+        for (int n_ticks : {0, 1, 3}) {
+            LimitPenetrationProbe host(n_ticks, false, 2393.254, kNaN, 2);
+            host.run(sell_bars.data(), static_cast<int>(sell_bars.size()));
+            CHECK(host.trade_count() == 1);
+            if (host.trade_count() == 1) {
+                CHECK(host.get_trade(0).entry_bar_index == 1);
+                CHECK(near(host.get_trade(0).entry_price, 2393.26));
+            }
+        }
+    }
+    // Sub-tick extremes on on-grid limits (not read): at N = 0 main's half-tick
+    // touch fill holds; at N = 1 the generic plain-level rule requires a full
+    // tick beyond the level (sub-tick 0.5 and 0.4 ticks through do not fill;
+    // 1.0 tick through fills at the limit).
+    {
+        // Sell side: on-grid limit 25.05.
+        const std::vector<Bar> n0_touch_bars = {
+            away_bar(0, 24.00),
+            mk_bar(1, 24.00, 25.045, 23.90, 24.00),
+            away_bar(2, 24.00),
+            away_bar(3, 24.00),
+        };
+        LimitPenetrationProbe n0_sell(0, false, 25.05, kNaN, 2);
+        n0_sell.run(n0_touch_bars.data(), static_cast<int>(n0_touch_bars.size()));
+        CHECK(n0_sell.trade_count() == 1);
+        if (n0_sell.trade_count() == 1) {
+            CHECK(n0_sell.get_trade(0).entry_bar_index == 1);
+            CHECK(near(n0_sell.get_trade(0).entry_price, 25.05));
+        }
+
+        for (double sub_high : {25.054, 25.055}) {
+            const std::vector<Bar> miss_bars = {
+                away_bar(0, 24.00),
+                mk_bar(1, 24.00, sub_high, 23.90, 24.00),
+                away_bar(2, 24.00),
+                away_bar(3, 24.00),
+            };
+            LimitPenetrationProbe miss_host(1, false, 25.05, kNaN, 2);
+            miss_host.run(miss_bars.data(), static_cast<int>(miss_bars.size()));
+            CHECK(miss_host.trade_count() == 0);
+            CHECK(near(miss_host.live_position_size(), 0.0));
+        }
+        const std::vector<Bar> sell_hit_bars = {
+            away_bar(0, 24.00),
+            mk_bar(1, 24.00, 25.06, 23.90, 24.00),
+            away_bar(2, 24.00),
+            away_bar(3, 24.00),
+        };
+        LimitPenetrationProbe hit_sell(1, false, 25.05, kNaN, 2);
+        hit_sell.run(sell_hit_bars.data(), static_cast<int>(sell_hit_bars.size()));
+        CHECK(hit_sell.trade_count() == 1);
+        if (hit_sell.trade_count() == 1) {
+            CHECK(hit_sell.get_trade(0).entry_bar_index == 1);
+            CHECK(near(hit_sell.get_trade(0).entry_price, 25.05));
+        }
+    }
+    {
+        // Buy side: on-grid limit 25.05.
+        const std::vector<Bar> n0_touch_bars = {
+            away_bar(0, 26.00),
+            mk_bar(1, 26.00, 26.10, 25.054, 26.00),
+            away_bar(2, 26.00),
+            away_bar(3, 26.00),
+        };
+        LimitPenetrationProbe n0_buy(0, true, 25.05, kNaN, 2);
+        n0_buy.run(n0_touch_bars.data(), static_cast<int>(n0_touch_bars.size()));
+        CHECK(n0_buy.trade_count() == 1);
+        if (n0_buy.trade_count() == 1) {
+            CHECK(n0_buy.get_trade(0).entry_bar_index == 1);
+            CHECK(near(n0_buy.get_trade(0).entry_price, 25.05));
+        }
+
+        for (double sub_low : {25.046, 25.045}) {
+            const std::vector<Bar> miss_bars = {
+                away_bar(0, 26.00),
+                mk_bar(1, 26.00, 26.10, sub_low, 26.00),
+                away_bar(2, 26.00),
+                away_bar(3, 26.00),
+            };
+            LimitPenetrationProbe miss_host(1, true, 25.05, kNaN, 2);
+            miss_host.run(miss_bars.data(), static_cast<int>(miss_bars.size()));
+            CHECK(miss_host.trade_count() == 0);
+            CHECK(near(miss_host.live_position_size(), 0.0));
+        }
+        const std::vector<Bar> buy_hit_bars = {
+            away_bar(0, 26.00),
+            mk_bar(1, 26.00, 26.10, 25.04, 26.00),
+            away_bar(2, 26.00),
+            away_bar(3, 26.00),
+        };
+        LimitPenetrationProbe hit_buy(1, true, 25.05, kNaN, 2);
+        hit_buy.run(buy_hit_bars.data(), static_cast<int>(buy_hit_bars.size()));
+        CHECK(hit_buy.trade_count() == 1);
+        if (hit_buy.trade_count() == 1) {
+            CHECK(hit_buy.get_trade(0).entry_bar_index == 1);
+            CHECK(near(hit_buy.get_trade(0).entry_price, 25.05));
+        }
     }
 }
 
@@ -957,6 +1057,166 @@ void test_checked_overflow_at_positive_n() {
     CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
     CHECK(bare.physical_position().lot_count == 0u);
 }
+
+void test_boundary_open_at_exact_limit() {
+    std::printf("BOUNDARY [TradingView not read; kept as today]: "
+                "bar opens at exact limit (D3)\n");
+    // Buy limit 2357.29, bar 1 opens at 2357.29 and never trades below it.
+    // Main (N = 0) fills at the open 2357.29; N = 3 keeps that fill.
+    {
+        const double limit = 2357.29;
+        const std::vector<Bar> bars = {
+            away_bar(0, limit + 2.0),
+            mk_bar(1, limit, limit + 0.70, limit, limit + 0.50),
+            away_bar(2, limit + 2.0),
+            away_bar(3, limit + 2.0),
+        };
+        for (int n_ticks : {0, 3}) {
+            LimitPenetrationProbe host(n_ticks, true, limit, kNaN, 2);
+            host.run(bars.data(), static_cast<int>(bars.size()));
+            CHECK(host.trade_count() == 1);
+            if (host.trade_count() == 1) {
+                CHECK(host.get_trade(0).entry_bar_index == 1);
+                CHECK(near(host.get_trade(0).entry_price, limit));
+            }
+        }
+        BareLimitHost bare;
+        bare.units_ = 1.0;
+        bare.limit_ = limit;
+        CHECK(bare.configure_native(make_bare_spec("bare-open-at-limit-buy-n3", 3u)).status
+              == NativeSetupStatus::Applied);
+        bare.run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
+        const auto pos = bare.physical_position();
+        CHECK(pos.lot_count == 1u);
+        CHECK(near(pos.signed_units, 1.0));
+        CHECK(near(pos.average_price, limit));
+    }
+    // Sell limit 2393.25, bar 1 opens at 2393.25 and never trades above it.
+    // Main (N = 0) fills at the open 2393.25; N = 3 keeps that fill.
+    {
+        const double limit = 2393.25;
+        const std::vector<Bar> bars = {
+            away_bar(0, limit - 2.0),
+            mk_bar(1, limit, limit, limit - 0.70, limit - 0.50),
+            away_bar(2, limit - 2.0),
+            away_bar(3, limit - 2.0),
+        };
+        for (int n_ticks : {0, 3}) {
+            LimitPenetrationProbe host(n_ticks, false, limit, kNaN, 2);
+            host.run(bars.data(), static_cast<int>(bars.size()));
+            CHECK(host.trade_count() == 1);
+            if (host.trade_count() == 1) {
+                CHECK(host.get_trade(0).entry_bar_index == 1);
+                CHECK(near(host.get_trade(0).entry_price, limit));
+            }
+        }
+        BareLimitHost bare;
+        bare.units_ = -1.0;
+        bare.limit_ = limit;
+        CHECK(bare.configure_native(make_bare_spec("bare-open-at-limit-sell-n3", 3u)).status
+              == NativeSetupStatus::Applied);
+        bare.run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
+        const auto pos = bare.physical_position();
+        CHECK(pos.lot_count == 1u);
+        CHECK(near(pos.signed_units, -1.0));
+        CHECK(near(pos.average_price, limit));
+    }
+}
+
+class OmittedOffsetTrailExitProbe : public pineforge::source::PineStrategyHost {
+public:
+    explicit OmittedOffsetTrailExitProbe(int n_ticks) {
+        pineforge::source::PineStrategyConfig cfg;
+        cfg.initial_capital = 1'000'000.0;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1.0;
+        cfg.commission_value = 0.0;
+        cfg.slippage = 2;
+        cfg.pyramiding = 1;
+        configure_pine_strategy(cfg);
+        syminfo_mintick_ = kTick;
+        set_syminfo_metadata("backtest_fill_limits_assumption",
+                             static_cast<double>(n_ticks));
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0 && position_side_ == PositionSide::FLAT) {
+            strategy_entry("S", false, kNaN, kNaN, 1.0);
+        } else if (bar_index_ == 1 && position_side_ == PositionSide::SHORT) {
+            // Omitted trail_offset (NaN): one-shot trail limit leg.
+            strategy_exit("X", "S", kNaN, kNaN, 10.0, kNaN);
+        }
+    }
+};
+
+void test_d1_non_entry_limit_keeps_price_protection() {
+    std::printf("test_d1_non_entry_limit_keeps_price_protection (D1)\n");
+    // Short market entry on bar 0 fills at bar 1 open (100.00 - 2 ticks = 99.98).
+    // Bar 1 close submits omitted-offset trail_points = 10 -> activation 99.88,
+    // slipped level L = 99.90, resting kernel Limit at source_trigger_threshold(99.90)
+    // (~99.905 - 1 ULP) with fill_through = false.
+    // Bar 2 opens at 99.89 (1 tick inside L = 99.90). With slippage = 2, the raw
+    // slipped open is 99.91 (> L). Keeping fill_through = false (using
+    // ignore_penetration instead) preserves both protect_limit and InvalidTerms
+    // at N = 1, matching N = 0 (main); setting fill_through = true skips both
+    // and fills at 99.91.
+    const std::vector<Bar> pine_bars = {
+        mk_bar(0, 100.00, 100.05, 99.95, 100.00),
+        mk_bar(1, 100.00, 100.05, 99.95, 100.00),
+        mk_bar(2,  99.89,  99.95, 99.85,  99.90),
+        mk_bar(3, 100.00, 100.05, 99.95, 100.00),
+    };
+    OmittedOffsetTrailExitProbe n0(0);
+    n0.run(pine_bars.data(), static_cast<int>(pine_bars.size()));
+    OmittedOffsetTrailExitProbe n1(1);
+    n1.run(pine_bars.data(), static_cast<int>(pine_bars.size()));
+    CHECK(n0.last_run_status() == 0);
+    CHECK(n1.last_run_status() == 0);
+    CHECK(n0.trade_count() == 0);
+    CHECK(near(n0.live_position_size(), -1.0));
+    CHECK(n1.trade_count() == n0.trade_count());
+    CHECK(near(n1.live_position_size(), n0.live_position_size()));
+
+    // Bare kernel companion: N = 1, slippage = 2, buy limit at L = 99.90 with
+    // ignore_penetration = true (fill_through = false), bar 1 opens 1 tick
+    // inside L at 99.89. protect_limit caps 99.89 + 0.02 = 99.91 to L = 99.90;
+    // fill_through = true removes that cap and books 99.91 (L + 1 tick).
+    const std::vector<Bar> bare_bars = {
+        away_bar(0, 101.00),
+        mk_bar(1, 99.89, 99.95, 99.85, 99.90),
+    };
+    {
+        BareLimitHost capped;
+        capped.units_ = 1.0;
+        capped.limit_ = 99.90;
+        capped.fill_through_ = false;
+        capped.ignore_penetration_ = true;
+        CHECK(capped.configure_native(make_bare_spec("d1-bare-capped", 1u, 2u)).status
+              == NativeSetupStatus::Applied);
+        capped.run(bare_bars.data(), static_cast<int>(bare_bars.size()));
+        CHECK(capped.native_state().kind == NativeLifecycleKind::Completed);
+        const auto pos = capped.physical_position();
+        CHECK(pos.lot_count == 1u);
+        CHECK(near(pos.signed_units, 1.0));
+        CHECK(near(pos.average_price, 99.90));
+    }
+    {
+        BareLimitHost uncapped;
+        uncapped.units_ = 1.0;
+        uncapped.limit_ = 99.90;
+        uncapped.fill_through_ = true;
+        uncapped.ignore_penetration_ = false;
+        CHECK(uncapped.configure_native(make_bare_spec("d1-bare-uncapped", 1u, 2u)).status
+              == NativeSetupStatus::Applied);
+        uncapped.run(bare_bars.data(), static_cast<int>(bare_bars.size()));
+        CHECK(uncapped.native_state().kind == NativeLifecycleKind::Completed);
+        const auto pos = uncapped.physical_position();
+        CHECK(pos.lot_count == 1u);
+        CHECK(near(pos.signed_units, 1.0));
+        CHECK(near(pos.average_price, 99.91));
+    }
+}
 #endif
 
 }  // namespace
@@ -975,6 +1235,8 @@ int main() {
     test_f5_intrabar_active_matrix();
     test_negative_and_nonfinite_assumption_clamped();
     test_checked_overflow_at_positive_n();
+    test_boundary_open_at_exact_limit();
+    test_d1_non_entry_limit_keeps_price_protection();
 #endif
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
