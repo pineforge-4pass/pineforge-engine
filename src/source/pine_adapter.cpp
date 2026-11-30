@@ -31619,6 +31619,9 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         bool is_long = false;
         double own_units = 0.0;
         double transaction_units = 0.0;
+        std::size_t call_order_index = 0;
+        double projected_before = 0.0;
+        double held_opposite = 0.0;
     };
     std::vector<Candidate> candidates;
     std::uint64_t min_queue = std::numeric_limits<std::uint64_t>::max();
@@ -31689,7 +31692,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
             first_cand_is_long = row.is_long;
         }
         candidates.push_back({handle, queue, row.command_sequence, row.source_sequence,
-                              row.is_long, own_units, 0.0});
+                              row.is_long, own_units, 0.0, 0U, 0.0, 0.0});
     }
     if (long_count == 0 || short_count == 0) return;
     const bool turn_called_before_reopen = book_start != 0.0
@@ -31760,10 +31763,14 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
                       return left.source_sequence < right.source_sequence;
                   return left.handle.incarnation < right.handle.incarnation;
               });
-    for (auto& candidate : candidates) {
+    for (std::size_t idx = 0; idx < candidates.size(); ++idx) {
+        auto& candidate = candidates[idx];
+        candidate.call_order_index = idx;
+        candidate.projected_before = projected;
         const bool opposite = projected != 0.0
             && ((projected > 0.0) != candidate.is_long);
         const double held_opposite = opposite ? std::abs(projected) : 0.0;
+        candidate.held_opposite = held_opposite;
         candidate.transaction_units = candidate.own_units + held_opposite;
         if (!finite_positive(candidate.transaction_units)) return;
         projected = opposite
@@ -31775,6 +31782,56 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
                      [](const Candidate& left, const Candidate& right) {
                          return left.is_long && !right.is_long;
                      });
+
+    bool noop_firing = true;
+    for (std::size_t idx = 0; idx < candidates.size(); ++idx) {
+        const auto& cand = candidates[idx];
+        if (cand.call_order_index != idx) {
+            noop_firing = false;
+            break;
+        }
+        const auto* live_def = definition_of(cand.handle);
+        if (!live_def) {
+            noop_firing = false;
+            break;
+        }
+        const double p_k = cand.projected_before;
+        const double held_k = cand.held_opposite;
+        const double signed_tx = cand.is_long ? cand.transaction_units : -cand.transaction_units;
+        const double signed_own = cand.is_long ? cand.own_units : -cand.own_units;
+        const auto& intent = live_def->request.intent;
+        if (const auto* transact = std::get_if<native_order::Transact>(&intent)) {
+            if (!(std::abs(transact->signed_units - signed_tx) <= internal::kQtyEpsilon)) {
+                noop_firing = false;
+                break;
+            }
+        } else if (const auto* reverse_to = std::get_if<native_order::ReverseTo>(&intent)) {
+            if (!(std::abs(reverse_to->signed_units - signed_own) <= internal::kQtyEpsilon
+                  && (held_k > 0.0 || std::abs(p_k) <= internal::kQtyEpsilon))) {
+                noop_firing = false;
+                break;
+            }
+        } else if (const auto* host_sized = std::get_if<native_order::HostSized>(&intent)) {
+            const auto expected_side = cand.is_long
+                ? native_order::Side::Long : native_order::Side::Short;
+            const auto snap_it = placement_.find(cand.handle.incarnation);
+            if (!(host_sized->kind == native_order::HostSizedKind::Open
+                  && host_sized->side.has_value()
+                  && *host_sized->side == expected_side
+                  && closes.empty()
+                  && config_.default_qty_type == static_cast<int>(QtyType::FIXED)
+                  && snap_it != placement_.end()
+                  && !std::isfinite(snap_it->second.requested_qty))) {
+                noop_firing = false;
+                break;
+            }
+        } else {
+            noop_firing = false;
+            break;
+        }
+    }
+    // No-op firing: the long entry is already first and each request already trades its units; rewrite nothing.
+    if (noop_firing) return;
 
     native_order::ReplaceOptions in_place;
     in_place.keep_handle = true;
