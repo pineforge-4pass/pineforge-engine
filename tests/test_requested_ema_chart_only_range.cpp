@@ -28,6 +28,13 @@
 //       ta.ema(close, 3) on a 15-minute chart fed by 5-minute bars with
 //       series_origin_ms equal to the first bar warms up as na first (unlike
 //       security_chart_only_range, which keeps the first-value seed)
+//   R7  finer request whose first bucket opened before the range start under
+//       series_origin_ms alone: a "10" request inside ta.ema(close, 3) on a
+//       15-minute 24x7 UTC chart fed by 5-minute bars starting at 00:15 UTC
+//       with series_origin_ms equal to that first chart bar cuts the 00:10
+//       bucket and warms up from the 00:20 bucket (unlike
+//       security_chart_only_range, which keeps the 00:10 bucket and seeds
+//       from its close)
 //
 // Invented bars. Every bar of one requested bar carries one price, so the
 // requested close is that price.
@@ -443,20 +450,24 @@ void test_origin_matches_chart_only_key() {
 // R6. A finer "5" request inside ta.ema(close, 3) on a 15-minute chart fed by
 // 5-minute bars (chart-only, no request feed) with series_origin_ms equal to
 // the first bar:
-//   - set_syminfo_metadata (src/source/pine_strategy_host.cpp:1592-1596) turns
-//     on security_range_start_na_warmup_ and sets security_range_start_ms_ to
-//     the origin;
-//   - security_input_precedes_range_start (src/source/pine_security_eval.cpp:648-663,
-//     701; runtime cursor at src/source/pine_strategy_host.cpp:2631-2632) cuts
-//     input bars whose requested bucket opened before the origin (here every
-//     5-minute bar opens at or after the origin, so none are cut);
-//   - security_ema_na_warmup (src/source/pine_security_eval.cpp:2309) returns
-//     true for every request evaluator under security_range_start_na_warmup_,
-//     finer requests included, so ta.ema(close, 3) over 64, 96, 32, 80, 48
-//     reads na, na, 64, 72, 60;
-//   - by contrast, security_chart_only_range (src/source/pine_security_eval.cpp:2318-2329)
-//     warms only chart-timeframe-or-coarser evaluators (300 < 900 -> false), so
-//     the same bars keep the first-value seed: 64, 80, 56, 68, 58.
+//   - PineStrategyHost::set_syminfo_metadata (src/source/pine_strategy_host.cpp)
+//     turns on security_range_start_na_warmup_ and sets
+//     security_range_start_ms_ to the origin;
+//   - PineStrategyHost::security_input_precedes_range_start
+//     (src/source/pine_security_eval.cpp; runtime cursor in
+//     PineRuntimeSecurityCursor::feed in src/source/pine_strategy_host.cpp)
+//     cuts input bars whose requested bucket opened before the origin (here
+//     every 5-minute bar opens at or after the origin, so none are cut);
+//   - PineStrategyHost::security_ema_na_warmup
+//     (src/source/pine_security_eval.cpp) returns true for every request
+//     evaluator under security_range_start_na_warmup_, finer requests
+//     included, so ta.ema(close, 3) over 64, 96, 32, 80, 48 reads na, na, 64,
+//     72, 60;
+//   - by contrast, the security_chart_only_range branch in
+//     PineStrategyHost::security_ema_na_warmup
+//     (src/source/pine_security_eval.cpp) warms only chart-timeframe-or-coarser
+//     evaluators (300 < 900 -> false), so the same bars keep the first-value
+//     seed: 64, 80, 56, 68, 58.
 void test_origin_finer_request_warms_up() {
     const char* row = "R6 origin finer request";
     const int before = failures;
@@ -479,6 +490,89 @@ void test_origin_finer_request_warms_up() {
     check_series(by_origin, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
     check_series(by_key, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
     std::printf("test_origin_finer_request_warms_up: %s\n",
+                failures > before ? "FAIL" : "ok");
+}
+
+// R7. A finer "10" request inside ta.ema(close, 3) on a 15-minute 24x7 UTC
+// chart fed by 5-minute bars (chart-only, no request feed), starting at
+// Mon 2025-06-02 00:15 UTC with series_origin_ms equal to that first chart
+// bar:
+//   - the first 15-minute chart bar opens at 00:15 UTC, which lies inside the
+//     10-minute UTC bucket that opened at 00:10 UTC (before 00:15 UTC);
+//   - PineStrategyHost::security_input_precedes_range_start
+//     (src/source/pine_security_eval.cpp) cuts every input bar whose
+//     requested bucket opened before security_range_start_ms_ (pinned in
+//     tests/test_security_range_start_bucket_gating.cpp:299-325 and
+//     tests/test_security_range_start_bucket_gating.cpp:331-355), so the
+//     00:15 UTC bar carrying 40 is left out and the first completed "10"
+//     bucket opens at 00:20 UTC with close 64;
+//   - PineStrategyHost::security_ema_na_warmup
+//     (src/source/pine_security_eval.cpp) warms the kept series (64, 96, 32,
+//     80, 48) as na, na, 64, 72, 60;
+//   - by contrast, security_chart_only_range leaves the 00:10 bucket in place
+//     and keeps the first-value seed over 40, 64, 96, 32, 80, 48:
+//     40, 52, 74, 53, 66.5, 57.25.
+void test_origin_finer_request_cuts_first_bucket() {
+    const char* row = "R7 origin finer request bucket cut";
+    const int before = failures;
+    const std::int64_t first = utc_ms(2025, 6, 2, 0, 15);
+    // 12 five-minute bars (four complete 15-minute chart bars: 00:15 .. 01:00):
+    //   00:15           -> 00:10 bucket (straddles 00:15 origin), price 40
+    //   00:20, 00:25    -> 00:20 bucket, price 64
+    //   00:30, 00:35    -> 00:30 bucket, price 96
+    //   00:40, 00:45    -> 00:40 bucket, price 32
+    //   00:50, 00:55    -> 00:50 bucket, price 80
+    //   01:00, 01:05    -> 01:00 bucket, price 48
+    //   01:10           -> 01:10 bucket (incomplete, 1 of 2 bars), price 112
+    const double bucket_price[12] = {
+        40.0,
+        64.0, 64.0,
+        96.0, 96.0,
+        32.0, 32.0,
+        80.0, 80.0,
+        48.0, 48.0,
+        112.0,
+    };
+    std::vector<Bar> bars;
+    bars.reserve(12);
+    for (int i = 0; i < 12; ++i) {
+        const double px = bucket_price[i];
+        bars.push_back(Bar{px, px, px, px, 1.0, first + i * 5 * kMinute});
+    }
+    RequestHost by_origin("10", 3);
+    RequestHost by_key("10", 3);
+    expect_success(
+        run_chart_only(by_origin, bars, kCrypto,
+                       {{"series_origin_ms", static_cast<double>(bars.front().timestamp)}},
+                       "15", "5"),
+        row);
+    expect_success(
+        run_chart_only(by_key, bars, kCrypto, {{kRangeKey, 1.0}}, "15", "5"),
+        row);
+
+    CHECK(by_origin.opens.size() == 5u, row,
+          "five whole 10-minute buckets complete after the cut first bucket");
+    for (std::size_t i = 0; i < 5u && i < by_origin.opens.size(); ++i) {
+        const std::int64_t want_open = first + (5 + static_cast<std::int64_t>(i) * 10) * kMinute;
+        CHECK(by_origin.opens[i] == want_open, row,
+              "first completed bucket opens at 00:20 UTC, then every 10 minutes");
+    }
+    check_series(by_origin, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
+    for (const double close : by_origin.closes) {
+        CHECK(!same_value(close, 40.0), row,
+              "cut bucket close 40 is absent from completed requested closes");
+    }
+    for (const double partial : by_origin.partial_closes) {
+        CHECK(!same_value(partial, 40.0), row,
+              "cut bucket close 40 is absent from partial requested closes");
+    }
+
+    const double want_key_close[6] = {40.0, 64.0, 96.0, 32.0, 80.0, 48.0};
+    const double want_key_ema[6] = {40.0, 52.0, 74.0, 53.0, 66.5, 57.25};
+    CHECK(by_key.closes.size() == 6u, row,
+          "without series_origin_ms the straddling 00:10 bucket also completes");
+    check_series(by_key, row, want_key_close, want_key_ema, 6, kFirstValue);
+    std::printf("test_origin_finer_request_cuts_first_bucket: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
@@ -597,6 +691,7 @@ int main() {
     test_round_the_clock_daily_request_warms_up();
     test_origin_matches_chart_only_key();
     test_origin_finer_request_warms_up();
+    test_origin_finer_request_cuts_first_bucket();
     test_undeclared_run_keeps_first_value_seed();
     test_request_feed_ignores_key();
     test_finer_request_unmoved();

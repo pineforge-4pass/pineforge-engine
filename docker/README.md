@@ -646,12 +646,12 @@ for both runners to agree.
   bar that a TradingView export records (`rangeProvenance.returnedRange.from`
   or `range.returned.from` in its `metrics.json`) as `series_origin_ms`. When
   the loaded chart feed starts on that bar and no auxiliary or native request
-  feed is attached, it writes no `security_range_start_na_warmup`, so the run
-  gets the warmup the origin enables, as any caller that declares its origin
-  does. Otherwise it follows the origin with `security_range_start_na_warmup`
-  set to `0`. A probe's own `chart_ema_na_warmup`,
-  `security_range_start_na_warmup` or `series_origin_ms` wins, and the loaded
-  feed is left as it is.
+  feed or pinned request data (`PINEFORGE_REQUESTS_ROOT`) is attached, it
+  writes no `security_range_start_na_warmup`, so the run gets the warmup the
+  origin enables, as any caller that declares its origin does. Otherwise it
+  follows the origin with `security_range_start_na_warmup` set to `0`. A
+  probe's own `chart_ema_na_warmup`, `security_range_start_na_warmup` or
+  `series_origin_ms` wins, and the loaded feed is left as it is.
 - A flat origin declaration echoes `{"series_origin_ms": <v>}` in
   `applied_runtime.syminfo` and `fingerprint.provenance.runtime`. Once the
   first fed chart bar is known, it also carries `series_origin_first_bar_ms`
