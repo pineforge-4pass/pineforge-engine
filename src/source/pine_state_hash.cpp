@@ -941,6 +941,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.s("pineforge-cancelled-close-exit-bar/v1");
         f.i(cancelled_close_exit_bar_);
     }
+    if (non_pooc_close_cancel_pending_) {
+        f.s("pineforge-non-pooc-close-cancel-pending/v1");
+        f.b(non_pooc_close_cancel_pending_);
+    }
 }
 
 void source::PineExecutionAdapter::fold_admission_events() const {

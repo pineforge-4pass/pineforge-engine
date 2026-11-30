@@ -2924,6 +2924,7 @@ void PineExecutionAdapter::reset_for_run() {
     coof_first_open_ = false;
     coof_open_stop_next_waypoint_ = false;
     coof_fill_forced_ = false;
+    non_pooc_close_cancel_pending_ = false;
     coof_market_entry_recalc_incarnation_ = 0;
     coof_market_entry_recalc_fill_seq_ = 0;
     coof_current_fill_seq_ = 0;
@@ -5129,10 +5130,14 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
         || (coof_recalc_active_ && coof_context_.is_terminal_sub_bar);
     snapshot.projection_coof_mid_bar = snapshot.projection_coof_mid_bar
         || (coof_recalc_active_ && !coof_context_.is_terminal_sub_bar);
-    snapshot.projection_tv_carry_qty = opening
-        ? std::max(0.0, std::abs(physical.signed_units)
-                           - pending_same_bar_close_qty_)
-        : std::abs(physical.signed_units);
+    if (!(!config_.process_orders_on_close && !config_.calc_on_order_fills
+          && opening && snapshot.pooc_old_exit_cancel_flip
+          && finite_positive(snapshot.projection_tv_carry_qty))) {
+        snapshot.projection_tv_carry_qty = opening
+            ? std::max(0.0, std::abs(physical.signed_units)
+                               - pending_same_bar_close_qty_)
+            : std::abs(physical.signed_units);
+    }
     snapshot.projection_default_stop_equity = snapshot.sizing.equity;
     snapshot.projection_default_stop_signal_close = snapshot.sizing.mark;
     snapshot.projection_explicit_equity = std::isfinite(snapshot.requested_qty)
@@ -9266,6 +9271,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     if (entry_cancel_flip) {
         cancelled_close_exit_bar_ = source_point->decision.coordinate.interval_index;
     }
+    if (non_pooc_close_cancel_pending_ && entry_cancel_flip
+        && !config_.process_orders_on_close && !config_.calc_on_order_fills
+        && !priced && !close_all_precedes && !entry_percent_of_equity
+        && !open_lots_include_raw_order()) {
+        snapshot.pooc_old_exit_cancel_flip = true;
+        snapshot.projection_tv_carry_qty = std::abs(current);
+    }
     if (!config_.close_entries_rule_any && source_point && current != 0.0
         && ((current > 0.0) != is_long) && !finite_positive(stop_price)
         && !(bar_magnifier_ && config_.calc_on_order_fills)
@@ -11930,6 +11942,7 @@ void PineExecutionAdapter::close_all() {
         whole_lot_qty_close_side_ = 0;
         whole_lot_qty_close_entry_seq_ = 0;
         cancelled_close_exit_bar_ = -1;
+        non_pooc_close_cancel_pending_ = false;
         close_all_pending_script_bar_ = point->decision.script_bar_open_ms;
     }
     if (config_.calc_on_order_fills) {
@@ -17111,6 +17124,11 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
                         }
                     }
                 }
+            } else if (!has_opp && !config_.process_orders_on_close
+                       && !config_.calc_on_order_fills && !cancelled.empty()
+                       && closed_lot_exit_cancelled_this_bar(
+                           script_bar, point->decision.coordinate.interval_index, held, &id)) {
+                non_pooc_close_cancel_pending_ = true;
             }
         }
     }
@@ -17156,6 +17174,7 @@ void PineExecutionAdapter::cancel_all() {
     whole_lot_qty_close_side_ = 0;
     whole_lot_qty_close_entry_seq_ = 0;
     cancelled_close_exit_bar_ = -1;
+    non_pooc_close_cancel_pending_ = false;
     if (config_.process_orders_on_close) {
         // strategy.cancel_all() withdraws queued POOC strategy.close() orders
         // too (#1132).
@@ -18941,6 +18960,29 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         result.shape = native_order::OpeningShape::Transact;
         return result;
     }
+    // With process_orders_on_close and calc_on_order_fills both off, a
+    // same-bar close(held id); cancel(that lot's exit); opposite market entry
+    // transacts its own units plus the position held before that close.
+    const bool non_pooc_close_cancel_flip = !config_.process_orders_on_close
+        && !config_.calc_on_order_fills
+        && !config_.close_entries_rule_any
+        && opposite_at_fill
+        && source.family == PineOrderFamily::Entry && source.reverse_to
+        && source.projection_after_close
+        && source.pooc_old_exit_cancel_flip && !source.affordability_close_only
+        && !finite_positive(source.exit_levels.stop)
+        && !finite_positive(source.exit_levels.limit)
+        && source.projection_position_side
+            != static_cast<std::int32_t>(PositionSide::FLAT)
+        && ((source.projection_position_side
+                == static_cast<std::int32_t>(PositionSide::LONG)) != source.is_long)
+        && finite_positive(source.projection_tv_carry_qty)
+        && result.units && finite_positive(*result.units);
+    if (non_pooc_close_cancel_flip) {
+        result.units = *result.units + source.projection_tv_carry_qty;
+        result.shape = native_order::OpeningShape::Transact;
+        return result;
+    }
     if (const auto shape = opposite_opening_shape(source, facts.target.incarnation,
             facts.position.signed_units, std::holds_alternative<native_order::Market>(trigger),
             source.projection_position_side, source.projection_after_close,
@@ -19013,7 +19055,8 @@ bool PineExecutionAdapter::open_lots_include_raw_order() const {
 }
 
 bool PineExecutionAdapter::closed_lot_exit_cancelled_this_bar(
-        std::int64_t script_bar, int bar_index, double held) const {
+        std::int64_t script_bar, int bar_index, double held,
+        const SourceId* cancelled_id) const {
     if (held == 0.0 || close_margin_cancelled_bar_ == script_bar) return false;
     const auto is_partial_closed_id = [&](const SourceId& closed_id) {
         if (closed_id.empty()) return false;
@@ -19072,6 +19115,7 @@ bool PineExecutionAdapter::closed_lot_exit_cancelled_this_bar(
             || row.family == PineOrderFamily::ExitStop
             || row.family == PineOrderFamily::ExitTrail;
         if (!exit_leg || row.from_entry.empty()) return false;
+        if (cancelled_id && row.source_id != *cancelled_id) return false;
         const auto& last = row.legs.last_action();
         return last && last->cause.bar == bar_index
             && std::holds_alternative<exit_legs::Cancel>(last->operation)
@@ -31678,6 +31722,7 @@ bool PineExecutionAdapter::same_point_two_leg_book(
 // same_point_pair_scope() to the configurations lane W6B-ENG-PAIRS measured.
 void PineExecutionAdapter::order_same_point_entries() {
     if (!config_.calc_on_order_fills) whole_lot_qty_close_side_ = 0;
+    non_pooc_close_cancel_pending_ = false;
     if (!has_live_family(PineOrderFamily::Entry) || !host_ || live_handles_.size() < 2 || !same_point_pair_scope()) return;
     auto& host = require_host();
     if (detail::run_position(host).signed_units != 0.0) return;

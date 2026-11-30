@@ -3051,6 +3051,7 @@ private:
     // own price. It sits in the padding before the
     // next 8-byte member, so the class layout does not move.
     bool coof_fill_forced_ = false;
+    bool non_pooc_close_cancel_pending_ = false;
     std::uint64_t coof_market_entry_recalc_incarnation_ = 0;
     std::uint64_t coof_market_entry_recalc_fill_seq_ = 0;
     std::uint64_t coof_current_fill_seq_ = 0;
@@ -3555,7 +3556,8 @@ private:
     void finish_retirement_phases();
     bool open_lots_include_raw_order() const;
     bool closed_lot_exit_cancelled_this_bar(std::int64_t script_bar, int bar_index,
-                                            double held) const;
+                                            double held,
+                                            const SourceId* cancelled_id = nullptr) const;
     bool another_child_fills_on_leg(const PlacementSnapshot&, const native_order::ExecutionAppliedEvent&,
                                     const NativeDecisionContext&, bool closing_long) const;
     // Whether a default percent-of-equity long stop entry that fills at the

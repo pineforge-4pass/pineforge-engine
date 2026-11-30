@@ -357,11 +357,16 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {"", "", false, lot_qty, false},
             {turn, "__close__", true, lot_qty},
         };
+    case Shape::NextOpenCancelFlag:
+        return {
+            {first, "__close__" + first, c.lot_is_long, lot_qty},
+            {second, turn, c.lot_is_long, lot_qty},
+            {turn, "__close__", !c.lot_is_long, 2.0 * lot_qty},
+        };
     case Shape::CloseEntriesRuleAny:
     case Shape::MagnifierCoofCloseAndReverse:
     case Shape::SecondLotByOrder:
     case Shape::PoocAndCoofRecalc:
-    case Shape::NextOpenCancelFlag:
     case Shape::NextOpenCancelBeforeClose:
     case Shape::PoocCancelFlagPyr2:
     case Shape::RestedLimitTurn:
@@ -552,10 +557,12 @@ int main() {
          Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, true, 0.0},
         {"nr-pooc-coof-recalc-m", "pooc-and-coof-recalc-short-to-long-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, false, 0.0},
-        {"nr-cancel-flag", "next-open-cancel-flag-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, true, 0.0},
-        {"nr-cancel-flag-m", "next-open-cancel-flag-short-to-long-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, false, 0.0},
+        // TradingView reading: with the bracket cancelled after the close, the turn is sized against the book before the close
+        {"nr-cancel-flag", "next-open-cancel-flag-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, true, -2.0},
+        {"nr-cancel-flag-m", "next-open-cancel-flag-short-to-long-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, false, 2.0},
+        // scope pin: not read by TradingView; kept as today
         {"nr-close-all", "close-all-reopen-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::CloseAllReopen, true, 0.0},
         {"nr-close-all-m", "close-all-reopen-short-to-long-not-read-keeps-main",
