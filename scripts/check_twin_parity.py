@@ -77,6 +77,16 @@ class ParityError(ValueError):
     """Committed parity evidence is absent or inconsistent."""
 
 
+class MissingLocalIncludeError(ParityError):
+    """A quoted same-directory include names a file that is not present."""
+
+    def __init__(self, source: str, include_name: str, missing_path: str) -> None:
+        self.source = source
+        self.include_name = include_name
+        self.missing_path = missing_path
+        super().__init__(f"missing local include in {source}: {include_name}")
+
+
 @dataclass(frozen=True)
 class AssertionLiteral:
     path: str
@@ -254,7 +264,10 @@ def _resolve_local_include(
         return None
     if not target.is_file():
         source = includer or str(resolved_base)
-        raise ParityError(f"missing local include in {source}: {include_name}")
+        missing_path = (
+            str(Path(includer).parent / target.name) if includer else str(target)
+        )
+        raise MissingLocalIncludeError(source, include_name, missing_path)
     return target
 
 
@@ -440,6 +453,17 @@ def private_fixture_rows(root: Path) -> frozenset[str]:
                      if line.strip() and not line.startswith("//"))
 
 
+def _has_pinned_private_row(rows: frozenset[str], name: str) -> bool:
+    return name in rows or any(
+        re.fullmatch(re.escape(name) + r"_l4\w*", row) for row in rows)
+
+
+def has_pinned_private_row(root: Path, name: str) -> bool:
+    """Whether a family's base name or a <name>_l4* twin row is pinned."""
+    rows = private_fixture_rows(root)
+    return bool(rows) and _has_pinned_private_row(rows, name)
+
+
 def removed_private_test(root: Path, name: str) -> str:
     """The removed, pinned source this family reads; '' when nothing is removed.
 
@@ -468,7 +492,7 @@ def removed_private_test(root: Path, name: str) -> str:
         twin_rows = sorted(row for row in rows
                            if re.fullmatch(re.escape(name) + r"_l4\w*", row))
         return "tests/" + twin_rows[0] + ".cpp" if twin_rows else ""
-    if name in rows or any(re.fullmatch(re.escape(name) + r"_l4\w*", row) for row in rows):
+    if _has_pinned_private_row(rows, name):
         return "tests/" + base
     return ""
 
@@ -507,6 +531,15 @@ def _assertion_digest(assertions: list[AssertionLiteral]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _skip_or_fail_private(
+    name: str, missing: str, skipped_private: list[tuple[str, str]]
+) -> None:
+    if private_fixtures_overlay():
+        raise ParityError(f"NOT COMPARED: family {name} requires {missing}; "
+                          f"absent with private-fixtures at {fixture_revision()}")
+    skipped_private.append((name, missing))
+
+
 def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
                     ledger: Path = LEDGER, base_manifest: Path = BASE_MANIFEST,
                     base_reader: Callable[[str], str] | None = None,
@@ -533,22 +566,25 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
     for name in selected:
         removed = removed_private_test(root, name)
         if removed:
-            if private_fixtures_overlay():
-                raise ParityError(f"NOT COMPARED: family {name} requires {removed}; "
-                                  f"absent with private-fixtures at {fixture_revision()}")
-            skipped_private.append((name, removed))
+            _skip_or_fail_private(name, removed, skipped_private)
             continue
         base_path = "tests/" + name + ".cpp"
-        if base_reader is not None:
-            # base_reader resolves includes in the current tree's tests/, not the recorded commit's.
-            base = extract_assertions(base_reader(name), base_path, root=root)
-        else:
-            if manifest is None or name not in manifest:
-                raise ParityError("base manifest lacks " + name)
-            base = manifest[name]
-        twin = find_twin(root / "tests", name)
-        twin_path = "tests/" + twin.name
-        twin_assertions = extract_assertions(twin.read_text(), twin_path, root=root)
+        try:
+            if base_reader is not None:
+                # base_reader resolves includes in the current tree's tests/, not the recorded commit's.
+                base = extract_assertions(base_reader(name), base_path, root=root)
+            else:
+                if manifest is None or name not in manifest:
+                    raise ParityError("base manifest lacks " + name)
+                base = manifest[name]
+            twin = find_twin(root / "tests", name)
+            twin_path = "tests/" + twin.name
+            twin_assertions = extract_assertions(twin.read_text(), twin_path, root=root)
+        except MissingLocalIncludeError as error:
+            if not has_pinned_private_row(root, name):
+                raise
+            _skip_or_fail_private(name, error.missing_path, skipped_private)
+            continue
         if name in RESTORED_CLONE_TWINS:
             if len(twin_assertions) < MIN_RESTORED_ASSERTIONS:
                 raise ParityError(
