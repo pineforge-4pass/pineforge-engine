@@ -31414,6 +31414,72 @@ void PineExecutionAdapter::order_same_point_entries() {
     }
 }
 
+// Engine #1146: restrict the long-before-short same-cycle opposite market-entry
+// reorder and call-order sizing to the TradingView read shape; one line per
+// term so each excluded configuration stays on engine main's path.
+bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
+        [[maybe_unused]] const NativePhysicalPosition& base_pos,
+        [[maybe_unused]] int cycle_bar,
+        [[maybe_unused]] std::int64_t cycle_open_ms,
+        [[maybe_unused]] bool candidates_unit_qty,
+        [[maybe_unused]] const std::vector<NativeWorkingRequest>& live_requests) const {
+    [[maybe_unused]] const auto has_live_oca = [&]() {
+        for (const auto& lh : live_handles_) {
+            const auto entry_it = placement_.find(lh.incarnation);
+            if (entry_it != placement_.end()
+                && (!entry_it->second.oca_name.empty() || entry_it->second.oca_type != 0)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    [[maybe_unused]] const auto has_non_read_bar_request = [&]() {
+        for (const auto& lh : live_handles_) {
+            const auto entry_it = placement_.find(lh.incarnation);
+            if (entry_it == placement_.end()) continue;
+            const auto& snap_ref = entry_it->second;
+            if (snap_ref.projection_created_bar != cycle_bar
+                || snap_ref.placement_script_open_ms != cycle_open_ms) {
+                continue;
+            }
+            if (snap_ref.family == PineOrderFamily::Close
+                || snap_ref.family == PineOrderFamily::CloseAll) {
+                continue;
+            }
+            if (snap_ref.family != PineOrderFamily::Entry) return true;
+            if (finite_positive(snap_ref.exit_levels.limit)
+                || finite_positive(snap_ref.exit_levels.stop)
+                || finite_positive(snap_ref.exit_levels.trail_points)
+                || finite_positive(snap_ref.exit_levels.trail_price)
+                || finite_positive(snap_ref.exit_levels.trail_offset)) {
+                return true;
+            }
+            const auto req_it = std::find_if(
+                live_requests.begin(), live_requests.end(),
+                [&](const NativeWorkingRequest& req) {
+                    return req.definition->handle == lh;
+                });
+            if (req_it == live_requests.end()
+                || !std::holds_alternative<native_order::Market>(
+                    req_it->definition->request.trigger)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!config_.process_orders_on_close) return false;
+    if (bar_magnifier_) return false;
+    if (config_.pyramiding != 1 && config_.pyramiding != 3) return false;
+    if (config_.commission_value != 0.0) return false;
+    if (config_.slippage != 0) return false;
+    if (!candidates_unit_qty) return false;
+    if (has_live_family(PineOrderFamily::ExitLimit) || has_live_family(PineOrderFamily::ExitStop) || has_live_family(PineOrderFamily::ExitTrail)) return false;
+    if (has_live_oca()) return false;
+    if (has_non_read_bar_request()) return false;
+    if (base_pos.lot_count != 1U || std::abs(base_pos.signed_units) != 1.0) return false;
+    return true;
+}
+
 // Engine #1146: among market entry requests that fill in the same fill cycle
 // on opposite sides, fill long before short while keeping script call order
 // within each side, sizing each transaction in call order against the book
@@ -31422,9 +31488,9 @@ void PineExecutionAdapter::order_same_point_entries() {
 void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
     if (config_.calc_on_order_fills || coof_recalc_active_ || config_.pyramiding == 0) return;
     auto& host = require_host();
-    const double book_start = detail::run_position(host).signed_units;
+    const NativePhysicalPosition physical_start = detail::run_position(host);
+    const double book_start = physical_start.signed_units;
     if (!std::isfinite(book_start)) return;
-    if (!config_.process_orders_on_close && book_start == 0.0) return;
     const auto point = detail::callback_point(host);
     if (!point) return;
     const int bar = projection_bar_index(point->decision);
@@ -31451,6 +31517,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
     std::uint64_t min_queue = std::numeric_limits<std::uint64_t>::max();
     std::size_t long_count = 0;
     std::size_t short_count = 0;
+    bool candidates_unit_qty = true;
 
     for (const auto& handle : live_handles_) {
         const auto found = placement_.find(handle.incarnation);
@@ -31490,6 +31557,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
             return;
         }
         if (!finite_positive(own_units)) return;
+        if (own_units != 1.0) candidates_unit_qty = false;
         const std::uint64_t queue = live->priority != 0
             ? live->priority : live->handle.incarnation;
         min_queue = std::min(min_queue, queue);
@@ -31499,6 +31567,8 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
                               row.is_long, own_units, 0.0});
     }
     if (long_count == 0 || short_count == 0) return;
+    if (!same_cycle_opposite_market_read_shape(
+            physical_start, bar, script_open_ms, candidates_unit_qty, working)) return;
 
     struct PrecedingClose {
         std::uint64_t queue = 0;

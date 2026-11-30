@@ -52,21 +52,30 @@ struct Row {
     double expected_pos;
     std::size_t expected_lots;
     std::vector<ExpectedTrade> expected_trades;
+    bool process_orders_on_close = true;
+    bool bar_magnifier = false;
+    double commission_value = 0.0;
+    int slippage = 0;
+    double base_qty = 1.0;
+    double entry_qty = 1.0;
+    bool with_exit_on_base = false;
+    bool with_oca_order = false;
+    bool with_bar2_order_limit = false;
 };
 
 class Host final : public source::PineStrategyHost {
 public:
     explicit Host(const Row& r) : r_(r) {
         source::PineStrategyConfig cfg;
-        cfg.process_orders_on_close = true;
+        cfg.process_orders_on_close = r.process_orders_on_close;
         cfg.calc_on_order_fills = false;
         cfg.initial_capital = 100000.0;
         cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
         cfg.default_qty_value = 1.0;
         cfg.pyramiding = r.pyramiding;
         cfg.commission_type = static_cast<int>(r.commission_type);
-        cfg.commission_value = 0.0;
-        cfg.slippage = 0;
+        cfg.commission_value = r.commission_value;
+        cfg.slippage = r.slippage;
         cfg.margin_long = 100.0;
         cfg.margin_short = 100.0;
         configure_pine_strategy(cfg);
@@ -114,16 +123,34 @@ public:
             return;
         }
         if (i == 0) {
-            strategy_entry(tag + "-base", lot_long, kNaN, kNaN, 1.0);
+            if (r_.base_qty > 0.0) {
+                strategy_entry(tag + "-base", lot_long, kNaN, kNaN, r_.base_qty);
+            }
+        } else if (i == 1) {
+            if (r_.with_exit_on_base) {
+                strategy_exit(tag + "-exit", tag + "-base", 50.0, 500.0);
+            }
+            if (r_.with_oca_order) {
+                strategy_entry(tag + "-oca", true, 50.0, kNaN, 1.0, {}, tag + "-grp", 1);
+            }
         } else if (i == 2) {
             pos_before = live_position_size();
             if (r_.with_close) strategy_close(tag + "-base");
+            const std::string reopen_id = r_.base_qty == 0.0
+                ? (lot_long ? tag + "-long" : tag + "-short")
+                : (tag + "-reopen");
+            const std::string turn_id = r_.base_qty == 0.0
+                ? (opp_long ? tag + "-long" : tag + "-short")
+                : (tag + "-turn");
             if (r_.turn_first) {
-                strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
-                strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, 1.0);
+                strategy_entry(turn_id, opp_long, kNaN, kNaN, r_.entry_qty);
+                strategy_entry(reopen_id, lot_long, kNaN, kNaN, r_.entry_qty);
             } else {
-                strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, 1.0);
-                strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                strategy_entry(reopen_id, lot_long, kNaN, kNaN, r_.entry_qty);
+                strategy_entry(turn_id, opp_long, kNaN, kNaN, r_.entry_qty);
+            }
+            if (r_.with_bar2_order_limit) {
+                strategy_order(tag + "-ord", true, 1.0, 50.0, kNaN);
             }
         } else if (i == 3) {
             pos_after = live_position_size();
@@ -153,10 +180,16 @@ int run_row(const Row& r) {
         bars.push_back({p, p + 0.5, p - 0.5, p, 1000.0, kStart + i * kStep});
     }
     Host host(r);
-    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
+    if (r.bar_magnifier) {
+        host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", true, 4,
+                 MagnifierDistribution::ENDPOINTS);
+    } else {
+        host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
+    }
 
     const double expected_before = r.kind == RowKind::MarketPair
-        ? (r.lot_is_long ? 1.0 : -1.0) : 0.0;
+        ? (r.base_qty > 0.0 ? (r.lot_is_long ? r.base_qty : -r.base_qty) : 0.0)
+        : 0.0;
     if (!host.last_error().empty() || !near(host.pos_before, expected_before)
         || std::isnan(host.pos_after) || std::isnan(host.pos_final)) {
         std::fprintf(
@@ -500,6 +533,253 @@ int main() {
             {
                 {"bs-short", "bs-long", false, 1.0},
             },
+        },
+        // BOUNDARY (not read; kept as today): (a) process_orders_on_close off.
+        {
+            "boundary_a_pooc_off",
+            "ba",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"ba-base", "ba-turn", false, 1.0},
+                {"ba-reopen", "ba-turn", false, 1.0},
+                {"ba-turn", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/false,
+        },
+        // BOUNDARY (not read; kept as today): (b) bar magnifier on.
+        {
+            "boundary_b_magnifier_on",
+            "bb",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"bb-base", "bb-turn", false, 1.0},
+                {"bb-reopen", "bb-turn", false, 1.0},
+                {"bb-turn", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/true,
+        },
+        // BOUNDARY (not read; kept as today): (c) pyramiding 2.
+        {
+            "boundary_c_pyramiding_2",
+            "bc",
+            RowKind::MarketPair,
+            2,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"bc-base", "bc-turn", false, 1.0},
+                {"bc-reopen", "bc-turn", false, 1.0},
+                {"bc-turn", "__close__", true, 1.0},
+            },
+        },
+        // BOUNDARY (not read; kept as today): (d) commission_value 0.25.
+        {
+            "boundary_d_commission_nonzero",
+            "bd",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"bd-base", "bd-turn", false, 1.0},
+                {"bd-reopen", "bd-turn", false, 1.0},
+                {"bd-turn", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.25,
+        },
+        // BOUNDARY (not read; kept as today): (e) slippage 1.
+        {
+            "boundary_e_slippage_nonzero",
+            "be",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"be-base", "be-turn", false, 1.0},
+                {"be-reopen", "be-turn", false, 1.0},
+                {"be-turn", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/1,
+        },
+        // BOUNDARY (not read; kept as today): (f) candidate quantity 2.
+        {
+            "boundary_f_qty_2",
+            "bf",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            2.0,
+            1U,
+            {
+                {"bf-base", "bf-turn", false, 1.0},
+                {"bf-reopen", "bf-turn", false, 2.0},
+                {"bf-turn", "__close__", true, 2.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/1.0,
+            /*entry_qty=*/2.0,
+        },
+        // BOUNDARY (not read; kept as today): (g) live strategy.exit leg on the base.
+        {
+            "boundary_g_live_exit_leg",
+            "bg",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"bg-base", "bg-turn", false, 1.0},
+                {"bg-reopen", "bg-turn", false, 1.0},
+                {"bg-turn", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/1.0,
+            /*entry_qty=*/1.0,
+            /*with_exit_on_base=*/true,
+        },
+        // BOUNDARY (not read; kept as today): (h) live OCA order on the book.
+        {
+            "boundary_h_live_oca_order",
+            "bh",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"bh-base", "bh-turn", false, 1.0},
+                {"bh-reopen", "bh-turn", false, 1.0},
+                {"bh-turn", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/1.0,
+            /*entry_qty=*/1.0,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/true,
+        },
+        // BOUNDARY (not read; kept as today): (i) live strategy.order limit on bar 2.
+        {
+            "boundary_i_same_bar_order_limit",
+            "bi",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            1.0,
+            1U,
+            {
+                {"bi-base", "bi-turn", false, 1.0},
+                {"bi-reopen", "bi-turn", false, 1.0},
+                {"bi-turn", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/1.0,
+            /*entry_qty=*/1.0,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/true,
+        },
+        // BOUNDARY (not read; kept as today): (j-flat) flat book before bar 2.
+        {
+            "boundary_j_flat_book",
+            "bjf",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            false,
+            false,
+            false,
+            0.0,
+            0U,
+            {
+                {"bjf-short", "bjf-long", false, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/0.0,
+            /*entry_qty=*/1.0,
+        },
+        // BOUNDARY (not read; kept as today): (j-6) long base of 6 units before bar 2.
+        {
+            "boundary_j_base_qty_6",
+            "bj6",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            false,
+            true,
+            0.0,
+            0U,
+            {
+                {"bj6-base", "bj6-turn", true, 6.0},
+                {"bj6-turn", "bj6-reopen", false, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/6.0,
+            /*entry_qty=*/1.0,
         },
     };
     int status = 0;
