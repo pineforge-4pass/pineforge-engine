@@ -2513,6 +2513,12 @@ public:
     // enforced by scripts/check_broker_state_hash_coverage.py.
     uint64_t broker_state_hash() const;
 
+    // Phase-independent digest over the ordered orders and fills only (live
+    // working orders, order/fill lifecycle history, open filled lots, and
+    // closed trades). Deliberately omits run phase, completion tag, and stream
+    // transport state so a stream and a replay over identical bars hash equal.
+    uint64_t order_fill_digest() const;
+
     // The live position's volume-weighted average entry price
     // (position_entry_price_; 0 when flat -- the engine keeps 0 there, the
     // C ABI reports NaN when flat), its cycle id (position_cycle_seq_; 0

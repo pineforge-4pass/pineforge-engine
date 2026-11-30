@@ -557,6 +557,7 @@ class Strategy {
     decltype(&strategy_stream_push_tick) tick = nullptr;
     decltype(&strategy_stream_push_bar) bar = nullptr;
     decltype(&strategy_stream_advance_time) advance = nullptr;
+    decltype(&strategy_stream_end) end = nullptr;
     decltype(&strategy_stream_order_actions_len) count = nullptr;
     decltype(&strategy_stream_order_action_get) get = nullptr;
     decltype(&strategy_stream_order_actions_clear) clear = nullptr;
@@ -604,6 +605,7 @@ class Strategy {
             tick = symbol<decltype(tick)>("strategy_stream_push_tick");
             bar = symbol<decltype(bar)>("strategy_stream_push_bar");
             advance = symbol<decltype(advance)>("strategy_stream_advance_time");
+            end = optional_symbol<decltype(end)>("strategy_stream_end");
             count = symbol<decltype(count)>("strategy_stream_order_actions_len");
             get = symbol<decltype(get)>("strategy_stream_order_action_get");
             clear = symbol<decltype(clear)>("strategy_stream_order_actions_clear");
@@ -1654,6 +1656,10 @@ int run(Config c) {
             } while (!stopped && !storage_stop);
         }
         refresh_final_report();
+        if (strategy.end && !stopped && !storage_stop
+            && !(c.max_events && processed >= c.max_events)) {
+            strategy.check(strategy.end(strategy.state, 0));
+        }
         if (stopped || storage_stop) delivery.limit_drain();
         delivery.finish(false);
     } catch (const LedgerBudgetExceeded& error) {

@@ -1421,6 +1421,11 @@ public:
     /// values between runs. C spelling:
     /// strategy_native_continuation_hash_v1.
     uint64_t native_continuation_hash() const;
+    /// Phase-independent digest over the ordered orders and fills only (no run
+    /// phase or completion tag), for comparing a stream run against a batch
+    /// replay over the same bars. The phase-folding native_continuation_hash()
+    /// above stays unchanged.
+    uint64_t native_order_fill_digest() const;
     /// The closed rows (the engine's trades_) are part of broker_state_hash(), folded
     /// once each through a running digest (pineforge-broker-state/v19). A row is final
     /// once the applied notification of the execution that booked it has returned; a

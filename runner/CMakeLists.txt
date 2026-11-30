@@ -843,3 +843,20 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:trade_text_strategy>
         ${CMAKE_CURRENT_BINARY_DIR}/trade-text)
 endif()
+
+if(PINEFORGE_BUILD_TESTS)
+    add_library(issue_1165_live_stream_end_strategy MODULE
+        ${PROJECT_SOURCE_DIR}/tests/test_issue_1165_live_stream_end_strategy.cpp)
+    target_link_libraries(issue_1165_live_stream_end_strategy PRIVATE PineForge::pineforge)
+    target_compile_options(issue_1165_live_stream_end_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+    set_target_properties(issue_1165_live_stream_end_strategy PROPERTIES PREFIX "")
+    add_executable(test_issue_1165_live_stream_end
+        ${PROJECT_SOURCE_DIR}/tests/test_issue_1165_live_stream_end.cpp)
+    target_include_directories(test_issue_1165_live_stream_end PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+    target_compile_options(test_issue_1165_live_stream_end PRIVATE -UNDEBUG -ffp-contract=off)
+    target_link_libraries(test_issue_1165_live_stream_end PRIVATE ${CMAKE_DL_LIBS})
+    add_dependencies(test_issue_1165_live_stream_end pineforge-live issue_1165_live_stream_end_strategy)
+    add_test(NAME test_issue_1165_live_stream_end COMMAND test_issue_1165_live_stream_end
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:issue_1165_live_stream_end_strategy>)
+endif()

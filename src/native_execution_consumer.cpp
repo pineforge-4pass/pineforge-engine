@@ -12466,9 +12466,12 @@ bool NativeExecutionConsumer::stream_end(BacktestEngine& engine, bool finalize_p
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
-        if (finalize_partial_input_bar) {
+        const bool seal_session_tail =
+            finalize_partial_input_bar || input_mode_ != InputMode::Unselected;
+        if ((finalize_partial_input_bar && has_forming_)
+            || (seal_session_tail && final_script_session_closed())) {
             PumpScope pump(*this);
-            if (has_forming_) {
+            if (finalize_partial_input_bar && has_forming_) {
                 auto forming_interval = native_calendar::interval_containing(
                     calendar_, input_tf_, forming_.timestamp, calendar_memo_);
                 if (forming_interval) {
@@ -12478,7 +12481,7 @@ bool NativeExecutionConsumer::stream_end(BacktestEngine& engine, bool finalize_p
                     }
                 }
             }
-            if (final_script_session_closed()) {
+            if (seal_session_tail && final_script_session_closed()) {
                 processing_input_ = true;
                 seal_script(engine, NativeCompletionKind::Confirmed);
                 processing_input_ = false;
@@ -13550,6 +13553,95 @@ uint64_t NativeStrategyHost::native_continuation_hash() const {
     // carried by the core, and this is the first reader that can throw it.
     consumer.request_core().rethrow_book_read_failure();
     return hash;
+}
+
+uint64_t NativeExecutionConsumer::order_fill_digest(const BacktestEngine& engine) const {
+    OpeningMembershipFold<StateFold> f;
+    f.run_base = requests_.identity().run_number;
+    f.s("pineforge-order-fill-digest/v1");
+
+    f.u(requests_.live().size());
+    try {
+        for (const auto& live : requests_.live()) {
+            hash_definition(f, live.definition);
+            if (f.read_failure) break;
+            hash_remaining(f, live.remaining);
+            hash_authority(f, live.authority);
+            if (f.read_failure) break;
+            hash_trigger_state(f, live.trigger_state);
+            hash_allowance(f, live.allowance);
+            hash_pending(f, live.pending);
+            f.b(live.sizing_units.has_value());
+            if (live.sizing_units) f.d(*live.sizing_units);
+            f.b(live.sizing_scope.has_value());
+            if (live.sizing_scope) f.d(*live.sizing_scope);
+            f.b(live.sizing_price.has_value());
+            if (live.sizing_price) f.d(*live.sizing_price);
+        }
+    } catch (...) {
+        f.read_failure = std::current_exception();
+    }
+    if (f.read_failure) {
+        requests_.carry_live_read_failure(std::move(f.read_failure));
+        return 0;
+    }
+
+    hash_cohorts(f, requests_);
+    f.u(cohort_receipts_.count);
+    f.u(cohort_receipts_.h);
+    f.u(requests_.last_incarnation());
+    f.u(group_receipts_.count);
+    f.u(group_receipts_.h);
+    f.u(event_records_.count);
+    f.u(event_records_.h);
+    f.u(applied_events_);
+    f.u(engine.broker_fill_event_seq_);
+
+    f.i(static_cast<int64_t>(engine.position_side_));
+    f.u(engine.pyramid_entries_.size());
+    for (const auto& lot : engine.pyramid_entries_) {
+        f.u(lot.entry_incarnation);
+        f.i(static_cast<int64_t>(lot.entry_bar_index));
+        f.i(lot.time);
+        f.d(lot.price);
+        f.d(lot.qty);
+        f.s(lot.entry_id);
+        f.s(lot.entry_comment);
+        f.d(lot.entry_commission_account);
+        f.d(lot.max_runup);
+        f.d(lot.max_drawdown);
+    }
+
+    f.u(engine.trades_.size());
+    f.u(closed_rows_digest(engine.trades_));
+    if (engine.trades_.base() == 0) {
+        for (std::size_t index = 0; index < engine.trades_.size(); ++index) {
+            const Trade trade = engine.trades_.at(index);
+            f.u(trade.entry_incarnation);
+            f.b(trade.is_long);
+            f.i(trade.entry_time);
+            f.i(trade.exit_time);
+            f.i(static_cast<int64_t>(trade.entry_bar_index));
+            f.i(static_cast<int64_t>(trade.exit_bar_index));
+            f.d(trade.entry_price);
+            f.d(trade.exit_price);
+            f.d(trade.qty);
+            f.d(trade.pnl);
+            f.d(trade.pnl_pct);
+            f.d(trade.commission);
+            f.d(trade.max_runup);
+            f.d(trade.max_drawdown);
+            f.s(trade.entry_id);
+            f.s(trade.exit_id);
+            f.s(trade.entry_comment);
+            f.s(trade.exit_comment);
+        }
+    }
+    return f.h;
+}
+
+uint64_t NativeStrategyHost::native_order_fill_digest() const {
+    return order_fill_digest();
 }
 
 void NativeStrategyHost::native_closed_rows_amended(std::size_t first_row) {
