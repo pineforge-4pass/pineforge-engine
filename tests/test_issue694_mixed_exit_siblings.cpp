@@ -112,6 +112,8 @@ struct Script {
     bool is_long = true;
     // The exit's from_entry: the entry id, or "" for an exit that names none.
     std::string from_entry = "E";
+    // Optional limit price for the entry on bar 0; NaN places a market entry.
+    double entry_limit = kNaN;
     // The exit calls made right after strategy.entry, in the calculation of
     // bar 0, in order.
     std::vector<ExitCall> with_entry;
@@ -137,7 +139,7 @@ public:
     void on_source_bar(const Bar&) override {
         const int bar = pine_bar_index();
         if (bar == 0) {
-            strategy_entry("E", script_.is_long, kNaN, kNaN, kQty);
+            strategy_entry("E", script_.is_long, script_.entry_limit, kNaN, kQty);
             for (const ExitCall& call : script_.with_entry) place(call);
         } else if (bar == 1) {
             open_size_bar1_ = open_trade_size(0);
@@ -269,10 +271,11 @@ void check_signed_sizes(const char* open_row, const char* closed_row, const Scri
 }
 
 Script script_of(bool is_long, const std::string& from_entry, std::vector<ExitCall> with_entry,
-                 std::vector<ExitCall> after_fill = {}) {
+                 std::vector<ExitCall> after_fill = {}, double entry_limit = kNaN) {
     Script script;
     script.is_long = is_long;
     script.from_entry = from_entry;
+    script.entry_limit = entry_limit;
     script.with_entry = std::move(with_entry);
     script.after_fill = std::move(after_fill);
     return script;
@@ -599,6 +602,21 @@ int main() {
     check_exit("prearm-rearm.short.nearer-tick-stop-on-fill-bar", "red-on-base",
                script_of(false, "E", {exit_call(kNaN, 120.0, kNaN, 200.0)}), fill_bar_rise,
                fill_price(fill_bar_rise) + 200.0 * kTick, 1);
+    check_exit("prearm-rearm.long.nearer-tick-limit", "red-on-base",
+               script_of(true, "E", {exit_call(110.0, kNaN, 200.0, kNaN)}), rising,
+               std::min(110.0, fill_price(rising) + 200.0 * kTick), 2);
+    // Same-bar staged limit parent: engine main keeps the given stop (94)
+    // beside loss = 200 instead of moving it to the nearer tick level (97).
+    const std::vector<Bar> staged_limit_bars = {
+        bar_at(0, 100.0, 100.5, 99.5, 100.0),
+        bar_at(1,  99.0,  99.5, 98.5,  99.0),
+        bar_at(2,  99.0,  99.5, 96.0,  98.0),
+        bar_at(3,  98.0,  98.5, 93.0,  95.0),
+        bar_at(4,  95.0,  95.5, 94.5,  95.0),
+    };
+    check_exit("prearm-rearm.staged-limit-parent.priced-stop-kept", "control",
+               script_of(true, "E", {exit_call(kNaN, 94.0, kNaN, 200.0)}, {}, 99.0),
+               staged_limit_bars, 94.0, 3);
 
     // ---- Boundary row for a staged limit-entry parent ---------------------
     check_staged_limit_parent_boundary();
