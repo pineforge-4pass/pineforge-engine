@@ -3412,6 +3412,11 @@ private:
     // After a source evaluation, queue this bar's marketable
     // flat entries in TradingView's order at their shared fill point.
     void order_same_point_entries();
+    void order_same_cycle_opposite_market_entries();
+    bool same_cycle_opposite_market_read_shape(
+        const NativePhysicalPosition& base_pos, int cycle_bar,
+        std::int64_t cycle_open_ms, bool candidates_unit_qty,
+        const std::vector<NativeWorkingRequest>& live_requests) const;
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
     // The configurations those flat-pair rules cover,
     // and whether a pair's opposite member fills next at the same price.
