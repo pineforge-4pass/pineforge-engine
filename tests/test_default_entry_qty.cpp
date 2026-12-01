@@ -319,6 +319,7 @@ void check_tick_rounding_queries() {
     // - Half-tick 1204.395 rounds to 1204.40 -> 10000 / 1204.40 = 8.302889... -> 8.3028.
     // - Off-tick 1204.391 rounds to nearest 1204.39 -> 10000 / 1204.39 = 8.302958... -> 8.3029
     //   (rounding up to 1204.40 would give 8.3028).
+    // - Off-tick 1204.396 rounds up to 1204.40 -> 8.3028 (unrounded, 10000 / 1204.396 = 8.302917... -> 8.3029).
     // - On-tick 1204.40 stays 1204.40 -> 8.3028.
     // - Negative -1204.395 rounds its magnitude 1204.395 to 1204.40 -> -8.3028.
     // - Fixed sizing ignores the price argument.
@@ -333,6 +334,7 @@ void check_tick_rounding_queries() {
     const Row rows[] = {
         {"cash_half_tick_1204_395", QtyType::CASH, 100000.0, 10000.0, 1204.395, 8.3028},
         {"cash_off_tick_not_half_1204_391", QtyType::CASH, 100000.0, 10000.0, 1204.391, 8.3029},
+        {"cash_off_tick_rounds_up_1204_396", QtyType::CASH, 100000.0, 10000.0, 1204.396, 8.3028},
         {"cash_on_tick_control_1204_40", QtyType::CASH, 100000.0, 10000.0, 1204.40, 8.3028},
         {"percent_half_tick_1204_395", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.395, 8.3028},
         {"percent_off_tick_not_half_1204_391", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.391, 8.3029},
