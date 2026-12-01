@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_issue_1161_native_spec_legacy_size)
+pineforge_add_unit_test(test_issue_1161_native_spec_legacy_size)
