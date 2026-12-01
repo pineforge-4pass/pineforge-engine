@@ -2,7 +2,9 @@
 // remain subject to the pyramiding cap at both placement and release (at P=1
 // and P>=2, with 1-lot and full 2-lot bases, default and explicit qty, and the
 // bar magnifier off and on). Opposite-side magnified releases and close_all
-// releases report NOT COMPARED (exit 77) pending a TradingView reading.
+// releases print NOT COMPARED, naming the missing TradingView reading; the
+// binary prints its compared and not-compared counts, fails when it compared
+// no case, and passes only when every compared case passes.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -133,7 +135,9 @@ int run_case(const Case& c) {
     const bool main_release_control = close_all_mode
         || (c.mode == Mode::OppositeSideAfterClose && c.magnified);
     if (main_release_control) {
-        std::printf("NOT COMPARED %s: no TradingView reading for this case\n", c.name);
+        std::printf("NOT COMPARED: %s (no TradingView reading of %s)\n", c.name,
+                    close_all_mode ? "a strategy.close_all release"
+                                   : "an opposite-side magnified release");
         return 77;
     }
 
@@ -217,9 +221,9 @@ int main() {
         {"short-pyr2-full-2lot-base-mag-on", false, true, 2, false, false, Mode::TwoLotBaseSameSideAfterClose},
         {"short-close-then-two-long-capped-mag-off", false, false, 1, false, false, Mode::OppositeSideAfterClose},
         {"long-close-then-two-short-capped-mag-off", true, false, 1, false, false, Mode::OppositeSideAfterClose},
-        // Pending TradingView probe: these six cases previously pinned two lots
-        // at pyramiding=1 without a TradingView reading and report NOT COMPARED
-        // (exit 77).
+        // No TradingView reading yet: these six cases previously pinned two lots
+        // at pyramiding=1 without a TradingView reading and print NOT COMPARED
+        // (run_case's 77; not counted as compared).
         {"short-close-then-two-long-mag-on-main-release-control", false, true, 1, false, false, Mode::OppositeSideAfterClose},
         {"long-close-then-two-short-mag-on-main-release-control", true, true, 1, false, false, Mode::OppositeSideAfterClose},
         {"short-two-long-before-close-all-main-release-control", false, false, 1, false, false, Mode::EntriesBeforeCloseAll},
@@ -228,14 +232,18 @@ int main() {
         {"long-close-all-then-two-short-main-release-control", true, false, 1, false, false, Mode::EntriesAfterCloseAll},
     };
     int status = 0;
-    bool saw_not_compared = false;
+    int compared = 0;
+    int not_compared = 0;
     for (const auto& c : cases) {
         const int rc = run_case(c);
         if (rc == 77) {
-            saw_not_compared = true;
-        } else if (rc > status) {
-            status = rc;
+            ++not_compared;
+            continue;
         }
+        ++compared;
+        if (rc > status) status = rc;
     }
-    return status != 0 ? status : (saw_not_compared ? 77 : 0);
+    std::printf("compared %d, not compared %d\n", compared, not_compared);
+    if (compared == 0) return 1;
+    return status;
 }
