@@ -322,16 +322,6 @@ struct Trail {
 };
 using Trigger = std::variant<Market, Limit, Stop, StopLimit, Trail>;
 
-// Internal matching inputs for a run. The borrowed context must outlive
-// matching. The selector is a read-only query on an accepted request; its
-// answer is folded for each live stop-limit. The defaults retain ordinary
-// open and stop-limit matching.
-struct LimitPenetrationPolicy {
-    bool require_at_open = false;
-    const void* context = nullptr;
-    bool (*for_activated_stop)(const void*, const RequestHandle&) noexcept = nullptr;
-};
-
 /// How a materialized anchored level is snapped onto the run's price tick
 /// ladder (NativeRunSpec::price_tick). Raw keeps `fill + offset` exactly,
 /// which is the established behaviour. HalfUp is the nearest tick with ties
@@ -1855,6 +1845,16 @@ struct TailWindowStats {
 };
 
 enum class TailWindowKind { successor_roots, receipts, chain_segments };
+
+// Internal matching inputs for a run. The borrowed context must outlive
+// matching. The selector is a read-only query on an accepted request; its
+// answer is folded for each live stop-limit. The defaults retain ordinary
+// open and stop-limit matching.
+struct LimitPenetrationPolicy {
+    bool require_at_open = false;
+    const void* context = nullptr;
+    bool (*for_activated_stop)(const void*, const RequestHandle&) noexcept = nullptr;
+};
 
 class WorkingRequestCore {
 public:
