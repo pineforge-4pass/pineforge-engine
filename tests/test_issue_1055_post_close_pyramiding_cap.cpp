@@ -2,12 +2,13 @@
 // remain subject to the pyramiding cap at both placement and release (at P=1
 // and P>=2, with 1-lot and full 2-lot bases, default and explicit qty, and the
 // bar magnifier off and on). Opposite-side magnified releases and close_all
-// releases print NOT COMPARED, naming the missing TradingView reading; the
+// releases print NOT COMPARED with TradingView's reading on #1055 (one lot); the
 // binary prints its compared and not-compared counts, fails when it compared
 // no case, and passes only when every compared case passes.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -135,9 +136,17 @@ int run_case(const Case& c) {
     const bool main_release_control = close_all_mode
         || (c.mode == Mode::OppositeSideAfterClose && c.magnified);
     if (main_release_control) {
-        std::printf("NOT COMPARED: %s (no TradingView reading of %s)\n", c.name,
-                    close_all_mode ? "a strategy.close_all release"
-                                   : "an opposite-side magnified release");
+        // TradingView's reading on #1055 opens one other-side lot in these cases;
+        // the pins move in a follow-up. Print the engine's outcome, unasserted.
+        if (std::isnan(host.after_pos)) {
+            std::printf("NOT COMPARED: %s (TradingView reading on #1055: one other-side lot; "
+                        "the pins move in a follow-up) engine value unavailable\n",
+                        c.name);
+        } else {
+            std::printf("NOT COMPARED: %s (TradingView reading on #1055: one other-side lot; "
+                        "the pins move in a follow-up) engine after_pos=%g trades=%zu\n",
+                        c.name, host.after_pos, host.closed_trade_count());
+        }
         return 77;
     }
 
@@ -221,9 +230,9 @@ int main() {
         {"short-pyr2-full-2lot-base-mag-on", false, true, 2, false, false, Mode::TwoLotBaseSameSideAfterClose},
         {"short-close-then-two-long-capped-mag-off", false, false, 1, false, false, Mode::OppositeSideAfterClose},
         {"long-close-then-two-short-capped-mag-off", true, false, 1, false, false, Mode::OppositeSideAfterClose},
-        // No TradingView reading yet: these six cases previously pinned two lots
-        // at pyramiding=1 without a TradingView reading and print NOT COMPARED
-        // (run_case's 77; not counted as compared).
+        // TradingView's reading on #1055 (one other-side lot) is not pinned yet:
+        // these six cases previously pinned two lots at pyramiding=1 and print
+        // NOT COMPARED (run_case's 77; not counted as compared).
         {"short-close-then-two-long-mag-on-main-release-control", false, true, 1, false, false, Mode::OppositeSideAfterClose},
         {"long-close-then-two-short-mag-on-main-release-control", true, true, 1, false, false, Mode::OppositeSideAfterClose},
         {"short-two-long-before-close-all-main-release-control", false, false, 1, false, false, Mode::EntriesBeforeCloseAll},
