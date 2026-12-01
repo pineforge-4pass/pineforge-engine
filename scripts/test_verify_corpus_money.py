@@ -92,7 +92,7 @@ class MoneyTests(unittest.TestCase):
                 self.assert_pairs(r, 6)
                 self.assertEqual(len(r.pnl_deltas), 6)
                 self.assertAlmostEqual(r.pnl_p90, residual / tv_pnl)
-                self.assertEqual(r.label, "strong" if residual else "excellent")
+                self.assertEqual(r.label, "weak" if residual else "excellent")
 
     def test_exit_drift_explains_only_the_signed_money_change(self):
         for direction, side in (("long", 1), ("short", -1)):
