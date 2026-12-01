@@ -1458,7 +1458,10 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
         self.assertFalse(result.qty_ok)
         expected = [{"pair_index": 1, "tv_qty": 1.0, "eng_qty": 3.0}]
         self.assertEqual(result.qty_mismatches, expected)
-        self.assertEqual(result.report_row()["qty_mismatches"], expected)
+        row = result.report_row()
+        self.assertFalse(row["qty_ok"])
+        self.assertEqual(row["qty_mismatch_count"], 1)
+        self.assertEqual(row["qty_mismatches"], expected)
         self.assertIn("pair 1 (tv=1, eng=3)", result.notes)
         output = StringIO()
         with redirect_stdout(output):
@@ -1487,10 +1490,18 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
 
         self.assertEqual(result.label, "weak")
         self.assertFalse(result.qty_ok)
-        self.assertEqual(
-            result.qty_mismatches,
-            [{"pair_index": 1, "tv_qty": 1.0, "eng_qty": 3.0}],
-        )
+        expected = [{"pair_index": 1, "tv_qty": 1.0, "eng_qty": 3.0}]
+        self.assertEqual(result.qty_mismatches, expected)
+        row = result.report_row()
+        self.assertFalse(row["qty_ok"])
+        self.assertEqual(row["qty_mismatch_count"], 1)
+        self.assertEqual(row["qty_mismatches"], expected)
+        self.assertIn("pair 1 (tv=1, eng=3)", result.notes)
+        output = StringIO()
+        with redirect_stdout(output):
+            _print_verification(result)
+        self.assertIn("Qty mismatches:", output.getvalue())
+        self.assertIn("pair 1 (tv=1, eng=3)", output.getvalue())
 
     def test_equal_quantities_keep_excellent_tier(self) -> None:
         t0 = self.BASE
@@ -1568,6 +1579,39 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
 
         self.assertEqual(result.label, "excellent")
         self.assertEqual(result.count_abs_delta, 0)
+
+    def test_zero_quantity_mismatches_leave_output_unchanged(self) -> None:
+        t0 = self.BASE
+        t1 = self.BASE + 86400
+        t2 = self.BASE + 2 * 86400
+        rows = [
+            trade(1, t0, 40.0, t0 + 3600, 44.0, qty=4.0, pnl=16.0),
+            trade(2, t1, 52.0, t1 + 3600, 56.0, qty=3.0, pnl=12.0),
+            trade(3, t2, 64.0, t2 + 3600, 68.0, qty=5.0, pnl=20.0),
+        ]
+
+        result = self.grade(rows, list(rows))
+
+        self.assertEqual(result.label, "excellent")
+        row = result.report_row()
+        present_qty_keys = [
+            key
+            for key in ("qty_ok", "qty_mismatch_count", "qty_mismatches")
+            if key in row
+        ]
+        self.assertEqual(present_qty_keys, [])
+        output = StringIO()
+        with redirect_stdout(output):
+            _print_verification(result)
+        qty_lines = [
+            line
+            for line in output.getvalue().splitlines()
+            if "Qty mismatches" in line
+        ]
+        self.assertEqual(qty_lines, [])
+        self.assertNotIn("qty mismatches", result.notes)
+        self.assertNotIn("qty_ok=", repr(result))
+        self.assertNotIn("qty_mismatches=", repr(result))
 
 
 if __name__ == "__main__":
