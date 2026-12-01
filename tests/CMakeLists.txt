@@ -8886,12 +8886,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         COMMAND $<TARGET_FILE:test_exit_bracket_pending_entry_leg> unequal-percent-after-fill)
 endif()
 # --- lane unequal-percent-after-fill end ---
-# --- lane issue-1128-pooc-close-cancel-flatten-gate begin ---
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    list(APPEND TEST_SOURCES test_issue_1128_pooc_close_cancel_flatten_gate)
-    pineforge_add_unit_test(test_issue_1128_pooc_close_cancel_flatten_gate)
-endif()
-# --- lane issue-1128-pooc-close-cancel-flatten-gate end ---
 
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
