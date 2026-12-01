@@ -20,9 +20,16 @@ def checked(command):
     return json.loads(result.stdout)
 
 
+# Expectation corrected (#1161): run() in runner/main.cpp names the N = 0 default on stderr for a library that
+# cannot report backtest_fill_limits_assumption. It is a notice, not a refusal.
+FILL_LIMITS_NOTICE = ("pineforge-live: notice: compiled strategy cannot report backtest_fill_limits_assumption; "
+                      "taking backtest_fill_limits_assumption as 0")
+
+
 def require_refusal(result, prefix):
     errors = [line for line in result.stderr.splitlines()
-              if line.startswith("pineforge-live: ") and not line.startswith("pineforge-live: warning: ")]
+              if line.startswith("pineforge-live: ") and not line.startswith("pineforge-live: warning: ")
+              and line != FILL_LIMITS_NOTICE]
     assert result.returncode == 1 and len(errors) == 1 and errors[0].startswith(prefix), result.stderr
 
 

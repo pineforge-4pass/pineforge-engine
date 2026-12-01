@@ -1160,6 +1160,9 @@ PF_API const char* pf_version_string(void) {
 
 static_assert(sizeof(pf_native_run_spec_v1) >= sizeof(uint32_t) + sizeof(const char*),
               "pf_native_run_spec_v1 must carry struct_size and string pointers");
+static_assert(offsetof(pf_native_run_spec_v1, limit_fill_penetration_ticks)
+                  == offsetof(pf_native_run_spec_v1, max_open_lots) + sizeof(uint64_t),
+              "pf_native_run_spec_v1::limit_fill_penetration_ticks must be appended immediately after max_open_lots");
 
 PF_API int strategy_execution_contract(pf_strategy_t s) {
     try {
@@ -1188,7 +1191,11 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
         if (!host) return -1;
         pineforge::clear_native_c_host_refusal_error(engine);
         if (!spec) return -1;
-        if (spec->struct_size != sizeof(pf_native_run_spec_v1)) return -1;
+        constexpr uint32_t kV1LegacySize =
+            static_cast<uint32_t>(offsetof(pf_native_run_spec_v1, limit_fill_penetration_ticks));
+        constexpr uint32_t kV1CurrentSize =
+            static_cast<uint32_t>(sizeof(pf_native_run_spec_v1));
+        if (spec->struct_size != kV1LegacySize && spec->struct_size != kV1CurrentSize) return -1;
         if (pineforge::native_c_host_in_postrun_hook_frame(engine)) return -1;
         /* A reentrant configure must be refused at the C layer. The C++
          * configure contract would latch a Running host Failed, changing the
@@ -1239,6 +1246,9 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
         if (spec->optional_mask & 2u) cpp.max_abs_units = spec->max_abs_units;
         if (spec->optional_mask & 4u) cpp.initial_margin_fraction = spec->initial_margin_fraction;
         if (spec->optional_mask & 8u) cpp.max_open_lots = spec->max_open_lots;
+        if (spec->struct_size >= kV1CurrentSize) {
+            cpp.limit_fill_penetration_ticks = spec->limit_fill_penetration_ticks;
+        }
         // V19-B: the v1 base specification predates the retention word, so its
         // caller keeps the record it was published with (every event, readable
         // after the run); pf_native_run_spec_ext_v1's retention tail chooses.

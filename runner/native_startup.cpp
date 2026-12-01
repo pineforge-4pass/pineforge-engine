@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "native_startup.hpp"
+#include "capabilities.hpp"
 #include "transport.hpp"
 
 #include <pineforge/bar.hpp>
@@ -297,7 +298,8 @@ NativeConfigValues parse_native_config(const std::string& text) {
     only_fields(execution, {"initial_capital", "point_value", "account_fx", "price_tick",
                             "slippage_ticks", "fee_kind", "fee_value", "quantity_grid",
                             "close_execution", "max_abs_units", "max_open_lots",
-                            "allowed_open_directions", "initial_margin_fraction"});
+                            "allowed_open_directions", "initial_margin_fraction",
+                            "limit_fill_penetration_ticks"});
     NativeConfigValues n;
     n.present = true;
     n.session_key = require_text(run, "session_key");
@@ -321,6 +323,7 @@ NativeConfigValues parse_native_config(const std::string& text) {
     n.slippage_ticks = execution.at("slippage_ticks").integer<std::uint32_t>();
     if (n.slippage_ticks > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
         throw std::runtime_error("native spec slippage_ticks exceeds native integer range");
+    (void)parse_native_limit_fill_penetration(execution);
     auto fee = require_text(execution, "fee_kind");
     if (fee == "Percent")
         n.fee_kind = 0;

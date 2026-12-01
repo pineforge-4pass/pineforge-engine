@@ -496,7 +496,13 @@ typedef enum pf_native_spec_optional_e {
  *  extended path validates before configuring: #strategy_configure_native_ext_v1
  *  keeps the handle Unconfigured on a validation refusal, and
  *  #strategy_configure_native_ext_result_v1 additionally writes the exact
- *  #pf_native_spec_error_t / #pf_native_spec_field_t pair. */
+ *  #pf_native_spec_error_t / #pf_native_spec_field_t pair.
+ *
+ *  Append-only `struct_size` versioning (within PINEFORGE_VERSION_MAJOR):
+ *  callers set `struct_size = sizeof(pf_native_run_spec_v1)`. Callers compiled
+ *  against the pre-penetration prefix (ending at `max_open_lots`) pass that
+ *  smaller `struct_size` and default `limit_fill_penetration_ticks` to 0;
+ *  any other `struct_size` is refused. */
 typedef struct pf_native_run_spec_v1 {
     uint32_t struct_size;
     const char *session_key; uint64_t run_number;
@@ -508,6 +514,7 @@ typedef struct pf_native_run_spec_v1 {
     uint32_t optional_mask, close_execution, allowed_open_directions;
     double quantity_grid, max_abs_units, initial_margin_fraction;
     uint64_t max_open_lots;
+    uint32_t limit_fill_penetration_ticks;
 } pf_native_run_spec_v1;
 
 /** Apply a native v1 specification. Returns 0 on success, -1 on failure.
