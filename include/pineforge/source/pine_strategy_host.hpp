@@ -1370,6 +1370,11 @@ private:
     // per-state feed cursor.
     bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts) const;
     bool security_ema_na_warmup(const SecurityEvalState& state) const;  // seeding of a requested ta.ema
+    // The kernel's own step asks this for each completed bar of a site it
+    // steps itself (a kernel-routed same-symbol site). The answer is the rule
+    // of this host's own drives (security_ema_na_warmup), so a requested
+    // ta.ema seeds the same way whoever steps its site.
+    SecurityEvalAmbient security_eval_ambient(const SecurityEvalState& state) const override;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // True when the auxiliary request.security feed holds a bar in
     // [from_ms, to_ms): the evidence that an HTF bucket whose nominal open
