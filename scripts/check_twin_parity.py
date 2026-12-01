@@ -29,9 +29,9 @@ LEDGER = ROOT / "tests/twin_parity_ledger.md"
 # Patched to the generated fixture bytes by the landing. Keeping these pins in
 # executable code means a ledger/inventory rewrite cannot silently redefine
 # what the guard proves.
-BASE_MANIFEST_SHA256 = "c5f437d745e4e36d05172e51a21980b01feb44d4a3f52c0216e184b6648c7092"
-INVENTORY_SHA256 = "ea85f38685a76d324a8d3eb007eabfce48ac2dc5dd0351398af8941f5f9a6707"
-LEDGER_SHA256 = "597038eb2eb8fc0adfe9a190658934572a73d0169ec039561c3986f70f2cf286"
+BASE_MANIFEST_SHA256 = "09782aaa98b74892b1bfcc304f3f815c9390f65e1b4a920929d2c1c005714994"
+INVENTORY_SHA256 = "a5c50d42d810480e49f85e37d3e3cf8f919504c7193c446a6c1e35ec28774b62"
+LEDGER_SHA256 = "dbaac0401b8e38df132a928530e4df7d03ce2abde97d9cb90250ef91790eda11"
 
 APPENDIX_HEADING = "## Appendix 5 — CHECK-parity unobservable literal ledger"
 TABLE_HEADING = "| base file:line | CHECK text | reason unobservable | covering twin row |"
@@ -41,6 +41,7 @@ RANGE_TABLE_HEADING = (
 ASSERTION_NAME = re.compile(
     r"\b((?:(?:CHECK|REQUIRE|EXPECT)(?:_[A-Za-z0-9_]+)?)|assert)\s*\(")
 DIRECTIVE = re.compile(r"^\s*#\s*define\b")
+LOCAL_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"[ \t]*\r?$', re.M)
 TABLE_ROW = re.compile(r"^\|(?P<body>.*)\|\s*$")
 COVERING_ROW = re.compile(
     r"(?P<path>tests/test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):"
@@ -74,6 +75,16 @@ MIN_RESTORED_ASSERTIONS = 5
 
 class ParityError(ValueError):
     """Committed parity evidence is absent or inconsistent."""
+
+
+class MissingLocalIncludeError(ParityError):
+    """A quoted same-directory include names a file that is not present."""
+
+    def __init__(self, source: str, include_name: str, missing_path: str) -> None:
+        self.source = source
+        self.include_name = include_name
+        self.missing_path = missing_path
+        super().__init__(f"missing local include in {source}: {include_name}")
 
 
 @dataclass(frozen=True)
@@ -226,10 +237,67 @@ def _balanced_call(text: str, start: int) -> int:
     raise ParityError("unbalanced assertion invocation")
 
 
-def extract_assertions(text: str, path: str) -> list[AssertionLiteral]:
+def _resolve_source_path(path: str, root: Path | None) -> Path | None:
+    candidate = Path(path)
+    if candidate.is_absolute():
+        return candidate.resolve() if candidate.parent.is_dir() else None
+    if root is not None:
+        rooted = root / candidate
+        return rooted.resolve() if rooted.parent.is_dir() else None
+    if candidate.is_file():
+        return candidate.resolve()
+    repo_candidate = ROOT / candidate
+    if repo_candidate.is_file():
+        return repo_candidate.resolve()
+    return None
+
+
+def _resolve_local_include(
+    base_dir: Path, include_name: str, includer: str = ""
+) -> Path | None:
+    inc_path = Path(include_name)
+    if inc_path.is_absolute():
+        return None
+    resolved_base = base_dir.resolve()
+    target = (resolved_base / inc_path).resolve()
+    if target.parent != resolved_base:
+        return None
+    if not target.is_file():
+        source = includer or str(resolved_base)
+        missing_path = (
+            str(Path(includer).parent / target.name) if includer else str(target)
+        )
+        raise MissingLocalIncludeError(source, include_name, missing_path)
+    return target
+
+
+def _extract_assertions_from(
+    text: str,
+    path: str,
+    base_dir: Path | None,
+    visited: set[Path],
+) -> list[AssertionLiteral]:
     masked = _mask_comments(text)
-    found: list[AssertionLiteral] = []
+    events: list[tuple[int, str, re.Match[str]]] = []
     for match in ASSERTION_NAME.finditer(masked):
+        events.append((match.start(), "assertion", match))
+    if base_dir is not None:
+        for match in LOCAL_INCLUDE.finditer(masked):
+            events.append((match.start(), "include", match))
+    events.sort(key=lambda item: item[0])
+
+    found: list[AssertionLiteral] = []
+    for _, kind, match in events:
+        if kind == "include" and base_dir is not None:
+            include_name = text[match.start(1):match.end(1)]
+            target = _resolve_local_include(base_dir, include_name, path)
+            if target is None or target in visited:
+                continue
+            visited.add(target)
+            include_path = str(Path(path).parent / target.name)
+            found.extend(_extract_assertions_from(
+                target.read_text(), include_path, base_dir, visited))
+            continue
         line_start = masked.rfind("\n", 0, match.start()) + 1
         if DIRECTIVE.match(masked[line_start:match.start()]):
             continue
@@ -237,6 +305,14 @@ def extract_assertions(text: str, path: str) -> list[AssertionLiteral]:
         found.append(AssertionLiteral(path, _line_of(masked, match.start()),
                                       normalize(text[match.start():end])))
     return found
+
+
+def extract_assertions(text: str, path: str, *,
+                       root: Path | None = None) -> list[AssertionLiteral]:
+    source = _resolve_source_path(path, root)
+    base_dir = source.parent if source is not None else None
+    visited: set[Path] = {source} if source is not None else set()
+    return _extract_assertions_from(text, path, base_dir, visited)
 
 
 extract_checks = extract_assertions
@@ -377,6 +453,17 @@ def private_fixture_rows(root: Path) -> frozenset[str]:
                      if line.strip() and not line.startswith("//"))
 
 
+def _has_pinned_private_row(rows: frozenset[str], name: str) -> bool:
+    return name in rows or any(
+        re.fullmatch(re.escape(name) + r"_l4\w*", row) for row in rows)
+
+
+def has_pinned_private_row(root: Path, name: str) -> bool:
+    """Whether a family's base name or a <name>_l4* twin row is pinned."""
+    rows = private_fixture_rows(root)
+    return bool(rows) and _has_pinned_private_row(rows, name)
+
+
 def removed_private_test(root: Path, name: str) -> str:
     """The removed, pinned source this family reads; '' when nothing is removed.
 
@@ -405,7 +492,7 @@ def removed_private_test(root: Path, name: str) -> str:
         twin_rows = sorted(row for row in rows
                            if re.fullmatch(re.escape(name) + r"_l4\w*", row))
         return "tests/" + twin_rows[0] + ".cpp" if twin_rows else ""
-    if name in rows or any(re.fullmatch(re.escape(name) + r"_l4\w*", row) for row in rows):
+    if _has_pinned_private_row(rows, name):
         return "tests/" + base
     return ""
 
@@ -419,8 +506,8 @@ def validate_covering_row(root: Path, row: LedgerLiteral | RangeLedgerLiteral) -
         if not path.is_file():
             raise ParityError("Appendix 5 covering twin is missing: " + match["path"])
         line = int(match["line"])
-        calls = extract_assertions(path.read_text(), match["path"])
-        if not any(call.line == line for call in calls):
+        calls = extract_assertions(path.read_text(), match["path"], root=root)
+        if not any(call.path == match["path"] and call.line == line for call in calls):
             raise ParityError("Appendix 5 covering line has no assertion: "
                               + match.group(0).strip())
 
@@ -442,6 +529,15 @@ def _body_fingerprint(path: Path) -> str:
 def _assertion_digest(assertions: list[AssertionLiteral]) -> str:
     payload = "\n".join(row.text for row in assertions) + "\n"
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _skip_or_fail_private(
+    name: str, missing: str, skipped_private: list[tuple[str, str]]
+) -> None:
+    if private_fixtures_overlay():
+        raise ParityError(f"NOT COMPARED: family {name} requires {missing}; "
+                          f"absent with private-fixtures at {fixture_revision()}")
+    skipped_private.append((name, missing))
 
 
 def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
@@ -470,21 +566,25 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
     for name in selected:
         removed = removed_private_test(root, name)
         if removed:
-            if private_fixtures_overlay():
-                raise ParityError(f"NOT COMPARED: family {name} requires {removed}; "
-                                  f"absent with private-fixtures at {fixture_revision()}")
-            skipped_private.append((name, removed))
+            _skip_or_fail_private(name, removed, skipped_private)
             continue
         base_path = "tests/" + name + ".cpp"
-        if base_reader is not None:
-            base = extract_assertions(base_reader(name), base_path)
-        else:
-            if manifest is None or name not in manifest:
-                raise ParityError("base manifest lacks " + name)
-            base = manifest[name]
-        twin = find_twin(root / "tests", name)
-        twin_path = "tests/" + twin.name
-        twin_assertions = extract_assertions(twin.read_text(), twin_path)
+        try:
+            if base_reader is not None:
+                # base_reader resolves includes in the current tree's tests/, not the recorded commit's.
+                base = extract_assertions(base_reader(name), base_path, root=root)
+            else:
+                if manifest is None or name not in manifest:
+                    raise ParityError("base manifest lacks " + name)
+                base = manifest[name]
+            twin = find_twin(root / "tests", name)
+            twin_path = "tests/" + twin.name
+            twin_assertions = extract_assertions(twin.read_text(), twin_path, root=root)
+        except MissingLocalIncludeError as error:
+            if not has_pinned_private_row(root, name):
+                raise
+            _skip_or_fail_private(name, error.missing_path, skipped_private)
+            continue
         if name in RESTORED_CLONE_TWINS:
             if len(twin_assertions) < MIN_RESTORED_ASSERTIONS:
                 raise ParityError(
@@ -520,7 +620,8 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             if number and row.first_line <= ordered_ranges[number - 1].last_line:
                 raise ParityError("Appendix 5 ranges overlap: " + row.location)
             available = [index for index in sorted(remaining)
-                         if row.first_line <= base[index].line <= row.last_line]
+                         if base[index].path == row.path
+                         and row.first_line <= base[index].line <= row.last_line]
             # A whole-owner range (pending_order_identity and two A36 helpers)
             # is unobservable by definition; consume it before facade matching
             # so coincidental shared numeric literals cannot turn it into a
@@ -571,7 +672,8 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             if key in used_ranges:
                 continue
             candidates = [index for index in sorted(remaining)
-                          if row.first_line <= base[index].line <= row.last_line]
+                          if base[index].path == row.path
+                          and row.first_line <= base[index].line <= row.last_line]
             if len(candidates) < row.count:
                 raise ParityError(
                     f"Appendix 5 range {row.location} requires {row.count} unmatched "

@@ -619,8 +619,11 @@ constexpr Pin kPins[] = {
     {"anchored/tolerant", 16074674844732067849ULL, 17818307101311643851ULL, 16691127111077318243ULL, 9ULL},
     {"risk/canonical", 6787970345605368602ULL, 12195288227410166402ULL, 8314083083443106458ULL, 4ULL},
     {"risk/tolerant", 10695848571822133801ULL, 3646571594064542412ULL, 17592057317824588303ULL, 3ULL},
-    {"ticks/canonical", 14757823880729403954ULL, 4258680971556760714ULL, 13717708224844676838ULL, 10ULL},
-    {"ticks/tolerant", 7992845295774848222ULL, 15797592512778199126ULL, 2657993891625051114ULL, 5ULL},
+    // expectation corrected (#1164): deliver_tick invokes deliver_bar_open_checks on each newly opened script bar (src/native_execution_consumer.cpp:12437, 9459), moving the fold, continuation and broker hashes.
+    {"ticks/canonical", 14076523441419440240ULL, 11493946894994551813ULL, 5031081957227292355ULL, 10ULL},
+    // expectation corrected (#1164): deliver_tick now runs the bar-open callback once per script bar
+    // (src/native_execution_consumer.cpp:12437, 9459), as a batch run does; trades 5 -> 4, the batch run's count.
+    {"ticks/tolerant", 10022493814022353016ULL, 17841473662353010083ULL, 4160769087230825790ULL, 4ULL},
     {"stream_bars/canonical", 11953185860877643017ULL, 10711069245673339558ULL, 8891908041682500906ULL, 8ULL},
     {"stream_bars/tolerant", 11934789529351532745ULL, 13544793672722675478ULL, 9748293825336591548ULL, 11ULL},
 };

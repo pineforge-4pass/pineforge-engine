@@ -155,6 +155,7 @@ public:
     bool stage_account_currency_fx_series(const std::vector<std::int64_t>& timestamps,
                                           const std::vector<double>& rates) override;
     uint64_t continuation_hash() const noexcept override;
+    uint64_t order_fill_digest(const BacktestEngine& engine) const;
 
     // Installed at run begin by an adapter that owns a chart partition.
     // Empty leaves all nominal calendar and completion paths unchanged.
@@ -1249,6 +1250,15 @@ private:
     // whole number of ticks away names (the integer-tick trailing stop). Zero with no spec.
     double ladder_tick() const;
     bool commands_allowed() const;
+    int current_decision_bar_index() const noexcept {
+        if (current_frame_) return current_frame_->point.decision.coordinate.interval_index;
+        return script_.has_data ? script_.script_index
+                                : (next_script_index_ > 0 ? next_script_index_ - 1 : 0);
+    }
+    int64_t current_decision_time_ms() const noexcept {
+        if (current_frame_) return current_frame_->point.decision.coordinate.effective_time_ms;
+        return has_floor_ ? decision_floor_ms_ : 0;
+    }
     bool timeframe_args_ok(const std::string& input_tf, const std::string& script_tf) const;
     // The label policy: the running run's cached answers inline, the spec's
     // otherwise (cache_running_policy).
@@ -1538,6 +1548,9 @@ private:
     void apply_excursion(BacktestEngine& engine, double price);
     void invoke_bar_open_callback(BacktestEngine& engine, const Bar& bar,
                                   const NativeDriverPoint& point);
+    void deliver_bar_open_checks(BacktestEngine& engine, const Bar& bar,
+                                 const NativeDriverPoint& point, double price,
+                                 bool clear_margin_path);
     // L5 calculation timing. Every calculation of the run is routed through
     // invoke_recalculation, whose BarClose reason is the script bar's own
     // calculation; the default host forwarding keeps on_native_bar exactly
@@ -1677,7 +1690,9 @@ private:
     std::optional<double> margin_call_units(
         const BacktestEngine& engine, double mark, const native_order::MatchCursor& cursor,
         NativeMarginCheckKind kind, double* out_equity, double* out_required) const;
-    void withdraw_margin_liquidation(BacktestEngine& engine);
+    void withdraw_margin_liquidation(BacktestEngine& engine,
+                                     std::int64_t decision_time_ms,
+                                     int decision_bar_index);
     // The three check points below return on their first test for a run
     // with no margin model (and the FX roll, with no staged curve), so each
     // one's guard makes that test before the call (the reused per-pump storage).
@@ -1715,6 +1730,7 @@ private:
     // which, and only a resting liquidation is retained as margin state.
     bool kernel_submit_liquidation(BacktestEngine& engine, double level, double units,
                                    std::int64_t decision_time_ms,
+                                   int decision_bar_index,
                                    native_order::RequestHandle* out_handle = nullptr,
                                    native_order::RequestOrigin origin =
                                        native_order::RequestOrigin::KernelLiquidation,
@@ -1925,6 +1941,10 @@ private:
     // Records the handle a submit or replace left live while the scope is open,
     // whatever its trigger kind; a no-op outside the scope.
     void record_activation_birth(BacktestEngine&, const native_order::RequestHandle&);
+    // Grants a kernel liquidation armed at an observed tick or carried open
+    // immediate eligibility at that same point's match.
+    void grant_bar_open_liquidation(BacktestEngine&, const native_order::RequestHandle&,
+                                    const NativeCoordinate&);
     // Drops one handle's grant; a no-op for a handle holding none.
     void revoke_activation_birth(const native_order::RequestHandle&);
     void note_committed_events(const native_order::EventRange& events) noexcept;

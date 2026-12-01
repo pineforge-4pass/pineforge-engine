@@ -9962,6 +9962,161 @@ finally:
                                  [('failed', exit_code)])
                 self.assert_named_failures(console.getvalue(), [(name, exit_code)])
 
+    def _history_guard_repo(self, *, with_main_and_commit=False):
+        """A minimal git repo holding the real abi-pin-guard and doc-reverts scripts."""
+        directory = tempfile.TemporaryDirectory(prefix='pineforge-preflight-not-compared-')
+        self.addCleanup(directory.cleanup)
+        repo = Path(directory.name) / 'repo'
+        repo.mkdir()
+        for rel, text in (
+                ('include/pineforge/pineforge.h',
+                 '#define PF_ABI_VERSION 1\n#define PF_STREAM_ENGINE_LAYOUT_VERSION 1u\n'),
+                ('src/c_abi.cpp', '/* abi pins fixture */\n'),
+                ('include/pineforge/engine.hpp', 'class BacktestEngine {};\n'),
+                ('src/native_execution_consumer.hpp', 'class NativeExecutionConsumer {};\n'),
+                ('tests/stream_engine_layout_pins.inc',
+                 'PF_STREAM_LAYOUT_STAMP(1u)\nPF_STREAM_LAYOUT_SIZE(BacktestEngine, 8)\n'),
+                ('README.md',
+                 '# Preflight fixture\n\n'
+                 'This published documentation sentence stays unchanged across the test range.\n')):
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding='utf-8')
+        (repo / 'scripts').mkdir(parents=True, exist_ok=True)
+        for script in ('scripts/check_abi_pin_guard.py', 'scripts/check_doc_reverts.py'):
+            shutil.copyfile(ROOT / script, repo / script)
+
+        def git(*args):
+            env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+            result = subprocess.run(
+                ['git', '-C', str(repo), '-c', 'user.name=Test',
+                 '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false',
+                 '-c', f'core.hooksPath={os.devnull}', '-c', 'advice.detachedHead=false', *args],
+                capture_output=True, text=True, env=env)
+            if result.returncode:
+                raise AssertionError(f'git {" ".join(args)} failed: {result.stderr}')
+            return result.stdout.strip()
+
+        git('init', '-q', '--initial-branch=main')
+        git('add', '-A')
+        git('commit', '-q', '-m', 'Seed history guard fixture (#1)')
+        base = git('rev-parse', 'HEAD')
+        if with_main_and_commit:
+            git('checkout', '-q', '-b', 'topic')
+            (repo / 'NOTES.md').write_text('Harmless change outside guarded layouts.\n',
+                                          encoding='utf-8')
+            git('add', 'NOTES.md')
+            git('commit', '-q', '-m', 'Add harmless notes file')
+        else:
+            git('checkout', '-q', '--detach')
+            git('branch', '-q', '-D', 'main')
+        return repo, base
+
+    def _run_preflight_in_repo(self, repo, commands, *, env=None):
+        output = repo.parent / f'logs-{len(list(repo.parent.iterdir()))}'
+        console = io.StringIO()
+        clean = {k: v for k, v in os.environ.items()
+                 if not k.startswith('GIT_')
+                 and k not in ('GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH',
+                               'PINEFORGE_DOC_REVERT_BASE')}
+        if env:
+            clean.update(env)
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                contextlib.redirect_stdout(console), contextlib.redirect_stderr(console):
+            code = run_checks(commands, output, source=repo)
+        return code, json.loads((output / 'preflight-summary.json').read_text()), console.getvalue()
+
+    def test_not_compared_stages_named_apart_with_reasons_and_nonzero_exit(self):
+        repo, _ = self._history_guard_repo(with_main_and_commit=False)
+        plan = {entry[0]: entry for entry in check_commands(repo)}
+        commands = [plan['abi-pin-guard'], plan['doc-reverts'], plan['doc-reverts-net']]
+        code, summary, output = self._run_preflight_in_repo(repo, commands)
+        abi_reason = ('no pull request or push event, no PINEFORGE_DOC_REVERT_BASE '
+                      'and no main ref: the range cannot be established')
+        reverts_reason = 'no commits to compare'
+        reverts_net_reason = 'base and head are the same commit'
+        expected = [
+            ('abi-pin-guard', 'not_compared', 2, abi_reason),
+            ('doc-reverts', 'not_compared', 2, reverts_reason),
+            ('doc-reverts-net', 'not_compared', 2, reverts_net_reason),
+        ]
+        self.assertEqual(code, 1, output)
+        self.assertEqual(summary['status'], 'failed')
+        self.assertEqual(summary['exitCode'], 1)
+        self.assertEqual([(s['name'], s['status'], s['exitCode'], s.get('reason'))
+                          for s in summary['stages']], expected)
+        for name, _, _, reason in expected:
+            self.assertIn(f'ci_preflight: NOT COMPARED {name}: exit 2 ({reason});', output)
+            self.assertNotRegex(output, r'\bFAIL ' + re.escape(name) + r'\b')
+        self.assertEqual(
+            output.splitlines()[-1],
+            'ci_preflight: summary: failed; 0 failed binding stage(s); '
+            f'NOT COMPARED: abi-pin-guard ({abi_reason}), '
+            f'doc-reverts ({reverts_reason}), '
+            f'doc-reverts-net ({reverts_net_reason})')
+
+    def test_true_failure_stays_under_failed_beside_not_compared_stages(self):
+        repo, _ = self._history_guard_repo(with_main_and_commit=False)
+        plan = {entry[0]: entry for entry in check_commands(repo)}
+        commands = [
+            ('doc-anchors', [sys.executable, '-c',
+                             'import sys; print("broken anchor", file=sys.stderr); sys.exit(1)']),
+            ('doc-lint', [sys.executable, '-c',
+                          'import sys; print("doc_lint: NOT COMPARED: exit 1", file=sys.stderr); '
+                          'sys.exit(1)']),
+            ('design-inventory', [sys.executable, '-c',
+                                  'import sys; print("usage error", file=sys.stderr); '
+                                  'sys.exit(2)']),
+            plan['abi-pin-guard'],
+            plan['doc-reverts'],
+        ]
+        code, summary, output = self._run_preflight_in_repo(repo, commands)
+        abi_reason = ('no pull request or push event, no PINEFORGE_DOC_REVERT_BASE '
+                      'and no main ref: the range cannot be established')
+        reverts_reason = 'no commits to compare'
+        self.assertEqual(code, 1, output)
+        self.assertEqual(summary['status'], 'failed')
+        self.assertEqual(summary['exitCode'], 1)
+        self.assertEqual([(s['name'], s['status'], s['exitCode']) for s in summary['stages']], [
+            ('doc-anchors', 'failed', 1),
+            ('doc-lint', 'failed', 1),
+            ('design-inventory', 'failed', 2),
+            ('abi-pin-guard', 'not_compared', 2),
+            ('doc-reverts', 'not_compared', 2),
+        ])
+        for name, exit_code in (('doc-anchors', 1), ('doc-lint', 1), ('design-inventory', 2)):
+            self.assertIn(f'ci_preflight: FAIL {name}: exit {exit_code};', output)
+        for name, reason in (('abi-pin-guard', abi_reason), ('doc-reverts', reverts_reason)):
+            self.assertIn(f'ci_preflight: NOT COMPARED {name}: exit 2 ({reason});', output)
+            self.assertNotRegex(output, r'\bFAIL ' + re.escape(name) + r'\b')
+        self.assertEqual(
+            output.splitlines()[-1],
+            'ci_preflight: summary: failed; 3 failed binding stage(s): '
+            'doc-anchors, doc-lint, design-inventory; '
+            f'NOT COMPARED: abi-pin-guard ({abi_reason}), '
+            f'doc-reverts ({reverts_reason})')
+
+    def test_summary_and_exit_unchanged_with_main_ref_and_base(self):
+        repo, base = self._history_guard_repo(with_main_and_commit=True)
+        plan = {entry[0]: entry for entry in check_commands(repo)}
+        commands = [plan['abi-pin-guard'], plan['doc-reverts'], plan['doc-reverts-net']]
+        for label, env in (('main-ref', {}), ('main-ref-and-base', {'PINEFORGE_DOC_REVERT_BASE': base})):
+            with self.subTest(case=label):
+                code, summary, output = self._run_preflight_in_repo(repo, commands, env=env)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(summary['status'], 'passed')
+                self.assertEqual(summary['exitCode'], 0)
+                self.assertEqual([(s['name'], s['status'], s['exitCode'])
+                                  for s in summary['stages']], [
+                    ('abi-pin-guard', 'passed', 0),
+                    ('doc-reverts', 'passed', 0),
+                    ('doc-reverts-net', 'passed', 0),
+                ])
+                self.assertEqual(output.splitlines()[-1],
+                                 'ci_preflight: summary: passed; 0 failed binding stage(s)')
+                self.assertNotIn('NOT COMPARED', output)
+                self.assertNotRegex(output, r'\bFAIL\b')
+
     def test_empty_check_plan_cannot_pass(self):
         code, summary, _ = self.run_preflight([])
         self.assertEqual(code, 1)
@@ -14070,7 +14225,7 @@ class AbiPinGuardStage(unittest.TestCase):
     # pf_equity_point_t is also what BacktestEngine stores its equity curve in.
     POINT_FIELD = '    double  open_profit;   /**< Mark-to-market open P&L at bar close. */\n'
     ENGINE_MEMBER = '    double position_qty_ = 0.0;\n'
-    NOT_COMPARED = (1, 'failed', 2)
+    NOT_COMPARED = (1, 'not_compared', 2)
     _area = None
     _seed = None
 

@@ -191,7 +191,7 @@ that does not advertise v1 capabilities.
 
 The handle retains the supplied FX for reuse. The broker-state hash
 distinguishes a supplied scalar from the default and, when the broker leaves
-FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:130`),
+FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:140`),
 includes the mode and the retained scalar and curve.
 
 The setter adds no C struct and changes neither existing C layouts nor the
@@ -524,6 +524,13 @@ After 1.14.0, the live layout stamp advances from 5 to 6 because the consumer
 stores each strategy's series-length TA lookback setting. Rebuild modules that
 declare an older nonzero stamp with the matching engine headers. The public
 C ABI remains 5.
+
+The stamp then advances from 6 to 7 because `NativeRunSpec` adds
+`limit_fill_penetration_ticks` and `Limit` adds `ignore_penetration`, and from
+7 to 8 because `RejectedEvent`, `ReplaceRejectedEvent` and `CancelledEvent`
+carry the decision bar index and time. Modules declaring an older nonzero
+stamp must be rebuilt against the matching engine headers. The public C ABI
+remains 5.
 
 Recompile C++ objects that embed a series-length TA adapter or
 `ta::PercentileWindow` as well: the adapters now store the captured cap, and

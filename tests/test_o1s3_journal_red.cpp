@@ -231,11 +231,13 @@ struct Wire {
     VALUE(no::TermsResolvedInput, x.price_kind, x.shared_cursor_collision, x.raw_price,
           x.default_resolved_price, x.terms)
     VALUE(no::AcceptedEvent, x.ordinal, x.definition, x.surface)
-    VALUE(no::RejectedEvent, x.ordinal, x.request, x.reason, x.surface)
+    VALUE(no::RejectedEvent, x.ordinal, x.request, x.reason, x.surface,
+          x.decision_bar_index, x.decision_time_ms)
     VALUE(no::ReplacedEvent, x.ordinal, x.predecessor_definition, x.successor_definition, x.surface)
-    VALUE(no::ReplaceRejectedEvent, x.ordinal, x.live_definition, x.attempted, x.reason, x.surface)
+    VALUE(no::ReplaceRejectedEvent, x.ordinal, x.live_definition, x.attempted, x.reason, x.surface,
+          x.decision_bar_index, x.decision_time_ms)
     VALUE(no::CancelledEvent, x.ordinal, x.definition, x.reason, x.cause,
-          x.prior_authority, x.unexecuted, x.pending)
+          x.prior_authority, x.unexecuted, x.pending, x.decision_bar_index, x.decision_time_ms)
     VALUE(no::NotWorkingEvent, x.ordinal, x.target, x.attempted, x.surface)
     VALUE(no::InvalidHandleEvent, x.ordinal, x.target, x.attempted, x.surface)
     VALUE(no::NoEffectEvent, x.ordinal, x.definition, x.remaining, x.authority, x.cursor)
@@ -636,19 +638,20 @@ struct StoreValue final : pd::ScratchByteSource {
     }
 };
 // An arbitrarily long, independently spelled rejected attempt. Only its 48-byte
-// prefix and 56-byte suffix exist in memory. The comment is a byte formula,
+// prefix and 72-byte suffix exist in memory. The comment is a byte formula,
 // so neither the producer nor its oracle owns a maximum-record-sized string.
+// expectation corrected (#1186): the record carries decision_bar_index and decision_time_ms.
 class LongNativeAttempt final : public pd::ScratchByteSource {
 public:
     LongNativeAttempt(std::uint64_t ordinal, std::uint64_t length) : length_(length) {
-        require(length <= std::numeric_limits<std::uint64_t>::max() - 104,
+        require(length <= std::numeric_limits<std::uint64_t>::max() - 120,
                 "procedural input length is representable");
         const std::array<std::uint64_t, 6> words{{1, ordinal, 2, bits(-0.0), 0, length}};
         for (std::size_t j = 0; j != words.size(); ++j)
             for (unsigned i = 0; i != 8; ++i)
                 prefix_[8 * j + i] = static_cast<std::byte>((words[j] >> (8 * i)) & 255);
     }
-    std::uint64_t size() const noexcept override { return 104 + length_; }
+    std::uint64_t size() const noexcept override { return 120 + length_; }
     ScratchStatus read(std::uint64_t offset, ScratchBuffer out) const noexcept override {
         if (offset > size() || out.size > size() - offset || (out.size && !out.data))
             return ScratchStatus::programming_error;
@@ -789,13 +792,13 @@ std::vector<no::CommandEvent> native_examples(const no::RunIdentity& run) {
     events.emplace_back(no::AcceptedEvent{0, before, no::CommandSurface::MarketOnly});
     request.intent = no::Transact{binary64(0x7ff8000000000041ULL)};
     events.emplace_back(no::RejectedEvent{0, request,
-        no::RequestRejectReason::InvalidQuantity, no::CommandSurface::General});
+        no::RequestRejectReason::InvalidQuantity, no::CommandSurface::General, 3, 180000});
     events.emplace_back(no::ReplacedEvent{0, before, after, no::CommandSurface::MarketOnly});
     request.intent = no::HostSized{no::HostSizedKind::Close, std::nullopt};
     events.emplace_back(no::ReplaceRejectedEvent{0, before, request,
-        no::RequestRejectReason::InvalidOwner, no::CommandSurface::General});
+        no::RequestRejectReason::InvalidOwner, no::CommandSurface::General, 4, 240000});
     events.emplace_back(no::CancelledEvent{0, after, no::CancelReason::Group, cause, book,
-                                         no::RemainingProjectionUnits{-0.0}, pending});
+                                         no::RemainingProjectionUnits{-0.0}, pending, 5, 300000});
     events.emplace_back(no::NotWorkingEvent{0, parent, std::nullopt, no::CommandSurface::MarketOnly});
     events.emplace_back(no::InvalidHandleEvent{0, {{text(9001, 13), 999}, 17}, request,
                                              no::CommandSurface::General});
@@ -1445,10 +1448,10 @@ void s3_native_codec_all_values_cross_page_red() {
         bad_bool[through_limit.bytes.size()] = std::byte{3};
         corrupt.push_back(std::move(bad_bool));
         auto narrow_enum = native_value(simple);
-        // Reason and surface are the final two LE64 fields. 256 cannot be
-        // represented in RequestRejectReason's original uint8_t.
-        std::fill_n(narrow_enum.end() - 16, 8, std::byte{0});
-        narrow_enum[narrow_enum.size() - 15] = std::byte{1};
+        // Reason, surface, decision_bar_index and decision_time_ms are the final
+        // four LE64 fields. 256 cannot be represented in RequestRejectReason's uint8_t.
+        std::fill_n(narrow_enum.end() - 32, 8, std::byte{0});
+        narrow_enum[narrow_enum.size() - 31] = std::byte{1};
         corrupt.push_back(std::move(narrow_enum));
         // expectation corrected: ok -> corrupt, because these numbers fit
         // uint8_t but do not name a declared rejection reason (#944).

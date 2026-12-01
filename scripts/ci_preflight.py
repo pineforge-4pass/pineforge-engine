@@ -6514,6 +6514,19 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+_NOT_COMPARED_LINE = re.compile(r'^(?:[^\s:][^:\n]*:\s+)?NOT COMPARED:\s*(\S.*)$')
+
+
+def _not_compared_reason(*streams: bytes) -> str | None:
+    """Return the reason from a guard's NOT COMPARED line, or None if absent."""
+    for stream in streams:
+        for line in stream.decode('utf-8', 'replace').splitlines():
+            match = _NOT_COMPARED_LINE.match(line)
+            if match:
+                return match.group(1).strip()
+    return None
+
+
 def run_checks(commands: list[tuple], output: Path, *, source: Path = ROOT) -> int:
     """Run every stage, log it, and return 0 if a nonempty plan has no failed stage.
 
@@ -6573,9 +6586,12 @@ def run_checks(commands: list[tuple], output: Path, *, source: Path = ROOT) -> i
                            for path in missing_private_fixtures(source)}
                 private_skip = any(not reasons.isdisjoint(stream.splitlines())
                                    for stream in (result.stdout, result.stderr))
+            not_compared = (_not_compared_reason(result.stderr, result.stdout)
+                            if code == 2 and not advisory and not main_tip else None)
         except OSError as error:
             code, log = 127, str(error).encode()
             main_tip = private_skip = False
+            not_compared = None
         seconds = round(time.monotonic() - stage_t0, 3)
         (output / stage['log']).write_bytes(log)
         with record_lock:
@@ -6598,6 +6614,10 @@ def run_checks(commands: list[tuple], output: Path, *, source: Path = ROOT) -> i
                 print(f'ci_preflight: {name}: exit {code}, reported only '
                       '(this stage is declared advisory)', flush=True)
                 stage.update(status='reported', exitCode=code)
+            elif not_compared is not None:
+                print(f'ci_preflight: NOT COMPARED {name}: exit {code} ({not_compared}); '
+                      f'log: {output / stage["log"]}', flush=True)
+                stage.update(status='not_compared', exitCode=code, reason=not_compared)
             else:
                 stage.update(status='passed' if code == 0 else 'failed', exitCode=code)
             if stage['status'] == 'failed':
@@ -6623,9 +6643,12 @@ def run_checks(commands: list[tuple], output: Path, *, source: Path = ROOT) -> i
                    seconds=round(time.monotonic() - run_t0, 3))
     record()
     failed = [stage['name'] for stage in summary['stages'] if stage['status'] == 'failed']
+    not_compared = [f"{stage['name']} ({stage['reason']})"
+                    for stage in summary['stages'] if stage['status'] == 'not_compared']
     skipped = [stage['name'] for stage in summary['stages'] if stage['status'] == 'skipped']
     print(f'ci_preflight: summary: {summary["status"]}; {len(failed)} failed binding stage(s)'
           + (': ' + ', '.join(failed) if failed else '')
+          + ('; NOT COMPARED: ' + ', '.join(not_compared) if not_compared else '')
           + ('; skipped: ' + ', '.join(skipped) if skipped else ''), flush=True)
     return summary['exitCode']
 

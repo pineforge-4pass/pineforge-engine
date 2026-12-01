@@ -78,10 +78,10 @@ static_assert(sizeof(Adapter) == 90760, "PineExecutionAdapter size changed");
 // passing ABI gate.
 static_assert(sizeof(Host) == 109840, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
-// expectation corrected: 6 -> 7, because NativeRunSpec (stored by value in
-// NativeExecutionConsumer's lifecycle state) added limit_fill_penetration_ticks.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 7u,
-              "NativeRunSpec::limit_fill_penetration_ticks requires layout stamp 7");
+// expectation corrected: 7 -> 8, because RejectedEvent, ReplaceRejectedEvent and
+// CancelledEvent now carry decision_bar_index and decision_time_ms (all measured
+// class sizes and offsets are unchanged).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 8u, "native event decision coordinates require layout stamp 8");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

@@ -2163,6 +2163,11 @@ public:
     bool stream_push_tick(const TradeTick& tick);
     bool stream_push_ticks(const TradeTick* ticks, int n);
     bool stream_advance_time(int64_t timestamp_ms);
+    // End the stream. A trailing script bar whose session has closed by the
+    // calendar is completed, as a batch run completes it at its end, when the
+    // stream received realtime input or finalize_partial_input_bar is true.
+    // A partially formed input bar is completed only when
+    // finalize_partial_input_bar is true; with false it is left open.
     bool stream_end(bool finalize_partial_input_bar = false);
     bool stream_is_realtime() const { return stream_phase_ == StreamPhase::REALTIME; }
     int stream_order_actions_len() const { return static_cast<int>(stream_order_actions_.size()); }
@@ -2512,6 +2517,12 @@ public:
     // broker-state region(s) below (grep this file for "broker-state") is
     // enforced by scripts/check_broker_state_hash_coverage.py.
     uint64_t broker_state_hash() const;
+
+    // Phase-independent digest over the ordered orders and fills only (live
+    // working orders, order/fill lifecycle history, open filled lots, and
+    // closed trades). Deliberately omits run phase, completion tag, and stream
+    // transport state so a stream and a replay over identical bars hash equal.
+    uint64_t order_fill_digest() const;
 
     // The live position's volume-weighted average entry price
     // (position_entry_price_; 0 when flat -- the engine keeps 0 there, the

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_issue_1165_stream_kernel_paths)
+pineforge_add_unit_test(test_issue_1165_stream_kernel_paths)

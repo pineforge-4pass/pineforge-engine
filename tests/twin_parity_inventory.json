@@ -324,11 +324,11 @@
       "twinAssertions": 8
     },
     "test_margin_call": {
-      "baseAssertions": 414,
+      "baseAssertions": 416,
       "reason": "owner-seeded margin scenarios are rewritten to public trade and liquidation rows; the switched-off run's liquidation-price row follows lane H-THIN (X15 a), where the value is the kernel's native_liquidation_price() and a run that declares no margin model has none",
       "twin": "test_margin_call_l4a.cpp",
-      "twinAssertionSha256": "5fd3bc55d5be90041fc35f45a26d9e5d2f38e45563576655d57a3d1a080dfcbe",
-      "twinAssertions": 54
+      "twinAssertionSha256": "dd31d9f9ea93f7eb5bbddcb0af9e53f1b6880718cd4ac6fef4dd3e60c614cf88",
+      "twinAssertions": 56
     },
     "test_margin_call_1x_long_entry_fill": {
       "baseAssertions": 62,

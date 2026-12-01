@@ -20662,7 +20662,7 @@
    "scope": [
     "namespace pineforge #1",
     "inline namespace engine_script_run_v20 #1",
-    "bool NativeExecutionConsumer :: kernel_submit_liquidation ( BacktestEngine & engine , double level , double units , std :: int64_t decision_time_ms , native_order :: RequestHandle * out_handle , native_order :: RequestOrigin origin , const char * label , const char * comment ) #1"
+    "bool NativeExecutionConsumer :: kernel_submit_liquidation ( BacktestEngine & engine , double level , double units , std :: int64_t decision_time_ms , int decision_bar_index , native_order :: RequestHandle * out_handle , native_order :: RequestOrigin origin , const char * label , const char * comment ) #1"
    ],
    "cls": "assign",
    "spelling": "held = . . .",
@@ -20855,6 +20855,19 @@
     "namespace pineforge #1",
     "inline namespace engine_script_run_v20 #1",
     "void NativeExecutionConsumer :: record_activation_birth ( BacktestEngine & engine , const native_order :: RequestHandle & handle ) #1",
+    "try #1"
+   ],
+   "cls": "grow",
+   "spelling": "activation_births_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "activation_births_",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #1",
+    "void NativeExecutionConsumer :: grant_bar_open_liquidation ( BacktestEngine & engine , const native_order :: RequestHandle & handle , const NativeCoordinate & at ) #1",
     "try #1"
    ],
    "cls": "grow",
@@ -23782,6 +23795,19 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "none",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v8 #1",
+    "namespace #2",
+    "void event_decision_coords ( const CommandEvent & event , int64_t & decision_time_ms , int & decision_bar_index ) noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "none = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "first",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -25322,7 +25348,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v8 #1",
-    "PreparedCancel WorkingRequestCore :: prepare_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason ) #1"
+    "PreparedCancel WorkingRequestCore :: prepare_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason , int64_t decision_time_ms , int decision_bar_index ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_unique",
@@ -25334,7 +25360,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v8 #1",
-    "PreparedCancel WorkingRequestCore :: prepare_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason ) #1",
+    "PreparedCancel WorkingRequestCore :: prepare_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason , int64_t decision_time_ms , int decision_bar_index ) #1",
     "if ( kind ! = TargetKind :: Live ) #1",
     "if ( kind = = TargetKind :: InvalidHandle ) #1"
    ],
@@ -25348,7 +25374,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v8 #1",
-    "PreparedCancel WorkingRequestCore :: prepare_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason ) #1",
+    "PreparedCancel WorkingRequestCore :: prepare_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason , int64_t decision_time_ms , int decision_bar_index ) #1",
     "if ( kind ! = TargetKind :: Live ) #1",
     "else #1"
    ],
@@ -25362,7 +25388,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v8 #1",
-    "PreparedCancel WorkingRequestCore :: prepare_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason ) #1"
+    "PreparedCancel WorkingRequestCore :: prepare_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason , int64_t decision_time_ms , int decision_bar_index ) #1"
    ],
    "cls": "grow",
    "spelling": "events . emplace_back ( . . . )",
@@ -25529,7 +25555,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v8 #1",
-    "CommandInstalled < CancelResult > WorkingRequestCore :: apply_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason ) #1",
+    "CommandInstalled < CancelResult > WorkingRequestCore :: apply_cancel ( const RequestHandle & target , uint64_t & next_timeline_ordinal , CancelReason reason , int64_t decision_time_ms , int decision_bar_index ) #1",
     "if ( kind ! = TargetKind :: Live ) #1"
    ],
    "cls": "assign",
@@ -26210,7 +26236,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v8 #1",
-    "Preparation < PreparedMutation > WorkingRequestCore :: prepare_parent_terminal ( const EventId & terminal_or_replaced , const RequestHandle & child , uint64_t & next_timeline_ordinal ) #1"
+    "Preparation < PreparedMutation > WorkingRequestCore :: prepare_parent_terminal ( const EventId & terminal_or_replaced , const RequestHandle & child , uint64_t & next_timeline_ordinal , int64_t fallback_decision_time_ms , int fallback_decision_bar_index ) #1"
    ],
    "cls": "assign",
    "spelling": "none = . . .",
@@ -26222,7 +26248,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v8 #1",
-    "Preparation < PreparedMutation > WorkingRequestCore :: prepare_parent_terminal ( const EventId & terminal_or_replaced , const RequestHandle & child , uint64_t & next_timeline_ordinal ) #1"
+    "Preparation < PreparedMutation > WorkingRequestCore :: prepare_parent_terminal ( const EventId & terminal_or_replaced , const RequestHandle & child , uint64_t & next_timeline_ordinal , int64_t fallback_decision_time_ms , int fallback_decision_bar_index ) #1"
    ],
    "cls": "grow",
    "spelling": "events . emplace_back ( . . . )",
@@ -26234,7 +26260,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v8 #1",
-    "Preparation < Installed > WorkingRequestCore :: apply_parent_terminal ( const EventId & terminal_or_replaced , const RequestHandle & child , uint64_t & next_timeline_ordinal ) #1"
+    "Preparation < Installed > WorkingRequestCore :: apply_parent_terminal ( const EventId & terminal_or_replaced , const RequestHandle & child , uint64_t & next_timeline_ordinal , int64_t fallback_decision_time_ms , int fallback_decision_bar_index ) #1"
    ],
    "cls": "assign",
    "spelling": "none = . . .",

@@ -468,9 +468,9 @@ byte-identical** to the spec. Conflicting values are a preflight refusal:
 spec fields.
 
 The rich `run(bars, n, input_tf, script_tf, inputs, syminfo, overrides, …)`
-overload (`engine.hpp:2201`) is **not** refused as a source mutation: it
+overload (`engine.hpp:2206`) is **not** refused as a source mutation: it
 reaches `NativeExecutionConsumer::run_rich`
-(`src/native_execution_consumer.hpp:208`), which admits the begin, checks the
+(`src/native_execution_consumer.hpp:209`), which admits the begin, checks the
 timeframe arguments against the spec, preflights and pumps the batch exactly
 like the plain overload. `inputs` / `syminfo` / `overrides` are carried only as
 `NativeBeginArgs` fields to `prepare_native_begin` — the overrides as the
@@ -649,11 +649,11 @@ a host reacts to its own execution and may submit again. A request born there,
 mid-bar on a continuous segment, is eligible on the **remaining path suffix** of
 that segment — the birth is admitted at the current cursor and the geometric
 search then sees only the unconsumed suffix (`born_on_remaining_path`,
-`native_execution_consumer.cpp:7209-7213`). Requests accepted before the
+`native_execution_consumer.cpp:7262-7266`). Requests accepted before the
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:8930`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:8983`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
 `engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8922`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
@@ -2014,7 +2014,7 @@ bar instead, for a host whose last input is still forming; a D/W/M bar holds
 whole days, so all four are true. Every callback of one script bar carries
 the same four, fills and fill recalculations included, and a C host reads
 the first three from `pf_native_decision_v1`'s session bytes
-(`native_c_api.h:1498`). The kernel resolves each session day once through
+(`native_c_api.h:1500`). The kernel resolves each session day once through
 `native_calendar::session_day_at` (`native_calendar.hpp:455`), which a host
 may call too. the private test `test_native_session_day_facts` replays the
 TradingView session tapes through a bare host. It is a presentation snapshot
@@ -2106,7 +2106,7 @@ host that marks its own equity keeps this default and owns the whole series.
 `max_runup_` and `max_contracts_held_all_` / `_long_` / `_short_` — read back
 through `max_drawdown_percent()` (`engine.hpp:1873`), `max_runup_percent()`
 (`engine.hpp:1280`) and `max_contracts_held_all/long/short()`
-(`max_contracts_held_all` `engine.hpp:2274-2276`) — are a property of the RUN: what it drew down, what
+(`max_contracts_held_all` `engine.hpp:2279-2281`) — are a property of the RUN: what it drew down, what
 it ran up, the most it ever held. The kernel folds them (`update_equity_extremes`, `engine.hpp:1683`) at every script
 calculation under `HostRecorded` and `KernelRecorded`. Under
 `KernelRecordedAtHostMarks`, it folds them at the host-mark callbacks instead, so
@@ -2129,13 +2129,13 @@ drawdown/run-up walk, and metrics computed over a real series.
 The per-bar **broker-state hash** is a row of that same report, so
 `KernelRecorded` records it too. It stays behind the recording switch it
 always had — `set_broker_state_hash_recording(true)`
-(`engine.hpp:2615`; C: `strategy_set_broker_state_hash_recording`), off by
+(`engine.hpp:2626`; C: `strategy_set_broker_state_hash_recording`), off by
 default, set while no run is active — because each row is a full
 `broker_state_hash()` over the lots and the closed rows (since v19 a row costs
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:9851`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:9903`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2261,7 +2261,7 @@ bare host's own rows get theirs: the margin model's liquidation books
 under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
-`closed_trade_close_cause(i)` (`engine.hpp:2273`) is the C++ read and
+`closed_trade_close_cause(i)` (`engine.hpp:2278`) is the C++ read and
 `strategy_closed_trade_close_cause` (`pineforge.h:1601`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
@@ -3122,7 +3122,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15120`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15318`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -3212,7 +3212,7 @@ These are existing refusals, not implied future features:
 A C host has the same stream and the same commands. Streaming needs no new
 symbol — `strategy_stream_begin` and its family (`pineforge.h:817`) take
 a `pf_strategy_t` from `strategy_native_host_create_v1` unchanged — and
-`strategy_native_submit_v1` (`native_c_api.h:2755`) obeys the one legality
+`strategy_native_submit_v1` (`native_c_api.h:2757`) obeys the one legality
 rule its C++ spelling does.
 
 Rebuild strategy libraries against this engine's ABI 5. A module with the
@@ -3706,7 +3706,7 @@ only when their cycles and canonical lists match (`same_reduction_scope`,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
-(`include/pineforge/native_c_api.h:2184`).
+(`include/pineforge/native_c_api.h:2186`).
 
 `ScopeBasis` chooses *when* the scope is measured. `AtMatch` (the default)
 reads the bound scope as it stands at the matching candidate, so two 50 %

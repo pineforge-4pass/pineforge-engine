@@ -4083,6 +4083,11 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
     ctx.decision_time_ms = (callback_phase_ == CallbackPhase::PreOpen || applied_point_is_current)
             && current_frame_
         ? current_frame_->point.decision.coordinate.effective_time_ms : decision_floor();
+    ctx.decision_bar_index = current_decision_bar_index();
+    if (current_frame_) {
+        ctx.decision_event_time_ms =
+            current_frame_->point.decision.coordinate.effective_time_ms;
+    }
     if (const auto* spec = spec_ptr()) {
         ctx.quantity_grid = spec->quantity_grid;
         // A Reduce whose units are a FIFO boundary of its scope is on the grid
@@ -4527,7 +4532,8 @@ std::optional<double> NativeExecutionConsumer::margin_call_units(
     return units;
 }
 
-void NativeExecutionConsumer::withdraw_margin_liquidation(BacktestEngine& engine) {
+void NativeExecutionConsumer::withdraw_margin_liquidation(
+        BacktestEngine& engine, std::int64_t decision_time_ms, int decision_bar_index) {
     if (!margin_liquidation_) return;
     const auto handle = margin_liquidation_->handle;
     margin_liquidation_.reset();
@@ -4536,11 +4542,13 @@ void NativeExecutionConsumer::withdraw_margin_liquidation(BacktestEngine& engine
     native_order::EventId predicted;
     if (direct_mutation_) {
         ok = requests_.apply_cancel(handle, next_timeline_ordinal_,
-                                    native_order::CancelReason::Superseded);
+                                    native_order::CancelReason::Superseded,
+                                    decision_time_ms, decision_bar_index);
         predicted = native_order::EventId{requests_.identity(), ok.result.event_ordinal};
     } else {
         auto prepared = requests_.prepare_cancel(handle, next_timeline_ordinal_,
-                                                 native_order::CancelReason::Superseded);
+                                                 native_order::CancelReason::Superseded,
+                                                 decision_time_ms, decision_bar_index);
         if (!prepared) {
             fail(engine, NativeFailure{NativeFailureCode::Contract,
                                        NativeFailureOperation::Settlement});
@@ -4574,7 +4582,8 @@ void NativeExecutionConsumer::withdraw_margin_liquidation(BacktestEngine& engine
 // as the run's live margin request.
 bool NativeExecutionConsumer::kernel_submit_liquidation(
         BacktestEngine& engine, double level, double units,
-        std::int64_t decision_time_ms, native_order::RequestHandle* out_handle,
+        std::int64_t decision_time_ms, int decision_bar_index,
+        native_order::RequestHandle* out_handle,
         native_order::RequestOrigin origin, const char* label, const char* comment) {
     const auto* spec = spec_ptr();
     if (!spec) return false;
@@ -4624,6 +4633,7 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
     // ineligible for the very bar it was armed for.
     native_order::CommandContext ctx;
     ctx.decision_time_ms = decision_time_ms;
+    ctx.decision_bar_index = decision_bar_index;
     ctx.quantity_grid = spec->quantity_grid;
     ctx.surface = native_order::CommandSurface::General;
     native_order::PreparedSubmit prepared;
@@ -4689,7 +4699,8 @@ void NativeExecutionConsumer::maintain_margin_at(
         if (!margin_check_admitted(engine, kind, cursor, mark)) return;
         if (failed()) return;
         if (engine.position_side_ == PositionSide::FLAT) {
-            withdraw_margin_liquidation(engine);
+            withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                        cursor.point.interval_index);
             return;
         }
         std::optional<double> level;
@@ -4700,18 +4711,21 @@ void NativeExecutionConsumer::maintain_margin_at(
             // whose breach test and requirement hook run either way.
             level = liquidation_level(engine, margin_check_fx(engine, cursor));
             if (!level || !std::isfinite(*level) || !(*level > 0.0)) {
-                withdraw_margin_liquidation(engine);
+                withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                            cursor.point.interval_index);
                 return;
             }
         }
         const auto units = margin_call_units(engine, mark, cursor, kind, nullptr, nullptr);
         if (!units) {
-            withdraw_margin_liquidation(engine);
+            withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                        cursor.point.interval_index);
             return;
         }
         // Bound the re-arm chain at one driver point (see the member note).
         if (cursor.point.ordinal == margin_point_ordinal_ && margin_point_calls_ >= 8) {
-            withdraw_margin_liquidation(engine);
+            withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                        cursor.point.interval_index);
             return;
         }
         // The resting price: the adverse mark itself under the mark check,
@@ -4725,9 +4739,17 @@ void NativeExecutionConsumer::maintain_margin_at(
                 == native_matching::double_bits(*units)) {
             return;
         }
-        withdraw_margin_liquidation(engine);
+        withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                    cursor.point.interval_index);
         if (failed()) return;
-        kernel_submit_liquidation(engine, resting, *units, cursor.point.effective_time_ms);
+        if (kernel_submit_liquidation(engine, resting, *units, cursor.point.effective_time_ms,
+                                      cursor.point.interval_index)
+            && kind == NativeMarginCheckKind::BarOpen
+            && (cursor.point.provenance == NativePriceProvenance::ObservedPrint
+                || cursor.point.provenance == NativePriceProvenance::CarriedOpen)
+            && margin_liquidation_) {
+            grant_bar_open_liquidation(engine, margin_liquidation_->handle, cursor.point);
+        }
     } catch (const std::exception& e) {
         if (!failed()) {
             fail(engine, NativeFailure{NativeFailureCode::CallbackException,
@@ -4773,7 +4795,8 @@ void NativeExecutionConsumer::calculation_margin_check_at(
     }
     if (!units) return;
     native_order::RequestHandle target;
-    if (!kernel_submit_liquidation(engine, 0.0, *units, calc.effective_time_ms, &target)) return;
+    if (!kernel_submit_liquidation(engine, 0.0, *units, calc.effective_time_ms,
+                                   calc.interval_index, &target)) return;
     (void)execute_current(engine, {target, NativeCurrentPriceRule::AsPresented});
 }
 
@@ -5082,7 +5105,8 @@ void NativeExecutionConsumer::risk_fire(BacktestEngine& engine,
     if (owns_frame) enter_point_frame(engine, point, phase);
     native_order::RequestHandle target;
     if (kernel_submit_liquidation(engine, 0.0, held,
-                                  point.decision.coordinate.effective_time_ms, &target,
+                                  point.decision.coordinate.effective_time_ms,
+                                  point.decision.coordinate.interval_index, &target,
                                   native_order::RequestOrigin::KernelRisk,
                                   kNativeRiskLabel, kNativeRiskComment)) {
         (void)execute_current(engine, {target, NativeCurrentPriceRule::AsPresented});
@@ -5377,9 +5401,13 @@ void NativeExecutionConsumer::drain_dependency_queue(
             cause.ordinal = key[1];
             const native_order::RequestHandle child{requests_.identity(), item[1]};
             require_dependency_scratch(scratch.erase(handle), scratch);
+            const int64_t fallback_time = current_decision_time_ms();
+            const int fallback_bar = current_decision_bar_index();
             CoreStep step = direct_mutation_
-                ? core_step(requests_.apply_parent_terminal(cause, child, next_timeline_ordinal_))
-                : core_step(requests_.prepare_parent_terminal(cause, child, next_timeline_ordinal_));
+                ? core_step(requests_.apply_parent_terminal(
+                      cause, child, next_timeline_ordinal_, fallback_time, fallback_bar))
+                : core_step(requests_.prepare_parent_terminal(
+                      cause, child, next_timeline_ordinal_, fallback_time, fallback_bar));
             if (const auto* err = std::get_if<native_order::PreparationError>(&step)) {
                 fail_preparation(engine, *err, operation);
                 return;
@@ -5744,10 +5772,13 @@ void NativeExecutionConsumer::end_open_activation() noexcept {
 bool NativeExecutionConsumer::open_activation_granted(
         const native_order::RequestHandle& handle, const NativeCoordinate& at) const noexcept {
     if (activation_births_.empty() || activation_birth_point_ordinal_ != at.ordinal
-        || activation_birth_time_ms_ != at.effective_time_ms
-        || at.path_phase != NativePathPhase::Open) {
+        || activation_birth_time_ms_ != at.effective_time_ms) {
         return false;
     }
+    const bool phase_ok = at.path_phase == NativePathPhase::Open
+        || (at.provenance == NativePriceProvenance::ObservedPrint
+            && margin_liquidation_ && margin_liquidation_->handle == handle);
+    if (!phase_ok) return false;
     return std::find(activation_births_.begin(), activation_births_.end(), handle)
         != activation_births_.end();
 }
@@ -5765,6 +5796,28 @@ void NativeExecutionConsumer::record_activation_birth(
         fail(engine, NativeFailure{NativeFailureCode::Allocation, NativeFailureOperation::Command});
         render_exception(engine, e);
         throw;
+    }
+}
+
+void NativeExecutionConsumer::grant_bar_open_liquidation(
+        BacktestEngine& engine, const native_order::RequestHandle& handle,
+        const NativeCoordinate& at) {
+    if (activation_birth_point_ordinal_ != at.ordinal
+        || activation_birth_time_ms_ != at.effective_time_ms) {
+        activation_births_.clear();
+        activation_birth_point_ordinal_ = at.ordinal;
+        activation_birth_time_ms_ = at.effective_time_ms;
+    }
+    if (std::find(activation_births_.begin(), activation_births_.end(), handle)
+        != activation_births_.end()) {
+        return;
+    }
+    try {
+        activation_births_.push_back(handle);
+    } catch (const std::exception& e) {
+        fail(engine, NativeFailure{NativeFailureCode::Allocation,
+                                   NativeFailureOperation::Settlement});
+        render_exception(engine, e);
     }
 }
 
@@ -9400,6 +9453,23 @@ std::optional<int64_t> NativeExecutionConsumer::pumped_script_label(int index) c
     return script->open_ms;
 }
 
+void NativeExecutionConsumer::deliver_bar_open_checks(
+        BacktestEngine& engine, const Bar& bar, const NativeDriverPoint& point,
+        double price, bool clear_margin_path) {
+    invoke_bar_open_callback(engine, bar, point);
+    if (failed()) return;
+    if (clear_margin_path) has_margin_path_ = false;
+    maintain_margin_liquidation(engine, make_cursor(point, 0.0), point.coordinate.path_phase,
+                                price, NativeMarginCheckKind::BarOpen);
+    if (failed()) return;
+    // L9: the script bar's own open is one of the two risk evaluation
+    // points. Not entered at all for a run that declares no limits.
+    if (risk_limits() != nullptr) {
+        risk_evaluate(engine, point_frame_view(point), CallbackPhase::PreOpen);
+        if (failed()) return;
+    }
+}
+
 void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, const Bar& bar,
                                                        const NativeCoordinate& base) {
     const auto* spec = spec_ptr();
@@ -9438,17 +9508,8 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
             // A discrete point IS its own cursor, so the bar so far is folded
             // before the callbacks that decide at it.
             note_partial_point(base.open_ms, price, 0.0);
-            invoke_bar_open_callback(engine, bar, point);
+            deliver_bar_open_checks(engine, bar, point, price, false);
             if (failed()) return;
-            maintain_margin_liquidation(engine, make_cursor(point, 0.0), phase, price,
-                                        NativeMarginCheckKind::BarOpen);
-            if (failed()) return;
-            // L9: the script bar's own open is one of the two risk evaluation
-            // points. Not entered at all for a run that declares no limits.
-            if (risk_limits() != nullptr) {
-                risk_evaluate(engine, point_frame_view(point), CallbackPhase::PreOpen);
-                if (failed()) return;
-            }
         }
         match_discrete(engine, point);
         raise_floor(time);
@@ -9727,17 +9788,8 @@ void NativeExecutionConsumer::deliver_intrabar_script(
                 note_partial_point(base.open_ms, price, 0.0);
             }
             if (sub_index == 0 && sample_index == 0) {
-                invoke_bar_open_callback(engine, script_bar, point);
+                deliver_bar_open_checks(engine, script_bar, point, price, true);
                 if (failed()) return;
-                has_margin_path_ = false;
-                maintain_margin_liquidation(
-                    engine, make_cursor(point, 0.0), point.coordinate.path_phase, price,
-                    NativeMarginCheckKind::BarOpen);
-                if (failed()) return;
-                if (risk_limits() != nullptr) {
-                    risk_evaluate(engine, point_frame_view(point), CallbackPhase::PreOpen);
-                    if (failed()) return;
-                }
             } else if (!distribution_samples) {
                 // No whole-bar waypoint model here, so every later sample of a
                 // continuous path is a check point of its own, measured at its
@@ -12163,6 +12215,11 @@ bool NativeExecutionConsumer::emit_quiet_carried_open(
         BacktestEngine& engine, const native_calendar::NativeInterval& interval) {
     if (!has_last_price_) return true;
     if (next_tradable_synthesis_cursor_ == interval.open_ms) return true;
+    // As in deliver_tick: a script bar that its own last input never sealed is
+    // calculated before this carried open is built and before the bar-open
+    // checks below, never after them by this slot's contribution.
+    const auto script_interval = script_interval_at(interval.open_ms);
+    if (script_interval && !seal_stale_script(engine, script_interval->open_ms)) return false;
     NativeDriverPoint point;
     point.coordinate = coordinate_from(interval, script_index_for_input(interval),
                                        next_interval_index_,
@@ -12173,10 +12230,26 @@ bool NativeExecutionConsumer::emit_quiet_carried_open(
     point.raw_price = last_price_;
     point.matching = true;
     record_driver(point);
+    const Bar quiet{last_price_, last_price_, last_price_, last_price_, 0.0, interval.open_ms};
+    const int64_t script_open_ms = script_interval ? script_interval->open_ms : interval.open_ms;
+    if (!partial_has_ || partial_script_open_ms_ != script_open_ms) {
+        calculating_bar_ = quiet;
+        calculating_bar_has_ = true;
+        callback_context_ = NativeDecisionContext{};
+        callback_context_.sub_index = 0;
+        callback_context_.sub_count = 1;
+        callback_context_.is_terminal_sub_bar = true;
+        callback_context_.sub_bar_open_ms = script_open_ms;
+        callback_context_.script_bar_open_ms = script_open_ms;
+        callback_context_.driver_statistics = driver_statistics_;
+        present_session_day(callback_context_, script_open_ms);
+        note_partial_point(script_open_ms, last_price_, 0.0);
+        deliver_bar_open_checks(engine, quiet, point, last_price_, true);
+        if (failed()) return false;
+    }
     match_point(engine, point);
     next_tradable_synthesis_cursor_ = interval.open_ms;
     if (failed()) return false;
-    Bar quiet{last_price_, last_price_, last_price_, last_price_, 0.0, interval.open_ms};
     if (!contribute_input(engine, quiet, interval, next_interval_index_,
                           InputContribution::QuietCarried)) {
         return false;
@@ -12299,6 +12372,22 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
         processing_input_ = false;
         return false;
     }
+    // A script bar that its own last input never sealed is calculated before
+    // this print opens the next one, in the confirmed path's order
+    // (consume_confirmed_input): the point below is built after that
+    // calculation, and the bar-open checks run once, after it. Left to this
+    // slot's contribution, the seal's calculation would clear the partial bar
+    // this print opened and the next slot would open the same bar again. The
+    // key is the slot's own script interval, the one contribute_input reads;
+    // only a pending bucket pays for the lookup.
+    if (script_.has_data && !script_.sealed) {
+        const auto slot_script_interval = script_interval_at(interval->open_ms);
+        if (slot_script_interval
+            && !seal_stale_script(engine, slot_script_interval->open_ms)) {
+            processing_input_ = false;
+            return false;
+        }
+    }
     NativeDriverPoint point;
     point.coordinate = coordinate_from(*interval, script_index_for_input(*interval),
                                        next_interval_index_, tick.timestamp,
@@ -12335,11 +12424,22 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
     // folds its price and its quantity before the observation hook runs.
     const auto* spec = spec_ptr();
     const auto step = spec ? spec->quantity_grid : std::optional<double>{};
-    if (!partial_has_ || partial_script_open_ms_ != tick_context.decision.script_bar_open_ms)
-        partial_tick_volume_.reset(step);
-    note_partial_point(tick_context.decision.script_bar_open_ms, tick.price, 0.0);
+    const int64_t script_open_ms = tick_context.decision.script_bar_open_ms;
+    const bool opens_script_bar = !partial_has_ || partial_script_open_ms_ != script_open_ms;
+    if (opens_script_bar) partial_tick_volume_.reset(step);
+    note_partial_point(script_open_ms, tick.price, 0.0);
     partial_tick_volume_.add(tick.quantity);
     partial_.volume = partial_tick_volume_.value();
+    if (opens_script_bar) {
+        callback_context_ = tick_context.decision;
+        callback_context_.sub_bar_open_ms = script_open_ms;
+        const Bar open_bar{tick.price, tick.price, tick.price, tick.price, 0.0, script_open_ms};
+        deliver_bar_open_checks(engine, open_bar, point, tick.price, true);
+        if (failed()) {
+            processing_input_ = false;
+            return false;
+        }
+    }
     if (!invoke_tick_callback(engine, tick_bar, tick_context)) {
         processing_input_ = false;
         return false;
@@ -12493,9 +12593,12 @@ bool NativeExecutionConsumer::stream_end(BacktestEngine& engine, bool finalize_p
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
-        if (finalize_partial_input_bar) {
+        const bool seal_session_tail =
+            finalize_partial_input_bar || input_mode_ != InputMode::Unselected;
+        if ((finalize_partial_input_bar && has_forming_)
+            || (seal_session_tail && final_script_session_closed())) {
             PumpScope pump(*this);
-            if (has_forming_) {
+            if (finalize_partial_input_bar && has_forming_) {
                 auto forming_interval = native_calendar::interval_containing(
                     calendar_, input_tf_, forming_.timestamp, calendar_memo_);
                 if (forming_interval) {
@@ -12505,7 +12608,7 @@ bool NativeExecutionConsumer::stream_end(BacktestEngine& engine, bool finalize_p
                     }
                 }
             }
-            if (final_script_session_closed()) {
+            if (seal_session_tail && final_script_session_closed()) {
                 processing_input_ = true;
                 seal_script(engine, NativeCompletionKind::Confirmed);
                 processing_input_ = false;
@@ -12737,10 +12840,16 @@ native_order::CancelResult NativeExecutionConsumer::cancel(
     native_order::PreparedCancel prepared;
     native_order::CommandInstalled<native_order::CancelResult> ok;
     try {
+        const int64_t decision_time = current_decision_time_ms();
+        const int decision_bar = current_decision_bar_index();
         if (direct_mutation_) {
-            ok = requests_.apply_cancel(target, next_timeline_ordinal_);
+            ok = requests_.apply_cancel(target, next_timeline_ordinal_,
+                                        native_order::CancelReason::User,
+                                        decision_time, decision_bar);
         } else {
-            prepared = requests_.prepare_cancel(target, next_timeline_ordinal_);
+            prepared = requests_.prepare_cancel(target, next_timeline_ordinal_,
+                                                native_order::CancelReason::User,
+                                                decision_time, decision_bar);
         }
     } catch (const std::exception& e) {
         fail(engine, NativeFailure{NativeFailureCode::Allocation, NativeFailureOperation::Command});
@@ -13577,6 +13686,95 @@ uint64_t NativeStrategyHost::native_continuation_hash() const {
     // carried by the core, and this is the first reader that can throw it.
     consumer.request_core().rethrow_book_read_failure();
     return hash;
+}
+
+uint64_t NativeExecutionConsumer::order_fill_digest(const BacktestEngine& engine) const {
+    OpeningMembershipFold<StateFold> f;
+    f.run_base = requests_.identity().run_number;
+    f.s("pineforge-order-fill-digest/v1");
+
+    f.u(requests_.live().size());
+    try {
+        for (const auto& live : requests_.live()) {
+            hash_definition(f, live.definition);
+            if (f.read_failure) break;
+            hash_remaining(f, live.remaining);
+            hash_authority(f, live.authority);
+            if (f.read_failure) break;
+            hash_trigger_state(f, live.trigger_state);
+            hash_allowance(f, live.allowance);
+            hash_pending(f, live.pending);
+            f.b(live.sizing_units.has_value());
+            if (live.sizing_units) f.d(*live.sizing_units);
+            f.b(live.sizing_scope.has_value());
+            if (live.sizing_scope) f.d(*live.sizing_scope);
+            f.b(live.sizing_price.has_value());
+            if (live.sizing_price) f.d(*live.sizing_price);
+        }
+    } catch (...) {
+        f.read_failure = std::current_exception();
+    }
+    if (f.read_failure) {
+        requests_.carry_live_read_failure(std::move(f.read_failure));
+        return 0;
+    }
+
+    hash_cohorts(f, requests_);
+    f.u(cohort_receipts_.count);
+    f.u(cohort_receipts_.h);
+    f.u(requests_.last_incarnation());
+    f.u(group_receipts_.count);
+    f.u(group_receipts_.h);
+    f.u(event_records_.count);
+    f.u(event_records_.h);
+    f.u(applied_events_);
+    f.u(engine.broker_fill_event_seq_);
+
+    f.i(static_cast<int64_t>(engine.position_side_));
+    f.u(engine.pyramid_entries_.size());
+    for (const auto& lot : engine.pyramid_entries_) {
+        f.u(lot.entry_incarnation);
+        f.i(static_cast<int64_t>(lot.entry_bar_index));
+        f.i(lot.time);
+        f.d(lot.price);
+        f.d(lot.qty);
+        f.s(lot.entry_id);
+        f.s(lot.entry_comment);
+        f.d(lot.entry_commission_account);
+        f.d(lot.max_runup);
+        f.d(lot.max_drawdown);
+    }
+
+    f.u(engine.trades_.size());
+    f.u(closed_rows_digest(engine.trades_));
+    if (engine.trades_.base() == 0) {
+        for (std::size_t index = 0; index < engine.trades_.size(); ++index) {
+            const Trade trade = engine.trades_.at(index);
+            f.u(trade.entry_incarnation);
+            f.b(trade.is_long);
+            f.i(trade.entry_time);
+            f.i(trade.exit_time);
+            f.i(static_cast<int64_t>(trade.entry_bar_index));
+            f.i(static_cast<int64_t>(trade.exit_bar_index));
+            f.d(trade.entry_price);
+            f.d(trade.exit_price);
+            f.d(trade.qty);
+            f.d(trade.pnl);
+            f.d(trade.pnl_pct);
+            f.d(trade.commission);
+            f.d(trade.max_runup);
+            f.d(trade.max_drawdown);
+            f.s(trade.entry_id);
+            f.s(trade.exit_id);
+            f.s(trade.entry_comment);
+            f.s(trade.exit_comment);
+        }
+    }
+    return f.h;
+}
+
+uint64_t NativeStrategyHost::native_order_fill_digest() const {
+    return order_fill_digest();
 }
 
 void NativeStrategyHost::native_closed_rows_amended(std::size_t first_row) {
