@@ -345,7 +345,11 @@ ceilings:
   # the key strings chart_only_key (U1983) and range_start_key (U1984). Each is
   # built once from a string literal and never changed. No fixed input is
   # declared for them, so neither is bounded in the gate's sense; both stay OPEN.
-  unreviewed: 1493
+  # expectation corrected: 1493 -> 1495, because the price tick table (#1189)
+  # adds two OPEN groups: PriceTickTable::thresholds (U1985) and
+  # PriceTickTable::ticks (U1986). BacktestEngine::set_price_tick_table
+  # populates both; neither has a declared fixed input that bounds its length.
+  unreviewed: 1495
   pending-flat-memory: 179
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
@@ -507,8 +511,10 @@ entries:
   - {id: "U0085", file: "include/pineforge/engine.hpp", symbol: "stream_order_actions_", ops: ["decl"], container: "std::vector<StreamOrderAction>", owner: "engine-core", phase: "bar", state: "pending-flat-memory", inventory: "E17", grows_with: ["unproved-bound"], line: 1556}
   - {id: "U0086", file: "include/pineforge/engine.hpp", symbol: "syminfo_metadata_", ops: ["decl"], container: "std::unordered_map<std::string, double>", owner: "engine-core", phase: "unclassified", state: "unreviewed", line: 771}
   - {id: "U0087", file: "include/pineforge/engine.hpp", symbol: "tf", ops: ["decl"], container: "std::string", owner: "engine-core", phase: "unclassified", state: "unreviewed", line: 1561}
+  - {id: "U1985", file: "include/pineforge/engine.hpp", symbol: "thresholds", ops: ["decl", "grow"], container: "std::vector<double>", owner: "engine-core", phase: "unclassified", state: "unreviewed", line: 489}
   - {id: "U0088", file: "include/pineforge/engine.hpp", symbol: "ticker", ops: ["assign", "decl"], container: "std::string", owner: "engine-core", phase: "unclassified", state: "unreviewed", line: 540}
   - {id: "U0089", file: "include/pineforge/engine.hpp", symbol: "tickerid", ops: ["assign", "decl"], container: "std::string", owner: "engine-core", phase: "unclassified", state: "unreviewed", line: 541}
+  - {id: "U1986", file: "include/pineforge/engine.hpp", symbol: "ticks", ops: ["decl", "grow"], container: "std::vector<double>", owner: "engine-core", phase: "unclassified", state: "unreviewed", line: 490}
   - {id: "U0090", file: "include/pineforge/engine.hpp", symbol: "timezone", ops: ["assign", "decl"], container: "std::string", owner: "engine-core", phase: "unclassified", state: "unreviewed", line: 545}
   - {id: "U0091", file: "include/pineforge/engine.hpp", symbol: "trace_buffer_", ops: ["decl"], container: "std::vector<TraceEntryC>", owner: "engine-core", phase: "bar", state: "pending-flat-memory", inventory: "R15", grows_with: ["events"], line: 1672}
   - {id: "U0092", file: "include/pineforge/engine.hpp", symbol: "trace_name_index_", ops: ["decl"], container: "std::unordered_map<std::string, int32_t>", owner: "engine-core", phase: "bar", state: "pending-flat-memory", inventory: "R16", grows_with: ["distinct-keys"], line: 1674}

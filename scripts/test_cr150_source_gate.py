@@ -2136,7 +2136,11 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1670 -> 1672, because U1983 and U1984 add two
         # unreviewed groups in src/source/pine_security_eval.cpp: #1192's two
         # function-local statics (chart_only_key, range_start_key). Both remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2
+        # expectation corrected: 1672 -> 1674, because U1985 and U1986 add two
+        # unreviewed groups in include/pineforge/engine.hpp: PriceTickTable's
+        # ascending price thresholds (thresholds) and the tick sizes below each
+        # threshold and at or above the last (ticks). Both remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

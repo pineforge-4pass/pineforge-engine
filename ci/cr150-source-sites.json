@@ -3429,6 +3429,28 @@
   },
   {
    "file": "include/pineforge/engine.hpp",
+   "symbol": "thresholds",
+   "scope": [
+    "namespace pineforge #1",
+    "struct PriceTickTable #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < double >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "ticks",
+   "scope": [
+    "namespace pineforge #1",
+    "struct PriceTickTable #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < double >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
    "symbol": "ticker",
    "scope": [
     "namespace pineforge #1",
@@ -4193,6 +4215,143 @@
    ],
    "cls": "temp",
    "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
+    "+ + i ) #2"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
+    "+ + i ) #2"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
+    "+ + i ) #2"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 3
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
+    "+ + i ) #2"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 4
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
+    "+ + i ) #2"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 5
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "thresholds",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "thresholds . assign ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "ticks",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1",
+    "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "ticks . assign ( . . . )",
    "ordinal": 1
   },
   {
