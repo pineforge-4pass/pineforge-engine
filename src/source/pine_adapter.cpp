@@ -8625,8 +8625,18 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         if (entry_attempts_on_bar_ != std::numeric_limits<std::uint32_t>::max())
             ++entry_attempts_on_bar_;
     }
-    bool close_precedes_entry = pending_same_bar_close_qty_ > 0.0;
-    const double preceding_close_qty = pending_same_bar_close_qty_;
+    double pooc_batch_close_qty = 0.0;
+    if (config_.process_orders_on_close && !config_.calc_on_order_fills
+        && !coof_recalc_active_) {
+        for (const auto& row : close_batch_callsites_) {
+            if (row.second.active && finite_positive(row.second.target)) {
+                pooc_batch_close_qty += row.second.target;
+            }
+        }
+    }
+    const double preceding_close_qty =
+        std::max(pending_same_bar_close_qty_, pooc_batch_close_qty);
+    bool close_precedes_entry = preceding_close_qty > 0.0;
     // The close-first fact (MarginRuleSwitches::close_first_admission): the
     // script closed the position this entry opposes -- strategy.close(<held
     // id>) or strategy.close_all() -- earlier on this script bar, however
