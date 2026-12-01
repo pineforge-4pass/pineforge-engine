@@ -191,7 +191,7 @@ that does not advertise v1 capabilities.
 
 The handle retains the supplied FX for reuse. The broker-state hash
 distinguishes a supplied scalar from the default and, when the broker leaves
-FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:130`),
+FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:140`),
 includes the mode and the retained scalar and curve.
 
 The setter adds no C struct and changes neither existing C layouts nor the
