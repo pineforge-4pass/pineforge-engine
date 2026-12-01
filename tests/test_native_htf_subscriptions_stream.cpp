@@ -981,10 +981,10 @@ void test_lazy_seal_precedes_the_pump() {
                      "batch final clipped bar reads 60");
     }
 
-    // stream_end seals nothing and delivers nothing.
+    // expectation corrected (#1165): stream_end(false) completes the session-closed final script bar via seal_session_tail (src/native_execution_consumer.cpp:12596, 12611), while delivering no extra subscription bars.
     const std::size_t deliveries_before_end = stream.deliveries.size();
     CHECK(stream.stream_end(false));
-    CHECK(stream.bars_seen == 20);
+    CHECK(stream.bars_seen == 21);
     CHECK(stream.deliveries.size() == deliveries_before_end);
 }
 

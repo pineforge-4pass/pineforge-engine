@@ -202,6 +202,7 @@ void final_bucket_witness() {
             next.timestamp += d * 86'400'000LL;
             three_days.push_back(next);
         }
+    // expectation corrected (#1165): stream_end(false) completes a session-closed final bar; a partial input bar stays open.
     for (bool finalize : {false, true}) {
         CountHost stream;
         check(stream.configure_native(spec).status == NativeSetupStatus::Applied,
@@ -210,9 +211,25 @@ void final_bucket_witness() {
         for (int i = 52; ok && i < 78; ++i) ok = stream.stream_push_bar(three_days[i]);
         if (ok) ok = stream.stream_end(finalize);
         check(ok, "B1 stream completed");
-        check(stream.calculations == (finalize ? 3 : 2),
+        check(stream.calculations == 3,
               finalize ? "B1 stream_end(true) calculates final day"
-                       : "B1 stream_end(false) leaves final day pending");
+                       : "B1 stream_end(false) calculates session-closed final day");
+    }
+
+    auto partial_spec = base_spec("edge-final-partial", "15", "15", "0930-1600", "America/New_York");
+    for (bool finalize : {false, true}) {
+        CountHost stream;
+        check(stream.configure_native(partial_spec).status == NativeSetupStatus::Applied,
+              "B1 partial stream configure");
+        bool ok = stream.stream_begin(one_day.data(), 1, "15", "15");
+        if (ok) {
+            ok = stream.stream_push_tick(TradeTick{first + quarter + 5'000LL, 1, 100.5, 1.0});
+        }
+        if (ok) ok = stream.stream_end(finalize);
+        check(ok, "B1 partial stream completed");
+        check(stream.calculations == (finalize ? 2 : 1),
+              finalize ? "B1 stream_end(true) completes partial input bar"
+                       : "B1 stream_end(false) leaves partial input bar open");
     }
 }
 
