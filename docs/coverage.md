@@ -226,6 +226,10 @@ depending on open proximity to high vs low). The runtime resolves stop
 and trail levels along that path. `slippage_` (in ticks) and
 `syminfo_mintick_` round all fill prices; stop entries use directional
 mintick snapping (long stops up, short stops down) to match TradingView.
+On a tick feed, each print is its own decision point, so a resting limit
+fills at the price of the first print that reaches or passes it; when the
+feed jumps through the limit, the order fills at the print's better price,
+while the OHLC path of the same bar fills at the limit itself.
 
 Priced `strategy.entry` orders also track TradingView's deferred-flip
 carry rule. When an opposite priced entry is placed while a position is

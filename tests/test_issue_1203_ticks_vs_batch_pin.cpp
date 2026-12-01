@@ -634,7 +634,52 @@ void print_trade_at(const Row& row, const char* run, LeanHost& host,
     }
 }
 
-// P2: check the bar-close-only twin without learning any expected values from it.
+// P2 canonical: the strategy places a 100.25 buy limit at bar 4's close (101.25).
+// Bar 5 prints 101.50, 100.00 and 100.25 at 0, 20 and 40 seconds.
+// The batch OHLC path crosses 100.25 and fills at the limit. The tick feed
+// jumps through the limit and fills at the first qualifying print's better
+// price of 100.00. Neither path fills worse than the limit.
+Verdict check_canonical_twin(const Row& row, LeanHost& ticks, LeanHost& batch) {
+    constexpr std::size_t kLimitTradeIndex = 2;
+    constexpr std::int64_t kTicksExitTime = kT0 + 5 * kMinute + 20000;  // p2-run-lines.txt:3
+    constexpr double kTicksExitPrice = 100.0;                         // p2-run-lines.txt:3
+    constexpr std::int64_t kBatchExitTime = kT0 + 5 * kMinute;         // p2-run-lines.txt:4
+    constexpr double kBatchExitPrice = 100.25;                        // p2-run-lines.txt:4
+
+    const std::size_t ticks_count = ticks.closed_trade_count();
+    const std::size_t batch_count = batch.closed_trade_count();
+    if (ticks_count != batch_count || ticks_count <= kLimitTradeIndex) {
+        const bool count_mismatch = ticks_count != batch_count;
+        const std::size_t index = count_mismatch ? std::min(ticks_count, batch_count) : kLimitTradeIndex;
+        std::printf("ISSUE1203 NOT COMPARED row=%s variant=%s scope=trade_fields reason=%s"
+                    " ticks_count=%zu batch_count=%zu\n",
+                    row.id, row.variant(), count_mismatch ? "closed_trade_count" : "missing_limit_trade",
+                    ticks_count, batch_count);
+        print_trade_at(row, "ticks", ticks, ticks_count, index);
+        print_trade_at(row, "batch", batch, batch_count, index);
+        return Verdict::Fail;
+    }
+
+    for (std::size_t i = 0; i < ticks_count; ++i) {
+        const Trade& a = ticks.closed_trade(i);
+        const Trade& b = batch.closed_trade(i);
+        const bool match = i == kLimitTradeIndex
+            ? same_entry(a, b) && a.exit_bar_index == b.exit_bar_index && a.exit_id == b.exit_id
+                && a.exit_time == kTicksExitTime && a.exit_price == kTicksExitPrice
+                && b.exit_time == kBatchExitTime && b.exit_price == kBatchExitPrice
+            : same_trade(a, b);
+        if (!match) {
+            print_trade(row, "ticks", i, &a);
+            print_trade(row, "batch", i, &b);
+            return Verdict::Fail;
+        }
+    }
+    return Verdict::Pass;
+}
+
+// P2 tolerant: control for trade-for-trade equality when the strategy decides
+// only at bar close. Its seed draws a sequence that happens to place no limit
+// that a print jumps through, so the trades stay equal.
 Verdict check_twin(const Row& row, LeanHost& ticks, LeanHost& batch) {
     const auto comparison = compare_trades(ticks, batch);
     if (comparison.result == Comparison::Match) return Verdict::Pass;
@@ -714,7 +759,8 @@ int main() {
     const Scenario* const cases[] = {&canonical, &tolerant};
     for (const Scenario* scenario : cases) {
         RunPair<BarCloseOnlyHost> pair(*scenario);
-        if (!record(run_row({"P2", *scenario}, pair, check_twin))) return 1;
+        const PairCheck check = scenario->tolerant ? check_twin : check_canonical_twin;
+        if (!record(run_row({"P2", *scenario}, pair, check))) return 1;
     }
     if (!check_negative_control({"C1", canonical}, original.ticks, original.batch)) return 1;
     return ok ? 0 : 1;
