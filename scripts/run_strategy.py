@@ -5105,6 +5105,36 @@ def main() -> int:
         return _main_run(args, resources)
 
 
+# TradingView's minimum contract size for each ticker ID.
+_CORPUS_MINCONTRACTS = {
+    "BINANCE:ETHUSDT.P": 0.0001,
+    "BINANCE:BTCUSDT": 0.00001,
+    "OANDA:EURUSD": 0.01,
+    "OANDA:XAUUSD": 0.01,
+    "NASDAQ:AAPL": 1.0,
+    "NYSE:F": 1.0,
+    "NSE:NIFTY": 1.0,
+    "CME_MINI:ES1!": 1.0,
+    "CME_MINI:NQ1!": 1.0,
+}
+
+
+def _declare_corpus_mincontract(ohlcv_path: Path, run_kwargs: dict) -> None:
+    metadata = run_kwargs["syminfo_metadata"] or {}
+    if metadata.get("qty_step") is not None or metadata.get("mincontract") is not None:
+        return
+    strings = run_kwargs["syminfo_strings"] or {}
+    tickerid = strings.get("tickerid")
+    if tickerid is None and strings.get("ticker") in (None, "ETHUSDT.P"):
+        # The standard corpus feeds are all from BINANCE:ETHUSDT.P.
+        if ohlcv_path in (DERIVED_15M.resolve(), DERIVED_15M_WINDOW.resolve(),
+                          _derive_corpus_feeds.SOURCE_1M.resolve()):
+            tickerid = "BINANCE:ETHUSDT.P"
+    minimum = _CORPUS_MINCONTRACTS.get(tickerid)
+    if minimum is not None:
+        run_kwargs["syminfo_metadata"] = {**metadata, "mincontract": minimum}
+
+
 def _main_run(args, resources) -> int:
     strategy_dir = args.strategy_dir.resolve()
     out_path = (args.output.resolve() if args.output
@@ -5130,6 +5160,8 @@ def _main_run(args, resources) -> int:
     ohlcv_path, run_kwargs = inputs_run_kwargs(
         params, strategy_dir, args.ohlcv.resolve(),
         default_chart_tz=args.chart_tz or "")
+    if os.environ.get("PINEFORGE_CORPUS_PARITY") == "1":
+        _declare_corpus_mincontract(ohlcv_path, run_kwargs)
     # Lane XSYM-D: the probe's pinned request data, when the case runner
     # pinned any (PINEFORGE_REQUESTS_ROOT). Unset or no manifest: nothing.
     try:

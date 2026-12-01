@@ -228,7 +228,7 @@ else
                   xargs -P "$JOBS" -n 1 sh -c '
                       probe="$1"
                       log="$PF_LOGS/$(printf %s "$probe" | tr / _).log"
-                      if ! "$PF_PY" scripts/run_strategy.py "corpus/$probe" \
+                      if ! PINEFORGE_CORPUS_PARITY=1 "$PF_PY" scripts/run_strategy.py "corpus/$probe" \
                               --so-name "$PF_SO" > "$log" 2>&1; then
                           printf "FAILED %s\n" "$probe" >&2
                           cat "$log" >&2
