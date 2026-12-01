@@ -176,7 +176,7 @@ of the newest input. Rows that a later input can no longer change are
 serialized once and appended to anonymous files beside the ledger
 (`SpooledReportArray` runner/report_spool.hpp:290), and a `--report-jsonl` line
 is written to stdout from those files (`write_cumulative_line`
-runner/main.cpp:955) instead of being rebuilt from a retained document. With
+runner/main.cpp:964) instead of being rebuilt from a retained document. With
 `--native-event-retention window` only, the
 curve for the exact ratios is the engine's binary curve scratch file, read
 through one 64 KiB window, and the points the reader has taken leave the
