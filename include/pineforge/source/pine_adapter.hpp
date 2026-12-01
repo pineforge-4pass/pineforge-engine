@@ -91,6 +91,7 @@ struct PineStrategyConfig {
     double margin_short = 100.0;
     bool close_entries_rule_any = false;
     bool src_series_active = false;
+    int backtest_fill_limits_assumption = 0;
 };
 
 struct StrategyOverrides {
@@ -2421,7 +2422,8 @@ private:
         double limit_price, double stop_price, double trail_points,
         double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
-        double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence);
+        double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
+        bool prearm_rearm = false);
     bool compute_exit_reservation(const SourceId& exit_id,
                                   const SourceId& from_entry,
                                   double requested_qty,

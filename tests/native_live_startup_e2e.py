@@ -109,8 +109,8 @@ def module_layout(probe, module):
 
 
 def engine_layout_proof(probe):
-    # expectation corrected: 5 -> 6, because the consumer stores the new TA lookback policy.
-    assert module_layout(probe, native_example) == {'has_stamp': True, 'version': 6}, (
+    # expectation corrected: 6 -> 7, because NativeRunSpec added limit_fill_penetration_ticks and Limit added ignore_penetration.
+    assert module_layout(probe, native_example) == {'has_stamp': True, 'version': 7}, (
         'the normally linked native example must export the current engine layout stamp')
     with tempfile.TemporaryDirectory(prefix='pineforge-engine-layout-') as temporary:
         root = Path(temporary)
@@ -150,7 +150,8 @@ def old_layout_refusal_proof(probe, declared=2):
     # creates no ledger. Modules that omit the stamp or declare 0 are admitted
     # on the public report path (opaque_report_proof covers that case). The
     # control module declares 2 by default; the prior-release control declares
-    # 4, the stamp a module built against 1.13.x headers carries.
+    # 4, the stamp a module built against 1.13.x headers carries; the stamp-6
+    # control declares 6, the stamp prior to layout version 7.
     assert module_layout(probe, stub) == {'has_stamp': True, 'version': declared}, (
         'the old-layout control module must export the stamp it is built to declare')
     with tempfile.TemporaryDirectory(prefix='pineforge-old-layout-') as temporary:
@@ -162,8 +163,8 @@ def old_layout_refusal_proof(probe, declared=2):
         assert result.returncode == 1, (
             'a mismatched engine layout stamp must end the run with status 1',
             result.returncode, result.stdout, result.stderr)
-        # expectation corrected: runtime=5 -> runtime=6, because of the new consumer field.
-        refusal = f'pineforge-live: strategy engine layout mismatch: module={declared} runtime=6'
+        # expectation corrected: runtime=6 -> runtime=7, because NativeRunSpec added limit_fill_penetration_ticks and Limit added ignore_penetration.
+        refusal = f'pineforge-live: strategy engine layout mismatch: module={declared} runtime=7'
         assert refusal in result.stderr.decode('utf-8', 'replace').splitlines(), (
             'the refusal line is missing', result.stderr)
         assert result.stdout == b'', ('a refused module must produce no output', result.stdout)
@@ -242,6 +243,8 @@ if len(sys.argv) > 8:
         old_layout_refusal_proof(probe)
     elif proof == 'prior-release-layout-report':
         old_layout_refusal_proof(probe, declared=4)
+    elif proof == 'stamp6-layout-report':
+        old_layout_refusal_proof(probe, declared=6)
     else:
         raise AssertionError(f'unknown layout proof: {proof}')
     sys.exit(0)

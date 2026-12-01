@@ -187,7 +187,7 @@ struct Wire {
     VALUE(no::ExplicitUnits, x.units)
     VALUE(no::ScopeFraction, x.fraction, x.claim, x.basis)
     VALUE(no::Reduce, x.size)
-    VALUE(no::Limit, x.price, x.fill_through)
+    VALUE(no::Limit, x.price, x.fill_through, x.ignore_penetration)
     VALUE(no::Stop, x.price)
     VALUE(no::StopLimit, x.stop, x.limit)
     VALUE(no::TrailTicks, x.ticks)
@@ -850,7 +850,7 @@ std::vector<no::CommandEvent> native_examples(const no::RunIdentity& run) {
         no::Sized{no::Side::Long, no::CashValue{321}, no::SizeTime::AtAcceptance,
                   no::SizePrice::SignalOnTick, no::ExecutionGridPolicy::ExplicitUnits, true},
         no::Sized{no::Side::Short, no::EquityFraction{0.125}}};
-    const std::vector<no::Trigger> triggers{no::Market{}, no::Limit{31.5, true},
+    const std::vector<no::Trigger> triggers{no::Market{}, no::Limit{31.5, true, true},
         no::Stop{33.75}, no::StopLimit{35, 34}, no::Trail{1.5, std::nullopt}};
     const std::vector<no::Owner> owners{no::Independent{},
         no::WaitForApplied{parent, no::NativeArmVisibility::PendingUntilArmed,
