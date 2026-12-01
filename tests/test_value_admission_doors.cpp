@@ -126,6 +126,7 @@ struct Raw {
     std::string exit_id = "X";
     double limit = kNaN, stop = kNaN, trail_points = kNaN, trail_offset = kNaN;
     double trail_price = kNaN, profit = kNaN, loss = kNaN, qty = kNaN, percent = kNaN;
+    int qty_type = -1;
 };
 
 void put_text(Raw& raw, Arg arg, const std::string& text) {
@@ -184,7 +185,7 @@ public:
         switch (door_) {
             case Door::Entry:
                 strategy_entry(raw_.id, true, raw_.limit, raw_.stop, raw_.qty,
-                               raw_.comment, raw_.oca_name, oca_type_, -1); break;
+                               raw_.comment, raw_.oca_name, oca_type_, raw_.qty_type); break;
             case Door::Close:
                 strategy_close(raw_.id, raw_.comment, raw_.qty, raw_.percent, false); break;
             case Door::CloseToken:
@@ -376,6 +377,48 @@ void unchanged_rows() {
     }
 }
 
+void entry_qty_rows() {
+    const Row row{"entry.qty", Door::Entry, Arg::Qty, "entry.qty", false};
+    const struct QtyCase {
+        const char* name;
+        double value;
+        int qty_type;
+        bool invalid;
+        bool default_fill;
+    } cases[] = {
+        {"above_max", 1000000000001.0, -1, true, false},
+        {"tv_above_max", 1000001000000.0, -1, true, false},
+        {"1e13", 1e13, -1, true, false},
+        {"1e307", 1e307, -1, true, false},
+        {"dbl_max", std::numeric_limits<double>::max(), -1, true, false},
+        {"fixed_1e13", 1e13, static_cast<int>(QtyType::FIXED), true, false},
+        {"negative", -1.0, -1, true, false},
+        {"negative_1e13", -1e13, -1, true, false},
+        {"at_max", 1000000000000.0, -1, false, false},
+        {"small_positive", 0.01, -1, false, false},
+        {"zero", 0.0, -1, false, false},
+        {"tiny", 1e-9, -1, false, false},
+        {"cash_1e13", 1e13, static_cast<int>(QtyType::CASH), false, false},
+        {"percent_1e13", 1e13, static_cast<int>(QtyType::PERCENT_OF_EQUITY), false, false},
+        {"na", kNaN, -1, false, true},
+        {"+inf", kInf, -1, false, true},
+        {"-inf", -kInf, -1, false, true},
+    };
+    for (Placement placement : placements) {
+        const bool must_fail = placement != Placement::Earlier
+            && (placement != Placement::LegacyDropped || !has_legacy_gate(row.door));
+        for (const auto& value : cases) {
+            if (!begin_row(row, placement, value.name)) continue;
+            Raw raw;
+            put_number(raw, row.arg, value.value);
+            raw.qty_type = value.qty_type;
+            DoorHost probe(row.door, placement, raw);
+            run_and_check(probe, placement, row.field, value.invalid ? "numeric_overflow" : "",
+                          value.invalid && must_fail, value.default_fill);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -386,10 +429,12 @@ int main(int argc, char** argv) {
     }
     argument_rows();
     unchanged_rows();
+    entry_qty_rows();
     CHECK(rows_run > 0);
     // Pin the full authored population as well as each individual row. The
     // order.comment row is 5 placements of 13 invalid and 4 valid texts: 85.
-    if (only_row.empty()) CHECK(rows_run == 1840);
+    // entry.qty adds 5 placements of 17 quantity cases: 85.
+    if (only_row.empty()) CHECK(rows_run == 1925);
     else CHECK(rows_run == 1);
     std::printf("%d rows, %d checks, %d failures\n", rows_run, checks, failures);
     return failures == 0 ? 0 : 1;

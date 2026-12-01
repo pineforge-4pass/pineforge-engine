@@ -232,11 +232,12 @@ void row7_placement_requirement_overflow() {
     }
 }
 void keep_finite_explicit_placement_overflow() {
+    // expectation corrected (#1208: TradingView stops the run on an explicit quantity above 1e12)
     for (const double margin : {100.0, 200.0}) {
         for (const bool is_long : {false, true}) {
             for (const double units : {1.0e307, 1.0e308}) {
-                row = margin == 100.0 ? "keep_explicit_signal_overflow_continues"
-                                     : "keep_explicit_affordability_overflow_continues";
+                row = margin == 100.0 ? "keep_explicit_signal_overflow_stops"
+                                     : "keep_explicit_affordability_overflow_stops";
                 Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, margin);
                 bool continued = false;
                 probe.script = [is_long, units, &continued](Probe& p, int index) {
@@ -251,18 +252,13 @@ void keep_finite_explicit_placement_overflow() {
                     }
                 };
                 const auto result = run(probe);
-                completed(result);
-                CHECK(continued);
-                CHECK(result.trades.size() == 1);
+                CHECK(result.rc == -1);
+                CHECK(result.status == 1);
+                CHECK(result.code == "strategy_value_invalid");
+                CHECK(result.args == "{\"field\":\"entry.qty\",\"reason\":\"numeric_overflow\"}");
+                CHECK(result.trades.empty());
+                CHECK(!continued);
                 CHECK(probe.position_units() == 0.0);
-                if (result.trades.size() == 1) {
-                    const auto& trade = result.trades[0];
-                    CHECK(same_bits(trade.qty, 1.0));
-                    CHECK(same_bits(trade.entry_price, 100.0));
-                    CHECK(same_bits(trade.exit_price, 100.0));
-                    CHECK(trade.pnl == 0.0);
-                    CHECK(trade.commission == 0.0);
-                }
             }
         }
     }

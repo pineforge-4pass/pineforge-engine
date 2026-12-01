@@ -30,6 +30,7 @@
 
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 using namespace pineforge;
@@ -355,8 +356,18 @@ static void test_green_mutated_two_order_books_fail_closed() {
     // An infinite quantity is the default quantity (R5 lane TAIL-C,
     // tests/fixtures/nonfinite_entry_qty), so the call the signal refuses is
     // a finite quantity whose notional overflows.
-    run("overflowing signal-rejected call stays on ordinary path",
-        MutationProbe::Shape::RejectedOverflowExtra, -55.0);
+    // expectation corrected (#1208: TradingView stops the run on an explicit quantity above 1e12)
+    {
+        std::printf("an explicit quantity above 1e12 stops the run\n");
+        MutationProbe probe(MutationProbe::Shape::RejectedOverflowExtra);
+        auto bars = flat_feed();
+        probe.run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(!probe.last_error().empty());
+        CHECK(std::string(run_failure_code_of(probe)) == "strategy_value_invalid");
+        CHECK(std::string(run_failure_args_of(probe))
+              == "{\"field\":\"entry.qty\",\"reason\":\"numeric_overflow\"}");
+        CHECK(probe.trade_count() == 0);
+    }
     run("cancel-all then pair stays on ordinary path",
         MutationProbe::Shape::CancelAllThenPair, -55.0);
     run("prior-bar tombstone does not suppress a clean next-bar pair",
