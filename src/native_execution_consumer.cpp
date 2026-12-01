@@ -5713,7 +5713,8 @@ bool NativeExecutionConsumer::pre_open_birth_eligible(
         const native_order::RequestHandle& handle, const NativeDriverPoint& point) const noexcept {
     if (pre_open_birth_point_ordinal_ != point.coordinate.ordinal
         || pre_open_birth_time_ms_ != point.coordinate.effective_time_ms
-        || point.coordinate.path_phase != NativePathPhase::Open) {
+        || (point.coordinate.path_phase != NativePathPhase::Open
+            && point.coordinate.provenance != NativePriceProvenance::ObservedPrint)) {
         return false;
     }
     return std::find(pre_open_births_.begin(), pre_open_births_.end(), handle)
@@ -5724,12 +5725,16 @@ void NativeExecutionConsumer::record_pre_open_birth(
         const native_order::Request& request, const native_order::RequestHandle& handle) {
     if (callback_phase_ != CallbackPhase::PreOpen || !current_frame_
         || !std::holds_alternative<native_order::Market>(request.trigger)
-        || !std::holds_alternative<native_order::ImmediateRemaining>(request.capacity)
-        || current_frame_->point.decision.coordinate.path_phase != NativePathPhase::Open) {
+        || !std::holds_alternative<native_order::ImmediateRemaining>(request.capacity)) {
         return;
     }
-    pre_open_birth_point_ordinal_ = current_frame_->point.decision.coordinate.ordinal;
-    pre_open_birth_time_ms_ = current_frame_->point.decision.coordinate.effective_time_ms;
+    const auto& coordinate = current_frame_->point.decision.coordinate;
+    if (coordinate.path_phase != NativePathPhase::Open
+        && coordinate.provenance != NativePriceProvenance::ObservedPrint) {
+        return;
+    }
+    pre_open_birth_point_ordinal_ = coordinate.ordinal;
+    pre_open_birth_time_ms_ = coordinate.effective_time_ms;
     if (std::find(pre_open_births_.begin(), pre_open_births_.end(), handle)
         == pre_open_births_.end()) {
         pre_open_births_.push_back(handle);
