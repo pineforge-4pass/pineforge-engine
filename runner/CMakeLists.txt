@@ -911,7 +911,7 @@ if(PINEFORGE_BUILD_TESTS)
     target_include_directories(test_issue_1165_live_stream_end PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
     target_compile_options(test_issue_1165_live_stream_end PRIVATE -UNDEBUG -ffp-contract=off)
-    target_link_libraries(test_issue_1165_live_stream_end PRIVATE ${CMAKE_DL_LIBS})
+    target_link_libraries(test_issue_1165_live_stream_end PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
     add_dependencies(test_issue_1165_live_stream_end pineforge-live issue_1165_live_stream_end_strategy)
     add_test(NAME test_issue_1165_live_stream_end COMMAND test_issue_1165_live_stream_end
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:issue_1165_live_stream_end_strategy>)
