@@ -2608,12 +2608,12 @@ def engine_version(lib: ctypes.CDLL) -> dict:
     return eng
 
 
-# pf_report_t is CALLER-allocated: a .so built against a different ABI
-# writes past (or short of) our ReportC buffer. Assert version up front.
+# pf_report_t is CALLER-allocated: growth can make a mismatched .so write
+# past (or short of) our ReportC buffer. Check the module stamp up front.
 # v4 added the live accessors and broker_state_hash after equity_curve_len.
-# The mirrors already carry those fields; v5 requires rebuilt 1.8.0 modules
-# without growing the C report/trade layouts.
-EXPECTED_PF_ABI = 5
+# v5 requires rebuilt 1.8.0 modules. v6 appends limit_fill_penetration_ticks
+# to pf_native_run_spec_v1 in 1.15.0. Neither grows the C report/trade layouts.
+EXPECTED_PF_ABI = 6
 
 
 def check_abi(lib: ctypes.CDLL) -> None:

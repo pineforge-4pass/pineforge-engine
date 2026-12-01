@@ -139,7 +139,8 @@ class ReportC(ctypes.Structure):
 # v4 added the live accessors and broker_state_hash after equity_curve_len.
 # The mirrors already carry those fields; v5 requires rebuilt 1.8.0 modules
 # without growing the C report/trade layouts.
-EXPECTED_PF_ABI = 5
+# v6 (1.15.0) appends limit_fill_penetration_ticks to pf_native_run_spec_v1.
+EXPECTED_PF_ABI = 6
 
 def check_abi(lib: ctypes.CDLL) -> None:
     try:

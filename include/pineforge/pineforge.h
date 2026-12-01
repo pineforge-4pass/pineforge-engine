@@ -95,8 +95,11 @@
  *  Value 4 appended live-runtime accessors and the per-bar broker-state
  *  hash array to pf_report_t.
  *  Value 5 requires a 1.8.0 module rebuild for the native order layouts,
- *  without growing the caller-allocated C report/trade layouts. */
-#define PF_ABI_VERSION 5
+ *  without growing the caller-allocated C report/trade layouts.
+ *  Value 6 (1.15.0) appends limit_fill_penetration_ticks to the size-prefixed
+ *  pf_native_run_spec_v1. The caller's report and trade layouts do not change.
+ *  A module stamped 5 must be rebuilt. */
+#define PF_ABI_VERSION 6
 
 /** Feature probe for the opt-in split chart/request.security feed boundary.
  *  When defined, #strategy_set_aux_security_feed is available. */
