@@ -232,9 +232,8 @@ void test_all_36_read_cells() {
 }
 
 void test_boundary_gap_open_through_limit() {
-    // derived: opens at or beyond the required distance keep the existing open price.
-    std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
-                "gap open through limit by >= N ticks\n");
+    // TradingView reading, 2026-12-02: an open at or beyond the required distance fills at the open
+    std::printf("Open at or beyond the required distance fills at the open\n");
     // Buy limit at 2357.29, N = 3: bar 1 opens at 2357.20 (9 ticks through).
     {
         const double limit = 2357.29;

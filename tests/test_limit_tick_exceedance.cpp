@@ -204,5 +204,38 @@ int main() {
                  bar(3, 101.00, 101.25, 100.75, 101.00),
                  bar(4, 101.00, 101.25, 100.75, 101.00)},
                 50, 0.25, kProbeBar);
+
+    // Each open selects the quarter tick band. The lows below the limit
+    // are valid prices in the band with a finer step.
+    constexpr double minimum_tick = 0.25;
+    constexpr double thresholds[] = {kLimit};
+    constexpr double ticks[] = {0.0625, minimum_tick};
+    const struct {
+        const char* name;
+        double low;
+        int expected_bar;
+    } tick_table_rows[] = {
+        {"two finest steps below the limit", 99.875, -1},
+        {"two minimum ticks below the limit", 99.50, kProbeBar},
+    };
+    for (const auto& row : tick_table_rows) {
+        const std::array<Bar, 5> bars = {
+            bar(0, 101.00, 101.25, 100.75, 101.00),
+            bar(1, 101.00, 101.25, 100.75, 101.00),
+            bar(kProbeBar, 101.00, 101.25, row.low, 101.00),
+            bar(3, 101.00, 101.25, 100.75, 101.00),
+            bar(4, 101.00, 101.25, 100.75, 101.00),
+        };
+        LimitTickStrategy strategy(Form::Entry, kPenetration);
+        strategy.set_syminfo_mintick(minimum_tick);
+        strategy.set_price_tick_table(thresholds, ticks, 1);
+        strategy.run(bars.data(), static_cast<int>(bars.size()));
+        constexpr const char* name = "strategy.entry limit with a tick table";
+        if (check_row(name, row.name, strategy, false, row.expected_bar, kLimit, 0.0)) {
+            std::printf("PASS %s / %s\n", name, row.name);
+        } else {
+            passed = false;
+        }
+    }
     return passed && market_passed ? 0 : 1;
 }
