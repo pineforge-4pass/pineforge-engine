@@ -1,6 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+// Timestamp and bar_index sources for every --order-events journal record kind:
+//
+// - create (order_create, AcceptedEvent):
+//     timestamp : ev.definition->birth.decision_time_lower_bound (runner/order_events.hpp:484)
+//     bar_index : drain-step fallback_bar_index (runner/order_events.hpp:483, runner/main.cpp:1081)
+// - replace (order_replace, ReplacedEvent):
+//     timestamp : ev.successor_definition->birth.decision_time_lower_bound (runner/order_events.hpp:529)
+//     bar_index : drain-step fallback_bar_index (runner/order_events.hpp:528, runner/main.cpp:1081)
+// - cancel (order_cancel, CancelledEvent):
+//     timestamp : ev.decision_time_ms when ev.decision_bar_index >= 0, else same-drain cause
+//                 ordinal_coords or drain-step fallback_ts (runner/order_events.hpp:572-582)
+//     bar_index : ev.decision_bar_index when >= 0, else same-drain cause ordinal_coords or
+//                 drain-step fallback_bar_index (runner/order_events.hpp:571-582)
+// - reject (order_reject, submit / replace / match):
+//     submit  (RejectedEvent)        : ev.decision_time_ms & ev.decision_bar_index when >= 0,
+//                                      else fallback_ts & fallback_bar_index (runner/order_events.hpp:497-501)
+//     replace (ReplaceRejectedEvent) : ev.decision_time_ms & ev.decision_bar_index when >= 0,
+//                                      else fallback_ts & fallback_bar_index (runner/order_events.hpp:551-555)
+//     match   (MatchRejectedEvent)   : ev.cursor.point.effective_time_ms & interval_index (runner/order_events.hpp:610-611)
+// - fill (order_action, ExecutionAppliedEvent paired with PreparedFillAction):
+//     timestamp : pf_stream_order_action_t::timestamp_ms (runner/main.cpp:1021; src/engine_stream.cpp:25,45)
+//     bar_index : pf_stream_order_action_t::bar_index (runner/main.cpp:1022; src/engine_stream.cpp:26,46)
+// - arm (order_arm, ArmedEvent):
+//     EnrollmentFromApplied : e.cursor.point.effective_time_ms & interval_index (runner/order_events.hpp:812-813)
+//     EnrollmentFromCommand : drain-step fallback_ts & fallback_bar_index (runner/order_events.hpp:802-803,815-821)
+// - quantity_bound (order_quantity_bound, QuantityBoundEvent):
+//     timestamp & bar_index : same-drain ExecutionAppliedEvent cursor via ordinal_coords[ev.source.ordinal],
+//                             else drain-step fallback_ts & fallback_bar_index (runner/order_events.hpp:752-758)
+// - no_effect (order_no_effect, NoEffectEvent):
+//     timestamp & bar_index : ev.cursor.point.effective_time_ms & interval_index (runner/order_events.hpp:704-705)
+
 #include "json.hpp"
 #include "store.hpp"
 #include "transport.hpp"
@@ -469,8 +500,11 @@ public:
                     order.members["reason"] = Json::string(reason_text);
                     order.members["reason_code"] = Json::number(std::to_string(code));
                     order.members["reject_stage"] = Json::string("submit");
-                    emit_record("order_reject", ev.ordinal, fallback_bar_index, fallback_ts,
-                                std::move(order));
+                    const std::int64_t bar = ev.decision_bar_index >= 0
+                        ? static_cast<std::int64_t>(ev.decision_bar_index) : fallback_bar_index;
+                    const std::int64_t ts = ev.decision_bar_index >= 0
+                        ? ev.decision_time_ms : fallback_ts;
+                    emit_record("order_reject", ev.ordinal, bar, ts, std::move(order));
                 },
                 [&](const no::ReplacedEvent& ev) {
                     if (ev.ordinal == 0) {
@@ -520,8 +554,11 @@ public:
                     order.members["reason"] = Json::string(reason_text);
                     order.members["reason_code"] = Json::number(std::to_string(code));
                     order.members["reject_stage"] = Json::string("replace");
-                    emit_record("order_reject", ev.ordinal, fallback_bar_index, fallback_ts,
-                                std::move(order));
+                    const std::int64_t bar = ev.decision_bar_index >= 0
+                        ? static_cast<std::int64_t>(ev.decision_bar_index) : fallback_bar_index;
+                    const std::int64_t ts = ev.decision_bar_index >= 0
+                        ? ev.decision_time_ms : fallback_ts;
+                    emit_record("order_reject", ev.ordinal, bar, ts, std::move(order));
                 },
                 [&](const no::CancelledEvent& ev) {
                     if (ev.ordinal == 0) {
@@ -539,7 +576,10 @@ public:
                     }
                     std::int64_t bar = fallback_bar_index;
                     std::int64_t ts = fallback_ts;
-                    if (ev.cause) {
+                    if (ev.decision_bar_index >= 0) {
+                        bar = static_cast<std::int64_t>(ev.decision_bar_index);
+                        ts = ev.decision_time_ms;
+                    } else if (ev.cause) {
                         const auto found = ordinal_coords.find(ev.cause->ordinal);
                         if (found != ordinal_coords.end()) {
                             bar = found->second.first;

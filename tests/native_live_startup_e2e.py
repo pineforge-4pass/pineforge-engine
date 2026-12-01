@@ -109,8 +109,8 @@ def module_layout(probe, module):
 
 
 def engine_layout_proof(probe):
-    # expectation corrected: 6 -> 7, because NativeRunSpec added limit_fill_penetration_ticks and Limit added ignore_penetration.
-    assert module_layout(probe, native_example) == {'has_stamp': True, 'version': 7}, (
+    # expectation corrected: 7 -> 8, because RejectedEvent, ReplaceRejectedEvent and CancelledEvent carry decision coordinates.
+    assert module_layout(probe, native_example) == {'has_stamp': True, 'version': 8}, (
         'the normally linked native example must export the current engine layout stamp')
     with tempfile.TemporaryDirectory(prefix='pineforge-engine-layout-') as temporary:
         root = Path(temporary)
@@ -163,8 +163,8 @@ def old_layout_refusal_proof(probe, declared=2):
         assert result.returncode == 1, (
             'a mismatched engine layout stamp must end the run with status 1',
             result.returncode, result.stdout, result.stderr)
-        # expectation corrected: runtime=6 -> runtime=7, because NativeRunSpec added limit_fill_penetration_ticks and Limit added ignore_penetration.
-        refusal = f'pineforge-live: strategy engine layout mismatch: module={declared} runtime=7'
+        # expectation corrected: runtime=7 -> runtime=8, because RejectedEvent, ReplaceRejectedEvent and CancelledEvent carry decision coordinates.
+        refusal = f'pineforge-live: strategy engine layout mismatch: module={declared} runtime=8'
         assert refusal in result.stderr.decode('utf-8', 'replace').splitlines(), (
             'the refusal line is missing', result.stderr)
         assert result.stdout == b'', ('a refused module must produce no output', result.stdout)

@@ -1110,6 +1110,8 @@ struct RejectedEvent {
     Request request;
     RequestRejectReason reason = RequestRejectReason::InvalidQuantity;
     CommandSurface surface = CommandSurface::General;
+    int decision_bar_index = -1;
+    int64_t decision_time_ms = 0;
 };
 
 struct ReplacedEvent {
@@ -1134,6 +1136,8 @@ struct ReplaceRejectedEvent {
     Request attempted;
     RequestRejectReason reason = RequestRejectReason::InvalidQuantity;
     CommandSurface surface = CommandSurface::General;
+    int decision_bar_index = -1;
+    int64_t decision_time_ms = 0;
     const RequestHandle& target() const noexcept { return live_definition->handle; }
     const Request& live_request() const noexcept { return live_definition->request; }
 };
@@ -1146,6 +1150,8 @@ struct CancelledEvent {
     Authority prior_authority = UnboundBookClose{};
     RemainingProjection unexecuted = RemainingProjectionUnbound{};
     PendingAdjustments pending = PendingNone{};
+    int decision_bar_index = -1;
+    int64_t decision_time_ms = 0;
     const RequestHandle& handle() const noexcept { return definition->handle; }
     const Request& request() const noexcept { return definition->request; }
 };
@@ -1582,6 +1588,10 @@ struct CommandContext {
     /// UnrepresentableQuantity). Appended last, like the members above.
     bool units_are_scope_boundary = false;
     const OpeningObservationReadback* external_openings = nullptr;
+    /// Script-bar index and optional event-point decision time carried onto
+    /// RejectedEvent / ReplaceRejectedEvent; negative bar index means unset.
+    int decision_bar_index = -1;
+    std::optional<int64_t> decision_event_time_ms;
 };
 
 struct EvaluationContext {
@@ -2036,7 +2046,9 @@ public:
     /// `reason` lets the kernel withdraw its own request under the durable
     /// Superseded receipt. Host cancels keep the default User reason.
     PreparedCancel prepare_cancel(const RequestHandle& target, uint64_t& next_timeline_ordinal,
-                                  CancelReason reason = CancelReason::User);
+                                  CancelReason reason = CancelReason::User,
+                                  int64_t decision_time_ms = 0,
+                                  int decision_bar_index = -1);
 
     InstalledCommand<SubmitResult> install_submit(PreparedSubmit&& prepared) noexcept;
     InstalledCommand<ReplaceResult> install_replace(PreparedReplace&& prepared) noexcept;
@@ -2209,7 +2221,9 @@ public:
                                                        uint64_t& next_timeline_ordinal);
     Preparation<PreparedMutation> prepare_parent_terminal(const EventId& terminal_or_replaced,
                                                           const RequestHandle& child,
-                                                          uint64_t& next_timeline_ordinal);
+                                                          uint64_t& next_timeline_ordinal,
+                                                          int64_t fallback_decision_time_ms = 0,
+                                                          int fallback_decision_bar_index = -1);
 
     /// The direct forms (the direct request-core forms). Each apply_* makes the checks of the
     /// prepare_* it is named after, in the same order, and answers what that
@@ -2245,7 +2259,9 @@ public:
                                                   ReplaceOptions options = {});
     CommandInstalled<CancelResult> apply_cancel(const RequestHandle& target,
                                                 uint64_t& next_timeline_ordinal,
-                                                CancelReason reason = CancelReason::User);
+                                                CancelReason reason = CancelReason::User,
+                                                int64_t decision_time_ms = 0,
+                                                int decision_bar_index = -1);
     Preparation<Installed> apply_evaluation(const RequestHandle& target,
                                             const EvaluationContext& context,
                                             const TargetObservation& observation,
@@ -2301,7 +2317,9 @@ public:
                                               uint64_t& next_timeline_ordinal);
     Preparation<Installed> apply_parent_terminal(const EventId& terminal_or_replaced,
                                                  const RequestHandle& child,
-                                                 uint64_t& next_timeline_ordinal);
+                                                 uint64_t& next_timeline_ordinal,
+                                                 int64_t fallback_decision_time_ms = 0,
+                                                 int fallback_decision_bar_index = -1);
     Preparation<std::monostate> check_execution(const RequestHandle& target,
                                                 const ExecutionProposal& proposal,
                                                 uint64_t& next_timeline_ordinal);

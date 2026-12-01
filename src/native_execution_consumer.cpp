@@ -4083,6 +4083,11 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
     ctx.decision_time_ms = (callback_phase_ == CallbackPhase::PreOpen || applied_point_is_current)
             && current_frame_
         ? current_frame_->point.decision.coordinate.effective_time_ms : decision_floor();
+    ctx.decision_bar_index = current_decision_bar_index();
+    if (current_frame_) {
+        ctx.decision_event_time_ms =
+            current_frame_->point.decision.coordinate.effective_time_ms;
+    }
     if (const auto* spec = spec_ptr()) {
         ctx.quantity_grid = spec->quantity_grid;
         // A Reduce whose units are a FIFO boundary of its scope is on the grid
@@ -4527,7 +4532,8 @@ std::optional<double> NativeExecutionConsumer::margin_call_units(
     return units;
 }
 
-void NativeExecutionConsumer::withdraw_margin_liquidation(BacktestEngine& engine) {
+void NativeExecutionConsumer::withdraw_margin_liquidation(
+        BacktestEngine& engine, std::int64_t decision_time_ms, int decision_bar_index) {
     if (!margin_liquidation_) return;
     const auto handle = margin_liquidation_->handle;
     margin_liquidation_.reset();
@@ -4536,11 +4542,13 @@ void NativeExecutionConsumer::withdraw_margin_liquidation(BacktestEngine& engine
     native_order::EventId predicted;
     if (direct_mutation_) {
         ok = requests_.apply_cancel(handle, next_timeline_ordinal_,
-                                    native_order::CancelReason::Superseded);
+                                    native_order::CancelReason::Superseded,
+                                    decision_time_ms, decision_bar_index);
         predicted = native_order::EventId{requests_.identity(), ok.result.event_ordinal};
     } else {
         auto prepared = requests_.prepare_cancel(handle, next_timeline_ordinal_,
-                                                 native_order::CancelReason::Superseded);
+                                                 native_order::CancelReason::Superseded,
+                                                 decision_time_ms, decision_bar_index);
         if (!prepared) {
             fail(engine, NativeFailure{NativeFailureCode::Contract,
                                        NativeFailureOperation::Settlement});
@@ -4574,7 +4582,8 @@ void NativeExecutionConsumer::withdraw_margin_liquidation(BacktestEngine& engine
 // as the run's live margin request.
 bool NativeExecutionConsumer::kernel_submit_liquidation(
         BacktestEngine& engine, double level, double units,
-        std::int64_t decision_time_ms, native_order::RequestHandle* out_handle,
+        std::int64_t decision_time_ms, int decision_bar_index,
+        native_order::RequestHandle* out_handle,
         native_order::RequestOrigin origin, const char* label, const char* comment) {
     const auto* spec = spec_ptr();
     if (!spec) return false;
@@ -4624,6 +4633,7 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
     // ineligible for the very bar it was armed for.
     native_order::CommandContext ctx;
     ctx.decision_time_ms = decision_time_ms;
+    ctx.decision_bar_index = decision_bar_index;
     ctx.quantity_grid = spec->quantity_grid;
     ctx.surface = native_order::CommandSurface::General;
     native_order::PreparedSubmit prepared;
@@ -4689,7 +4699,8 @@ void NativeExecutionConsumer::maintain_margin_at(
         if (!margin_check_admitted(engine, kind, cursor, mark)) return;
         if (failed()) return;
         if (engine.position_side_ == PositionSide::FLAT) {
-            withdraw_margin_liquidation(engine);
+            withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                        cursor.point.interval_index);
             return;
         }
         std::optional<double> level;
@@ -4700,18 +4711,21 @@ void NativeExecutionConsumer::maintain_margin_at(
             // whose breach test and requirement hook run either way.
             level = liquidation_level(engine, margin_check_fx(engine, cursor));
             if (!level || !std::isfinite(*level) || !(*level > 0.0)) {
-                withdraw_margin_liquidation(engine);
+                withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                            cursor.point.interval_index);
                 return;
             }
         }
         const auto units = margin_call_units(engine, mark, cursor, kind, nullptr, nullptr);
         if (!units) {
-            withdraw_margin_liquidation(engine);
+            withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                        cursor.point.interval_index);
             return;
         }
         // Bound the re-arm chain at one driver point (see the member note).
         if (cursor.point.ordinal == margin_point_ordinal_ && margin_point_calls_ >= 8) {
-            withdraw_margin_liquidation(engine);
+            withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                        cursor.point.interval_index);
             return;
         }
         // The resting price: the adverse mark itself under the mark check,
@@ -4725,9 +4739,11 @@ void NativeExecutionConsumer::maintain_margin_at(
                 == native_matching::double_bits(*units)) {
             return;
         }
-        withdraw_margin_liquidation(engine);
+        withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
+                                    cursor.point.interval_index);
         if (failed()) return;
-        if (kernel_submit_liquidation(engine, resting, *units, cursor.point.effective_time_ms)
+        if (kernel_submit_liquidation(engine, resting, *units, cursor.point.effective_time_ms,
+                                      cursor.point.interval_index)
             && kind == NativeMarginCheckKind::BarOpen
             && (cursor.point.provenance == NativePriceProvenance::ObservedPrint
                 || cursor.point.provenance == NativePriceProvenance::CarriedOpen)
@@ -4779,7 +4795,8 @@ void NativeExecutionConsumer::calculation_margin_check_at(
     }
     if (!units) return;
     native_order::RequestHandle target;
-    if (!kernel_submit_liquidation(engine, 0.0, *units, calc.effective_time_ms, &target)) return;
+    if (!kernel_submit_liquidation(engine, 0.0, *units, calc.effective_time_ms,
+                                   calc.interval_index, &target)) return;
     (void)execute_current(engine, {target, NativeCurrentPriceRule::AsPresented});
 }
 
@@ -5088,7 +5105,8 @@ void NativeExecutionConsumer::risk_fire(BacktestEngine& engine,
     if (owns_frame) enter_point_frame(engine, point, phase);
     native_order::RequestHandle target;
     if (kernel_submit_liquidation(engine, 0.0, held,
-                                  point.decision.coordinate.effective_time_ms, &target,
+                                  point.decision.coordinate.effective_time_ms,
+                                  point.decision.coordinate.interval_index, &target,
                                   native_order::RequestOrigin::KernelRisk,
                                   kNativeRiskLabel, kNativeRiskComment)) {
         (void)execute_current(engine, {target, NativeCurrentPriceRule::AsPresented});
@@ -5383,9 +5401,13 @@ void NativeExecutionConsumer::drain_dependency_queue(
             cause.ordinal = key[1];
             const native_order::RequestHandle child{requests_.identity(), item[1]};
             require_dependency_scratch(scratch.erase(handle), scratch);
+            const int64_t fallback_time = current_decision_time_ms();
+            const int fallback_bar = current_decision_bar_index();
             CoreStep step = direct_mutation_
-                ? core_step(requests_.apply_parent_terminal(cause, child, next_timeline_ordinal_))
-                : core_step(requests_.prepare_parent_terminal(cause, child, next_timeline_ordinal_));
+                ? core_step(requests_.apply_parent_terminal(
+                      cause, child, next_timeline_ordinal_, fallback_time, fallback_bar))
+                : core_step(requests_.prepare_parent_terminal(
+                      cause, child, next_timeline_ordinal_, fallback_time, fallback_bar));
             if (const auto* err = std::get_if<native_order::PreparationError>(&step)) {
                 fail_preparation(engine, *err, operation);
                 return;
@@ -12798,10 +12820,16 @@ native_order::CancelResult NativeExecutionConsumer::cancel(
     native_order::PreparedCancel prepared;
     native_order::CommandInstalled<native_order::CancelResult> ok;
     try {
+        const int64_t decision_time = current_decision_time_ms();
+        const int decision_bar = current_decision_bar_index();
         if (direct_mutation_) {
-            ok = requests_.apply_cancel(target, next_timeline_ordinal_);
+            ok = requests_.apply_cancel(target, next_timeline_ordinal_,
+                                        native_order::CancelReason::User,
+                                        decision_time, decision_bar);
         } else {
-            prepared = requests_.prepare_cancel(target, next_timeline_ordinal_);
+            prepared = requests_.prepare_cancel(target, next_timeline_ordinal_,
+                                                native_order::CancelReason::User,
+                                                decision_time, decision_bar);
         }
     } catch (const std::exception& e) {
         fail(engine, NativeFailure{NativeFailureCode::Allocation, NativeFailureOperation::Command});

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_stream_engine_layout_consumer_pin)
+pineforge_add_unit_test(test_stream_engine_layout_consumer_pin)

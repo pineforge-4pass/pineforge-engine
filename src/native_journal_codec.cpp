@@ -131,12 +131,14 @@ VALUE(TermsResolvedInput, x.price_kind, x.shared_cursor_collision, x.raw_price,
 VALUE(AcceptedEvent, x.ordinal, x.definition, x.surface)
 VALUE(ReplacedEvent, x.ordinal, x.predecessor_definition, x.successor_definition, x.surface)
 VALUE(CancelledEvent, x.ordinal, x.definition, x.reason, x.cause,
-      x.prior_authority, x.unexecuted, x.pending)
+      x.prior_authority, x.unexecuted, x.pending, x.decision_bar_index, x.decision_time_ms)
 template<class A> void fields(A& a, RejectedEvent& x) {
-    a(x.ordinal); a.attempt(x.request); a(x.reason, x.surface);
+    a(x.ordinal); a.attempt(x.request);
+    a(x.reason, x.surface, x.decision_bar_index, x.decision_time_ms);
 }
 template<class A> void fields(A& a, ReplaceRejectedEvent& x) {
-    a(x.ordinal, x.live_definition); a.attempt(x.attempted); a(x.reason, x.surface);
+    a(x.ordinal, x.live_definition); a.attempt(x.attempted);
+    a(x.reason, x.surface, x.decision_bar_index, x.decision_time_ms);
 }
 template<class A> void fields(A& a, NotWorkingEvent& x) {
     a(x.ordinal, x.target); a.attempt(x.attempted); a(x.surface);
