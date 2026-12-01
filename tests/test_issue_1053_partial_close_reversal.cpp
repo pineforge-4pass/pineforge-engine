@@ -53,6 +53,7 @@ enum class Shape {
     PoeDefaultExplicitFixedEntry,
     RestedLimitTurn,
     ReopenWithPendingRelativeExit,
+    NextOpenKeepBracket,
 };
 
 enum class Schedule {
@@ -221,6 +222,7 @@ public:
                     strategy_entry(tag + "-base", lot_long);
                 }
                 if (c_.shape == Shape::NextOpenCancelFlag
+                    || c_.shape == Shape::NextOpenKeepBracket
                     || c_.shape == Shape::NextOpenCancelBeforeClose
                     || c_.shape == Shape::NextOpenCancelUnplacedId
                     || c_.shape == Shape::NextOpenCancelGoneExit) {
@@ -343,6 +345,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     const double lot_qty = pair ? 2.0 : 1.0;
     switch (c.shape) {
     case Shape::CloseAndReverse:
+    case Shape::NextOpenKeepBracket:
     case Shape::CloseAllCancelledBeforePartialClose:
     case Shape::ExplicitQtyPartialClose:
     case Shape::LimitOppositeAfterPartialClose:
@@ -594,6 +597,11 @@ int main() {
          Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, true, -2.0},
         {"nr-cancel-flag-m", "next-open-cancel-flag-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, false, 2.0},
+        // TradingView reading (#1167): with the bracket kept, the turn closes the extra lot and opens one opposite lot
+        {"nr-keep-bracket", "next-open-close-then-reverse-bracket-kept-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::NextOpenKeepBracket, true, -1.0},
+        {"nr-keep-bracket-m", "next-open-close-then-reverse-bracket-kept-short-to-long-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::NextOpenKeepBracket, false, 1.0},
         // scope pin: not read by TradingView; kept as today
         {"nr-close-all", "close-all-reopen-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::CloseAllReopen, true, 0.0},
