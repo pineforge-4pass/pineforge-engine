@@ -525,6 +525,11 @@ stores each strategy's series-length TA lookback setting. Rebuild modules that
 declare an older nonzero stamp with the matching engine headers. The public
 C ABI remains 5.
 
+The stamp then advances from 6 to 7 because `RejectedEvent`,
+`ReplaceRejectedEvent` and `CancelledEvent` carry the decision bar index and
+time. Modules declaring an older nonzero stamp must be rebuilt against the
+matching engine headers. The public C ABI remains 5.
+
 Recompile C++ objects that embed a series-length TA adapter or
 `ta::PercentileWindow` as well: the adapters now store the captured cap, and
 the percentile window uses size-based indices. Regenerate and relink strategy
