@@ -52,6 +52,7 @@ std::atomic<std::sig_atomic_t> stopped{0};
 static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
 void signal_stop(int) { stopped = 1; }
 constexpr std::size_t MAX_FRAME = 1024 * 1024;
+constexpr const char* kStreamEndRecord = "{\"type\":\"stream_end\"}";
 
 // A cumulative JSONL line goes to descriptor 1 as it is produced: scalar
 // members and the newest rows through one fixed buffer, settled rows straight
@@ -143,7 +144,7 @@ struct Config {
     std::optional<pineforge::NativeEventRetention> native_event_retention;
     double ledger_warn_fraction = kDefaultLedgerWarnFreeFraction;
     long poll_ms = 1000;
-    bool check = false, allow_http = false, ledger_unbounded = false, order_events = false;
+    bool check = false, allow_http = false, ledger_unbounded = false, order_events = false, feed_complete = false;
     ReportJsonlMode report_jsonl = ReportJsonlMode::Off;
     std::optional<std::int64_t> max_output_series;
 };
@@ -167,6 +168,7 @@ void help() {
                  "         --native-event-retention window|commands|full (native-config only; opt-in:\n"
                  "           absent keeps the spec's whole event record; window keeps only the unread window)\n"
                  "         --order-events (emit order lifecycle events in the journal; changes deployment identity and fill event_ids)\n"
+                 "         --feed-complete (treat a clean end as final; run and commit the stream end)\n"
                  "         --check (one HTTP snapshot) --poll-ms 1000\n"
                  "         --report-jsonl[=full] (mirror cumulative reports to stdout)\n"
                  "         --report-jsonl=delta (mirror committed report deltas to stdout)\n"
@@ -266,6 +268,10 @@ Config args(int argc, char **argv) {
         }
         if (a == "--order-events") {
             c.order_events = true;
+            continue;
+        }
+        if (a == "--feed-complete") {
+            c.feed_complete = true;
             continue;
         }
         if (i + 1 == argc)
@@ -839,6 +845,7 @@ struct Cursor {
     std::int64_t bar_timestamp = -1;
 };
 struct InputGap : std::runtime_error { using std::runtime_error::runtime_error; };
+struct FinalLedgerError : std::runtime_error { using std::runtime_error::runtime_error; };
 // Pine 1m/1m keeps the pre-chart-delivery handling exactly: the contiguous
 // minute warmup, no runner cadence check and the engine's own one-minute guard.
 bool pine_minute_input(const Config& config) {
@@ -909,6 +916,10 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         if (ts < 0)
             throw std::runtime_error("negative time boundary");
         s.check(s.advance(s.state, ts));
+    } else if (type == "stream_end") {
+        only_fields(frame, {"type"});
+        if (s.end)
+            s.check(s.end(s.state, 0));
     } else
         throw std::runtime_error("unknown input event type");
 }
@@ -1425,12 +1436,15 @@ int run(Config c) {
     recovering.members["metrics"].members["ledger_storage"] =
         LedgerObservability(c.ledger, c.ledger_warn_fraction, false).sample(recorded);
     service.publish(recovering, true);
+    bool ledger_final = false;
     for (std::uint64_t i = 0; i < recorded; ++i) {
         if (stopped)
             return 0;
         auto row = ledger.input(i);
         if (!row)
             throw std::runtime_error("ledger input hole");
+        if (i + 1 == recorded)
+            ledger_final = row->canonical_json == kStreamEndRecord;
         const auto parsed_input = parse_json(row->canonical_json);
         std::vector<Event> events;
         if (c.order_events) {
@@ -1452,14 +1466,15 @@ int run(Config c) {
         recovering.members["metrics"].members["report_cursor"] = num(ledger.report_cursor());
         service.publish(recovering);
     }
+    std::uint64_t feed_recorded = ledger_final ? recorded - 1 : recorded;
     ledger.checkpoint_recovered_report(recorded);
-    if (c.from_input > recorded)
+    if (c.from_input > feed_recorded)
         throw std::runtime_error("from-input skips unrecorded inputs");
     std::uint64_t processed = 0, replayed_prefix = 0;
     DeliveryWorker delivery(ledger, c.routing.delivery, std::move(targets), std::nullopt,
                             [] { return stopped != 0; }, c.control_dir, deployment);
     bool storage_stop = false;
-    bool prefix_verified = recorded == 0 || c.from_input == recorded;
+    bool prefix_verified = feed_recorded == 0 || c.from_input == feed_recorded;
     std::uint64_t source_timestamp = static_cast<std::uint64_t>(input_close(c, warmup.back().timestamp));
     std::uint64_t intake_bytes = 0;
     const auto source_time = [&](const Json& record, const auto& self) -> std::uint64_t {
@@ -1472,7 +1487,7 @@ int run(Config c) {
         if (type == "bar") return static_cast<std::uint64_t>(input_close(c, record.at("bar").at("ts_open").integer<std::int64_t>()));
         return record.at("ts").integer<std::uint64_t>();
     };
-    if (recorded) source_timestamp = source_time(parse_json(ledger.input(recorded - 1)->canonical_json), source_time);
+    if (feed_recorded) source_timestamp = source_time(parse_json(ledger.input(feed_recorded - 1)->canonical_json), source_time);
     // Arrival age includes processing; it is independent of the stdin deadline clock.
     std::optional<std::chrono::steady_clock::time_point> feed_last_input;
     const auto note_feed_input = [&] { feed_last_input = std::chrono::steady_clock::now(); };
@@ -1529,12 +1544,16 @@ int run(Config c) {
         delivery.check();
         auto frame = feed_record(message);
         auto canonical = frame.dump();
+        if (ledger_final && index >= feed_recorded)
+            throw FinalLedgerError("this ledger is final: its stream ended after input " +
+                                   std::to_string(feed_recorded) + "; start a new ledger to continue");
         if (auto previous = ledger.input(index)) {
             if (previous->canonical_json != canonical)
                 throw std::runtime_error("input conflicts with committed prefix");
             ++replayed_prefix;
         } else {
-            if (index != ledger.input_count()) {
+            const auto committed_feed = ledger_final ? ledger.input_count() - 1 : ledger.input_count();
+            if (index != committed_feed) {
                 service.input_gap();
                 throw InputGap("input sequence is not contiguous");
             }
@@ -1571,7 +1590,7 @@ int run(Config c) {
             }
         }
         ++index;
-        if (index >= recorded) prefix_verified = true;
+        if (index >= feed_recorded) prefix_verified = true;
         pulse();
     };
     auto consume = [&](std::istream &in, std::uint64_t start, bool full_snapshot) {
@@ -1593,7 +1612,7 @@ int run(Config c) {
                 break;
         }
         if (full_snapshot && !stopped && !storage_stop && !(c.max_events && processed >= c.max_events) &&
-            index < recorded)
+            index < feed_recorded)
             throw std::runtime_error("input snapshot omits committed prefix");
     };
     const auto refresh_final_report = [&] {
@@ -1721,6 +1740,7 @@ int run(Config c) {
                 std::istringstream input(snapshot);
                 consume(input, 0, true);
                 recorded = ledger.input_count();
+                feed_recorded = ledger_final ? recorded - 1 : recorded;
                 if (c.check || stopped || storage_stop || (c.max_events && processed >= c.max_events))
                     break;
                 for (long n = 0; n < c.poll_ms && !stopped; n += 100) {
@@ -1731,11 +1751,36 @@ int run(Config c) {
                 }
             } while (!stopped && !storage_stop);
         }
-        refresh_final_report();
-        if (strategy.end && !stopped && !storage_stop
+        if (c.feed_complete && !ledger_final && strategy.end && !stopped && !storage_stop
             && !(c.max_events && processed >= c.max_events)) {
-            strategy.check(strategy.end(strategy.state, 0));
+            const std::uint64_t end_index = ledger.input_count();
+            const Json end_frame = Json::object({{"type", Json::string("stream_end")}});
+            const std::string end_canonical = kStreamEndRecord;
+            std::vector<Event> events;
+            if (c.order_events) {
+                events = apply_record_with_order_events(
+                    strategy, c, cursor, end_frame, deployment, order_event_tracker);
+            } else {
+                apply_record(strategy, c, cursor, end_frame);
+                events = actions(strategy, c, deployment);
+            }
+            auto report = cumulative_report(strategy, deployment, end_index + 1, report_deltas,
+                report_accumulator, {}, true, [&](const std::string& payload) {
+                    ledger.commit_input(end_index, end_canonical, strategy.hash(strategy.state),
+                                        events, payload);
+                });
+            strategy.clear(strategy.state);
+            ledger_final = true;
+            if (c.report_jsonl == ReportJsonlMode::Full) {
+                write_cumulative_line(report_deltas);
+            } else if (c.report_jsonl != ReportJsonlMode::Off) {
+                std::cout << "{\"input_cursor\":" << num(end_index + 1).dump() << ','
+                          << std::string_view(report).substr(1);
+                std::cout << '\n' << std::flush;
+                if (!std::cout) throw std::runtime_error("report-jsonl stdout write failed; committed input remains durable");
+            }
         }
+        refresh_final_report();
         if (stopped || storage_stop) delivery.limit_drain();
         delivery.finish(false);
     } catch (const LedgerBudgetExceeded& error) {
@@ -1752,6 +1797,11 @@ int run(Config c) {
         } catch (...) {
             std::cerr << "pineforge-live: final report refresh failed after storage stop: unknown exception\n";
         }
+    } catch (const FinalLedgerError&) {
+        try { service.stop("failed"); } catch (...) {}
+        delivery.limit_drain();
+        try { delivery.finish(false); } catch (...) {}
+        throw;
     } catch (const std::exception& error) {
         try { service.stop("failed"); } catch (...) {}
         delivery.limit_drain();
