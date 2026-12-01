@@ -1681,8 +1681,8 @@ Measured against the kernel on the same tapes, each rule also differs in
 substance: the drawdown latch samples once per bar at the close and still
 admits a reversal while latched (the kernel measures at the open, the close
 and after each drain, and refuses every opening); the consecutive-loss streak
-counts one losing trade per chart day and resets on any winning fill (the
-kernel settles a day's net result at the next day's open); the intraday loss
+settles each chart day's net closed result at the next day's open (the
+kernel settles a day's net result on its spec's risk day); the intraday loss
 is checked along the bar's path and closes at the adverse extreme, then
 refuses every placement for the day and withdraws the working book (the
 kernel checks at its three points, closes at that point under its own ticket

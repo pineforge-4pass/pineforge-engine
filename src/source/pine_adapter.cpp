@@ -26254,17 +26254,20 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
     day_ledger_.current_day = chart_day_key(context.sub_bar_open_ms);
     if (day_ledger_.intraday_loss_day != day_ledger_.current_day) {
-        if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()
-            && day_ledger_.last_loss_day == day_ledger_.intraday_loss_day) {
-            if (day_ledger_.consecutive_loss_days
-                == std::numeric_limits<int>::max()) {
-                throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
-                                                 "closed trade counter exhausted");
-            }
-            ++day_ledger_.consecutive_loss_days;
-            if (risk_.max_cons_loss_days > 0
-                && day_ledger_.consecutive_loss_days >= risk_.max_cons_loss_days) {
-                risk_.halted = true;
+        if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()) {
+            if (day_ledger_.intraday_realized < 0.0) {
+                if (day_ledger_.consecutive_loss_days
+                    == std::numeric_limits<int>::max()) {
+                    throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
+                                                     "closed trade counter exhausted");
+                }
+                ++day_ledger_.consecutive_loss_days;
+                if (risk_.max_cons_loss_days > 0
+                    && day_ledger_.consecutive_loss_days >= risk_.max_cons_loss_days) {
+                    risk_.halted = true;
+                }
+            } else if (day_ledger_.intraday_realized > 0.0) {
+                day_ledger_.consecutive_loss_days = 0;
             }
         }
         day_ledger_.intraday_loss_day = day_ledger_.current_day;
@@ -29996,20 +29999,12 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     }
     if (event.ordinal != day_ledger_.observed_applied_ordinal) {
         day_ledger_.observed_applied_ordinal = event.ordinal;
-        const auto day = chart_day_key(context.sub_bar_open_ms);
         if (event.closed_trade_count > 0) {
             const auto& host = require_host();
             for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
                 const auto index = event.first_trade_index + i;
                 if (index >= static_cast<std::size_t>(host.trade_count())) continue;
-                const double pnl = host.get_trade(static_cast<int>(index)).pnl;
-                day_ledger_.intraday_realized += pnl;
-                if (pnl < 0.0) {
-                    day_ledger_.last_loss_day = day;
-                } else if (pnl > 0.0) {
-                    day_ledger_.last_loss_day = std::numeric_limits<std::int64_t>::min();
-                    day_ledger_.consecutive_loss_days = 0;
-                }
+                day_ledger_.intraday_realized += host.get_trade(static_cast<int>(index)).pnl;
             }
         }
     }
