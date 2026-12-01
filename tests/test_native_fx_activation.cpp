@@ -348,8 +348,10 @@ void a_f7_candidate_timestamp_sink_pin() {
     const auto candidate_terminal = last_event<no::NoEffectEvent>(candidate_no_effect);
     REQUIRE(candidate_terminal);
     CHECK(candidate_no_effect.resolver_calls == 1);
-    check_sinks(candidate_no_effect, candidate_terminal->cursor.point.effective_time_ms,
-                candidate_terminal->cursor.point.effective_time_ms + 1, "candidate-noeffect");
+    // expectation corrected (#1164): equals its batch twin (a_f7_candidate_noeffect_batch_twin).
+    const std::int64_t expected_sink_time = T;
+    check_sinks(candidate_no_effect, expected_sink_time,
+                expected_sink_time + 1, "candidate-noeffect");
     REQUIRE(candidate_no_effect.stream_end(false));
     completed(candidate_no_effect);
 
@@ -374,6 +376,66 @@ void a_f7_candidate_timestamp_sink_pin() {
     completed(evaluation_no_effect);
     CHECK(evaluation_reached);
     CHECK(evaluation_no_effect.resolver_calls == 0);
+}
+
+void a_f7_candidate_noeffect_batch_twin() {
+    TermsHost ticks;
+    ticks.resolver = [](const NativeExecutionTermsFacts& facts) {
+        return no::ExecutionTerms{facts.default_resolved_price, 0.0,
+                                   no::OpeningShape::Transact};
+    };
+    ticks.beginning = [](Host& base) {
+        put(static_cast<TermsHost&>(base), host_open(no::Side::Long, "sink-candidate-noeffect"));
+    };
+    ticks.enable_trace_for_sink_test();
+    REQUIRE(ticks.configure_native(spec("fx-sink-candidate-noeffect-twin-ticks")).status
+            == NativeSetupStatus::Applied);
+    const Bar warmup{100, 100, 100, 100, 1, T - 60000};
+    REQUIRE(ticks.stream_begin(&warmup, 1, "1", "1"));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T, 1, 100.0, 1.0}));
+    const std::int64_t ticks_engine_ts = ticks.engine_timestamp();
+    const auto ticks_hash = ticks.stream_state_hash();
+    const auto ticks_trace_ts = ticks.emit_trace_timestamp("candidate-noeffect-ticks");
+    REQUIRE(ticks_trace_ts);
+
+    TermsHost batch;
+    batch.resolver = [](const NativeExecutionTermsFacts& facts) {
+        return no::ExecutionTerms{facts.default_resolved_price, 0.0,
+                                   no::OpeningShape::Transact};
+    };
+    batch.beginning = [](Host& base) {
+        put(static_cast<TermsHost&>(base), host_open(no::Side::Long, "sink-candidate-noeffect"));
+    };
+    batch.enable_trace_for_sink_test();
+    REQUIRE(batch.configure_native(spec("fx-sink-candidate-noeffect-twin-batch")).status
+            == NativeSetupStatus::Applied);
+    const std::vector<Bar> formed = {
+        Bar{100, 100, 100, 100, 1, T - 60000},
+        Bar{100, 100, 100, 100, 1, T},
+    };
+    batch.run(formed.data(), static_cast<int>(formed.size()));
+    completed(batch);
+    const std::int64_t batch_engine_ts = batch.engine_timestamp();
+    const auto batch_hash = batch.stream_state_hash();
+    const auto batch_trace_ts = batch.emit_trace_timestamp("candidate-noeffect-batch");
+    REQUIRE(batch_trace_ts);
+
+    std::fprintf(stderr,
+                 "  A-F7 candidate-noeffect batch twin: ticks engine=%lld trace=%lld"
+                 " batch engine=%lld trace=%lld\n",
+                 static_cast<long long>(ticks_engine_ts),
+                 static_cast<long long>(*ticks_trace_ts),
+                 static_cast<long long>(batch_engine_ts),
+                 static_cast<long long>(*batch_trace_ts));
+
+    CHECK(ticks.resolver_calls == batch.resolver_calls);
+    CHECK(ticks_engine_ts == batch_engine_ts);
+    CHECK(*ticks_trace_ts == *batch_trace_ts);
+    CHECK(ticks_hash == ticks.stream_hash_at_timestamp(batch_engine_ts));
+    CHECK(batch_hash == batch.stream_hash_at_timestamp(ticks_engine_ts));
+
+    REQUIRE(ticks.stream_end(false));
+    completed(ticks);
 }
 
 void d1_applied_callback_uses_activation_timestamp() {
@@ -424,6 +486,7 @@ int main() {
     test("A-F2 curve boundary and A-F6 reset clock", a_f2_curve_boundaries_hash_and_a_f6_reset_clock);
     test("A-F3 fee and A-F4 batch facts", a_f3_fee_and_a_f4_batch_rate_facts);
     test("A-F7 candidate timestamp sink", a_f7_candidate_timestamp_sink_pin);
+    test("A-F7 candidate-noeffect batch twin", a_f7_candidate_noeffect_batch_twin);
     test("D1 applied callback activation timestamp", d1_applied_callback_uses_activation_timestamp);
     std::printf("R4-B FX: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
