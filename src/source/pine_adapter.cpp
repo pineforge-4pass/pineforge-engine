@@ -19432,6 +19432,11 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
     const bool rested_limit_turn = finite_positive(source.exit_levels.limit)
         && fill_bar >= 0 && source.birth.bar() >= 0
         && fill_bar > source.birth.bar() + 1;
+    const bool reopen_with_pending_relative_exit = open_lot_from_same_bar()
+        && std::any_of(pending_relative_exits_.begin(), pending_relative_exits_.end(),
+            [&](const PendingRelativeExit& rel_exit) {
+                return rel_exit.from_entry == source.source_id;
+            });
     const bool read_reversal_shape = non_stop_entry
         && !config_.close_entries_rule_any
         && !(bar_magnifier_ && config_.calc_on_order_fills)
@@ -19441,6 +19446,7 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
         && !close_all_reopen
         && !percent_of_equity_sizing
         && !rested_limit_turn
+        && !reopen_with_pending_relative_exit
         && (source.close_first_entry
             || (source.command_sequence != 0
                 && source.command_sequence == whole_lot_qty_close_entry_seq_))
