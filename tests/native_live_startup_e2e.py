@@ -3,6 +3,7 @@ import json
 import hashlib
 import base64
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -108,6 +109,16 @@ def receipts_match_ledger_order(received_bytes, event_rows):
     return list(received_bytes) == [row[4] for row in event_rows]
 
 
+def engine_layout_stamp():
+    # The runtime's own stamp, read from the header it is built from (as
+    # native_live_equivalence_e2e.py reads PF_ABI_VERSION), so a layout bump
+    # needs no edit here.
+    header = (Path(__file__).resolve().parents[1] / 'include/pineforge/pineforge.h').read_text()
+    found = re.findall(r'^#define PF_STREAM_ENGINE_LAYOUT_VERSION (\d+)u?\s*$', header, re.M)
+    assert len(found) == 1, ('pineforge.h must define PF_STREAM_ENGINE_LAYOUT_VERSION once', found)
+    return int(found[0])
+
+
 def module_layout(probe, module):
     result = subprocess.run([probe, runner, module, 'module-layout'],
                             capture_output=True, text=True)
@@ -116,8 +127,8 @@ def module_layout(probe, module):
 
 
 def engine_layout_proof(probe):
-    # expectation corrected: 8 -> 9, because BacktestEngine gained one virtual (a vtable slot).
-    assert module_layout(probe, native_example) == {'has_stamp': True, 'version': 9}, (
+    current = engine_layout_stamp()
+    assert module_layout(probe, native_example) == {'has_stamp': True, 'version': current}, (
         'the normally linked native example must export the current engine layout stamp')
     with tempfile.TemporaryDirectory(prefix='pineforge-engine-layout-') as temporary:
         root = Path(temporary)
@@ -170,8 +181,8 @@ def old_layout_refusal_proof(probe, declared=2):
         assert result.returncode == 1, (
             'a mismatched engine layout stamp must end the run with status 1',
             result.returncode, result.stdout, result.stderr)
-        # expectation corrected: runtime=8 -> runtime=9, because BacktestEngine gained one virtual (a vtable slot).
-        refusal = f'pineforge-live: strategy engine layout mismatch: module={declared} runtime=9'
+        refusal = ('pineforge-live: strategy engine layout mismatch: '
+                   f'module={declared} runtime={engine_layout_stamp()}')
         assert refusal in result.stderr.decode('utf-8', 'replace').splitlines(), (
             'the refusal line is missing', result.stderr)
         assert result.stdout == b'', ('a refused module must produce no output', result.stdout)
