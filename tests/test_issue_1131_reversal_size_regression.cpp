@@ -105,13 +105,12 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {"New", "__close__", c.target_is_long, 2.0},
         };
     case Mode::CancelAll:
-        // Note: on TradingView, strategy.cancel_all() also
-        // withdraws the queued POOC strategy.close("Old"), so Old's exit_id is
-        // "New" rather than "__close__Old". That separate #1057 / c17-c18
-        // behavior stays untouched in this narrow reversal-size fix; position
-        // and both trade quantities match TradingView.
+        // On TradingView, strategy.cancel_all() withdraws the queued POOC
+        // strategy.close("Old"), so Old's exit id is "New" (#1132): its trade
+        // list reads "Exit short c15-New q1 | Entry short c15-Old q1" for c15
+        // and likewise for c16.
         return {
-            {"Old", "__close__Old", old_long, 1.0},
+            {"Old", "New", old_long, 1.0},
             {"New", "__close__", c.target_is_long, 1.0},
         };
     case Mode::BracketFree:

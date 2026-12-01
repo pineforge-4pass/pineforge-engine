@@ -2571,7 +2571,7 @@ private:
                                        std::int32_t created_side) noexcept;
     std::optional<native_order::OpeningShape> opposite_opening_shape(
         const PlacementSnapshot&, std::uint64_t target_incarnation, double signed_units,
-        bool market_trigger, std::int32_t created_side, bool after_close) const;
+        bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
     double gain_loss_closed_equity() const;
     bool declined_reversal_at_open(const Bar&) const;
     bool schedule_margin_call_path(const Bar&, const NativeDecisionContext&);
@@ -3050,6 +3050,7 @@ private:
     native_order::RequestHandle materializing_parent_{};
     std::int64_t current_position_cycle_ = 0;
     int current_position_sign_ = 0;
+    std::uint32_t whole_lot_qty_close_entry_seq_ = 0;
     std::uint64_t next_sequential_group_ = 0;
     bool source_batch_mutated_ = false;
     bool coof_recalc_active_ = false;
@@ -3060,6 +3061,7 @@ private:
     // own price. It sits in the padding before the
     // next 8-byte member, so the class layout does not move.
     bool coof_fill_forced_ = false;
+    bool non_pooc_close_cancel_pending_ = false;
     std::uint64_t coof_market_entry_recalc_incarnation_ = 0;
     std::uint64_t coof_market_entry_recalc_fill_seq_ = 0;
     std::uint64_t coof_current_fill_seq_ = 0;
@@ -3068,6 +3070,7 @@ private:
     NativeDecisionContext coof_context_{};
     Bar coof_script_bar_{};
     bool coof_script_bar_valid_ = false;
+    std::int32_t cancelled_close_exit_bar_ = -1;
     // The per-script-bar POOC close basis was a log no
     // decision reads (the first basis each bar); v4 keeps the last bar key,
     // the count and a running digest of the first basis of each new bar.
@@ -3082,6 +3085,7 @@ private:
     // position's side (+1 long, -1 short): the close-first fact entry() reads.
     std::int64_t close_first_script_bar_ = std::numeric_limits<std::int64_t>::min();
     std::int32_t close_first_side_ = 0;
+    std::int32_t whole_lot_qty_close_side_ = 0;
     double last_fx_rate_ = std::numeric_limits<double>::quiet_NaN();
     std::int64_t position_open_script_bar_ = std::numeric_limits<std::int64_t>::min();
     std::uint64_t position_open_epoch_ = 0;
@@ -3565,6 +3569,10 @@ private:
     void observe_retirement_expiry(const PlacementSnapshot&, std::int64_t interval) noexcept;
     void sweep_retired_rows(const NativeDecisionContext&, RetirementWork&);
     void finish_retirement_phases();
+    bool open_lots_include_raw_order() const;
+    bool closed_lot_exit_cancelled_this_bar(std::int64_t script_bar, int bar_index,
+                                            double held,
+                                            const SourceId* cancelled_id = nullptr) const;
     bool another_child_fills_on_leg(const PlacementSnapshot&, const native_order::ExecutionAppliedEvent&,
                                     const NativeDecisionContext&, bool closing_long) const;
     // Whether a default percent-of-equity long stop entry that fills at the
