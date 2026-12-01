@@ -2495,7 +2495,7 @@
 // other same-bar fixes of this branch move no row. Harvested on 703795a1:
 //   Random32/0/0: boundary 0xe79349c7cc028cd7ull -> 0xfc687836b35c8068ull; final 0x26347cd58289765cull -> 0xbe01756b9b9e4a97ull
 //   Random32/0/1: boundary 0xe79349c7cc028cd7ull -> 0xfc687836b35c8068ull; rows 0x370d9af98d4cf783ull -> 0x0ded3c8420d4149bull; final 0x26347cd58289765cull -> 0xbe01756b9b9e4a97ull
-// expectation corrected (T4's merged adapter members, kPinned, 653 of 1932 values), because the merged adapter members changed the measured boundary, recording and trade observations.
+// expectation corrected (T4's merged adapter members, kPinned, 653 of 1932 values), because the merged adapter members changed the measured boundary, recording and trade observations: the trades of Random21, Random37 and Random42 move with #1128 (an exit withdrawn at a full close), those of Random11, Random17 and Random34 with #1204 (the strategy.risk fixes); every other moved value is a hash fold of #1196, #1201, #1204 or #1178.
 //   0x1f49eef7cc90fe06ull -> 0x9691dba06920359cull
 //   0x4ade06ba07417135ull -> 0x2a8e80c828c98e41ull
 //   0xdd88c7d6e7683106ull -> 0xa8f53966f54745b0ull

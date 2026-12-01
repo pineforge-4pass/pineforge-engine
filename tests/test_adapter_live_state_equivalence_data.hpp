@@ -484,7 +484,7 @@
 // seed 1152021 (process_orders_on_close, trades 72 -> 69) and seed 314189 (calc_on_order_fills, trades 78 -> 95). The tree
 // before that commit passes the table above. Every other row is retained byte for byte. This table is the engine's own
 // transcript, not a TradingView measurement.
-// expectation corrected (T4's merged adapter members, kTranscriptDigests, 21 of 108 values), because the merged adapter members changed the measured reversal and bracket transcripts.
+// expectation corrected (T4's merged adapter members, kTranscriptDigests, 21 of 108 values), because the merged adapter members changed the measured reversal and bracket transcripts: the trades of reversals seed 314187 move with #1196 (the OCA cancel tag in the group key); those of reversals seeds 104729, 418916, 523645, 837832, 1256748, 1361477, 1675664, 1885122, 2094580, 2199309, 2618225, 2932412, 3037141 and 3351328 and brackets seeds 1047291, 1256749 and 1780394 move with #1128 (an exit withdrawn at a full close); the other moved digests are hash folds.
 //   8742168866778658880ull -> 15940146080492946418ull
 //   14009527213747133101ull -> 14091190204876426274ull
 //   14525987028154133345ull -> 17435227311552543453ull
