@@ -48,14 +48,24 @@ const Expected kDrawdownReversal{
     "L 100 @0:100->2:94 pnl=-600 id='S' c='' cause=1 | S 100 @2:94->2:94 pnl=0 id='' c='Close Position (Max Drawdown)' cause=4 | pos=0",
     "pos=100"};
 
+// expectation corrected: 5 rows (day 4 refused) -> 6 rows (day 4 admitted),
+// because max_cons_loss_days counts each chart day's net realized result at
+// day rollover (#1178): day 2 nets +100 (resets streak to 0), day 3 nets
+// -200 (streak 1 < 2), so day 4's entry fills @72:100 and closes @73:101
+// for +100, matching the kernel's 6 rows.
 const Expected kLossDaysOrdered{
     "MG11-a",
-    "L 100 @0:100->1:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @24:100->25:102 pnl=200 id='__close__L' c='' cause=1 | L 100 @26:100->27:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @48:100->49:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @50:100->51:99 pnl=-100 id='__close__L' c='' cause=1 | pos=0",
+    "L 100 @0:100->1:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @24:100->25:102 pnl=200 id='__close__L' c='' cause=1 | L 100 @26:100->27:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @48:100->49:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @50:100->51:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @72:100->73:101 pnl=100 id='__close__L' c='' cause=1 | pos=0",
     "L 100 @1:100->2:99 pnl=-100 id='X' c='' cause=1 | L 100 @25:100->26:102 pnl=200 id='X' c='' cause=1 | L 100 @27:100->28:99 pnl=-100 id='X' c='' cause=1 | L 100 @49:100->50:99 pnl=-100 id='X' c='' cause=1 | L 100 @51:100->52:99 pnl=-100 id='X' c='' cause=1 | L 100 @73:100->74:101 pnl=100 id='X' c='' cause=1 | pos=0"};
 
+// expectation corrected: 5 rows (day 3 admitted) -> 4 rows (day 3 refused),
+// because max_cons_loss_days counts each chart day's net realized result at
+// day rollover (#1178): day 1 nets -50 (streak 1), day 2 nets -50 (streak 2,
+// halted at day 3's open), so day 3's entry @48 is refused, matching the
+// kernel's 4 rows.
 const Expected kLossDaysNetted{
     "MG11-b",
-    "L 100 @0:100->1:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @2:100->3:100.5 pnl=50 id='__close__L' c='' cause=1 | L 100 @24:100->25:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @26:100->27:100.5 pnl=50 id='__close__L' c='' cause=1 | L 100 @48:100->49:99 pnl=-100 id='__close__L' c='' cause=1 | pos=0",
+    "L 100 @0:100->1:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @2:100->3:100.5 pnl=50 id='__close__L' c='' cause=1 | L 100 @24:100->25:99 pnl=-100 id='__close__L' c='' cause=1 | L 100 @26:100->27:100.5 pnl=50 id='__close__L' c='' cause=1 | pos=0",
     "L 100 @1:100->2:99 pnl=-100 id='X' c='' cause=1 | L 100 @3:100->4:100.5 pnl=50 id='X' c='' cause=1 | L 100 @25:100->26:99 pnl=-100 id='X' c='' cause=1 | L 100 @27:100->28:100.5 pnl=50 id='X' c='' cause=1 | pos=0"};
 
 const Expected kIntradayPath{
