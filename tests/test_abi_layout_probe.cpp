@@ -78,11 +78,10 @@ static_assert(sizeof(Adapter) == 90760, "PineExecutionAdapter size changed");
 // passing ABI gate.
 static_assert(sizeof(Host) == 109840, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
-// expectation corrected: 7 -> 10, because BacktestEngine gained one virtual
+// expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
-// Stamps 8 and 9 belong to two layout changes that land before this one.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 10u,
-              "BacktestEngine::security_eval_ambient (a vtable slot) requires layout stamp 10");
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 9u,
+              "BacktestEngine::security_eval_ambient (a vtable slot) requires layout stamp 9");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
