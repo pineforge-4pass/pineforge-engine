@@ -880,6 +880,12 @@ bool open_grant_birth_ok(const LiveRequest& live, const MatchCursor& cursor,
         && cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound;
 }
 
+bool pre_open_delivery_cursor(const MatchCursor& cursor) noexcept {
+    return cursor.point.path_phase == NativePathPhase::Open
+        || (cursor.point.path_phase == NativePathPhase::None
+            && cursor.point.provenance == NativePriceProvenance::ObservedPrint);
+}
+
 bool kernel_liquidation_carried_stop(const LiveRequest& live,
                                      DriverEligibilityClass driver_class) noexcept {
     return driver_class == DriverEligibilityClass::CarriedOpen
@@ -4622,7 +4628,7 @@ EligibilityFacts WorkingRequestCore::eligibility_facts(
     const bool pre_open_delivery = context.pre_open_birth_eligible
         && std::holds_alternative<Market>(live.request().trigger)
         && std::holds_alternative<ImmediateRemaining>(live.request().capacity)
-        && context.cursor.point.path_phase == NativePathPhase::Open;
+        && pre_open_delivery_cursor(context.cursor);
     const bool remaining_path_delivery = context.pre_open_birth_eligible
         && context.cursor.point.path_phase != NativePathPhase::None
         && context.cursor.point.path_phase != NativePathPhase::Open;
@@ -6803,7 +6809,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
         || (proposal.pre_open_birth_eligible
             && std::holds_alternative<Market>(live.request().trigger)
             && std::holds_alternative<ImmediateRemaining>(live.request().capacity)
-            && proposal.cursor.point.path_phase == NativePathPhase::Open
+            && pre_open_delivery_cursor(proposal.cursor)
             && proposal.cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound)
         || open_grant_birth_ok(live, proposal.cursor, open_activation_grant);
     if (!birth_ok) {
@@ -7271,7 +7277,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
         || (proposal.pre_open_birth_eligible
             && std::holds_alternative<Market>(live.request().trigger)
             && std::holds_alternative<ImmediateRemaining>(live.request().capacity)
-            && proposal.cursor.point.path_phase == NativePathPhase::Open
+            && pre_open_delivery_cursor(proposal.cursor)
             && proposal.cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound)
         || open_grant_birth_ok(live, proposal.cursor, open_activation_grant);
     if (!birth_ok) {
