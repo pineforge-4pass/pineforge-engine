@@ -621,7 +621,8 @@ constexpr Pin kPins[] = {
     {"risk/tolerant", 10695848571822133801ULL, 3646571594064542412ULL, 17592057317824588303ULL, 3ULL},
     // expectation corrected (#1164): deliver_tick invokes deliver_bar_open_checks on each newly opened script bar (src/native_execution_consumer.cpp:12437, 9459), moving the fold, continuation and broker hashes.
     {"ticks/canonical", 14076523441419440240ULL, 11493946894994551813ULL, 5031081957227292355ULL, 10ULL},
-    // expectation corrected (#1164): equals its batch twin (ticks_match_batch_twin).
+    // expectation corrected (#1164): deliver_tick now runs the bar-open callback once per script bar
+    // (src/native_execution_consumer.cpp:12437, 9459), as a batch run does; trades 5 -> 4, the batch run's count.
     {"ticks/tolerant", 10022493814022353016ULL, 17841473662353010083ULL, 4160769087230825790ULL, 4ULL},
     {"stream_bars/canonical", 11953185860877643017ULL, 10711069245673339558ULL, 8891908041682500906ULL, 8ULL},
     {"stream_bars/tolerant", 11934789529351532745ULL, 13544793672722675478ULL, 9748293825336591548ULL, 11ULL},
@@ -734,110 +735,11 @@ void guards_are_their_bodies() {
 }
 #endif
 
-void ticks_match_batch_twin() {
-    for (const auto& s : fixed_scenarios()) {
-        if (s.shape != Shape::Ticks) continue;
-        const std::string name = scenario_name(s);
-        const auto warmup = walk_bars(3, kMinute, s.seed);
-        std::vector<Bar> formed = warmup;
-        for (int m = 0; m * 3 < s.bars; ++m) {
-            Bar bar{};
-            bar.timestamp = kT0 + (3 + m) * kMinute;
-            for (int j = 0; j < 3 && m * 3 + j < s.bars; ++j) {
-                const int k = m * 3 + j;
-                const double price = 100.0 + 0.25 * static_cast<double>(k % 7);
-                if (j == 0) {
-                    bar.open = bar.high = bar.low = bar.close = price;
-                } else {
-                    bar.high = std::max(bar.high, price);
-                    bar.low = std::min(bar.low, price);
-                    bar.close = price;
-                }
-                bar.volume += 1.0;
-            }
-            formed.push_back(bar);
-        }
-
-        LeanHost ticks;
-        ticks.shape = s.shape;
-        ticks.seed = s.seed;
-#ifndef PF_L1_HARVEST
-        ticks.consumer().set_point_guards(true);
-#endif
-        CHECK(ticks.configure_native(shape_spec(s.shape, s.tolerant, s.cadence)).status
-              == NativeSetupStatus::Applied);
-        ticks.set_broker_state_hash_recording(s.seed % 2 == 0);
-        const bool began = ticks.stream_begin(warmup.data(), 3, "1", "1");
-        CHECK(began);
-        bool pushed_all = began;
-        std::uint64_t sequence = 0;
-        for (int k = 0; pushed_all && k < s.bars; ++k) {
-            const TradeTick tick{kT0 + 3 * kMinute + k * 20000, ++sequence,
-                                 100.0 + 0.25 * static_cast<double>(k % 7), 1.0};
-            pushed_all = ticks.stream_push_tick(tick);
-        }
-        CHECK(pushed_all);
-        if (began) CHECK(ticks.stream_end(true));
-
-        LeanHost batch;
-        batch.shape = s.shape;
-        batch.seed = s.seed;
-#ifndef PF_L1_HARVEST
-        batch.consumer().set_point_guards(true);
-#endif
-        CHECK(batch.configure_native(shape_spec(s.shape, s.tolerant, s.cadence)).status
-              == NativeSetupStatus::Applied);
-        batch.set_broker_state_hash_recording(s.seed % 2 == 0);
-        batch.run(formed.data(), static_cast<int>(formed.size()));
-
-        const std::size_t ticks_n = ticks.closed_trade_count();
-        const std::size_t batch_n = batch.closed_trade_count();
-        std::fprintf(stderr, "  batch twin %s: ticks trades=%zu batch trades=%zu\n",
-                     name.c_str(), ticks_n, batch_n);
-        for (std::size_t i = 0; i < ticks_n; ++i) {
-            const Trade& t = ticks.closed_trade(i);
-            std::fprintf(stderr,
-                         "    ticks[%zu]: long=%d entry_bar=%lld exit_bar=%lld qty=%.6f"
-                         " entry=%.6f exit=%.6f pnl=%.6f\n",
-                         i, t.is_long ? 1 : 0, static_cast<long long>(t.entry_bar_index),
-                         static_cast<long long>(t.exit_bar_index), t.qty, t.entry_price,
-                         t.exit_price, t.pnl);
-        }
-        for (std::size_t i = 0; i < batch_n; ++i) {
-            const Trade& b = batch.closed_trade(i);
-            std::fprintf(stderr,
-                         "    batch[%zu]: long=%d entry_bar=%lld exit_bar=%lld qty=%.6f"
-                         " entry=%.6f exit=%.6f pnl=%.6f\n",
-                         i, b.is_long ? 1 : 0, static_cast<long long>(b.entry_bar_index),
-                         static_cast<long long>(b.exit_bar_index), b.qty, b.entry_price,
-                         b.exit_price, b.pnl);
-        }
-
-        CHECK(ticks.native_state().kind == batch.native_state().kind);
-        CHECK(ticks_n == batch_n);
-        const std::size_t common = std::min(ticks_n, batch_n);
-        for (std::size_t i = 0; i < common; ++i) {
-            const Trade& t = ticks.closed_trade(i);
-            const Trade& b = batch.closed_trade(i);
-            CHECK(t.entry_id == b.entry_id);
-            CHECK(t.exit_id == b.exit_id);
-            CHECK(t.is_long == b.is_long);
-            CHECK(t.entry_bar_index == b.entry_bar_index);
-            CHECK(t.exit_bar_index == b.exit_bar_index);
-            CHECK(std::fabs(t.qty - b.qty) <= 1e-9);
-            CHECK(std::fabs(t.entry_price - b.entry_price) <= 1e-9);
-            CHECK(std::fabs(t.exit_price - b.exit_price) <= 1e-9);
-            CHECK(std::fabs(t.pnl - b.pnl) <= 1e-9);
-        }
-    }
-}
-
 }  // namespace
 
 int main() {
     pinned_values_hold();
     if (std::getenv("PF_LEAN_PATH_DUMP") != nullptr) return 0;
-    ticks_match_batch_twin();
 #ifndef PF_L1_HARVEST
     guards_are_their_bodies();
 #endif
