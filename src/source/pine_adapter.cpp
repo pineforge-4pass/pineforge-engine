@@ -17967,15 +17967,29 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         const bool armed_pure_limit_entry = source.family == PineOrderFamily::Entry
             && !finite_positive(source.exit_levels.stop);
         if (std::holds_alternative<native_order::StopLimit>(trigger) && !armed_pure_limit_entry) {
-            const double projected = directional_tick(facts.raw_price, staged_.syminfo.mintick,
-                                                      !facts.is_buy);
+            const double limit = std::get<native_order::StopLimit>(trigger).limit;
+            // Issue #1191: a buy stop-limit activation fill rounds UP to the
+            // next tick (the plain stop's adverse direction), with no slippage,
+            // unless that projection lies past the limit; a sell keeps the
+            // prior upward (limit-or-better) projection unchanged.
+            double projected = directional_tick(facts.raw_price, staged_.syminfo.mintick,
+                                                facts.is_buy ? true : !facts.is_buy);
+            if (facts.is_buy && projected > limit) {
+                const double projected_on_grid = source_level_on_price_grid(
+                    projected, staged_.syminfo.mintick);
+                if (projected_on_grid <= limit
+                    && source_bar_fill_tick(projected_on_grid, staged_.syminfo.mintick)
+                        == projected_on_grid) {
+                    return projected_on_grid;
+                }
+                projected = directional_tick(facts.raw_price, staged_.syminfo.mintick, false);
+            }
             // The repair the limit below makes: this projection can sit one
             // binary64 ULP past the immutable limit (a buy limit at 99.99 on
             // a 0.01 grid projects to 9999 * 0.01 = 99.990000000000009),
             // which the generic kernel refuses.  Only there, and only for a
             // print on the chart grid, the fill books that print's grid
             // spelling; an admitted projection is kept bit for bit.
-            const double limit = std::get<native_order::StopLimit>(trigger).limit;
             if (facts.is_buy ? projected > limit : projected < limit) {
                 const double print_on_grid = source_level_on_price_grid(
                     facts.raw_price, staged_.syminfo.mintick);
