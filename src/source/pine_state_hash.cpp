@@ -203,6 +203,10 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     if (value.signal_price_refused) f.u(0x7369677265667573ULL);
     if (value.pooc_old_exit_cancel_flip) f.u(0x706f6f63666c6970ULL);
     f.b(value.projection_over_pyramiding);
+    // Folded only when set, so every run without a co-placed #1141 stop keeps
+    // its established digest while a stop that carries the fact to a later bar
+    // stays distinct in the state hash.
+    if (value.coplaced_stop_over_pyramiding) f.u(0x636f706c61636564ULL);
     f.b(value.projection_opposite_market_predecessor);
     f.u(value.projection_predecessor);
     f.u(value.chain_origin_sequence);
@@ -366,6 +370,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.i(config_.pyramiding); f.d(config_.commission_value); f.i(config_.commission_type);
     f.i(config_.slippage); f.d(config_.margin_long); f.d(config_.margin_short);
     f.b(config_.close_entries_rule_any); f.b(config_.src_series_active);
+    if (config_.backtest_fill_limits_assumption > 0) f.i(config_.backtest_fill_limits_assumption);
     f.s(staged_.syminfo.ticker); f.s(staged_.syminfo.tickerid); f.s(staged_.syminfo.currency);
     f.s(staged_.syminfo.basecurrency); f.s(staged_.syminfo.type); f.s(staged_.syminfo.timezone);
     f.s(staged_.syminfo.session); f.s(staged_.syminfo.volumetype); f.s(staged_.syminfo.description);
@@ -1108,6 +1113,7 @@ void hash_intent_config(BrokerStateHashSink& f, const source::PineStrategyConfig
     f.i(config.pyramiding); f.d(config.commission_value); f.i(config.commission_type);
     f.i(config.slippage); f.d(config.margin_long); f.d(config.margin_short);
     f.b(config.close_entries_rule_any); f.b(config.src_series_active);
+    if (config.backtest_fill_limits_assumption > 0) f.i(config.backtest_fill_limits_assumption);
 }
 
 // The saved risk configuration alone: the seven setter fields with their
@@ -1251,6 +1257,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.i(config_.pyramiding); f.d(config_.commission_value); f.i(config_.commission_type);
     f.i(config_.slippage); f.d(config_.margin_long); f.d(config_.margin_short);
     f.b(config_.close_entries_rule_any); f.b(config_.src_series_active);
+    if (config_.backtest_fill_limits_assumption > 0) f.i(config_.backtest_fill_limits_assumption);
     f.d(override_.initial_capital); f.d(override_.commission_value); f.d(override_.default_qty_value);
     f.i(override_.pyramiding); f.i(override_.slippage); f.i(override_.commission_type);
     f.i(override_.default_qty_type); f.i(override_.process_orders_on_close);
