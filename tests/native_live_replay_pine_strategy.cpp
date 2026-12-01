@@ -116,6 +116,20 @@ PF_API int pf_replay_export_fills(void* state, const char* path) {
     return pineforge::live::replay_observer::export_fills(state, path);
 }
 
+PF_API int pf_replay_step_snapshot(void* state, std::uint64_t* last_ordinal,
+                                   std::int64_t* step_bar, std::int64_t* decision_floor) {
+    return pineforge::live::replay_observer::step_snapshot(state, last_ordinal, step_bar,
+                                                           decision_floor);
+}
+
+PF_API int pf_replay_export_order_events(
+        void* state, const char* path,
+        const pineforge::live::replay_observer::OrderEventStep* steps,
+        std::size_t step_count, int use_steps) {
+    return pineforge::live::replay_observer::export_order_events(
+        state, path, steps, step_count, use_steps != 0);
+}
+
 PF_API int native_live_replay_pine_abi_version() {
     return pf_abi_version();
 }
