@@ -17477,6 +17477,40 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
         id_bound_exits_.erase(std::remove_if(id_bound_exits_.begin(), id_bound_exits_.end(),
             [&](const IdBoundExit& row) { return row.exit_id == id; }), id_bound_exits_.end());
     }
+    // A limit entry's withdrawal reaches its cancel group only in the
+    // calculation that wrote it. A fill can start another pass on the same bar.
+    std::optional<OrderBirth> current_birth;
+    std::vector<SourceId> cancel_groups;
+    const auto in_current_pass = [&](const PlacementSnapshot& row) {
+        return current_birth && row.birth.cause() == current_birth->cause()
+            && row.birth.bar() == current_birth->bar()
+            && row.birth.timestamp() == current_birth->timestamp()
+            && row.birth.evaluation_ordinal() == current_birth->evaluation_ordinal();
+    };
+    const auto collect_group = [&](const PlacementSnapshot& row,
+                                   const native_order::RequestHandle* handle) {
+        if (row.source_id != id || row.family != PineOrderFamily::Entry
+            || row.oca_type != 1 || row.oca_name.empty()
+            || !price_present(row.exit_levels.limit)) return;
+        if (!current_birth) {
+            if (!detail::callback_point(require_host())) return;
+            current_birth = capture_order_birth();
+        }
+        if (!in_current_pass(row)) return;
+        if (handle) {
+            if (coof_leg_reaches_exit(row)) return;
+            if (auto* consumer = bound_consumer()) {
+                if (!as_native_consumer(*consumer).request_core().find_live(*handle)) return;
+            } else {
+                const auto working = require_host().native_working_requests();
+                if (std::none_of(working.begin(), working.end(), [&](const NativeWorkingRequest& request) {
+                        return request.definition->handle == *handle;
+                    })) return;
+            }
+        }
+        if (std::find(cancel_groups.begin(), cancel_groups.end(), row.oca_name) == cancel_groups.end())
+            cancel_groups.push_back(row.oca_name);
+    };
     NamedEntryCancelToken token;
     for (const auto& handle : live_handles_) {
         const auto snapshot = placement_.find(handle.incarnation);
@@ -17484,6 +17518,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
         const auto family = snapshot->second.family;
         if (family == PineOrderFamily::Entry && snapshot->second.source_id == id) {
             token.entry_incarnation = handle.incarnation;
+            collect_group(snapshot->second, &handle);
         } else if ((family == PineOrderFamily::ExitLimit || family == PineOrderFamily::ExitStop
                     || family == PineOrderFamily::ExitTrail)
                    && snapshot->second.from_entry == id
@@ -17493,6 +17528,15 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     }
     if (token.entry_incarnation != 0) named_entry_cancel_tokens_[id] = token;
     else named_entry_cancel_tokens_.erase(id);
+    for (const auto& command : pending_same_bar_commands_) collect_group(command.snapshot, nullptr);
+    for (const auto& entry : pending_entries_) collect_group(entry.snapshot, nullptr);
+    const auto matches_cancel = [&](const PlacementSnapshot& row) {
+        return row.source_id == id
+            || (!cancel_groups.empty() && row.family == PineOrderFamily::Entry
+                && row.oca_type == 1 && in_current_pass(row)
+                && std::find(cancel_groups.begin(), cancel_groups.end(), row.oca_name)
+                    != cancel_groups.end());
+    };
     const auto same_bar_before = pending_same_bar_commands_.size();
     // strategy.cancel(id) cancels entry/order/exit orders, never strategy.close
     // or strategy.close_all (#1057).
@@ -17501,7 +17545,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     };
     pending_write(pending_same_bar_commands_).erase(std::remove_if(pending_same_bar_commands_.begin(),
         pending_same_bar_commands_.end(), [&](const PendingSameBarCommand& command) {
-            return command.snapshot.source_id == id
+            return matches_cancel(command.snapshot)
                 && !is_close_family(command.snapshot.family);
         }), pending_same_bar_commands_.end());
     if (pending_same_bar_commands_.size() != same_bar_before)
@@ -17559,7 +17603,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     withdraw_anchored_relative_legs(nullptr, &id);
     pending_write(pending_entries_).erase(std::remove_if(pending_entries_.begin(), pending_entries_.end(),
         [&](const PendingEntry& entry) {
-            if (entry.snapshot.source_id != id || is_close_family(entry.snapshot.family))
+            if (!matches_cancel(entry.snapshot) || is_close_family(entry.snapshot.family))
                 return false;
             if (entry.snapshot.command_sequence == whole_lot_qty_close_entry_seq_)
                 whole_lot_qty_close_entry_seq_ = 0;
@@ -17584,7 +17628,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     std::vector<native_order::RequestHandle> matches;
     for (const auto& handle : live_handles_) {
         const auto snapshot = placement_.find(handle.incarnation);
-        if (snapshot != placement_.end() && snapshot->second.source_id == id
+        if (snapshot != placement_.end() && matches_cancel(snapshot->second)
             && !is_close_family(snapshot->second.family)
             && !coof_leg_reaches_exit(snapshot->second)) {
             matches.push_back(handle);
