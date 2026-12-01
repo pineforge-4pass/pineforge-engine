@@ -347,7 +347,7 @@ class VerificationResult:
     warmup_bars: int = 0
     bounds: tuple[int, int] | None = None
     count_ok: bool = False
-    qty_ok: bool = True
+    qty_ok: bool = field(default=True, repr=False)
     entry_ok: bool = False
     exit_ok: bool = False
     pnl_ok: bool = False
@@ -377,7 +377,7 @@ class VerificationResult:
     exit_deltas: list[float] = field(default_factory=list, repr=False)
     pnl_deltas: list[float] = field(default_factory=list, repr=False)
     qty_deltas: list[float] = field(default_factory=list, repr=False)
-    qty_mismatches: list[dict[str, float | int]] = field(default_factory=list)
+    qty_mismatches: list[dict[str, float | int]] = field(default_factory=list, repr=False)
     pnlpct_deltas: list[float] = field(default_factory=list, repr=False)
     # Applied profile policy; early returns never reach the metric gates.
     grading_policy: dict | None = field(default=None, repr=False)
@@ -407,7 +407,7 @@ class VerificationResult:
             "exit": len(self.exit_deltas),
             "pnl": len(self.pnl_deltas),
         }
-        return {
+        row = {
             "slug": self.strategy_dir.name,
             "rel": self.rel,
             "tier": self.label,
@@ -424,9 +424,6 @@ class VerificationResult:
             "entry_p100": self.entry_p100 if metric_observations["entry"] else None,
             "exit_p100": self.exit_p100 if metric_observations["exit"] else None,
             "pnl_p100": self.pnl_p100 if metric_observations["pnl"] else None,
-            "qty_ok": self.qty_ok,
-            "qty_mismatch_count": len(self.qty_mismatches),
-            "qty_mismatches": deepcopy(self.qty_mismatches),
             "distinct_entry_identity_ok": self.distinct_entry_identity_ok,
             "distinct_entry_mismatches": self.distinct_entry_mismatches,
             "profile": self.profile,
@@ -441,6 +438,11 @@ class VerificationResult:
             "notes": self.notes,
             "eng_common_window_trimmed_count": self.eng_common_window_trimmed_count,
         }
+        if self.qty_mismatches:
+            row["qty_ok"] = self.qty_ok
+            row["qty_mismatch_count"] = len(self.qty_mismatches)
+            row["qty_mismatches"] = deepcopy(self.qty_mismatches)
+        return row
 
 
 def tv_tzinfo(meta: dict):
@@ -1813,15 +1815,13 @@ def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> N
             f"matched={result.gating_matched_count} "
             f"(trim_bars={result.trim_bars}, warmup_bars={result.warmup_bars})\n"
         )
-    qty_suffix = (
-        f"; {_format_qty_mismatches(result.qty_mismatches)}"
-        if result.qty_mismatches
-        else ""
-    )
-    qty_line = (
-        f"  Qty mismatches:        {len(result.qty_mismatches):8d}   "
-        f"({check(result.qty_ok)}{qty_suffix})\n"
-    )
+    qty_line = ""
+    if result.qty_mismatches:
+        qty_suffix = f"; {_format_qty_mismatches(result.qty_mismatches)}"
+        qty_line = (
+            f"  Qty mismatches:        {len(result.qty_mismatches):8d}   "
+            f"({check(result.qty_ok)}{qty_suffix})\n"
+        )
     print(
         f"{result.rel}\n"
         f"  Profile:       {result.profile}\n"
