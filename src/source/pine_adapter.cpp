@@ -17968,21 +17968,27 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             && !finite_positive(source.exit_levels.stop);
         if (std::holds_alternative<native_order::StopLimit>(trigger) && !armed_pure_limit_entry) {
             const double limit = std::get<native_order::StopLimit>(trigger).limit;
-            // Issue #1191: a buy stop-limit activation fill rounds UP to the
-            // next tick (the plain stop's adverse direction), with no slippage,
-            // unless that projection lies past the limit; a sell keeps the
-            // prior upward (limit-or-better) projection unchanged.
+            // Issue #1191: a stop-limit activation fill rounds in the plain
+            // stop's adverse direction (buy UP, sell DOWN) with no slippage,
+            // never crossing the limit (a TradingView run of a stop-limit
+            // strategy, tick 0.01, limit 1.0 beyond the stop, no slippage:
+            // buy 1807.962 -> 1807.97, 1815.008 -> 1815.01;
+            // sell 1798.118 -> 1798.11, 1792.972 -> 1792.97).
             double projected = directional_tick(facts.raw_price, staged_.syminfo.mintick,
-                                                facts.is_buy ? true : !facts.is_buy);
-            if (facts.is_buy && projected > limit) {
+                                                facts.is_buy);
+            if (facts.is_buy ? projected > limit : projected < limit) {
                 const double projected_on_grid = source_level_on_price_grid(
                     projected, staged_.syminfo.mintick);
-                if (projected_on_grid <= limit
+                const bool within_limit = facts.is_buy
+                    ? projected_on_grid <= limit
+                    : projected_on_grid >= limit;
+                if (within_limit
                     && source_bar_fill_tick(projected_on_grid, staged_.syminfo.mintick)
                         == projected_on_grid) {
                     return projected_on_grid;
                 }
-                projected = directional_tick(facts.raw_price, staged_.syminfo.mintick, false);
+                projected = directional_tick(facts.raw_price, staged_.syminfo.mintick,
+                                             !facts.is_buy);
             }
             // The repair the limit below makes: this projection can sit one
             // binary64 ULP past the immutable limit (a buy limit at 99.99 on
