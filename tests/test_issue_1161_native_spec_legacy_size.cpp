@@ -224,7 +224,23 @@ void execute_configured(CallbackState& state, RunResult& out) {
     strategy_native_report_free_v1(&report);
 }
 
-RunResult run_spec(uint32_t struct_size, uint32_t penetration_ticks) {
+enum class ConfigurePath { Base, Ext, ExtResult };
+
+int configure_spec(pf_strategy_t handle, const pf_native_run_spec_v1& spec, ConfigurePath path) {
+    if (path == ConfigurePath::Base) return strategy_configure_native_v1(handle, &spec);
+
+    pf_native_run_spec_ext_v1 ext{};
+    ext.struct_size = PF_NATIVE_RUN_SPEC_EXT_V1_BASE_SIZE;
+    ext.version = PF_NATIVE_API_VERSION;
+    if (path == ConfigurePath::Ext) return strategy_configure_native_ext_v1(handle, &spec, &ext);
+
+    uint32_t error = 0;
+    uint32_t field = 0;
+    return strategy_configure_native_ext_result_v1(handle, &spec, &ext, &error, &field);
+}
+
+RunResult run_spec(uint32_t struct_size, uint32_t penetration_ticks,
+                   ConfigurePath path = ConfigurePath::Base) {
     RunResult out;
     CallbackState state;
     const pf_native_callbacks_v1 callbacks = make_callbacks(&state);
@@ -236,7 +252,7 @@ RunResult run_spec(uint32_t struct_size, uint32_t penetration_ticks) {
     }
 
     const pf_native_run_spec_v1 spec = make_spec(struct_size, penetration_ticks);
-    out.configure_rc = strategy_configure_native_v1(state.handle, &spec);
+    out.configure_rc = configure_spec(state.handle, spec, path);
     if (out.configure_rc != 0) {
         out.last_error = safe_last_error(state.handle);
         return out;
@@ -419,10 +435,112 @@ bool row_r2() {
     return true;
 }
 
+bool check_ext_run(const char* row, const char* entry, const char* case_name,
+                   const RunResult& expected, const RunResult& actual) {
+    const auto has_one_trade = [](const RunResult& run) {
+        return run.configure_rc == PF_NATIVE_OK && run.run_rc == PF_NATIVE_OK
+            && run.submit_failures == 0 && run.total_trades == 1 && run.trades_len == 1
+            && run.trades.size() == 1;
+    };
+    if (!has_one_trade(expected) || !has_one_trade(actual)) {
+        std::printf("%s %s %s: NOT COMPARED: need successful runs with one trade; "
+                    "configure/run/submit failures/total/length/count: "
+                    "base=%d/%d/%d/%d/%d/%zu (%s), ext=%d/%d/%d/%d/%d/%zu (%s)\n",
+                    row, entry, case_name,
+                    expected.configure_rc, expected.run_rc, expected.submit_failures,
+                    expected.total_trades, expected.trades_len, expected.trades.size(),
+                    expected.last_error.c_str(),
+                    actual.configure_rc, actual.run_rc, actual.submit_failures,
+                    actual.total_trades, actual.trades_len, actual.trades.size(),
+                    actual.last_error.c_str());
+        return false;
+    }
+    if (!runs_equal(expected, actual)) {
+        std::printf("%s %s %s: FAIL trade differed from base; entry bar expected=%d actual=%d\n",
+                    row, entry, case_name,
+                    static_cast<int>(expected.trades[0].entry_bar_index),
+                    static_cast<int>(actual.trades[0].entry_bar_index));
+        return false;
+    }
+    std::printf("%s %s %s: OK\n", row, entry, case_name);
+    return true;
+}
+
+bool row_r5(ConfigurePath path, const char* entry, const RunResult& baseline) {
+    struct BadSizeCase {
+        const char* name;
+        uint32_t size;
+    };
+    constexpr BadSizeCase kBadCases[] = {
+        {"legacy-1", kLegacySize - 1u},
+        {"legacy+4", kLegacySize + 4u},
+        {"full+8", kCurrentSize + 8u},
+    };
+    for (const BadSizeCase& c : kBadCases) {
+        CallbackState state;
+        const pf_native_callbacks_v1 callbacks = make_callbacks(&state);
+        state.handle = strategy_native_host_create_v1(&callbacks);
+        HandleGuard guard{state.handle};
+        if (!state.handle) {
+            std::printf("r5 %s %s: NOT COMPARED: expected a valid handle, got null\n", entry, c.name);
+            return false;
+        }
+
+        const pf_native_run_spec_v1 bad_spec = make_spec(c.size, 2);
+        const auto refuses = [&](const char* phase) {
+            const int rc = configure_spec(state.handle, bad_spec, path);
+            if (rc == PF_NATIVE_E_STRUCT) return true;
+            std::printf("r5 %s %s %s: FAIL malformed configure expected=%d actual=%d\n",
+                        entry, c.name, phase, PF_NATIVE_E_STRUCT, rc);
+            return false;
+        };
+        if (!refuses("before configure")) return false;
+
+        const pf_native_run_spec_v1 good_spec = make_spec(kCurrentSize, 0);
+        RunResult after_refusal;
+        after_refusal.configure_rc = configure_spec(state.handle, good_spec, path);
+        if (after_refusal.configure_rc != PF_NATIVE_OK) {
+            std::printf("r5 %s %s: NOT COMPARED: initial configure expected=%d actual=%d (%s)\n",
+                        entry, c.name, PF_NATIVE_OK, after_refusal.configure_rc,
+                        safe_last_error(state.handle).c_str());
+            return false;
+        }
+
+        if (!refuses("after configure")) return false;
+        execute_configured(state, after_refusal);
+        if (!check_ext_run("r5", entry, c.name, baseline, after_refusal)) return false;
+    }
+    return true;
+}
+
+bool rows_ext() {
+    const RunResult zero = run_spec(kCurrentSize, 0);
+    const RunResult two = run_spec(kCurrentSize, 2);
+    struct EntryPoint {
+        ConfigurePath path;
+        const char* name;
+    };
+    constexpr EntryPoint kEntries[] = {
+        {ConfigurePath::Ext, "ext"},
+        {ConfigurePath::ExtResult, "ext_result"},
+    };
+    bool ok = true;
+    for (const EntryPoint& entry : kEntries) {
+        const RunResult legacy = run_spec(kLegacySize, 2, entry.path);
+        const bool legacy_ok = check_ext_run("r3", entry.name, "legacy", zero, legacy);
+        const RunResult current = run_spec(kCurrentSize, 2, entry.path);
+        const bool current_ok = check_ext_run("r4", entry.name, "full", two, current);
+        const bool refusal_ok = row_r5(entry.path, entry.name, zero);
+        ok = ok && legacy_ok && current_ok && refusal_ok;
+    }
+    return ok;
+}
+
 }  // namespace
 
 int main() {
     const bool r1_ok = row_r1();
     const bool r2_ok = row_r2();
-    return (r1_ok && r2_ok) ? 0 : 1;
+    const bool ext_ok = rows_ext();
+    return (r1_ok && r2_ok && ext_ok) ? 0 : 1;
 }
