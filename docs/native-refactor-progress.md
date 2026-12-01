@@ -199,7 +199,7 @@ unless the retention is Full, and `presize_logs`
 (`src/native_execution_consumer.cpp:11624-11636`) sizes no journal under Window.
 `NativeRunSpec::event_retention` (`include/pineforge/native_run_spec.hpp:716`)
 defaults to Window, and the Pine adapter declares
-`NativeEventRetention::Window` (`src/source/pine_adapter.cpp:3552`). K4 still
+`NativeEventRetention::Window` (`src/source/pine_adapter.cpp:3556`). K4 still
 sizes Full runs (driver log and journal) and Commands runs (journal), and its
 witness, `tests/test_native_batch_log_presize.cpp`, runs under Full. PERF-K24's
 replay figure (14.9 % less CPU on Linux aarch64) describes the tree before V19-B.
@@ -210,7 +210,7 @@ or more, and the same run under Full holds 66,000 points in one block of
 **PERF-L4 reads the receipts about three times a bar, not once.** PERF-L4's
 scope asked it to "read the receipts ONCE per bar instead of three times". The
 implementation gated the read instead: `observe_terminal_receipts`
-(`src/source/pine_adapter.cpp:7741-7767`) returns at its receipt gate when no
+(`src/source/pine_adapter.cpp:7753-7777`) returns at its receipt gate when no
 command lies above its cursor. `every_gate_is_taken_both_ways`
 (`tests/test_adapter_quiet_bar.cpp:1110`) prints
 `gate ReceiptRead asked 40996 quiet 33552 live 7444`, against `asked 13248`
