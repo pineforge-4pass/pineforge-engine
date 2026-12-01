@@ -24,6 +24,10 @@ constexpr std::int64_t kStep = 900000LL;
 
 bool near(double a, double b) { return std::fabs(a - b) <= 1e-6; }
 
+constexpr double pooc_turn_limit(bool lot_is_long) {
+    return lot_is_long ? 203.25 : 196.75;
+}
+
 enum class Shape {
     CloseAndReverse,
     OppositeOnly,
@@ -54,6 +58,8 @@ enum class Shape {
     RestedLimitTurn,
     ReopenWithPendingRelativeExit,
     NextOpenKeepBracket,
+    CashSizedUnequalLots,
+    MagnifierCloseAndReverse,
 };
 
 enum class Schedule {
@@ -133,6 +139,10 @@ public:
             cfg.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
             cfg.default_qty_value = 9.0;
         }
+        if (c.shape == Shape::CashSizedUnequalLots) {
+            cfg.default_qty_type = static_cast<int>(QtyType::CASH);
+            cfg.default_qty_value = 790.0;
+        }
         configure_pine_strategy(cfg);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -188,6 +198,14 @@ public:
                 } else if (c_.shape == Shape::ExplicitQtyPartialClose) {
                     strategy_close(tag + "-base", "", 1.0);
                     strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                } else if (c_.shape == Shape::CloseAllCancelledBeforePartialClose) {
+                    strategy_close_all();
+                    strategy_cancel_all();
+                    strategy_close(tag + "-base");
+                    strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::LimitOppositeAfterPartialClose) {
+                    strategy_close(tag + "-base");
+                    strategy_entry(tag + "-turn", opp_long, pooc_turn_limit(lot_long));
                 } else if (c_.shape == Shape::SecondLotByOrderDefaultQty
                            || c_.shape == Shape::SecondLotByOrderDefaultQtyAlt) {
                     strategy_close(tag + "-base");
@@ -229,9 +247,12 @@ public:
                     strategy_exit(tag + "-base-x", tag + "-base",
                                   lot_long ? 250.0 : 150.0, lot_long ? 150.0 : 250.0);
                 }
-            } else if (i == 1 && c_.shape != Shape::CloseAllReopen) {
+            } else if (i == 1 && c_.shape != Shape::CloseAllReopen
+                       && c_.shape != Shape::FlattenedAndReopenedNewCycle) {
                 if (c_.shape == Shape::PoeDefaultExplicitFixedEntry) {
                     strategy_entry(tag + "-extra", lot_long, kNaN, kNaN, 1.0);
+                } else if (c_.shape == Shape::CashSizedUnequalLots) {
+                    strategy_entry(tag + "-extra", lot_long, kNaN, kNaN, 2.0);
                 } else {
                     strategy_entry(tag + "-extra", lot_long);
                 }
@@ -273,6 +294,13 @@ public:
                     strategy_close_all();
                     strategy_entry(tag + "-reopen", lot_long);
                     strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::FlattenedAndReopenedNewCycle) {
+                    strategy_close(tag + "-base");
+                    strategy_entry(tag + "-reopen", lot_long);
+                    strategy_entry(tag + "-turn", opp_long);
+                } else if (c_.shape == Shape::CashSizedUnequalLots) {
+                    strategy_close(tag + "-extra");
+                    strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 3.0);
                 } else if (c_.shape == Shape::PoeDefaultExplicitFixedEntry) {
                     strategy_close(tag + "-base");
                     strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
@@ -345,6 +373,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     const double lot_qty = pair ? 2.0 : 1.0;
     switch (c.shape) {
     case Shape::CloseAndReverse:
+    case Shape::MagnifierCloseAndReverse:
     case Shape::NextOpenKeepBracket:
     case Shape::CloseAllCancelledBeforePartialClose:
     case Shape::ExplicitQtyPartialClose:
@@ -372,11 +401,11 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {second, "__close__", c.lot_is_long, lot_qty},
         };
     case Shape::FlattenedAndReopenedNewCycle:
-        if (c.lot_is_long) {
+        if (c.schedule == Schedule::NextOpenStaggered || c.lot_is_long) {
             return {
-                {first, "__close__" + first, true, lot_qty},
-                {tag + "-reopen", turn, true, lot_qty},
-                {turn, "__close__", false, lot_qty},
+                {first, "__close__" + first, c.lot_is_long, lot_qty},
+                {tag + "-reopen", turn, c.lot_is_long, lot_qty},
+                {turn, "__close__", !c.lot_is_long, lot_qty},
             };
         }
         // TradingView fills the long turn first here, so the reopen closes the turn.
@@ -437,23 +466,35 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {second, turn, c.lot_is_long, 1.0},
             {turn, "__close__", !c.lot_is_long, 1.0},
         };
+    case Shape::CashSizedUnequalLots:
+        return {
+            {first, "__close__" + second, c.lot_is_long, 2.0},
+            {first, turn, c.lot_is_long, 1.95},
+            {second, turn, c.lot_is_long, 2.0},
+            {turn, "__close__", !c.lot_is_long, 3.0},
+        };
     }
     return {};
 }
 
 int run_case(const Case& c) {
     const int n_bars = c.schedule == Schedule::PoocStaggered ? 6 : 9;
+    const bool pooc_limit = c.schedule == Schedule::PoocStaggered
+        && c.shape == Shape::LimitOppositeAfterPartialClose;
     std::vector<Bar> bars;
     bars.reserve(static_cast<std::size_t>(n_bars));
-    const double step = ((c.shape == Shape::RestedLimitTurn && !c.lot_is_long)
+    const double step = (((c.shape == Shape::RestedLimitTurn || pooc_limit) && !c.lot_is_long)
                          || c.shape == Shape::SecondLotByOrderDefaultQtyAlt
                          || (c.shape == Shape::PoocAndCoofRecalc && c.lot_is_long)) ? -1.0 : 1.0;
     for (int i = 0; i < n_bars; ++i) {
-        const double p = 200.0 + step * i;
+        // The cash entry is submitted and filled at a reference price of 200.
+        const double p = c.shape == Shape::CashSizedUnequalLots && i == 1
+            ? 200.0 : 200.0 + step * i;
         bars.push_back({p, p + 0.5, p - 0.5, p, 1000.0, kStart + i * kStep});
     }
     Host host(c);
-    if (c.shape == Shape::MagnifierCoofCloseAndReverse) {
+    if (c.shape == Shape::MagnifierCoofCloseAndReverse
+        || c.shape == Shape::MagnifierCloseAndReverse) {
         host.run(bars.data(), static_cast<int>(bars.size()), "", "", true, 4,
                  MagnifierDistribution::ENDPOINTS);
     } else {
@@ -472,7 +513,8 @@ int run_case(const Case& c) {
                               || c.shape == Shape::SingleLotExplicitQtyWithAdd)
         ? 1.0
         : 2.0;
-    const double expected_before = (c.lot_is_long ? held_lots : -held_lots) * lot_qty;
+    const double held_qty = c.shape == Shape::CashSizedUnequalLots ? 5.95 : held_lots * lot_qty;
+    const double expected_before = c.lot_is_long ? held_qty : -held_qty;
     if (!host.last_error().empty() || !near(host.pos_before, expected_before)
         || std::isnan(host.pos_after) || std::isnan(host.pos_final)) {
         std::fprintf(
@@ -491,8 +533,11 @@ int run_case(const Case& c) {
         for (std::size_t idx = 0; idx < expected.size(); ++idx) {
             const Trade got = host.get_trade(static_cast<int>(idx));
             const ExpectedTrade& want = expected[idx];
+            const bool wrong_limit_price = pooc_limit
+                && ((idx == 1 && !near(got.exit_price, pooc_turn_limit(c.lot_is_long)))
+                    || (idx == 2 && !near(got.entry_price, pooc_turn_limit(c.lot_is_long))));
             if ((want.check_ids && (got.entry_id != want.entry_id || got.exit_id != want.exit_id))
-                || got.is_long != want.is_long || !near(got.qty, want.qty)) {
+                || got.is_long != want.is_long || !near(got.qty, want.qty) || wrong_limit_price) {
                 ok = false;
                 break;
             }
@@ -507,6 +552,11 @@ int run_case(const Case& c) {
             std::printf("  got[%zu]: entry=%s exit=%s side=%s qty=%g\n", idx,
                         got.entry_id.c_str(), got.exit_id.c_str(),
                         got.is_long ? "long" : "short", got.qty);
+            if (pooc_limit && (idx == 1 || idx == 2))
+                std::printf("  got[%zu]: %s_price=%g (expected %g)\n", idx,
+                            idx == 1 ? "exit" : "entry",
+                            idx == 1 ? got.exit_price : got.entry_price,
+                            pooc_turn_limit(c.lot_is_long));
         }
     }
     return ok ? 0 : 1;
@@ -540,6 +590,14 @@ int main() {
          Schedule::NextOpenStaggered, Shape::CloseAllCancelledBeforePartialClose, true, -1.0},
         {"sc-reverse-to-m", "next-open-close-all-cancelled-before-partial-close-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::CloseAllCancelledBeforePartialClose, false, 1.0},
+        // Bar 2: cancel the close-all; closing base leaves 2 - 1 = 1 long.
+        // The turn closes extra (1 - 1 = 0), opens 1 short, and the final close takes it.
+        {"sc-reverse-to-pooc", "pooc-close-all-cancelled-before-partial-close-follows-tradingview",
+         Schedule::PoocStaggered, Shape::CloseAllCancelledBeforePartialClose, true, -1.0},
+        // Bar 2: cancel the close-all; closing base leaves -2 + 1 = -1 short.
+        // The turn closes extra (-1 + 1 = 0), opens 1 long, and the final close takes it.
+        {"sc-reverse-to-pooc-m", "pooc-close-all-cancelled-before-partial-close-short-to-long-follows-tradingview",
+         Schedule::PoocStaggered, Shape::CloseAllCancelledBeforePartialClose, false, 1.0},
         {"sc-close-first", "next-open-explicit-qty-partial-close-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::ExplicitQtyPartialClose, true, -1.0},
         {"sc-close-first-m", "next-open-explicit-qty-partial-close-short-to-long-follows-tradingview",
@@ -552,10 +610,40 @@ int main() {
          Schedule::NextOpenStaggered, Shape::LimitOppositeAfterPartialClose, true, -1.0},
         {"sc-market-only-m", "next-open-limit-opposite-entry-after-partial-close-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::LimitOppositeAfterPartialClose, false, 1.0},
+        // Bar 2 closes base at 202: 2 - 1 = 1 long. Bar 3 opens at 203 and
+        // reaches 203.25; the limit closes extra and opens 1 short for the final close.
+        {"sc-market-only-pooc", "pooc-limit-opposite-entry-after-partial-close-follows-tradingview",
+         Schedule::PoocStaggered, Shape::LimitOppositeAfterPartialClose, true, -1.0},
+        // Bar 2 closes base at 198: -2 + 1 = -1 short. Bar 3 opens at 197 and
+        // reaches 196.75; the limit closes extra and opens 1 long for the final close.
+        {"sc-market-only-pooc-m", "pooc-limit-opposite-entry-after-partial-close-short-to-long-follows-tradingview",
+         Schedule::PoocStaggered, Shape::LimitOppositeAfterPartialClose, false, 1.0},
         {"sc-same-cycle", "pooc-flattened-and-reopened-new-cycle-follows-tradingview",
          Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, true, -1.0},
         {"sc-same-cycle-m", "pooc-flattened-and-reopened-new-cycle-short-to-long-follows-tradingview",
          Schedule::PoocStaggered, Shape::FlattenedAndReopenedNewCycle, false, 1.0},
+        // Bar 4: close 1 base (1 - 1 = 0); reopen 1 long. The turn closes
+        // that 1 long and opens 1 short for the final close.
+        {"sc-same-cycle-next-open", "next-open-flattened-and-reopened-new-cycle-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::FlattenedAndReopenedNewCycle, true, -1.0},
+        // Bar 4: close 1 base (-1 + 1 = 0); reopen 1 short. The turn closes
+        // that 1 short and opens 1 long for the final close.
+        {"sc-same-cycle-next-open-m", "next-open-flattened-and-reopened-new-cycle-short-to-long-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::FlattenedAndReopenedNewCycle, false, 1.0},
+        // Base is 790 / 200 = 3.95 long; extra adds 2. On bar 4 the close of
+        // extra takes 2 from base, leaving 1.95 + 2. The turn closes both at
+        // those quantities and opens 3 short for the final close.
+        {"sc-cash-unequal", "next-open-unequal-cash-sized-lots-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::CashSizedUnequalLots, true, -3.0},
+        // Base is 790 / 200 = 3.95 short; extra adds 2 short. On bar 4 the close
+        // of extra takes 2 from base, leaving -1.95 - 2. The turn closes both
+        // at those quantities and opens 3 long for the final close.
+        {"sc-cash-unequal-m", "next-open-unequal-cash-sized-lots-short-to-long-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::CashSizedUnequalLots, false, 3.0},
+        // With the magnifier on, bar 4 still closes base (2 - 1 = 1).
+        // The turn closes extra and opens 1 short for the final close.
+        {"sc-magnifier", "next-open-close-then-reverse-with-magnifier-follows-tradingview",
+         Schedule::NextOpenStaggered, Shape::MagnifierCloseAndReverse, true, -1.0},
         // scope pin: not read by TradingView; kept as today
         {"nr-any", "close-entries-rule-any-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::CloseEntriesRuleAny, true, 0.0},
