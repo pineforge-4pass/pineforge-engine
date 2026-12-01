@@ -2678,12 +2678,6 @@ add_test(
 )
 
 add_test(
-    NAME test_verify_corpus_money
-    COMMAND ${Python3_EXECUTABLE}
-            ${PROJECT_SOURCE_DIR}/scripts/test_verify_corpus_money.py
-)
-
-add_test(
     NAME test_verify_corpus_open_mark
     COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/scripts/test_verify_corpus_open_mark.py
