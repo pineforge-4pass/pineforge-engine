@@ -533,7 +533,7 @@ The stamp then advances from 6 to 7 because `NativeRunSpec` adds
 7 to 8 because `RejectedEvent`, `ReplaceRejectedEvent` and `CancelledEvent`
 carry the decision bar index and time. Modules declaring an older nonzero
 stamp must be rebuilt against the matching engine headers. The public C ABI
-remains 5.
+rises to 6 in 1.15.0, when `pf_native_run_spec_v1` gains the same field (#1161).
 
 Recompile C++ objects that embed a series-length TA adapter or
 `ta::PercentileWindow` as well: the adapters now store the captured cap, and
@@ -541,7 +541,7 @@ the percentile window uses size-based indices. Regenerate and relink strategy
 modules with the paired engine and code generator. The series-length SMA also
 stores its running sum, before and after the current bar.
 
-`PF_STREAM_ENGINE_LAYOUT_VERSION` is 10 for the price bands in #1189. On
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 11 for the price bands in #1189. On
 Linux x86_64 with GNU libstdc++, `SymInfo::tick_table` holds the 24-byte
 vectors `thresholds` and `ticks`. This adds 48 bytes to
 `PineExecutionAdapter` (90760 to 90808) through `staged_.syminfo`.
