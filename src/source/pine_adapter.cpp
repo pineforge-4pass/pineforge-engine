@@ -7400,6 +7400,30 @@ void PineExecutionAdapter::cancel_exit_orders_for_full_close(
                         detail::exit_scratch_text(found->second.source_id), from_entry)) {
                     return false;
                 }
+                const auto& parent = found->second;
+                // At the process-on-close cap, carrying a relative exit
+                // would bypass the stop entry's reversal guard (#1141).
+                if (config_.process_orders_on_close && !config_.calc_on_order_fills
+                    && config_.pyramiding == 1
+                    && (parent.coplaced_stop_over_pyramiding
+                        || (!bar_magnifier_ && parent.projection_over_pyramiding))
+                    && std::isnan(parent.exit_levels.limit)
+                    && finite_positive(parent.exit_levels.stop)
+                    && (parent.oca_name.empty() || parent.oca_type == 0)
+                    && (!margins_disabled()
+                        || detail::exit_binding_rule_switches().priced_add_at_cap_not_placed)) {
+                    return false;
+                }
+                // A stop sized to reverse an earlier position is outside
+                // the resting add exception at this full close.
+                if (config_.process_orders_on_close && !config_.calc_on_order_fills
+                    && std::isnan(parent.exit_levels.limit)
+                    && finite_positive(parent.exit_levels.stop)
+                    && std::isfinite(parent.requested_qty)
+                    && finite_positive(parent.frozen_reversal_transaction)
+                    && parent.placement_cycle < current_position_cycle_) {
+                    return false;
+                }
                 const auto cohort = cohorts_by_id_.find_resident(found->second.source_id);
                 return cohort == cohorts_by_id_.end()
                     || (cohort->second.opened.empty()
