@@ -86,9 +86,15 @@ int main() {
         changed.members.at("requirements").members.at(entry.first) = pineforge::live::Json::boolean(true);
         refused(changed, entry.first);
     }
+    // expectation corrected (#1161: the runner now applies a declared backtest_fill_limits_assumption)
     auto changed = document;
     changed.members.at("declarations").members.at("backtest_fill_limits_assumption") = pineforge::live::Json::number("1");
-    refused(changed, "backtest_fill_limits_assumption (backtest-only limit penetration is not proven for the live stream)");
+    pineforge::live::require_close_only_capabilities(changed.dump());
+    assert(pineforge::live::capabilities_limit_fill_penetration(changed.dump()) == 1u);
+    for (const char* value : {"1.5", "-1"}) {
+        changed.members.at("declarations").members.at("backtest_fill_limits_assumption") = pineforge::live::Json::number(value);
+        refused(changed, "backtest_fill_limits_assumption (must be a non-negative integer)");
+    }
     changed = document;
     changed.members.at("declarations").members.erase("calc_on_every_tick");
     refused(changed, "calc_on_every_tick");
