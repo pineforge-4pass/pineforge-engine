@@ -23958,18 +23958,13 @@ void PineExecutionAdapter::schedule_intraday_loss_path(
     const double reference = path[current].price;
     if (!finite_positive(reference)) return;
     const bool buy = position.signed_units < 0.0;
-    bool saw_distinct = false;
     for (int index = current + 1; index < 4; ++index) {
         const double mark = path[index].price;
         if (!finite_positive(mark) || mark == reference) continue;
-        saw_distinct = true;
         if (!intraday_loss_breached(mark)) continue;
         const bool use_stop = buy ? (mark > reference) : (mark < reference);
         (void)submit_intraday_loss_close(mark, context, false, !use_stop);
         return;
-    }
-    if (current == 0 && !saw_distinct && finite_positive(bar.close) && bar.close == reference) {
-        (void)submit_intraday_loss_close(bar.close, context, true);
     }
 }
 
