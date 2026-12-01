@@ -645,7 +645,7 @@ int main() {
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, true, -1.0},
         {"sc-poe-default-fixed-entry-m", "poe-default-explicit-fixed-entry-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, false, 1.0},
-        // SCOPE (not read on TradingView): one held lot, a same-bar same-side reopen and a relative exit waiting on the turn keep the current result
+        // SCOPE (not read on TradingView): one held lot, a same-bar same-side reopen and a relative exit waiting on the turn keep the current result (tracked in #1200)
         {"nr-reopen-rel-exit", "pooc-reopen-pending-relative-exit-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::ReopenWithPendingRelativeExit, false, 0.0},
     };
