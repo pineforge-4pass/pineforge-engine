@@ -1,6 +1,6 @@
 // Issue #1058: with the bar magnifier on and pyramiding=2, skipping a close
 // paired to an earlier reversal entry applies only to a same-id reissue of
-// that reversal, not to a later opposite entry with a different id.
+// that reversal, not to a later opposite entry with a different id (both open: TradingView's reading in #1127).
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -79,7 +79,7 @@ int run_case(const Case& c) {
         return 2;
     }
 
-    const double expected_after = -2.0 * sign;
+    const double expected_after = -2.0 * sign;  // expectation corrected (#1127): -1 -> -2, 2 -> 3 trades
     bool ok = host.after_pos == expected_after && host.pending_after == 0
         && host.closed_trade_count() == 3U && host.live_position_size() == 0.0;
     std::string base_exit_id;

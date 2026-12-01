@@ -3,7 +3,7 @@
 // base) the new side opens up to 2 lots in the same calculation and refuses a
 // third entry, while a same-id reissue ends flat and an opposite-side reissue
 // back onto the held side still sees the paired close (S7), all mirrored long
-// and short.
+// and short. TradingView's reading of the two-lot open is recorded in #1127.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
