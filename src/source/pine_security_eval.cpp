@@ -2311,10 +2311,23 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     // metadata key security_chart_only_range (a value above 0), and no request
     // feed is attached. The run states it; no feed bar is read to decide it.
     // A run with a request feed keeps the rule below, whatever the key says.
-    bool chart_only_range = security_chart_only_range_;
+    // A run that declares nothing about the request's seeding is such a
+    // window too (#1192): its requested series is built from the chart feed
+    // alone. "Nothing declared" is read from the metadata store, which tells
+    // a key nobody injected (na) from a declared 0: neither
+    // security_chart_only_range nor security_range_start_na_warmup was
+    // written. A declared 0 for either keeps the first-value seed.
+    bool chart_only_range = true;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    chart_only_range = chart_only_range && !aux_security_feed_enabled();
+    chart_only_range = !aux_security_feed_enabled();
 #endif
+    if (chart_only_range && !security_chart_only_range_) {
+        // The store is asked last, and only on a run without a request feed.
+        static const std::string chart_only_key = "security_chart_only_range";
+        static const std::string range_start_key = "security_range_start_na_warmup";
+        chart_only_range = is_na(get_syminfo_metadata(chart_only_key))
+            && is_na(get_syminfo_metadata(range_start_key));
+    }
     if (chart_only_range) {
         // The requested series is built from the chart feed, which starts at
         // the range start, so no requested bar precedes its first one. The
@@ -2345,6 +2358,22 @@ bool source::PineStrategyHost::security_ema_na_warmup(
 #else
     return false;
 #endif
+}
+
+// What the kernel's own step holds while it evaluates one completed bar of a
+// site it steps itself (BacktestEngine::feed_security_eval_state, a
+// kernel-routed same-symbol site): the seeding rule of this host's own drives,
+// so a requested ta.ema seeds the same way whoever steps its site.
+BacktestEngine::SecurityEvalAmbient source::PineStrategyHost::security_eval_ambient(
+        const SecurityEvalState& state) const {
+    SecurityEvalAmbient ambient;
+    ambient.ema_na_warmup = security_ema_na_warmup(state);
+    // The rule is the same-symbol sites'. A site of another symbol runs on its
+    // own drive (run_foreign_site_bar) under its own scope, and the kernel
+    // does not step it; were it ever asked about, that scope stands.
+    if (foreign_security_sites_.find(state.sec_id) != foreign_security_sites_.end())
+        ambient.ema_na_warmup = false;
+    return ambient;
 }
 
 }  // namespace pineforge
