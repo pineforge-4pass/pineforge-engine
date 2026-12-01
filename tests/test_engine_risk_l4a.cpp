@@ -607,6 +607,61 @@ void test_pine_max_position_size_no_room_left_refused() {
     run_side(false);
 }
 
+// ── 7d. #1179: non-binding max_position_size keeps a fixed-qty pair ──────
+void test_pine_max_position_size_nonbinding_same_bar_pair() {
+    std::printf("test_pine_max_position_size_nonbinding_same_bar_pair\n");
+
+    class NonBindingPairStrat : public pineforge::source::PineStrategyHost {
+    public:
+        NonBindingPairStrat() {
+            pineforge::source::PineStrategyConfig cfg{};
+            cfg.initial_capital = 1000000.0;
+            cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+            cfg.default_qty_value = 1.0;
+            cfg.process_orders_on_close = true;
+            cfg.pyramiding = 0;
+            cfg.commission_value = 0.0;
+            cfg.slippage = 0;
+            configure_pine_strategy(cfg);
+        }
+        void on_source_bar(const Bar&) override {
+            constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+            set_pine_risk_max_position_size(10.0);
+            if (bar_index_ == 0) {
+                strategy_entry("S", false, kNaN, kNaN, 1.0);
+                strategy_entry("L", true, kNaN, kNaN, 2.0);
+            }
+            if (bar_index_ == 1) {
+                pos_after_pair = live_position_size();
+                strategy_close_all();
+            }
+        }
+        std::size_t closed_trade_count() const { return trades_.size(); }
+        Trade trade_at(std::size_t i) const { return trades_[i]; }
+        double pos_after_pair = 0.0;
+    };
+
+    Bar bars[] = {
+        make_bar(100.0, kT0_UTC + 0 * kHour_ms),
+        make_bar(100.0, kT0_UTC + 1 * kHour_ms),
+    };
+    NonBindingPairStrat s;
+    s.run(bars, 2);
+
+    CHECK(std::abs(s.pos_after_pair - 2.0) < 1e-9);
+    CHECK(s.closed_trade_count() == 2);
+    if (s.closed_trade_count() == 2) {
+        CHECK(s.trade_at(0).entry_id == "L");
+        CHECK(s.trade_at(0).exit_id == "S");
+        CHECK(s.trade_at(0).is_long);
+        CHECK(std::abs(s.trade_at(0).qty - 1.0) < 1e-9);
+        CHECK(s.trade_at(1).entry_id == "L");
+        CHECK(s.trade_at(1).is_long);
+        CHECK(std::abs(s.trade_at(1).qty - 2.0) < 1e-9);
+    }
+    CHECK(std::abs(s.live_position_size()) < 1e-9);
+}
+
 }  // namespace
 
 int main() {
@@ -619,6 +674,7 @@ int main() {
     test_pine_max_cons_loss_days_counts_at_day_end();
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
+    test_pine_max_position_size_nonbinding_same_bar_pair();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }
