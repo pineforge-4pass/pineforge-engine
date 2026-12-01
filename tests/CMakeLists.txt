@@ -815,6 +815,7 @@ list(APPEND TEST_SOURCES
     test_session_predicates_daily_chart_l4d
     test_stop_tick_rounding_l4d
     test_cancellation_mirror_coverage_l4d
+    test_issue_1197_mirror_cancellation_values_l4d
     test_default_flat_market_gross_admission_l4d
     test_explicit_market_price_admission_l4d
     test_famag_close_first_admission_l4d
