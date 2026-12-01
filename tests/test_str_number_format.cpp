@@ -117,6 +117,15 @@ void c6b_battery() {
     row("c6b_nan_percent_pattern", str_tostring(nan, "#.##%"), "NaN");
 }
 
+void decimal_pattern_rows() {
+    row("pattern_twenty_places", str_tostring(1.0 / 7.0, "#.####################"),
+        "0.14285714285714285");
+    row("pattern_twenty_places_short_value", str_tostring(0.1, "#.####################"),
+        "0.1");
+    row("pattern_fifteen_places_rounding", str_tostring(1.0 / 7.0, "#.###############"),
+        "0.142857142857143");
+}
+
 // The numeric strings of the three C6 exports (BINANCE:ETHUSDT.P, whose tick
 // is 0.01), each the Signal text TradingView printed.
 void tape_rows() {
@@ -195,6 +204,7 @@ void mintick_rows() {
 
 int main(int argc, char** argv) {
     c6b_battery();
+    decimal_pattern_rows();
     tape_rows();
     text_rows();
     mintick_rows();

@@ -204,6 +204,11 @@ void formatting(a5_fixture::Session& session) {
     }
     require(a5_heap::growth(a5_heap::peak.load(), before) <= a5_fixture::operation_ceiling,
             "numeric formatting copied its complete pattern");
+
+    const ScriptString required_pattern(store, "#." + std::string(4500, '0') + "%");
+    const auto required_text = "12.5" + std::string(4499, '0') + "%";
+    require(str_tostring(store, 0.125, required_pattern) == required_text,
+            "str.tostring lost required fraction zeros before the percent suffix");
 }
 
 void poisoned_transaction_cleanup(a5_fixture::Session& session) {
