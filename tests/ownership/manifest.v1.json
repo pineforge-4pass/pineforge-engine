@@ -90,7 +90,8 @@
       {"field": "entry.comment", "reasons": ["invalid_unicode"]},
       {"field": "entry.oca_name", "reasons": ["invalid_unicode"]},
       {"field": "entry.limit_price", "reasons": ["nonfinite"]},
-      {"field": "entry.stop_price", "reasons": ["nonfinite"]}
+      {"field": "entry.stop_price", "reasons": ["nonfinite"]},
+      {"field": "entry.qty", "reasons": ["numeric_overflow"]}
     ]},
     {"id": "source.admit_strategy_close", "file": "src/source/pine_value_admission.cpp", "anchor": "admit_strategy_close", "producer": "strategy_value_invalid", "stage": null, "fields": [
       {"field": "close.id", "reasons": ["invalid_unicode"]}, {"field": "close.comment", "reasons": ["invalid_unicode"]}
