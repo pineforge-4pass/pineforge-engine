@@ -17,13 +17,11 @@ What the rows hold apart:
   window opens on, not the loaded feed's first bar, not ``ohlcv_start_ms``;
 * the loaded feed is left as it is: bars loaded before the origin stay loaded,
   and a feed that starts after the origin is not padded;
-* when the driver declares the origin, the loaded chart feed starts on that
-  bar, no auxiliary, native or pinned request feed is attached, and the probe
-  does not set ``security_range_start_na_warmup`` itself, the driver writes no
-  ``security_range_start_na_warmup`` so the engine derives request.security
-  warm-up from ``series_origin_ms``; every other declared run writes
-  ``security_range_start_na_warmup`` = 0 after the origin unless the probe
-  sets that key itself;
+* when the loaded chart feed starts at the declared origin, chart-only runs
+  and runs with only one same-symbol daily request feed let the engine
+  derive request.security warm-up from ``series_origin_ms``. Other declared
+  runs write ``security_range_start_na_warmup`` = 0 after the origin unless
+  the probe sets that key itself;
 * a probe's own ``chart_ema_na_warmup``, ``security_range_start_na_warmup`` or
   ``series_origin_ms`` wins.
 
@@ -532,19 +530,44 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                              [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
             self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
 
-    def test_control_native_request_feed_attached(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            self._write_csv(d / "native_d.csv", [ORIGIN])
-            feed, out = _probe(d, _feed(ORIGIN), inputs={
-                "native_security_feeds": {"D": "native_d.csv"},
-            })
-            printed = _run_main(d, feed, out)
-            self.assertEqual(len(_FakeStrategy.calls), 1)
-            metadata = _metadata(_FakeStrategy.calls[0])
-            self.assertEqual(list(metadata.items())[:2],
-                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-            self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+    def test_same_symbol_daily_request_feed_uses_the_origin(self) -> None:
+        for timeframe in ("D", "1D"):
+            for route in ("native", "auxiliary"):
+                with self.subTest(timeframe=timeframe, route=route), tempfile.TemporaryDirectory() as tmp:
+                    d = Path(tmp)
+                    daily = self._write_csv(
+                        d / "daily.csv", [ORIGIN + i * DAY for i in range(-1, 7)])
+                    if route == "native":
+                        feed, out = _probe(d, _feed(ORIGIN), inputs={
+                            "native_security_feeds": {timeframe: daily.name},
+                        })
+                        printed = _run_main(d, feed, out)
+                    else:
+                        # Auxiliary inputs must be finer than the chart timeframe.
+                        entry, exit_ = ORIGIN + 2 * DAY, ORIGIN + 4 * DAY
+                        feed, out = _probe(
+                            d, [ORIGIN + i * 2 * DAY for i in range(4)],
+                            metrics={**RECORDED, "interval": "2D"},
+                            inputs={
+                                "input_tf": "2D", "script_tf": "2D",
+                                "aux_security_ohlcv_csv": daily.name,
+                                "aux_security_input_tf": timeframe,
+                            },
+                            entry=entry, exit_=exit_,
+                        )
+                        printed = _run_main(d, feed, out, trades_by_call=[[_trade(entry, exit_)]])
+                    self.assertEqual(len(_FakeStrategy.calls), 1)
+                    call = _FakeStrategy.calls[0]
+                    if route == "native":
+                        self.assertIn(timeframe, call["native_security_feeds"])
+                    else:
+                        self.assertEqual(call["aux_security_input_tf"], timeframe)
+                    metadata = _metadata(call)
+                    self.assertEqual(list(metadata.items())[:1], [(ORIGIN_KEY, ORIGIN)])
+                    self.assertNotIn(SECURITY_KEY, metadata)
+                    self.assertIn(
+                        "request.security warm-up is the engine's own, from the declared origin",
+                        _origin_line(printed))
 
     def test_control_probe_sets_security_warmup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
