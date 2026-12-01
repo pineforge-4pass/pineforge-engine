@@ -71,7 +71,7 @@ struct Record {
         original.resize(static_cast<std::size_t>(row.value_bytes));
         same("read frozen payload", status_name(store.read(handle, pd::ScratchField::value, 0,
              {original.data(), original.size()})), "ok");
-        check_word("frozen schema", 0, 2);
+        check_word("frozen schema", 0, 3);
     }
     void check_word(const std::string& row, std::size_t offset, std::uint64_t expected) const {
         std::uint64_t actual = 0;
@@ -253,8 +253,41 @@ int run() {
     placed.replace("empty placement", {});
     check.refuses("empty placement", Status::corrupt, [&] { (void)read.placement(placed.handle); });
 
+    const Record schema_v3(store, versions.pending(1, r, p, "schema-v3"));
+    schema_v3.check_word("schema 3", 0, 3);
+    no::Request restored_request;
+    source::PlacementSnapshot restored_placement;
+    std::string restored_key;
+    read.pending(schema_v3.handle, restored_request, restored_placement, restored_key);
+    same("schema 3 key", restored_key, "schema-v3");
+    same("schema 3 request", restored_request.label, r.label);
+    same("schema 3 placement", restored_placement.source_id, p.source_id);
+    Bytes schema_v2 = schema_v3.original;
+    const auto v2_word = le64(2);
+    std::copy(v2_word.begin(), v2_word.end(), schema_v2.begin());
+    schema_v3.replace("payload.schema=2", schema_v2);
+    no::Request untouched_request = reduce;
+    source::PlacementSnapshot untouched_placement;
+    untouched_placement.family = source::PineOrderFamily::Entry;
+    untouched_placement.source_id = "untouched-placement";
+    std::string untouched_key = "untouched-key";
+    const int before_schema_v2 = check.failures;
+    check.refuses("payload.schema=2", Status::corrupt, [&] {
+        read.pending(schema_v3.handle, untouched_request, untouched_placement, untouched_key);
+    });
+    if (check.failures == before_schema_v2) {
+        same("payload.schema=2 request label untouched", untouched_request.label, reduce.label);
+        same("payload.schema=2 request intent untouched",
+             std::holds_alternative<no::Reduce>(untouched_request.intent), true);
+        same("payload.schema=2 placement untouched", untouched_placement.source_id, "untouched-placement");
+        same("payload.schema=2 placement family untouched",
+             static_cast<int>(untouched_placement.family),
+             static_cast<int>(source::PineOrderFamily::Entry));
+        same("payload.schema=2 key untouched", untouched_key, "untouched-key");
+    }
+
     if (check.failures) return 1;
-    same("completed refusal checks", check.compared, 32);
+    same("completed refusal checks", check.compared, 33);
     std::cout << "PASS exit-scratch enum restore: " << check.compared << " refusals\n";
     return 0;
 }
