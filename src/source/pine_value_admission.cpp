@@ -67,7 +67,7 @@ void admit_level(double value, const char* field) {
 } // namespace
 
 void admit_strategy_entry(const std::string& id, bool,
-                          double limit_price, double stop_price, double,
+                          double limit_price, double stop_price, double qty,
                           const std::string& comment, const std::string& oca_name,
                           int, int) {
     admit_text(id, value_field::entry_id);
@@ -76,6 +76,9 @@ void admit_strategy_entry(const std::string& id, bool,
     admit_comment(comment, value_field::entry_comment);
     admit_text(oca_name, value_field::entry_oca_name);
     // Entry qty NaN and both infinities keep the documented default.
+    if (std::isfinite(qty) && (qty < 0.0 || qty > 1000000000000.0))
+        throw_strategy_value_invalid(value_field::entry_qty,
+                                     StrategyValueReason::numeric_overflow);
 }
 
 void admit_strategy_close(const std::string& id, const std::string& comment,
