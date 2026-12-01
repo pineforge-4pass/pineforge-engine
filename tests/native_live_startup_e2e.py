@@ -39,6 +39,9 @@ def identity_of(path):
 
 
 def native_config(path, **clock):
+    limit_penetration = clock.pop('limit_fill_penetration_ticks', None)
+    has_limit_penetration = 'limit_fill_penetration_ticks_raw' in clock
+    limit_penetration_raw = clock.pop('limit_fill_penetration_ticks_raw', None)
     body = {
         'run': {'session_key': clock.pop('session_key', 'live-1'),
                 'run_number': clock.pop('run_number', 1)},
@@ -63,6 +66,10 @@ def native_config(path, **clock):
             'allowed_open_directions': 3, 'initial_margin_fraction': None,
         },
     }
+    if has_limit_penetration:
+        body['execution']['limit_fill_penetration_ticks'] = limit_penetration_raw
+    elif limit_penetration is not None:
+        body['execution']['limit_fill_penetration_ticks'] = limit_penetration
     path.write_text(json.dumps(body))
 
 
@@ -327,6 +334,32 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
     assert again['inputs_committed'] == 0
     assert identity_of(ledger) == first_identity
 
+    # Engine #1161: native-config execution.limit_fill_penetration_ticks
+    # defaults to 0 (same identity as omitted), accepts positive integers
+    # (distinct identity), and refuses non-integer / negative / null values.
+    cfg_pen0 = root / 'native-pen0.json'
+    native_config(cfg_pen0, limit_fill_penetration_ticks=0)
+    ledger_pen0 = root / 'pen0.sqlite3'
+    invoke(base_cmd(stub, warmup5, ledger_pen0, cfg_pen0))
+    assert identity_of(ledger_pen0) == first_identity
+
+    cfg_pen2 = root / 'native-pen2.json'
+    native_config(cfg_pen2, limit_fill_penetration_ticks=2)
+    ledger_pen2 = root / 'pen2.sqlite3'
+    invoke(base_cmd(stub, warmup5, ledger_pen2, cfg_pen2))
+    assert ledger_bound(ledger_pen2)
+    assert identity_of(ledger_pen2) != first_identity
+    p = invoke(base_cmd(stub, warmup5, ledger, cfg_pen2), success=False)
+    assert 'identity' in p.stderr
+
+    for bad_idx, bad_val in enumerate((-1, 1.5, '1', None, True)):
+        bad_pen = root / f'native-pen-bad-{bad_idx}.json'
+        native_config(bad_pen, limit_fill_penetration_ticks_raw=bad_val)
+        bad_pen_ledger = root / f'pen-bad-{bad_idx}.sqlite3'
+        p = invoke(base_cmd(stub, warmup5, bad_pen_ledger, bad_pen), success=False)
+        assert 'limit_fill_penetration_ticks' in p.stderr, (bad_val, p.stderr)
+        assert not ledger_bound(bad_pen_ledger)
+
     # RunIdentity / spec / library / warmup / timezone identity changes, empty ledger.
     ledger2 = root / 'run2.sqlite3'
     cfg2 = root / 'native2.json'
@@ -356,10 +389,31 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
 
     # A query-absent library with the current ABI stays legacy (no native identity schema).
     legacy_ledger = root / 'legacy.sqlite3'
-    invoke(base_cmd(absent, warmup1m, legacy_ledger))
+    legacy_proc = subprocess.run(base_cmd(absent, warmup1m, legacy_ledger),
+                                 capture_output=True, text=True)
+    assert legacy_proc.returncode == 0, (legacy_proc.returncode, legacy_proc.stdout, legacy_proc.stderr)
+    assert 'backtest_fill_limits_assumption' in legacy_proc.stderr and 'as 0' in legacy_proc.stderr, (
+        'receipt-absent library without reporting must emit named notice for N=0', legacy_proc.stderr)
     assert ledger_bound(legacy_ledger)
     ident = identity_of(legacy_ledger)
     assert len(ident) == 64
+
+    # Engine #1161: --override backtest_fill_limits_assumption screening.
+    for bad_idx, bad_val in enumerate(('-1', '1.5', 'abc', '-0', '', '2147483648')):
+        bad_ov_ledger = root / f'bad-ov-{bad_idx}.sqlite3'
+        p = invoke(base_cmd(absent, warmup1m, bad_ov_ledger,
+                            extra=['--override', f'backtest_fill_limits_assumption={bad_val}']),
+                   success=False)
+        assert 'backtest_fill_limits_assumption' in p.stderr, (bad_val, p.stderr)
+        assert not ledger_bound(bad_ov_ledger)
+    ok_ov_ledger = root / 'ok-ov.sqlite3'
+    ok_ov_proc = subprocess.run(
+        base_cmd(absent, warmup1m, ok_ov_ledger,
+                 extra=['--override', 'backtest_fill_limits_assumption=2']),
+        capture_output=True, text=True)
+    assert ok_ov_proc.returncode == 0, (ok_ov_proc.returncode, ok_ov_proc.stdout, ok_ov_proc.stderr)
+    assert 'taking backtest_fill_limits_assumption as 0' not in ok_ov_proc.stderr, ok_ov_proc.stderr
+    assert ledger_bound(ok_ov_ledger)
     # Changing a legacy input changes identity; wider native input is refused.
     p = invoke(base_cmd(absent, warmup1m, legacy_ledger, extra=['--input', 'changed=1']),
                success=False)
@@ -501,6 +555,41 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
             (evidence / 'native-runner-replay.json').write_text(json.dumps(receipt, indent=2) + '\n')
             with sqlite3.connect(example_ledger) as src, sqlite3.connect(evidence / 'native-runner.sqlite3') as dest:
                 src.backup(dest)
+
+        # Engine #1161: real NativeMarketV1 kernel carries limit_fill_penetration_ticks
+        # through pf_native_run_spec_v1 -> src/c_abi.cpp -> NativeRunSpec.
+        # Nonzero N folds into the kernel's continuation digest (inputs.state_hash),
+        # while N=0 matches omitted N identically.
+        pen0_cfg = root / 'example-pen0.json'
+        native_config(pen0_cfg, limit_fill_penetration_ticks=0)
+        pen0_ledger = root / 'example-pen0.sqlite3'
+        invoke([runner, 'run', '--strategy', native_example, '--warmup', str(example_warmup),
+                '--mode', 'bars', '--ledger', str(pen0_ledger),
+                '--webhook-url', example_url, '--webhook-routes', str(example_routes),
+                '--allow-insecure-http', '--feed', str(example_feed),
+                '--native-config', str(pen0_cfg), '--name', 'native-example'])
+        pen0_rows = ledger_rows(pen0_ledger)
+        assert pen0_rows['identity'] == committed_rows['identity']
+        assert pen0_rows['inputs'] == committed_rows['inputs']
+
+        pen2_cfg = root / 'example-pen2.json'
+        native_config(pen2_cfg, limit_fill_penetration_ticks=2)
+        pen2_ledger = root / 'example-pen2.sqlite3'
+        pen2_cmd = [runner, 'run', '--strategy', native_example, '--warmup', str(example_warmup),
+                    '--mode', 'bars', '--ledger', str(pen2_ledger),
+                    '--webhook-url', example_url, '--webhook-routes', str(example_routes),
+                    '--allow-insecure-http', '--feed', str(example_feed),
+                    '--native-config', str(pen2_cfg), '--name', 'native-example']
+        invoke(pen2_cmd)
+        pen2_rows = ledger_rows(pen2_ledger)
+        assert pen2_rows['identity'] != committed_rows['identity']
+        assert len(pen2_rows['inputs']) == len(feed_rows)
+        assert [r[2] for r in pen2_rows['inputs']] != [r[2] for r in committed_rows['inputs']], (
+            'src/c_abi.cpp must forward limit_fill_penetration_ticks into NativeRunSpec')
+        pen2_replay = invoke(pen2_cmd)
+        assert pen2_replay['inputs_processed'] == 0
+        assert pen2_replay['prefix_skipped'] == len(feed_rows)
+        assert ledger_rows(pen2_ledger) == pen2_rows
     finally:
         server.shutdown()
         server.server_close()
