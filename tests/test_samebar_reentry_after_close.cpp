@@ -18,7 +18,8 @@ constexpr int kOcaCancel = 1;
 bool near(double a, double b) { return std::fabs(a - b) <= 1e-6; }
 
 enum class Shape { OnClose, OnFill, AddedLot, CancelGroup, Reversal, CloseOnly,
-                   NamedReopen, TrailCycle, FlatGateAll, FlatGateNamed };
+                   NamedReopen, TrailCycle, FlatGateAll, FlatGateNamed,
+                   CancelAllThenGroup, CloseAllThenGroup, WithdrawGroupMember, UngroupedLimit };
 
 struct ExpectedTrade {
     const char* entry_id;
@@ -49,6 +50,11 @@ bool uses_turn_signal(Shape shape) {
         || shape == Shape::AddedLot || shape == Shape::CancelGroup;
 }
 
+bool is_limit_case(Shape shape) {
+    return shape == Shape::CancelAllThenGroup || shape == Shape::CloseAllThenGroup
+        || shape == Shape::WithdrawGroupMember || shape == Shape::UngroupedLimit;
+}
+
 class Strategy final : public source::PineStrategyHost {
 public:
     explicit Strategy(Shape shape) : shape_(shape) {
@@ -63,7 +69,8 @@ public:
         cfg.slippage = trail ? 2 : 0;
         cfg.margin_long = cfg.margin_short = trail ? 1.0 : 100.0;
         cfg.pyramiding = shape == Shape::AddedLot || shape == Shape::CancelGroup
-            || shape == Shape::NamedReopen ? 2 : 1;
+            || shape == Shape::NamedReopen
+            || (is_limit_case(shape) && shape != Shape::UngroupedLimit) ? 2 : 1;
         cfg.process_orders_on_close = shape == Shape::OnClose || shape == Shape::CloseOnly
             || shape == Shape::NamedReopen || trail || is_flat_gate(shape);
         cfg.calc_on_order_fills = shape == Shape::OnFill;
@@ -95,6 +102,7 @@ public:
             return;
         }
         if (i == 0) {
+            if (is_limit_case(shape_) && shape_ != Shape::CloseAllThenGroup) return;
             if (is_flat_gate(shape_) && signed_position_size() != 0.0) return;
             ++seed_calls;
             if (is_flat_gate(shape_) || shape_ == Shape::NamedReopen) strategy_entry("L", true);
@@ -103,7 +111,8 @@ public:
         }
         if (i == 5 && std::isnan(pos_after)) {
             pos_after = live_position_size();
-            if (uses_turn_signal(shape_) || shape_ == Shape::Reversal || shape_ == Shape::NamedReopen)
+            if (uses_turn_signal(shape_) || shape_ == Shape::Reversal || shape_ == Shape::NamedReopen
+                || (is_limit_case(shape_) && pos_after < 0.0))
                 strategy_close_all();
             return;
         }
@@ -160,6 +169,26 @@ public:
                 }
             }
             break;
+        case Shape::CancelAllThenGroup:
+        case Shape::CloseAllThenGroup:
+        case Shape::WithdrawGroupMember:
+        case Shape::UngroupedLimit:
+            if (i == 2) {
+                pos_before = live_position_size();
+                if (shape_ == Shape::CancelAllThenGroup) strategy_cancel_all();
+                else if (shape_ == Shape::CloseAllThenGroup) strategy_close_all();
+                const bool grouped = shape_ != Shape::UngroupedLimit;
+                short_limit("Near", 103.5, grouped);
+                if (grouped) {
+                    short_limit("Middle", 104.0, true);
+                    short_limit("Far", 105.0, true);
+                    if (shape_ == Shape::WithdrawGroupMember) {
+                        strategy_cancel("Near");
+                        ++withdrawal_calls;
+                    }
+                }
+            }
+            break;
         case Shape::Reversal:
             if (i == 2) {
                 pos_before = live_position_size();
@@ -204,6 +233,8 @@ public:
     double gate_position = kNaN;
     int seed_calls = 0;
     int close_bar_evaluations = 0;
+    int limit_entry_calls = 0;
+    int withdrawal_calls = 0;
     bool turn_requested = false;
 
 private:
@@ -214,6 +245,12 @@ private:
     void short_entry(double limit = kNaN) {
         turn_requested = true;
         strategy_entry("S", false, limit, kNaN, 1.0);
+    }
+
+    void short_limit(const char* id, double limit, bool grouped) {
+        if (grouped) strategy_entry(id, false, limit, kNaN, 1.0, {}, "Turn", kOcaCancel);
+        else strategy_entry(id, false, limit, kNaN, 1.0);
+        ++limit_entry_calls;
     }
 
     Shape shape_;
@@ -267,11 +304,16 @@ int run_case(const Case& c) {
     const bool needs_turn = uses_turn_signal(c.shape);
     const bool needs_gate = is_flat_gate(c.shape);
     const bool needs_fill_eval = c.shape == Shape::OnFill;
+    const bool needs_limits = is_limit_case(c.shape);
+    const int expected_limit_entries = c.shape == Shape::UngroupedLimit ? 1 : 3;
+    const int expected_withdrawals = c.shape == Shape::WithdrawGroupMember ? 1 : 0;
     if (!strategy.last_error().empty() || !near(strategy.pos_before, c.expected_before)
         || !std::isfinite(strategy.pos_after) || !std::isfinite(strategy.pos_final)
         || (needs_raw_lot && !near(strategy.raw_position, 2.0))
         || (needs_turn && !strategy.turn_requested)
         || (needs_fill_eval && strategy.close_bar_evaluations < 2)
+        || (needs_limits && (strategy.limit_entry_calls != expected_limit_entries
+                             || strategy.withdrawal_calls != expected_withdrawals))
         || (needs_gate && !std::isfinite(strategy.gate_position))) {
         std::fprintf(
             stderr, "NOT COMPARED %s %s: error='%s' (expected empty) "
@@ -286,6 +328,10 @@ int run_case(const Case& c) {
         if (needs_fill_eval)
             std::fprintf(stderr, "  close-bar evaluations=%d (expected at least 2)\n",
                          strategy.close_bar_evaluations);
+        if (needs_limits)
+            std::fprintf(stderr, "  limit entry calls=%d (expected %d) withdrawal calls=%d (expected %d)\n",
+                         strategy.limit_entry_calls, expected_limit_entries,
+                         strategy.withdrawal_calls, expected_withdrawals);
         if (needs_gate)
             std::fprintf(stderr, "  close-bar gate position=%g (expected finite)\n", strategy.gate_position);
         return 2;
@@ -354,6 +400,26 @@ int main() {
         // Engine today: long 1, 1@101 to 3@103; short 1, 3@104 to 6@106.
         {"O1", "surviving-limit-after-close", Shape::CancelGroup, 1.0, 0.0,
          {{"L", "__close__", true, 1.0, 1, 101.0, 3, 103.0}}},
+
+        // TradingView: 1 trade (measured 2026-12-02)
+        // Bar 3 reaches 103.5 before 104 and 105. Short 1: 3@103.5 to 6@106; 0 - 1 + 1 = 0.
+        {"OA", "cancel-all-before-group", Shape::CancelAllThenGroup, 0.0, -1.0,
+         {{"Near", "__close__", false, 1.0, 3, 103.5, 6, 106.0}}},
+
+        // TradingView: 2 trades (measured 2026-12-02)
+        // Long 1: 1@101 to 3@103; short 1: 3@103.5 to 6@106. Position: 1 - 1 - 1 + 1 = 0.
+        {"OB", "close-all-before-group", Shape::CloseAllThenGroup, 1.0, -1.0,
+         {{"L", "__close__", true, 1.0, 1, 101.0, 3, 103.0},
+          {"Near", "__close__", false, 1.0, 3, 103.5, 6, 106.0}}},
+
+        // TradingView: 0 trades and flat (measured 2026-12-02)
+        // Bar 3 would reach 103.5 before 104 and 105. Withdrawing 103.5 leaves 3 - 3 = 0 limits.
+        {"OC", "withdraw-one-from-group", Shape::WithdrawGroupMember, 0.0, 0.0, {}},
+
+        // TradingView: 1 trade (measured 2026-12-02)
+        // Bar 3 opens at 103 and reaches 103.5. Short 1: 3@103.5 to 6@106; 0 - 1 + 1 = 0.
+        {"OD", "ungrouped-limit", Shape::UngroupedLimit, 0.0, -1.0,
+         {{"Near", "__close__", false, 1.0, 3, 103.5, 6, 106.0}}},
 
         {"K1", "plain-reversal", Shape::Reversal, 1.0, -1.0,
          {{"L", "S", true, 1.0, 1, 101.0, 3, 103.0},
