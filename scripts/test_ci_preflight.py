@@ -3407,7 +3407,9 @@ class PostFleetRunnerPolicy(unittest.TestCase):
         # for the C ABI and the engine layout adds sixteen lines to docs/ci.md.
         # expectation corrected: 2204 -> 2211, because the promotion guard's lookup retry and
         # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
-        self.assertEqual(len(docs.splitlines()), 2211)
+        # expectation corrected: 2211 -> 2219, because the retired test-source guard section
+        # adds eight lines to docs/ci.md (#1206).
+        self.assertEqual(len(docs.splitlines()), 2219)
         # The test-owned job catalog defines the protected label inventory.
         tables = re.findall(
             r"^\| Workflow \| Events/callers \| Inline jobs' `runs-on` \|\n"
@@ -5924,7 +5926,9 @@ class PreflightFailures(unittest.TestCase):
         # for the C ABI and the engine layout adds sixteen lines to docs/ci.md.
         # expectation corrected: 2204 -> 2211, because the promotion guard's lookup retry and
         # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
-        self.assertEqual(len(text.splitlines()), 2211)
+        # expectation corrected: 2211 -> 2219, because the retired test-source guard section
+        # adds eight lines to docs/ci.md (#1206).
+        self.assertEqual(len(text.splitlines()), 2219)
         slices = tuple(name for name in EXPECTED_PR_SLOW_ROWS
                        if name.startswith('test_ci_verify_slice_'))
         self.assertTrue(slices, 'verifier slice inventory must not be empty')
