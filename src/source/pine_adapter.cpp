@@ -4058,15 +4058,22 @@ native_order::Trigger PineExecutionAdapter::trigger_for(double limit_price,
 }
 
 native_order::Group PineExecutionAdapter::group_for(const std::string& name, int type,
-                                                     std::int64_t cohort) const {
+                                                     std::int64_t cohort,
+                                                     bool exit_family) const {
     if (name.empty() || type == 0) return native_order::NoGroup{};
-    // Key an OCA group by both its name and its effect type (cancel vs reduce)
-    // so orders sharing oca_name with distinct oca_type values stay independent (#1182).
+    // Key an OCA group by name, effect type (cancel vs reduce, #1182), and
+    // family (entry vs exit, #1201) so an entry and an exit sharing oca_name
+    // stay apart while two entries or two exits of the same name and type
+    // still share a group.
     const auto effect = type == 1
         ? native_order::GroupEffect::Cancel
         : native_order::GroupEffect::Reduce;
-    const char type_tag[2] = {'\0', type == 1 ? '\x01' : '\x02'};
-    const auto group = fnv_append(fnv_string(name), type_tag, sizeof(type_tag));
+    const char tag[3] = {
+        '\0',
+        type == 1 ? '\x01' : '\x02',
+        exit_family ? '\x02' : '\x01',
+    };
+    const auto group = fnv_append(fnv_string(name), tag, sizeof(tag));
     return native_order::Member{group == 0 ? 1 : group, cohort, effect};
 }
 
@@ -8055,7 +8062,7 @@ void PineExecutionAdapter::stage_flat_children_before_parent(
         const std::string group_name = snapshot.oca_name.empty()
             ? snapshot.source_id + "\x1f" + snapshot.from_entry
             : snapshot.oca_name;
-        request.group = group_for(group_name, 1);
+        request.group = group_for(group_name, 1, 0, true);
         snapshot.defer_until_post_parent_calculation = true;
         const SourceId replacement_key = snapshot.source_id + "\x1f"
             + snapshot.from_entry + std::to_string(static_cast<int>(snapshot.family));
@@ -14987,7 +14994,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                     }
                     submit_one(std::move(owner), true,
                         dynamic_key_prefix + std::to_string(static_cast<int>(family)) + suffix,
-                        group_for(dynamic_group_name + suffix, 1, static_cast<std::int64_t>(family)),
+                        group_for(dynamic_group_name + suffix, 1, static_cast<std::int64_t>(family), true),
                         false, share.owner, share.units);
                 }
                 return;
@@ -15016,7 +15023,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             }
             submit_one(std::move(owner), true,
                 dynamic_key_prefix + std::to_string(static_cast<int>(family)),
-                group_for(dynamic_group_name, 1, static_cast<std::int64_t>(family)),
+                group_for(dynamic_group_name, 1, static_cast<std::int64_t>(family), true),
                 defer_until_parent || defer_for_same_bar_add_exit,
                 pending_origin);
             return;
@@ -15029,7 +15036,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             const auto group_name = oca_name.empty() ? exit_id + "\x1f" + from_entry : oca_name;
             submit_one(native_order::Independent{}, true,
                 exit_id + "\x1f" + from_entry + std::to_string(static_cast<int>(family)),
-                group_for(group_name, 1, static_cast<std::int64_t>(family)), false);
+                group_for(group_name, 1, static_cast<std::int64_t>(family), true), false);
             return;
         }
 
@@ -15110,7 +15117,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             // ab9714be pine_orders.cpp:483-488: cancel_oca_group scopes cancellation strictly to matching oca_name group
             // An order placed at its opening's fill is on the book at once.
             submit_one(std::move(owner), true, replacement_key,
-                       group_for(group_name, 1, static_cast<std::int64_t>(family)),
+                       group_for(group_name, 1, static_cast<std::int64_t>(family), true),
                        !has_live_leg && !only_opening, origin);
         }
     };
@@ -15776,7 +15783,7 @@ void PineExecutionAdapter::flush_pending_bracket_legs(
                         : (named_percent_leg ? leg.snapshot.oca_name
                             : leg.snapshot.oca_name + "\x1f" + origin_key);
                     leg.request.group = group_for(group_name, 1,
-                        static_cast<std::int64_t>(leg.snapshot.family));
+                        static_cast<std::int64_t>(leg.snapshot.family), true);
                     break;
                 }
             }
@@ -17071,7 +17078,7 @@ void PineExecutionAdapter::anchor_relative_exits() {
                     native_order::NativeArmFirstMatch::AfterArmPrint,
                     native_order::NativeArmScope::Book};
                 leg.request.group = group_for(group_name, 1,
-                                              static_cast<std::int64_t>(shape.family));
+                                              static_cast<std::int64_t>(shape.family), true);
                 if (auto* member = std::get_if<native_order::Member>(&leg.request.group)) {
                     // The kernel tells OCA siblings apart by cohort, so every
                     // member needs its own. A submitted sibling carries its
@@ -24477,7 +24484,7 @@ void PineExecutionAdapter::defer_declined_reversal_exits_at_adverse(
         const std::string group_name = deferred.snapshot.oca_name.empty()
             ? deferred.snapshot.source_id + "\x1f" + deferred.snapshot.from_entry
             : deferred.snapshot.oca_name;
-        request.group = group_for(group_name, 1);
+        request.group = group_for(group_name, 1, 0, true);
         deferred.snapshot.forced_execution_price = adverse;
         const SourceId replacement_key = deferred.snapshot.source_id + "\x1f"
             + deferred.snapshot.from_entry
@@ -25405,7 +25412,7 @@ void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
             request.owner = owner_for_close(leg.from_entry, true);
             const std::string group_name = leg.oca_name.empty()
                 ? leg.source_id + "\x1f" + leg.from_entry : leg.oca_name;
-            request.group = group_for(group_name, 1);
+            request.group = group_for(group_name, 1, 0, true);
             const std::string replacement_key = leg.source_id + "\x1f"
                 + leg.from_entry + std::to_string(static_cast<int>(leg.family));
             PlacementSnapshot reordered = leg;
@@ -25432,7 +25439,7 @@ void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
                 request.owner = owner_for_close(leg.from_entry, true);
                 const std::string group_name = leg.oca_name.empty()
                     ? leg.source_id + "\x1f" + leg.from_entry : leg.oca_name;
-                request.group = group_for(group_name, 1);
+                request.group = group_for(group_name, 1, 0, true);
                 const std::string replacement_key = leg.source_id + "\x1f"
                     + leg.from_entry
                     + std::to_string(static_cast<int>(PineOrderFamily::ExitTrail));
@@ -25629,7 +25636,7 @@ void PineExecutionAdapter::reaccept_gapped_bracket_behind_same_id_add(
             request.intent = native_order::Reduce{
                 native_order::ExplicitUnits{leg.projection_remaining_qty}};
         request.group = group_for(group_name, shared_child ? 2 : 1,
-                                  static_cast<std::int64_t>(leg.family));
+                                  static_cast<std::int64_t>(leg.family), true);
         leg.cancellation = {};
         const std::uint64_t family_key = key_for(leg.source_id, leg.from_entry);
         const auto accepted = submit_or_replace(
@@ -27228,7 +27235,7 @@ void PineExecutionAdapter::submit_per_entry_child(const PerEntryExit& exit,
                 {detail::exit_scratch(*this).run, child.origin}, exit.cycle};
         }
         request.group = group_for(group_name, shared.empty() ? 1 : 2,
-                                  static_cast<std::int64_t>(family));
+                                  static_cast<std::int64_t>(family), true);
         PlacementSnapshot snapshot;
         snapshot.family = family;
         snapshot.source_id = exit.exit_id;
@@ -29220,7 +29227,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 const std::string group_name = row.oca_name.empty()
                     ? row.source_id + "\x1f" + row.from_entry + origin_suffix
                     : row.oca_name;
-                request.group = group_for(group_name, 1);
+                request.group = group_for(group_name, 1, 0, true);
                 const std::string replacement_key = row.source_id + "\x1f"
                     + row.from_entry + "\x1f"
                     + std::to_string(static_cast<int>(row.family)) + origin_suffix;
