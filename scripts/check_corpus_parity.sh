@@ -95,8 +95,11 @@ PY="${PYTHON:-python3}"
 # expectation corrected: excellent=303, strong=8 -> excellent=304, strong=7,
 # because tied-rank RCI changed the output of ta-rci-14-zero-cross-01.
 # No other strategy output moved; the verifier total anomaly=1 is unchanged.
+# expectation corrected: excellent=304, anomaly=1 -> excellent=305, anomaly=0
+# (#1212: the parity run declares the symbol's quantity step); it moved the
+# trade outputs of 27 strategies, re-recorded in corpus_parity_baseline.txt.
 # scripts/verify_corpus.py prints this line verbatim.
-EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=304, strong=7, moderate=0, weak=0, minimal=0, anomaly=1, engine_only=0, missing=0}"
+EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=305, strong=7, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
 
 log()  { printf '\033[1;34m[corpus-parity]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[corpus-parity]\033[0m %s\n' "$*" >&2; }
