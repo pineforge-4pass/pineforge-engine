@@ -1360,7 +1360,9 @@ struct ArmedEvent {
 /// facts of that fill, so a host reconstructs the outcome without recomputing
 /// the account: `mark` is the booked resolved price, `equity` and `required`
 /// are the marked equity and the maintenance requirement of the SURVIVING book
-/// at that price, `liquidation_price` is the level re-solved for what is left,
+/// at that price, `liquidation_price` is the level re-solved for what is left
+/// (0.0 when nothing is left after the call, as after a Flatten: no level; a long
+/// level solving to 0.0 likewise can never be called),
 /// and `position_before` / `position_after` are the signed book on either side
 /// of the reduction. `applied` names the ExecutionAppliedEvent that booked it.
 struct MarginCallEvent {
