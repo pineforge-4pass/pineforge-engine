@@ -2136,6 +2136,11 @@ void same_run(const Observed& got, const Expected& want, bool recording) {
         CHECK(got.rows.empty());
     }
     same_values(scenario, "read", got.reads, want.reads, want.reads_len);
+    if (got.final_hash != want.final_hash) {
+        std::fprintf(stderr, "%s final_hash: observed %llu, pinned %llu\n", scenario,
+                     static_cast<unsigned long long>(got.final_hash),
+                     static_cast<unsigned long long>(want.final_hash));
+    }
     CHECK(got.final_hash == want.final_hash);
     same_trades(scenario, got.trades, want);
 }

@@ -912,8 +912,14 @@ void compare(const Expected& pinned) {
     // only its value.
     REQUIRE(got.hashes.size() == pinned.hashes_len);
     CHECK(got.hashes.size() == got.curve.size());
-    for (std::size_t i = 0; i < got.hashes.size(); ++i)
+    for (std::size_t i = 0; i < got.hashes.size(); ++i) {
+        if (got.hashes[i] != pinned.hashes[i]) {
+            std::fprintf(stderr, "%s hashes[%zu]: observed %llu, pinned %llu\n", pinned.name, i,
+                         static_cast<unsigned long long>(got.hashes[i]),
+                         static_cast<unsigned long long>(pinned.hashes[i]));
+        }
         CHECK(got.hashes[i] == pinned.hashes[i]);
+    }
 }
 
 // The adapter states the policy and nothing else: the recording itself is the
