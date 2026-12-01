@@ -4742,11 +4742,15 @@ void NativeExecutionConsumer::maintain_margin_at(
         withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
                                     cursor.point.interval_index);
         if (failed()) return;
+        const bool grant_at_point =
+            (kind == NativeMarginCheckKind::BarOpen
+             && (cursor.point.provenance == NativePriceProvenance::ObservedPrint
+                 || cursor.point.provenance == NativePriceProvenance::CarriedOpen))
+            || (kind == NativeMarginCheckKind::IntrabarSample
+                && cursor.point.provenance == NativePriceProvenance::ObservedPrint);
         if (kernel_submit_liquidation(engine, resting, *units, cursor.point.effective_time_ms,
                                       cursor.point.interval_index)
-            && kind == NativeMarginCheckKind::BarOpen
-            && (cursor.point.provenance == NativePriceProvenance::ObservedPrint
-                || cursor.point.provenance == NativePriceProvenance::CarriedOpen)
+            && grant_at_point
             && margin_liquidation_) {
             grant_bar_open_liquidation(engine, margin_liquidation_->handle, cursor.point);
         }
@@ -12440,6 +12444,14 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
         callback_context_.sub_bar_open_ms = script_open_ms;
         const Bar open_bar{tick.price, tick.price, tick.price, tick.price, 0.0, script_open_ms};
         deliver_bar_open_checks(engine, open_bar, point, tick.price, true);
+        if (failed()) {
+            processing_input_ = false;
+            return false;
+        }
+    } else {
+        has_margin_path_ = false;
+        maintain_margin_liquidation(engine, make_cursor(point, 0.0), point.coordinate.path_phase,
+                                    tick.price, NativeMarginCheckKind::IntrabarSample);
         if (failed()) {
             processing_input_ = false;
             return false;
