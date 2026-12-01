@@ -168,16 +168,35 @@ void row2_long_entry_unslipped_protective_stop_slipped_control() {
     require_exact_tick(s2.exit_price, kExitStopTicks - 2, "row2 slip=2 protective stop exit");
 }
 
-void row3_short_off_grid_unchanged_in_this_round() {
-    std::printf("row3_short_off_grid_unchanged_in_this_round\n");
-    // Short mirror: S = 99.997 (0.3 tick below 100.00), L = 99.95 (marketable).
-    // On a765102be2f21867e9b7d727eac83da39825ee71, directional_tick(99.997, 0.01, !is_buy)
-    // rounds upward to 100.00 (10000 ticks); the short side stays unchanged in this round.
+void row3_short_off_grid_rounds_down() {
+    std::printf("row3_short_off_grid_rounds_down\n");
+    // Evidence: a TradingView run of a stop-limit strategy, tick 0.01, limit 1.0
+    // beyond the stop, no slippage (sell stops: 1798.118 -> 1798.11,
+    // 1792.972 -> 1792.97). A sell stop-limit activation fills at the first
+    // tick at or below the raw stop, unslipped.
+    // Hand derivation (tick 0.01, limit 1.0 below stop):
+    // - Above the half-tick: S = 99.997, L = 98.997 -> 99.997 / 0.01 = 9999.7,
+    //   floor(9999.7) = 9999 ticks = 99.99 (>= 98.997).
+    // - Below the half-tick: S = 99.993, L = 98.993 -> 99.993 / 0.01 = 9999.3,
+    //   floor(9999.3) = 9999 ticks = 99.99 (>= 98.993).
+    // Both slippage 0 and 2 book 9999 ticks (99.99).
+    struct ShortOffGridCase {
+        double stop;
+        double limit;
+        const char* label_s0;
+        const char* label_s2;
+    };
+    const ShortOffGridCase cases[] = {
+        {99.997, 98.997, "row3 above-half slip=0 short entry", "row3 above-half slip=2 short entry"},
+        {99.993, 98.993, "row3 below-half slip=0 short entry", "row3 below-half slip=2 short entry"},
+    };
     const auto bars = short_crossing_bars();
-    for (int slippage : {0, 2}) {
-        const Trade trade = run_single_trade(false, 99.997, 99.95, slippage, bars, 2);
-        require_exact_tick(trade.entry_price, 10000,
-            slippage == 0 ? "row3 slip=0 short entry" : "row3 slip=2 short entry");
+    for (const auto& c : cases) {
+        for (int slippage : {0, 2}) {
+            const Trade trade = run_single_trade(false, c.stop, c.limit, slippage, bars, 2);
+            require_exact_tick(trade.entry_price, 9999,
+                slippage == 0 ? c.label_s0 : c.label_s2);
+        }
     }
 }
 
@@ -204,6 +223,47 @@ void row5_long_on_grid_stop_control() {
             slippage == 0 ? "row5 slip=0 entry" : "row5 slip=2 entry");
     }
 }
+
+void row6_short_on_grid_stop_control() {
+    std::printf("row6_short_on_grid_stop_control\n");
+    // Evidence: a TradingView run of a stop-limit strategy, tick 0.01, limit 1.0
+    // beyond the stop, no slippage (sell stops: 1798.118 -> 1798.11,
+    // 1792.972 -> 1792.97). A raw stop already on a tick fills at itself,
+    // unslipped.
+    // Hand derivation (tick 0.01):
+    // - S = 100.00, L = 99.95 -> 100.00 / 0.01 = 10000.0 (exact tick),
+    //   floor(10000.0) = 10000 ticks = 100.00 (>= 99.95).
+    // Both slippage 0 and 2 book 10000 ticks (100.00).
+    const auto bars = short_crossing_bars();
+    for (int slippage : {0, 2}) {
+        const Trade trade = run_single_trade(false, 100.00, 99.95, slippage, bars, 2);
+        require_exact_tick(trade.entry_price, 10000,
+            slippage == 0 ? "row6 slip=0 short entry" : "row6 slip=2 short entry");
+    }
+}
+
+void row7_short_stop_and_limit_inside_one_tick_interval() {
+    std::printf("row7_short_stop_and_limit_inside_one_tick_interval\n");
+    // Evidence: a TradingView run of a stop-limit strategy, tick 0.01, limit 1.0
+    // beyond the stop, no slippage (sell stops: 1798.118 -> 1798.11,
+    // 1792.972 -> 1792.97). A sell stop-limit rounds down to the tick, and
+    // never fills below its limit.
+    // Hand derivation (tick 0.01):
+    // - S = 99.997, L = 99.994 both sit inside (99.99, 100.00) with S >= L.
+    // - Rounding S down gives floor(99.997 / 0.01) * 0.01 = 9999 * 0.01 = 99.99,
+    //   which falls below L (99.99 < 99.994).
+    // - Because a sell fill never books below L, the guard falls back to
+    //   ceil(99.997 / 0.01) = 10000 ticks = 100.00 (>= 99.994).
+    // Both slippage 0 and 2 book 10000 ticks (100.00).
+    constexpr double kLimit = 99.994;
+    const auto bars = short_crossing_bars();
+    for (int slippage : {0, 2}) {
+        const Trade trade = run_single_trade(false, 99.997, kLimit, slippage, bars, 2);
+        require(trade.entry_price >= kLimit, "row7: fill price must never fall below limit L");
+        require_exact_tick(trade.entry_price, 10000,
+            slippage == 0 ? "row7 slip=0 short entry" : "row7 slip=2 short entry");
+    }
+}
 } // namespace
 
 int main() {
@@ -221,10 +281,13 @@ int main() {
     run_row("row1b_long_off_grid_above_half_tick", row1b_long_off_grid_above_half_tick);
     run_row("row2_long_entry_unslipped_protective_stop_slipped_control",
             row2_long_entry_unslipped_protective_stop_slipped_control);
-    run_row("row3_short_off_grid_unchanged_in_this_round",
-            row3_short_off_grid_unchanged_in_this_round);
+    run_row("row3_short_off_grid_rounds_down",
+            row3_short_off_grid_rounds_down);
     run_row("row4_long_stop_and_limit_inside_one_tick_interval",
             row4_long_stop_and_limit_inside_one_tick_interval);
     run_row("row5_long_on_grid_stop_control", row5_long_on_grid_stop_control);
+    run_row("row6_short_on_grid_stop_control", row6_short_on_grid_stop_control);
+    run_row("row7_short_stop_and_limit_inside_one_tick_interval",
+            row7_short_stop_and_limit_inside_one_tick_interval);
     return failures == 0 ? 0 : 1;
 }
