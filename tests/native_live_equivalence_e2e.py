@@ -192,7 +192,11 @@ class Strategy:
             function = getattr(self.library, name)
             function.argtypes = arguments
             function.restype = result
-        if self.library.pf_abi_version() != 5:
+        import re
+
+        header = (Path(__file__).resolve().parents[1] / "include/pineforge/pineforge.h").read_text()
+        match = re.search(r"^#define PF_ABI_VERSION (\d+)\s*$", header, re.M)
+        if match is None or self.library.pf_abi_version() != int(match.group(1)):
             raise RuntimeError("unsupported report ABI")
         self.sha256 = hashlib.sha256(self.path.read_bytes()).hexdigest()
 
