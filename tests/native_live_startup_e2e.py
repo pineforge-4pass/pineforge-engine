@@ -242,7 +242,7 @@ if len(sys.argv) > 8:
     elif proof == 'old-layout-report':
         old_layout_refusal_proof(probe)
     elif proof == 'prior-release-layout-report':
-        old_layout_refusal_proof(probe, declared=4)
+        old_layout_refusal_proof(probe, declared=5)
     elif proof == 'stamp6-layout-report':
         old_layout_refusal_proof(probe, declared=6)
     else:
