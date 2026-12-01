@@ -12215,6 +12215,11 @@ bool NativeExecutionConsumer::emit_quiet_carried_open(
         BacktestEngine& engine, const native_calendar::NativeInterval& interval) {
     if (!has_last_price_) return true;
     if (next_tradable_synthesis_cursor_ == interval.open_ms) return true;
+    // As in deliver_tick: a script bar that its own last input never sealed is
+    // calculated before this carried open is built and before the bar-open
+    // checks below, never after them by this slot's contribution.
+    const auto script_interval = script_interval_at(interval.open_ms);
+    if (script_interval && !seal_stale_script(engine, script_interval->open_ms)) return false;
     NativeDriverPoint point;
     point.coordinate = coordinate_from(interval, script_index_for_input(interval),
                                        next_interval_index_,
@@ -12226,7 +12231,6 @@ bool NativeExecutionConsumer::emit_quiet_carried_open(
     point.matching = true;
     record_driver(point);
     const Bar quiet{last_price_, last_price_, last_price_, last_price_, 0.0, interval.open_ms};
-    const auto script_interval = script_interval_at(interval.open_ms);
     const int64_t script_open_ms = script_interval ? script_interval->open_ms : interval.open_ms;
     if (!partial_has_ || partial_script_open_ms_ != script_open_ms) {
         calculating_bar_ = quiet;
@@ -12367,6 +12371,22 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
     if (!finalize_elapsed_slots(engine, interval->open_ms)) {
         processing_input_ = false;
         return false;
+    }
+    // A script bar that its own last input never sealed is calculated before
+    // this print opens the next one, in the confirmed path's order
+    // (consume_confirmed_input): the point below is built after that
+    // calculation, and the bar-open checks run once, after it. Left to this
+    // slot's contribution, the seal's calculation would clear the partial bar
+    // this print opened and the next slot would open the same bar again. The
+    // key is the slot's own script interval, the one contribute_input reads;
+    // only a pending bucket pays for the lookup.
+    if (script_.has_data && !script_.sealed) {
+        const auto slot_script_interval = script_interval_at(interval->open_ms);
+        if (slot_script_interval
+            && !seal_stale_script(engine, slot_script_interval->open_ms)) {
+            processing_input_ = false;
+            return false;
+        }
     }
     NativeDriverPoint point;
     point.coordinate = coordinate_from(*interval, script_index_for_input(*interval),
