@@ -223,6 +223,515 @@ void test_consecutive_loss_latch_counts_one_row_per_chart_day() {
     CHECK(host.lots() == 0);
 }
 
+constexpr int64_t kT0_UTC = 1743379200000LL;
+constexpr int64_t kHour_ms = 3'600'000LL;
+constexpr int64_t kDay_ms = 86'400'000LL;
+
+Bar make_bar(double price, int64_t ts) {
+    Bar b{};
+    b.open = price;
+    b.high = price + 1.0;
+    b.low = price - 1.0;
+    b.close = price;
+    b.volume = 100.0;
+    b.timestamp = ts;
+    return b;
+}
+
+Bar make_ohlc(double o, double h, double l, double c, int64_t ts) {
+    Bar b{};
+    b.open = o;
+    b.high = h;
+    b.low = l;
+    b.close = c;
+    b.volume = 100.0;
+    b.timestamp = ts;
+    return b;
+}
+
+// ── 7. #1176: max_intraday_loss closes a short on the entry bar when the
+//        bar's path breaches it (long mirror is the control) ─────────────
+void test_intraday_loss_short_close_bar() {
+    std::printf("test_intraday_loss_short_close_bar\n");
+
+    constexpr int64_t kBar15m_ms = 900'000LL;
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+    class Strat : public pineforge::source::PineStrategyHost {
+    public:
+        explicit Strat(bool is_long) : is_long_(is_long) {
+            attach_pine_execution_adapter();
+            initial_capital_ = 1000000.0;
+            default_qty_type_ = QtyType::FIXED;
+            default_qty_value_ = 1.0;
+            commission_value_ = 0.0;
+            slippage_ = 0;
+            pyramiding_ = 4;
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_loss(2500.0, false);
+            if (bar_index_ == 0) {
+                strategy_entry("IL_1", is_long_, kNaN, kNaN, 100.0);
+            } else if (bar_index_ == 1) {
+                strategy_exit("X1", "IL_1", kNaN, is_long_ ? 2374.0 : 2426.0);
+            } else if (bar_index_ == 4) {
+                strategy_entry("IL_2", is_long_, kNaN, kNaN, 1.0);
+            }
+        }
+        std::size_t closed_count() const { return trades_.size(); }
+        Trade closed_trade(std::size_t i) const { return trades_[i]; }
+        bool is_flat() const { return position_side_ == PositionSide::FLAT; }
+
+    private:
+        bool is_long_;
+    };
+
+    const auto run_mirror = [&](bool is_long) {
+        Strat s(is_long);
+        Bar bars[] = {
+            make_ohlc(2400.0, 2400.0, 2400.0, 2400.0, kT0_UTC + 0 * kBar15m_ms),
+            is_long
+                ? make_ohlc(2400.0, 2400.0, 2376.0, 2376.0, kT0_UTC + 1 * kBar15m_ms)
+                : make_ohlc(2400.0, 2424.0, 2400.0, 2424.0, kT0_UTC + 1 * kBar15m_ms),
+            is_long
+                ? make_ohlc(2376.0, 2376.0, 2370.0, 2372.0, kT0_UTC + 2 * kBar15m_ms)
+                : make_ohlc(2424.0, 2430.0, 2424.0, 2428.0, kT0_UTC + 2 * kBar15m_ms),
+            make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 3 * kBar15m_ms),
+            make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 4 * kBar15m_ms),
+            // Bar 5 (01:15): IL_2 enters at open (2426), H == O, L == 2422.
+            // Both long and short must close on bar 5 at 2422.
+            make_ohlc(2426.0, 2426.0, 2422.0, 2422.0, kT0_UTC + 5 * kBar15m_ms),
+            make_ohlc(2422.0, 2422.0, 2420.0, 2420.0, kT0_UTC + 6 * kBar15m_ms),
+            make_ohlc(2420.0, 2420.0, 2420.0, 2420.0, kT0_UTC + 7 * kBar15m_ms),
+        };
+        s.run(bars, 8);
+
+        CHECK(s.is_flat());
+        CHECK(s.closed_count() == 2U);
+        if (s.closed_count() == 2U) {
+            const Trade t0 = s.closed_trade(0);
+            CHECK(t0.entry_id == "IL_1");
+            CHECK(t0.exit_id == "X1");
+            CHECK(std::abs(t0.pnl - (-2600.0)) < 1e-6);
+
+            const Trade t1 = s.closed_trade(1);
+            CHECK(t1.entry_id == "IL_2");
+            CHECK(t1.is_long == is_long);
+            CHECK(t1.exit_id.empty());
+            CHECK(t1.exit_comment == "Close Position (Max intraday Loss)");
+            CHECK(t1.close_cause == execution::CloseCause::RiskLimit);
+            CHECK(t1.entry_time == kT0_UTC + 5 * kBar15m_ms);
+            CHECK(t1.exit_time == kT0_UTC + 5 * kBar15m_ms);
+            CHECK(std::abs(t1.entry_price - 2426.0) < 1e-6);
+            CHECK(std::abs(t1.exit_price - 2422.0) < 1e-6);
+        }
+    };
+
+    run_mirror(/*is_long=*/true);   // control
+    run_mirror(/*is_long=*/false);  // #1176 short close bar
+}
+
+// ── 7.1. #1176/#1195 F3: a flat entry bar after the day loss is breached
+//        closes at the next bar's open, as on main ───────────────────────
+void test_intraday_loss_flat_entry_bar_closes_next_open() {
+    std::printf("test_intraday_loss_flat_entry_bar_closes_next_open\n");
+
+    constexpr int64_t kBar15m_ms = 900'000LL;
+
+    class Strat : public pineforge::source::PineStrategyHost {
+    public:
+        Strat() {
+            attach_pine_execution_adapter();
+            initial_capital_ = 1000000.0;
+            default_qty_type_ = QtyType::FIXED;
+            default_qty_value_ = 1.0;
+            commission_value_ = 0.0;
+            slippage_ = 0;
+            pyramiding_ = 4;
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_loss(2500.0, false);
+            if (bar_index_ == 0) {
+                strategy_entry("IL_1", true, kNaN, kNaN, 100.0);
+            } else if (bar_index_ == 1) {
+                strategy_exit("X1", "IL_1", kNaN, 2374.0);
+            } else if (bar_index_ == 4) {
+                strategy_entry("IL_2", true, kNaN, kNaN, 1.0);
+            }
+        }
+        std::size_t closed_count() const { return trades_.size(); }
+        Trade closed_trade(std::size_t i) const { return trades_[i]; }
+        bool is_flat() const { return position_side_ == PositionSide::FLAT; }
+    };
+
+    Strat s;
+    Bar bars[] = {
+        make_ohlc(2400.0, 2400.0, 2400.0, 2400.0, kT0_UTC + 0 * kBar15m_ms),
+        make_ohlc(2400.0, 2400.0, 2376.0, 2376.0, kT0_UTC + 1 * kBar15m_ms),
+        make_ohlc(2376.0, 2376.0, 2370.0, 2372.0, kT0_UTC + 2 * kBar15m_ms),
+        make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 3 * kBar15m_ms),
+        make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 4 * kBar15m_ms),
+        // Bar 5 (01:15): IL_2 fills at open (2426) on a completely flat bar
+        // (O == H == L == C). No intrabar close fires; IL_2 stays open.
+        make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 5 * kBar15m_ms),
+        // Bar 6 (01:30): opens at 2422; the open check closes IL_2 at 2422.
+        make_ohlc(2422.0, 2422.0, 2420.0, 2420.0, kT0_UTC + 6 * kBar15m_ms),
+        make_ohlc(2420.0, 2420.0, 2420.0, 2420.0, kT0_UTC + 7 * kBar15m_ms),
+    };
+    s.run(bars, 8);
+
+    CHECK(s.is_flat());
+    CHECK(s.closed_count() == 2U);
+    if (s.closed_count() == 2U) {
+        const Trade t0 = s.closed_trade(0);
+        CHECK(t0.entry_id == "IL_1");
+        CHECK(t0.exit_id == "X1");
+        CHECK(std::abs(t0.pnl - (-2600.0)) < 1e-6);
+
+        const Trade t1 = s.closed_trade(1);
+        CHECK(t1.entry_id == "IL_2");
+        CHECK(t1.is_long);
+        CHECK(t1.exit_id.empty());
+        CHECK(t1.exit_comment == "Close Position (Max intraday Loss)");
+        CHECK(t1.close_cause == execution::CloseCause::RiskLimit);
+        CHECK(t1.entry_time == kT0_UTC + 5 * kBar15m_ms);
+        CHECK(t1.exit_time == kT0_UTC + 6 * kBar15m_ms);
+        CHECK(std::abs(t1.entry_price - 2426.0) < 1e-6);
+        CHECK(std::abs(t1.exit_price - 2422.0) < 1e-6);
+    }
+}
+
+// ── 8. #1177: max_intraday_filled_orders closes on the fill bar that
+//        reaches the cap and admits no further fill that day (long/short) ──
+void test_intraday_filled_orders_cap_close_bar_and_block() {
+    std::printf("test_intraday_filled_orders_cap_close_bar_and_block\n");
+
+    constexpr int64_t kBar15m_ms = 900'000LL;
+
+    class Strat : public pineforge::source::PineStrategyHost {
+    public:
+        explicit Strat(bool is_long) : is_long_(is_long) {
+            attach_pine_execution_adapter();
+            initial_capital_ = 1000000.0;
+            default_qty_type_ = QtyType::FIXED;
+            default_qty_value_ = 1.0;
+            commission_value_ = 0.0;
+            slippage_ = 0;
+            pyramiding_ = 4;
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_filled_orders(3);
+            if (bar_index_ == 0) {
+                strategy_entry("FO_1", is_long_);
+            } else if (bar_index_ == 4) {
+                strategy_close("FO_1");
+            } else if (bar_index_ == 8) {
+                strategy_entry("FO_2", is_long_);
+            } else if (bar_index_ == 12) {
+                strategy_entry("FO_3", is_long_);
+            }
+        }
+        std::size_t closed_count() const { return trades_.size(); }
+        Trade closed_trade(std::size_t i) const { return trades_[i]; }
+        bool is_flat() const { return position_side_ == PositionSide::FLAT; }
+
+    private:
+        bool is_long_;
+    };
+
+    const auto run_mirror = [&](bool is_long) {
+        Strat s(is_long);
+        Bar bars[] = {
+            make_ohlc(2400.0, 2400.0, 2400.0, 2400.0, kT0_UTC +  0 * kBar15m_ms),
+            make_ohlc(2400.0, 2402.0, 2398.0, 2401.0, kT0_UTC +  1 * kBar15m_ms),
+            make_ohlc(2401.0, 2403.0, 2400.0, 2402.0, kT0_UTC +  2 * kBar15m_ms),
+            make_ohlc(2402.0, 2406.0, 2401.0, 2405.0, kT0_UTC +  3 * kBar15m_ms),
+            make_ohlc(2405.0, 2409.0, 2404.0, 2408.0, kT0_UTC +  4 * kBar15m_ms),
+            make_ohlc(2410.0, 2412.0, 2409.0, 2411.0, kT0_UTC +  5 * kBar15m_ms),
+            make_ohlc(2411.0, 2414.0, 2410.0, 2413.0, kT0_UTC +  6 * kBar15m_ms),
+            make_ohlc(2413.0, 2416.0, 2412.0, 2415.0, kT0_UTC +  7 * kBar15m_ms),
+            make_ohlc(2415.0, 2419.0, 2414.0, 2418.0, kT0_UTC +  8 * kBar15m_ms),
+            // Bar 9 (02:15): FO_2 fills at open (2420) as the 3rd fill of the day.
+            make_ohlc(2420.0, 2424.0, 2416.0, 2422.0, kT0_UTC +  9 * kBar15m_ms),
+            make_ohlc(2422.0, 2425.0, 2420.0, 2423.0, kT0_UTC + 10 * kBar15m_ms),
+            make_ohlc(2423.0, 2426.0, 2421.0, 2425.0, kT0_UTC + 11 * kBar15m_ms),
+            make_ohlc(2425.0, 2429.0, 2424.0, 2428.0, kT0_UTC + 12 * kBar15m_ms),
+            make_ohlc(2430.0, 2434.0, 2428.0, 2432.0, kT0_UTC + 13 * kBar15m_ms),
+            make_ohlc(2432.0, 2436.0, 2430.0, 2435.0, kT0_UTC + 14 * kBar15m_ms),
+        };
+        s.run(bars, 15);
+
+        CHECK(s.is_flat());
+        CHECK(s.closed_count() == 2U);
+        if (s.closed_count() == 2U) {
+            const Trade t0 = s.closed_trade(0);
+            CHECK(t0.entry_id == "FO_1");
+            CHECK(t0.is_long == is_long);
+            CHECK(t0.entry_time == kT0_UTC + 1 * kBar15m_ms);
+            CHECK(t0.exit_time == kT0_UTC + 5 * kBar15m_ms);
+
+            const Trade t1 = s.closed_trade(1);
+            CHECK(t1.entry_id == "FO_2");
+            CHECK(t1.is_long == is_long);
+            CHECK(t1.exit_id.empty());
+            CHECK(t1.exit_comment == "Close Position (Max number of filled orders in one day)");
+            CHECK(t1.close_cause == execution::CloseCause::FillCap);
+            CHECK(t1.entry_time == kT0_UTC + 9 * kBar15m_ms);
+            CHECK(t1.exit_time == kT0_UTC + 9 * kBar15m_ms);
+            CHECK(std::abs(t1.entry_price - 2420.0) < 1e-6);
+            CHECK(std::abs(t1.exit_price - 2420.0) < 1e-6);
+        }
+    };
+
+    run_mirror(/*is_long=*/true);
+    run_mirror(/*is_long=*/false);
+}
+
+// ── 7a. #1178: max_cons_loss_days counts a losing day when that day ends ─
+void test_pine_max_cons_loss_days_counts_at_day_end() {
+    std::printf("test_pine_max_cons_loss_days_counts_at_day_end\n");
+
+    const auto run_side = [](bool is_long) {
+        class LossDayStrat : public pineforge::source::PineStrategyHost {
+        public:
+            explicit LossDayStrat(bool long_side) : is_long_(long_side) {
+                pineforge::source::PineStrategyConfig cfg{};
+                cfg.initial_capital = 1000000.0;
+                cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+                cfg.default_qty_value = 1.0;
+                cfg.pyramiding = 4;
+                cfg.commission_value = 0.0;
+                cfg.slippage = 0;
+                configure_pine_strategy(cfg);
+            }
+            void on_source_bar(const Bar&) override {
+                set_pine_risk_max_cons_loss_days(2);
+                if (bar_index_ == 0) strategy_entry("CL_D1", is_long_);
+                if (bar_index_ == 1) strategy_close("CL_D1");
+                if (bar_index_ == 3) strategy_entry("CL_D2A", is_long_);
+                if (bar_index_ == 4) strategy_close("CL_D2A");
+                if (bar_index_ == 5) strategy_entry("CL_D2B", is_long_);
+                if (bar_index_ == 6) strategy_close("CL_D2B");
+                if (bar_index_ == 7) strategy_entry("CL_D3_OPEN", is_long_);
+                if (bar_index_ == 8) strategy_entry("CL_D3", is_long_);
+                if (bar_index_ == 9) strategy_close_all();
+            }
+            std::size_t closed_trade_count() const { return trades_.size(); }
+            Trade trade_at(std::size_t i) const { return trades_[i]; }
+        private:
+            bool is_long_;
+        };
+
+        const double adverse = is_long ? 90.0 : 110.0;
+        Bar bars[] = {
+            make_bar(100.0,   kT0_UTC + 0 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,   kT0_UTC + 0 * kDay_ms + 1 * kHour_ms),
+            make_bar(adverse, kT0_UTC + 0 * kDay_ms + 2 * kHour_ms),
+            make_bar(100.0,   kT0_UTC + 1 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,   kT0_UTC + 1 * kDay_ms + 1 * kHour_ms),
+            make_bar(adverse, kT0_UTC + 1 * kDay_ms + 2 * kHour_ms),
+            make_bar(100.0,   kT0_UTC + 1 * kDay_ms + 4 * kHour_ms),
+            make_bar(adverse, kT0_UTC + 1 * kDay_ms + 6 * kHour_ms),
+            make_bar(100.0,   kT0_UTC + 2 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,   kT0_UTC + 2 * kDay_ms + 1 * kHour_ms),
+            make_bar(adverse, kT0_UTC + 2 * kDay_ms + 2 * kHour_ms),
+        };
+        LossDayStrat s(is_long);
+        s.run(bars, 11);
+
+        CHECK(s.closed_trade_count() == 3);
+        if (s.closed_trade_count() == 3) {
+            CHECK(s.trade_at(0).entry_id == "CL_D1");
+            CHECK(s.trade_at(0).is_long == is_long);
+            CHECK(s.trade_at(0).pnl < 0.0);
+            CHECK(s.trade_at(1).entry_id == "CL_D2A");
+            CHECK(s.trade_at(1).is_long == is_long);
+            CHECK(s.trade_at(1).pnl < 0.0);
+            CHECK(s.trade_at(2).entry_id == "CL_D2B");
+            CHECK(s.trade_at(2).is_long == is_long);
+            CHECK(s.trade_at(2).pnl < 0.0);
+        }
+        CHECK(std::abs(s.live_position_size()) < 1e-9);
+    };
+
+    run_side(true);
+    run_side(false);
+}
+
+// ── 7b. #1179: max_position_size cuts an entry to the room left ──────────
+void test_pine_max_position_size_cuts_to_room_left() {
+    std::printf("test_pine_max_position_size_cuts_to_room_left\n");
+
+    const auto run_side = [](bool is_long) {
+        class PosCapStrat : public pineforge::source::PineStrategyHost {
+        public:
+            explicit PosCapStrat(bool long_side) : is_long_(long_side) {
+                pineforge::source::PineStrategyConfig cfg{};
+                cfg.initial_capital = 1000000.0;
+                cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+                cfg.default_qty_value = 1.0;
+                cfg.pyramiding = 4;
+                cfg.commission_value = 0.0;
+                cfg.slippage = 0;
+                configure_pine_strategy(cfg);
+            }
+            void on_source_bar(const Bar&) override {
+                constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+                set_pine_risk_max_position_size(3.0);
+                if (bar_index_ == 0) strategy_entry("PS_1", is_long_, kNaN, kNaN, 2.0);
+                if (bar_index_ == 1) strategy_entry("PS_2", is_long_, kNaN, kNaN, 3.0);
+                if (bar_index_ == 2) {
+                    pos_after_second = live_position_size();
+                    strategy_close_all();
+                }
+            }
+            std::size_t closed_trade_count() const { return trades_.size(); }
+            Trade trade_at(std::size_t i) const { return trades_[i]; }
+            double pos_after_second = 0.0;
+        private:
+            bool is_long_;
+        };
+
+        Bar bars[] = {
+            make_bar(100.0, kT0_UTC + 0 * kHour_ms),
+            make_bar(100.0, kT0_UTC + 1 * kHour_ms),
+            make_bar(100.0, kT0_UTC + 2 * kHour_ms),
+            make_bar(100.0, kT0_UTC + 3 * kHour_ms),
+        };
+        PosCapStrat s(is_long);
+        s.run(bars, 4);
+
+        const double expected_signed = is_long ? 3.0 : -3.0;
+        CHECK(std::abs(s.pos_after_second - expected_signed) < 1e-9);
+        CHECK(s.closed_trade_count() == 2);
+        if (s.closed_trade_count() == 2) {
+            CHECK(s.trade_at(0).entry_id == "PS_1");
+            CHECK(s.trade_at(0).is_long == is_long);
+            CHECK(std::abs(s.trade_at(0).qty - 2.0) < 1e-9);
+            CHECK(s.trade_at(1).entry_id == "PS_2");
+            CHECK(s.trade_at(1).is_long == is_long);
+            CHECK(std::abs(s.trade_at(1).qty - 1.0) < 1e-9);
+        }
+        CHECK(std::abs(s.live_position_size()) < 1e-9);
+    };
+
+    run_side(true);
+    run_side(false);
+}
+
+// ── 7c. #1179 pin: an entry with no room left under max_position_size ────
+void test_pine_max_position_size_no_room_left_refused() {
+    std::printf("test_pine_max_position_size_no_room_left_refused\n");
+
+    const auto run_side = [](bool is_long) {
+        class PosFullStrat : public pineforge::source::PineStrategyHost {
+        public:
+            explicit PosFullStrat(bool long_side) : is_long_(long_side) {
+                pineforge::source::PineStrategyConfig cfg{};
+                cfg.initial_capital = 1000000.0;
+                cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+                cfg.default_qty_value = 1.0;
+                cfg.pyramiding = 4;
+                cfg.commission_value = 0.0;
+                cfg.slippage = 0;
+                configure_pine_strategy(cfg);
+            }
+            void on_source_bar(const Bar&) override {
+                constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+                set_pine_risk_max_position_size(3.0);
+                if (bar_index_ == 0) strategy_entry("PS_FULL", is_long_, kNaN, kNaN, 3.0);
+                if (bar_index_ == 1) strategy_entry("PS_OVER", is_long_, kNaN, kNaN, 2.0);
+                if (bar_index_ == 2) {
+                    pos_after_over = live_position_size();
+                    strategy_close_all();
+                }
+            }
+            std::size_t closed_trade_count() const { return trades_.size(); }
+            Trade trade_at(std::size_t i) const { return trades_[i]; }
+            double pos_after_over = 0.0;
+        private:
+            bool is_long_;
+        };
+
+        Bar bars[] = {
+            make_bar(100.0, kT0_UTC + 0 * kHour_ms),
+            make_bar(100.0, kT0_UTC + 1 * kHour_ms),
+            make_bar(100.0, kT0_UTC + 2 * kHour_ms),
+            make_bar(100.0, kT0_UTC + 3 * kHour_ms),
+        };
+        PosFullStrat s(is_long);
+        s.run(bars, 4);
+
+        const double expected_signed = is_long ? 3.0 : -3.0;
+        CHECK(std::abs(s.pos_after_over - expected_signed) < 1e-9);
+        CHECK(s.closed_trade_count() == 1);
+        if (s.closed_trade_count() == 1) {
+            CHECK(s.trade_at(0).entry_id == "PS_FULL");
+            CHECK(s.trade_at(0).is_long == is_long);
+            CHECK(std::abs(s.trade_at(0).qty - 3.0) < 1e-9);
+        }
+        CHECK(std::abs(s.live_position_size()) < 1e-9);
+    };
+
+    run_side(true);
+    run_side(false);
+}
+
+// ── 7d. #1179: non-binding max_position_size keeps a fixed-qty pair ──────
+void test_pine_max_position_size_nonbinding_same_bar_pair() {
+    std::printf("test_pine_max_position_size_nonbinding_same_bar_pair\n");
+
+    class NonBindingPairStrat : public pineforge::source::PineStrategyHost {
+    public:
+        NonBindingPairStrat() {
+            pineforge::source::PineStrategyConfig cfg{};
+            cfg.initial_capital = 1000000.0;
+            cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+            cfg.default_qty_value = 1.0;
+            cfg.process_orders_on_close = true;
+            cfg.pyramiding = 0;
+            cfg.commission_value = 0.0;
+            cfg.slippage = 0;
+            configure_pine_strategy(cfg);
+        }
+        void on_source_bar(const Bar&) override {
+            constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+            set_pine_risk_max_position_size(10.0);
+            if (bar_index_ == 0) {
+                strategy_entry("S", false, kNaN, kNaN, 1.0);
+                strategy_entry("L", true, kNaN, kNaN, 2.0);
+            }
+            if (bar_index_ == 1) {
+                pos_after_pair = live_position_size();
+                strategy_close_all();
+            }
+        }
+        std::size_t closed_trade_count() const { return trades_.size(); }
+        Trade trade_at(std::size_t i) const { return trades_[i]; }
+        double pos_after_pair = 0.0;
+    };
+
+    Bar bars[] = {
+        make_bar(100.0, kT0_UTC + 0 * kHour_ms),
+        make_bar(100.0, kT0_UTC + 1 * kHour_ms),
+    };
+    NonBindingPairStrat s;
+    s.run(bars, 2);
+
+    CHECK(std::abs(s.pos_after_pair - 2.0) < 1e-9);
+    CHECK(s.closed_trade_count() == 2);
+    if (s.closed_trade_count() == 2) {
+        CHECK(s.trade_at(0).entry_id == "L");
+        CHECK(s.trade_at(0).exit_id == "S");
+        CHECK(s.trade_at(0).is_long);
+        CHECK(std::abs(s.trade_at(0).qty - 1.0) < 1e-9);
+        CHECK(s.trade_at(1).entry_id == "L");
+        CHECK(s.trade_at(1).is_long);
+        CHECK(std::abs(s.trade_at(1).qty - 2.0) < 1e-9);
+    }
+    CHECK(std::abs(s.live_position_size()) < 1e-9);
+}
+
 }  // namespace
 
 int main() {
@@ -230,6 +739,13 @@ int main() {
     test_drawdown_tests_at_closing_fills_and_blocks_later_entries();
     test_intraday_loss_closes_at_path_extreme_and_rolls_over();
     test_consecutive_loss_latch_counts_one_row_per_chart_day();
+    test_intraday_loss_short_close_bar();
+    test_intraday_loss_flat_entry_bar_closes_next_open();
+    test_intraday_filled_orders_cap_close_bar_and_block();
+    test_pine_max_cons_loss_days_counts_at_day_end();
+    test_pine_max_position_size_cuts_to_room_left();
+    test_pine_max_position_size_no_room_left_refused();
+    test_pine_max_position_size_nonbinding_same_bar_pair();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

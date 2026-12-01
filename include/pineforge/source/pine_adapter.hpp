@@ -2596,7 +2596,7 @@ private:
                                                   bool margin_scheduled);
     bool intraday_loss_breached(double mark_price) const;
     bool submit_intraday_loss_close(double mark_price, const NativeDecisionContext&,
-                                    bool execute_current);
+                                    bool execute_current, bool use_limit = false);
     void schedule_intraday_loss_path(const Bar&, const NativeDecisionContext&);
     void update_risk_state(double mark_price);
     bool intraday_loss_orders_blocked() const noexcept;
