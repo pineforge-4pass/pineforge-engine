@@ -25,8 +25,9 @@
  *     strategy_pending_order_level_resolved,
  *     strategy_pending_order_effective_levels, strategy_trail_best_price,
  *     strategy_position_avg_price, strategy_position_cycle_seq,
- *     strategy_closed_trade_entry_id, strategy_closed_trade_exit_id,
- *     strategy_closed_trade_exit_comment, strategy_closed_trade_close_cause,
+ *     strategy_closed_trade_entry_id, strategy_closed_trade_entry_comment,
+ *     strategy_closed_trade_exit_id, strategy_closed_trade_exit_comment,
+ *     strategy_closed_trade_close_cause,
  *     strategy_release_run_results_v1 (completed run scratch release),
  *     strategy_position_size, strategy_current_equity,
  *     strategy_initial_capital, strategy_net_profit_sum,
@@ -452,15 +453,15 @@ PF_API uint64_t strategy_closed_trade_entry_incarnation(
     }
 }
 
-/* ABI v4 live-runtime surface (task 9): closed-trade id / exit-comment
+/* ABI v4 live-runtime surface (task 9): closed-trade id / comment
  * string accessors, indexing the same REPORT row space as
  * strategy_closed_trade_entry_incarnation above (trades_ then
- * range_end_trades_). These read Trade::entry_id / exit_id / exit_comment
- * directly rather than through the protected BacktestEngine::closed_trade_
- * entry_id / _exit_id / _exit_comment methods -- those are a DIFFERENT,
- * narrower accessor (strategy.closedtrades.* scope: trades_ only, no
- * range-end rows) already declared with these exact names, so a same-name
- * report-row overload is not possible.
+ * range_end_trades_). These read Trade::entry_id / entry_comment / exit_id /
+ * exit_comment directly rather than through the protected BacktestEngine::
+ * closed_trade_entry_id / _entry_comment / _exit_id / _exit_comment methods
+ * -- those are a DIFFERENT, narrower accessor (strategy.closedtrades.* scope:
+ * trades_ only, no range-end rows) already declared with these exact names,
+ * so a same-name report-row overload is not possible.
  *
  * Returned pointers are valid until the next run(), stream call, or
  * strategy_release_run_results_v1 on this handle. This legacy pointer API
@@ -473,6 +474,20 @@ PF_API const char* strategy_closed_trade_entry_id(pf_strategy_t s, int trade_ind
     try {
         if (engine->closed_trade_close_cause(trade_index) < 0) return nullptr;
         return engine->materialize_report_trade(trade_index).entry_id.c_str();
+    } catch (const pineforge::detail::RetiredTradeHistoryRead& error) {
+        note_cabi_refusal(s, &error);
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+PF_API const char* strategy_closed_trade_entry_comment(pf_strategy_t s, int trade_index) {
+    if (!s) return nullptr;
+    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    try {
+        if (engine->closed_trade_close_cause(trade_index) < 0) return nullptr;
+        return engine->materialize_report_trade(trade_index).entry_comment.c_str();
     } catch (const pineforge::detail::RetiredTradeHistoryRead& error) {
         note_cabi_refusal(s, &error);
         return nullptr;
@@ -1065,6 +1080,21 @@ PF_API void strategy_set_syminfo_mintick(pf_strategy_t s, double mintick) {
     pf_cabi_void(s, [&] {
         if (!s) return;
         static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_mintick(mintick);
+    });
+}
+
+/* Install the instrument's price-banded tick table (issue #1189):
+ * n_thresholds ascending thresholds and n_thresholds + 1 ticks, the tick below
+ * each threshold and then the tick at and above the last. Zero thresholds
+ * removes the table. Returns 0, or -1 for a NULL handle or a table the engine
+ * cannot read, which records the typed refusal beside the handle. */
+PF_API int strategy_set_syminfo_tick_table(pf_strategy_t s, const double* thresholds,
+                                           const double* ticks, int n_thresholds) {
+    return pf_cabi_int(s, [&] {
+        if (!s) return -1;
+        static_cast<pineforge::BacktestEngine*>(s)->set_price_tick_table(
+            thresholds, ticks, n_thresholds);
+        return 0;
     });
 }
 

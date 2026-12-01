@@ -3332,7 +3332,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.initial_capital = config.initial_capital;
     spec.point_value = staged.syminfo.pointvalue;
     spec.account_fx = staged.account_fx;
-    spec.price_tick = staged.syminfo.mintick;
+    spec.price_tick = staged.syminfo.finest_tick();
     spec.slippage_ticks = config.slippage < 0 ? 0U : static_cast<std::uint32_t>(config.slippage);
     spec.limit_fill_penetration_ticks = config.backtest_fill_limits_assumption < 0
         ? 0U : static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
@@ -5637,7 +5637,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
             // acceptance resolves it against the same mintick, so read the
             // price distance this leg will be stored with.
             const double trail_offset = trail->ticks
-                ? trail->ticks->ticks * staged_.syminfo.mintick : trail->offset;
+                ? trail->ticks->ticks * staged_.syminfo.finest_tick() : trail->offset;
             // exit() arms the leg at source_trail_arm_level of the source
             // trail_price, on the close side of the cohort pinned above.
             const auto arm_of_prior = [&](bool exit_is_buy) {
@@ -13376,7 +13376,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     if (has_trail_request && std::isfinite(source_trail_offset)
         && source_trail_offset >= 0.0 && finite_positive(tick)) {
         const double offset_ticks = std::floor(source_trail_offset);
-        native_trail_offset_ticks = offset_ticks == 0.0 ? 0.5 : offset_ticks;
+        native_trail_offset_ticks = (offset_ticks == 0.0 ? 0.5 : offset_ticks) * staged_.syminfo.tick_scale();
     }
     const bool unresolved_trail = has_trail_request
         && !finite_positive(trail_price) && std::isfinite(source_trail_points);
@@ -16904,8 +16904,8 @@ void PineExecutionAdapter::anchor_relative_exits() {
                     }
                     member->cohort = -(++anchored_cohort_sequence_);
                 }
-                leg.request.anchor = native_order::FromOwnerFill{
-                    shape.signed_ticks, true, native_order::NativeAnchorRounding::Directional};
+                leg.request.anchor = native_order::FromOwnerFill{shape.signed_ticks
+                    * staged_.syminfo.tick_scale(), true, native_order::NativeAnchorRounding::Directional};
                 const auto result = require_host().submit(leg.request);
                 if (result.status != native_order::SubmitStatus::Accepted || !result.handle)
                     continue;

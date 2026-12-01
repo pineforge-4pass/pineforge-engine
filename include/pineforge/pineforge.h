@@ -1518,7 +1518,7 @@ PF_API double strategy_position_avg_price(pf_strategy_t s);
  *  adds -- the id `created_position_cycle_seq` on a mirrored order refers
  *  to. -1 when @p s is NULL. */
 PF_API int64_t strategy_position_cycle_seq(pf_strategy_t s);
-/** Task 9: closed-trade id / exit-comment string accessors, indexing the
+/** Task 9: closed-trade id / comment string accessors, indexing the
  *  same REPORT row space as #strategy_closed_trade_entry_incarnation
  *  (`trades_` then the range-end rows, `open_at_end`). The returned pointer
  *  is valid until the next run(), stream call, or #strategy_release_run_results_v1
@@ -1527,6 +1527,9 @@ PF_API int64_t strategy_position_cycle_seq(pf_strategy_t s);
  *  unless a run failure is already latched. This legacy API materializes rows;
  *  full-history reads use growing RAM. */
 PF_API const char* strategy_closed_trade_entry_id(pf_strategy_t s, int trade_index);
+/** See #strategy_closed_trade_entry_id for the row-space/lifetime/NULL
+ *  contract. Returns the closed trade's entry comment (`Trade::entry_comment`). */
+PF_API const char* strategy_closed_trade_entry_comment(pf_strategy_t s, int trade_index);
 /** See #strategy_closed_trade_entry_id for the row-space/lifetime/NULL
  *  contract. The returned string is the engine's own INTERNAL exit id, not
  *  always the script's `strategy.exit`/`strategy.close` id verbatim:
@@ -1704,6 +1707,25 @@ PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
  *  per-instrument (e.g. 0.25 for ES, 0.00001 for FX). Non-positive and NaN values record a typed refusal.
  *  Call before #run_backtest / #run_backtest_full. */
 PF_API void strategy_set_syminfo_mintick(pf_strategy_t s, double mintick);
+
+/** Install the instrument's price-banded tick table (issue #1189), for an
+ *  instrument whose tick depends on the price: @p n_thresholds ascending,
+ *  positive, finite thresholds and @p n_thresholds + 1 positive, finite ticks,
+ *  the tick below each threshold and then the tick at and above the last. A
+ *  price equal to a threshold belongs to the band above it. Arrays are copied.
+ *  With a table, a price is rounded with the tick of the band that holds it,
+ *  and the Pine host reads ``syminfo.mintick`` and every tick-denominated
+ *  offset (``profit``, ``loss``, ``trail_points``, ``trail_offset``) with the
+ *  tick of the band of the chart bar's open; each tick must then be a whole
+ *  multiple of the smallest one, or the run is refused at its begin.
+ *  @p n_thresholds 0 removes the table. Without a table (the default) every
+ *  run is unchanged and #strategy_set_syminfo_mintick stays the one tick.
+ *  Returns 0 when installed or removed; -1 for a `NULL` handle or a table that
+ *  cannot be read, which records a typed refusal (symbol_metadata_rejected,
+ *  field price_tick_table) and keeps the table already held. Call before
+ *  #run_backtest / #run_backtest_full. */
+PF_API int strategy_set_syminfo_tick_table(pf_strategy_t s, const double* thresholds,
+                                           const double* ticks, int n_thresholds);
 
 /** Set the instrument point value (``syminfo.pointvalue``, default 1.0) — the
  *  $-per-point-per-contract multiplier applied to every money path: realized

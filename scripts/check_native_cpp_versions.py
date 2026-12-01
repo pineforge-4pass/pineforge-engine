@@ -204,6 +204,8 @@ BAR_VIEW_READS = {
         'store[i].bars.swap(lent[i].bars);',
         'store[i].close_ms.swap(lent[i].close_ms);',
         '? symbol_feed_views_[i].size : data.bars.size;',
+        'const double begin_tick = args.bars != nullptr && args.n > 0',
+        '? syminfo_.tick_table.tick_at(tick_band_reference_price(args.bars[0]))',
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr)',
         'effective_input = detect_timeframe(args.bars, args.n);',
         'record.close_ms = context.script_interval.last_traded_close_ms;',

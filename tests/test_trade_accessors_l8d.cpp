@@ -56,6 +56,7 @@ Trade row(int n) {
     Trade trade{};
     trade.entry_incarnation = 100 + n;
     trade.entry_id = "entry-" + std::to_string(n) + std::string(40, 'e');
+    trade.entry_comment = "entry-comment-" + std::to_string(n) + std::string(40, 'm');
     trade.exit_id = "exit-" + std::to_string(n) + std::string(40, 'x');
     trade.exit_comment = "comment-" + std::to_string(n) + std::string(40, 'c');
     return trade;
@@ -68,6 +69,9 @@ void absent(pf_strategy_t handle, int index) {
     });
     no_throw("strategy_closed_trade_entry_id", index, [&] {
         CHECK(strategy_closed_trade_entry_id(handle, index) == nullptr);
+    });
+    no_throw("strategy_closed_trade_entry_comment", index, [&] {
+        CHECK(strategy_closed_trade_entry_comment(handle, index) == nullptr);
     });
     no_throw("strategy_closed_trade_exit_id", index, [&] {
         CHECK(strategy_closed_trade_exit_id(handle, index) == nullptr);
@@ -94,13 +98,16 @@ void present(Probe& probe, int index, const Trade& expected, int cause) {
     const auto handle = probe.handle();
     CHECK(strategy_closed_trade_entry_incarnation(handle, index) == expected.entry_incarnation);
     const char* entry = strategy_closed_trade_entry_id(handle, index);
+    const char* entry_comment = strategy_closed_trade_entry_comment(handle, index);
     const char* exit = strategy_closed_trade_exit_id(handle, index);
     const char* comment = strategy_closed_trade_exit_comment(handle, index);
     text(entry, expected.entry_id);
+    text(entry_comment, expected.entry_comment);
     text(exit, expected.exit_id);
     text(comment, expected.exit_comment);
     const Trade& resident = probe.materialize_report_trade(index);
     CHECK(entry == resident.entry_id.c_str());
+    CHECK(entry_comment == resident.entry_comment.c_str());
     CHECK(exit == resident.exit_id.c_str());
     CHECK(comment == resident.exit_comment.c_str());
     CHECK(strategy_closed_trade_close_cause(handle, index) == cause);
@@ -111,6 +118,7 @@ void internal_read_matches(const Probe& probe, int index, const Trade& expected)
     const auto actual = probe.get_report_trade(index);
     CHECK(actual.entry_incarnation == expected.entry_incarnation);
     CHECK(actual.entry_id == expected.entry_id);
+    CHECK(actual.entry_comment == expected.entry_comment);
     CHECK(actual.exit_id == expected.exit_id);
     CHECK(actual.exit_comment == expected.exit_comment);
     CHECK(actual.open_at_end == expected.open_at_end);
@@ -135,6 +143,7 @@ void resident_window() {
     range_end[0].close_cause = CloseCause::Liquidation;
     range_end[0].exit_from_bracket = true;
     range_end[1].entry_id.clear();
+    range_end[1].entry_comment.clear();
     range_end[1].exit_id.clear();
     range_end[1].exit_comment.clear();
     for (const Trade& trade : range_end) probe.append_range_end(trade);
@@ -207,11 +216,116 @@ void empty_windows() {
     absent(range_only.handle(), 1);
 }
 
+void entry_comment_rows() {
+    Probe probe;
+    Trade first = row(30);
+    first.entry_id = "long-entry";
+    first.entry_comment = "enter-long-signal";
+    first.exit_id = "long-exit";
+    first.exit_comment = "exit-long-signal";
+
+    Trade second = row(31);
+    second.entry_id = "short-entry";
+    second.entry_comment = "enter-short-signal";
+    second.exit_id = "short-exit";
+    second.exit_comment = "exit-short-signal";
+
+    Trade quiet = row(32);
+    quiet.entry_id = "quiet-entry";
+    quiet.entry_comment.clear();
+    quiet.exit_comment = "quiet-exit-signal";
+
+    Trade tail = row(33);
+    tail.open_at_end = true;
+    tail.entry_id = "open-entry";
+    tail.entry_comment = "open-range-end-signal";
+    tail.exit_id.clear();
+    tail.exit_comment = "Open";
+
+    Trade tail_empty = row(34);
+    tail_empty.open_at_end = true;
+    tail_empty.entry_id = "open-quiet";
+    tail_empty.entry_comment.clear();
+    tail_empty.exit_comment.clear();
+
+    probe.append(first);
+    probe.append(second);
+    probe.append(quiet);
+    probe.append_range_end(tail);
+    probe.append_range_end(tail_empty);
+
+    const std::array<Trade, 5> expected{{first, second, quiet, tail, tail_empty}};
+    const auto check_all = [&] {
+        const auto handle = probe.handle();
+        CHECK(probe.report_trade_count() == 5);
+        for (int i = 0; i < 5; ++i) {
+            const char* actual = strategy_closed_trade_entry_comment(handle, i);
+            text(actual, expected[i].entry_comment);
+            const Trade& resident = probe.materialize_report_trade(i);
+            CHECK(actual == resident.entry_comment.c_str());
+        }
+        const char* first_comment = strategy_closed_trade_entry_comment(handle, 0);
+        const char* first_entry = strategy_closed_trade_entry_id(handle, 0);
+        const char* first_exit = strategy_closed_trade_exit_comment(handle, 0);
+        CHECK(first_comment && first_entry && std::strcmp(first_comment, first_entry) != 0);
+        CHECK(first_comment && first_exit && std::strcmp(first_comment, first_exit) != 0);
+        const char* tail_comment = strategy_closed_trade_entry_comment(handle, 3);
+        const char* tail_exit = strategy_closed_trade_exit_comment(handle, 3);
+        CHECK(tail_comment && tail_exit && std::strcmp(tail_comment, tail_exit) != 0);
+    };
+
+    check_all();
+    probe.seal(2);
+    check_all();
+}
+
+void entry_comment_null_rules() {
+    no_throw("strategy_closed_trade_entry_comment", 0, [&] {
+        CHECK(strategy_closed_trade_entry_comment(nullptr, 0) == nullptr);
+    });
+    no_throw("strategy_closed_trade_entry_comment", -1, [&] {
+        CHECK(strategy_closed_trade_entry_comment(nullptr, -1) == nullptr);
+    });
+    no_throw("strategy_closed_trade_entry_comment", 1, [&] {
+        CHECK(strategy_closed_trade_entry_comment(nullptr, 1) == nullptr);
+    });
+
+    Probe empty;
+    const std::array<int, 5> empty_indices{
+        {0, -1, 1, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}};
+    for (int index : empty_indices) {
+        no_throw("strategy_closed_trade_entry_comment", index, [&] {
+            CHECK(strategy_closed_trade_entry_comment(empty.handle(), index) == nullptr);
+        });
+    }
+
+    Probe populated;
+    Trade closed = row(40);
+    closed.entry_comment = "closed-signal";
+    Trade tail = row(41);
+    tail.open_at_end = true;
+    tail.entry_comment = "tail-signal";
+    populated.append(closed);
+    populated.append_range_end(tail);
+    CHECK(populated.report_trade_count() == 2);
+    text(strategy_closed_trade_entry_comment(populated.handle(), 0), closed.entry_comment);
+    text(strategy_closed_trade_entry_comment(populated.handle(), 1), tail.entry_comment);
+    const std::array<int, 5> oob_indices{
+        {-1, std::numeric_limits<int>::min(), 2, 3, std::numeric_limits<int>::max()}};
+    for (int index : oob_indices) {
+        no_throw("strategy_closed_trade_entry_comment", index, [&] {
+            CHECK(strategy_closed_trade_entry_comment(populated.handle(), index) == nullptr);
+        });
+    }
+}
+
 } // namespace
 
 int main() {
     no_throw("resident_window", 0, resident_window);
     no_throw("empty_windows", 0, empty_windows);
+    no_throw("entry_comment_rows", 0, entry_comment_rows);
+    no_throw("entry_comment_null_rules", 0, entry_comment_null_rules);
     std::printf("test_trade_accessors_l8d: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

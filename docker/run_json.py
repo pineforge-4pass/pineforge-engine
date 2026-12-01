@@ -3043,6 +3043,12 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
     for _n in ("strategy_set_syminfo_mintick", "strategy_set_syminfo_pointvalue"):
         if hasattr(lib, _n):
             getattr(lib, _n).argtypes = [ctypes.c_void_p, ctypes.c_double]
+    # The price-banded tick table (syminfo.variable_tick_size): thresholds, ticks, count.
+    if hasattr(lib, "strategy_set_syminfo_tick_table"):
+        lib.strategy_set_syminfo_tick_table.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+        lib.strategy_set_syminfo_tick_table.restype = ctypes.c_int
     for _n in ("strategy_set_syminfo_timezone", "strategy_set_syminfo_session",
                "strategy_set_syminfo_type"):
         if hasattr(lib, _n):
@@ -3427,6 +3433,52 @@ class OutputsError(RunFailure, ValueError):
     one failure line (exit 1)."""
 
 
+_TICK_TABLE_NUMBER_RE = re.compile(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)")
+
+
+def _parse_variable_tick_size(raw):
+    """Read syminfo.variable_tick_size, TradingView's price-banded tick table: a
+    tick, then the threshold up to which it applies, ..., then the tick above the
+    last threshold ("0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"). Returns
+    (thresholds, ticks, the numbers joined by single spaces). Each malformed form
+    is SyminfoError symbol_metadata_rejected{field: price_tick_table} with its
+    own message: not a string, a count of numbers that is even or under three, a
+    number that is not a plain decimal or is out of range, a tick or a threshold
+    that is not positive, and thresholds that do not ascend."""
+    def refused(why):
+        return SyminfoError("syminfo.variable_tick_size " + why,
+                            "symbol_metadata_rejected", {"field": "price_tick_table"})
+
+    if not isinstance(raw, str):
+        raise refused("must be a string of numbers, got " + json.dumps(raw)[:80])
+    tokens = raw.split()
+    if len(tokens) < 3 or len(tokens) % 2 == 0:
+        raise refused("must hold a tick, then threshold and tick pairs (an odd count of at "
+                      f"least 3 numbers), got {len(tokens)}")
+    numbers = []
+    for position, token in enumerate(tokens, start=1):
+        if not _TICK_TABLE_NUMBER_RE.fullmatch(token):
+            raise refused(f"number {position} is not a plain decimal number: {token[:40]}")
+        number = float(token)
+        if not math.isfinite(number):
+            raise refused(f"number {position} is out of range: {token[:40]}")
+        numbers.append(number)
+    ticks, thresholds = numbers[0::2], numbers[1::2]
+    for position, tick in enumerate(ticks):
+        if not tick > 0:
+            raise refused(f"tick {position + 1} must be positive, got "
+                          f"{tokens[2 * position][:40]}")
+    for position, threshold in enumerate(thresholds):
+        if not threshold > 0:
+            raise refused(f"threshold {position + 1} must be positive, got "
+                          f"{tokens[2 * position + 1][:40]}")
+        if position and not threshold > thresholds[position - 1]:
+            raise refused(f"threshold {position + 1} must be above threshold {position}, got "
+                          f"{tokens[2 * position + 1][:40]} after "
+                          f"{tokens[2 * position - 1][:40]}")
+    return thresholds, ticks, " ".join(tokens)
+
+
 # This file is vendored: pineforge-release copies it from the pineforge-engine
 # tag at every release. Keep the lot-grid handling (qty_step/mincontract) identical in
 # both repos, or a sync drops it.
@@ -3454,6 +3506,12 @@ def apply_syminfo(lib, strat, syminfo_path):
     series_origin_ms is a positive JSON integer declaring the reference series'
     first bar open. Absent/null applies nothing; malformed values are
     syminfo_unreadable{reason: value_type}.
+    variable_tick_size is TradingView's price-banded tick table as one string
+    (_parse_variable_tick_size). Absent/null applies nothing. A well-formed
+    string is installed through strategy_set_syminfo_tick_table after every
+    other setter and recorded as variable_tick_size; a malformed one, and a
+    table the engine refuses, is symbol_metadata_rejected{field:
+    price_tick_table}.
     The runner's syminfo_metadata object carries other numeric members in
     setter order, separate from the flat catalog fields. Only overrides in
     _pineforge_runner_syminfo use the optional type and string setters. A
@@ -3521,6 +3579,10 @@ def apply_syminfo(lib, strat, syminfo_path):
         meta = setter("strategy_set_syminfo_metadata", "series_origin_ms")
         calls.append((meta, b"series_origin_ms", origin))
         applied["series_origin_ms"] = origin
+    tick_table = None
+    if si.get("variable_tick_size") is not None:
+        tick_table = _parse_variable_tick_size(si["variable_tick_size"]) + (
+            setter("strategy_set_syminfo_tick_table", "variable_tick_size"),)
     # Unmarked catalog strings remain descriptive. Only named overrides use setters.
     runner = si.get("_pineforge_runner_syminfo")
     optional_missing = []
@@ -3604,6 +3666,15 @@ def apply_syminfo(lib, strat, syminfo_path):
         sys.stderr.flush()
     for call in calls:
         call[0](strat, *call[1:])
+    if tick_table is not None:
+        thresholds, ticks, shown, install = tick_table
+        count = len(thresholds)
+        status = install(strat, (ctypes.c_double * count)(*thresholds),
+                         (ctypes.c_double * (count + 1))(*ticks), count)
+        if status:
+            raise SyminfoError("the engine refused syminfo.variable_tick_size " + shown,
+                               "symbol_metadata_rejected", {"field": "price_tick_table"})
+        applied["variable_tick_size"] = shown
     return applied
 
 

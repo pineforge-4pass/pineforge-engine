@@ -171,7 +171,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:4705`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:4746`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 evaluated time. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -204,8 +204,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 129 compiled-strategy `PF_API` declarations
-(109 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 131 compiled-strategy `PF_API` declarations
+(111 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 44 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -221,6 +221,7 @@ not the complete inventory:
 | `run_backtest_full` | @ref pf_lifecycle |
 | `report_free` | @ref pf_lifecycle |
 | `strategy_closed_trade_entry_incarnation` | @ref pf_lifecycle |
+| `strategy_closed_trade_entry_comment` | Closed-trade entry comment over the report row space (@ref pf_live) |
 | `strategy_set_input` | @ref pf_config |
 | `strategy_set_override` | @ref pf_config |
 | `strategy_set_magnifier_volume_weighted` | @ref pf_config |
@@ -323,7 +324,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The remaining 109 runtime implementations, including the
+functions. The remaining 111 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.
@@ -539,6 +540,15 @@ Recompile C++ objects that embed a series-length TA adapter or
 the percentile window uses size-based indices. Regenerate and relink strategy
 modules with the paired engine and code generator. The series-length SMA also
 stores its running sum, before and after the current bar.
+
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 10 for the price bands in #1189. On
+Linux x86_64 with GNU libstdc++, `SymInfo::tick_table` holds the 24-byte
+vectors `thresholds` and `ticks`. This adds 48 bytes to
+`PineExecutionAdapter` (90760 to 90808) through `staged_.syminfo`.
+`PineStrategyHost` grows by 96 bytes (109840 to 109936): 48 in `adapter_`
+and 48 in its `BacktestEngine` base's `syminfo_`. The 4-byte
+`PineStrategyConfig::backtest_fill_limits_assumption` fits in former
+padding in each `config_` and contributes no growth.
 
 | Matrix role | Internal identity |
 | --- | --- |

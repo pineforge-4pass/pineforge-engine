@@ -571,6 +571,15 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         if (std::isfinite(syminfo_.qty_step) && syminfo_.qty_step > 0.0)
             qty_step_ = syminfo_.qty_step;
     }
+    if (!syminfo_.tick_table.empty()) {
+        // The tick the run begins with is the first bar's band when the bars
+        // are known here, else the finest tick: never the last run's.
+        const double begin_tick = args.bars != nullptr && args.n > 0
+            ? syminfo_.tick_table.tick_at(tick_band_reference_price(args.bars[0]))
+            : syminfo_.tick_table.finest_tick();
+        syminfo_.mintick = begin_tick;
+        syminfo_mintick_ = begin_tick;
+    }
     if (args.inputs) inputs_ = *args.inputs;
     if (args.is_stream && native_security_feed_enabled()) {
         throw coded<std::runtime_error>(
@@ -727,6 +736,14 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
 }
 
 void source::PineStrategyHost::on_native_run_begin() {
+    // The projected run has one price grid, the table's finest tick
+    // (PineExecutionAdapter::project), so every band's tick must be a whole
+    // multiple of it; throwing here lets begin_ready latch status 1 before any bar.
+    if (!syminfo_.tick_table.empty() && !syminfo_.tick_table.on_finest_grid()) {
+        throw coded<std::runtime_error>(
+            RunFailureCode::symbol_metadata_rejected, {{"field", "price_tick_table"}},
+            "price tick table: every tick must be a whole multiple of the smallest one");
+    }
     NativeExecutionConsumer::bound(*this).provision_run_command_scratch(
         NativeExecutionConsumer::CommandScratchBinding::Trade,
         trade_scratch_order(), trade_scratch_);
@@ -924,6 +941,9 @@ void source::PineStrategyHost::on_native_tick(
 void source::PineStrategyHost::on_native_bar_open(
         const Bar& bar, const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
+    // A price-banded tick table stages this bar's tick before anything reads
+    // it; with no table this is one branch.
+    stage_tick_band(bar);
     // Foreign sites, after the input's deliveries and before the bar's
     // calc_on_order_fills checkpoint (PineScheduler::bar_open), so every
     // calculation of the bar reads the same values: on a calendar chart the
@@ -1431,6 +1451,27 @@ double source::PineStrategyHost::script_mark_price(double price) const {
     // On the grid up to the quotient's own rounding: the close itself.
     if (std::abs(ticks - nearest) <= 1e-9 * std::max(1.0, std::abs(ticks))) return price;
     return nearest * tick;
+}
+
+// The ONE reference price of a price-banded tick table (issue #1189): the
+// price whose band gives a chart bar its syminfo.mintick and the tick of its
+// tick-denominated offsets. It is the chart bar's open: the first price of the
+// bar, the one its market orders fill at, and known at the bar's first
+// callback in a batch run and in a stream alike. Change the choice here and
+// nowhere else.
+double source::PineStrategyHost::tick_band_reference_price(const Bar& bar) noexcept {
+    return bar.open;
+}
+
+void source::PineStrategyHost::stage_tick_band(const Bar& bar) {
+    if (syminfo_.tick_table.empty()) return;
+    const double tick = syminfo_.tick_table.tick_at(tick_band_reference_price(bar));
+    if (!(tick > 0.0) || tick == syminfo_mintick_) return;
+    // The band moved: the one tick follows it, in the host and in the copy
+    // the adapter's tick arithmetic reads.
+    syminfo_.mintick = tick;
+    syminfo_mintick_ = tick;
+    adapter_.set_staged_configuration(staged_configuration());
 }
 
 void source::PineStrategyHost::freeze_script_position_view() {

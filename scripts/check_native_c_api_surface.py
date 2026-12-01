@@ -45,7 +45,7 @@ record carries every C++ fact, and ENUM_TWINS starts from the C side. Each
 C_V1_EXCLUSIONS row names one capability the C surface lacks: the C++
 declaration that must still exist, and the C spellings that must stay absent
 from a C record or from every C declaration. A pattern ends in `\w*`, so a
-suffixed or prefixed spelling (`strategy_..._entry_comment_v1`,
+suffixed or prefixed spelling (`strategy_closed_trade_get_v1`,
 `request_origin`) closes the gap as visibly as the plain one. The boundary
 table of docs/pages/native-engine.md cites every row exactly once, and cites no
 row this checker does not have.
@@ -204,9 +204,6 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
         ("pf_native_applied_v1", r"\b\w*(?:origin|label|comment|definition|first_trade"
                                  r"|trade_count|allowance|scope|cursor)\w*"),
         ("@declarations", r"\bpf_native_applied_(?!v1\b)\w+"))),
-    "closed_entry_comment": ("engine.hpp", "std::string entry_comment;", (
-        ("@declarations", r"\bstrategy_\w*entry_comment\w*"),
-        ("pf_trade_s", r"\b\w*comment\w*"))),
     "closed_rows_in_place": ("engine.hpp", "Trade closed_trade(std::size_t i) const", (
         ("@declarations", r"\bstrategy_(?:native_)?(?:closed_trade_count|closed_trade_get"
                           r"|closed_trade_row|report_trade)\w*"),)),

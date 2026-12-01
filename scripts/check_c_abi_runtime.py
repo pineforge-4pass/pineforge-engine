@@ -42,6 +42,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_syminfo_type",
     "strategy_set_syminfo_string",
     "strategy_set_syminfo_mintick",
+    "strategy_set_syminfo_tick_table",
     "strategy_set_syminfo_pointvalue",
     "strategy_set_syminfo_metadata",
     "strategy_set_account_currency_fx_series",
@@ -79,6 +80,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_position_avg_price",
     "strategy_position_cycle_seq",
     "strategy_closed_trade_entry_id",
+    "strategy_closed_trade_entry_comment",
     "strategy_closed_trade_exit_id",
     "strategy_closed_trade_exit_comment",
     "strategy_closed_trade_close_cause",
@@ -167,9 +169,13 @@ RUNTIME_HEADERS = (
 # and c_abi.cpp implements strategy_set_scratch_live_order_ids_limit_v1.
 # expectation corrected: 128 -> 129 and 108 -> 109, because the C ABI adds
 # pf_ta_lookback_limit_set_checked.
-EXPECTED_PUBLIC_DECLARATIONS = 129
-# c_abi.cpp implements 109 of those declarations; twenty remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 109
+# expectation corrected: 129 -> 130 and 109 -> 110, because pineforge.h
+# declares and c_abi.cpp implements strategy_set_syminfo_tick_table (#1189).
+# expectation corrected: 130 -> 131 and 110 -> 111, because pineforge.h
+# declares and c_abi.cpp implements strategy_closed_trade_entry_comment (#1207).
+EXPECTED_PUBLIC_DECLARATIONS = 131
+# c_abi.cpp implements 111 of those declarations; twenty remain generated.
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 111
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

@@ -3017,7 +3017,7 @@ bool NativeExecutionConsumer::projection_ok(const BacktestEngine& engine) const 
         return false;
     }
 
-    if (engine.syminfo_.mintick != spec->price_tick) return false;
+    if (engine.syminfo_.mintick != spec->price_tick && engine.syminfo_.tick_table.empty()) return false;
     if (engine.commission_type_ != fee_to_commission(spec->fee_kind)) return false;
     if (engine.commission_value_ != spec->fee_value) return false;
     // The ten strings, in the order they have always been compared.
