@@ -340,7 +340,12 @@ ceilings:
   # its slot member named tz, so U1184 stays one group: its two cache sites
   # move from tz_offset_ms to session_wall_minute_ms, and the partition's
   # `p.tz` assignment (src/timeframe.cpp:857) stays indexed. No group is added.
-  unreviewed: 1491
+  # expectation corrected: 1491 -> 1493, because #1192's two function-local
+  # statics add two unreviewed groups in src/source/pine_security_eval.cpp,
+  # the key strings chart_only_key (U1983) and range_start_key (U1984). Each is
+  # built once from a string literal and never changed. No fixed input is
+  # declared for them, so neither is bounded in the gate's sense; both stay OPEN.
+  unreviewed: 1493
   pending-flat-memory: 179
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
