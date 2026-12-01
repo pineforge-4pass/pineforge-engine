@@ -42,6 +42,13 @@ Bar bar(std::int64_t timestamp, double open, double high, double low, double clo
 class MarginHost : public source::PineStrategyHost {
 public:
     Trade row(int index) const { return get_trade(index); }
+    double trade_size(int i) const {
+        const Trade trade = get_trade(i);
+        const double signed_size = closed_trade_size(i);
+        CHECK(trade.qty >= 0.0);
+        CHECK(signed_size == (trade.is_long ? trade.qty : -trade.qty));
+        return trade.is_long ? signed_size : -signed_size;
+    }
     double position() const { return physical_position().signed_units; }
     double average() const { return physical_position().average_price; }
     double liquidation_price() const { return margin_liquidation_price(); }
@@ -129,7 +136,7 @@ void test_short_adverse_path() {
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).entry_price, 100.0));
     CHECK(near(host.row(0).exit_price, 105.0));
-    CHECK(near(host.row(0).qty, 3.80952381, 1e-4));
+    CHECK(near(host.trade_size(0), 3.80952381, 1e-4));
     CHECK(host.row(0).entry_time == 1000);
     CHECK(host.row(0).exit_time == 2000);
     CHECK(host.position() < 0.0);
@@ -188,10 +195,10 @@ void test_grid_floor_before_four_x() {
     CHECK(host.last_error().empty());
     CHECK(host.trade_count() >= 2);
     CHECK(host.row(0).exit_comment == "Margin call");
-    CHECK(near(host.row(0).qty, 2.0));
+    CHECK(near(host.trade_size(0), 2.0));
     CHECK(near(host.row(0).exit_price, 105.0));
     CHECK(host.row(1).exit_comment == "Margin call");
-    CHECK(near(host.row(1).qty, 8.0));
+    CHECK(near(host.trade_size(1), 8.0));
     CHECK(near(host.row(1).exit_price, 130.0));
     CHECK(near(host.position(), 0.0));
 }
@@ -210,7 +217,7 @@ void test_leveraged_long_adverse_low() {
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).entry_price, 100.0));
     CHECK(near(host.row(0).exit_price, 95.0));
-    CHECK(near(host.row(0).qty, 4.2105263157894735, 1e-6));
+    CHECK(near(host.trade_size(0), 4.2105263157894735, 1e-6));
     CHECK(near(host.position(), 15.789473684210526, 1e-6));
     CHECK(host.liquidation_price() < 100.0);
 }
@@ -233,7 +240,7 @@ void test_stream_tick_margin_checkpoint() {
     CHECK(host.row(0).exit_id == "__margin_call__");
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).exit_price, 105.0));
-    CHECK(near(host.row(0).qty, 3.80952381, 1e-4));
+    CHECK(near(host.trade_size(0), 3.80952381, 1e-4));
     CHECK(host.position() < 0.0);
     CHECK(host.stream_end(false));
 }
