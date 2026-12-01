@@ -23,12 +23,12 @@ docker/pf_bars.py:28; the ctypes mirror is `BarC` docker/run_json.py:2435.
 
 | Field order | C field / type | Width (bytes) | Offset within record (bytes) | C declaration |
 |---|---|---:|---:|---|
-| 1 | `open`, `double` | 8 | 0 | `open` include/pineforge/pineforge.h:141 |
-| 2 | `high`, `double` | 8 | 8 | `high` include/pineforge/pineforge.h:142 |
-| 3 | `low`, `double` | 8 | 16 | `low` include/pineforge/pineforge.h:143 |
-| 4 | `close`, `double` | 8 | 24 | `close` include/pineforge/pineforge.h:144 |
-| 5 | `volume`, `double` | 8 | 32 | `volume` include/pineforge/pineforge.h:145 |
-| 6 | `timestamp`, `int64_t`, bar open Unix milliseconds | 8 | 40 | `timestamp` include/pineforge/pineforge.h:146 |
+| 1 | `open`, `double` | 8 | 0 | `open` include/pineforge/pineforge.h:144 |
+| 2 | `high`, `double` | 8 | 8 | `high` include/pineforge/pineforge.h:145 |
+| 3 | `low`, `double` | 8 | 16 | `low` include/pineforge/pineforge.h:146 |
+| 4 | `close`, `double` | 8 | 24 | `close` include/pineforge/pineforge.h:147 |
+| 5 | `volume`, `double` | 8 | 32 | `volume` include/pineforge/pineforge.h:148 |
+| 6 | `timestamp`, `int64_t`, bar open Unix milliseconds | 8 | 40 | `timestamp` include/pineforge/pineforge.h:149 |
 
 There is no on-disk padding: record `i` starts at byte `48*i`, and every
 field boundary is a multiple of 8 (`BAR_RECORD` docker/pf_bars.py:28).
@@ -408,8 +408,8 @@ selected-window `.bin` reader lands.
 | Always emits `capabilities.selected_window_bars_bin_version = 0`, including when the borrowed runtime export is absent. | `selected_window_bars_bin_version` docker/run_json.py:5172; `selected_window_bars_bin_version` tests/test_run_json_bin.py:462 |
 
 Version/info surfaces are separate: the C API exposes `pf_version_get`
-include/pineforge/pineforge.h:1984 and `pf_version_string`
-include/pineforge/pineforge.h:1998. The runner's `engine_version`
+include/pineforge/pineforge.h:1994 and `pf_version_string`
+include/pineforge/pineforge.h:2008. The runner's `engine_version`
 docker/run_json.py:2594 collects `version_string`, `major`, `minor`, `patch`,
 `commit_sha`; none of those fields is the binary-input feature indicator
 (`eng` docker/run_json.py:2597; `eng` docker/run_json.py:2608).
