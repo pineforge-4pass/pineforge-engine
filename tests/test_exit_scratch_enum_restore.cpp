@@ -71,7 +71,7 @@ struct Record {
         original.resize(static_cast<std::size_t>(row.value_bytes));
         same("read frozen payload", status_name(store.read(handle, pd::ScratchField::value, 0,
              {original.data(), original.size()})), "ok");
-        check_word("frozen schema", 0, 3);
+        check_word("frozen schema", 0, 4);
     }
     void check_word(const std::string& row, std::size_t offset, std::uint64_t expected) const {
         std::uint64_t actual = 0;
@@ -253,19 +253,19 @@ int run() {
     placed.replace("empty placement", {});
     check.refuses("empty placement", Status::corrupt, [&] { (void)read.placement(placed.handle); });
 
-    const Record schema_v3(store, versions.pending(1, r, p, "schema-v3"));
-    schema_v3.check_word("schema 3", 0, 3);
+    const Record schema_v4(store, versions.pending(1, r, p, "schema-v4"));
+    schema_v4.check_word("schema 4", 0, 4);
     no::Request restored_request;
     source::PlacementSnapshot restored_placement;
     std::string restored_key;
-    read.pending(schema_v3.handle, restored_request, restored_placement, restored_key);
-    same("schema 3 key", restored_key, "schema-v3");
-    same("schema 3 request", restored_request.label, r.label);
-    same("schema 3 placement", restored_placement.source_id, p.source_id);
-    Bytes schema_v2 = schema_v3.original;
+    read.pending(schema_v4.handle, restored_request, restored_placement, restored_key);
+    same("schema 4 key", restored_key, "schema-v4");
+    same("schema 4 request", restored_request.label, r.label);
+    same("schema 4 placement", restored_placement.source_id, p.source_id);
+    Bytes schema_v2 = schema_v4.original;
     const auto v2_word = le64(2);
     std::copy(v2_word.begin(), v2_word.end(), schema_v2.begin());
-    schema_v3.replace("payload.schema=2", schema_v2);
+    schema_v4.replace("payload.schema=2", schema_v2);
     no::Request untouched_request = reduce;
     source::PlacementSnapshot untouched_placement;
     untouched_placement.family = source::PineOrderFamily::Entry;
@@ -273,7 +273,7 @@ int run() {
     std::string untouched_key = "untouched-key";
     const int before_schema_v2 = check.failures;
     check.refuses("payload.schema=2", Status::corrupt, [&] {
-        read.pending(schema_v3.handle, untouched_request, untouched_placement, untouched_key);
+        read.pending(schema_v4.handle, untouched_request, untouched_placement, untouched_key);
     });
     if (check.failures == before_schema_v2) {
         same("payload.schema=2 request label untouched", untouched_request.label, reduce.label);
