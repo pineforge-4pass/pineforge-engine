@@ -25,7 +25,7 @@ class ReplayNativeStrategy : public pineforge::NativeStrategyHost {
         const auto st = native_state();
         lifecycle_mode_ =
             (st.spec != nullptr &&
-             st.spec->identity.session_key.rfind("replay-oe-lifecycle-", 0) == 0);
+             st.spec->identity.session_key.string().rfind("replay-oe-lifecycle-", 0) == 0);
     }
 
     void on_native_applied(const no::ExecutionAppliedEvent& ev,
