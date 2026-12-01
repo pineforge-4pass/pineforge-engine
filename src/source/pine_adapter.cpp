@@ -450,6 +450,18 @@ double directional_tick(double value, double tick, bool upward,
     return (upward ? std::ceil(scaled - 1e-9) : std::floor(scaled + 1e-9)) * tick;
 }
 
+// Where both a tick distance and a price level name the same exit leg, keep
+// whichever level the price reaches first from the entry:
+// - take-profit (is_stop == false): min for long, max for short;
+// - stop-loss   (is_stop == true):  max for long, min for short.
+// When only one operand is finite, std::fmin / std::fmax returns that one.
+double nearer_exit_level(double tick_level, double priced_level,
+                         bool is_long, bool is_stop) noexcept {
+    const bool take_lower = is_long ? !is_stop : is_stop;
+    return take_lower ? std::fmin(tick_level, priced_level)
+                      : std::fmax(tick_level, priced_level);
+}
+
 // ab9714be engine.hpp:1160-1180 and pine_policy_members.cpp:45-53:
 // round the raw bar print before applying the side's slippage.
 double source_bar_fill_price(double raw, double tick, int slippage, bool is_buy) {
@@ -3018,6 +3030,70 @@ void PineExecutionAdapter::reset_for_run() {
     refresh_pending_view();
 }
 
+namespace {
+std::uint8_t& non_entry_penetration_warn_mask() noexcept {
+    thread_local std::uint8_t mask = 0u;
+    return mask;
+}
+
+void warn_non_entry_limit_ignores_penetration(int n_ticks, PineOrderFamily family) noexcept {
+    const char* kind = nullptr;
+    std::uint8_t bit = 0u;
+    switch (family) {
+    case PineOrderFamily::ExitLimit:
+        kind = "strategy.exit limit";
+        bit = 1u;
+        break;
+    case PineOrderFamily::Order:
+        kind = "strategy.order limit";
+        bit = 2u;
+        break;
+    case PineOrderFamily::ExitTrail:
+        kind = "strategy.exit trail one-shot limit";
+        bit = 4u;
+        break;
+    case PineOrderFamily::Entry:
+        kind = "off-grid strategy.entry limit";
+        bit = 8u;
+        break;
+    default:
+        return;
+    }
+    auto& mask = non_entry_penetration_warn_mask();
+    if ((mask & bit) != 0u) return;
+    mask = static_cast<std::uint8_t>(mask | bit);
+    std::fprintf(stderr,
+                 "pineforge: warning: backtest_fill_limits_assumption=%d ignored for %s (using touch fill)\n",
+                 n_ticks, kind);
+}
+
+enum class PenetrationIgnoredPath : std::uint8_t {
+    Intrabar = 16u,
+    StopLimit = 32u,
+};
+
+void warn_penetration_not_applied_on_path(int n_ticks, PenetrationIgnoredPath path) noexcept {
+    const std::uint8_t bit = static_cast<std::uint8_t>(path);
+    const char* path_name = nullptr;
+    switch (path) {
+    case PenetrationIgnoredPath::Intrabar:
+        path_name = "intrabar";
+        break;
+    case PenetrationIgnoredPath::StopLimit:
+        path_name = "stop-limit";
+        break;
+    default:
+        return;
+    }
+    auto& mask = non_entry_penetration_warn_mask();
+    if ((mask & bit) != 0u) return;
+    mask = static_cast<std::uint8_t>(mask | bit);
+    std::fprintf(stderr,
+                 "pineforge: warning: backtest_fill_limits_assumption=%d is not applied on the %s path (using touch fill)\n",
+                 n_ticks, path_name);
+}
+} // namespace
+
 // The configuration's conjuncts of the margin and admission scopes, formed
 // once per configuration rather than at every ask: each scope function
 // answers false whenever its flag is false, and reads the rest of its scope
@@ -3046,8 +3122,15 @@ PineExecutionAdapter::refresh_configuration_scopes(const PineStrategyConfig& con
 }
 
 void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) noexcept {
-    refresh_configuration_scopes(config);
-    config_ = config;
+    PineStrategyConfig normalized = config;
+    if (normalized.backtest_fill_limits_assumption < 0) {
+        std::fprintf(stderr,
+                     "pineforge: warning: backtest_fill_limits_assumption=%d clamped to 0\n",
+                     normalized.backtest_fill_limits_assumption);
+        normalized.backtest_fill_limits_assumption = 0;
+    }
+    refresh_configuration_scopes(normalized);
+    config_ = normalized;
 }
 void PineExecutionAdapter::set_staged_configuration(const StagedConfiguration& staged) {
     staged_ = staged;
@@ -3064,6 +3147,7 @@ void PineExecutionAdapter::set_staged_configuration(const StagedConfiguration& s
 void PineExecutionAdapter::set_begin_mode(bool is_stream, bool bar_magnifier) noexcept {
     stream_mode_ = is_stream;
     bar_magnifier_ = bar_magnifier;
+    non_entry_penetration_warn_mask() = 0u;
 }
 
 const char* instrument_feed_field_name(NativeRunSpecField field) noexcept {
@@ -3246,6 +3330,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.account_fx = staged.account_fx;
     spec.price_tick = staged.syminfo.mintick;
     spec.slippage_ticks = config.slippage < 0 ? 0U : static_cast<std::uint32_t>(config.slippage);
+    spec.limit_fill_penetration_ticks = config.backtest_fill_limits_assumption < 0
+        ? 0U : static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
     spec.fee_kind = fee_kind_for(config.commission_type);
     spec.fee_value = config.commission_value;
     spec.quantity_grid = staged.quantity_grid;
@@ -5083,6 +5169,55 @@ bool opening_percent_limit(const PlacementSnapshot& row) noexcept {
 std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_replace(
         native_order::Request request, PlacementSnapshot snapshot, bool opening,
         const SourceId& replacement_key) {
+    // Only resting pure on-grid entry limits have measured penetration
+    // behaviour. Exits, strategy.order limits, COOF newborn limits, off-grid
+    // entry limits and internal touch limits keep today's k = 0 touch semantics
+    // at every N via ignore_penetration (keeping fill_through and limit price
+    // protection unchanged).
+    if (config_.backtest_fill_limits_assumption > 0) {
+        if (auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
+            const bool on_grid_limit = !finite_positive(staged_.syminfo.mintick)
+                || source_bar_fill_tick(snapshot.exit_levels.limit, staged_.syminfo.mintick)
+                       == snapshot.exit_levels.limit;
+            const bool entry_limit = snapshot.family == PineOrderFamily::Entry
+                && finite_positive(snapshot.exit_levels.limit)
+                && !finite_positive(snapshot.exit_levels.stop)
+                && !finite_positive(snapshot.forced_execution_price)
+                && on_grid_limit;
+            const bool off_grid_entry_limit = snapshot.family == PineOrderFamily::Entry
+                && finite_positive(snapshot.exit_levels.limit)
+                && !finite_positive(snapshot.exit_levels.stop)
+                && !finite_positive(snapshot.forced_execution_price)
+                && !on_grid_limit;
+            if (!entry_limit) {
+                limit->ignore_penetration = true;
+                if (off_grid_entry_limit
+                    || (!finite_positive(snapshot.forced_execution_price)
+                        && snapshot.family != PineOrderFamily::Entry
+                        && (snapshot.family != PineOrderFamily::Order
+                            || finite_positive(snapshot.exit_levels.limit)))) {
+                    warn_non_entry_limit_ignores_penetration(
+                        config_.backtest_fill_limits_assumption, snapshot.family);
+                }
+            } else if (bar_magnifier_) {
+                warn_penetration_not_applied_on_path(
+                    config_.backtest_fill_limits_assumption,
+                    PenetrationIgnoredPath::Intrabar);
+            }
+        } else if (std::holds_alternative<native_order::StopLimit>(request.trigger)) {
+            const bool stop_limit_order =
+                (snapshot.family == PineOrderFamily::Entry
+                 || snapshot.family == PineOrderFamily::Order)
+                && finite_positive(snapshot.exit_levels.limit)
+                && finite_positive(snapshot.exit_levels.stop)
+                && !finite_positive(snapshot.forced_execution_price);
+            if (stop_limit_order) {
+                warn_penetration_not_applied_on_path(
+                    config_.backtest_fill_limits_assumption,
+                    PenetrationIgnoredPath::StopLimit);
+            }
+        }
+    }
     // The accepted opening appends its cohort below. Hold the complete node
     // ticket before any host submit/replace or source placement/origin write.
     if (opening) cohorts_by_id_.require_insert(snapshot.source_id);
@@ -5715,9 +5850,10 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                 const auto& mine = armed->request.trigger;
                 if (mine.index() != request.trigger.index()) return false;
                 if (const auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
+                    const auto& anchored = std::get<native_order::Limit>(mine);
                     return same_double_bits(limit->price, armed->installed_level)
-                        && limit->fill_through
-                            == std::get<native_order::Limit>(mine).fill_through;
+                        && limit->fill_through == anchored.fill_through
+                        && limit->ignore_penetration == anchored.ignore_penetration;
                 }
                 if (const auto* stop = std::get_if<native_order::Stop>(&request.trigger))
                     return same_double_bits(stop->price, armed->installed_level);
@@ -9099,6 +9235,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // entry limit, explicit-qty included, is tested against the
         // tick-quantized bar, so an off-grid level triggers on the half-up
         // rounded print (synthetic NYSE:F limits 25.045 / 26.045 / 27.00).
+        // Keep this adapter-computed half-tick threshold at every N so the
+        // adapter (not the generic kernel) applies Pine's tick convention when
+        // mapping backtest_fill_limits_assumption onto kernel penetration
+        // (checked admission runs at every N; off-grid levels opt out via
+        // ignore_penetration in submit_or_replace).
         native_limit = source_trigger_threshold(
             limit_price, staged_.syminfo.mintick, is_long, true, value_field::entry_limit_price);
     } else if (finite_positive(stop_price) && !finite_positive(limit_price)
@@ -12659,7 +12800,8 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         double limit_price, double stop_price, double trail_points,
         double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
-        double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence) {
+        double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
+        bool prearm_rearm) {
     const double requested_qty_percent = qty_percent;
     const double requested_qty = qty;
     // The one opening this call places an order for, when it is made at that
@@ -12955,6 +13097,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     const double tick = staged_.syminfo.mintick;
     bool parent_long = physical.signed_units > 0.0;
     bool known_parent_level = physical.signed_units != 0.0;
+    bool level_from_staged_parent = false;
     bool waiting_market_entry = false;
     // ab9714be src/source/pine_fills.cpp:4560-4564 (pending_order_level_resolved)
     // and 7208-7229: an exit's relative operands resolve against the LIVE
@@ -13005,6 +13148,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         if (source_market_entry(parent)) waiting_market_entry = true;
         parent_long = parent.is_long;
         known_parent_level = finite_positive(parent.exit_levels.limit);
+        const auto staged_point = detail::callback_point(require_host()); level_from_staged_parent = known_parent_level && (!staged_point || parent.projection_created_bar < 0 || parent.projection_created_bar == projection_bar_index(staged_point->decision));
         if (known_parent_level) entry_price = parent.exit_levels.limit;
     };
     for (const auto& parent : pending_same_bar_commands_)
@@ -13059,19 +13203,31 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     }
     if (known_parent_level && finite_positive(entry_price) && finite_positive(tick)) {
         const bool long_side = physical.signed_units != 0.0 ? physical.signed_units > 0.0 : parent_long;
-        if (!finite_positive(limit_price) && finite_positive(profit_ticks)) {
-            limit_price = entry_price + (long_side ? 1.0 : -1.0) * profit_ticks * tick;
-            if (!std::isfinite(limit_price)) {
+        // Keep the nearer of the tick distance and the price level for an exit
+        // resolved against an open position or a market entry's prearm re-arm;
+        // a staged-level or same-side re-arm keeps the price when both are given.
+        const bool nearer_open_position = !prearm_rearm && !level_from_staged_parent;
+        if (!materializing_relative_ && finite_positive(profit_ticks)
+            && (nearer_open_position || !finite_positive(limit_price))) {
+            const double tick_limit = entry_price + (long_side ? 1.0 : -1.0) * profit_ticks * tick;
+            if (!std::isfinite(tick_limit)) {
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             }
+            limit_price = finite_positive(limit_price)
+                ? nearer_exit_level(tick_limit, limit_price, long_side, false)
+                : tick_limit;
         }
-        if (!finite_positive(stop_price) && finite_positive(loss_ticks)) {
-            stop_price = entry_price - (long_side ? 1.0 : -1.0) * loss_ticks * tick;
-            if (!std::isfinite(stop_price)) {
+        if (!materializing_relative_ && finite_positive(loss_ticks)
+            && (nearer_open_position || !finite_positive(stop_price))) {
+            const double tick_stop = entry_price - (long_side ? 1.0 : -1.0) * loss_ticks * tick;
+            if (!std::isfinite(tick_stop)) {
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             }
+            stop_price = finite_positive(stop_price)
+                ? nearer_exit_level(tick_stop, stop_price, long_side, true)
+                : tick_stop;
         }
         if (std::isfinite(source_trail_points)) {
             const double trail_ticks = source_trail_points_ticks(
@@ -16355,11 +16511,11 @@ PineExecutionAdapter::materialize_relative_exits(
         // keep the level reached first from the entry.
         if (market_fill && value.has_priced_limit) {
             const double price = standing_exit_price(value, PineOrderFamily::ExitLimit);
-            limit = opening.is_long ? std::fmin(limit, price) : std::fmax(limit, price);
+            limit = nearer_exit_level(limit, price, opening.is_long, false);
         }
         if (market_fill && value.has_priced_stop) {
             const double price = standing_exit_price(value, PineOrderFamily::ExitStop);
-            stop = opening.is_long ? std::fmax(stop, price) : std::fmin(stop, price);
+            stop = nearer_exit_level(stop, price, opening.is_long, true);
         }
         // An omitted trail_offset is a one-shot activation leg in Pine.  Do
         // not synthesize a trailing distance from trail_points here; an
@@ -16486,7 +16642,9 @@ PineExecutionAdapter::relative_leg_shapes(const PendingRelativeExit& value,
     std::vector<RelativeLegShape> shapes;
     const double side = parent_long ? 1.0 : -1.0;
     if (finite_positive(value.profit_ticks)) {
-        shapes.push_back({PineOrderFamily::ExitLimit, native_order::Limit{0.0},
+        shapes.push_back({PineOrderFamily::ExitLimit,
+                          native_order::Limit{0.0, false,
+                                              config_.backtest_fill_limits_assumption > 0},
                           side * value.profit_ticks, value.profit_ticks});
     }
     if (finite_positive(value.loss_ticks)) {
@@ -16507,9 +16665,13 @@ PineExecutionAdapter::relative_leg_shapes(const PendingRelativeExit& value,
                               side * trail_ticks, trail_ticks});
         } else if (trail_ticks >= 1.0 && (has_offset || !std::isfinite(value.trail_offset))) {
             // Omitted or explicit-zero offset: the one-shot activation touch,
-            // a fill-through limit when the zero shape slips.
+            // a fill-through limit only when the zero shape slips; at N > 0
+            // ignore_penetration keeps touch fills without lifting price protection.
             shapes.push_back({PineOrderFamily::ExitTrail,
-                              native_order::Limit{0.0, has_offset && config_.slippage > 0},
+                              native_order::Limit{
+                                  0.0,
+                                  has_offset && config_.slippage > 0,
+                                  config_.backtest_fill_limits_assumption > 0},
                               side * trail_ticks, trail_ticks});
         }
     }
@@ -16627,6 +16789,11 @@ void PineExecutionAdapter::anchor_relative_exits() {
                 const auto result = require_host().submit(leg.request);
                 if (result.status != native_order::SubmitStatus::Accepted || !result.handle)
                     continue;
+                if (config_.backtest_fill_limits_assumption > 0
+                    && std::holds_alternative<native_order::Limit>(leg.request.trigger)) {
+                    warn_non_entry_limit_ignores_penetration(
+                        config_.backtest_fill_limits_assumption, shape.family);
+                }
                 leg.handle = *result.handle;
                 anchored_relative_legs_.push_back(std::move(leg));
                 ++anchored_relative_stats_.anchored;
@@ -18163,6 +18330,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         result.resolved_price = source_forced_fill(source.forced_execution_price);
     } else if (const auto* touch = std::get_if<native_order::Limit>(&trigger);
                touch && touch->fill_through && trail_limit_one_shot
+               && explicit_zero_trail && config_.slippage > 0
                && std::isfinite(result.resolved_price)) {
         // ab9714be pine_policy_members.cpp:45-53 (apply_slippage): the
         // zero-offset one-shot trail's source print moves slippage ticks
@@ -28531,16 +28699,18 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     && (long_position ? event.resolved_price >= rearm->exit_levels.limit
                                       : event.resolved_price <= rearm->exit_levels.limit)
                     && event.resolved_price != rearm->exit_levels.limit;
-                exit(rearm->source_id, rearm->from_entry,
-                     limit_wrong_side ? kNaN : rearm->exit_levels.limit,
-                     stop_wrong_side ? kNaN : rearm->exit_levels.stop,
-                     rearm->exit_levels.trail_points,
-                     rearm->exit_levels.trail_offset,
-                     rearm->exit_levels.trail_price,
-                     rearm->qty_percent, rearm->comment,
-                     rearm->requested_qty, rearm->oca_name,
-                     rearm->exit_levels.profit_ticks,
-                     rearm->exit_levels.loss_ticks);
+                exit_with_reservation_sequence(
+                    rearm->source_id, rearm->from_entry,
+                    limit_wrong_side ? kNaN : rearm->exit_levels.limit,
+                    stop_wrong_side ? kNaN : rearm->exit_levels.stop,
+                    rearm->exit_levels.trail_points,
+                    rearm->exit_levels.trail_offset,
+                    rearm->exit_levels.trail_price,
+                    rearm->qty_percent, rearm->comment,
+                    rearm->requested_qty, rearm->oca_name,
+                    rearm->exit_levels.profit_ticks,
+                    rearm->exit_levels.loss_ticks,
+                    0, /*prearm_rearm=*/!source_market_entry(*placement_snapshot) || rearm->projection_position_side == static_cast<std::int32_t>(long_position ? PositionSide::LONG : PositionSide::SHORT));
             }
         }
         if (event.closed_units > 0.0 && event.opened_units > 0.0

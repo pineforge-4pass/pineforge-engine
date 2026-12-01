@@ -86,7 +86,7 @@ VALUE(Sized, x.side, x.basis, x.time, x.price, x.grid_policy, x.reserve_percent_
 VALUE(ExplicitUnits, x.units)
 VALUE(ScopeFraction, x.fraction, x.claim, x.basis)
 VALUE(Reduce, x.size)
-VALUE(Limit, x.price, x.fill_through)
+VALUE(Limit, x.price, x.fill_through, x.ignore_penetration)
 VALUE(Stop, x.price)
 VALUE(StopLimit, x.stop, x.limit)
 VALUE(TrailTicks, x.ticks)
