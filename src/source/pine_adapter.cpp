@@ -4060,9 +4060,14 @@ native_order::Trigger PineExecutionAdapter::trigger_for(double limit_price,
 native_order::Group PineExecutionAdapter::group_for(const std::string& name, int type,
                                                      std::int64_t cohort) const {
     if (name.empty() || type == 0) return native_order::NoGroup{};
-    const auto group = fnv_string(name);
-    return native_order::Member{group == 0 ? 1 : group, cohort,
-        type == 1 ? native_order::GroupEffect::Cancel : native_order::GroupEffect::Reduce};
+    // Key an OCA group by both its name and its effect type (cancel vs reduce)
+    // so orders sharing oca_name with distinct oca_type values stay independent (#1182).
+    const auto effect = type == 1
+        ? native_order::GroupEffect::Cancel
+        : native_order::GroupEffect::Reduce;
+    const char type_tag[2] = {'\0', type == 1 ? '\x01' : '\x02'};
+    const auto group = fnv_append(fnv_string(name), type_tag, sizeof(type_tag));
+    return native_order::Member{group == 0 ? 1 : group, cohort, effect};
 }
 
 void PineExecutionAdapter::remember(const native_order::RequestHandle& handle,
@@ -32746,14 +32751,16 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
                                    adapter_.staged_.quantity_grid);
     }
     auto sizing = adapter_.sizing_snapshot();
-    sizing.price = fill_price;
     if (!std::isfinite(fill_price) || fill_price == 0.0) return 0.0;
+    const double rounded_price =
+        nearest_tick(std::abs(fill_price), adapter_.staged_.syminfo.mintick);
+    if (!finite_positive(rounded_price)) return 0.0;
+    sizing.price = rounded_price;
     if (fill_price > 0.0) return adapter_.default_sizing_units(sizing);
-    sizing.price = -fill_price;
     const auto sized = adapter_.default_sizing_shape(sizing);
     if (!sized) return 0.0;
     const auto units = native_sized_units(
-        *sized, -fill_price, sizing.equity, sizing.fx);
+        *sized, rounded_price, sizing.equity, sizing.fx);
     // The core computes the positive-magnitude quotient once; apply the source
     // lot floor before restoring the negative hypothetical price's sign.
     return units ? -adapter_.default_sizing_lot_floor(*units) : 0.0;

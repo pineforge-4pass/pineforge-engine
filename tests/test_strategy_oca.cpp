@@ -502,6 +502,170 @@ static void test_strategy_exit_two_brackets_independent_oca_groups() {
     CHECK(seen_b);
 }
 
+namespace {
+
+// Probe for two orders sharing one oca_name with distinct oca_type values (#1182).
+class MixedOcaTypeProbe : public pineforge::source::PineStrategyHost {
+public:
+    struct OrderSpec {
+        std::string id;
+        bool is_long;
+        double qty;
+        double limit_price;
+        std::string oca_name;
+        int oca_type;
+    };
+    struct PendingSnap { std::string id; double qty; };
+    struct TradeSnap {
+        std::string entry_id;
+        bool is_long;
+        double qty;
+        double entry_price;
+    };
+
+    bool use_strategy_order = false;
+    std::vector<OrderSpec> orders;
+    std::vector<std::vector<PendingSnap>> pending_per_bar;
+    double position_after_bar3 = 0.0;
+    std::vector<TradeSnap> closed_trades;
+
+    MixedOcaTypeProbe() {
+        initial_capital_ = 100'000.0;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1.0;
+        slippage_ = 0;
+        commission_value_ = 0.0;
+        pyramiding_ = 4;
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        (void)bar;
+        if (bar_index_ == 1) {
+            const double nan_val = std::numeric_limits<double>::quiet_NaN();
+            for (const auto& o : orders) {
+                if (use_strategy_order) {
+                    strategy_order(o.id, o.is_long, o.qty, o.limit_price,
+                                   nan_val, o.oca_name, o.oca_type);
+                } else {
+                    strategy_entry(o.id, o.is_long, o.limit_price, nan_val,
+                                   o.qty, "", o.oca_name, o.oca_type);
+                }
+            }
+        }
+        if (bar_index_ == 3) {
+            position_after_bar3 = live_position_size();
+        }
+        if (bar_index_ == 4) {
+            strategy_close_all();
+        }
+        if (bar_index_ == 5) {
+            for (const auto& t : trades_) {
+                closed_trades.push_back({t.entry_id, t.is_long, t.qty, t.entry_price});
+            }
+        }
+        std::vector<PendingSnap> snap;
+        for (const auto& po : pending_orders_) {
+            snap.push_back({po.id, po.qty});
+        }
+        pending_per_bar.push_back(std::move(snap));
+    }
+
+    const PendingSnap* find(int bar, const std::string& id) const {
+        if (bar < 0 || bar >= static_cast<int>(pending_per_bar.size())) return nullptr;
+        for (const auto& s : pending_per_bar[bar]) {
+            if (s.id == id) return &s;
+        }
+        return nullptr;
+    }
+};
+
+void run_mixed_oca_pair(bool is_long, bool use_strategy_order,
+                        const std::string& first_id, int first_type,
+                        const std::string& second_id, int second_type) {
+    MixedOcaTypeProbe p;
+    p.use_strategy_order = use_strategy_order;
+    const double first_limit = is_long ? 105.0 : 95.0;
+    const double second_limit = is_long ? 90.0 : 110.0;
+    p.orders = {
+        {first_id, is_long, 2.0, first_limit, "G", first_type},
+        {second_id, is_long, 5.0, second_limit, "G", second_type},
+    };
+    Bar bars[6];
+    if (is_long) {
+        bars[0] = {100, 105,  95, 100, 1000,  60'000};
+        bars[1] = {100, 105,  95, 100, 1000, 120'000};
+        bars[2] = {100, 102,  95, 100, 1000, 180'000};
+        bars[3] = { 98,  99,  88,  92, 1000, 240'000};
+        bars[4] = { 95,  96,  94,  95, 1000, 300'000};
+        bars[5] = { 95,  96,  94,  95, 1000, 360'000};
+    } else {
+        bars[0] = {100, 105,  95, 100, 1000,  60'000};
+        bars[1] = {100, 105,  95, 100, 1000, 120'000};
+        bars[2] = {100, 105,  98, 100, 1000, 180'000};
+        bars[3] = {102, 112, 101, 108, 1000, 240'000};
+        bars[4] = {105, 106, 104, 105, 1000, 300'000};
+        bars[5] = {105, 106, 104, 105, 1000, 360'000};
+    }
+    p.run(bars, 6);
+
+    // Bar 2 fills the first order at open 100; the second order must remain
+    // resting at its full quantity 5.
+    CHECK(p.find(2, first_id) == nullptr);
+    const auto* second_bar2 = p.find(2, second_id);
+    CHECK(second_bar2 != nullptr);
+    if (second_bar2) CHECK(near(second_bar2->qty, 5.0));
+
+    // Bar 3 fills the second order at its limit for full quantity 5.
+    CHECK(p.find(3, second_id) == nullptr);
+    CHECK(near(p.position_after_bar3, is_long ? 7.0 : -7.0));
+
+    // Bar 5 closes both entries: 2 closed trades with full quantities 2 and 5.
+    CHECK(p.closed_trades.size() == 2);
+    if (p.closed_trades.size() == 2) {
+        CHECK(p.closed_trades[0].entry_id == first_id);
+        CHECK(p.closed_trades[0].is_long == is_long);
+        CHECK(near(p.closed_trades[0].qty, 2.0));
+        CHECK(near(p.closed_trades[0].entry_price, 100.0));
+        CHECK(p.closed_trades[1].entry_id == second_id);
+        CHECK(p.closed_trades[1].is_long == is_long);
+        CHECK(near(p.closed_trades[1].qty, 5.0));
+        CHECK(near(p.closed_trades[1].entry_price, second_limit));
+    }
+}
+
+}  // namespace
+
+// #1182: an oca.reduce entry sharing oca_name with an oca.cancel entry fills
+// at its full quantity 5 after the cancel entry fills, long mirror.
+static void test_oca_group_keyed_by_name_and_type_entry_long() {
+    std::printf("test_oca_group_keyed_by_name_and_type_entry_long\n");
+    run_mixed_oca_pair(true, false, "C", 1, "R", 2);
+}
+
+// #1182: short mirror of cancel + reduce sharing oca_name.
+static void test_oca_group_keyed_by_name_and_type_entry_short() {
+    std::printf("test_oca_group_keyed_by_name_and_type_entry_short\n");
+    run_mixed_oca_pair(false, false, "C", 1, "R", 2);
+}
+
+// #1182: reverse fill order -- an oca.reduce entry filling first must not
+// reduce an oca.cancel sibling sharing oca_name, long and short.
+static void test_oca_reduce_fill_keeps_cancel_sibling_long_and_short() {
+    std::printf("test_oca_reduce_fill_keeps_cancel_sibling_long_and_short\n");
+    run_mixed_oca_pair(true, false, "R", 2, "C", 1);
+    run_mixed_oca_pair(false, false, "R", 2, "C", 1);
+}
+
+// #1182 controls: an oca.none sibling sharing oca_name with an oca.cancel
+// order already fills for both strategy.entry and strategy.order, long and short.
+static void test_oca_none_sibling_controls_entry_and_order() {
+    std::printf("test_oca_none_sibling_controls_entry_and_order\n");
+    run_mixed_oca_pair(true, false, "C", 1, "N", 0);
+    run_mixed_oca_pair(false, false, "C", 1, "N", 0);
+    run_mixed_oca_pair(true, true, "C", 1, "N", 0);
+    run_mixed_oca_pair(false, true, "C", 1, "N", 0);
+}
+
 int main() {
     test_reduce_two_sibling_partial();
     test_reduce_three_sibling();
@@ -511,6 +675,10 @@ int main() {
     test_cancel_oca_partial_fill_keeps_sibling();
     test_none_unchanged();
     test_strategy_exit_two_brackets_independent_oca_groups();
+    test_oca_group_keyed_by_name_and_type_entry_long();
+    test_oca_group_keyed_by_name_and_type_entry_short();
+    test_oca_reduce_fill_keeps_cancel_sibling_long_and_short();
+    test_oca_none_sibling_controls_entry_and_order();
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
