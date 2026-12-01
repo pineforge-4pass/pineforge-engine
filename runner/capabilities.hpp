@@ -142,7 +142,7 @@ inline void require_close_only_capabilities(const std::string& receipt,
     }
     const auto& assumption = declarations.at("backtest_fill_limits_assumption");
     if (assumption.kind != Json::Kind::Number || assumption.value != "0")
-        refuse("backtest_fill_limits_assumption");
+        refuse("backtest_fill_limits_assumption (backtest-only limit penetration is not proven for the live stream)");
     const auto& currency = declarations.at("currency");
     if (currency.kind != Json::Kind::String || currency.value != "currency.NONE")
         refuse("currency (account FX curve)");

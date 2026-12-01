@@ -27,6 +27,7 @@
 #include <array>
 #include <cerrno>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
@@ -1234,6 +1235,12 @@ void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig&
     guard_native_mutation("configure_pine_strategy");
     admit_strategy_declaration(config);
     config_ = config;
+    if (config_.backtest_fill_limits_assumption < 0) {
+        std::fprintf(stderr,
+                     "pineforge: warning: backtest_fill_limits_assumption=%d clamped to 0\n",
+                     config_.backtest_fill_limits_assumption);
+        config_.backtest_fill_limits_assumption = 0;
+    }
     adapter_.set_configuration(config_);
     scheduler_.set_source_series_active(config_.src_series_active);
     source_configuration_captured_ = true;
@@ -1620,6 +1627,19 @@ void source::PineStrategyHost::set_syminfo_metadata(
         config_.margin_long = (std::isfinite(value) && value > 0.0) ? value : 100.0;
     if (key == "margin_short" && config_.margin_short == 100.0)
         config_.margin_short = (std::isfinite(value) && value > 0.0) ? value : 100.0;
+    if (key == "backtest_fill_limits_assumption") {
+        if (std::isfinite(value) && value >= 0.0) {
+            const double max_int = static_cast<double>(std::numeric_limits<int>::max());
+            config_.backtest_fill_limits_assumption = value >= max_int
+                ? std::numeric_limits<int>::max()
+                : static_cast<int>(std::llround(value));
+        } else {
+            std::fprintf(stderr,
+                         "pineforge: warning: backtest_fill_limits_assumption=%.17g clamped to 0\n",
+                         value);
+            config_.backtest_fill_limits_assumption = 0;
+        }
+    }
     adapter_.set_configuration(config_);
     adapter_.priority.metadata(key, value);
     adapter_.cap.metadata(key, value);
