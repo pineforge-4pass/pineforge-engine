@@ -49,13 +49,13 @@ void increment_digits(std::string& digits) {
 }
 
 // `value` times 10^decimal_shift with between min_fraction and max_fraction
-// (at most 15) fraction digits, grouped by thousands when asked. NaN, the two
+// fraction digits, grouped by thousands when asked. NaN, the two
 // infinities and a value that rounds to zero have their own spellings.
 std::string decimal_text(double value, int min_fraction, int max_fraction,
                          bool grouping, int decimal_shift = 0) {
     if (std::isnan(value)) return "NaN";
     if (std::isinf(value)) return value < 0 ? "-Infinity" : "Infinity";
-    max_fraction = std::max(0, std::min(max_fraction, 15));
+    max_fraction = std::max(0, max_fraction);
     min_fraction = std::max(0, std::min(min_fraction, max_fraction));
 
     char buffer[128];
@@ -102,14 +102,14 @@ std::string decimal_text(double value, int min_fraction, int max_fraction,
         digits.erase(0, leading_zeroes);
         decimal_point -= static_cast<int>(leading_zeroes);
     }
-
-    // The retained digits form an integer in units of 10^-max_fraction; the
-    // first discarded digit decides a half-up tie exactly.
+    // Optional places beyond the shortest spelling cannot add digits.
+    max_fraction = std::max(min_fraction, std::min(
+        max_fraction, static_cast<int>(digits.size()) - decimal_point));
     std::string units;
     if (digits == "0") {
         units = "0";
     } else {
-        const int keep = decimal_point + max_fraction;
+        const auto keep = static_cast<std::int64_t>(decimal_point) + max_fraction;
         if (keep < 0) {
             units = "0";
         } else if (keep == 0) {
@@ -182,26 +182,26 @@ ScriptString trim_blanks(const ScriptString& value) {
     return value.substr(first, last - first);
 }
 
-// Binary64 has at most max_exponent10+1 integer digits. The only positive
-// decimal scale below is percent (+2); reserve one more digit for rounding,
-// fifteen fraction digits, grouping separators, sign, point and two affixes.
-// This is a bound on a NUMBER's spelling, never on script string length.
+// Fixed storage for the binary64 spelling, rounding carry, sign, point,
+// grouping and affixes. The fraction bound allows subnormal exponents,
+// significant digits and the twelve-place volume shift. Required zeros
+// beyond that bound are written directly to the output.
 struct NumberText {
     static constexpr std::size_t integer_digits =
         static_cast<std::size_t>(std::numeric_limits<double>::max_exponent10) + 4;
-    static constexpr std::size_t fraction_digits = 15;
-    static constexpr std::size_t capacity =
-        integer_digits + integer_digits / 3 + fraction_digits + 4;
+    static constexpr std::uint64_t fraction_digits = -std::numeric_limits<double>::min_exponent10
+        + 2 * std::numeric_limits<double>::max_digits10 + 12;
+    static constexpr std::size_t capacity = integer_digits + integer_digits / 3 + fraction_digits + 4;
     std::array<char, capacity> data{};
     std::size_t size = 0;
-    std::string_view view() const noexcept { return {data.data(), size}; }
+    std::uint64_t zero_padding = 0;
+    bool deferred_percent() const noexcept { return zero_padding != 0 && data[size - 1] == '%'; }
+    std::string_view view() const noexcept { return {data.data(), size - deferred_percent()}; }
     void append(char ch) { data[size++] = ch; }
-    void append(std::string_view text) {
-        std::memcpy(data.data() + size, text.data(), text.size());
-        size += text.size();
-    }
+    void append(std::string_view text);
+    void append_padding(ScriptString& output) const;
+    ScriptString to_script_string(detail::o1::Store& store) const;
 };
-
 NumberText script_decimal_text(double value, int min_fraction, int max_fraction,
                                bool grouping, int decimal_shift = 0) {
     NumberText result;
@@ -210,7 +210,7 @@ NumberText script_decimal_text(double value, int min_fraction, int max_fraction,
         result.append(value < 0 ? "-Infinity" : "Infinity");
         return result;
     }
-    max_fraction = std::max(0, std::min(max_fraction, 15));
+    max_fraction = std::clamp(max_fraction, 0, static_cast<int>(NumberText::fraction_digits));
     min_fraction = std::max(0, std::min(min_fraction, max_fraction));
     std::array<char, std::numeric_limits<double>::max_digits10 + 8> spelling{};
     const auto converted = std::to_chars(spelling.data(), spelling.data() + spelling.size(), value);
@@ -318,14 +318,14 @@ NumberText script_pattern_text(double value, const ScriptString& pattern) {
             if (ch == '.' && !fraction) { fraction = true; continue; }
             grouping = grouping || (!fraction && ch == ',');
             percent = percent || ch == '%';
-            if (fraction && ch == '0') ++required;
-            if (fraction && ch == '#') ++optional;
+            if (fraction) { required += ch == '0'; optional += ch == '#'; }
         }
         offset += n;
     }
-    auto result = script_decimal_text(value, static_cast<int>(required),
-                                      static_cast<int>(required + optional), grouping, percent ? 2 : 0);
+    auto result = script_decimal_text(value, static_cast<int>(std::min(required, NumberText::fraction_digits)),
+        static_cast<int>(std::min(required + optional, NumberText::fraction_digits)), grouping, percent ? 2 : 0);
     if (percent) result.append('%');
+    result.zero_padding = required - std::min(required, NumberText::fraction_digits);
     return result;
 }
 
@@ -432,7 +432,7 @@ Text format_values(const Text& fmt, const Args& args) {
                     ? Text{} : inside.substr(second_comma + 1);
                 if constexpr (std::is_same_v<Text, ScriptString>) {
                     const auto rendered = number_style_text(arg.number, style);
-                    result.append(rendered.view());
+                    rendered.append_padding(result.append(rendered.view()));
                 } else result += number_style_text(arg.number, style);
             } else {
                 result += fmt.substr(i, end - i + 1);
@@ -493,7 +493,7 @@ ScriptString str_tostring(detail::o1::Store& store, double value,
         return ScriptString(store, rendered.view());
     }
     const auto rendered = script_pattern_text(value, mode);
-    return ScriptString(store, rendered.view());
+    return rendered.to_script_string(store);
 }
 
 // ---------- str.format_time ----------
@@ -823,5 +823,32 @@ std::string str_tostring(double value,
     }
     return pattern_text(value, format_mode);
 }
+
+namespace {
+
+void NumberText::append(std::string_view text) {
+    std::memcpy(data.data() + size, text.data(), text.size());
+    size += text.size();
+}
+
+void NumberText::append_padding(ScriptString& output) const {
+    if (zero_padding == 0) return;
+    std::array<char, ScriptString::chunk_bytes> zeroes;
+    zeroes.fill('0');
+    for (auto left = zero_padding; left != 0;) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(left, zeroes.size()));
+        output += std::string_view(zeroes.data(), count);
+        left -= count;
+    }
+    if (deferred_percent()) output += '%';
+}
+
+ScriptString NumberText::to_script_string(detail::o1::Store& store) const {
+    ScriptString output(store, view());
+    append_padding(output);
+    return output;
+}
+
+} // namespace
 
 } // namespace pineforge
