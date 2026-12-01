@@ -1,23 +1,33 @@
-// Issue #1193 (round 1): pin current ticks-mode bar-open behaviour for items
-// 2 and 4 against a separate batch host over the same bars.
+// Issue #1193: ticks-mode bar-open follow-ups compared against a separate batch
+// run over the same bars.
 //
 // Each row runs a 24x7 calendar where every script bar is completed by its own
-// last input, so no script bar is sealed lazily.
+// last input, so no script bar closes lazily.
 //
 // Rows covered (source-free; runs in kernel-only and full profiles):
-//   2a. opening print does not breach maintenance, while the bar's intrabar
-//       low does: ticks marks the opening print (0 margin calls), batch marks
-//       the modeled adverse low (1 margin call) across PathAdverseExtreme
-//       (RestoreMinimum, Flatten) and PathAdverseExtremeMark (RestoreMinimum);
-//   2b. opening print breaches maintenance and a later print in the same bar
-//       is more adverse: both hosts fire a bar-open margin call, but ticks
-//       marks and sizes at the opening print while batch marks and sizes at
-//       the bar's modeled adverse low;
-//   4.  warm-up that ends partway through a higher-timeframe script bar
-//       (input_tf="1", script_tf="5"): pins that ticks runs the bar-open
-//       callback, BarOpen margin check, and PreOpen risk check at the first
-//       realtime print of that bar, beside the batch host's bar-open calls at
-//       the bar's real open.
+//   1.  order submitted from on_native_bar_open at a tick-formed open fills at
+//       that opening print, matching batch record by record (time, price,
+//       quantity, trades, position, balance); companion control verifies an
+//       order submitted from on_native_tick at that same print still waits for
+//       the next print;
+//   2a. documented pin — opening print does not breach maintenance while the
+//       bar's later low does: batch marks the bar's OHLC adverse low
+//       (margin_sizing_price with has_margin_path_), which a causal ticks run
+//       cannot know at the opening print;
+//   2b. documented pin — opening print breaches maintenance and a later print
+//       is deeper: both runs fire a bar-open margin call filled at the open,
+//       but batch sizes from the bar's later low while ticks sizes from the
+//       opening print;
+//   3a. script timeframe above input timeframe (script "5" over input "1"),
+//       comparing bar-open calls, margin events, risk events, orders, rejects,
+//       fills, trades, position, and balance against batch;
+//   3b. bar whose open is neither its high nor its low (open strictly inside
+//       (low, high)), comparing bar-open calls, margin events, risk events,
+//       orders, rejects, fills, trades, position, and balance against batch;
+//   4.  documented pin — warm-up ending partway through a higher-timeframe
+//       script bar (input_tf="1", script_tf="5"): pins that ticks runs bar 1's
+//       bar-open checks at the first realtime print rather than at bar 1's
+//       warm-up open.
 #include "native_current_fixture.hpp"
 
 #include <cstdint>
@@ -99,6 +109,8 @@ struct MarginCheckRecord {
 
 struct FollowupHost final : Host {
     std::function<void(FollowupHost&, int)> rule;
+    std::function<void(FollowupHost&, const NativeDecisionContext&)> open_rule;
+    std::function<void(FollowupHost&, const NativeTickContext&)> tick_rule;
     int bars = 0;
     std::vector<Bar> closed_bars;
     std::vector<BarOpenRecord> bar_opens;
@@ -113,6 +125,10 @@ struct FollowupHost final : Host {
             bar.open,
             ctx.coordinate.provenance,
         });
+        if (open_rule) open_rule(*this, ctx);
+    }
+    void on_native_tick(const Bar&, const NativeTickContext& ctx) override {
+        if (tick_rule) tick_rule(*this, ctx);
     }
     void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
         Host::on_native_bar(bar, context);
@@ -136,7 +152,231 @@ struct FollowupHost final : Host {
     }
 };
 
-// Item 2a: opening print does not breach maintenance, intrabar low does.
+void compare_runs(const FollowupHost& batch, const FollowupHost& ticks) {
+    CHECK(ticks.bars == batch.bars);
+    REQUIRE(ticks.closed_bars.size() == batch.closed_bars.size());
+    for (std::size_t i = 0; i < batch.closed_bars.size(); ++i) {
+        CHECK(ticks.closed_bars[i].timestamp == batch.closed_bars[i].timestamp);
+        near(ticks.closed_bars[i].open, batch.closed_bars[i].open);
+        near(ticks.closed_bars[i].high, batch.closed_bars[i].high);
+        near(ticks.closed_bars[i].low, batch.closed_bars[i].low);
+        near(ticks.closed_bars[i].close, batch.closed_bars[i].close);
+        near(ticks.closed_bars[i].volume, batch.closed_bars[i].volume);
+    }
+
+    REQUIRE(ticks.bar_opens.size() == batch.bar_opens.size());
+    for (std::size_t i = 0; i < batch.bar_opens.size(); ++i) {
+        CHECK(ticks.bar_opens[i].interval_index == batch.bar_opens[i].interval_index);
+        CHECK(ticks.bar_opens[i].script_bar_open_ms == batch.bar_opens[i].script_bar_open_ms);
+        CHECK(ticks.bar_opens[i].effective_time_ms == batch.bar_opens[i].effective_time_ms);
+        near(ticks.bar_opens[i].bar_open, batch.bar_opens[i].bar_open);
+    }
+
+    near(ticks.physical_position().signed_units, batch.physical_position().signed_units);
+    near(ticks.balance(), batch.balance());
+
+    const auto batch_accepted = events<no::AcceptedEvent>(batch);
+    const auto ticks_accepted = events<no::AcceptedEvent>(ticks);
+    REQUIRE(ticks_accepted.size() == batch_accepted.size());
+    for (std::size_t i = 0; i < batch_accepted.size(); ++i) {
+        CHECK(ticks_accepted[i].request().label == batch_accepted[i].request().label);
+        CHECK(ticks_accepted[i].request().comment == batch_accepted[i].request().comment);
+        CHECK(ticks_accepted[i].definition->origin == batch_accepted[i].definition->origin);
+        CHECK(ticks_accepted[i].request().intent.index()
+              == batch_accepted[i].request().intent.index());
+        CHECK(ticks_accepted[i].request().trigger.index()
+              == batch_accepted[i].request().trigger.index());
+    }
+
+    const auto batch_fills = events<no::ExecutionAppliedEvent>(batch);
+    const auto ticks_fills = events<no::ExecutionAppliedEvent>(ticks);
+    REQUIRE(ticks_fills.size() == batch_fills.size());
+    for (std::size_t i = 0; i < batch_fills.size(); ++i) {
+        CHECK(ticks_fills[i].request().label == batch_fills[i].request().label);
+        CHECK(ticks_fills[i].request().comment == batch_fills[i].request().comment);
+        CHECK(ticks_fills[i].definition->origin == batch_fills[i].definition->origin);
+        CHECK(ticks_fills[i].interval_index() == batch_fills[i].interval_index());
+        CHECK(ticks_fills[i].cursor.point.effective_time_ms
+              == batch_fills[i].cursor.point.effective_time_ms);
+        near(ticks_fills[i].resolved_price, batch_fills[i].resolved_price);
+        near(ticks_fills[i].opened_units, batch_fills[i].opened_units);
+        near(ticks_fills[i].closed_units, batch_fills[i].closed_units);
+    }
+
+    const auto batch_rejects = events<no::MatchRejectedEvent>(batch);
+    const auto ticks_rejects = events<no::MatchRejectedEvent>(ticks);
+    REQUIRE(ticks_rejects.size() == batch_rejects.size());
+    for (std::size_t i = 0; i < batch_rejects.size(); ++i) {
+        CHECK(ticks_rejects[i].request().label == batch_rejects[i].request().label);
+        CHECK(ticks_rejects[i].reason == batch_rejects[i].reason);
+        CHECK(ticks_rejects[i].cursor.point.interval_index
+              == batch_rejects[i].cursor.point.interval_index);
+        CHECK(ticks_rejects[i].cursor.point.effective_time_ms
+              == batch_rejects[i].cursor.point.effective_time_ms);
+    }
+
+    const auto batch_margin = events<no::MarginCallEvent>(batch);
+    const auto ticks_margin = events<no::MarginCallEvent>(ticks);
+    REQUIRE(ticks_margin.size() == batch_margin.size());
+    for (std::size_t i = 0; i < batch_margin.size(); ++i) {
+        CHECK(ticks_margin[i].side == batch_margin[i].side);
+        CHECK(ticks_margin[i].cursor.point.interval_index
+              == batch_margin[i].cursor.point.interval_index);
+        CHECK(ticks_margin[i].cursor.point.effective_time_ms
+              == batch_margin[i].cursor.point.effective_time_ms);
+        near(ticks_margin[i].mark, batch_margin[i].mark);
+        near(ticks_margin[i].units, batch_margin[i].units);
+        near(ticks_margin[i].position_before, batch_margin[i].position_before);
+        near(ticks_margin[i].position_after, batch_margin[i].position_after);
+    }
+
+    const auto batch_risk = events<no::NativeRiskEvent>(batch);
+    const auto ticks_risk = events<no::NativeRiskEvent>(ticks);
+    REQUIRE(ticks_risk.size() == batch_risk.size());
+    for (std::size_t i = 0; i < batch_risk.size(); ++i) {
+        CHECK(ticks_risk[i].kind == batch_risk[i].kind);
+        CHECK(ticks_risk[i].cursor.point.interval_index
+              == batch_risk[i].cursor.point.interval_index);
+        CHECK(ticks_risk[i].cursor.point.effective_time_ms
+              == batch_risk[i].cursor.point.effective_time_ms);
+        near(ticks_risk[i].limit, batch_risk[i].limit);
+        near(ticks_risk[i].observed, batch_risk[i].observed);
+    }
+
+    REQUIRE(ticks.rows().size() == batch.rows().size());
+    for (std::size_t i = 0; i < batch.rows().size(); ++i) {
+        const Trade expected = batch.rows().at(i);
+        const Trade actual = ticks.rows().at(i);
+        CHECK(actual.entry_id == expected.entry_id);
+        CHECK(actual.exit_id == expected.exit_id);
+        CHECK(actual.exit_comment == expected.exit_comment);
+        CHECK(actual.is_long == expected.is_long);
+        CHECK(actual.entry_bar_index == expected.entry_bar_index);
+        CHECK(actual.exit_bar_index == expected.exit_bar_index);
+        near(actual.qty, expected.qty);
+        near(actual.entry_price, expected.entry_price);
+        near(actual.exit_price, expected.exit_price);
+        near(actual.pnl, expected.pnl);
+    }
+}
+
+// Item 1: an order submitted from on_native_bar_open at a tick-formed open
+// fills at that opening print, matching batch replay on time, price, quantity,
+// and every other record.
+// Setup: 24x7 UTC, input_tf = script_tf = "1", capital = 10000, NextEligiblePoint.
+// Bar 0 (warmup): flat 100.
+// Bar 1 (ticks): 100 at T+1m, 104 at T+1m+1s, 102 at T+1m+2s -> {100, 104, 100, 102}.
+// Bar 2 (ticks): 106 at T+2m -> flat 106.
+// Leg (a): on_native_bar_open at bar 1 submits market buy 10 "open_buy";
+//   on_native_bar at bar 1 submits flat "exit". Both batch and ticks fill
+//   "open_buy" at (T+1m, 100, 10) and "exit" at (T+2m, 106, 10), pnl = +60,
+//   balance = 10060. Fails on c1450b10 because record_pre_open_birth and
+//   pre_open_birth_eligible require NativePathPhase::Open while ObservedPrint
+//   carries NativePathPhase::None, delaying "open_buy" to (T+1m+1s, 104).
+// Leg (b): control — an order submitted from on_native_tick at that same
+//   opening print still waits for the next print (T+1m+1s, 104), pnl = +20.
+void row_1_bar_open_order_at_opening_print() {
+    const std::vector<Bar> formed = {
+        flat_bar(T, 100.0, 1.0),
+        {100.0, 104.0, 100.0, 102.0, 3.0, T + kMinute},
+        flat_bar(T + 2 * kMinute, 106.0, 1.0),
+    };
+    auto exit_rule = [](FollowupHost& h, int index) {
+        if (index == 1) (void)put(h, flat("exit"));
+    };
+    auto open_rule = [](FollowupHost& h, const NativeDecisionContext& ctx) {
+        if (ctx.coordinate.interval_index == 1) {
+            (void)put(h, tx(10.0, "open_buy"));
+        }
+    };
+
+    // Leg (a): market order from on_native_bar_open at a tick-formed open.
+    {
+        auto s = base_spec("1193-p1-open-order", "1", "1", 10000.0,
+                           NativeCloseExecution::NextEligiblePoint);
+
+        FollowupHost batch;
+        batch.open_rule = open_rule;
+        batch.rule = exit_rule;
+        REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
+        batch.run(formed.data(), static_cast<int>(formed.size()));
+        completed(batch);
+
+        FollowupHost ticks;
+        ticks.open_rule = open_rule;
+        ticks.rule = exit_rule;
+        REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
+        REQUIRE(ticks.stream_begin(&formed[0], 1, "1", "1"));
+        REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute, 1, 100.0, 1.0}));
+        REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 1000, 2, 104.0, 1.0}));
+        REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 2000, 3, 102.0, 1.0}));
+        REQUIRE(ticks.stream_advance_time(T + 2 * kMinute));
+        REQUIRE(ticks.stream_push_tick(TradeTick{T + 2 * kMinute, 4, 106.0, 1.0}));
+        REQUIRE(ticks.stream_advance_time(T + 3 * kMinute));
+        REQUIRE(ticks.stream_end(false));
+        completed(ticks);
+
+        const auto bf = events<no::ExecutionAppliedEvent>(batch);
+        REQUIRE(bf.size() == 2);
+        CHECK(bf[0].request().label == "open_buy");
+        CHECK(bf[0].interval_index() == 1);
+        CHECK(bf[0].cursor.point.effective_time_ms == T + kMinute);
+        near(bf[0].resolved_price, 100.0);
+        near(bf[0].opened_units, 10.0);
+        CHECK(bf[1].request().label == "exit");
+        CHECK(bf[1].interval_index() == 2);
+        CHECK(bf[1].cursor.point.effective_time_ms == T + 2 * kMinute);
+        near(bf[1].resolved_price, 106.0);
+        near(bf[1].closed_units, 10.0);
+        near(batch.balance(), 10060.0);
+        near(batch.physical_position().signed_units, 0.0);
+
+        compare_runs(batch, ticks);
+    }
+
+    // Leg (b): control — on_native_tick at the opening print still waits for
+    // the next print.
+    {
+        auto s = base_spec("1193-p1-tick-control", "1", "1", 10000.0,
+                           NativeCloseExecution::NextEligiblePoint);
+        FollowupHost ticks;
+        ticks.tick_rule = [](FollowupHost& h, const NativeTickContext& ctx) {
+            if (ctx.sequence == 1) (void)put(h, tx(10.0, "tick_buy"));
+        };
+        ticks.rule = exit_rule;
+        REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
+        REQUIRE(ticks.stream_begin(&formed[0], 1, "1", "1"));
+        REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute, 1, 100.0, 1.0}));
+        REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 1000, 2, 104.0, 1.0}));
+        REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 2000, 3, 102.0, 1.0}));
+        REQUIRE(ticks.stream_advance_time(T + 2 * kMinute));
+        REQUIRE(ticks.stream_push_tick(TradeTick{T + 2 * kMinute, 4, 106.0, 1.0}));
+        REQUIRE(ticks.stream_advance_time(T + 3 * kMinute));
+        REQUIRE(ticks.stream_end(false));
+        completed(ticks);
+
+        const auto tf = events<no::ExecutionAppliedEvent>(ticks);
+        REQUIRE(tf.size() == 2);
+        CHECK(tf[0].request().label == "tick_buy");
+        CHECK(tf[0].interval_index() == 1);
+        CHECK(tf[0].cursor.point.effective_time_ms == T + kMinute + 1000);
+        near(tf[0].resolved_price, 104.0);
+        near(tf[0].opened_units, 10.0);
+        CHECK(tf[1].request().label == "exit");
+        CHECK(tf[1].interval_index() == 2);
+        CHECK(tf[1].cursor.point.effective_time_ms == T + 2 * kMinute);
+        near(tf[1].resolved_price, 106.0);
+        near(tf[1].closed_units, 10.0);
+        near(ticks.balance(), 10020.0);
+        near(ticks.physical_position().signed_units, 0.0);
+    }
+}
+
+// Item 2a (documented pin): opening print does not breach maintenance, later
+// intrabar low does. Batch deliver_confirmed_script sets has_margin_path_ = true
+// over the complete bar so margin_sizing_price scans bar.low (64) at BarOpen;
+// ticks deliver_tick clears has_margin_path_ because later prints in the bar
+// have not arrived when the opening print (90) is processed.
 // Setup: 24x7 UTC, input_tf = script_tf = "1", capital = 1200, initial = 0.5,
 // maintenance = 0.5, point_value = 1, fx = 1, fee = 0.
 // Bar 0 (warmup): flat 100 -> enters long 20 @ 100 at bar close.
@@ -257,8 +497,12 @@ void row_2a_margin_mark_open_not_adverse_no_open_breach() {
     }
 }
 
-// Item 2b: opening print already breaches maintenance, and a later print in
-// the same bar is more adverse.
+// Item 2b (documented pin): opening print already breaches maintenance, and a
+// later print in the same bar is more adverse. Batch deliver_confirmed_script
+// sets has_margin_path_ = true over the complete bar so margin_sizing_price
+// sizes the open fill from bar.low (64); ticks deliver_tick clears
+// has_margin_path_ and sizes from the opening print (80) because later prints
+// have not arrived yet.
 // Setup: 24x7 UTC, input_tf = script_tf = "1", capital = 1000, initial = 0.5,
 // maintenance = 0.5, RestoreMinimum, PathAdverseExtreme.
 // Bar 0 (warmup): flat 100 -> enters long 20 @ 100 at bar close.
@@ -353,7 +597,204 @@ void row_2b_margin_mark_open_breaches_deeper_low() {
     near(ticks.balance(), 900.0);
 }
 
-// Item 4: warm-up that ends partway through a higher-timeframe script bar.
+// Item 3a: script timeframe above input timeframe (script "5" over input "1"),
+// aligned warm-up boundary, comparing bar-open calls, margin events, risk
+// events, orders, rejects, fills, trades, position, and balance against batch.
+// Setup: 24x7 UTC, input_tf = "1", script_tf = "5", capital = 1000,
+// initial = maintenance = 0.5, Flatten + PathAdverseExtreme (L = 100),
+// max_drawdown = 150 (BlockOpenings), AfterCalculation.
+// Script bar 0 [T, T+5m) (warmup): 5 flat 100 bars -> enters long 20 @ 100.
+// Script bar 1 [T+5m, T+10m) (realtime): opens at T+5m @ 90 -> BarOpen Flatten
+//   fills 20 @ 90 (bal 800, pnl -200) and PreOpen risk fires MaxDrawdown
+//   (observed 200 >= 150, BlockOpenings). Close rule submits "close_probe",
+//   rejected by RiskLimit at AfterCalculationClose (T+10m).
+// Script bar 2 [T+10m, T+15m) (realtime): on_native_bar_open at T+10m submits
+//   "open_probe", rejected by RiskLimit at bar 2's opening print (T+10m).
+//   Fails on c1450b10 because "open_probe" is deferred to T+11m.
+void row_3a_higher_script_tf_bar_open_checks() {
+    std::vector<Bar> inputs;
+    inputs.reserve(15);
+    for (int i = 0; i < 5; ++i) {
+        inputs.push_back(flat_bar(T + i * kMinute, 100.0, 1.0));
+    }
+    inputs.push_back(Bar{90.0, 95.0, 90.0, 95.0, 2.0, T + 5 * kMinute});
+    for (int i = 6; i < 15; ++i) {
+        inputs.push_back(flat_bar(T + i * kMinute, 95.0, 1.0));
+    }
+
+    auto rule = [](FollowupHost& h, int index) {
+        if (index == 0) (void)put(h, tx(20.0, "entry"));
+        if (index == 1) (void)put(h, tx(5.0, "close_probe"));
+    };
+    auto open_rule = [](FollowupHost& h, const NativeDecisionContext& ctx) {
+        if (ctx.coordinate.interval_index == 2) (void)put(h, tx(5.0, "open_probe"));
+    };
+
+    auto s = base_spec("1193-p3a-htf-5m", "1", "5", 1000.0,
+                       NativeCloseExecution::AfterCalculation);
+    s.margin = margin_model(0.5, 0.5, NativeLiquidationSizing::Flatten,
+                            NativeLiquidationCheck::PathAdverseExtreme);
+    NativeRiskLimits limits;
+    limits.max_drawdown = loss_limit(150.0);
+    limits.day_basis = NativeRiskDay::CalendarDayInTimezone;
+    limits.action = NativeRiskAction::BlockOpenings;
+    s.risk = limits;
+
+    FollowupHost batch;
+    batch.rule = rule;
+    batch.open_rule = open_rule;
+    REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
+    batch.run(inputs.data(), static_cast<int>(inputs.size()));
+    completed(batch);
+
+    FollowupHost ticks;
+    ticks.rule = rule;
+    ticks.open_rule = open_rule;
+    REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
+    REQUIRE(ticks.stream_begin(inputs.data(), 5, "1", "5"));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + 5 * kMinute, 1, 90.0, 1.0}));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + 5 * kMinute + 1000, 2, 95.0, 1.0}));
+    for (int i = 6; i < 10; ++i) {
+        REQUIRE(ticks.stream_push_tick(
+            TradeTick{T + i * kMinute, static_cast<std::uint64_t>(i - 3), 95.0, 1.0}));
+    }
+    REQUIRE(ticks.stream_advance_time(T + 10 * kMinute));
+    for (int i = 10; i < 15; ++i) {
+        REQUIRE(ticks.stream_push_tick(
+            TradeTick{T + i * kMinute, static_cast<std::uint64_t>(i - 3), 95.0, 1.0}));
+    }
+    REQUIRE(ticks.stream_advance_time(T + 15 * kMinute));
+    REQUIRE(ticks.stream_end(false));
+    completed(ticks);
+
+    CHECK(batch.bars == 3);
+    CHECK(batch.bar_opens.size() == 3);
+    const auto bm = events<no::MarginCallEvent>(batch);
+    REQUIRE(bm.size() == 1);
+    CHECK(bm[0].side == no::Side::Long);
+    CHECK(bm[0].cursor.point.interval_index == 1);
+    CHECK(bm[0].cursor.point.effective_time_ms == T + 5 * kMinute);
+    near(bm[0].mark, 90.0);
+    near(bm[0].units, 20.0);
+    const auto br = events<no::NativeRiskEvent>(batch);
+    REQUIRE(br.size() == 1);
+    CHECK(br[0].kind == no::RiskLimitKind::MaxDrawdown);
+    CHECK(br[0].cursor.point.interval_index == 1);
+    CHECK(br[0].cursor.point.effective_time_ms == T + 5 * kMinute);
+    near(br[0].limit, 150.0);
+    near(br[0].observed, 200.0);
+    const auto brej = events<no::MatchRejectedEvent>(batch);
+    REQUIRE(brej.size() == 2);
+    CHECK(brej[0].request().label == "close_probe");
+    CHECK(brej[0].reason == no::MatchRejectReason::RiskLimit);
+    CHECK(brej[0].cursor.point.interval_index == 1);
+    CHECK(brej[0].cursor.point.effective_time_ms == T + 10 * kMinute);
+    CHECK(brej[1].request().label == "open_probe");
+    CHECK(brej[1].reason == no::MatchRejectReason::RiskLimit);
+    CHECK(brej[1].cursor.point.interval_index == 2);
+    CHECK(brej[1].cursor.point.effective_time_ms == T + 10 * kMinute);
+    near(batch.physical_position().signed_units, 0.0);
+    near(batch.balance(), 800.0);
+
+    compare_runs(batch, ticks);
+}
+
+// Item 3b: a bar whose open is neither its high nor its low (open strictly
+// inside (low, high)), comparing bar-open calls, margin events, risk events,
+// orders, rejects, fills, trades, position, and balance against batch.
+// Bar 0 (warmup): flat 100 -> enters long 20 @ 100 (L = 100, peak = 1000).
+// Bar 1 (ticks): 90, 96, 82, 94 -> formed {90, 96, 82, 94} (low 82 < open 90
+//   < high 96). Opening print 90 breaches maintenance (Flatten fills 20 @ 90)
+//   and PreOpen MaxDrawdown (observed 200 >= 150, BlockOpenings). Close rule
+//   submits "close_probe", rejected at AfterCalculationClose (T+2m).
+// Bar 2 (ticks): 94 at T+2m, 94 at T+2m+1s; on_native_bar_open submits
+//   "open_probe", rejected at T+2m (fails on c1450b10 where it lands at T+2m+1s).
+void row_3b_open_not_adverse_extreme() {
+    const std::vector<Bar> formed = {
+        flat_bar(T, 100.0, 1.0),
+        {90.0, 96.0, 82.0, 94.0, 4.0, T + kMinute},
+        flat_bar(T + 2 * kMinute, 94.0, 2.0),
+    };
+    auto rule = [](FollowupHost& h, int index) {
+        if (index == 0) (void)put(h, tx(20.0, "entry"));
+        if (index == 1) (void)put(h, tx(5.0, "close_probe"));
+    };
+    auto open_rule = [](FollowupHost& h, const NativeDecisionContext& ctx) {
+        if (ctx.coordinate.interval_index == 2) (void)put(h, tx(5.0, "open_probe"));
+    };
+
+    auto s = base_spec("1193-p3b-open-not-extreme", "1", "1", 1000.0,
+                       NativeCloseExecution::AfterCalculation);
+    s.margin = margin_model(0.5, 0.5, NativeLiquidationSizing::Flatten,
+                            NativeLiquidationCheck::PathAdverseExtreme);
+    NativeRiskLimits limits;
+    limits.max_drawdown = loss_limit(150.0);
+    limits.day_basis = NativeRiskDay::CalendarDayInTimezone;
+    limits.action = NativeRiskAction::BlockOpenings;
+    s.risk = limits;
+
+    FollowupHost batch;
+    batch.rule = rule;
+    batch.open_rule = open_rule;
+    REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
+    batch.run(formed.data(), static_cast<int>(formed.size()));
+    completed(batch);
+
+    FollowupHost ticks;
+    ticks.rule = rule;
+    ticks.open_rule = open_rule;
+    REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
+    REQUIRE(ticks.stream_begin(&formed[0], 1, "1", "1"));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute, 1, 90.0, 1.0}));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 1000, 2, 96.0, 1.0}));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 2000, 3, 82.0, 1.0}));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 3000, 4, 94.0, 1.0}));
+    REQUIRE(ticks.stream_advance_time(T + 2 * kMinute));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + 2 * kMinute, 5, 94.0, 1.0}));
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + 2 * kMinute + 1000, 6, 94.0, 1.0}));
+    REQUIRE(ticks.stream_advance_time(T + 3 * kMinute));
+    REQUIRE(ticks.stream_end(false));
+    completed(ticks);
+
+    CHECK(batch.bars == 3);
+    CHECK(batch.bar_opens.size() == 3);
+    const auto bm = events<no::MarginCallEvent>(batch);
+    REQUIRE(bm.size() == 1);
+    CHECK(bm[0].side == no::Side::Long);
+    CHECK(bm[0].cursor.point.interval_index == 1);
+    CHECK(bm[0].cursor.point.effective_time_ms == T + kMinute);
+    near(bm[0].mark, 90.0);
+    near(bm[0].units, 20.0);
+    const auto br = events<no::NativeRiskEvent>(batch);
+    REQUIRE(br.size() == 1);
+    CHECK(br[0].kind == no::RiskLimitKind::MaxDrawdown);
+    CHECK(br[0].cursor.point.interval_index == 1);
+    CHECK(br[0].cursor.point.effective_time_ms == T + kMinute);
+    near(br[0].limit, 150.0);
+    near(br[0].observed, 200.0);
+    const auto brej = events<no::MatchRejectedEvent>(batch);
+    REQUIRE(brej.size() == 2);
+    CHECK(brej[0].request().label == "close_probe");
+    CHECK(brej[0].reason == no::MatchRejectReason::RiskLimit);
+    CHECK(brej[0].cursor.point.interval_index == 1);
+    CHECK(brej[0].cursor.point.effective_time_ms == T + 2 * kMinute);
+    CHECK(brej[1].request().label == "open_probe");
+    CHECK(brej[1].reason == no::MatchRejectReason::RiskLimit);
+    CHECK(brej[1].cursor.point.interval_index == 2);
+    CHECK(brej[1].cursor.point.effective_time_ms == T + 2 * kMinute);
+    near(batch.physical_position().signed_units, 0.0);
+    near(batch.balance(), 800.0);
+
+    compare_runs(batch, ticks);
+}
+
+// Item 4 (documented pin): warm-up that ends partway through a higher-timeframe
+// script bar. stream_begin leaves input_mode_ unselected (so a confirmed-bar
+// stream later completes script_ through deliver_confirmed_script), warm-up
+// inputs only accumulate into script_.agg without walking match_point, and the
+// realtime prints of bar 1 do not exist at warm-up end. Ticks therefore runs
+// bar 1's bar-open checks at the first realtime print rather than at bar 1's
+// warm-up open.
 // Setup: 24x7 UTC, input_tf = "1", script_tf = "5", capital = 1050,
 // initial = maintenance = 0.5, Flatten + PathAdverseExtreme,
 // max_drawdown = 150 (BlockOpenings).
@@ -532,10 +973,16 @@ void row_4_warmup_ends_mid_script_bar() {
 }  // namespace
 
 int main() {
+    test("1-bar-open-order-at-opening-print",
+         row_1_bar_open_order_at_opening_print);
     test("2a-margin-mark-open-not-adverse-no-open-breach",
          row_2a_margin_mark_open_not_adverse_no_open_breach);
     test("2b-margin-mark-open-breaches-deeper-low",
          row_2b_margin_mark_open_breaches_deeper_low);
+    test("3a-higher-script-tf-bar-open-checks",
+         row_3a_higher_script_tf_bar_open_checks);
+    test("3b-open-not-adverse-extreme",
+         row_3b_open_not_adverse_extreme);
     test("4-warmup-ends-mid-script-bar",
          row_4_warmup_ends_mid_script_bar);
     std::printf("%d checks, %d failures\n", checks, failures);
