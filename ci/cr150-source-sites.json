@@ -40406,7 +40406,7 @@
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "bool PineExecutionAdapter :: submit_intraday_loss_close ( double mark_price , const NativeDecisionContext & context , bool execute_current ) #1"
+    "bool PineExecutionAdapter :: submit_intraday_loss_close ( double mark_price , const NativeDecisionContext & context , bool execute_current , bool use_limit ) #1"
    ],
    "cls": "assign",
    "spelling": "comment = . . .",
@@ -40417,7 +40417,7 @@
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "bool PineExecutionAdapter :: submit_intraday_loss_close ( double mark_price , const NativeDecisionContext & context , bool execute_current ) #1"
+    "bool PineExecutionAdapter :: submit_intraday_loss_close ( double mark_price , const NativeDecisionContext & context , bool execute_current , bool use_limit ) #1"
    ],
    "cls": "assign",
    "spelling": "comment = . . .",
@@ -40428,7 +40428,7 @@
    "symbol": "result",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "bool PineExecutionAdapter :: submit_intraday_loss_close ( double mark_price , const NativeDecisionContext & context , bool execute_current ) #1",
+    "bool PineExecutionAdapter :: submit_intraday_loss_close ( double mark_price , const NativeDecisionContext & context , bool execute_current , bool use_limit ) #1",
     "if ( execute_current ) #1"
    ],
    "cls": "assign",
@@ -40500,6 +40500,7 @@
     "void PineExecutionAdapter :: observe_intraday_cap ( const native_order :: ExecutionAppliedEvent & event , const PlacementSnapshot & snapshot , const NativeDecisionContext & context ) #1",
     "if ( snapshot . family = = PineOrderFamily :: Close || snapshot . family = = PineOrderFamily :: CloseAll ) #1",
     "if ( observe_close || ordinary_full_close ) #1",
+    "if ( ordinary_full_close ) #1",
     "for ( const auto & handle : live_handles_ ) #1"
    ],
    "cls": "assign",
@@ -40514,6 +40515,7 @@
     "void PineExecutionAdapter :: observe_intraday_cap ( const native_order :: ExecutionAppliedEvent & event , const PlacementSnapshot & snapshot , const NativeDecisionContext & context ) #1",
     "if ( snapshot . family = = PineOrderFamily :: Close || snapshot . family = = PineOrderFamily :: CloseAll ) #1",
     "if ( observe_close || ordinary_full_close ) #1",
+    "if ( ordinary_full_close ) #1",
     "for ( const auto & handle : live_handles_ ) #1"
    ],
    "cls": "grow",
@@ -40528,6 +40530,7 @@
     "void PineExecutionAdapter :: observe_intraday_cap ( const native_order :: ExecutionAppliedEvent & event , const PlacementSnapshot & snapshot , const NativeDecisionContext & context ) #1",
     "if ( snapshot . family = = PineOrderFamily :: Close || snapshot . family = = PineOrderFamily :: CloseAll ) #1",
     "if ( observe_close || ordinary_full_close ) #1",
+    "if ( ordinary_full_close ) #1",
     "if ( candidates . size ( ) = = 1 U && continuation && continuation_snapshot && ( size_at_fill || finite_positive ( continuation_units ) ) ) #1"
    ],
    "cls": "assign",
@@ -40542,6 +40545,7 @@
     "void PineExecutionAdapter :: observe_intraday_cap ( const native_order :: ExecutionAppliedEvent & event , const PlacementSnapshot & snapshot , const NativeDecisionContext & context ) #1",
     "if ( snapshot . family = = PineOrderFamily :: Close || snapshot . family = = PineOrderFamily :: CloseAll ) #1",
     "if ( observe_close || ordinary_full_close ) #1",
+    "if ( ordinary_full_close ) #1",
     "if ( candidates . size ( ) = = 1 U && continuation && continuation_snapshot && ( size_at_fill || finite_positive ( continuation_units ) ) ) #1"
    ],
    "cls": "assign",
