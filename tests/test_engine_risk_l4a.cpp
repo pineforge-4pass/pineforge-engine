@@ -331,6 +331,76 @@ void test_intraday_loss_short_close_bar() {
     run_mirror(/*is_long=*/false);  // #1176 short close bar
 }
 
+// ── 7.1. #1176/#1195 F3: a flat entry bar after the day loss is breached
+//        closes at the next bar's open, as on main ───────────────────────
+void test_intraday_loss_flat_entry_bar_closes_next_open() {
+    std::printf("test_intraday_loss_flat_entry_bar_closes_next_open\n");
+
+    constexpr int64_t kBar15m_ms = 900'000LL;
+
+    class Strat : public pineforge::source::PineStrategyHost {
+    public:
+        Strat() {
+            attach_pine_execution_adapter();
+            initial_capital_ = 1000000.0;
+            default_qty_type_ = QtyType::FIXED;
+            default_qty_value_ = 1.0;
+            commission_value_ = 0.0;
+            slippage_ = 0;
+            pyramiding_ = 4;
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_loss(2500.0, false);
+            if (bar_index_ == 0) {
+                strategy_entry("IL_1", true, kNaN, kNaN, 100.0);
+            } else if (bar_index_ == 1) {
+                strategy_exit("X1", "IL_1", kNaN, 2374.0);
+            } else if (bar_index_ == 4) {
+                strategy_entry("IL_2", true, kNaN, kNaN, 1.0);
+            }
+        }
+        std::size_t closed_count() const { return trades_.size(); }
+        Trade closed_trade(std::size_t i) const { return trades_[i]; }
+        bool is_flat() const { return position_side_ == PositionSide::FLAT; }
+    };
+
+    Strat s;
+    Bar bars[] = {
+        make_ohlc(2400.0, 2400.0, 2400.0, 2400.0, kT0_UTC + 0 * kBar15m_ms),
+        make_ohlc(2400.0, 2400.0, 2376.0, 2376.0, kT0_UTC + 1 * kBar15m_ms),
+        make_ohlc(2376.0, 2376.0, 2370.0, 2372.0, kT0_UTC + 2 * kBar15m_ms),
+        make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 3 * kBar15m_ms),
+        make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 4 * kBar15m_ms),
+        // Bar 5 (01:15): IL_2 fills at open (2426) on a completely flat bar
+        // (O == H == L == C). No intrabar close fires; IL_2 stays open.
+        make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 5 * kBar15m_ms),
+        // Bar 6 (01:30): opens at 2422; the open check closes IL_2 at 2422.
+        make_ohlc(2422.0, 2422.0, 2420.0, 2420.0, kT0_UTC + 6 * kBar15m_ms),
+        make_ohlc(2420.0, 2420.0, 2420.0, 2420.0, kT0_UTC + 7 * kBar15m_ms),
+    };
+    s.run(bars, 8);
+
+    CHECK(s.is_flat());
+    CHECK(s.closed_count() == 2U);
+    if (s.closed_count() == 2U) {
+        const Trade t0 = s.closed_trade(0);
+        CHECK(t0.entry_id == "IL_1");
+        CHECK(t0.exit_id == "X1");
+        CHECK(std::abs(t0.pnl - (-2600.0)) < 1e-6);
+
+        const Trade t1 = s.closed_trade(1);
+        CHECK(t1.entry_id == "IL_2");
+        CHECK(t1.is_long);
+        CHECK(t1.exit_id.empty());
+        CHECK(t1.exit_comment == "Close Position (Max intraday Loss)");
+        CHECK(t1.close_cause == execution::CloseCause::RiskLimit);
+        CHECK(t1.entry_time == kT0_UTC + 5 * kBar15m_ms);
+        CHECK(t1.exit_time == kT0_UTC + 6 * kBar15m_ms);
+        CHECK(std::abs(t1.entry_price - 2426.0) < 1e-6);
+        CHECK(std::abs(t1.exit_price - 2422.0) < 1e-6);
+    }
+}
+
 // ── 8. #1177: max_intraday_filled_orders closes on the fill bar that
 //        reaches the cap and admits no further fill that day (long/short) ──
 void test_intraday_filled_orders_cap_close_bar_and_block() {
@@ -670,6 +740,7 @@ int main() {
     test_intraday_loss_closes_at_path_extreme_and_rolls_over();
     test_consecutive_loss_latch_counts_one_row_per_chart_day();
     test_intraday_loss_short_close_bar();
+    test_intraday_loss_flat_entry_bar_closes_next_open();
     test_intraday_filled_orders_cap_close_bar_and_block();
     test_pine_max_cons_loss_days_counts_at_day_end();
     test_pine_max_position_size_cuts_to_room_left();
