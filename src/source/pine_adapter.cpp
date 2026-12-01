@@ -5233,14 +5233,29 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
         request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
             snapshot.is_long ? native_order::Side::Long : native_order::Side::Short};
     }
-    if (risk_.max_position_size > 0.0 && snapshot.family == PineOrderFamily::Entry
-        && finite_positive(snapshot.requested_qty)
-        && (std::holds_alternative<native_order::Transact>(request.intent)
-            || std::holds_alternative<native_order::ReverseTo>(request.intent))) {
-        request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
-            snapshot.is_long ? native_order::Side::Long : native_order::Side::Short};
-    }
     const NativePhysicalPosition physical = detail::run_position(host);
+    if (risk_.max_position_size > 0.0 && snapshot.family == PineOrderFamily::Entry
+        && finite_positive(snapshot.requested_qty)) {
+        const double held_signed = physical.signed_units;
+        bool cap_binds = false;
+        if (const auto* transact = std::get_if<native_order::Transact>(&request.intent)) {
+            const double delta = transact->signed_units;
+            if (delta != 0.0) {
+                const bool opposite = held_signed != 0.0
+                    && ((held_signed > 0.0) != (delta > 0.0));
+                const double opening_after = opposite
+                    ? std::abs(delta) - std::abs(held_signed)
+                    : std::abs(held_signed) + std::abs(delta);
+                cap_binds = opening_after > risk_.max_position_size;
+            }
+        } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&request.intent)) {
+            cap_binds = std::abs(reverse->signed_units) > risk_.max_position_size;
+        }
+        if (cap_binds) {
+            request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
+                snapshot.is_long ? native_order::Side::Long : native_order::Side::Short};
+        }
+    }
     snapshot.projection_position_side = physical.signed_units > 0.0
         ? static_cast<std::int32_t>(PositionSide::LONG)
         : (physical.signed_units < 0.0 ? static_cast<std::int32_t>(PositionSide::SHORT)
