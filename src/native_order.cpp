@@ -866,14 +866,26 @@ bool same_p_continuation(const LiveRequest& live, const MatchCursor& cursor) noe
 // The explicit open activation grant: a caller-scoped authorization that no
 // request, plan or token retains. It satisfies only the strict ordinal half of
 // the birth gate, as if the request had been born before this point, and only
-// at an Open cursor; the time half stands, so the point's effective time must
-// not precede the request's decision-time lower bound. Every other birth
-// exception stays as it was, and this adds one to them.
+// at an Open cursor (or for a kernel margin liquidation armed at an observed
+// tick opening); the time half stands, so the point's effective time must not
+// precede the request's decision-time lower bound. Every other birth exception
+// stays as it was, and this adds one to them.
 bool open_grant_birth_ok(const LiveRequest& live, const MatchCursor& cursor,
                          bool open_activation_grant) noexcept {
     return open_activation_grant
-        && cursor.point.path_phase == NativePathPhase::Open
+        && (cursor.point.path_phase == NativePathPhase::Open
+            || (live.definition != nullptr
+                && live.definition->origin == RequestOrigin::KernelLiquidation
+                && cursor.point.provenance == NativePriceProvenance::ObservedPrint))
         && cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound;
+}
+
+bool kernel_liquidation_carried_stop(const LiveRequest& live,
+                                     DriverEligibilityClass driver_class) noexcept {
+    return driver_class == DriverEligibilityClass::CarriedOpen
+        && live.definition != nullptr
+        && live.definition->origin == RequestOrigin::KernelLiquidation
+        && std::holds_alternative<Stop>(live.request().trigger);
 }
 
 bool trigger_cursor_eligible(const LiveRequest& live, const MatchCursor& cursor,
@@ -4597,7 +4609,8 @@ EligibilityFacts WorkingRequestCore::eligibility_facts(
         return facts;
     }
     facts.driver_ok = trigger_permits_driver(live.request().trigger, live.trigger_state,
-                                            context.driver_class, context.existing_matching_bit);
+                                            context.driver_class, context.existing_matching_bit)
+        || kernel_liquidation_carried_stop(live, context.driver_class);
     if (context.driver_class == DriverEligibilityClass::CurrentExecution
         || context.cursor.point.provenance == NativePriceProvenance::CurrentExecution) {
         facts.driver_ok = facts.driver_ok && current_shape(live)
@@ -5875,10 +5888,11 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
         return NoChange{NoChangeReason::NotEligible};
     }
     if (!driver_class_matches_cursor(driver_class, cursor)
-        || !trigger_permits_driver(updated.request().trigger, updated.trigger_state,
+        || !(trigger_permits_driver(updated.request().trigger, updated.trigger_state,
                                     driver_class,
                                     driver_class == DriverEligibilityClass::CurrentExecution
-                                        && std::holds_alternative<ActivateStopLimit>(transition))) {
+                                        && std::holds_alternative<ActivateStopLimit>(transition))
+             || kernel_liquidation_carried_stop(updated, driver_class))) {
         return NoChange{NoChangeReason::NotEligible};
     }
     const bool is_buy = working_is_buy(updated, cohort_side);
@@ -6081,10 +6095,11 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
         return NoChange{NoChangeReason::NotEligible};
     }
     if (!driver_class_matches_cursor(driver_class, cursor)
-        || !trigger_permits_driver(live.request().trigger, live.trigger_state,
+        || !(trigger_permits_driver(live.request().trigger, live.trigger_state,
                                     driver_class,
                                     driver_class == DriverEligibilityClass::CurrentExecution
-                                        && std::holds_alternative<ActivateStopLimit>(transition))) {
+                                        && std::holds_alternative<ActivateStopLimit>(transition))
+             || kernel_liquidation_carried_stop(live, driver_class))) {
         return NoChange{NoChangeReason::NotEligible};
     }
     const bool is_buy = working_is_buy(live, cohort_side);

@@ -1,0 +1,6 @@
+list(APPEND TEST_SOURCES test_issue_1164_ticks_bar_open_checks)
+pineforge_add_unit_test(test_issue_1164_ticks_bar_open_checks)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_issue_1164_ticks_bar_open_pine)
+    pineforge_add_unit_test(test_issue_1164_ticks_bar_open_pine)
+endif()
