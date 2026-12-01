@@ -1155,6 +1155,11 @@
 // printout on the merged head):
 //   Storm13: digest 0xfaf9eeaedbe4298b -> 0xc59d8b1b750550c9
 //   Storm13M: digest 0x5be23ad85021c36c -> 0x644b21704f46b0fe
+// expectation corrected (#1128: a second same-direction entry behind a reversal is refused
+// at pyramiding 1; TradingView reading on #1055, case 2a), taken from this test's own
+// printout on the merged head:
+//   ConfigFlags116: digest 0xf31fe8b40f25b93f -> 0xd8e4bf50b7c337a5, trades 21 -> 18
+//   ConfigFlags116M: digest 0xdb8a787342b9430f -> 0xe54f937e53fb224c, trades 21 -> 18
 constexpr Pinned kPinned[] = {
     {"Config01", 0xdfa00de552dc6ee4ull, 144, 44, 144},
     {"ConfigFlags101", 0x3996d67ae3ca6097ull, 145, 45, 144},
@@ -1217,9 +1222,9 @@ constexpr Pinned kPinned[] = {
     {"Config15M", 0xba4afc610dfd1fc1ull, 144, 48, 144},
     {"ConfigFlags115M", 0xeafa370e42e63ae1ull, 48, 6, 48},
     {"Config16", 0xd53279ddcb50dc1aull, 144, 54, 144},
-    {"ConfigFlags116", 0xf31fe8b40f25b93full, 48, 21, 48},
+    {"ConfigFlags116", 0xd8e4bf50b7c337a5ull, 48, 18, 48},
     {"Config16M", 0xd5d7053f18638c93ull, 144, 54, 144},
-    {"ConfigFlags116M", 0xdb8a787342b9430full, 48, 21, 48},
+    {"ConfigFlags116M", 0xe54f937e53fb224cull, 48, 18, 48},
     {"CloseAllThenEntry", 0x6225b78d621d6071ull, 40, 17, 40},
     {"CloseAllThenEntryM", 0xed08123fc28a33e5ull, 40, 17, 40},
     {"Reversals", 0x3fb7001f8d80909aull, 40, 16, 40},
