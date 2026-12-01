@@ -23,11 +23,12 @@ enum class Form { Entry, Order, Exit, StopLimit, Market };
 
 class LimitTickStrategy final : public pineforge::source::PineStrategyHost {
 public:
-    LimitTickStrategy(Form form, int penetration) : form_(form) {
+    LimitTickStrategy(Form form, int penetration, double minimum_tick = kTick)
+        : form_(form) {
         pineforge::source::PineStrategyConfig cfg;
         cfg.backtest_fill_limits_assumption = penetration;
         configure_pine_strategy(cfg);
-        syminfo_mintick_ = kTick;
+        syminfo_mintick_ = minimum_tick;
     }
 
     void on_source_bar(const Bar&) override {
@@ -177,5 +178,31 @@ int main() {
     if (market_passed) {
         std::printf("PASS market entry / N = 0 and N = 2\n");
     }
+
+    const auto check_entry = [&](const char* name, const std::array<Bar, 5>& bars,
+                                 int n, double minimum_tick, int expected_bar) {
+        LimitTickStrategy strategy(Form::Entry, n, minimum_tick);
+        strategy.run(bars.data(), static_cast<int>(bars.size()));
+        if (check_row("strategy.entry limit", name, strategy, false,
+                      expected_bar, kLimit, 0.0)) {
+            std::printf("PASS strategy.entry limit / %s\n", name);
+        } else {
+            passed = false;
+        }
+    };
+    check_entry("open four ticks beyond with fifty required",
+                {bar(0, 101.00, 101.25, 100.75, 101.00),
+                 bar(1, 101.00, 101.25, 98.75, 98.75),
+                 bar(2, 99.00, 101.25, 98.75, 101.00),
+                 bar(3, 101.00, 101.25, 100.75, 101.00),
+                 bar(4, 101.00, 101.25, 100.75, 101.00)},
+                50, 0.25, -1);
+    check_entry("intrabar fifty-five ticks beyond with fifty required",
+                {bar(0, 101.00, 101.25, 100.75, 101.00),
+                 bar(1, 101.00, 101.25, 100.75, 101.00),
+                 bar(2, 101.00, 101.25, 86.25, 101.00),
+                 bar(3, 101.00, 101.25, 100.75, 101.00),
+                 bar(4, 101.00, 101.25, 100.75, 101.00)},
+                50, 0.25, kProbeBar);
     return passed && market_passed ? 0 : 1;
 }
