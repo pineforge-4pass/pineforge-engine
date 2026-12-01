@@ -1017,7 +1017,9 @@ void fill_applied_cursor(ExecutionAppliedEvent& event, const MatchCursor& cursor
 }
 
 CancelledEvent make_cancelled(uint64_t ordinal, const LiveRequest& live, CancelReason reason,
-                              std::optional<EventId> cause) {
+                              std::optional<EventId> cause,
+                              int64_t decision_time_ms = 0,
+                              int decision_bar_index = -1) {
     CancelledEvent event;
     event.ordinal = ordinal;
     event.definition = live.definition;
@@ -1026,7 +1028,33 @@ CancelledEvent make_cancelled(uint64_t ordinal, const LiveRequest& live, CancelR
     event.prior_authority = live.authority;
     event.unexecuted = project_remaining(live.remaining);
     event.pending = live.pending;
+    event.decision_bar_index = decision_bar_index;
+    event.decision_time_ms = decision_time_ms;
     return event;
+}
+
+void event_decision_coords(const CommandEvent& event,
+                           int64_t& decision_time_ms,
+                           int& decision_bar_index) noexcept {
+    if (const auto* applied = std::get_if<ExecutionAppliedEvent>(&event)) {
+        decision_time_ms = applied->cursor.point.effective_time_ms;
+        decision_bar_index = applied->cursor.point.interval_index;
+    } else if (const auto* rejected = std::get_if<MatchRejectedEvent>(&event)) {
+        decision_time_ms = rejected->cursor.point.effective_time_ms;
+        decision_bar_index = rejected->cursor.point.interval_index;
+    } else if (const auto* none = std::get_if<NoEffectEvent>(&event)) {
+        decision_time_ms = none->cursor.point.effective_time_ms;
+        decision_bar_index = none->cursor.point.interval_index;
+    } else if (const auto* cancelled = std::get_if<CancelledEvent>(&event)) {
+        if (cancelled->decision_bar_index >= 0) {
+            decision_time_ms = cancelled->decision_time_ms;
+            decision_bar_index = cancelled->decision_bar_index;
+        }
+    } else if (const auto* replaced = std::get_if<ReplacedEvent>(&event)) {
+        if (replaced->successor_definition) {
+            decision_time_ms = replaced->successor_definition->birth.decision_time_lower_bound;
+        }
+    }
 }
 
 // Whether a handle can name a request of this run at all.
@@ -1726,6 +1754,7 @@ template <class Ar> void archive_io(Ar& ar, AcceptedEvent& item) {
 }
 template <class Ar> void archive_io(Ar& ar, RejectedEvent& item) {
     ar(item.ordinal); archive_refused(ar, item.request); ar(item.reason); ar(item.surface);
+    ar(item.decision_bar_index); ar(item.decision_time_ms);
 }
 template <class Ar> void archive_io(Ar& ar, ReplacedEvent& item) {
     ar(item.ordinal); ar(item.predecessor_definition); ar(item.successor_definition);
@@ -1734,10 +1763,12 @@ template <class Ar> void archive_io(Ar& ar, ReplacedEvent& item) {
 template <class Ar> void archive_io(Ar& ar, ReplaceRejectedEvent& item) {
     ar(item.ordinal); ar(item.live_definition); archive_refused(ar, item.attempted);
     ar(item.reason); ar(item.surface);
+    ar(item.decision_bar_index); ar(item.decision_time_ms);
 }
 template <class Ar> void archive_io(Ar& ar, CancelledEvent& item) {
     ar(item.ordinal); ar(item.definition); ar(item.reason); ar(item.cause);
     ar(item.prior_authority); ar(item.unexecuted); ar(item.pending);
+    ar(item.decision_bar_index); ar(item.decision_time_ms);
 }
 template <class Ar> void archive_io(Ar& ar, NotWorkingEvent& item) {
     ar(item.ordinal); ar(item.target); archive_refused(ar, item.attempted); ar(item.surface);
@@ -4773,8 +4804,15 @@ PreparedSubmit WorkingRequestCore::prepare_submit(const Request& request,
     if (reason) {
         impl->result = SubmitResult{SubmitStatus::Rejected, ordinal, std::nullopt, reason};
         snapshot_refused_openings(staged);
-        plan.events.emplace_back(
-                RejectedEvent{ordinal, std::move(staged), *reason, context.surface});
+        RejectedEvent rejected;
+        rejected.ordinal = ordinal;
+        rejected.request = std::move(staged);
+        rejected.reason = *reason;
+        rejected.surface = context.surface;
+        rejected.decision_bar_index = context.decision_bar_index;
+        rejected.decision_time_ms =
+                context.decision_event_time_ms.value_or(context.decision_time_ms);
+        plan.events.emplace_back(std::move(rejected));
         seal_plan(plan);
         impl->plan = std::move(plan);
         impl->result.event_ordinal = ordinal;
@@ -4871,6 +4909,9 @@ PreparedReplace WorkingRequestCore::prepare_replace(const RequestHandle& target,
         rejected.attempted = std::move(staged);
         rejected.reason = *reason;
         rejected.surface = context.surface;
+        rejected.decision_bar_index = context.decision_bar_index;
+        rejected.decision_time_ms =
+                context.decision_event_time_ms.value_or(context.decision_time_ms);
         plan.events.emplace_back(std::move(rejected));
         seal_plan(plan);
         impl->plan = std::move(plan);
@@ -4991,7 +5032,9 @@ PreparedReplace WorkingRequestCore::prepare_replace(const RequestHandle& target,
 
 PreparedCancel WorkingRequestCore::prepare_cancel(const RequestHandle& target,
                                                   uint64_t& next_timeline_ordinal,
-                                                  CancelReason reason) {
+                                                  CancelReason reason,
+                                                  int64_t decision_time_ms,
+                                                  int decision_bar_index) {
     require_identity(identity_);
     RequestHandle staged_target = target;
     std::size_t live_index = 0;
@@ -5017,7 +5060,8 @@ PreparedCancel WorkingRequestCore::prepare_cancel(const RequestHandle& target,
     }
     impl->result = CancelResult{CancelStatus::Cancelled, ordinal};
     plan.events.emplace_back(make_cancelled(ordinal, live_[live_index], reason,
-                                            EventId{identity_, ordinal}));
+                                            EventId{identity_, ordinal},
+                                            decision_time_ms, decision_bar_index));
     plan.live_change = kLiveErase;
     plan.live_index = live_index;
     seal_plan(plan);
@@ -5042,7 +5086,14 @@ CommandInstalled<SubmitResult> WorkingRequestCore::apply_submit(
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     if (reason) {
         snapshot_refused_openings(staged);
-        RejectedEvent rejected{ordinal, std::move(staged), *reason, context.surface};
+        RejectedEvent rejected;
+        rejected.ordinal = ordinal;
+        rejected.request = std::move(staged);
+        rejected.reason = *reason;
+        rejected.surface = context.surface;
+        rejected.decision_bar_index = context.decision_bar_index;
+        rejected.decision_time_ms =
+                context.decision_event_time_ms.value_or(context.decision_time_ms);
         seal_direct(1, false, false, false);
         const std::size_t first = history_end();
         append_direct(std::move(rejected), false);
@@ -5145,6 +5196,9 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
         rejected.attempted = std::move(staged);
         rejected.reason = *reason;
         rejected.surface = context.surface;
+        rejected.decision_bar_index = context.decision_bar_index;
+        rejected.decision_time_ms =
+                context.decision_event_time_ms.value_or(context.decision_time_ms);
         seal_direct(1, false, false, false);
         const std::size_t first = history_end();
         append_direct(std::move(rejected), false);
@@ -5266,7 +5320,8 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace(
 }
 
 CommandInstalled<CancelResult> WorkingRequestCore::apply_cancel(
-        const RequestHandle& target, uint64_t& next_timeline_ordinal, CancelReason reason) {
+        const RequestHandle& target, uint64_t& next_timeline_ordinal, CancelReason reason,
+        int64_t decision_time_ms, int decision_bar_index) {
     require_identity(identity_);
     RequestHandle staged_target = target;
     std::size_t live_index = 0;
@@ -5288,7 +5343,8 @@ CommandInstalled<CancelResult> WorkingRequestCore::apply_cancel(
         return CommandInstalled<CancelResult>{CancelResult{status, ordinal}, finish_direct(first)};
     }
     CancelledEvent cancelled =
-            make_cancelled(ordinal, live_[live_index], reason, EventId{identity_, ordinal});
+            make_cancelled(ordinal, live_[live_index], reason, EventId{identity_, ordinal},
+                           decision_time_ms, decision_bar_index);
     return CommandInstalled<CancelResult>{
             CancelResult{CancelStatus::Cancelled, ordinal},
             end_direct(live_index, std::move(cancelled)).events};
@@ -5679,8 +5735,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         if (!book_close_alive(observation, *close)) {
             const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
             MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(ordinal, live, CancelReason::OwnerGone,
-                                                    EventId{identity_, ordinal}));
+            plan.events.emplace_back(make_cancelled(
+                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
+                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
             plan.live_change = kLiveErase;
             plan.live_index = live_index;
             return finish_mutation(std::move(plan));
@@ -5690,8 +5747,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         if (!opening_close_alive(observation, *close)) {
             const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
             MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(ordinal, live, CancelReason::OwnerGone,
-                                                    EventId{identity_, ordinal}));
+            plan.events.emplace_back(make_cancelled(
+                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
+                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
             plan.live_change = kLiveErase;
             plan.live_index = live_index;
             return finish_mutation(std::move(plan));
@@ -5706,8 +5764,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         if (live_count == 0) {
             const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
             MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(ordinal, live, CancelReason::OwnerGone,
-                                                    EventId{identity_, ordinal}));
+            plan.events.emplace_back(make_cancelled(
+                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
+                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
             plan.live_change = kLiveErase;
             plan.live_index = live_index;
             return finish_mutation(std::move(plan));
@@ -5812,8 +5871,9 @@ Preparation<Installed> WorkingRequestCore::apply_evaluation(
     if (book_gone || opening_gone) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         begin_direct();
-        return end_direct(live_index, make_cancelled(ordinal, live, CancelReason::OwnerGone,
-                                                     EventId{identity_, ordinal}));
+        return end_direct(live_index, make_cancelled(
+                ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
+                context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
     }
 
     if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
@@ -5824,8 +5884,9 @@ Preparation<Installed> WorkingRequestCore::apply_evaluation(
         if (live_count == 0) {
             const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
             begin_direct();
-            return end_direct(live_index, make_cancelled(ordinal, live, CancelReason::OwnerGone,
-                                                         EventId{identity_, ordinal}));
+            return end_direct(live_index, make_cancelled(
+                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
+                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
         }
     }
 
@@ -6529,8 +6590,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_terms(
             || terminal_ordinal <= last_ordinal_) {
             throw std::invalid_argument("native timeline ordinal reused or regressed");
         }
-        plan.events.emplace_back(make_cancelled(terminal_ordinal, updated, CancelReason::Group,
-                                                EventId{identity_, ordinal}));
+        plan.events.emplace_back(make_cancelled(
+                terminal_ordinal, updated, CancelReason::Group, EventId{identity_, ordinal},
+                context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
         plan.live_change = kLiveErase;
         plan.live_index = live_index;
         return finish_mutation(std::move(plan));
@@ -6653,8 +6715,9 @@ Preparation<Installed> WorkingRequestCore::apply_terms(
             none->authority = updated.authority;
             none->cursor = context.cursor;
         } else {
-            cancelled.emplace(make_cancelled(terminal_ordinal, updated, CancelReason::Group,
-                                             EventId{identity_, ordinal}));
+            cancelled.emplace(make_cancelled(
+                    terminal_ordinal, updated, CancelReason::Group, EventId{identity_, ordinal},
+                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
         }
         seal_direct(2, false, false, false, chain.external);
         const std::size_t first = history_end();
@@ -7697,7 +7760,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
         || std::holds_alternative<NoTarget>(live.remaining)) {
         if (member->effect == GroupEffect::Cancel) {
             const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            plan.events.emplace_back(make_cancelled(ordinal, live, CancelReason::Group, applied));
+            plan.events.emplace_back(make_cancelled(
+                    ordinal, live, CancelReason::Group, applied,
+                    payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
             plan.live_change = kLiveErase;
             plan.live_index = live_index;
             plan.receipt_outcome = ordinal;
@@ -7754,7 +7819,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     if (member->effect == GroupEffect::Cancel
         || std::holds_alternative<RemainingFlattenAll>(live.remaining)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        plan.events.emplace_back(make_cancelled(ordinal, live, CancelReason::Group, applied));
+        plan.events.emplace_back(make_cancelled(
+                ordinal, live, CancelReason::Group, applied,
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
         plan.live_change = kLiveErase;
         plan.live_index = live_index;
         plan.receipt_outcome = ordinal;
@@ -7793,7 +7860,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
         }
         LiveRequest snapshot = live;
         snapshot.remaining = RemainingUnits{before_q};
-        plan.events.emplace_back(make_cancelled(cancel_ord, snapshot, CancelReason::Group, applied));
+        plan.events.emplace_back(make_cancelled(
+                cancel_ord, snapshot, CancelReason::Group, applied,
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
         plan.live_change = kLiveErase;
         plan.live_index = live_index;
     } else if (!absorbed) {
@@ -7870,7 +7939,9 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
         || std::holds_alternative<NoTarget>(live.remaining)) {
         if (effect == GroupEffect::Cancel) {
             const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            return end_with_receipt(make_cancelled(ordinal, live, CancelReason::Group, applied),
+            return end_with_receipt(make_cancelled(
+                    ordinal, live, CancelReason::Group, applied,
+                    payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index),
                                     ordinal);
         }
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
@@ -7919,7 +7990,9 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     if (effect == GroupEffect::Cancel
         || std::holds_alternative<RemainingFlattenAll>(live.remaining)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        return end_with_receipt(make_cancelled(ordinal, live, CancelReason::Group, applied),
+        return end_with_receipt(make_cancelled(
+                ordinal, live, CancelReason::Group, applied,
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index),
                                 ordinal);
     }
 
@@ -7950,8 +8023,9 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
         }
         LiveRequest snapshot = live;
         snapshot.remaining = RemainingUnits{before_q};
-        CancelledEvent cancelled =
-                make_cancelled(cancel_ord, snapshot, CancelReason::Group, applied);
+        CancelledEvent cancelled = make_cancelled(
+                cancel_ord, snapshot, CancelReason::Group, applied,
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index);
         seal_direct(2, false, true, false);
         const std::size_t first = history_end();
         append_direct(std::move(reduced), false);
@@ -8003,8 +8077,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
     if (closing && !opened && payload->terminal) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         MutationPlan plan = begin_plan();
-        plan.events.emplace_back(
-                make_cancelled(ordinal, live, CancelReason::UnsupportedRelation, applied));
+        plan.events.emplace_back(make_cancelled(
+                ordinal, live, CancelReason::UnsupportedRelation, applied,
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
         plan.live_change = kLiveErase;
         plan.live_index = live_index;
         return finish_mutation(std::move(plan));
@@ -8128,7 +8203,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
             if (cancel_ord <= last_ordinal_ || cancel_ord == 0) {
                 throw std::invalid_argument("native timeline ordinal reused or regressed");
             }
-            plan.events.emplace_back(make_cancelled(cancel_ord, live, CancelReason::Group, applied));
+            plan.events.emplace_back(make_cancelled(
+                    cancel_ord, live, CancelReason::Group, applied,
+                    payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
             plan.live_change = kLiveErase;
             plan.live_index = live_index;
             return finish_mutation(std::move(plan));
@@ -8215,8 +8292,9 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
     if (closing && !opened && payload->terminal) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         begin_direct();
-        return end_direct(live_index, make_cancelled(ordinal, live, CancelReason::UnsupportedRelation,
-                                                     applied));
+        return end_direct(live_index, make_cancelled(
+                ordinal, live, CancelReason::UnsupportedRelation, applied,
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
     }
 
     begin_direct();
@@ -8320,8 +8398,9 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
             if (cancel_ord <= last_ordinal_ || cancel_ord == 0) {
                 throw std::invalid_argument("native timeline ordinal reused or regressed");
             }
-            CancelledEvent cancelled =
-                    make_cancelled(cancel_ord, live, CancelReason::Group, applied);
+            CancelledEvent cancelled = make_cancelled(
+                    cancel_ord, live, CancelReason::Group, applied,
+                    payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index);
             seal_direct(2, false, false, false, chain.external);
             const std::size_t first = history_end();
             append_direct(std::move(*bound), false);
@@ -8408,9 +8487,15 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_bound_expiry(
         return NoChange{NoChangeReason::NoTransition};
     }
     if (!gone) return NoChange{NoChangeReason::NoTransition};
+    int64_t decision_time_ms = 0;
+    int decision_bar_index = -1;
+    if (const CommandEvent* cause_event = event_at(physical_cause)) {
+        event_decision_coords(*cause_event, decision_time_ms, decision_bar_index);
+    }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     MutationPlan plan = begin_plan();
-    plan.events.emplace_back(make_cancelled(ordinal, live, CancelReason::OwnerGone, physical_cause));
+    plan.events.emplace_back(make_cancelled(ordinal, live, CancelReason::OwnerGone, physical_cause,
+                                            decision_time_ms, decision_bar_index));
     plan.live_change = kLiveErase;
     plan.live_index = live_index;
     return finish_mutation(std::move(plan));
@@ -8419,7 +8504,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_bound_expiry(
 Preparation<PreparedMutation> WorkingRequestCore::prepare_parent_terminal(
         const EventId& terminal_or_replaced,
         const RequestHandle& child,
-        uint64_t& next_timeline_ordinal) {
+        uint64_t& next_timeline_ordinal,
+        int64_t fallback_decision_time_ms,
+        int fallback_decision_bar_index) {
     require_identity(identity_);
     const CommandEvent* event = event_at(terminal_or_replaced);
     if (!event) {
@@ -8448,10 +8535,14 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_parent_terminal(
     }
     if (!parent_ended) return NoChange{NoChangeReason::NoTransition};
 
+    int64_t decision_time_ms = fallback_decision_time_ms;
+    int decision_bar_index = fallback_decision_bar_index;
+    event_decision_coords(*event, decision_time_ms, decision_bar_index);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     MutationPlan plan = begin_plan();
     plan.events.emplace_back(
-            make_cancelled(ordinal, live, CancelReason::OwnerGone, terminal_or_replaced));
+            make_cancelled(ordinal, live, CancelReason::OwnerGone, terminal_or_replaced,
+                           decision_time_ms, decision_bar_index));
     plan.live_change = kLiveErase;
     plan.live_index = live_index;
     return finish_mutation(std::move(plan));
@@ -8483,16 +8574,24 @@ Preparation<Installed> WorkingRequestCore::apply_bound_expiry(
         return NoChange{NoChangeReason::NoTransition};
     }
     if (!gone) return NoChange{NoChangeReason::NoTransition};
+    int64_t decision_time_ms = 0;
+    int decision_bar_index = -1;
+    if (const CommandEvent* cause_event = event_at(physical_cause)) {
+        event_decision_coords(*cause_event, decision_time_ms, decision_bar_index);
+    }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     begin_direct();
     return end_direct(live_index,
-                      make_cancelled(ordinal, live, CancelReason::OwnerGone, physical_cause));
+                      make_cancelled(ordinal, live, CancelReason::OwnerGone, physical_cause,
+                                     decision_time_ms, decision_bar_index));
 }
 
 Preparation<Installed> WorkingRequestCore::apply_parent_terminal(
         const EventId& terminal_or_replaced,
         const RequestHandle& child,
-        uint64_t& next_timeline_ordinal) {
+        uint64_t& next_timeline_ordinal,
+        int64_t fallback_decision_time_ms,
+        int fallback_decision_bar_index) {
     require_identity(identity_);
     const CommandEvent* event = event_at(terminal_or_replaced);
     if (!event) {
@@ -8521,10 +8620,14 @@ Preparation<Installed> WorkingRequestCore::apply_parent_terminal(
     }
     if (!parent_ended) return NoChange{NoChangeReason::NoTransition};
 
+    int64_t decision_time_ms = fallback_decision_time_ms;
+    int decision_bar_index = fallback_decision_bar_index;
+    event_decision_coords(*event, decision_time_ms, decision_bar_index);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     begin_direct();
     return end_direct(live_index,
-                      make_cancelled(ordinal, live, CancelReason::OwnerGone, terminal_or_replaced));
+                      make_cancelled(ordinal, live, CancelReason::OwnerGone, terminal_or_replaced,
+                                     decision_time_ms, decision_bar_index));
 }
 
 static_assert(std::is_nothrow_move_constructible_v<PreparedSubmit>);

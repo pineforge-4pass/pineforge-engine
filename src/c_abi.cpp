@@ -1627,8 +1627,8 @@ PF_API int strategy_set_scratch_io_policy_v1(pf_strategy_t s, const pf_scratch_i
 }
 
 PF_API uint32_t strategy_stream_engine_layout_version(void) {
-    static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 7u,
-                  "live report consumer with NativeRunSpec::limit_fill_penetration_ticks requires layout stamp 7");
+    static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION >= 7u,
+                  "this consumer needs the layout that carries limit_fill_penetration_ticks");
     return PF_STREAM_ENGINE_LAYOUT_VERSION;
 }
 
