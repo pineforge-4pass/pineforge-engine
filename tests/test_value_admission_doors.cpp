@@ -376,6 +376,38 @@ void unchanged_rows() {
     }
 }
 
+void entry_qty_rows() {
+    struct QtyCase {
+        const char* name;
+        double value;
+        bool invalid;
+        bool default_fill;
+    };
+    const Row row{"entry.qty", Door::Entry, Arg::Qty, "entry.qty", false};
+    const QtyCase cases[] = {
+        {"negative", -1.0, true, false},
+        {"above_max", 1000000000001.0, true, false},
+        {"at_max", 1000000000000.0, false, false},
+        {"small_positive", 0.01, false, false},
+        {"na", kNaN, false, true},
+        {"+inf", kInf, false, true},
+        {"-inf", -kInf, false, true},
+    };
+    for (Placement placement : placements) {
+        const bool must_fail = placement != Placement::Earlier
+            && (placement != Placement::LegacyDropped || !has_legacy_gate(row.door));
+        for (const auto& item : cases) {
+            if (!begin_row(row, placement, item.name)) continue;
+            Raw raw;
+            put_number(raw, row.arg, item.value);
+            DoorHost host(row.door, placement, raw);
+            run_and_check(host, placement, row.field,
+                          item.invalid ? "numeric_overflow" : "",
+                          item.invalid && must_fail, item.default_fill);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -386,10 +418,12 @@ int main(int argc, char** argv) {
     }
     argument_rows();
     unchanged_rows();
+    entry_qty_rows();
     CHECK(rows_run > 0);
     // Pin the full authored population as well as each individual row. The
-    // order.comment row is 5 placements of 13 invalid and 4 valid texts: 85.
-    if (only_row.empty()) CHECK(rows_run == 1840);
+    // order.comment row is 5 placements of 13 invalid and 4 valid texts: 85;
+    // entry.qty adds 5 placements of 7 quantity cases: 35.
+    if (only_row.empty()) CHECK(rows_run == 1875);
     else CHECK(rows_run == 1);
     std::printf("%d rows, %d checks, %d failures\n", rows_run, checks, failures);
     return failures == 0 ? 0 : 1;
