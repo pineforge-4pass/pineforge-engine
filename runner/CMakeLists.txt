@@ -916,3 +916,99 @@ if(PINEFORGE_BUILD_TESTS)
     add_test(NAME test_issue_1165_live_stream_end COMMAND test_issue_1165_live_stream_end
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:issue_1165_live_stream_end_strategy>)
 endif()
+if(PINEFORGE_BUILD_TESTS)
+    add_library(native_live_replay_native_strategy MODULE
+        ${PROJECT_SOURCE_DIR}/tests/native_live_replay_native_strategy.cpp)
+    target_link_libraries(native_live_replay_native_strategy PRIVATE PineForge::pineforge)
+    target_compile_options(native_live_replay_native_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+    set_target_properties(native_live_replay_native_strategy PROPERTIES PREFIX "")
+    add_executable(test_native_live_replay_equivalence
+        ${PROJECT_SOURCE_DIR}/tests/test_native_live_replay_equivalence.cpp)
+    target_link_libraries(test_native_live_replay_equivalence PRIVATE pineforge_live_startup ${CMAKE_DL_LIBS})
+    target_compile_options(test_native_live_replay_equivalence PRIVATE -UNDEBUG -ffp-contract=off)
+    add_dependencies(test_native_live_replay_equivalence pineforge-live native_live_replay_native_strategy)
+    add_test(NAME test_native_live_replay_bars_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> bars-native-config)
+    add_test(NAME test_native_live_replay_ticks_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> ticks-native-config)
+    add_test(NAME test_native_live_replay_batch_intake_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> batch-intake-native-config)
+    add_test(NAME test_native_live_replay_stop_resume_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> stop-resume-native-config)
+    add_test(NAME test_native_live_replay_http_polling_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> http-polling-native-config)
+    add_test(NAME test_native_live_replay_websocket_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> websocket-native-config)
+    add_test(NAME test_native_live_replay_webhook_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> webhook-native-config)
+    add_test(NAME test_native_live_replay_service_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> service-native-config)
+    add_test(NAME test_native_live_replay_report_variants_native_config
+        COMMAND test_native_live_replay_equivalence
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_native_strategy> report-variants-native-config)
+    set_tests_properties(test_native_live_replay_bars_native_config
+        test_native_live_replay_ticks_native_config
+        test_native_live_replay_batch_intake_native_config
+        test_native_live_replay_stop_resume_native_config
+        test_native_live_replay_http_polling_native_config
+        test_native_live_replay_websocket_native_config
+        test_native_live_replay_webhook_native_config
+        test_native_live_replay_service_native_config
+        test_native_live_replay_report_variants_native_config PROPERTIES TIMEOUT 0)
+    set_tests_properties(test_native_live_replay_websocket_native_config PROPERTIES SKIP_RETURN_CODE 77)
+    if(PINEFORGE_BUILD_SOURCE_LAYER)
+        add_library(native_live_replay_pine_strategy MODULE
+            ${PROJECT_SOURCE_DIR}/tests/native_live_replay_pine_strategy.cpp)
+        target_link_libraries(native_live_replay_pine_strategy PRIVATE PineForge::pineforge)
+        target_compile_options(native_live_replay_pine_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+        set_target_properties(native_live_replay_pine_strategy PROPERTIES PREFIX "")
+        add_dependencies(test_native_live_replay_equivalence native_live_replay_pine_strategy)
+        add_test(NAME test_native_live_replay_bars_1m
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> bars-1m)
+        add_test(NAME test_native_live_replay_bars_chart_tf
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> bars-chart-tf)
+        add_test(NAME test_native_live_replay_ticks_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> ticks-pine)
+        add_test(NAME test_native_live_replay_batch_intake_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> batch-intake-pine)
+        add_test(NAME test_native_live_replay_stop_resume_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> stop-resume-pine)
+        add_test(NAME test_native_live_replay_http_polling_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> http-polling-pine)
+        add_test(NAME test_native_live_replay_websocket_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> websocket-pine)
+        add_test(NAME test_native_live_replay_webhook_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> webhook-pine)
+        add_test(NAME test_native_live_replay_service_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> service-pine)
+        add_test(NAME test_native_live_replay_report_variants_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> report-variants-pine)
+        set_tests_properties(test_native_live_replay_bars_1m test_native_live_replay_bars_chart_tf
+            test_native_live_replay_ticks_pine test_native_live_replay_batch_intake_pine
+            test_native_live_replay_stop_resume_pine
+            test_native_live_replay_http_polling_pine
+            test_native_live_replay_websocket_pine
+            test_native_live_replay_webhook_pine
+            test_native_live_replay_service_pine
+            test_native_live_replay_report_variants_pine PROPERTIES TIMEOUT 0)
+        set_tests_properties(test_native_live_replay_websocket_pine PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+endif()
