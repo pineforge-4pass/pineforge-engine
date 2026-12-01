@@ -246,7 +246,7 @@ def load_pinned_rows(root: Path) -> dict[str, int]:
 
 
 def load_evidence(root: Path) -> dict[str, tuple[str, str, str]]:
-    """row -> (file:line, token, reason); every cited line is re-read."""
+    """row -> (file, anchor, reason); each anchor must match one line."""
     path = root / EVIDENCE
     if not path.exists():
         raise Unparseable(f'{path}: the evidence file is gone')
@@ -256,20 +256,21 @@ def load_evidence(root: Path) -> dict[str, tuple[str, str, str]]:
             continue
         fields = line.split('\t')
         if len(fields) != 4:
-            raise Unparseable(f'{path}:{lineno}: not a row<TAB>file:line<TAB>token<TAB>reason record')
-        row, cite, token, reason = (f.strip() for f in fields)
-        if ':' not in cite:
-            raise Unparseable(f'{path}:{lineno}: the citation {cite} has no line')
-        rel, _, number = cite.rpartition(':')
-        source = root / rel
-        if not source.exists():
-            raise Unparseable(f'{path}:{lineno}: {rel} does not exist')
-        lines = source.read_text().splitlines()
-        if not number.isdigit() or not (1 <= int(number) <= len(lines)):
-            raise Unparseable(f'{path}:{lineno}: line {number} is out of range in {rel}')
-        if token not in lines[int(number) - 1]:
-            raise Unparseable(f'{path}:{lineno}: the token no longer sits on {cite}')
-        out[row] = (cite, token, reason)
+            raise Unparseable(
+                f'{path}:{lineno}: not a row<TAB>file<TAB>anchor<TAB>reason record')
+        row, rel, anchor, reason = (f.strip() for f in fields)
+        record = f'{path}:{lineno}: {row}'
+        if not rel or not anchor:
+            raise Unparseable(f'{record}: the citation needs a file and an anchor')
+        try:
+            lines = (root / rel).read_text().splitlines()
+        except (OSError, UnicodeError) as error:
+            raise Unparseable(f'{record}: cannot read {rel}: {error}') from error
+        matches = sum(candidate.strip() == anchor for candidate in lines)
+        if matches != 1:
+            raise Unparseable(
+                f'{record}: {rel}: expected one line matching {anchor!r}, found {matches}')
+        out[row] = (rel, anchor, reason)
     return out
 
 
@@ -1311,12 +1312,10 @@ def sweep(root: Path) -> int:
 
     for row in sorted(hits):
         if row in evidence:
-            # Before the pin: the evidence record's whole point is that its
-            # cited line IS re-read (load_evidence checked it once already),
-            # so a record for a row the pin also covers is not dead weight.
-            cite, token, reason = evidence[row]
+            # Report the verified anchor even when the row is also pinned.
+            rel, anchor, reason = evidence[row]
             print(f'evidence hit: {row} names removed data ({hits[row][0][2]}); '
-                  f'{cite} carries "{token}": {reason}')
+                  f'{rel} carries "{anchor}": {reason}')
             pinned.setdefault(row, 0)
             resolved_guarded.add(row)
             continue
