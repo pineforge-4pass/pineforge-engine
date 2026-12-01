@@ -77,7 +77,8 @@ static_assert(sizeof(Adapter) == 90808, "PineExecutionAdapter size changed");
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
 // passing ABI gate.
-static_assert(sizeof(Host) == 109840, "PineStrategyHost size changed; measure and pin the final layout");
+// expectation corrected: 109840 -> 109936, because SymInfo's price tick table (#1189, 48 bytes) grows both the engine base and the adapter it holds.
+static_assert(sizeof(Host) == 109936, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
@@ -154,7 +155,7 @@ int main() {
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
     pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90808);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 109840);
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 109936);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
@@ -228,14 +229,16 @@ int main() {
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::live_families), 576);
     pins_hold &= pin("RetiredRowScratch::origin_fronts_pinned",
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::origin_fronts_pinned), 664);
+    // expectation corrected: pine_view_ 89112 -> 89160, retired_row_scratch_ 89120 -> 89168, staged_scopes_ 89792 -> 89840
+    // and adapter_ 6440 -> 6488 (+48 each), because SymInfo's price tick table (#1189, 48 bytes) sits ahead of them.
     pins_hold &= pin("PineExecutionAdapter::pine_view_",
-                     member_offset(adapter, access(BeforeScratch{})), 89112);
+                     member_offset(adapter, access(BeforeScratch{})), 89160);
     pins_hold &= pin("PineExecutionAdapter::retired_row_scratch_",
-                     member_offset(adapter, access(RetiredScratch{})), 89120);
+                     member_offset(adapter, access(RetiredScratch{})), 89168);
     pins_hold &= pin("PineExecutionAdapter::staged_scopes_",
-                     member_offset(adapter, access(AfterScratch{})), 89792);
+                     member_offset(adapter, access(AfterScratch{})), 89840);
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 6440);
+                     member_offset(host, access(HostAdapter{})), 6488);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");
