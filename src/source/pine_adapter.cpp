@@ -31793,7 +31793,10 @@ bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
         [[maybe_unused]] int cycle_bar,
         [[maybe_unused]] std::int64_t cycle_open_ms,
         [[maybe_unused]] bool candidates_unit_qty,
-        [[maybe_unused]] const std::vector<NativeWorkingRequest>& live_requests) const {
+        [[maybe_unused]] const std::vector<NativeWorkingRequest>& live_requests,
+        [[maybe_unused]] std::size_t long_count,
+        [[maybe_unused]] std::size_t short_count,
+        [[maybe_unused]] bool turn_called_before_reopen) const {
     [[maybe_unused]] const auto has_live_oca = [&]() {
         for (const auto& lh : live_handles_) {
             const auto entry_it = placement_.find(lh.incarnation);
@@ -31838,16 +31841,98 @@ bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
         }
         return false;
     };
+    [[maybe_unused]] const auto has_same_bar_close = [&]() {
+        for (const auto& lh : live_handles_) {
+            const auto entry_it = placement_.find(lh.incarnation);
+            if (entry_it == placement_.end()) continue;
+            const auto& snap_ref = entry_it->second;
+            if (snap_ref.family == PineOrderFamily::Close
+                && snap_ref.projection_created_bar == cycle_bar
+                && snap_ref.placement_script_open_ms == cycle_open_ms) {
+                return true;
+            }
+        }
+        return false;
+    };
+    [[maybe_unused]] const auto has_partial_same_bar_close = [&]() {
+        for (const auto& lh : live_handles_) {
+            const auto entry_it = placement_.find(lh.incarnation);
+            if (entry_it == placement_.end()) continue;
+            const auto& snap_ref = entry_it->second;
+            if (snap_ref.family != PineOrderFamily::Close
+                || snap_ref.projection_created_bar != cycle_bar
+                || snap_ref.placement_script_open_ms != cycle_open_ms) {
+                continue;
+            }
+            if (finite_positive(snap_ref.projection_remaining_qty)
+                && snap_ref.projection_remaining_qty + internal::kQtyEpsilon
+                    < std::abs(base_pos.signed_units)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    [[maybe_unused]] const auto has_other_id_same_bar_close = [&]() {
+        if (base_pos.lot_count != 1U) return false;
+        const auto* pine_ref = pine_view_of(host_);
+        if (!pine_ref || pine_ref->pyramid_entries_.size() != 1U) return false;
+        const auto& base_entry_id = pine_ref->pyramid_entries_.front().entry_id;
+        for (const auto& lh : live_handles_) {
+            const auto entry_it = placement_.find(lh.incarnation);
+            if (entry_it == placement_.end()) continue;
+            const auto& snap_ref = entry_it->second;
+            if (snap_ref.family != PineOrderFamily::Close
+                || snap_ref.projection_created_bar != cycle_bar
+                || snap_ref.placement_script_open_ms != cycle_open_ms) {
+                continue;
+            }
+            const auto& close_target_id = snap_ref.close_first_id.empty()
+                ? snap_ref.source_id : snap_ref.close_first_id;
+            if (close_target_id != base_entry_id) return true;
+        }
+        return false;
+    };
+    [[maybe_unused]] const auto base_lot_from_order = [&]() {
+        if (base_pos.lot_count != 1U) return false;
+        const auto* pine_ref = pine_view_of(host_);
+        if (!pine_ref || pine_ref->pyramid_entries_.size() != 1U) return false;
+        const auto open_it = placement_.find(
+            pine_ref->pyramid_entries_.front().entry_incarnation);
+        return open_it != placement_.end()
+            && open_it->second.family == PineOrderFamily::Order;
+    };
+    [[maybe_unused]] const auto base_lot_partially_exited = [&]() {
+        if (base_pos.lot_count != 1U) return false;
+        const auto* pine_ref = pine_view_of(host_);
+        if (!pine_ref || pine_ref->pyramid_entries_.size() != 1U) return false;
+        const auto open_it = placement_.find(
+            pine_ref->pyramid_entries_.front().entry_incarnation);
+        if (open_it == placement_.end()) return false;
+        const double opened_qty = finite_positive(open_it->second.requested_qty)
+            ? explicit_entry_quantity_floor(open_it->second.requested_qty, staged_.quantity_grid)
+            : floor_quantity_grid(config_.default_qty_value, staged_.quantity_grid);
+        return finite_positive(opened_qty)
+            && std::abs(base_pos.signed_units) + internal::kQtyEpsilon < opened_qty;
+    };
     if (!config_.process_orders_on_close) return false;
     if (bar_magnifier_) return false;
     if (config_.pyramiding != 1 && config_.pyramiding != 3) return false;
-    if (config_.commission_value != 0.0) return false;
     if (config_.slippage != 0) return false;
-    if (!candidates_unit_qty) return false;
     if (has_live_family(PineOrderFamily::ExitLimit) || has_live_family(PineOrderFamily::ExitStop) || has_live_family(PineOrderFamily::ExitTrail)) return false;
     if (has_live_oca()) return false;
     if (has_non_read_bar_request()) return false;
-    if (base_pos.lot_count != 1U || std::abs(base_pos.signed_units) != 1.0) return false;
+    if (base_pos.lot_count > 1U) return false;
+    if (base_pos.lot_count == 1U && std::abs(base_pos.signed_units) != 1.0 && std::abs(base_pos.signed_units) != 6.0) return false;
+    if (config_.margin_long != 100.0 || config_.margin_short != 100.0) return false;
+    if (config_.default_qty_type != static_cast<int>(QtyType::FIXED)) return false;
+    if (std::abs(base_pos.signed_units) == 1.0 && !has_same_bar_close() && turn_called_before_reopen) return false;
+    if (!pending_relative_exits_.empty() || !anchored_relative_legs_.empty()) return false;
+    if (close_all_pending_script_bar_ == cycle_open_ms) return false;
+    if (has_partial_same_bar_close()) return false;
+    if (has_other_id_same_bar_close()) return false;
+    if (base_lot_from_order()) return false;
+    if (base_lot_partially_exited()) return false;
+    if (long_count > 1U || short_count > 1U) return false;
     return true;
 }
 
@@ -31905,12 +31990,20 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         bool is_long = false;
         double own_units = 0.0;
         double transaction_units = 0.0;
+        std::size_t call_order_index = 0;
+        double projected_before = 0.0;
+        double held_opposite = 0.0;
     };
     std::vector<Candidate> candidates;
     std::uint64_t min_queue = std::numeric_limits<std::uint64_t>::max();
     std::size_t long_count = 0;
     std::size_t short_count = 0;
     bool candidates_unit_qty = true;
+    bool have_first_candidate = false;
+    std::uint64_t first_cand_cmd_seq = 0;
+    std::uint64_t first_cand_src_seq = 0;
+    std::uint64_t first_cand_inc = 0;
+    bool first_cand_is_long = false;
 
     for (const auto& handle : live_handles_) {
         const auto found = placement_.find(handle.incarnation);
@@ -31956,12 +32049,28 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         min_queue = std::min(min_queue, queue);
         if (row.is_long) ++long_count;
         else ++short_count;
+        const bool earlier_call = !have_first_candidate
+            || row.command_sequence < first_cand_cmd_seq
+            || (row.command_sequence == first_cand_cmd_seq
+                && (row.source_sequence < first_cand_src_seq
+                    || (row.source_sequence == first_cand_src_seq
+                        && handle.incarnation < first_cand_inc)));
+        if (earlier_call) {
+            have_first_candidate = true;
+            first_cand_cmd_seq = row.command_sequence;
+            first_cand_src_seq = row.source_sequence;
+            first_cand_inc = handle.incarnation;
+            first_cand_is_long = row.is_long;
+        }
         candidates.push_back({handle, queue, row.command_sequence, row.source_sequence,
-                              row.is_long, own_units, 0.0});
+                              row.is_long, own_units, 0.0, 0U, 0.0, 0.0});
     }
     if (long_count == 0 || short_count == 0) return;
+    const bool turn_called_before_reopen = book_start != 0.0
+        && ((book_start > 0.0) != first_cand_is_long);
     if (!same_cycle_opposite_market_read_shape(
-            physical_start, bar, script_open_ms, candidates_unit_qty, working)) return;
+            physical_start, bar, script_open_ms, candidates_unit_qty, working,
+            long_count, short_count, turn_called_before_reopen)) return;
 
     struct PrecedingClose {
         std::uint64_t queue = 0;
@@ -32025,10 +32134,14 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
                       return left.source_sequence < right.source_sequence;
                   return left.handle.incarnation < right.handle.incarnation;
               });
-    for (auto& candidate : candidates) {
+    for (std::size_t idx = 0; idx < candidates.size(); ++idx) {
+        auto& candidate = candidates[idx];
+        candidate.call_order_index = idx;
+        candidate.projected_before = projected;
         const bool opposite = projected != 0.0
             && ((projected > 0.0) != candidate.is_long);
         const double held_opposite = opposite ? std::abs(projected) : 0.0;
+        candidate.held_opposite = held_opposite;
         candidate.transaction_units = candidate.own_units + held_opposite;
         if (!finite_positive(candidate.transaction_units)) return;
         projected = opposite
@@ -32040,6 +32153,56 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
                      [](const Candidate& left, const Candidate& right) {
                          return left.is_long && !right.is_long;
                      });
+
+    bool noop_firing = true;
+    for (std::size_t idx = 0; idx < candidates.size(); ++idx) {
+        const auto& cand = candidates[idx];
+        if (cand.call_order_index != idx) {
+            noop_firing = false;
+            break;
+        }
+        const auto* live_def = definition_of(cand.handle);
+        if (!live_def) {
+            noop_firing = false;
+            break;
+        }
+        const double p_k = cand.projected_before;
+        const double held_k = cand.held_opposite;
+        const double signed_tx = cand.is_long ? cand.transaction_units : -cand.transaction_units;
+        const double signed_own = cand.is_long ? cand.own_units : -cand.own_units;
+        const auto& intent = live_def->request.intent;
+        if (const auto* transact = std::get_if<native_order::Transact>(&intent)) {
+            if (!(std::abs(transact->signed_units - signed_tx) <= internal::kQtyEpsilon)) {
+                noop_firing = false;
+                break;
+            }
+        } else if (const auto* reverse_to = std::get_if<native_order::ReverseTo>(&intent)) {
+            if (!(std::abs(reverse_to->signed_units - signed_own) <= internal::kQtyEpsilon
+                  && (held_k > 0.0 || std::abs(p_k) <= internal::kQtyEpsilon))) {
+                noop_firing = false;
+                break;
+            }
+        } else if (const auto* host_sized = std::get_if<native_order::HostSized>(&intent)) {
+            const auto expected_side = cand.is_long
+                ? native_order::Side::Long : native_order::Side::Short;
+            const auto snap_it = placement_.find(cand.handle.incarnation);
+            if (!(host_sized->kind == native_order::HostSizedKind::Open
+                  && host_sized->side.has_value()
+                  && *host_sized->side == expected_side
+                  && closes.empty()
+                  && config_.default_qty_type == static_cast<int>(QtyType::FIXED)
+                  && snap_it != placement_.end()
+                  && !std::isfinite(snap_it->second.requested_qty))) {
+                noop_firing = false;
+                break;
+            }
+        } else {
+            noop_firing = false;
+            break;
+        }
+    }
+    // No-op firing: the long entry is already first and each request already trades its units; rewrite nothing.
+    if (noop_firing) return;
 
     native_order::ReplaceOptions in_place;
     in_place.keep_handle = true;
