@@ -130,7 +130,7 @@ retiring readers can keep a preceding slab alive too.
 
 The native core's unbound request journal has a resident cap of 2,048 events
 in 32-event chunks. It spills while an append would exceed the cap and more
-than 128 events remain resident (`kKeepResident`, `src/native_order.cpp:1941`).
+than 128 events remain resident (`kKeepResident`, `src/native_order.cpp:1947`).
 The last spill can leave fewer than 128. It spills older events even
 within one bar when that bar exceeds the cap before retirement. Each transfer
 carries up to 32,768 bytes of events plus an 8-byte seal. A larger event
@@ -139,7 +139,7 @@ The bound `CommandScratchStore` codec instead uses its configured workspace.
 Its owning diagnostic decoder throws typed `out_of_memory` on allocation
 failure; the nonowning validation scan retains its `noexcept` status contract.
 
-A raw native journal append (`append_journal_record`, `src/native_order.cpp:2409`)
+A raw native journal append (`append_journal_record`, `src/native_order.cpp:2415`)
 checks each request definition's own session key and run number against the
 destination. A replacement must match in both definition slots. The check
 applies to the caller's input and to the bytes staged for commit. A mismatch
