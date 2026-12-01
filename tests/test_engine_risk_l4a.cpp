@@ -558,6 +558,169 @@ void test_pine_max_cons_loss_days_counts_at_day_end() {
     run_side(false);
 }
 
+// ── 7a.1. #1178 (R): positive-net day 1 ending in a loss admits day 3 ────
+void test_pine_max_cons_loss_days_positive_net_day_admits_day3() {
+    std::printf("test_pine_max_cons_loss_days_positive_net_day_admits_day3\n");
+
+    const auto run_side = [](bool is_long) {
+        class NetDayStrat : public pineforge::source::PineStrategyHost {
+        public:
+            explicit NetDayStrat(bool long_side) : is_long_(long_side) {
+                pineforge::source::PineStrategyConfig cfg{};
+                cfg.initial_capital = 1000000.0;
+                cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+                cfg.default_qty_value = 1.0;
+                cfg.pyramiding = 4;
+                cfg.commission_value = 0.0;
+                cfg.slippage = 0;
+                configure_pine_strategy(cfg);
+            }
+            void on_source_bar(const Bar&) override {
+                set_pine_risk_max_cons_loss_days(2);
+                if (bar_index_ == 0) strategy_entry("D1_L1", is_long_);
+                if (bar_index_ == 1) strategy_close("D1_L1");
+                if (bar_index_ == 2) strategy_entry("D1_W", is_long_);
+                if (bar_index_ == 3) strategy_close("D1_W");
+                if (bar_index_ == 4) strategy_entry("D1_L2", is_long_);
+                if (bar_index_ == 5) strategy_close("D1_L2");
+                if (bar_index_ == 7) strategy_entry("D2_L", is_long_);
+                if (bar_index_ == 8) strategy_close("D2_L");
+                if (bar_index_ == 10) strategy_entry("D3_E", is_long_);
+                if (bar_index_ == 11) strategy_close("D3_E");
+            }
+            std::size_t closed_trade_count() const { return trades_.size(); }
+            Trade trade_at(std::size_t i) const { return trades_[i]; }
+        private:
+            bool is_long_;
+        };
+
+        const double adverse = is_long ? 90.0 : 110.0;
+        const double win_exit = is_long ? 130.0 : 70.0;
+        const double d3_exit = is_long ? 105.0 : 95.0;
+        Bar bars[] = {
+            make_bar(100.0,    kT0_UTC + 0 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 0 * kDay_ms + 1 * kHour_ms),
+            make_bar(adverse,  kT0_UTC + 0 * kDay_ms + 2 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 0 * kDay_ms + 3 * kHour_ms),
+            make_bar(win_exit, kT0_UTC + 0 * kDay_ms + 4 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 0 * kDay_ms + 5 * kHour_ms),
+            make_bar(adverse,  kT0_UTC + 0 * kDay_ms + 6 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 1 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 1 * kDay_ms + 1 * kHour_ms),
+            make_bar(adverse,  kT0_UTC + 1 * kDay_ms + 2 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 2 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 2 * kDay_ms + 1 * kHour_ms),
+            make_bar(d3_exit,  kT0_UTC + 2 * kDay_ms + 2 * kHour_ms),
+        };
+        NetDayStrat s(is_long);
+        s.run(bars, 13);
+
+        CHECK(s.last_error().empty());
+        CHECK(s.closed_trade_count() == 5U);
+        if (s.closed_trade_count() == 5U) {
+            CHECK(s.trade_at(0).entry_id == "D1_L1");
+            CHECK(s.trade_at(0).is_long == is_long);
+            CHECK(near(s.trade_at(0).pnl, -10.0));
+            CHECK(s.trade_at(1).entry_id == "D1_W");
+            CHECK(s.trade_at(1).is_long == is_long);
+            CHECK(near(s.trade_at(1).pnl, 30.0));
+            CHECK(s.trade_at(2).entry_id == "D1_L2");
+            CHECK(s.trade_at(2).is_long == is_long);
+            CHECK(near(s.trade_at(2).pnl, -10.0));
+            CHECK(s.trade_at(3).entry_id == "D2_L");
+            CHECK(s.trade_at(3).is_long == is_long);
+            CHECK(near(s.trade_at(3).pnl, -10.0));
+            CHECK(s.trade_at(4).entry_id == "D3_E");
+            CHECK(s.trade_at(4).is_long == is_long);
+            CHECK(near(s.trade_at(4).pnl, 5.0));
+        }
+        CHECK(std::abs(s.live_position_size()) < 1e-9);
+    };
+
+    run_side(true);
+    run_side(false);
+}
+
+// ── 7a.2. #1178 (P): negative-net day 1 ending in a loss refuses day 3 ───
+void test_pine_max_cons_loss_days_negative_net_day_refuses_day3() {
+    std::printf("test_pine_max_cons_loss_days_negative_net_day_refuses_day3\n");
+
+    const auto run_side = [](bool is_long) {
+        class NetDayStrat : public pineforge::source::PineStrategyHost {
+        public:
+            explicit NetDayStrat(bool long_side) : is_long_(long_side) {
+                pineforge::source::PineStrategyConfig cfg{};
+                cfg.initial_capital = 1000000.0;
+                cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+                cfg.default_qty_value = 1.0;
+                cfg.pyramiding = 4;
+                cfg.commission_value = 0.0;
+                cfg.slippage = 0;
+                configure_pine_strategy(cfg);
+            }
+            void on_source_bar(const Bar&) override {
+                set_pine_risk_max_cons_loss_days(2);
+                if (bar_index_ == 0) strategy_entry("D1_L1", is_long_);
+                if (bar_index_ == 1) strategy_close("D1_L1");
+                if (bar_index_ == 2) strategy_entry("D1_W", is_long_);
+                if (bar_index_ == 3) strategy_close("D1_W");
+                if (bar_index_ == 4) strategy_entry("D1_L2", is_long_);
+                if (bar_index_ == 5) strategy_close("D1_L2");
+                if (bar_index_ == 7) strategy_entry("D2_L", is_long_);
+                if (bar_index_ == 8) strategy_close("D2_L");
+                if (bar_index_ == 10) strategy_entry("D3_E", is_long_);
+                if (bar_index_ == 11) strategy_close("D3_E");
+            }
+            std::size_t closed_trade_count() const { return trades_.size(); }
+            Trade trade_at(std::size_t i) const { return trades_[i]; }
+        private:
+            bool is_long_;
+        };
+
+        const double adverse = is_long ? 90.0 : 110.0;
+        const double win_exit = is_long ? 105.0 : 95.0;
+        const double d3_exit = is_long ? 105.0 : 95.0;
+        Bar bars[] = {
+            make_bar(100.0,    kT0_UTC + 0 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 0 * kDay_ms + 1 * kHour_ms),
+            make_bar(adverse,  kT0_UTC + 0 * kDay_ms + 2 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 0 * kDay_ms + 3 * kHour_ms),
+            make_bar(win_exit, kT0_UTC + 0 * kDay_ms + 4 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 0 * kDay_ms + 5 * kHour_ms),
+            make_bar(adverse,  kT0_UTC + 0 * kDay_ms + 6 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 1 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 1 * kDay_ms + 1 * kHour_ms),
+            make_bar(adverse,  kT0_UTC + 1 * kDay_ms + 2 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 2 * kDay_ms + 0 * kHour_ms),
+            make_bar(100.0,    kT0_UTC + 2 * kDay_ms + 1 * kHour_ms),
+            make_bar(d3_exit,  kT0_UTC + 2 * kDay_ms + 2 * kHour_ms),
+        };
+        NetDayStrat s(is_long);
+        s.run(bars, 13);
+
+        CHECK(s.last_error().empty());
+        CHECK(s.closed_trade_count() == 4U);
+        if (s.closed_trade_count() == 4U) {
+            CHECK(s.trade_at(0).entry_id == "D1_L1");
+            CHECK(s.trade_at(0).is_long == is_long);
+            CHECK(near(s.trade_at(0).pnl, -10.0));
+            CHECK(s.trade_at(1).entry_id == "D1_W");
+            CHECK(s.trade_at(1).is_long == is_long);
+            CHECK(near(s.trade_at(1).pnl, 5.0));
+            CHECK(s.trade_at(2).entry_id == "D1_L2");
+            CHECK(s.trade_at(2).is_long == is_long);
+            CHECK(near(s.trade_at(2).pnl, -10.0));
+            CHECK(s.trade_at(3).entry_id == "D2_L");
+            CHECK(s.trade_at(3).is_long == is_long);
+            CHECK(near(s.trade_at(3).pnl, -10.0));
+        }
+        CHECK(std::abs(s.live_position_size()) < 1e-9);
+    };
+
+    run_side(true);
+    run_side(false);
+}
+
 // ── 7b. #1179: max_position_size cuts an entry to the room left ──────────
 void test_pine_max_position_size_cuts_to_room_left() {
     std::printf("test_pine_max_position_size_cuts_to_room_left\n");
@@ -743,6 +906,8 @@ int main() {
     test_intraday_loss_flat_entry_bar_closes_next_open();
     test_intraday_filled_orders_cap_close_bar_and_block();
     test_pine_max_cons_loss_days_counts_at_day_end();
+    test_pine_max_cons_loss_days_positive_net_day_admits_day3();
+    test_pine_max_cons_loss_days_negative_net_day_refuses_day3();
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
