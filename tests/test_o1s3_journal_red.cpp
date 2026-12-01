@@ -638,19 +638,20 @@ struct StoreValue final : pd::ScratchByteSource {
     }
 };
 // An arbitrarily long, independently spelled rejected attempt. Only its 48-byte
-// prefix and 56-byte suffix exist in memory. The comment is a byte formula,
+// prefix and 72-byte suffix exist in memory. The comment is a byte formula,
 // so neither the producer nor its oracle owns a maximum-record-sized string.
+// expectation corrected (#1186): the record carries decision_bar_index and decision_time_ms.
 class LongNativeAttempt final : public pd::ScratchByteSource {
 public:
     LongNativeAttempt(std::uint64_t ordinal, std::uint64_t length) : length_(length) {
-        require(length <= std::numeric_limits<std::uint64_t>::max() - 104,
+        require(length <= std::numeric_limits<std::uint64_t>::max() - 120,
                 "procedural input length is representable");
         const std::array<std::uint64_t, 6> words{{1, ordinal, 2, bits(-0.0), 0, length}};
         for (std::size_t j = 0; j != words.size(); ++j)
             for (unsigned i = 0; i != 8; ++i)
                 prefix_[8 * j + i] = static_cast<std::byte>((words[j] >> (8 * i)) & 255);
     }
-    std::uint64_t size() const noexcept override { return 104 + length_; }
+    std::uint64_t size() const noexcept override { return 120 + length_; }
     ScratchStatus read(std::uint64_t offset, ScratchBuffer out) const noexcept override {
         if (offset > size() || out.size > size() - offset || (out.size && !out.data))
             return ScratchStatus::programming_error;
