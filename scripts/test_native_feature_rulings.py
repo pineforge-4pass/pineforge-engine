@@ -53,6 +53,18 @@ def drop_row(adr: str, first_cell_prefix: str) -> str:
     return "\n".join(kept) + "\n"
 
 
+# project()'s price-tick assignment: every adapter mutation below inserts after
+# it. If it moves, the mutations must fail here instead of passing unchanged.
+ADAPTER_ANCHOR = "    spec.price_tick = staged.syminfo.finest_tick();"
+
+
+def mutate_adapter(addition: str) -> str:
+    mutated = ADAPTER.replace(ADAPTER_ANCHOR, ADAPTER_ANCHOR + addition, 1)
+    if mutated == ADAPTER:
+        raise AssertionError(f"the adapter mutation anchor is gone: {ADAPTER_ANCHOR!r}")
+    return mutated
+
+
 class NativeFeatureRulings(unittest.TestCase):
     def test_the_repository_is_clean(self):
         self.assertEqual(findings(), [])
@@ -97,9 +109,7 @@ class NativeFeatureRulings(unittest.TestCase):
                                  f"({rulings.ADR}, between the native-feature-rulings markers)"])
 
     def test_a_ruling_outliving_an_adapter_declaration_fails(self):
-        mutated = ADAPTER.replace("    spec.price_tick = staged.syminfo.mintick;",
-                                  "    spec.price_tick = staged.syminfo.mintick;\n"
-                                  "    spec.price_grid = NativePriceGrid::QuantizeFills;", 1)
+        mutated = mutate_adapter("\n    spec.price_grid = NativePriceGrid::QuantizeFills;")
         self.assertNotEqual(mutated, ADAPTER)
         found = findings(adapter=mutated)
         self.assertEqual(len(found), 1)
@@ -108,15 +118,11 @@ class NativeFeatureRulings(unittest.TestCase):
     def test_a_member_assignment_counts_as_a_declaration(self):
         fields = rulings.spec_fields(HEADER)
         self.assertIn("intrabar", rulings.adapter_declared(ADAPTER, fields))  # spec.intrabar.value = ...
-        mutated = ADAPTER.replace("    spec.price_tick = staged.syminfo.mintick;",
-                                  "    spec.price_tick = staged.syminfo.mintick;\n"
-                                  "    spec.subscriptions.push_back({});", 1)
+        mutated = mutate_adapter("\n    spec.subscriptions.push_back({});")
         self.assertIn("subscriptions", rulings.adapter_declared(mutated, fields))
         # A comparison is not an assignment, and a comment is not code.
-        mutated = ADAPTER.replace("    spec.price_tick = staged.syminfo.mintick;",
-                                  "    spec.price_tick = staged.syminfo.mintick;\n"
-                                  "    if (spec.price_grid == NativePriceGrid::None) {}\n"
-                                  "    // spec.risk = limits;", 1)
+        mutated = mutate_adapter("\n    if (spec.price_grid == NativePriceGrid::None) {}\n"
+                                 "    // spec.risk = limits;")
         declared = rulings.adapter_declared(mutated, fields)
         self.assertNotIn("price_grid", declared)
         self.assertNotIn("risk", declared)

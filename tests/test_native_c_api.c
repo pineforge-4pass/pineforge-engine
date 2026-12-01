@@ -6064,14 +6064,14 @@ static void check_spec_word_layout(void) {
               && ext.margin_sizing == PF_NATIVE_LIQUIDATION_SIZING_RESTORE_MINIMUM,
           "a zero-filled run-spec word is not its enumeration's zero");
     /* On LP64, every CI host's data model, the offsets and sizes measured on
-     * e9ad37dd, before the enumerations existed. */
+     * e9ad37dd, before the enumerations existed (the run spec: 224 since ABI 6). */
     if (sizeof(void*) == 8) {
         CHECK_EQ_INT(offsetof(pf_native_run_spec_v1, fee_kind), 156, "fee_kind moved");
         CHECK_EQ_INT(offsetof(pf_native_run_spec_v1, close_execution), 172,
                      "close_execution moved");
         CHECK_EQ_INT(offsetof(pf_native_run_spec_v1, allowed_open_directions), 176,
                      "allowed_open_directions moved");
-        CHECK_EQ_INT(sizeof(pf_native_run_spec_v1), 216, "pf_native_run_spec_v1 resized");
+        CHECK_EQ_INT(sizeof(pf_native_run_spec_v1), 224, "pf_native_run_spec_v1 resized");
         CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, report_policy), 12,
                      "report_policy moved");
         CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, price_grid), 20, "price_grid moved");
