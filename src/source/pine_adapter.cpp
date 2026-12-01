@@ -259,6 +259,14 @@ bool pure_limit_entry(const PlacementSnapshot& snapshot) noexcept {
         && !finite_positive(snapshot.exit_levels.trail_offset);
 }
 
+bool source_stop_limit_order(const PlacementSnapshot& snapshot) noexcept {
+    return (snapshot.family == PineOrderFamily::Entry
+            || snapshot.family == PineOrderFamily::Order)
+        && finite_positive(snapshot.exit_levels.limit)
+        && finite_positive(snapshot.exit_levels.stop)
+        && !finite_positive(snapshot.forced_execution_price);
+}
+
 double next_source_path_waypoint(const Bar& bar, NativePathPhase phase,
                                  double current, bool high_first,
                                  double tick = 0.0, int slippage = 0) noexcept {
@@ -3334,8 +3342,22 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.account_fx = staged.account_fx;
     spec.price_tick = staged.syminfo.finest_tick();
     spec.slippage_ticks = config.slippage < 0 ? 0U : static_cast<std::uint32_t>(config.slippage);
-    spec.limit_fill_penetration_ticks = config.backtest_fill_limits_assumption < 0
-        ? 0U : static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
+    if (config.backtest_fill_limits_assumption > 0) {
+        const auto count = static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
+        // Tick bands use whole multiples of the finest step. Round the ratio
+        // before multiplying so the distance is exact in native price ticks.
+        const double ticks_per_mintick = staged.syminfo.tick_table.empty()
+            ? 1.0 : std::round(staged.syminfo.tick_scale());
+        if (!(ticks_per_mintick >= 1.0)
+            || ticks_per_mintick > std::numeric_limits<std::uint32_t>::max() / count) {
+            throw coded<std::overflow_error>(
+                RunFailureCode::run_options_rejected,
+                {{"option", "backtest_fill_limits_assumption"}},
+                "backtest_fill_limits_assumption exceeds the native tick count");
+        }
+        spec.limit_fill_penetration_ticks =
+            count * static_cast<std::uint32_t>(ticks_per_mintick);
+    }
     spec.fee_kind = fee_kind_for(config.commission_type);
     spec.fee_value = config.commission_value;
     spec.quantity_grid = staged.quantity_grid;
@@ -3568,6 +3590,17 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     const CacheDefaults defaults;
     const auto& cache_policy = host_ ? host_->cache_policy_for_run() : defaults;
     auto exit_scratch = detail::make_exit_scratch(spec.identity, cache_policy.projection_exit_pages);
+    if (host_ && spec.limit_fill_penetration_ticks != 0u && finite_positive(spec.price_tick)
+        && !args.is_stream && !args.bar_magnifier) {
+        native_order::stage_limit_penetration_policy(
+            NativeExecutionConsumer::bound(*host_).request_core(),
+            {true, this, [](const void* context,
+                            const native_order::RequestHandle& handle) noexcept {
+                const auto& adapter = *static_cast<const PineExecutionAdapter*>(context);
+                const auto row = adapter.placement_.find(handle.incarnation);
+                return row != adapter.placement_.end() && source_stop_limit_order(row->second);
+            }});
+    }
     exit_scratch_ = std::move(exit_scratch);
     return spec;
 }
@@ -5192,11 +5225,9 @@ bool opening_percent_limit(const PlacementSnapshot& row) noexcept {
 std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_replace(
         native_order::Request request, PlacementSnapshot snapshot, bool opening,
         const SourceId& replacement_key) {
-    // Only resting pure on-grid entry limits have measured penetration
-    // behaviour. Exits, strategy.order limits, COOF newborn limits, off-grid
-    // entry limits and internal touch limits keep today's k = 0 touch semantics
-    // at every N via ignore_penetration (keeping fill_through and limit price
-    // protection unchanged).
+    // Apply penetration to resting limit prices on ordinary historical bars.
+    // Preserve the separate rules for off-grid entries, exits born during
+    // fill recalculation, and internal touch triggers.
     if (config_.backtest_fill_limits_assumption > 0) {
         if (auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
             const bool on_grid_limit = !finite_positive(staged_.syminfo.mintick)
@@ -5212,7 +5243,14 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                 && !finite_positive(snapshot.exit_levels.stop)
                 && !finite_positive(snapshot.forced_execution_price)
                 && !on_grid_limit;
-            if (!entry_limit) {
+            const bool ordinary_limit = !stream_mode_ && !bar_magnifier_
+                && !finite_positive(snapshot.forced_execution_price);
+            const bool order_limit = ordinary_limit && snapshot.family == PineOrderFamily::Order
+                && finite_positive(snapshot.exit_levels.limit)
+                && !finite_positive(snapshot.exit_levels.stop);
+            const bool exit_limit = ordinary_limit && snapshot.family == PineOrderFamily::ExitLimit
+                && !snapshot.birth.from_fill();
+            if (!entry_limit && !order_limit && !exit_limit) {
                 limit->ignore_penetration = true;
                 if (off_grid_entry_limit
                     || (!finite_positive(snapshot.forced_execution_price)
@@ -5227,18 +5265,12 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                     config_.backtest_fill_limits_assumption,
                     PenetrationIgnoredPath::Intrabar);
             }
-        } else if (std::holds_alternative<native_order::StopLimit>(request.trigger)) {
-            const bool stop_limit_order =
-                (snapshot.family == PineOrderFamily::Entry
-                 || snapshot.family == PineOrderFamily::Order)
-                && finite_positive(snapshot.exit_levels.limit)
-                && finite_positive(snapshot.exit_levels.stop)
-                && !finite_positive(snapshot.forced_execution_price);
-            if (stop_limit_order) {
-                warn_penetration_not_applied_on_path(
-                    config_.backtest_fill_limits_assumption,
-                    PenetrationIgnoredPath::StopLimit);
-            }
+        } else if (std::holds_alternative<native_order::StopLimit>(request.trigger)
+                   && source_stop_limit_order(snapshot)
+                   && (stream_mode_ || bar_magnifier_
+                       || !finite_positive(staged_.syminfo.finest_tick()))) {
+            warn_penetration_not_applied_on_path(
+                config_.backtest_fill_limits_assumption, PenetrationIgnoredPath::StopLimit);
         }
     }
     // The accepted opening appends its cohort below. Hold the complete node
@@ -17084,7 +17116,8 @@ PineExecutionAdapter::relative_leg_shapes(const PendingRelativeExit& value,
     if (finite_positive(value.profit_ticks)) {
         shapes.push_back({PineOrderFamily::ExitLimit,
                           native_order::Limit{0.0, false,
-                                              config_.backtest_fill_limits_assumption > 0},
+                              (stream_mode_ || bar_magnifier_)
+                                  && config_.backtest_fill_limits_assumption > 0},
                           side * value.profit_ticks, value.profit_ticks});
     }
     if (finite_positive(value.loss_ticks)) {
@@ -17229,8 +17262,8 @@ void PineExecutionAdapter::anchor_relative_exits() {
                 const auto result = require_host().submit(leg.request);
                 if (result.status != native_order::SubmitStatus::Accepted || !result.handle)
                     continue;
-                if (config_.backtest_fill_limits_assumption > 0
-                    && std::holds_alternative<native_order::Limit>(leg.request.trigger)) {
+                if (const auto* limit = std::get_if<native_order::Limit>(&leg.request.trigger);
+                    limit && limit->ignore_penetration) {
                     warn_non_entry_limit_ignores_penetration(
                         config_.backtest_fill_limits_assumption, shape.family);
                 }

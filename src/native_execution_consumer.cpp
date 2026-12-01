@@ -2035,6 +2035,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
     begin_is_stream_ = run_is_stream_ = args.is_stream;
     downcast_engine_ = &engine;
     downcast_host_ = dynamic_cast<NativeStrategyHost*>(&engine);
+    if (requests_.instance_) requests_.instance_->staged_limit_penetration = {};
     auto* host = downcast_host_;
     if (!host) return true;
     preparing_begin_ = true;
@@ -2448,8 +2449,17 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
         f.u(auxiliary_appended_.size());
         f.u(auxiliary_appended_digest_);
     }
+    const native_order::LimitPenetrationPolicy* penetration_policy = nullptr;
     if (const auto* spec = spec_ptr()) {
         f.u(spec_digest(*spec, f.run_base));
+        if (requests_.instance_ && spec->limit_fill_penetration_ticks != 0u) {
+            penetration_policy = &requests_.instance_->limit_penetration;
+            if (penetration_policy->require_at_open || penetration_policy->for_activated_stop) {
+                f.s("limit-penetration-policy/v1");
+                f.b(penetration_policy->require_at_open);
+                f.b(penetration_policy->for_activated_stop != nullptr);
+            }
+        }
         // L5: the recalculation cadence is durable decision state only for a
         // spec that opted into it. Folding it conditionally keeps a default
         // run's continuation identity byte-identical to the pre-lane tree.
@@ -2477,6 +2487,12 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
         for (const auto& live : requests_.live()) {
             hash_definition(f, live.definition);
             if (f.read_failure) break;
+            if (penetration_policy && penetration_policy->for_activated_stop
+                && std::holds_alternative<native_order::StopLimit>(live.request().trigger)
+                && penetration_policy->for_activated_stop(
+                    penetration_policy->context, live.handle())) {
+                f.s("activated-stop-limit-penetration/v1");
+            }
             hash_remaining(f, live.remaining);
             hash_authority(f, live.authority);
             if (f.read_failure) break;
@@ -3337,10 +3353,14 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
     // Report-only: did this spec declare an intrabar path? The consumer walks
     // that path (driver_statistics_.intrabar_path_enabled below) for any host.
     engine.bar_magnifier_enabled_ = !spec.intrabar.is_none();
+    const auto limit_penetration_policy = requests_.instance_
+        ? std::exchange(requests_.instance_->staged_limit_penetration, {})
+        : native_order::LimitPenetrationPolicy{};
     requests_ = native_order::WorkingRequestCore(spec.identity,
         cache_policy_run_.successor_root_pages,
         cache_policy_run_.receipt_tail_pages,
         cache_policy_run_.chain_segment_pages);
+    requests_.instance_->limit_penetration = limit_penetration_policy;
     const auto& slab = engine.scratch_table_run_.slab;
     run_live_order_ids_limit_ = slab ? slab->live_order_ids_limit() : 0;
     requests_.bind_scratch_slab(slab);
@@ -7164,6 +7184,7 @@ void NativeExecutionConsumer::match_path(
     }
     const auto driver_class = classify_driver(point, continuous);
     const auto grid = grid_threshold(*spec);
+    const auto& limit_penetration_policy = requests_.instance_->limit_penetration;
     const uint64_t P = point.coordinate.ordinal;
     requests_.refresh_point_allowances(P, read_position(engine));
     MatchBookSpillScope retained_candidates(*this, false);
@@ -7387,6 +7408,11 @@ void NativeExecutionConsumer::match_path(
                 }
             } else if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
                 level = sl->limit;
+                const auto select = limit_penetration_policy.for_activated_stop;
+                if (spec->limit_fill_penetration_ticks != 0u && !intrabar_active
+                    && select && select(limit_penetration_policy.context, live.handle())) {
+                    penetration = spec->limit_fill_penetration_ticks;
+                }
             } else {
                 return TriggerReach::Absent;
             }
@@ -7394,7 +7420,8 @@ void NativeExecutionConsumer::match_path(
                 && point.coordinate.path_phase == NativePathPhase::Open;
             hit = native_matching::first_limit_entry(
                 from_price, to_price, start, level, buy, include_current, grid,
-                penetration, spec->price_tick, is_open_point);
+                penetration, spec->price_tick, is_open_point,
+                limit_penetration_policy.require_at_open);
             kind = Kind::Fill;
         } else if (std::holds_alternative<native_order::MarketReady>(state)
                    || std::holds_alternative<native_order::StopActive>(state)
