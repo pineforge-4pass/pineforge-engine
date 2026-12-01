@@ -44,6 +44,14 @@ foreach(test_name ${TEST_SOURCES})
 endforeach()
 """
 
+REGISTRATION_INCLUDE = """file(GLOB TEST_REGISTRATIONS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")
+list(SORT TEST_REGISTRATIONS)
+foreach(registration IN LISTS TEST_REGISTRATIONS)
+    include("${registration}")
+endforeach()
+"""
+
 BASE_CPP = (
     'int main() {\n'
     '    int baseline = 1;\n'
@@ -197,6 +205,80 @@ class RetiredTestSourcesTests(unittest.TestCase):
         result = self.run_guard(repo, self.pr_env(repo, base, head))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f'{PREFIX}OK', result.stdout.splitlines())
+
+    def test_g5_accepts_test_restored_by_committed_fragment(self) -> None:
+        name_file = 'tests/lanes.d/names.cmake'
+        base_names = 'set(restored_test test_orphan)\n'
+        cmake = (SAMPLE_CMAKE + 'set(candidate_test test_alpha)\n'
+                 + REGISTRATION_INCLUDE + 'set(candidate_test test_orphan)\n')
+        repo, base = self.make_repo(cmake, {
+            name_file: base_names,
+            'tests/lanes.d/registration.cmake': (
+                'list(APPEND TEST_SOURCES ${restored_test})\n'
+                'pineforge_add_unit_test(${restored_test})\n'
+            ),
+        })
+        (repo / name_file).write_text('set(restored_test ${candidate_test})\n', encoding='utf-8')
+        self.append_row(repo / 'tests/test_alpha.cpp')
+        head = self.commit_all(repo, 'Restore test_alpha and add a row')
+        (repo / name_file).write_text(base_names, encoding='utf-8')
+        result = self.run_guard(repo, self.pr_env(repo, base, head))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f'{PREFIX}OK', result.stdout.splitlines())
+        self.assertNotIn('FAIL', result.stdout)
+
+    def test_g6_counts_and_accepts_test_registered_only_in_fragment(self) -> None:
+        repo, base = self.make_repo(SAMPLE_CMAKE + REGISTRATION_INCLUDE, {
+            'tests/lanes.d/registration.cmake': 'pineforge_add_unit_test(test_fragment_only)\n',
+            'tests/test_fragment_only.cpp': BASE_CPP,
+        })
+        self.append_row(repo / 'tests/test_fragment_only.cpp')
+        head = self.commit_all(repo, 'Add row to test_fragment_only')
+        result = self.run_guard(repo, self.pr_env(repo, base, head))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f'{PREFIX}OK', result.stdout.splitlines())
+        self.assertNotIn('FAIL', result.stdout)
+        self.assertIn(f'{PREFIX}cmake=tests/CMakeLists.txt retired=3 registered=4',
+                      result.stdout.splitlines())
+
+    def test_r3_inactive_fragment_text_does_not_restore_test(self) -> None:
+        for label, text in (
+            ('comment', '# list(APPEND TEST_SOURCES test_alpha)\n'
+                        '# pineforge_add_unit_test(test_alpha)\n'),
+            ('disabled', 'if(FALSE)\n'
+                         '    list(APPEND TEST_SOURCES test_alpha)\n'
+                         '    pineforge_add_unit_test(test_alpha)\n'
+                         'endif()\n'),
+        ):
+            with self.subTest(kind=label):
+                repo, base = self.make_repo(SAMPLE_CMAKE + REGISTRATION_INCLUDE, {
+                    'tests/lanes.d/registration.cmake': text,
+                })
+                self.append_row(repo / 'tests/test_alpha.cpp')
+                head = self.commit_all(repo, 'Add row to retired test_alpha')
+                result = self.run_guard(repo, self.pr_env(repo, base, head))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f'{PREFIX}FAIL tests/test_alpha.cpp:', result.stdout)
+                self.assertNotIn(f'{PREFIX}OK', result.stdout)
+
+    def test_r4_unusable_fragment_prevents_comparison(self) -> None:
+        for label, body, reason in (
+            ('malformed', b'list(APPEND TEST_SOURCES test_fragment_only\n', 'unclosed "("'),
+            ('non-utf8', b'\xff\n', 'not valid UTF-8'),
+        ):
+            with self.subTest(kind=label):
+                fragment = 'tests/lanes.d/registration.cmake'
+                repo, base = self.make_repo(SAMPLE_CMAKE + REGISTRATION_INCLUDE, {
+                    fragment: '# No additional tests.\n',
+                })
+                (repo / fragment).write_bytes(body)
+                self.append_row(repo / 'tests/test_live_only.cpp')
+                head = self.commit_all(repo, 'Change registration file and live test source')
+                result = self.run_guard(repo, self.pr_env(repo, base, head))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(f'{PREFIX}NOT COMPARED: {fragment}', result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn(f'{PREFIX}OK', result.stdout)
 
     def test_r2_refuses_unestablishable_range(self) -> None:
         with self.subTest(case='no-event-no-base-no-main'):
