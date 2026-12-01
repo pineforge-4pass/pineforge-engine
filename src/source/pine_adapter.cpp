@@ -28815,9 +28815,9 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     // (lab tv tape tests/fixtures/intraday_loss_open_fill; lane W8A-SIGSTATE-1
     // R4). An intrabar fill keeps the own-fill exclusion
     // (test_risk_max_intraday_loss_tv t1).
-    const bool day_open_fill = context.coordinate.path_phase == NativePathPhase::Open
-        && context.sub_index == 0
-        && context.script_bar_open_ms == day_ledger_.intraday_start_script_bar;
+    const bool day_start_bar = context.script_bar_open_ms == day_ledger_.intraday_start_script_bar;
+    const bool day_open_fill = day_start_bar && context.sub_index == 0
+        && context.coordinate.path_phase == NativePathPhase::Open;
     if (event.closed_trade_count > 0 && risk_.max_intraday_loss > 0.0
         && !intraday_loss_orders_blocked() && !day_open_fill
         && std::isfinite(day_ledger_.intraday_start_equity)) {
@@ -30377,7 +30377,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }
             (void)schedule_margin_call_path(policy_script_bar_, context);
         }
-        schedule_intraday_loss_path(policy_script_bar_, context);
+        if (!cap_first_bar_adverse(event, context, day_start_bar)) schedule_intraday_loss_path(policy_script_bar_, context);
     }
     if (placement_snapshot && placement_snapshot->family == PineOrderFamily::Close
         && context.coordinate.path_phase == NativePathPhase::Open
@@ -35513,6 +35513,22 @@ static void rest_stop_entries_at_tick_reach(
         request.trigger = native_order::Stop{threshold};
         (void)host.replace(definition.handle, request, keep);
     }
+}
+
+// On the day's first bar, an entry may fill on its way to the bar's adverse
+// extreme and report that extreme's phase. The intraday-loss path walk starts
+// after the reported phase, so the cap is offered that extreme here first.
+bool PineExecutionAdapter::cap_first_bar_adverse(
+        const native_order::ExecutionAppliedEvent& event, const NativeDecisionContext& context,
+        bool day_start_bar) {
+    const bool long_side = event.opened_units > 0.0;
+    const auto phase = long_side ? NativePathPhase::Low : NativePathPhase::High;
+    const double adverse = long_side ? policy_script_bar_.low : policy_script_bar_.high;
+    return day_start_bar && context.coordinate.path_phase == phase
+        && context.coordinate.provenance == NativePriceProvenance::Confirmed
+        && event.cursor.t < 1.0 && finite_positive(adverse)
+        && (long_side ? adverse < event.raw_price : adverse > event.raw_price)
+        && submit_intraday_loss_close(adverse, context, false, false);
 }
 
 } // namespace pineforge::source
