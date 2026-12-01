@@ -493,6 +493,28 @@ void emit(Scenario scenario, const Observed& got) {
 //   13306090203188302550ull -> 1472296705634128456ull
 //   10386510810633958497ull -> 11167827865552641939ull
 //   8560726163125632530ull -> 15518171819697274632ull
+// expectation corrected (#1204: loss count at rollover, kSubmit_rows, 21 of 32 values), because #1204 defers the loss day count until chart day rollover, leaving the hashed count at zero after A's losing close on bar 11; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output:
+//   2189915794062062150ull -> 3421626940191230543ull
+//   134763093487870496ull -> 923180713237749409ull
+//   17797702512523615583ull -> 9382068835930268534ull
+//   11904103470267488062ull -> 1265162164591539747ull
+//   14981856061232305861ull -> 4022999191682743612ull
+//   378258471389411379ull -> 13723070992246506126ull
+//   13435154251886458872ull -> 17445840568537360049ull
+//   11262210905277990210ull -> 9192752390091523587ull
+//   8974668152935344533ull -> 967018110469328504ull
+//   6233404574791142927ull -> 12012305923665600266ull
+//   18327250566914815250ull -> 13636406486523276395ull
+//   9336803150702990374ull -> 13827644105376645099ull
+//   15705488612933775201ull -> 15901052152744225908ull
+//   12339140857599365778ull -> 12274063919965999539ull
+//   11657853949440486793ull -> 3673211647801323092ull
+//   2308997855751638988ull -> 9682633095140222657ull
+//   6758957975047576211ull -> 15806097910952141290ull
+//   8214783004704095647ull -> 13630878131308581222ull
+//   1472296705634128456ull -> 17160418382061030673ull
+//   11167827865552641939ull -> 18206842622249655950ull
+//   15518171819697274632ull -> 6294748118842066173ull
 constexpr std::uint64_t kSubmit_rows[] = {
     10197135956408038487ull,
     2347367595827648505ull,
@@ -505,27 +527,27 @@ constexpr std::uint64_t kSubmit_rows[] = {
     102143740044985817ull,
     16772411130708193207ull,
     14608893439086961998ull,
-    2189915794062062150ull,
-    134763093487870496ull,
-    17797702512523615583ull,
-    11904103470267488062ull,
-    14981856061232305861ull,
-    378258471389411379ull,
-    13435154251886458872ull,
-    11262210905277990210ull,
-    8974668152935344533ull,
-    6233404574791142927ull,
-    18327250566914815250ull,
-    9336803150702990374ull,
-    15705488612933775201ull,
-    12339140857599365778ull,
-    11657853949440486793ull,
-    2308997855751638988ull,
-    6758957975047576211ull,
-    8214783004704095647ull,
-    1472296705634128456ull,
-    11167827865552641939ull,
-    15518171819697274632ull,
+    3421626940191230543ull,
+    923180713237749409ull,
+    9382068835930268534ull,
+    1265162164591539747ull,
+    4022999191682743612ull,
+    13723070992246506126ull,
+    17445840568537360049ull,
+    9192752390091523587ull,
+    967018110469328504ull,
+    12012305923665600266ull,
+    13636406486523276395ull,
+    13827644105376645099ull,
+    15901052152744225908ull,
+    12274063919965999539ull,
+    3673211647801323092ull,
+    9682633095140222657ull,
+    15806097910952141290ull,
+    13630878131308581222ull,
+    17160418382061030673ull,
+    18206842622249655950ull,
+    6294748118842066173ull,
 };
 // expectation corrected (kSubmit_reads, 6 of 6 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   10242542257977841923ull -> 17535387619041092918ull
@@ -571,13 +593,17 @@ constexpr std::uint64_t kSubmit_rows[] = {
 //   16628431212486004240ull -> 2931469579617218112ull
 //   7742860835419350296ull -> 10738250855037303213ull
 //   15270833955243874791ull -> 13004705235079603212ull
+// expectation corrected (#1204: loss count at rollover, kSubmit_reads, 3 of 6 values), because #1204 defers the loss day count until chart day rollover, so the reads after A's losing fill hash a zero count; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output:
+//   2931469579617218112ull -> 8342121018746882937ull
+//   10738250855037303213ull -> 10165147185867979432ull
+//   13004705235079603212ull -> 8168830741248371661ull
 constexpr std::uint64_t kSubmit_reads[] = {
     7810019071557380820ull,
     15641273772674005426ull,
     17280486844855217366ull,
-    2931469579617218112ull,
-    10738250855037303213ull,
-    13004705235079603212ull,
+    8342121018746882937ull,
+    10165147185867979432ull,
+    8168830741248371661ull,
 };
 // expectation corrected: kSubmit_final 4550614867809308423ull -> 6186330499779649827ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kSubmit_final 6186330499779649827ull -> 8426887344131973464ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
@@ -585,7 +611,8 @@ constexpr std::uint64_t kSubmit_reads[] = {
 // expectation corrected (integrated source rules v19 hash correction): kSubmit_final 13033963886965614456ull -> 7695240294002266835ull [source hash cleanup], because the integrated tree's picks move v19 hash values inside the unreleased epoch: source hash cleanup's hash step (the Pine host's excursion model leaves the source-layer fold; a FIFO exit reserves its own entry's quantity), the current execution order correction's new transient coof_fill_forced_ fold and the post-fill margin correction's post-fill margin waypoint and cash-fee sizing's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since the pending-entry timestamp correction (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the trades did not move.
 // expectation corrected (global exit children): kSubmit_final 7695240294002266835ull -> 4504916531370139992ull, because the source adapter's state now folds TradingView's entry-id table once it holds two entry ids or its peak passes 13 keys (TradingView's global exit children, pineforge-source-adapter/v4); the trades did not move; harvested with PINEFORGE_F9_HARVEST against main 700c5d24 (every old pin reproduced) and this tree
 // expectation corrected (scope-allocation hash correction, kSubmit_final, 1 of 1 values): 8560726163125632530ull -> 15518171819697274632ull, because the removal of the scope-allocation counter fold from the broker-state hash (1b89731330; measured: green on its parent b4a3f76738, red on it) moves the hash; trades, counts and every non-hash value did not move; harvested in this test's own PINEFORGE_F9_HARVEST mode on 2cf32840b8, with private fixtures overlaid, using this test's harvest output.
-constexpr std::uint64_t kSubmit_final = 15518171819697274632ull;
+// expectation corrected (#1204: loss count at rollover, kSubmit_final, 1 of 1 values): 15518171819697274632ull -> 6294748118842066173ull, because #1204 defers the loss day count until chart day rollover, leaving a zero count in the final hash on the day A and D close at a loss; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output.
+constexpr std::uint64_t kSubmit_final = 6294748118842066173ull;
 constexpr Trade kSubmit_trades[] = {
     {1736121720000LL, 1736122260000LL, 101.5, 102, 2, 0},
     {1736122080000LL, 1736122620000LL, 100, 101, 2, 0},
@@ -1353,6 +1380,32 @@ constexpr Trade kCancel_trades[] = {
 //   5451421131197696656ull -> 1610429272082122343ull
 //   4587423173871901746ull -> 7930415832641328160ull
 //   17895001074723403050ull -> 9838335192766373595ull
+// expectation corrected (#1204: loss count at rollover, kOca_rows, 25 of 32 values), because #1204 defers the loss day count until chart day rollover, leaving the hashed count at zero when the first close on bar 7 loses money to fees; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output:
+//   14618370291003183609ull -> 13924061773871155792ull
+//   16749840054127897264ull -> 5375269076788961237ull
+//   14680110142746380740ull -> 4593943600043814501ull
+//   8639520712105478749ull -> 8023047473326379016ull
+//   4126475015937659709ull -> 11326861681435204648ull
+//   16160926914215128396ull -> 14087288970784637593ull
+//   8133762677687679459ull -> 14842733668424491334ull
+//   8927325861565035614ull -> 15725341099493015367ull
+//   7735236725149071866ull -> 2534240560852734631ull
+//   6003584960174539256ull -> 2454853262244353889ull
+//   3638044318859254344ull -> 14975293312183275749ull
+//   18386833817138819827ull -> 15214077995201880526ull
+//   5042403951589988512ull -> 12042864228325104425ull
+//   555480192683147318ull -> 2098671334185533939ull
+//   14738457101507218838ull -> 9410300512575916183ull
+//   7234084221712054884ull -> 2360450455068431237ull
+//   3811387350265102618ull -> 5254181135301810711ull
+//   8847731632070110603ull -> 4986323976975855986ull
+//   12932776819365661036ull -> 6590880417617801249ull
+//   9218304420545640724ull -> 8768704078878718337ull
+//   17215396573474559823ull -> 15696305137576004886ull
+//   4665364659109518856ull -> 8891128786784646105ull
+//   1610429272082122343ull -> 11586540475234324742ull
+//   7930415832641328160ull -> 3627378113347828949ull
+//   9838335192766373595ull -> 17175959700880423174ull
 constexpr std::uint64_t kOca_rows[] = {
     10197135956408038487ull,
     2661371859372280432ull,
@@ -1361,31 +1414,31 @@ constexpr std::uint64_t kOca_rows[] = {
     16653506846534320907ull,
     1641396583382158289ull,
     14229555019339268680ull,
-    14618370291003183609ull,
-    16749840054127897264ull,
-    14680110142746380740ull,
-    8639520712105478749ull,
-    4126475015937659709ull,
-    16160926914215128396ull,
-    8133762677687679459ull,
-    8927325861565035614ull,
-    7735236725149071866ull,
-    6003584960174539256ull,
-    3638044318859254344ull,
-    18386833817138819827ull,
-    5042403951589988512ull,
-    555480192683147318ull,
-    14738457101507218838ull,
-    7234084221712054884ull,
-    3811387350265102618ull,
-    8847731632070110603ull,
-    12932776819365661036ull,
-    9218304420545640724ull,
-    17215396573474559823ull,
-    4665364659109518856ull,
-    1610429272082122343ull,
-    7930415832641328160ull,
-    9838335192766373595ull,
+    13924061773871155792ull,
+    5375269076788961237ull,
+    4593943600043814501ull,
+    8023047473326379016ull,
+    11326861681435204648ull,
+    14087288970784637593ull,
+    14842733668424491334ull,
+    15725341099493015367ull,
+    2534240560852734631ull,
+    2454853262244353889ull,
+    14975293312183275749ull,
+    15214077995201880526ull,
+    12042864228325104425ull,
+    2098671334185533939ull,
+    9410300512575916183ull,
+    2360450455068431237ull,
+    5254181135301810711ull,
+    4986323976975855986ull,
+    6590880417617801249ull,
+    8768704078878718337ull,
+    15696305137576004886ull,
+    8891128786784646105ull,
+    11586540475234324742ull,
+    3627378113347828949ull,
+    17175959700880423174ull,
 };
 // expectation corrected (kOca_reads, 12 of 12 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   14283998503469032055ull -> 10089579219758468484ull
@@ -1456,26 +1509,37 @@ constexpr std::uint64_t kOca_rows[] = {
 //   2849119381153889088ull -> 13183016222037369235ull
 //   2081742237759209521ull -> 16541361494202878466ull
 //   10942380771584110508ull -> 4768332567704023918ull
+// expectation corrected (#1204: loss count at rollover, kOca_reads, 9 of 12 values), because #1204 defers the loss day count until chart day rollover, so the reads after the first close fills at a loss hash a zero count; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output:
+//   12539078020984346384ull -> 8618464972563924361ull
+//   13433048141845755515ull -> 9840842072325976742ull
+//   13774018276946743440ull -> 11252030105326752653ull
+//   9933496658210842351ull -> 15335989851970984406ull
+//   52870264046465988ull -> 3586023255882253457ull
+//   4413451952257900984ull -> 12051825320431416637ull
+//   13183016222037369235ull -> 10415522242650441862ull
+//   16541361494202878466ull -> 9773865052876786959ull
+//   4768332567704023918ull -> 6745928866003372559ull
 constexpr std::uint64_t kOca_reads[] = {
     7490472481549847092ull,
     12783879139837033101ull,
     10328666249363193348ull,
-    12539078020984346384ull,
-    13433048141845755515ull,
-    13774018276946743440ull,
-    9933496658210842351ull,
-    52870264046465988ull,
-    4413451952257900984ull,
-    13183016222037369235ull,
-    16541361494202878466ull,
-    4768332567704023918ull,
+    8618464972563924361ull,
+    9840842072325976742ull,
+    11252030105326752653ull,
+    15335989851970984406ull,
+    3586023255882253457ull,
+    12051825320431416637ull,
+    10415522242650441862ull,
+    9773865052876786959ull,
+    6745928866003372559ull,
 };
 // expectation corrected: kOca_final 13344165461917220241ull -> 14677771083385306600ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kOca_final 14677771083385306600ull -> 15465526605242472570ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
 // expectation corrected (adapter hash cleanup): kOca_final 15465526605242472570ull -> 18394579596403092954ull, because adapter hash cleanup moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and the kernel lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the corrected tree.
 // expectation corrected (integrated source rules v19 hash correction): kOca_final 18394579596403092954ull -> 14761567357674824267ull [source hash cleanup], because the integrated tree's picks move v19 hash values inside the unreleased epoch: source hash cleanup's hash step (the Pine host's excursion model leaves the source-layer fold; a FIFO exit reserves its own entry's quantity), the current execution order correction's new transient coof_fill_forced_ fold and the post-fill margin correction's post-fill margin waypoint and cash-fee sizing's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since the pending-entry timestamp correction (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the trades did not move.
 // expectation corrected (scope-allocation hash correction, kOca_final, 1 of 1 values): 17895001074723403050ull -> 9838335192766373595ull, because the removal of the scope-allocation counter fold from the broker-state hash (1b89731330; measured: green on its parent b4a3f76738, red on it) moves the hash; trades, counts and every non-hash value did not move; harvested in this test's own PINEFORGE_F9_HARVEST mode on 2cf32840b8, with private fixtures overlaid, using this test's harvest output.
-constexpr std::uint64_t kOca_final = 9838335192766373595ull;
+// expectation corrected (#1204: loss count at rollover, kOca_final, 1 of 1 values): 9838335192766373595ull -> 17175959700880423174ull, because #1204 defers the loss day count until chart day rollover, leaving a zero count in the final hash after the last losing fill on the same chart day; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output.
+constexpr std::uint64_t kOca_final = 17175959700880423174ull;
 constexpr Trade kOca_trades[] = {
     {1736121960000LL, 1736122020000LL, 100.75, 100.75, 2, 0},
     {1736122500000LL, 1736122980000LL, 100.5, 101, 2, 0},
@@ -1656,6 +1720,15 @@ constexpr Trade kOca_trades[] = {
 //   14885185951672719923ull -> 16849563238210669853ull
 //   4801409876430016397ull -> 14096059488295655627ull
 //   16802613398038112080ull -> 11569799257540442198ull
+// expectation corrected (#1204: loss count at rollover, kReissue_rows, 8 of 32 values), because #1204 defers the loss day count until chart day rollover, leaving the hashed count at zero after L's reissued exit fills at a loss on bar 24; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output:
+//   10919676939976884528ull -> 5402480324608312181ull
+//   10326692202696232308ull -> 11706559614907180969ull
+//   14248001792633263669ull -> 14862034350184013176ull
+//   10595198556623105962ull -> 9273909669359831435ull
+//   16470375824637511864ull -> 9128511183809445785ull
+//   16849563238210669853ull -> 6916955784222729156ull
+//   14096059488295655627ull -> 9320375731324367726ull
+//   11569799257540442198ull -> 14763963756758626867ull
 constexpr std::uint64_t kReissue_rows[] = {
     6897554802115491879ull,
     489174378742504610ull,
@@ -1681,14 +1754,14 @@ constexpr std::uint64_t kReissue_rows[] = {
     17584059752508983330ull,
     13535698795857851035ull,
     14347210800975827961ull,
-    10919676939976884528ull,
-    10326692202696232308ull,
-    14248001792633263669ull,
-    10595198556623105962ull,
-    16470375824637511864ull,
-    16849563238210669853ull,
-    14096059488295655627ull,
-    11569799257540442198ull,
+    5402480324608312181ull,
+    11706559614907180969ull,
+    14862034350184013176ull,
+    9273909669359831435ull,
+    9128511183809445785ull,
+    6916955784222729156ull,
+    9320375731324367726ull,
+    14763963756758626867ull,
 };
 // expectation corrected (kReissue_reads, 22 of 22 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   3939475029491512578ull -> 12411711249896042591ull
@@ -1813,6 +1886,15 @@ constexpr std::uint64_t kReissue_rows[] = {
 //   8551523249409132452ull -> 3087937926769549434ull
 //   17569568028449544186ull -> 6483129368795654812ull
 //   16457777945844021128ull -> 11789687657699200402ull
+// expectation corrected (#1204: loss count at rollover, kReissue_reads, 8 of 22 values), because #1204 defers the loss day count until chart day rollover, so the reads from M's entry onward hash a zero count after L's loss; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output:
+//   7103640325920421503ull -> 2178496898196695598ull
+//   14921130557853831080ull -> 12931124399936601777ull
+//   17151743605747870816ull -> 18305714155388802041ull
+//   12078056032139795116ull -> 11658533330543752429ull
+//   12106549741434512606ull -> 3477743184198793727ull
+//   3087937926769549434ull -> 8871299995788694091ull
+//   6483129368795654812ull -> 14198823473935719813ull
+//   11789687657699200402ull -> 11120750935914282443ull
 constexpr std::uint64_t kReissue_reads[] = {
     7978829576362276488ull,
     4647077312803126457ull,
@@ -1828,14 +1910,14 @@ constexpr std::uint64_t kReissue_reads[] = {
     13223807412594400276ull,
     10594898550915473709ull,
     6593216314744463600ull,
-    7103640325920421503ull,
-    14921130557853831080ull,
-    17151743605747870816ull,
-    12078056032139795116ull,
-    12106549741434512606ull,
-    3087937926769549434ull,
-    6483129368795654812ull,
-    11789687657699200402ull,
+    2178496898196695598ull,
+    12931124399936601777ull,
+    18305714155388802041ull,
+    11658533330543752429ull,
+    3477743184198793727ull,
+    8871299995788694091ull,
+    14198823473935719813ull,
+    11120750935914282443ull,
 };
 // expectation corrected: kReissue_final 10597617675334596827ull -> 5214787630894246342ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kReissue_final 5214787630894246342ull -> 14699793179829041832ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
@@ -1843,7 +1925,8 @@ constexpr std::uint64_t kReissue_reads[] = {
 // expectation corrected (integrated source rules v19 hash correction): kReissue_final 11660101618206053704ull -> 8735900797794446825ull [source hash cleanup], because the integrated tree's picks move v19 hash values inside the unreleased epoch: source hash cleanup's hash step (the Pine host's excursion model leaves the source-layer fold; a FIFO exit reserves its own entry's quantity), the current execution order correction's new transient coof_fill_forced_ fold and the post-fill margin correction's post-fill margin waypoint and cash-fee sizing's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since the pending-entry timestamp correction (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the trades did not move.
 // expectation corrected (global exit children): kReissue_final 8735900797794446825ull -> 5336484828345527040ull, because the source adapter's state now folds TradingView's entry-id table once it holds two entry ids or its peak passes 13 keys (TradingView's global exit children, pineforge-source-adapter/v4); the trades did not move; harvested with PINEFORGE_F9_HARVEST against main 700c5d24 (every old pin reproduced) and this tree
 // expectation corrected (scope-allocation hash correction, kReissue_final, 1 of 1 values): 16802613398038112080ull -> 11569799257540442198ull, because the removal of the scope-allocation counter fold from the broker-state hash (1b89731330; measured: green on its parent b4a3f76738, red on it) moves the hash; trades, counts and every non-hash value did not move; harvested in this test's own PINEFORGE_F9_HARVEST mode on 2cf32840b8, with private fixtures overlaid, using this test's harvest output.
-constexpr std::uint64_t kReissue_final = 11569799257540442198ull;
+// expectation corrected (#1204: loss count at rollover, kReissue_final, 1 of 1 values): 11569799257540442198ull -> 14763963756758626867ull, because #1204 defers the loss day count until chart day rollover, leaving a zero count in the final hash after L's losing exit while M is still open; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output.
+constexpr std::uint64_t kReissue_final = 14763963756758626867ull;
 constexpr Trade kReissue_trades[] = {
     {1736121660000LL, 1736123040000LL, 100.75, 99.75, 2, 0},
     {1736123100000LL, 1736123460000LL, 100.75, 101, 2, 1},
@@ -2014,39 +2097,68 @@ constexpr Trade kReissue_trades[] = {
 //   2397494843947066959ull -> 15672754184277549379ull
 //   17677869189642723145ull -> 1853716024690050413ull
 //   14117220305832934166ull -> 9422568079770911042ull
+// expectation corrected (#1204: loss count at rollover, kTrail_rows, 28 of 32 values), because #1204 defers the loss day count until chart day rollover, leaving the hashed count at zero when fees make the trailing close on bar 4 a loss; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output:
+//   11539049830626658355ull -> 14262584819683041530ull
+//   7630754106475426990ull -> 6952236961574824747ull
+//   1704380185595945108ull -> 17448355944254605337ull
+//   3438515963285411994ull -> 17128803918950973699ull
+//   12717461299510697579ull -> 14710402728720978362ull
+//   16075627284904745638ull -> 7062724779915783291ull
+//   1392721392299325205ull -> 7643169011688443444ull
+//   14665494637789956479ull -> 15763680874654104478ull
+//   9491281921250487845ull -> 16903394499793716944ull
+//   12359531812991643972ull -> 6925534402844435253ull
+//   3586697277866756184ull -> 7684844573115743501ull
+//   5146212522977286562ull -> 14708880326668993875ull
+//   14800831758773190273ull -> 9620484314220007244ull
+//   1865520450450238210ull -> 7113416826341002291ull
+//   14822039902495869750ull -> 969243665494199779ull
+//   16245392867348208617ull -> 3513323200585444824ull
+//   9420251603817997087ull -> 3286148104834798010ull
+//   7966826943488019195ull -> 3764777982237258634ull
+//   16913517872518648065ull -> 13300089072948211416ull
+//   5852972132169365481ull -> 11593898720743647356ull
+//   285051919162782881ull -> 15781344079706352076ull
+//   2527488678449426443ull -> 5889172180865377182ull
+//   9548853529911201778ull -> 1967910679935446107ull
+//   6173274927777467571ull -> 3856825289911561034ull
+//   16456578914621790090ull -> 4388238207644785759ull
+//   15672754184277549379ull -> 17357028598694949798ull
+//   1853716024690050413ull -> 7300482556555677344ull
+//   9422568079770911042ull -> 17932439863187157759ull
 constexpr std::uint64_t kTrail_rows[] = {
     6897554802115491879ull,
     733175986835718786ull,
     12669116875728978576ull,
     6354125282659526383ull,
-    11539049830626658355ull,
-    7630754106475426990ull,
-    1704380185595945108ull,
-    3438515963285411994ull,
-    12717461299510697579ull,
-    16075627284904745638ull,
-    1392721392299325205ull,
-    14665494637789956479ull,
-    9491281921250487845ull,
-    12359531812991643972ull,
-    3586697277866756184ull,
-    5146212522977286562ull,
-    14800831758773190273ull,
-    1865520450450238210ull,
-    14822039902495869750ull,
-    16245392867348208617ull,
-    9420251603817997087ull,
-    7966826943488019195ull,
-    16913517872518648065ull,
-    5852972132169365481ull,
-    285051919162782881ull,
-    2527488678449426443ull,
-    9548853529911201778ull,
-    6173274927777467571ull,
-    16456578914621790090ull,
-    15672754184277549379ull,
-    1853716024690050413ull,
-    9422568079770911042ull,
+    14262584819683041530ull,
+    6952236961574824747ull,
+    17448355944254605337ull,
+    17128803918950973699ull,
+    14710402728720978362ull,
+    7062724779915783291ull,
+    7643169011688443444ull,
+    15763680874654104478ull,
+    16903394499793716944ull,
+    6925534402844435253ull,
+    7684844573115743501ull,
+    14708880326668993875ull,
+    9620484314220007244ull,
+    7113416826341002291ull,
+    969243665494199779ull,
+    3513323200585444824ull,
+    3286148104834798010ull,
+    3764777982237258634ull,
+    13300089072948211416ull,
+    11593898720743647356ull,
+    15781344079706352076ull,
+    5889172180865377182ull,
+    1967910679935446107ull,
+    3856825289911561034ull,
+    4388238207644785759ull,
+    17357028598694949798ull,
+    7300482556555677344ull,
+    17932439863187157759ull,
 };
 // expectation corrected (kTrail_reads, 2 of 2 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   3939475029491512578ull -> 12411711249896042591ull
@@ -2072,7 +2184,8 @@ constexpr std::uint64_t kTrail_reads[] = {
 // expectation corrected (adapter hash cleanup): kTrail_final 11018457759974752048ull -> 4953750954703410960ull, because adapter hash cleanup moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and the kernel lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the corrected tree.
 // expectation corrected (integrated source rules v19 hash correction): kTrail_final 4953750954703410960ull -> 15933138127006431029ull [source hash cleanup], because the integrated tree's picks move v19 hash values inside the unreleased epoch: source hash cleanup's hash step (the Pine host's excursion model leaves the source-layer fold; a FIFO exit reserves its own entry's quantity), the current execution order correction's new transient coof_fill_forced_ fold and the post-fill margin correction's post-fill margin waypoint and cash-fee sizing's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since the pending-entry timestamp correction (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the trades did not move.
 // expectation corrected (scope-allocation hash correction, kTrail_final, 1 of 1 values): 14117220305832934166ull -> 9422568079770911042ull, because the removal of the scope-allocation counter fold from the broker-state hash (1b89731330; measured: green on its parent b4a3f76738, red on it) moves the hash; trades, counts and every non-hash value did not move; harvested in this test's own PINEFORGE_F9_HARVEST mode on 2cf32840b8, with private fixtures overlaid, using this test's harvest output.
-constexpr std::uint64_t kTrail_final = 9422568079770911042ull;
+// expectation corrected (#1204: loss count at rollover, kTrail_final, 1 of 1 values): 9422568079770911042ull -> 17932439863187157759ull, because #1204 defers the loss day count until chart day rollover, leaving a zero count in the final hash on the day of the losing trailing exit; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output.
+constexpr std::uint64_t kTrail_final = 17932439863187157759ull;
 constexpr Trade kTrail_trades[] = {
     {1736121660000LL, 1736121840000LL, 100.25, 100.75, 2, 0},
 };
