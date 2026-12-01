@@ -1579,10 +1579,14 @@ public:
             strategy_close("L");
             if (mode_ == 0) strategy_cancel("L");
             else kernel_cancelled = cancel_where("L", NativeRequestField::Label);
-        } else {
+        } else if (mode_ < 4) {
             strategy_entry("S", false);
             if (mode_ == 2) strategy_cancel_all();
             else kernel_cancelled = cancel_all();
+        } else {
+            strategy_entry("S", false);
+            if (mode_ == 4) strategy_cancel("S");
+            else kernel_cancelled = cancel_where("S", NativeRequestField::Label);
         }
     }
     double position() const { return signed_position_size(); }
@@ -1595,10 +1599,10 @@ void the_source_cancels_are_not_kernel_bulk_cancels() {
     scenario = "M27 cancels";
     std::vector<Bar> bars;
     for (int i = 0; i < 5; ++i) bars.push_back(mk(i, 100.0, 100.0, 100.0, 100.0));
-    double position[4] = {0.0, 0.0, 0.0, 0.0};
-    int trades[4] = {0, 0, 0, 0};
-    std::size_t kernel[4] = {0, 0, 0, 0};
-    for (int mode = 0; mode < 4; ++mode) {
+    double position[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    int trades[6] = {0, 0, 0, 0, 0, 0};
+    std::size_t kernel[6] = {0, 0, 0, 0, 0, 0};
+    for (int mode = 0; mode < 6; ++mode) {
         CancelProbe probe(mode);
         probe.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
         CHECK(probe.last_error().empty());
@@ -1612,14 +1616,17 @@ void the_source_cancels_are_not_kernel_bulk_cancels() {
     std::printf("  [M27] strategy.cancel_all: pos=%g trades=%d | kernel cancel_all: "
                 "cancelled=%zu pos=%g trades=%d\n", position[2], trades[2], kernel[3],
                 position[3], trades[3]);
-    // strategy.cancel("L") withdraws the same-call close; the kernel's by-label
-    // cancel finds nothing, and the close flattens at the next open.
-    CHECK(position[0] == 1.0 && trades[0] == 0);
+    // TradingView f8ctrl (#1057): strategy.cancel("L") does not withdraw close("L"); it fills.
+    CHECK(position[0] == 0.0 && trades[0] == 1);
     CHECK(kernel[1] == 0 && position[1] == 0.0 && trades[1] == 1);
     // strategy.cancel_all() withdraws the same-call reversal; the kernel's
     // cancel_all finds nothing, and the reversal lands.
     CHECK(position[2] == 1.0 && trades[2] == 0);
     CHECK(kernel[3] == 0 && position[3] == -1.0 && trades[3] == 1);
+    // strategy.cancel("S") withdraws the same-call entry; the kernel's by-label
+    // cancel finds nothing, and the reversal lands at the next open.
+    CHECK(position[4] == 1.0 && trades[4] == 0);
+    CHECK(kernel[5] == 0 && position[5] == -1.0 && trades[5] == 1);
 }
 
 }  // namespace

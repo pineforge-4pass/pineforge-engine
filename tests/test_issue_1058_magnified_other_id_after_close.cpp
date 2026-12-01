@@ -79,20 +79,24 @@ int run_case(const Case& c) {
         return 2;
     }
 
-    const double expected_after = -sign;
+    const double expected_after = -2.0 * sign;
     bool ok = host.after_pos == expected_after && host.pending_after == 0
-        && host.closed_trade_count() == 2U && host.live_position_size() == 0.0;
+        && host.closed_trade_count() == 3U && host.live_position_size() == 0.0;
     std::string base_exit_id;
-    if (host.closed_trade_count() == 2U) {
+    if (host.closed_trade_count() == 3U) {
         const Trade t0 = host.get_trade(0);
         const Trade t1 = host.get_trade(1);
+        const Trade t2 = host.get_trade(2);
         base_exit_id = t0.exit_id;
         ok = ok && t0.entry_id == "base" && t0.exit_id == "turn"
             && t0.is_long == c.seed_long && t0.qty == 1.0
             && t0.entry_bar_index == 1 && t0.exit_bar_index == 3
             && t1.entry_id == "turn" && t1.exit_id == "__close__"
             && t1.is_long == !c.seed_long && t1.qty == 1.0
-            && t1.entry_bar_index == 3 && t1.exit_bar_index == 4;
+            && t1.entry_bar_index == 3 && t1.exit_bar_index == 4
+            && t2.entry_id == "other" && t2.exit_id == "__close__"
+            && t2.is_long == !c.seed_long && t2.qty == 1.0
+            && t2.entry_bar_index == 3 && t2.exit_bar_index == 4;
     }
     std::printf("%s %s: after_pos=%g (expected %g) pending=%d trades=%zu exit_id=%s\n",
                 ok ? "PASS" : "FAIL", c.name, host.after_pos, expected_after,
