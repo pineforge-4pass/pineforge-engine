@@ -670,6 +670,275 @@ static void test_oca_none_sibling_controls_entry_and_order() {
     run_mixed_oca_pair(false, true, "C", 1, "N", 0);
 }
 
+namespace {
+
+// Probe for #1201 shape 1: market long L fills on bar 1; bar 1 places exit X
+// (stop above market -> fills at bar 2 open) and resting short limit entry S
+// (reached on bar 3), both sharing oca_name = "G".
+class EntryExitOcaShape1Probe : public pineforge::source::PineStrategyHost {
+public:
+    struct PendingSnap { std::string id; double qty; };
+    struct TradeSnap {
+        std::string entry_id;
+        std::string exit_id;
+        bool is_long;
+        double qty;
+        double entry_price;
+        double exit_price;
+    };
+
+    std::vector<std::vector<PendingSnap>> pending_per_bar;
+    double position_after_bar2 = 0.0;
+    double position_after_bar3 = 0.0;
+    std::vector<TradeSnap> closed_trades;
+
+    EntryExitOcaShape1Probe() {
+        initial_capital_ = 100'000.0;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1.0;
+        slippage_ = 0;
+        commission_value_ = 0.0;
+        pyramiding_ = 1;
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        (void)bar;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+        if (bar_index_ == 0) {
+            strategy_entry("L", true, nan_val, nan_val, 1.0);
+        }
+        if (bar_index_ == 1 && position_side_ == PositionSide::LONG) {
+            strategy_exit("X", "L",
+                          /*limit=*/nan_val, /*stop=*/105.0,
+                          /*trail_points=*/nan_val, /*trail_offset=*/nan_val,
+                          /*trail_price=*/nan_val, /*qty_percent=*/100.0,
+                          /*comment=*/"", /*qty=*/nan_val,
+                          /*oca_name=*/"G");
+            strategy_entry("S", false,
+                           /*limit=*/110.0, /*stop=*/nan_val,
+                           /*qty=*/1.0, /*comment=*/"",
+                           /*oca_name=*/"G", /*oca_type=*/1);
+        }
+        if (bar_index_ == 2) {
+            position_after_bar2 = live_position_size();
+        }
+        if (bar_index_ == 3) {
+            position_after_bar3 = live_position_size();
+        }
+        if (bar_index_ == 4) {
+            strategy_close_all();
+        }
+        if (bar_index_ == 5) {
+            for (const auto& t : trades_) {
+                closed_trades.push_back({t.entry_id, t.exit_id, t.is_long,
+                                         t.qty, t.entry_price, t.exit_price});
+            }
+        }
+        std::vector<PendingSnap> snap;
+        for (const auto& po : pending_orders_) {
+            snap.push_back({po.id, po.qty});
+        }
+        pending_per_bar.push_back(std::move(snap));
+    }
+
+    const PendingSnap* find(int bar, const std::string& id) const {
+        if (bar < 0 || bar >= static_cast<int>(pending_per_bar.size())) return nullptr;
+        for (const auto& s : pending_per_bar[bar]) {
+            if (s.id == id) return &s;
+        }
+        return nullptr;
+    }
+};
+
+void run_entry_exit_oca_shape1(EntryExitOcaShape1Probe& p) {
+    Bar bars[6] = {
+        {100, 102,  98, 100, 1000,  60'000},
+        {100, 102,  98, 100, 1000, 120'000},
+        {100, 102,  98, 100, 1000, 180'000},
+        {102, 112, 101, 110, 1000, 240'000},
+        {108, 109, 107, 108, 1000, 300'000},
+        {108, 109, 107, 108, 1000, 360'000},
+    };
+    p.run(bars, 6);
+}
+
+// Probe for #1201 shape 2 (pyramiding 2): market long L fills on bar 1; bar 1
+// places exit X (limit above market -> reached on bar 3) and add-on long stop
+// entry A (stop below market -> fills at bar 2 open), both sharing oca_name = "G".
+class EntryExitOcaShape2Probe : public pineforge::source::PineStrategyHost {
+public:
+    struct PendingSnap { std::string id; double qty; };
+    struct TradeSnap {
+        std::string entry_id;
+        std::string exit_id;
+        bool is_long;
+        double qty;
+        double exit_price;
+    };
+
+    std::vector<std::vector<PendingSnap>> pending_per_bar;
+    double position_after_bar2 = 0.0;
+    double position_after_bar3 = 0.0;
+    std::vector<TradeSnap> closed_trades;
+
+    EntryExitOcaShape2Probe() {
+        initial_capital_ = 100'000.0;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1.0;
+        slippage_ = 0;
+        commission_value_ = 0.0;
+        pyramiding_ = 2;
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        (void)bar;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+        if (bar_index_ == 0) {
+            strategy_entry("L", true, nan_val, nan_val, 1.0);
+        }
+        if (bar_index_ == 1 && position_side_ == PositionSide::LONG) {
+            strategy_exit("X", "L",
+                          /*limit=*/110.0, /*stop=*/nan_val,
+                          /*trail_points=*/nan_val, /*trail_offset=*/nan_val,
+                          /*trail_price=*/nan_val, /*qty_percent=*/100.0,
+                          /*comment=*/"", /*qty=*/nan_val,
+                          /*oca_name=*/"G");
+            strategy_entry("A", true,
+                           /*limit=*/nan_val, /*stop=*/95.0,
+                           /*qty=*/1.0, /*comment=*/"",
+                           /*oca_name=*/"G", /*oca_type=*/1);
+        }
+        if (bar_index_ == 2) {
+            position_after_bar2 = live_position_size();
+        }
+        if (bar_index_ == 3) {
+            position_after_bar3 = live_position_size();
+        }
+        if (bar_index_ == 4) {
+            for (const auto& t : trades_) {
+                closed_trades.push_back({t.entry_id, t.exit_id, t.is_long,
+                                         t.qty, t.exit_price});
+            }
+        }
+        std::vector<PendingSnap> snap;
+        for (const auto& po : pending_orders_) {
+            snap.push_back({po.id, po.qty});
+        }
+        pending_per_bar.push_back(std::move(snap));
+    }
+
+    const PendingSnap* find(int bar, const std::string& id) const {
+        if (bar < 0 || bar >= static_cast<int>(pending_per_bar.size())) return nullptr;
+        for (const auto& s : pending_per_bar[bar]) {
+            if (s.id == id) return &s;
+        }
+        return nullptr;
+    }
+};
+
+}  // namespace
+
+// R1 (#1201 shape 1): exit X closes L on bar 2 and resting entry S sharing
+// oca_name "G" with oca.cancel still fills on bar 3.
+static void test_oca_exit_and_entry_same_name_exit_first_keeps_entry() {
+    std::printf("test_oca_exit_and_entry_same_name_exit_first_keeps_entry\n");
+    EntryExitOcaShape1Probe p;
+    run_entry_exit_oca_shape1(p);
+
+    CHECK(p.find(2, "X") == nullptr);
+    CHECK(near(p.position_after_bar2, 0.0));
+    CHECK(p.find(2, "S") != nullptr);
+    CHECK(p.find(3, "S") == nullptr);
+    CHECK(p.position_after_bar3 < 0.0);
+    CHECK(p.closed_trades.size() == 2);
+    if (p.closed_trades.size() == 2) {
+        CHECK(p.closed_trades[0].entry_id == "L");
+        CHECK(p.closed_trades[0].exit_id == "X");
+        CHECK(p.closed_trades[0].is_long);
+        CHECK(near(p.closed_trades[0].qty, 1.0));
+        CHECK(near(p.closed_trades[0].exit_price, 100.0));
+        CHECK(p.closed_trades[1].entry_id == "S");
+        CHECK(!p.closed_trades[1].is_long);
+        CHECK(near(p.closed_trades[1].entry_price, 110.0));
+    }
+}
+
+// R2 (#1201 shape 2): add-on entry A fills on bar 2 and resting exit X for L
+// sharing oca_name "G" still closes L on bar 3.
+static void test_oca_exit_and_entry_same_name_entry_first_keeps_exit() {
+    std::printf("test_oca_exit_and_entry_same_name_entry_first_keeps_exit\n");
+    EntryExitOcaShape2Probe p;
+    Bar bars[5] = {
+        {100, 102,  98, 100, 1000,  60'000},
+        {100, 102,  98, 100, 1000, 120'000},
+        {100, 102,  98, 100, 1000, 180'000},
+        {102, 112, 101, 110, 1000, 240'000},
+        {110, 111, 109, 110, 1000, 300'000},
+    };
+    p.run(bars, 5);
+
+    CHECK(p.find(2, "A") == nullptr);
+    CHECK(near(p.position_after_bar2, 2.0));
+    CHECK(p.find(2, "X") != nullptr);
+    CHECK(p.find(3, "X") == nullptr);
+    CHECK(near(p.position_after_bar3, 1.0));
+    CHECK(p.closed_trades.size() == 1);
+    if (p.closed_trades.size() == 1) {
+        CHECK(p.closed_trades[0].entry_id == "L");
+        CHECK(p.closed_trades[0].exit_id == "X");
+        CHECK(p.closed_trades[0].is_long);
+        CHECK(near(p.closed_trades[0].qty, 1.0));
+        CHECK(near(p.closed_trades[0].exit_price, 110.0));
+    }
+}
+
+// R3 (#1201 shape 1): S's filled quantity is 2 (the reversal size fixed when
+// S was placed against L's 1 plus S's own 1, even though position is flat).
+static void test_oca_exit_and_entry_same_name_exit_first_entry_qty() {
+    std::printf("test_oca_exit_and_entry_same_name_exit_first_entry_qty\n");
+    EntryExitOcaShape1Probe p;
+    run_entry_exit_oca_shape1(p);
+
+    CHECK(near(p.position_after_bar3, -2.0));
+    CHECK(p.closed_trades.size() == 2);
+    if (p.closed_trades.size() == 2) {
+        CHECK(p.closed_trades[1].entry_id == "S");
+        CHECK(near(p.closed_trades[1].qty, 2.0));
+    }
+}
+
+// C1 (#1201 control): two resting strategy_entry orders sharing oca_name with
+// oca_type = strategy.oca.cancel (1); when the first fills, the other is cancelled.
+static void test_oca_cancel_two_entries_same_name_control() {
+    std::printf("test_oca_cancel_two_entries_same_name_control\n");
+    MixedOcaTypeProbe p;
+    p.use_strategy_order = false;
+    p.orders = {
+        {"E1", true, 1.0, 105.0, "G", 1},
+        {"E2", true, 1.0,  90.0, "G", 1},
+    };
+    Bar bars[6] = {
+        {100, 105,  95, 100, 1000,  60'000},
+        {100, 105,  95, 100, 1000, 120'000},
+        {100, 102,  95, 100, 1000, 180'000},
+        { 98,  99,  88,  92, 1000, 240'000},
+        { 95,  96,  94,  95, 1000, 300'000},
+        { 95,  96,  94,  95, 1000, 360'000},
+    };
+    p.run(bars, 6);
+
+    CHECK(p.find(2, "E1") == nullptr);
+    CHECK(p.find(2, "E2") == nullptr);
+    CHECK(near(p.position_after_bar3, 1.0));
+    CHECK(p.closed_trades.size() == 1);
+    if (p.closed_trades.size() == 1) {
+        CHECK(p.closed_trades[0].entry_id == "E1");
+        CHECK(p.closed_trades[0].is_long);
+        CHECK(near(p.closed_trades[0].qty, 1.0));
+        CHECK(near(p.closed_trades[0].entry_price, 100.0));
+    }
+}
+
 int main() {
     test_reduce_two_sibling_partial();
     test_reduce_three_sibling();
@@ -683,6 +952,10 @@ int main() {
     test_oca_group_keyed_by_name_and_type_entry_short();
     test_oca_reduce_fill_keeps_cancel_sibling_long_and_short();
     test_oca_none_sibling_controls_entry_and_order();
+    test_oca_exit_and_entry_same_name_exit_first_keeps_entry();
+    test_oca_exit_and_entry_same_name_entry_first_keeps_exit();
+    test_oca_exit_and_entry_same_name_exit_first_entry_qty();
+    test_oca_cancel_two_entries_same_name_control();
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
