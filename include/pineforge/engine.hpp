@@ -1643,6 +1643,22 @@ protected:
     virtual void configure_security_evaluators() {}
     virtual void evaluate_security(int sec_id, const Bar& bar, bool is_complete) {}
     virtual void clear_security(int sec_id) {}
+    // The TA-library ambient settings a host asks for while one requested
+    // series is evaluated. The kernel's own step (feed_security_eval_state)
+    // asks once for each completed bar it dispatches, just before
+    // evaluate_security(), and holds the answer for that evaluation only.
+    // Every field asks for nothing by default and the default answer is
+    // empty, so a host that does not override this runs exactly as before.
+    struct SecurityEvalAmbient {
+        // Raise ta::ema_na_warmup_flag() for the evaluation, so a ta::EMA
+        // that names no seeding and first computes inside it latches
+        // EmaSeeding::SimpleAverage. Raise-only: false leaves the value in
+        // force as it is, an enclosing scope's included.
+        bool ema_na_warmup = false;
+    };
+    virtual SecurityEvalAmbient security_eval_ambient(const SecurityEvalState&) const {
+        return {};
+    }
 
     // Generated-state transaction hooks for calc_on_order_fills. Snapshot is
     // called once before the broker walks a historical bar; restore precedes

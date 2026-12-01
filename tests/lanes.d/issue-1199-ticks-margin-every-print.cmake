@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_issue_1199_ticks_margin_every_print)
+pineforge_add_unit_test(test_issue_1199_ticks_margin_every_print)

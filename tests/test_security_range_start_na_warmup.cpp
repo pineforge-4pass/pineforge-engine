@@ -133,7 +133,8 @@ void test_flag_on_na_warm_and_trim() {
 
 void test_flag_off_byte_identical_srcseed() {
     int before = failures;
-    RangeStartWarmupHarness strat;  // flag NOT set
+    RangeStartWarmupHarness strat;  // range-start flag NOT set; explicit opt-out of chart-only EMA default
+    strat.set_syminfo_metadata("security_chart_only_range", 0.0);
     auto bars = make_feed();
     strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 

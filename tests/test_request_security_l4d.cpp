@@ -527,6 +527,10 @@ void test_request_security_lower_tf_array_rejects_non_divisible_timeframe() {
 
 void test_request_security_helper_ta_uses_security_local_state() {
     HelperSecurityTaHarness strat;
+    // The request declares its own first-value seed (security_chart_only_range
+    // = 0): undeclared, a chart-only request at the chart timeframe or coarser
+    // seeds like the chart EMA (#1192) and reads na over these two hourly bars.
+    strat.set_syminfo_metadata("security_chart_only_range", 0.0);
 
     std::vector<Bar> input_bars = {
         {10.0, 10.0, 10.0, 10.0, 100.0, 0},

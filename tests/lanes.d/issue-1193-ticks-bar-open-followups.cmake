@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_issue_1193_ticks_bar_open_followups)
+pineforge_add_unit_test(test_issue_1193_ticks_bar_open_followups)

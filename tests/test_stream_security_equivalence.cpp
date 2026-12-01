@@ -100,7 +100,10 @@ int expected_batch_trades() {
     if (name == "htf60_close") return 109;
     if (name == "daily_close") return 51;
     if (name == "heikinashi5") return 1154;
-    if (name == "htf60_ema_gaps") return 21;
+    // expectation corrected (#1192: a run that declares nothing is a chart-only window, so the requested
+    // ta.ema warms up as TradingView's; the batch run's first trade waits for the first EMA value, and later
+    // sizes follow the equity): 21 -> 20.
+    if (name == "htf60_ema_gaps") return 20;
     if (name == "period_previous") return 3030;
     return -1;
 }

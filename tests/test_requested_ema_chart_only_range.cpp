@@ -576,20 +576,19 @@ void test_origin_finer_request_cuts_first_bucket() {
                 failures > before ? "FAIL" : "ok");
 }
 
-// Control. What the reference driver writes when a request feed is attached or
-// the loaded feed does not start on the origin: the series origin, then the
-// range-start flag as 0 (on a chart-only run starting on the origin it leaves
-// the flag out so the engine warms from the origin). The new key is absent, so
-// the requested EMA keeps the first-value seed.
+// Control. Explicit opt-out of the chart-only requested EMA default: the
+// series origin, the range-start flag as 0, and security_chart_only_range as 0.
+// The requested EMA keeps the first-value seed.
 void test_undeclared_run_keeps_first_value_seed() {
-    const char* row = "control: origin declared, flag written 0";
+    const char* row = "control: origin declared, flag written 0, chart-only opt-out 0";
     const int before = failures;
     const auto chart = daily_shape_chart();
     RequestHost h("D", 3);
     expect_success(run_chart_only(
         h, chart, kStock,
         {{"series_origin_ms", static_cast<double>(chart.front().timestamp)},
-         {"security_range_start_na_warmup", 0.0}}), row);
+         {"security_range_start_na_warmup", 0.0},
+         {kRangeKey, 0.0}}), row);
     check_series(h, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
     std::printf("test_undeclared_run_keeps_first_value_seed: %s\n",
                 failures > before ? "FAIL" : "ok");

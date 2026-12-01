@@ -151,6 +151,17 @@ void BacktestEngine::feed_security_eval_state(
         substitute_native_security_bar(state, ab.bar);
         state.current_bar = ab.bar;
         state.eval_complete_count++;
+        // The host's ambient settings for this evaluation
+        // (security_eval_ambient; none by default), on the pump's runtime
+        // block when it has one. The EMA seeding default is raised only: with
+        // no answer the value in force stands, and a scope that already holds
+        // it raised is never lowered.
+        RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
+        const SecurityEvalAmbient asked = security_eval_ambient(state);
+        const bool ema_na_warmup_in_force =
+            ambient ? ambient->ema_na_warmup : ta::ema_na_warmup_flag();
+        AmbientEmaSeedingScope seeding_scope(
+            ambient, ema_na_warmup_in_force || asked.ema_na_warmup);
         dispatch_security_eval(state, ab.bar, true,
                                state.eval_complete_count - 1);
     } else {

@@ -623,7 +623,10 @@ constexpr Pin kPins[] = {
     {"ticks/canonical", 14076523441419440240ULL, 11493946894994551813ULL, 5031081957227292355ULL, 10ULL},
     // expectation corrected (#1164): deliver_tick now runs the bar-open callback once per script bar
     // (src/native_execution_consumer.cpp:12437, 9459), as a batch run does; trades 5 -> 4, the batch run's count.
-    {"ticks/tolerant", 10022493814022353016ULL, 17841473662353010083ULL, 4160769087230825790ULL, 4ULL},
+    // expectation corrected (#1193: bar-open orders fill at the opening print): with only #1193's change
+    // (7252b551) on top of main, two exits and one entry of this scenario fill one print earlier; the trade
+    // count stays 4.
+    {"ticks/tolerant", 8061944436857091436ULL, 846919043325980180ULL, 1592678755040194757ULL, 4ULL},
     {"stream_bars/canonical", 11953185860877643017ULL, 10711069245673339558ULL, 8891908041682500906ULL, 8ULL},
     {"stream_bars/tolerant", 11934789529351532745ULL, 13544793672722675478ULL, 9748293825336591548ULL, 11ULL},
 };

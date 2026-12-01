@@ -815,6 +815,7 @@ list(APPEND TEST_SOURCES
     test_session_predicates_daily_chart_l4d
     test_stop_tick_rounding_l4d
     test_cancellation_mirror_coverage_l4d
+    test_issue_1197_mirror_cancellation_values_l4d
     test_default_flat_market_gross_admission_l4d
     test_explicit_market_price_admission_l4d
     test_famag_close_first_admission_l4d
@@ -8747,6 +8748,22 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND
     target_compile_options(entry_quantity_explicit PRIVATE -ffp-contract=off)
 endif()
 # --- lane entry-quantity-callers end ---
+
+# --- lane issue-1192-requested-ema-default-seeding begin ---
+# The request as a real source-host module, and the row that creates and runs
+# it through the module's exported C functions.
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    add_library(issue_1192_requested_ema_module MODULE issue_1192_requested_ema_strategy.cpp)
+    target_link_libraries(issue_1192_requested_ema_module PRIVATE pineforge)
+    target_compile_options(issue_1192_requested_ema_module PRIVATE -ffp-contract=off)
+    target_compile_definitions(test_issue_1192_requested_ema_default_seeding PRIVATE
+        PF_ISSUE_1192_C_ROUTE=1)
+    target_link_libraries(test_issue_1192_requested_ema_default_seeding PRIVATE ${CMAKE_DL_LIBS})
+    add_test(NAME test_issue_1192_requested_ema_c_route
+        COMMAND test_issue_1192_requested_ema_default_seeding
+            --c-route $<TARGET_FILE:issue_1192_requested_ema_module>)
+endif()
+# --- lane issue-1192-requested-ema-default-seeding end ---
 
 # --- lane issue-934 begin ---
 # Read the live source file from any build directory; do not copy it at configure time.
