@@ -71,7 +71,8 @@ using Scratch = std::remove_reference_t<
 // offset moves) adds 40 bytes to both. expectation corrected: Adapter
 // 90720 -> 90760 and Host 109800 -> 109840, because that member was added.
 static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
-static_assert(sizeof(Adapter) == 90760, "PineExecutionAdapter size changed");
+// expectation corrected: 90760 -> 90808, because the merged adapter members grew the measured layout.
+static_assert(sizeof(Adapter) == 90808, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
@@ -151,7 +152,7 @@ int main() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
     bool pins_hold = true;
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90760);
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90808);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
     pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 109840);
 #else
