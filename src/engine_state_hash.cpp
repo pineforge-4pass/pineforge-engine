@@ -50,6 +50,16 @@ uint64_t BacktestEngine::broker_state_hash() const {
     return broker_state_hash_projection();
 }
 
+uint64_t BacktestEngine::order_fill_digest() const {
+    if (NativeExecutionConsumer::selected_query_closed(*this)) {
+        throw SelectedWindowQueryAfterSeal();
+    }
+    const IExecutionConsumer& consumer = execution_consumer();
+    const uint64_t digest = as_native_consumer(consumer).order_fill_digest(*this);
+    as_native_consumer(consumer).request_core().rethrow_book_read_failure();
+    return digest;
+}
+
 uint64_t BacktestEngine::broker_state_hash_projection() const {
     const IExecutionConsumer& consumer = execution_consumer();
     const std::uint64_t execution = consumer.continuation_hash();

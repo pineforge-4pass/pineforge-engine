@@ -155,6 +155,7 @@ public:
     bool stage_account_currency_fx_series(const std::vector<std::int64_t>& timestamps,
                                           const std::vector<double>& rates) override;
     uint64_t continuation_hash() const noexcept override;
+    uint64_t order_fill_digest(const BacktestEngine& engine) const;
 
     // Installed at run begin by an adapter that owns a chart partition.
     // Empty leaves all nominal calendar and completion paths unchanged.
