@@ -240,8 +240,7 @@ void row_r1_later_print_breaches_liquidates_at_that_print() {
         near(m[0].mark, 64.0);
         near(m[0].equity, v.equity_after);
         near(m[0].required, v.required_after);
-        CHECK(m[0].liquidation_price.has_value() == v.has_liq_price_after);
-        if (v.has_liq_price_after) near(*m[0].liquidation_price, v.liq_price_after);
+        near(m[0].liquidation_price, v.has_liq_price_after ? v.liq_price_after : 0.0);
         near(m[0].units, v.units);
         near(m[0].position_before, 20.0);
         near(m[0].position_after, v.pos_after);
@@ -347,7 +346,7 @@ void row_r2_opening_print_breaches_liquidates_at_opening_print() {
         near(m[0].mark, 80.0);
         near(m[0].equity, 600.0);
         near(m[0].required, 0.0);
-        CHECK(!m[0].liquidation_price.has_value());
+        near(m[0].liquidation_price, 0.0);
         near(m[0].units, 20.0);
         near(m[0].position_before, 20.0);
         near(m[0].position_after, 0.0);
@@ -420,8 +419,7 @@ void row_r2_opening_print_breaches_liquidates_at_opening_print() {
         near(m[1].mark, 64.0);
         near(m[1].equity, 360.0);
         near(m[1].required, 360.0);
-        REQUIRE(m[1].liquidation_price.has_value());
-        near(*m[1].liquidation_price, 64.0);
+        near(m[1].liquidation_price, 64.0);
         near(m[1].units, 3.75);
         near(m[1].position_before, 15.0);
         near(m[1].position_after, 11.25);
