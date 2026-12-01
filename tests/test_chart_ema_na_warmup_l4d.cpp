@@ -250,8 +250,14 @@ void test_chart_and_security_flags_are_independent() {
     const auto bars = flat_bars(4);
     ta::ema_na_warmup_flag() = false;
 
+    // The request declares its own first-value seed (security_chart_only_range
+    // = 0): an undeclared chart-only request at the chart timeframe seeds like
+    // the chart EMA by its own rule (#1192), which is not the chart flag
+    // leaking. With the request's seed declared off, the chart flag alone must
+    // leave the evaluator's default off.
     IndependenceHarness chart_only;
     chart_only.set_syminfo_metadata("chart_ema_na_warmup", 1.0);
+    chart_only.set_syminfo_metadata("security_chart_only_range", 0.0);
     chart_only.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
     CHECK(!chart_only.chart_flags.empty()
               && std::all_of(chart_only.chart_flags.begin(),

@@ -1,19 +1,19 @@
 // test_chart_ema_batch_security_policy -- the chart EMA seeding and the
 // warm-up of a request.security series are two policies, and neither moves
 // the other: the chart's default (na, then the simple average) holds whatever
-// the request.security policy is, and the request.security series is as it
-// is with nothing declared whatever the chart's seeding is.
+// the request.security policy is, and the request.security series is as its
+// own declaration leaves it whatever the chart's seeding is.
 //
 // SecurityStrategy holds a chart ta.ema (the generated shape of
 // test_chart_ema_generated_cache_seed, cached in a batch run) and the EMA of a
 // request.security("60", ta.ema(close, 3)) on a 15-minute chart. Seven
 // declarations are run on the batch path and on the per-bar path:
 //
-//   nothing                                  chart SMA seed,    security first value
-//   chart_ema_na_warmup = 1                  chart SMA seed,    security as with nothing
-//   chart_ema_na_warmup = 0                  chart first value, security as with nothing
+//   security_chart_only_range = 0            chart SMA seed,    security first value
+//   the same, then chart_ema_na_warmup = 1   chart SMA seed,    security as in the first row
+//   the same, then chart_ema_na_warmup = 0   chart first value, security as in the first row
 //   series_origin_ms, then
-//     security_range_start_na_warmup = 0     chart SMA seed,    security as with nothing
+//     security_range_start_na_warmup = 0     chart SMA seed,    security as in the first row
 //   series_origin_ms                         chart SMA seed,    security SMA seed
 //   security_range_start_na_warmup           chart SMA seed,    security SMA seed
 //   security_range_start_na_warmup, then
@@ -21,6 +21,10 @@
 //
 // The fourth is how a caller declares a reference origin without the
 // request.security warm-up.
+// The first three declare security_chart_only_range = 0 themselves: with
+// nothing declared, a chart-only request at the chart timeframe or coarser
+// seeds like the chart EMA (#1192), which row 1 of
+// test_issue_1192_requested_ema_default_seeding pins.
 // The rows read the seeding default inside the security evaluation and inside
 // the chart callback, the completed hourly bars, and the security EMA over
 // them, and the chart EMA on the cache and per bar.
@@ -390,10 +394,16 @@ void finish_row(int failures_before) {
 int main() {
     const std::vector<Bar> bars = quarter_feed();
     const double origin = static_cast<double>(bars.front().timestamp);
+    // The first three rows declare the request's first-value seed themselves
+    // (security_chart_only_range = 0): with nothing declared, a chart-only
+    // request at the chart timeframe or coarser seeds like the chart EMA
+    // (#1192, tests/test_issue_1192_requested_ema_default_seeding.cpp row 1).
     const std::vector<Policy> policies{
-        {"nothing declared", {}, true, false},
-        {"chart_ema_na_warmup=1", {{"chart_ema_na_warmup", 1.0}}, true, false},
-        {"chart_ema_na_warmup=0", {{"chart_ema_na_warmup", 0.0}}, false, false},
+        {"security_chart_only_range=0", {{"security_chart_only_range", 0.0}}, true, false},
+        {"security_chart_only_range=0, chart_ema_na_warmup=1",
+         {{"security_chart_only_range", 0.0}, {"chart_ema_na_warmup", 1.0}}, true, false},
+        {"security_chart_only_range=0, chart_ema_na_warmup=0",
+         {{"security_chart_only_range", 0.0}, {"chart_ema_na_warmup", 0.0}}, false, false},
         {"series_origin_ms, then security_range_start_na_warmup=0",
          {{"series_origin_ms", origin}, {"security_range_start_na_warmup", 0.0}}, true, false},
         {"series_origin_ms", {{"series_origin_ms", origin}}, true, true},
@@ -405,8 +415,8 @@ int main() {
     std::vector<double> closes;
     for (const Bar& bar : bars) closes.push_back(bar.close);
 
-    Observed undeclared_batch;
-    Observed undeclared_per_bar;
+    Observed first_row_batch;
+    Observed first_row_per_bar;
     for (std::size_t index = 0; index < policies.size(); ++index) {
         const Policy& policy = policies[index];
         row = policy.name;
@@ -426,12 +436,14 @@ int main() {
         expect_int(first_finite(batch.chart_seen), policy.chart_sma ? kLength - 1 : 0,
                    "batch: cached chart EMA first finite bar");
         if (index == 0) {
-            undeclared_batch = batch;
-            undeclared_per_bar = per_bar;
+            first_row_batch = batch;
+            first_row_per_bar = per_bar;
         } else if (!policy.security_sma) {
             // A chart-only declaration leaves the request.security series as it was.
-            expect_same_security(batch, undeclared_batch, "batch against nothing declared");
-            expect_same_security(per_bar, undeclared_per_bar, "per-bar against nothing declared");
+            expect_same_security(batch, first_row_batch,
+                                 "batch against security_chart_only_range=0 alone");
+            expect_same_security(per_bar, first_row_per_bar,
+                                 "per-bar against security_chart_only_range=0 alone");
         }
         finish_row(before);
     }
