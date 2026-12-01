@@ -284,6 +284,13 @@ struct SqliteReader {
     }
 };
 
+struct ReplayOrderEventStep {
+    std::uint64_t min_ordinal = 0;
+    std::uint64_t max_ordinal = 0;
+    std::int64_t step_bar = 0;
+    std::int64_t decision_floor = 0;
+};
+
 class StrategyLib {
     void* handle_ = nullptr;
     template <class Fn>
@@ -324,6 +331,9 @@ public:
     decltype(&strategy_stream_engine_layout_version) engine_layout_version = nullptr;
     int (*retain_events)(void*) = nullptr;
     int (*export_fills)(void*, const char*) = nullptr;
+    int (*step_snapshot)(void*, std::uint64_t*, std::int64_t*, std::int64_t*) = nullptr;
+    int (*export_order_events)(void*, const char*, const ReplayOrderEventStep*, std::size_t,
+                               int) = nullptr;
 
     explicit StrategyLib(const std::string& path) {
         handle_ = dlopen(fs::absolute(path).c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -355,6 +365,8 @@ public:
             opt_sym<decltype(engine_layout_version)>("strategy_stream_engine_layout_version");
         retain_events = sym<decltype(retain_events)>("pf_replay_retain_events");
         export_fills = sym<decltype(export_fills)>("pf_replay_export_fills");
+        step_snapshot = sym<decltype(step_snapshot)>("pf_replay_step_snapshot");
+        export_order_events = sym<decltype(export_order_events)>("pf_replay_export_order_events");
     }
     ~StrategyLib() {
         if (handle_) dlclose(handle_);
@@ -3860,6 +3872,2431 @@ void run_report_variants_native_config(const std::string& runner, const std::str
                                       250));
 }
 
+struct OrderEventRecord {
+    std::string event;
+    std::uint64_t kernel_ordinal = 0;
+    std::string event_id;
+    std::string deployment;
+    std::optional<std::int64_t> timestamp;
+    std::optional<std::int64_t> bar_index;
+    bool step_sourced_bar = false;
+    bool step_sourced_timestamp = false;
+    Json order;
+};
+
+struct OrderEventKindCounts {
+    std::size_t creates = 0;
+    std::size_t replaces = 0;
+    std::size_t cancels = 0;
+    std::size_t submit_rejects = 0;
+    std::size_t replace_rejects = 0;
+    std::size_t match_rejects = 0;
+    std::size_t arms = 0;
+    std::size_t quantity_bounds = 0;
+    std::size_t no_effects = 0;
+};
+
+bool is_valid_order_event_kind(const std::string& kind) {
+    return kind == "order_create" || kind == "order_replace" || kind == "order_cancel" ||
+           kind == "order_reject" || kind == "order_arm" || kind == "order_quantity_bound" ||
+           kind == "order_no_effect";
+}
+
+bool json_values_equal(const Json& expected, const Json& actual, const std::string& path,
+                       std::string& diff) {
+    if (expected.kind != actual.kind) {
+        diff = path + " kind mismatch: expected=" + expected.dump() + " actual=" + actual.dump();
+        return false;
+    }
+    switch (expected.kind) {
+    case Json::Kind::Null:
+        return true;
+    case Json::Kind::Bool:
+        if (expected.value != actual.value) {
+            diff = path + " bool mismatch: expected=" + expected.value + " actual=" + actual.value;
+            return false;
+        }
+        return true;
+    case Json::Kind::String:
+        if (expected.text() != actual.text()) {
+            diff = path + " string mismatch: expected=" + expected.dump() +
+                   " actual=" + actual.dump();
+            return false;
+        }
+        return true;
+    case Json::Kind::Number: {
+        if (expected.value == actual.value) return true;
+        const bool is_float =
+            expected.value.find_first_of(".eE") != std::string::npos ||
+            actual.value.find_first_of(".eE") != std::string::npos;
+        if (!is_float) {
+            diff = path + " integer mismatch: expected=" + expected.value +
+                   " actual=" + actual.value;
+            return false;
+        }
+        if (double_bits(expected.real()) != double_bits(actual.real())) {
+            diff = path + " real mismatch: expected=" + expected.value + " actual=" + actual.value;
+            return false;
+        }
+        return true;
+    }
+    case Json::Kind::Array:
+        if (expected.items.size() != actual.items.size()) {
+            diff = path + " array size mismatch: expected=" +
+                   std::to_string(expected.items.size()) +
+                   " actual=" + std::to_string(actual.items.size());
+            return false;
+        }
+        for (std::size_t i = 0; i < expected.items.size(); ++i) {
+            if (!json_values_equal(expected.items[i], actual.items[i],
+                                   path + "[" + std::to_string(i) + "]", diff)) {
+                return false;
+            }
+        }
+        return true;
+    case Json::Kind::Object:
+        if (expected.members.size() != actual.members.size()) {
+            diff = path + " key count mismatch: expected=" + expected.dump() +
+                   " actual=" + actual.dump();
+            return false;
+        }
+        for (const auto& [k, v] : expected.members) {
+            const auto it = actual.members.find(k);
+            if (it == actual.members.end()) {
+                diff = path + "." + k + " missing in actual";
+                return false;
+            }
+            if (!json_values_equal(v, it->second, path + "." + k, diff)) return false;
+        }
+        return true;
+    }
+    diff = path + " unknown json kind";
+    return false;
+}
+
+OrderEventRecord parse_replay_order_event(const Json& row) {
+    OrderEventRecord rec;
+    rec.event = row.at("event").text();
+    rec.kernel_ordinal = row.at("kernel_ordinal").integer<std::uint64_t>();
+    const auto& bar_v = row.at("bar_index");
+    if (bar_v.kind != Json::Kind::Null) rec.bar_index = bar_v.integer<std::int64_t>();
+    const auto& ts_v = row.at("timestamp");
+    if (ts_v.kind != Json::Kind::Null) rec.timestamp = ts_v.integer<std::int64_t>();
+    rec.step_sourced_bar = (row.at("step_sourced_bar").value == "true");
+    rec.step_sourced_timestamp = (row.at("step_sourced_timestamp").value == "true");
+    rec.order = row.at("order");
+    return rec;
+}
+
+void compare_order_event(const std::string& label, std::size_t index,
+                         const OrderEventRecord& expected, const OrderEventRecord& actual,
+                         bool compare_step_sourced) {
+    const std::string prefix =
+        label + " mismatch at order_event[" + std::to_string(index) + "] (ordinal=" +
+        std::to_string(actual.kernel_ordinal) + ", kind=" + actual.event + "): ";
+    require(expected.event == actual.event,
+            prefix + "event expected=" + expected.event + " actual=" + actual.event);
+    require(expected.kernel_ordinal == actual.kernel_ordinal,
+            prefix + "kernel_ordinal expected=" + std::to_string(expected.kernel_ordinal) +
+                " actual=" + std::to_string(actual.kernel_ordinal));
+    require(actual.bar_index.has_value() && actual.timestamp.has_value(),
+            prefix + "live record missing bar_index or timestamp");
+    if (compare_step_sourced || !expected.step_sourced_bar) {
+        require(expected.bar_index.has_value(),
+                prefix + "replay missing bar_index for compared record");
+        require(*expected.bar_index == *actual.bar_index,
+                prefix + "bar_index expected=" + std::to_string(*expected.bar_index) +
+                    " actual=" + std::to_string(*actual.bar_index));
+    }
+    if (compare_step_sourced || !expected.step_sourced_timestamp) {
+        require(expected.timestamp.has_value(),
+                prefix + "replay missing timestamp for compared record");
+        require(*expected.timestamp == *actual.timestamp,
+                prefix + "timestamp expected=" + std::to_string(*expected.timestamp) +
+                    " actual=" + std::to_string(*actual.timestamp));
+    }
+    std::string diff;
+    require(json_values_equal(expected.order, actual.order, "order", diff), prefix + diff);
+}
+
+struct OrderEventsReplayOutput {
+    std::vector<OrderEventRecord> order_events;
+    std::vector<FillRecord> fills;
+    std::vector<std::string> state_hashes;
+    std::string report_json;
+    std::uint64_t warmup_end_ordinal = 0;
+};
+
+struct OrderEventsLiveJournal {
+    std::vector<OrderEventRecord> order_events;
+    std::vector<FillRecord> fills;
+    std::vector<std::string> fill_payloads;
+    std::vector<std::uint64_t> fill_db_ordinals;
+    std::vector<std::string> state_hashes;
+    std::vector<std::string> canonical_inputs;
+    std::string raw_actions_stdout;
+    std::string deployment;
+    OrderEventKindCounts counts;
+    bool saw_entry = false;
+    bool saw_exit = false;
+    bool saw_buy = false;
+    bool saw_sell = false;
+};
+
+OrderEventsLiveJournal read_and_validate_order_events_journal(
+        const std::string& runner_bin, const fs::path& ledger_path, const fs::path& workdir,
+        const CaseSpec& spec, bool require_full_coverage,
+        const std::string& expected_fill_schema = "pineforge-native-order-action/v1") {
+    const auto actions_res = run_process(
+        {runner_bin, "actions", "--ledger", ledger_path.string(), "--after", "0"}, workdir);
+    require(actions_res.exit_code == 0,
+            spec.name + " pineforge-live actions failed: " + actions_res.stderr_text);
+    const auto cli_payloads = split_lines(actions_res.stdout_text);
+    std::vector<std::string> db_payloads;
+    std::vector<std::string> db_ordinals;
+    OrderEventsLiveJournal journal;
+    journal.raw_actions_stdout = actions_res.stdout_text;
+    {
+        SqliteReader db(ledger_path);
+        db_payloads = db.column_text("SELECT payload FROM events ORDER BY ordinal");
+        db_ordinals = db.column_text("SELECT ordinal FROM events ORDER BY ordinal");
+        journal.state_hashes = db.column_text("SELECT state_hash FROM inputs ORDER BY input_index");
+        journal.canonical_inputs =
+            db.column_text("SELECT canonical_json FROM inputs ORDER BY input_index");
+    }
+    require_precondition(cli_payloads == db_payloads, spec.name,
+                         "actions CLI journal matches SQLite events table byte for byte",
+                         std::to_string(cli_payloads.size()), std::to_string(db_payloads.size()));
+    require_precondition(db_ordinals.size() == cli_payloads.size(), spec.name,
+                         "SQLite events ordinal count matches payload count",
+                         std::to_string(db_ordinals.size()), std::to_string(cli_payloads.size()));
+
+    const std::string& expected_symbol = spec.native.present ? spec.native.tickerid : spec.symbol;
+    const std::string& expected_tf = spec.native.present ? spec.native.script_tf : spec.script_tf;
+    std::uint64_t prev_kernel_ordinal = 0;
+
+    for (std::size_t idx = 0; idx < cli_payloads.size(); ++idx) {
+        const auto row = parse_json(cli_payloads[idx]);
+        const std::string schema = row.at("schema_version").text();
+        const std::string row_deployment = row.at("deployment").text();
+        require(!row_deployment.empty(), spec.name + " empty deployment in live journal record");
+        if (journal.deployment.empty()) journal.deployment = row_deployment;
+        else require(journal.deployment == row_deployment,
+                     spec.name + " inconsistent deployment across live journal records");
+        require(row.at("symbol").text() == expected_symbol &&
+                    row.at("timeframe").text() == expected_tf,
+                spec.name + " unexpected symbol/timeframe in live journal record");
+
+        if (schema == "pineforge-native-order-event/v1") {
+            OrderEventRecord rec;
+            rec.event = row.at("event").text();
+            require(is_valid_order_event_kind(rec.event),
+                    spec.name + " unexpected order event kind: " + rec.event);
+            rec.kernel_ordinal = row.at("kernel_ordinal").integer<std::uint64_t>();
+            require(rec.kernel_ordinal > prev_kernel_ordinal,
+                    spec.name + " non-increasing kernel_ordinal: " +
+                        std::to_string(rec.kernel_ordinal));
+            prev_kernel_ordinal = rec.kernel_ordinal;
+            rec.deployment = row_deployment;
+            rec.event_id = row.at("event_id").text();
+            const std::string expected_id = sha256_hex(
+                row_deployment + ":order-event:" + std::to_string(rec.kernel_ordinal) + ":" +
+                rec.event);
+            require(rec.event_id == expected_id,
+                    spec.name + " event_id sha256 mismatch at ordinal " +
+                        std::to_string(rec.kernel_ordinal));
+            rec.timestamp = row.at("timestamp").integer<std::int64_t>();
+            rec.bar_index = row.at("bar_index").integer<std::int64_t>();
+            rec.order = row.at("order");
+
+            if (rec.event == "order_create") ++journal.counts.creates;
+            else if (rec.event == "order_replace") ++journal.counts.replaces;
+            else if (rec.event == "order_cancel") ++journal.counts.cancels;
+            else if (rec.event == "order_arm") ++journal.counts.arms;
+            else if (rec.event == "order_quantity_bound") ++journal.counts.quantity_bounds;
+            else if (rec.event == "order_no_effect") ++journal.counts.no_effects;
+            else if (rec.event == "order_reject") {
+                const std::string stage = rec.order.at("reject_stage").text();
+                if (stage == "submit") ++journal.counts.submit_rejects;
+                else if (stage == "replace") ++journal.counts.replace_rejects;
+                else if (stage == "match") ++journal.counts.match_rejects;
+                else throw std::runtime_error(spec.name + " unknown reject_stage: " + stage);
+            }
+            journal.order_events.push_back(std::move(rec));
+        } else if (schema == expected_fill_schema) {
+            require(row.at("event").text() == "order_action",
+                    spec.name + " unexpected fill event kind: " + row.at("event").text());
+            const auto fill = parse_fill_record(row, true);
+            require(fill.sequence == journal.fills.size() + 1,
+                    spec.name + " non-contiguous live fill sequence: " +
+                        std::to_string(fill.sequence));
+            require_precondition(fill.entry_incarnation > 0, spec.name,
+                                 "nonzero entry_incarnation on live fill",
+                                 std::to_string(fill.entry_incarnation), ">0");
+            if (fill.leg == "entry") journal.saw_entry = true;
+            if (fill.leg == "exit") journal.saw_exit = true;
+            if (fill.action == "buy") journal.saw_buy = true;
+            if (fill.action == "sell") journal.saw_sell = true;
+            journal.fills.push_back(fill);
+            journal.fill_payloads.push_back(cli_payloads[idx]);
+            journal.fill_db_ordinals.push_back(std::stoull(db_ordinals[idx]));
+        } else {
+            throw std::runtime_error(spec.name + " unexpected schema_version: " + schema);
+        }
+    }
+
+    if (require_full_coverage) {
+        require_precondition(!journal.order_events.empty(), spec.name,
+                             "non-empty live order_events",
+                             std::to_string(journal.order_events.size()), ">0");
+        require_precondition(!journal.fills.empty(), spec.name, "non-empty live fills",
+                             std::to_string(journal.fills.size()), ">0");
+        require_precondition(
+            journal.saw_entry && journal.saw_exit && journal.saw_buy && journal.saw_sell,
+            spec.name, "coverage of entry/exit and buy/sell fills",
+            std::to_string(journal.saw_entry) + "/" + std::to_string(journal.saw_exit) + "/" +
+                std::to_string(journal.saw_buy) + "/" + std::to_string(journal.saw_sell),
+            "1/1/1/1");
+    }
+    return journal;
+}
+
+void assert_order_event_ids_preserved(const std::string& label,
+                                      const std::vector<OrderEventRecord>& earlier,
+                                      const std::vector<OrderEventRecord>& later) {
+    require_precondition(later.size() >= earlier.size(), label,
+                         "resumed order_events count >= earlier prefix count",
+                         std::to_string(later.size()), ">=" + std::to_string(earlier.size()));
+    for (std::size_t i = 0; i < earlier.size(); ++i) {
+        require(earlier[i].event_id == later[i].event_id &&
+                    earlier[i].kernel_ordinal == later[i].kernel_ordinal &&
+                    earlier[i].event == later[i].event,
+                label + " event_id changed across resume at index " + std::to_string(i));
+    }
+}
+
+OrderEventsReplayOutput run_kernel_batch_order_events_replay(
+        const StrategyLib& lib, const CaseSpec& spec, const fs::path& workdir,
+        std::uint64_t warmup_end_ordinal) {
+    pf_strategy_t state = lib.create(nullptr);
+    require(state != nullptr, "batch oe strategy_create failed");
+    pf_report_t report{};
+    struct Guard {
+        const StrategyLib& lib;
+        pf_strategy_t state;
+        pf_report_t& report;
+        ~Guard() {
+            lib.free_report(&report);
+            lib.destroy(state);
+        }
+    } guard{lib, state, report};
+    configure_handle(lib, state, spec);
+    require(lib.retain_events(state) == 0, "batch oe pf_replay_retain_events failed");
+    std::vector<pf_bar_t> copy = spec.bars;
+    const std::string& input_tf = spec.native.present ? spec.native.input_tf : spec.input_tf;
+    const std::string& script_tf = spec.native.present ? spec.native.script_tf : spec.script_tf;
+    lib.run_full(state, copy.data(), static_cast<int>(copy.size()), input_tf.c_str(),
+                 script_tf.c_str(), 0, 4, PF_MAGNIFIER_ENDPOINTS, &report);
+    const char* err = lib.last_error(state);
+    require(!err || *err == '\0', std::string("batch oe replay failed: ") + (err ? err : ""));
+    const fs::path fills_path = workdir / "oe-batch-fills.jsonl";
+    const fs::path oe_path = workdir / "oe-batch-order-events.jsonl";
+    require(lib.export_fills(state, fills_path.c_str()) == 0, "batch oe export_fills failed");
+    require(lib.export_order_events(state, oe_path.c_str(), nullptr, 0, 0) == 0,
+            "batch oe export_order_events failed");
+
+    OrderEventsReplayOutput out;
+    out.report_json = native_report_json(report).dump();
+    out.warmup_end_ordinal = warmup_end_ordinal;
+    const std::int64_t live_origin_floor = live_first_origin_input_index(spec);
+    for (const auto& line : split_lines(read_file(fills_path))) {
+        const auto row = parse_json(line);
+        if (row.at("origin_input_index").integer<std::int64_t>() >= live_origin_floor) {
+            out.fills.push_back(parse_fill_record(row, false));
+        }
+    }
+    for (const auto& line : split_lines(read_file(oe_path))) {
+        const auto rec = parse_replay_order_event(parse_json(line));
+        if (rec.kernel_ordinal > warmup_end_ordinal) {
+            out.order_events.push_back(rec);
+        }
+    }
+    return out;
+}
+
+OrderEventsReplayOutput run_kernel_bar_stream_order_events_replay(
+        const StrategyLib& lib, const CaseSpec& spec, std::size_t live_count,
+        const fs::path& workdir) {
+    require(spec.split + live_count <= spec.bars.size(), "bar oe stream prefix out of range");
+    pf_strategy_t state = lib.create(nullptr);
+    require(state != nullptr, "bar oe stream strategy_create failed");
+    pf_report_t report{};
+    struct Guard {
+        const StrategyLib& lib;
+        pf_strategy_t state;
+        pf_report_t& report;
+        ~Guard() {
+            lib.free_report(&report);
+            lib.destroy(state);
+        }
+    } guard{lib, state, report};
+    configure_handle(lib, state, spec);
+    require(lib.retain_events(state) == 0, "bar oe stream pf_replay_retain_events failed");
+    const std::string& input_tf = spec.native.present ? spec.native.input_tf : spec.input_tf;
+    const std::string& script_tf = spec.native.present ? spec.native.script_tf : spec.script_tf;
+    require(lib.stream_begin(state, spec.bars.data(), static_cast<int>(spec.split),
+                             input_tf.c_str(), script_tf.c_str()) == 0,
+            std::string("bar oe stream_begin failed: ") +
+                (lib.last_error(state) ? lib.last_error(state) : ""));
+    lib.actions_clear(state);
+
+    OrderEventsReplayOutput out;
+    std::uint64_t cur_ord = 0;
+    std::int64_t step_bar = 0, floor_ms = 0;
+    require(lib.step_snapshot(state, &cur_ord, &step_bar, &floor_ms) == 0,
+            "bar oe warmup step_snapshot failed");
+    out.warmup_end_ordinal = cur_ord;
+
+    std::vector<ReplayOrderEventStep> steps;
+    steps.reserve(live_count);
+    for (std::size_t i = 0; i < live_count; ++i) {
+        require(lib.stream_push_bar(state, &spec.bars[spec.split + i]) == 0,
+                std::string("bar oe push_bar failed: ") +
+                    (lib.last_error(state) ? lib.last_error(state) : ""));
+        drain_stream_actions(lib, state, out.fills);
+        out.state_hashes.push_back(std::to_string(lib.state_hash(state)));
+        std::uint64_t next_ord = cur_ord;
+        require(lib.step_snapshot(state, &next_ord, &step_bar, &floor_ms) == 0,
+                "bar oe step_snapshot failed");
+        if (next_ord > cur_ord) {
+            steps.push_back({cur_ord + 1, next_ord, step_bar, floor_ms});
+            cur_ord = next_ord;
+        }
+    }
+    const fs::path oe_path = workdir / "oe-bar-stream-order-events.jsonl";
+    require(lib.export_order_events(state, oe_path.c_str(), steps.data(), steps.size(), 1) == 0,
+            "bar oe export_order_events failed");
+    for (const auto& line : split_lines(read_file(oe_path))) {
+        out.order_events.push_back(parse_replay_order_event(parse_json(line)));
+    }
+    require(lib.stream_fill_report(state, &report) == 0, "bar oe stream_fill_report failed");
+    out.report_json = native_report_json(report).dump();
+    return out;
+}
+
+OrderEventsReplayOutput run_kernel_tick_stream_order_events_replay(
+        const StrategyLib& lib, const CaseSpec& spec, const std::vector<TickEvent>& events,
+        std::size_t event_count, const fs::path& workdir) {
+    require(event_count <= events.size(), "tick oe stream prefix out of range");
+    pf_strategy_t state = lib.create(nullptr);
+    require(state != nullptr, "tick oe stream strategy_create failed");
+    pf_report_t report{};
+    struct Guard {
+        const StrategyLib& lib;
+        pf_strategy_t state;
+        pf_report_t& report;
+        ~Guard() {
+            lib.free_report(&report);
+            lib.destroy(state);
+        }
+    } guard{lib, state, report};
+    configure_handle(lib, state, spec);
+    require(lib.retain_events(state) == 0, "tick oe stream pf_replay_retain_events failed");
+    const std::string& input_tf = spec.native.present ? spec.native.input_tf : spec.input_tf;
+    const std::string& script_tf = spec.native.present ? spec.native.script_tf : spec.script_tf;
+    require(lib.stream_begin(state, spec.bars.data(), static_cast<int>(spec.split),
+                             input_tf.c_str(), script_tf.c_str()) == 0,
+            std::string("tick oe stream_begin failed: ") +
+                (lib.last_error(state) ? lib.last_error(state) : ""));
+    lib.actions_clear(state);
+
+    OrderEventsReplayOutput out;
+    std::uint64_t cur_ord = 0;
+    std::int64_t step_bar = 0, floor_ms = 0;
+    require(lib.step_snapshot(state, &cur_ord, &step_bar, &floor_ms) == 0,
+            "tick oe warmup step_snapshot failed");
+    out.warmup_end_ordinal = cur_ord;
+
+    std::vector<ReplayOrderEventStep> steps;
+    steps.reserve(event_count);
+    for (std::size_t i = 0; i < event_count; ++i) {
+        const auto& ev = events[i];
+        if (ev.is_time) {
+            require(lib.stream_advance_time(state, ev.time_ms) == 0,
+                    std::string("tick oe advance_time failed: ") +
+                        (lib.last_error(state) ? lib.last_error(state) : ""));
+        } else {
+            require(lib.stream_push_tick(state, &ev.tick) == 0,
+                    std::string("tick oe push_tick failed: ") +
+                        (lib.last_error(state) ? lib.last_error(state) : ""));
+        }
+        drain_stream_actions(lib, state, out.fills);
+        out.state_hashes.push_back(std::to_string(lib.state_hash(state)));
+        std::uint64_t next_ord = cur_ord;
+        require(lib.step_snapshot(state, &next_ord, &step_bar, &floor_ms) == 0,
+                "tick oe step_snapshot failed");
+        if (next_ord > cur_ord) {
+            steps.push_back({cur_ord + 1, next_ord, step_bar, floor_ms});
+            cur_ord = next_ord;
+        }
+    }
+    const fs::path oe_path = workdir / "oe-tick-stream-order-events.jsonl";
+    require(lib.export_order_events(state, oe_path.c_str(), steps.data(), steps.size(), 1) == 0,
+            "tick oe export_order_events failed");
+    for (const auto& line : split_lines(read_file(oe_path))) {
+        out.order_events.push_back(parse_replay_order_event(parse_json(line)));
+    }
+    require(lib.stream_fill_report(state, &report) == 0, "tick oe stream_fill_report failed");
+    out.report_json = native_report_json(report).dump();
+    return out;
+}
+
+OrderEventsReplayOutput run_kernel_tick_array_order_events_replay(
+        const StrategyLib& lib, const CaseSpec& spec, const std::vector<TickEvent>& events,
+        const fs::path& workdir) {
+    pf_strategy_t state = lib.create(nullptr);
+    require(state != nullptr, "tick array oe strategy_create failed");
+    pf_report_t report{};
+    struct Guard {
+        const StrategyLib& lib;
+        pf_strategy_t state;
+        pf_report_t& report;
+        ~Guard() {
+            lib.free_report(&report);
+            lib.destroy(state);
+        }
+    } guard{lib, state, report};
+    configure_handle(lib, state, spec);
+    require(lib.retain_events(state) == 0, "tick array oe pf_replay_retain_events failed");
+    const std::string& input_tf = spec.native.present ? spec.native.input_tf : spec.input_tf;
+    const std::string& script_tf = spec.native.present ? spec.native.script_tf : spec.script_tf;
+    require(lib.stream_begin(state, spec.bars.data(), static_cast<int>(spec.split),
+                             input_tf.c_str(), script_tf.c_str()) == 0,
+            std::string("tick array oe stream_begin failed: ") +
+                (lib.last_error(state) ? lib.last_error(state) : ""));
+    lib.actions_clear(state);
+    std::uint64_t warmup_ord = 0;
+    std::int64_t step_bar = 0, floor_ms = 0;
+    require(lib.step_snapshot(state, &warmup_ord, &step_bar, &floor_ms) == 0,
+            "tick array oe warmup step_snapshot failed");
+    std::size_t pos = 0;
+    while (pos < events.size()) {
+        if (events[pos].is_time) {
+            require(lib.stream_advance_time(state, events[pos].time_ms) == 0,
+                    std::string("tick array oe advance_time failed: ") +
+                        (lib.last_error(state) ? lib.last_error(state) : ""));
+            ++pos;
+        } else {
+            std::vector<pf_trade_tick_t> batch;
+            while (pos < events.size() && !events[pos].is_time && batch.size() < 64) {
+                batch.push_back(events[pos].tick);
+                ++pos;
+            }
+            require(lib.stream_push_ticks(state, batch.data(), static_cast<int>(batch.size())) == 0,
+                    std::string("tick array oe push_ticks failed: ") +
+                        (lib.last_error(state) ? lib.last_error(state) : ""));
+        }
+        lib.actions_clear(state);
+    }
+    require(lib.stream_fill_report(state, &report) == 0, "tick array oe stream_fill_report failed");
+    const fs::path fills_path = workdir / "oe-tick-array-fills.jsonl";
+    const fs::path oe_path = workdir / "oe-tick-array-order-events.jsonl";
+    require(lib.export_fills(state, fills_path.c_str()) == 0, "tick array oe export_fills failed");
+    require(lib.export_order_events(state, oe_path.c_str(), nullptr, 0, 0) == 0,
+            "tick array oe export_order_events failed");
+    OrderEventsReplayOutput out;
+    out.report_json = native_report_json(report).dump();
+    out.warmup_end_ordinal = warmup_ord;
+    const std::int64_t live_origin_floor = live_first_origin_input_index(spec);
+    for (const auto& line : split_lines(read_file(fills_path))) {
+        const auto row = parse_json(line);
+        if (row.at("origin_input_index").integer<std::int64_t>() >= live_origin_floor) {
+            out.fills.push_back(parse_fill_record(row, false));
+        }
+    }
+    for (const auto& line : split_lines(read_file(oe_path))) {
+        const auto rec = parse_replay_order_event(parse_json(line));
+        if (rec.kernel_ordinal > warmup_ord) {
+            out.order_events.push_back(rec);
+        }
+    }
+    return out;
+}
+
+constexpr const char* kArrayReplayStepNote =
+    "array-replay omits step-sourced order_create/order_replace bar_index and drain-step fallback "
+    "bar_index/timestamp; stream-replay compares all fields";
+
+std::string format_order_event_counts(const OrderEventKindCounts& c) {
+    return "create=" + std::to_string(c.creates) +
+           " replace=" + std::to_string(c.replaces) +
+           " cancel=" + std::to_string(c.cancels) +
+           " reject=" + std::to_string(c.submit_rejects) + "/" +
+           std::to_string(c.replace_rejects) + "/" + std::to_string(c.match_rejects) +
+           " arm=" + std::to_string(c.arms) +
+           " qbound=" + std::to_string(c.quantity_bounds) +
+           " no_effect=" + std::to_string(c.no_effects);
+}
+
+void assert_order_events_match_replays(const std::string& label,
+                                       const OrderEventsLiveJournal& journal,
+                                       const OrderEventsReplayOutput& array_rep,
+                                       const OrderEventsReplayOutput& stream,
+                                       const std::string& live_report,
+                                       bool check_hashes = true) {
+    require_precondition(journal.order_events.size() == stream.order_events.size(), label,
+                         "live order_event count == stream replay count",
+                         std::to_string(journal.order_events.size()),
+                         std::to_string(stream.order_events.size()));
+    require_precondition(journal.order_events.size() == array_rep.order_events.size(), label,
+                         "live order_event count == array replay count",
+                         std::to_string(journal.order_events.size()),
+                         std::to_string(array_rep.order_events.size()));
+    for (std::size_t i = 0; i < journal.order_events.size(); ++i) {
+        compare_order_event(label + " live vs stream-replay", i, stream.order_events[i],
+                            journal.order_events[i], true);
+        compare_order_event(label + " live vs array-replay", i, array_rep.order_events[i],
+                            journal.order_events[i], false);
+    }
+    require_precondition(journal.fills.size() == stream.fills.size(), label,
+                         "live fill count == stream replay count",
+                         std::to_string(journal.fills.size()), std::to_string(stream.fills.size()));
+    require_precondition(journal.fills.size() == array_rep.fills.size(), label,
+                         "live fill count == array replay count",
+                         std::to_string(journal.fills.size()),
+                         std::to_string(array_rep.fills.size()));
+    for (std::size_t i = 0; i < journal.fills.size(); ++i) {
+        compare_fill(label + " live vs array-replay", i, array_rep.fills[i], journal.fills[i],
+                     false);
+        compare_fill(label + " live vs stream-replay", i, stream.fills[i], journal.fills[i], true);
+    }
+    if (check_hashes) {
+        require_precondition(journal.state_hashes.size() == stream.state_hashes.size(), label,
+                             "live hash count == stream replay hash count",
+                             std::to_string(journal.state_hashes.size()),
+                             std::to_string(stream.state_hashes.size()));
+        for (std::size_t i = 0; i < journal.state_hashes.size(); ++i) {
+            require(journal.state_hashes[i] == stream.state_hashes[i],
+                    label + " state_hash mismatch at input " + std::to_string(i));
+        }
+    }
+    require(live_report == array_rep.report_json,
+            label + " cumulative report differs from array replay");
+    require(live_report == stream.report_json,
+            label + " cumulative report differs from stream replay");
+}
+
+void verify_bars_order_events_case(const std::string& runner_bin, const std::string& library_path,
+                                   const StrategyLib& lib, const CaseSpec& spec,
+                                   bool require_all_kinds = false) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path feed_path = tmp.path / "feed.jsonl";
+    const fs::path ledger_path = tmp.path / "ledger.sqlite3";
+    const fs::path config_path = tmp.path / "native.json";
+    require_precondition(spec.split > 0 && spec.split < spec.bars.size(), spec.name,
+                         "non-empty warmup and live feed",
+                         std::to_string(spec.split) + "/" + std::to_string(spec.bars.size()),
+                         "0<split<bars");
+    const std::size_t feed_count = spec.bars.size() - spec.split;
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    write_feed_jsonl(feed_path, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    auto run_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path, ledger_path,
+                                      "bars", spec, config_path);
+    run_cmd.push_back("--order-events");
+    const auto live_run = run_process(run_cmd, tmp.path);
+    require(live_run.exit_code == 0,
+            spec.name + " pineforge-live --order-events failed (rc=" +
+                std::to_string(live_run.exit_code) + "): " + live_run.stderr_text);
+    const auto summary = parse_json(live_run.stdout_text);
+    require_precondition(
+        summary.at("inputs_committed").integer<std::uint64_t>() == feed_count &&
+            summary.at("inputs_processed").integer<std::uint64_t>() == feed_count,
+        spec.name, "committed/processed input count",
+        summary.at("inputs_committed").value + "/" + summary.at("inputs_processed").value,
+        std::to_string(feed_count));
+
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    require(journal.deployment == summary.at("deployment").text(),
+            spec.name + " deployment mismatch between run summary and journal");
+    if (require_all_kinds) {
+        const auto& c = journal.counts;
+        require_precondition(
+            c.creates > 0 && c.replaces > 0 && c.cancels > 0 && c.submit_rejects > 0 &&
+                c.replace_rejects > 0 && c.match_rejects > 0 && c.arms > 0 &&
+                c.quantity_bounds > 0 && c.no_effects > 0,
+            spec.name, "coverage of all 9 non-fill order record kinds",
+            format_order_event_counts(c), "all >0");
+    }
+
+    const auto stream = run_kernel_bar_stream_order_events_replay(lib, spec, feed_count, tmp.path);
+    const auto batch = run_kernel_batch_order_events_replay(lib, spec, tmp.path,
+                                                            stream.warmup_end_ordinal);
+    const std::string live_report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name, journal, batch, stream, live_report);
+
+    const auto replay_run = run_process(run_cmd, tmp.path);
+    require(replay_run.exit_code == 0,
+            spec.name + " recovery replay failed: " + replay_run.stderr_text);
+    const auto replay_summary = parse_json(replay_run.stdout_text);
+    require(replay_summary.at("inputs_processed").integer<std::uint64_t>() == 0 &&
+                replay_summary.at("prefix_skipped").integer<std::uint64_t>() == feed_count,
+            spec.name + " recovery replay summary mismatch");
+    const auto actions_after = run_process(
+        {runner_bin, "actions", "--ledger", ledger_path.string(), "--after", "0"}, tmp.path);
+    require(actions_after.exit_code == 0 && actions_after.stdout_text == journal.raw_actions_stdout,
+            spec.name + " order-events journal changed after recovery replay");
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " (" << format_order_event_counts(journal.counts) << ") fills="
+              << journal.fills.size() << " [" << kArrayReplayStepNote << "]\n";
+}
+
+void verify_ticks_order_events_case(const std::string& runner_bin, const std::string& library_path,
+                                    const StrategyLib& lib, const CaseSpec& spec) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path feed_path = tmp.path / "ticks.jsonl";
+    const fs::path ledger_path = tmp.path / "ledger.sqlite3";
+    const fs::path config_path = tmp.path / "native.json";
+    require_precondition(spec.split > 0 && spec.split < spec.bars.size(), spec.name,
+                         "non-empty warmup and live ticks",
+                         std::to_string(spec.split) + "/" + std::to_string(spec.bars.size()),
+                         "0<split<bars");
+    const auto events = generate_tick_stream(spec, true);
+    require_precondition(!events.empty(), spec.name, "non-empty generated tick events",
+                         std::to_string(events.size()), ">0");
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    std::vector<std::string> lines;
+    lines.reserve(events.size());
+    for (const auto& ev : events) lines.push_back(tick_event_json(ev));
+    write_lines_file(feed_path, lines);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    auto run_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path, ledger_path,
+                                      "ticks", spec, config_path);
+    run_cmd.push_back("--order-events");
+    const auto live_run = run_process(run_cmd, tmp.path);
+    require(live_run.exit_code == 0,
+            spec.name + " pineforge-live ticks --order-events failed (rc=" +
+                std::to_string(live_run.exit_code) + "): " + live_run.stderr_text);
+    const auto summary = parse_json(live_run.stdout_text);
+    require_precondition(
+        summary.at("inputs_committed").integer<std::uint64_t>() == events.size() &&
+            summary.at("inputs_processed").integer<std::uint64_t>() == events.size(),
+        spec.name, "committed/processed tick count",
+        summary.at("inputs_committed").value + "/" + summary.at("inputs_processed").value,
+        std::to_string(events.size()));
+
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    const auto stream =
+        run_kernel_tick_stream_order_events_replay(lib, spec, events, events.size(), tmp.path);
+    const auto array_rep =
+        run_kernel_tick_array_order_events_replay(lib, spec, events, tmp.path);
+    const std::string live_report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name, journal, array_rep, stream, live_report);
+
+    const auto replay_run = run_process(run_cmd, tmp.path);
+    require(replay_run.exit_code == 0,
+            spec.name + " tick recovery replay failed: " + replay_run.stderr_text);
+    const auto replay_summary = parse_json(replay_run.stdout_text);
+    require(replay_summary.at("inputs_processed").integer<std::uint64_t>() == 0 &&
+                replay_summary.at("prefix_skipped").integer<std::uint64_t>() == events.size(),
+            spec.name + " tick recovery replay summary mismatch");
+    const auto actions_after = run_process(
+        {runner_bin, "actions", "--ledger", ledger_path.string(), "--after", "0"}, tmp.path);
+    require(actions_after.exit_code == 0 && actions_after.stdout_text == journal.raw_actions_stdout,
+            spec.name + " tick order-events journal changed after recovery replay");
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " (" << format_order_event_counts(journal.counts) << ") fills="
+              << journal.fills.size() << " [" << kArrayReplayStepNote << "]\n";
+}
+
+void verify_batch_framed_order_events_case(const std::string& runner_bin,
+                                           const std::string& library_path, const StrategyLib& lib,
+                                           const CaseSpec& spec, bool tick_mode,
+                                           const std::vector<std::size_t>& batch_pattern) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path feed_path = tmp.path / "batched.jsonl";
+    const fs::path swapped_path = tmp.path / "batched-swapped.jsonl";
+    const fs::path ledger_path = tmp.path / "ledger.sqlite3";
+    const fs::path config_path = tmp.path / "native.json";
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    std::vector<TickEvent> tick_events;
+    std::vector<std::string> raw_events;
+    if (tick_mode) {
+        tick_events = generate_tick_stream(spec, true);
+        raw_events.reserve(tick_events.size());
+        for (const auto& ev : tick_events) raw_events.push_back(tick_event_json(ev));
+    } else {
+        raw_events.reserve(spec.bars.size() - spec.split);
+        for (std::size_t i = spec.split; i < spec.bars.size(); ++i) {
+            raw_events.push_back(bar_event_json(spec.bars[i]));
+        }
+    }
+    const auto slices = make_batch_slices(raw_events.size(), batch_pattern);
+    std::vector<std::string> framed_lines, swapped_lines;
+    for (std::size_t f = 0; f < slices.size(); ++f) {
+        const auto [start, count] = slices[f];
+        framed_lines.push_back(format_batch_frame(raw_events, start, count, (f % 2) == 1));
+        swapped_lines.push_back(format_batch_frame(raw_events, start, count, (f % 2) == 0));
+    }
+    write_lines_file(feed_path, framed_lines);
+    write_lines_file(swapped_path, swapped_lines);
+
+    const std::string mode = tick_mode ? "ticks" : "bars";
+    auto run_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path, ledger_path,
+                                      mode, spec, config_path);
+    run_cmd.push_back("--order-events");
+    const auto live_run = run_process(run_cmd, tmp.path);
+    require(live_run.exit_code == 0,
+            spec.name + " batch --order-events failed: " + live_run.stderr_text);
+    const auto summary = parse_json(live_run.stdout_text);
+    require_precondition(
+        summary.at("inputs_committed").integer<std::uint64_t>() == slices.size() &&
+            summary.at("inputs_processed").integer<std::uint64_t>() == slices.size(),
+        spec.name, "committed/processed batch frame count",
+        summary.at("inputs_committed").value + "/" + summary.at("inputs_processed").value,
+        std::to_string(slices.size()));
+
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    const OrderEventsReplayOutput stream =
+        tick_mode ? run_kernel_tick_stream_order_events_replay(lib, spec, tick_events,
+                                                               tick_events.size(), tmp.path)
+                  : run_kernel_bar_stream_order_events_replay(lib, spec,
+                                                              spec.bars.size() - spec.split,
+                                                              tmp.path);
+    const OrderEventsReplayOutput array_rep =
+        tick_mode ? run_kernel_tick_array_order_events_replay(lib, spec, tick_events, tmp.path)
+                  : run_kernel_batch_order_events_replay(lib, spec, tmp.path,
+                                                         stream.warmup_end_ordinal);
+    const std::string live_report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name, journal, array_rep, stream, live_report, false);
+    require_precondition(journal.state_hashes.size() == slices.size(), spec.name,
+                         "live batch hash count == frame count",
+                         std::to_string(journal.state_hashes.size()),
+                         std::to_string(slices.size()));
+    for (std::size_t f = 0; f < slices.size(); ++f) {
+        const std::size_t boundary_idx = slices[f].first + slices[f].second - 1;
+        require(journal.state_hashes[f] == stream.state_hashes[boundary_idx],
+                spec.name + " batch state_hash mismatch at frame " + std::to_string(f));
+    }
+
+    auto swapped_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, swapped_path,
+                                          ledger_path, mode, spec, config_path);
+    swapped_cmd.push_back("--order-events");
+    const auto swapped_run = run_process(swapped_cmd, tmp.path);
+    require(swapped_run.exit_code == 0,
+            spec.name + " swapped batch recovery failed: " + swapped_run.stderr_text);
+    const auto actions_after = run_process(
+        {runner_bin, "actions", "--ledger", ledger_path.string(), "--after", "0"}, tmp.path);
+    require(actions_after.exit_code == 0 && actions_after.stdout_text == journal.raw_actions_stdout,
+            spec.name + " batch order-events journal changed after swapped recovery");
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " (" << format_order_event_counts(journal.counts) << ") frames=" << slices.size()
+              << " [" << kArrayReplayStepNote << "]\n";
+}
+
+void verify_stop_resume_bars_order_events_case(const std::string& runner_bin,
+                                               const std::string& library_path,
+                                               const StrategyLib& lib, const CaseSpec& spec,
+                                               std::size_t cut1, std::size_t cut2,
+                                               bool use_from_input, std::size_t overlap) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path full_feed_path = tmp.path / "full.jsonl";
+    const fs::path ledger_path = tmp.path / "ledger.sqlite3";
+    const fs::path oneshot_ledger = tmp.path / "oneshot.sqlite3";
+    const fs::path config_path = tmp.path / "native.json";
+    const std::size_t feed_count = spec.bars.size() - spec.split;
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    std::vector<std::string> bar_lines;
+    bar_lines.reserve(feed_count);
+    for (std::size_t i = spec.split; i < spec.bars.size(); ++i) {
+        bar_lines.push_back(bar_event_json(spec.bars[i]));
+    }
+    write_lines_file(full_feed_path, bar_lines);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    // Step 1: stop mid-stream with --max-events cut1.
+    auto cmd1 = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed_path,
+                                   ledger_path, "bars", spec, config_path);
+    cmd1.insert(cmd1.end(), {"--order-events", "--max-events", std::to_string(cut1)});
+    const auto run1 = run_process(cmd1, tmp.path);
+    require(run1.exit_code == 0, spec.name + " step 1 failed: " + run1.stderr_text);
+    const auto journal1 =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, false);
+    const auto prefix1 = run_kernel_bar_stream_order_events_replay(lib, spec, cut1, tmp.path);
+    require_precondition(!prefix1.order_events.empty() &&
+                             journal1.order_events.size() == prefix1.order_events.size(),
+                         spec.name, "step 1 order_events == stream prefix",
+                         std::to_string(journal1.order_events.size()),
+                         std::to_string(prefix1.order_events.size()));
+    for (std::size_t i = 0; i < journal1.order_events.size(); ++i) {
+        compare_order_event(spec.name + " step1 vs prefix1", i, prefix1.order_events[i],
+                            journal1.order_events[i], true);
+    }
+
+    // Step 2: resume to cut2.
+    std::vector<std::string> cmd2;
+    if (use_from_input) {
+        const std::size_t from1 = cut1 - overlap;
+        const fs::path tail1_path = tmp.path / "tail1.jsonl";
+        write_lines_file(tail1_path, std::vector<std::string>(bar_lines.begin() + from1,
+                                                              bar_lines.begin() + cut2));
+        cmd2 = build_live_run_cmd(runner_bin, library_path, warmup_path, tail1_path, ledger_path,
+                                  "bars", spec, config_path);
+        cmd2.insert(cmd2.end(), {"--order-events", "--from-input", std::to_string(from1)});
+    } else {
+        cmd2 = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed_path,
+                                  ledger_path, "bars", spec, config_path);
+        cmd2.insert(cmd2.end(),
+                    {"--order-events", "--max-events", std::to_string(cut2 - cut1)});
+    }
+    const auto run2 = run_process(cmd2, tmp.path);
+    require(run2.exit_code == 0, spec.name + " step 2 failed: " + run2.stderr_text);
+    const auto journal2 =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, false);
+    const auto prefix2 = run_kernel_bar_stream_order_events_replay(lib, spec, cut2, tmp.path);
+    require_precondition(prefix2.order_events.size() > prefix1.order_events.size() &&
+                             journal2.order_events.size() == prefix2.order_events.size(),
+                         spec.name, "step 2 order_events grew and match stream prefix",
+                         std::to_string(journal2.order_events.size()),
+                         std::to_string(prefix2.order_events.size()));
+    assert_order_event_ids_preserved(spec.name + " step1->step2", journal1.order_events,
+                                     journal2.order_events);
+    for (std::size_t i = 0; i < journal2.order_events.size(); ++i) {
+        compare_order_event(spec.name + " step2 vs prefix2", i, prefix2.order_events[i],
+                            journal2.order_events[i], true);
+    }
+
+    // Step 3: resume to completion.
+    std::vector<std::string> cmd3;
+    if (use_from_input) {
+        const fs::path tail2_path = tmp.path / "tail2.jsonl";
+        write_lines_file(tail2_path,
+                         std::vector<std::string>(bar_lines.begin() + cut2, bar_lines.end()));
+        cmd3 = build_live_run_cmd(runner_bin, library_path, warmup_path, tail2_path, ledger_path,
+                                  "bars", spec, config_path);
+        cmd3.insert(cmd3.end(), {"--order-events", "--from-input", std::to_string(cut2)});
+    } else {
+        cmd3 = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed_path,
+                                  ledger_path, "bars", spec, config_path);
+        cmd3.push_back("--order-events");
+    }
+    const auto run3 = run_process(cmd3, tmp.path);
+    require(run3.exit_code == 0, spec.name + " step 3 failed: " + run3.stderr_text);
+
+    // One-shot run proves byte-identical journal & event_ids against resumed union.
+    auto oneshot_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed_path,
+                                          oneshot_ledger, "bars", spec, config_path);
+    oneshot_cmd.push_back("--order-events");
+    const auto oneshot_run = run_process(oneshot_cmd, tmp.path);
+    require(oneshot_run.exit_code == 0, spec.name + " one-shot failed: " + oneshot_run.stderr_text);
+    const auto oneshot_journal =
+        read_and_validate_order_events_journal(runner_bin, oneshot_ledger, tmp.path, spec, true);
+
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    assert_order_event_ids_preserved(spec.name + " step2->final", journal2.order_events,
+                                     journal.order_events);
+    require(journal.raw_actions_stdout == oneshot_journal.raw_actions_stdout,
+            spec.name + " resumed journal differs from one-shot --order-events journal");
+
+    const auto stream = run_kernel_bar_stream_order_events_replay(lib, spec, feed_count, tmp.path);
+    const auto batch = run_kernel_batch_order_events_replay(lib, spec, tmp.path,
+                                                            stream.warmup_end_ordinal);
+    const std::string live_report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name, journal, batch, stream, live_report);
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " (" << format_order_event_counts(journal.counts) << ") event_id_stable=true ["
+              << kArrayReplayStepNote << "]\n";
+}
+
+void verify_stop_resume_ticks_order_events_case(const std::string& runner_bin,
+                                                const std::string& library_path,
+                                                const StrategyLib& lib, const CaseSpec& spec,
+                                                std::size_t overlap) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path full_feed_path = tmp.path / "ticks-full.jsonl";
+    const fs::path tail1_path = tmp.path / "ticks-tail1.jsonl";
+    const fs::path tail2_path = tmp.path / "ticks-tail2.jsonl";
+    const fs::path ledger_path = tmp.path / "ledger.sqlite3";
+    const fs::path oneshot_ledger = tmp.path / "oneshot.sqlite3";
+    const fs::path config_path = tmp.path / "native.json";
+    const auto events = generate_tick_stream(spec, true);
+    const std::size_t cut1 = find_midbar_tick_cut(spec, events, events.size() / 3);
+    const std::size_t cut2 = find_midbar_tick_cut(spec, events, (2 * events.size()) / 3);
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    std::vector<std::string> lines;
+    lines.reserve(events.size());
+    for (const auto& ev : events) lines.push_back(tick_event_json(ev));
+    write_lines_file(full_feed_path, lines);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    auto cmd1 = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed_path,
+                                   ledger_path, "ticks", spec, config_path);
+    cmd1.insert(cmd1.end(), {"--order-events", "--max-events", std::to_string(cut1)});
+    const auto run1 = run_process(cmd1, tmp.path);
+    require(run1.exit_code == 0, spec.name + " step 1 failed: " + run1.stderr_text);
+    const auto journal1 =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, false);
+    const auto prefix1 =
+        run_kernel_tick_stream_order_events_replay(lib, spec, events, cut1, tmp.path);
+    require_precondition(!prefix1.order_events.empty() &&
+                             journal1.order_events.size() == prefix1.order_events.size(),
+                         spec.name, "step 1 tick order_events == stream prefix",
+                         std::to_string(journal1.order_events.size()),
+                         std::to_string(prefix1.order_events.size()));
+    for (std::size_t i = 0; i < journal1.order_events.size(); ++i) {
+        compare_order_event(spec.name + " step1 vs tick-prefix1", i, prefix1.order_events[i],
+                            journal1.order_events[i], true);
+    }
+
+    const std::size_t from1 = cut1 - overlap;
+    write_lines_file(tail1_path,
+                     std::vector<std::string>(lines.begin() + from1, lines.begin() + cut2));
+    auto cmd2 = build_live_run_cmd(runner_bin, library_path, warmup_path, tail1_path, ledger_path,
+                                   "ticks", spec, config_path);
+    cmd2.insert(cmd2.end(), {"--order-events", "--from-input", std::to_string(from1)});
+    const auto run2 = run_process(cmd2, tmp.path);
+    require(run2.exit_code == 0, spec.name + " step 2 failed: " + run2.stderr_text);
+    const auto journal2 =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, false);
+    assert_order_event_ids_preserved(spec.name + " step1->step2", journal1.order_events,
+                                     journal2.order_events);
+
+    write_lines_file(tail2_path, std::vector<std::string>(lines.begin() + cut2, lines.end()));
+    auto cmd3 = build_live_run_cmd(runner_bin, library_path, warmup_path, tail2_path, ledger_path,
+                                   "ticks", spec, config_path);
+    cmd3.insert(cmd3.end(), {"--order-events", "--from-input", std::to_string(cut2)});
+    const auto run3 = run_process(cmd3, tmp.path);
+    require(run3.exit_code == 0, spec.name + " step 3 failed: " + run3.stderr_text);
+
+    auto oneshot_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed_path,
+                                          oneshot_ledger, "ticks", spec, config_path);
+    oneshot_cmd.push_back("--order-events");
+    const auto oneshot_run = run_process(oneshot_cmd, tmp.path);
+    require(oneshot_run.exit_code == 0, spec.name + " one-shot failed: " + oneshot_run.stderr_text);
+    const auto oneshot_journal =
+        read_and_validate_order_events_journal(runner_bin, oneshot_ledger, tmp.path, spec, true);
+
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    assert_order_event_ids_preserved(spec.name + " step2->final", journal2.order_events,
+                                     journal.order_events);
+    require(journal.raw_actions_stdout == oneshot_journal.raw_actions_stdout,
+            spec.name + " resumed tick journal differs from one-shot --order-events journal");
+
+    const auto stream =
+        run_kernel_tick_stream_order_events_replay(lib, spec, events, events.size(), tmp.path);
+    const auto array_rep =
+        run_kernel_tick_array_order_events_replay(lib, spec, events, tmp.path);
+    const std::string live_report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name, journal, array_rep, stream, live_report);
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " (" << format_order_event_counts(journal.counts) << ") event_id_stable=true ["
+              << kArrayReplayStepNote << "]\n";
+}
+
+void verify_stop_resume_batch_order_events_case(const std::string& runner_bin,
+                                                const std::string& library_path,
+                                                const StrategyLib& lib, const CaseSpec& spec,
+                                                const std::vector<std::size_t>& batch_pattern) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path full_path = tmp.path / "batch-full.jsonl";
+    const fs::path tail1_path = tmp.path / "batch-tail1.jsonl";
+    const fs::path tail2_path = tmp.path / "batch-tail2.jsonl";
+    const fs::path ledger_path = tmp.path / "ledger.sqlite3";
+    const fs::path config_path = tmp.path / "native.json";
+    const auto events = generate_tick_stream(spec, true);
+    std::vector<std::string> raw_events;
+    raw_events.reserve(events.size());
+    for (const auto& ev : events) raw_events.push_back(tick_event_json(ev));
+    const auto slices = make_batch_slices(raw_events.size(), batch_pattern);
+    const std::size_t cut1 = slices.size() / 3;
+    const std::size_t cut2 = (2 * slices.size()) / 3;
+    const std::size_t overlap = 3;
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    std::vector<std::string> full_frames, swapped_frames;
+    for (std::size_t f = 0; f < slices.size(); ++f) {
+        const auto [start, count] = slices[f];
+        full_frames.push_back(format_batch_frame(raw_events, start, count, (f % 2) == 1));
+        swapped_frames.push_back(format_batch_frame(raw_events, start, count, (f % 2) == 0));
+    }
+    write_lines_file(full_path, full_frames);
+
+    auto cmd1 = build_live_run_cmd(runner_bin, library_path, warmup_path, full_path, ledger_path,
+                                   "ticks", spec, config_path);
+    cmd1.insert(cmd1.end(), {"--order-events", "--max-events", std::to_string(cut1)});
+    require(run_process(cmd1, tmp.path).exit_code == 0, spec.name + " batch step 1 failed");
+    const auto journal1 =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, false);
+
+    const std::size_t from1 = cut1 - overlap;
+    write_lines_file(tail1_path, std::vector<std::string>(swapped_frames.begin() + from1,
+                                                          swapped_frames.begin() + cut2));
+    auto cmd2 = build_live_run_cmd(runner_bin, library_path, warmup_path, tail1_path, ledger_path,
+                                   "ticks", spec, config_path);
+    cmd2.insert(cmd2.end(), {"--order-events", "--from-input", std::to_string(from1)});
+    require(run_process(cmd2, tmp.path).exit_code == 0, spec.name + " batch step 2 failed");
+    const auto journal2 =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, false);
+    assert_order_event_ids_preserved(spec.name + " batch step1->step2", journal1.order_events,
+                                     journal2.order_events);
+
+    write_lines_file(tail2_path,
+                     std::vector<std::string>(full_frames.begin() + cut2, full_frames.end()));
+    auto cmd3 = build_live_run_cmd(runner_bin, library_path, warmup_path, tail2_path, ledger_path,
+                                   "ticks", spec, config_path);
+    cmd3.insert(cmd3.end(), {"--order-events", "--from-input", std::to_string(cut2)});
+    require(run_process(cmd3, tmp.path).exit_code == 0, spec.name + " batch step 3 failed");
+
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    assert_order_event_ids_preserved(spec.name + " batch step2->final", journal2.order_events,
+                                     journal.order_events);
+    const auto stream =
+        run_kernel_tick_stream_order_events_replay(lib, spec, events, events.size(), tmp.path);
+    const auto array_rep =
+        run_kernel_tick_array_order_events_replay(lib, spec, events, tmp.path);
+    const std::string live_report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name, journal, array_rep, stream, live_report, false);
+    require_precondition(journal.state_hashes.size() == slices.size(), spec.name,
+                         "resumed batch hash count == frame count",
+                         std::to_string(journal.state_hashes.size()),
+                         std::to_string(slices.size()));
+    for (std::size_t f = 0; f < slices.size(); ++f) {
+        const std::size_t boundary_idx = slices[f].first + slices[f].second - 1;
+        require(journal.state_hashes[f] == stream.state_hashes[boundary_idx],
+                spec.name + " batch state_hash mismatch at frame " + std::to_string(f));
+    }
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " (" << format_order_event_counts(journal.counts) << ") event_id_stable=true ["
+              << kArrayReplayStepNote << "]\n";
+}
+
+void verify_http_polling_order_events_case(const std::string& runner_bin,
+                                           const std::string& library_path, const StrategyLib& lib,
+                                           const CaseSpec& spec, bool tick_mode) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path config_path = tmp.path / "native.json";
+    const fs::path check_ledger = tmp.path / "http-check.sqlite3";
+    const fs::path poll_ledger = tmp.path / "http-poll.sqlite3";
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    std::vector<TickEvent> tick_events;
+    std::vector<std::string> lines;
+    if (tick_mode) {
+        tick_events = generate_tick_stream(spec, true);
+        lines.reserve(tick_events.size());
+        for (const auto& ev : tick_events) lines.push_back(tick_event_json(ev));
+    } else {
+        lines.reserve(spec.bars.size() - spec.split);
+        for (std::size_t i = spec.split; i < spec.bars.size(); ++i) {
+            lines.push_back(bar_event_json(spec.bars[i]));
+        }
+    }
+    const std::size_t cut1 = lines.size() / 3;
+    const std::size_t cut2 = (2 * lines.size()) / 3;
+
+    const OrderEventsReplayOutput stream =
+        tick_mode ? run_kernel_tick_stream_order_events_replay(lib, spec, tick_events,
+                                                               tick_events.size(), tmp.path)
+                  : run_kernel_bar_stream_order_events_replay(lib, spec,
+                                                              spec.bars.size() - spec.split,
+                                                              tmp.path);
+    const OrderEventsReplayOutput array_rep =
+        tick_mode ? run_kernel_tick_array_order_events_replay(lib, spec, tick_events, tmp.path)
+                  : run_kernel_batch_order_events_replay(lib, spec, tmp.path,
+                                                         stream.warmup_end_ordinal);
+    const std::string mode = tick_mode ? "ticks" : "bars";
+
+    {
+        replay_test::LocalHttpSnapshotServer check_server({join_lines(lines, lines.size())});
+        auto check_cmd = build_live_run_cmd_with_source(
+            runner_bin, library_path, warmup_path, "--feed-url", check_server.url("/snapshot"),
+            check_ledger, mode, spec, config_path);
+        check_cmd.insert(check_cmd.end(), {"--order-events", "--check"});
+        const auto run1 = run_process(check_cmd, tmp.path);
+        require(run1.exit_code == 0,
+                spec.name + " HTTP --check --order-events failed: " + run1.stderr_text);
+        const auto journal =
+            read_and_validate_order_events_journal(runner_bin, check_ledger, tmp.path, spec, true);
+        const std::string report =
+            read_live_report(runner_bin, check_ledger, tmp.path, spec.name + " http-check");
+        assert_order_events_match_replays(spec.name + " http-check", journal, array_rep, stream,
+                                          report);
+        const auto run2 = run_process(check_cmd, tmp.path);
+        require(run2.exit_code == 0, spec.name + " HTTP re-check failed: " + run2.stderr_text);
+        const auto actions_after = run_process(
+            {runner_bin, "actions", "--ledger", check_ledger.string(), "--after", "0"}, tmp.path);
+        require(actions_after.exit_code == 0 &&
+                    actions_after.stdout_text == journal.raw_actions_stdout,
+                spec.name + " HTTP re-check altered order-events journal");
+        check_server.stop();
+    }
+
+    {
+        replay_test::LocalHttpSnapshotServer poll_server({
+            join_lines(lines, cut1),
+            join_lines(lines, cut1),
+            join_lines(lines, cut2),
+            join_lines(lines, lines.size()),
+        });
+        auto poll_cmd = build_live_run_cmd_with_source(
+            runner_bin, library_path, warmup_path, "--feed-url", poll_server.url("/poll"),
+            poll_ledger, mode, spec, config_path);
+        poll_cmd.insert(poll_cmd.end(),
+                        {"--order-events", "--poll-ms", "100", "--max-events",
+                         std::to_string(lines.size())});
+        const auto run_poll = run_process(poll_cmd, tmp.path);
+        require(run_poll.exit_code == 0,
+                spec.name + " HTTP multi-poll --order-events failed: " + run_poll.stderr_text);
+        const auto journal =
+            read_and_validate_order_events_journal(runner_bin, poll_ledger, tmp.path, spec, true);
+        const std::string report =
+            read_live_report(runner_bin, poll_ledger, tmp.path, spec.name + " http-poll");
+        assert_order_events_match_replays(spec.name + " http-poll", journal, array_rep, stream,
+                                          report);
+        poll_server.stop();
+    }
+
+    std::cout << "PASS " << spec.name << " order_events=" << stream.order_events.size()
+              << " events=" << lines.size() << " [" << kArrayReplayStepNote << "]\n";
+}
+
+void verify_websocket_order_events_case(const std::string& runner_bin,
+                                        const std::string& library_path, const StrategyLib& lib,
+                                        const CaseSpec& spec, bool tick_mode, bool with_subscribe) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path config_path = tmp.path / "native.json";
+    const fs::path ledger_path = tmp.path / "ws.sqlite3";
+    const fs::path sub_path = tmp.path / "subscribe.json";
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    std::vector<TickEvent> tick_events;
+    std::vector<std::string> messages;
+    if (tick_mode) {
+        tick_events = generate_tick_stream(spec, true);
+        messages.reserve(tick_events.size());
+        for (const auto& ev : tick_events) messages.push_back(tick_event_json(ev));
+    } else {
+        messages.reserve(spec.bars.size() - spec.split);
+        for (std::size_t i = spec.split; i < spec.bars.size(); ++i) {
+            messages.push_back(bar_event_json(spec.bars[i]));
+        }
+    }
+    const std::string mode = tick_mode ? "ticks" : "bars";
+    const std::string sub_payload =
+        "{\"op\":\"subscribe\",\"channel\":\"" + mode + "\",\"symbol\":\"TEST:EXAMPLE\"}";
+    if (with_subscribe) write_file(sub_path, sub_payload);
+
+    std::vector<OrderEventRecord> step1_events;
+    if (!with_subscribe) {
+        replay_test::LocalWebSocketServer server(
+            encode_ws_messages(messages, 0, messages.size()), false);
+        auto cmd = build_live_run_cmd_with_source(
+            runner_bin, library_path, warmup_path, "--feed-url", server.url("/stream"),
+            ledger_path, mode, spec, config_path);
+        cmd.insert(cmd.end(), {"--order-events", "--max-events", std::to_string(messages.size())});
+        const auto res = run_process(cmd, tmp.path);
+        server.stop();
+        require(server.error().empty(), spec.name + " local WS server error: " + server.error());
+        require(res.exit_code == 0, spec.name + " WS --order-events failed: " + res.stderr_text);
+    } else {
+        const std::size_t cut =
+            tick_mode ? find_midbar_tick_cut(spec, tick_events, messages.size() / 2)
+                      : messages.size() / 2;
+        const std::size_t overlap = std::min<std::size_t>(9, cut - 1);
+        {
+            replay_test::LocalWebSocketServer server1(encode_ws_messages(messages, 0, cut), true);
+            auto cmd1 = build_live_run_cmd_with_source(
+                runner_bin, library_path, warmup_path, "--feed-url", server1.url("/stream"),
+                ledger_path, mode, spec, config_path);
+            cmd1.insert(cmd1.end(), {"--order-events", "--subscribe", sub_path.string(),
+                                     "--max-events", std::to_string(cut)});
+            const auto res1 = run_process(cmd1, tmp.path);
+            server1.stop();
+            require(server1.error().empty(),
+                    spec.name + " local WS server1 error: " + server1.error());
+            require(res1.exit_code == 0, spec.name + " WS step 1 failed: " + res1.stderr_text);
+            const auto journal1 =
+                read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, false);
+            const auto prefix1 =
+                tick_mode ? run_kernel_tick_stream_order_events_replay(lib, spec, tick_events, cut,
+                                                                       tmp.path)
+                          : run_kernel_bar_stream_order_events_replay(lib, spec, cut, tmp.path);
+            require_precondition(journal1.order_events.size() == prefix1.order_events.size(),
+                                 spec.name, "WS step 1 order_events == stream prefix",
+                                 std::to_string(journal1.order_events.size()),
+                                 std::to_string(prefix1.order_events.size()));
+            for (std::size_t i = 0; i < journal1.order_events.size(); ++i) {
+                compare_order_event(spec.name + " ws-step1 vs prefix1", i, prefix1.order_events[i],
+                                    journal1.order_events[i], true);
+            }
+            step1_events = journal1.order_events;
+        }
+        {
+            const std::size_t from_idx = cut - overlap;
+            const std::size_t remaining = messages.size() - cut;
+            replay_test::LocalWebSocketServer server2(
+                encode_ws_messages(messages, from_idx, messages.size() - from_idx), true);
+            auto cmd2 = build_live_run_cmd_with_source(
+                runner_bin, library_path, warmup_path, "--feed-url", server2.url("/stream"),
+                ledger_path, mode, spec, config_path);
+            cmd2.insert(cmd2.end(),
+                        {"--order-events", "--subscribe", sub_path.string(),
+                         "--from-input", std::to_string(from_idx),
+                         "--max-events", std::to_string(remaining)});
+            const auto res2 = run_process(cmd2, tmp.path);
+            server2.stop();
+            require(server2.error().empty(),
+                    spec.name + " local WS server2 error: " + server2.error());
+            require(res2.exit_code == 0, spec.name + " WS step 2 failed: " + res2.stderr_text);
+        }
+    }
+
+    const OrderEventsReplayOutput stream =
+        tick_mode ? run_kernel_tick_stream_order_events_replay(lib, spec, tick_events,
+                                                               tick_events.size(), tmp.path)
+                  : run_kernel_bar_stream_order_events_replay(lib, spec,
+                                                              spec.bars.size() - spec.split,
+                                                              tmp.path);
+    const OrderEventsReplayOutput array_rep =
+        tick_mode ? run_kernel_tick_array_order_events_replay(lib, spec, tick_events, tmp.path)
+                  : run_kernel_batch_order_events_replay(lib, spec, tmp.path,
+                                                         stream.warmup_end_ordinal);
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    if (!step1_events.empty()) {
+        assert_order_event_ids_preserved(spec.name + " ws-resume", step1_events,
+                                         journal.order_events);
+    }
+    const std::string report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name, journal, array_rep, stream, report);
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " (" << format_order_event_counts(journal.counts) << ") ["
+              << kArrayReplayStepNote << "]\n";
+}
+
+void verify_webhook_single_order_events_case(const std::string& runner_bin,
+                                             const std::string& library_path,
+                                             const StrategyLib& lib, const CaseSpec& spec) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path feed_path = tmp.path / "feed.jsonl";
+    const fs::path config_path = tmp.path / "native.json";
+    const fs::path ledger_path = tmp.path / "webhook-single-oe.sqlite3";
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    write_feed_jsonl(feed_path, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    const auto stream = run_kernel_bar_stream_order_events_replay(
+        lib, spec, spec.bars.size() - spec.split, tmp.path);
+    const auto batch =
+        run_kernel_batch_order_events_replay(lib, spec, tmp.path, stream.warmup_end_ordinal);
+    require_precondition(stream.fills.size() >= 4, spec.name,
+                         "enough fills for selective failure and redeliver",
+                         std::to_string(stream.fills.size()), ">=4");
+
+    const std::string hmac_env_name = "PF_REPLAY_SINGLE_OE_HMAC";
+    const std::string hmac_value = "loopback-replay-single-oe-hmac-01";
+    const std::vector<std::pair<std::string, std::string>> child_env = {
+        {hmac_env_name, hmac_value},
+    };
+    replay_test::LocalWebhookReceiver receiver;
+    receiver.set_path_hmac("/single", hmac_value);
+    receiver.set_fail_sequences("/single", {1, 3});
+
+    auto cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path, ledger_path,
+                                  "bars", spec, config_path);
+    cmd.insert(cmd.end(), {"--order-events", "--webhook-url", receiver.url("/single"),
+                           "--webhook-secret-env", hmac_env_name, "--allow-insecure-http",
+                           "--max-attempts", "1"});
+    const auto run1 = run_process(cmd, tmp.path, child_env);
+    require(run1.exit_code == 0, spec.name + " webhook --order-events failed: " + run1.stderr_text);
+    const auto sum1 = parse_json(run1.stdout_text);
+    const std::string deployment = sum1.at("deployment").text();
+    require_precondition(
+        sum1.at("webhook_failures").integer<std::uint64_t>() == 2 &&
+            sum1.at("webhooks_delivered").integer<std::uint64_t>() == stream.fills.size() - 2 &&
+            sum1.at("webhooks_pending").integer<std::uint64_t>() == 0,
+        spec.name, "single-target webhook counts stay fill-only under --order-events",
+        sum1.at("webhooks_delivered").value + "/" + sum1.at("webhook_failures").value + "/" +
+            sum1.at("webhooks_pending").value,
+        std::to_string(stream.fills.size() - 2) + "/2/0");
+
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    const std::string report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name + " journal", journal, batch, stream, report);
+    require(query_sqlite_u64(
+                ledger_path,
+                "SELECT COUNT(*) FROM events e JOIN event_routes r ON r.ordinal=e.ordinal "
+                "WHERE e.payload LIKE '%pineforge-native-order-event/v1%' "
+                "AND r.target_id IS NOT NULL") == 0,
+            spec.name + " order_event unexpectedly assigned non-null target_id");
+
+    receiver.clear_failures();
+    const auto redeliver_failed = run_process(
+        {runner_bin, "redeliver", "--ledger", ledger_path.string(), "--deployment", deployment,
+         "--target", "default", "--failed-only"},
+        tmp.path, child_env);
+    require(redeliver_failed.exit_code == 0,
+            spec.name + " redeliver --failed-only failed: " + redeliver_failed.stderr_text);
+    const auto rd_sum = parse_json(redeliver_failed.stdout_text);
+    require_precondition(
+        rd_sum.at("selected").integer<std::uint64_t>() == 2 &&
+            rd_sum.at("delivered").integer<std::uint64_t>() == 2,
+        spec.name, "redeliver --failed-only counts", redeliver_failed.stdout_text,
+        "selected=2 delivered=2");
+
+    const auto all_receipts = receiver.receipts();
+    require(receiver.errors().empty(), spec.name + " receiver validation error");
+    std::map<std::uint64_t, replay_test::WebhookReceipt> ok_by_seq;
+    for (const auto& r : all_receipts) {
+        const auto doc = parse_json(r.body);
+        require(doc.at("schema_version").text() == "pineforge-native-order-action/v1",
+                spec.name + " non-fill order_event was delivered to webhook");
+        if (r.status == 204) {
+            require(ok_by_seq.emplace(r.sequence, r).second,
+                    spec.name + " duplicate 204 delivery for seq " + std::to_string(r.sequence));
+        }
+    }
+    require_precondition(ok_by_seq.size() == journal.fills.size(), spec.name,
+                         "delivered 204 payloads stay fill-only set",
+                         std::to_string(ok_by_seq.size()), std::to_string(journal.fills.size()));
+    for (std::size_t i = 0; i < journal.fills.size(); ++i) {
+        const std::uint64_t seq = static_cast<std::uint64_t>(i + 1);
+        require(ok_by_seq.at(seq).body == journal.fill_payloads[i],
+                spec.name + " delivered webhook body differs from journal at seq " +
+                    std::to_string(seq));
+    }
+
+    // Exercise --from using the SQLite events.ordinal of the second-to-last fill;
+    // any order_events at or after that ordinal must remain un-selected and undelivered.
+    const std::uint64_t from_db_ord = journal.fill_db_ordinals[journal.fills.size() - 2];
+    const auto redeliver_from = run_process(
+        {runner_bin, "redeliver", "--ledger", ledger_path.string(), "--deployment", deployment,
+         "--target", "default", "--from", std::to_string(from_db_ord)},
+        tmp.path, child_env);
+    require(redeliver_from.exit_code == 0,
+            spec.name + " redeliver --from failed: " + redeliver_from.stderr_text);
+    const auto rf_sum = parse_json(redeliver_from.stdout_text);
+    require(rf_sum.at("selected").integer<std::uint64_t>() == 2 &&
+                rf_sum.at("delivered").integer<std::uint64_t>() == 2,
+            spec.name + " redeliver --from selected unexpected count under --order-events");
+    receiver.stop();
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " fills=" << journal.fills.size() << " delivered_order_events=0 ["
+              << kArrayReplayStepNote << "]\n";
+}
+
+void verify_webhook_routed_order_events_case(const std::string& runner_bin,
+                                             const std::string& library_path,
+                                             const StrategyLib& lib, const CaseSpec& spec) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path feed_path = tmp.path / "feed.jsonl";
+    const fs::path config_path = tmp.path / "native.json";
+    const fs::path routes_path = tmp.path / "routes.json";
+    const fs::path ledger_path = tmp.path / "webhook-routed-oe.sqlite3";
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    write_feed_jsonl(feed_path, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    const auto stream = run_kernel_bar_stream_order_events_replay(
+        lib, spec, spec.bars.size() - spec.split, tmp.path);
+    const auto batch =
+        run_kernel_batch_order_events_replay(lib, spec, tmp.path, stream.warmup_end_ordinal);
+
+    const std::vector<std::pair<std::string, std::string>> child_env = {
+        {"PF_REPLAY_OE_HMAC_ENTRIES", "loopback-replay-oe-entries-hmac-02"},
+        {"PF_REPLAY_OE_HMAC_EXITS", "loopback-replay-oe-exits-hmac-03"},
+        {"PF_REPLAY_OE_HMAC_FALLBACK", "loopback-replay-oe-fallback-hmac-04"},
+    };
+    replay_test::LocalWebhookReceiver receiver;
+    receiver.set_path_hmac("/entries", child_env[0].second);
+    receiver.set_path_hmac("/exits", child_env[1].second);
+    receiver.set_path_hmac("/fallback", child_env[2].second);
+    receiver.set_fail_first_n("/exits", 1);
+
+    Json rules;
+    rules.kind = Json::Kind::Array;
+    rules.items.push_back(Json::object({
+        {"match", Json::object({{"kind", Json::string("entry")}, {"side", Json::string("long")}})},
+        {"target", Json::string("entries")},
+    }));
+    rules.items.push_back(Json::object({
+        {"match", Json::object({{"kind", Json::string("entry")}, {"side", Json::string("short")}})},
+        {"target", Json{}},
+    }));
+    rules.items.push_back(Json::object({
+        {"match", Json::object({{"kind", Json::string("exit")}})},
+        {"target", Json::string("exits")},
+    }));
+    Json empty_backoff;
+    empty_backoff.kind = Json::Kind::Array;
+    const Json routes_doc = Json::object({
+        {"schema_version", Json::number("1")},
+        {"default_target", Json::string("fallback")},
+        {"targets", Json::object({
+            {"entries", Json::object({{"url", Json::string(receiver.url("/entries"))},
+                                      {"secret_env", Json::string("PF_REPLAY_OE_HMAC_ENTRIES")}})},
+            {"exits", Json::object({{"url", Json::string(receiver.url("/exits"))},
+                                    {"secret_env", Json::string("PF_REPLAY_OE_HMAC_EXITS")}})},
+            {"fallback", Json::object({{"url", Json::string(receiver.url("/fallback"))},
+                                       {"secret_env", Json::string("PF_REPLAY_OE_HMAC_FALLBACK")}})},
+        })},
+        {"rules", std::move(rules)},
+        {"delivery", Json::object({
+            {"max_in_flight", Json::number("8")},
+            {"connect_timeout_ms", Json::number("2000")},
+            {"total_timeout_ms", Json::number("5000")},
+            {"transport_retries", Json::number("0")},
+            {"retry_backoff_ms", std::move(empty_backoff)},
+        })},
+    });
+    write_file(routes_path, routes_doc.dump());
+
+    auto cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path, ledger_path,
+                                  "bars", spec, config_path);
+    cmd.insert(cmd.end(), {"--order-events", "--webhook-routes", routes_path.string(),
+                           "--allow-insecure-http"});
+    const auto run1 = run_process(cmd, tmp.path, child_env);
+    require(run1.exit_code == 0, spec.name + " routed --order-events failed: " + run1.stderr_text);
+    const auto sum1 = parse_json(run1.stdout_text);
+    const std::string deployment = sum1.at("deployment").text();
+
+    const auto journal = read_and_validate_order_events_journal(
+        runner_bin, ledger_path, tmp.path, spec, true, "pineforge-native-order-action/v2");
+    const std::string report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name + " routed-journal", journal, batch, stream, report);
+    require(query_sqlite_u64(
+                ledger_path,
+                "SELECT COUNT(*) FROM events e JOIN event_routes r ON r.ordinal=e.ordinal "
+                "WHERE e.payload LIKE '%pineforge-native-order-event/v1%' "
+                "AND r.target_id IS NOT NULL") == 0,
+            spec.name + " routed order_event unexpectedly assigned non-null target_id");
+
+    std::size_t expected_entries = 0, expected_exits = 0, expected_null = 0;
+    std::map<std::uint64_t, std::optional<std::string>> expected_target_by_seq;
+    for (std::size_t i = 0; i < journal.fills.size(); ++i) {
+        const auto& f = journal.fills[i];
+        const std::string side =
+            (f.leg == "entry") ? (f.action == "buy" ? "long" : "short")
+                               : (f.action == "sell" ? "long" : "short");
+        if (f.leg == "entry" && side == "long") {
+            expected_target_by_seq[f.sequence] = "entries";
+            ++expected_entries;
+        } else if (f.leg == "entry" && side == "short") {
+            expected_target_by_seq[f.sequence] = std::nullopt;
+            ++expected_null;
+        } else {
+            expected_target_by_seq[f.sequence] = "exits";
+            ++expected_exits;
+        }
+    }
+    require_precondition(expected_entries > 0 && expected_exits > 0 && expected_null > 0,
+                         spec.name, "routed coverage of entries, exits and null journal-only fills",
+                         std::to_string(expected_entries) + "/" + std::to_string(expected_exits) +
+                             "/" + std::to_string(expected_null),
+                         ">0/>0/>0");
+    require_precondition(
+        sum1.at("webhook_failures").integer<std::uint64_t>() == 1 &&
+            sum1.at("webhooks_delivered").integer<std::uint64_t>() ==
+                expected_entries + expected_exits - 1,
+        spec.name, "initial routed delivery counts stay fill-only under --order-events",
+        sum1.at("webhooks_delivered").value + "/" + sum1.at("webhook_failures").value,
+        std::to_string(expected_entries + expected_exits - 1) + "/1");
+
+    receiver.clear_failures();
+    const auto rd = run_process(
+        {runner_bin, "redeliver", "--ledger", ledger_path.string(), "--deployment", deployment,
+         "--target", "exits", "--failed-only"},
+        tmp.path, child_env);
+    require(rd.exit_code == 0, spec.name + " routed redeliver failed: " + rd.stderr_text);
+
+    const auto receipts = receiver.receipts();
+    require(receiver.errors().empty(), spec.name + " routed receiver error");
+    std::map<std::uint64_t, replay_test::WebhookReceipt> ok_by_seq;
+    for (const auto& r : receipts) {
+        const auto doc = parse_json(r.body);
+        require(doc.at("schema_version").text() == "pineforge-native-order-action/v2",
+                spec.name + " non-fill order_event delivered to routed webhook");
+        require(r.path != "/fallback", spec.name + " unexpected delivery to fallback target");
+        const auto& want_target = expected_target_by_seq.at(r.sequence);
+        require(want_target.has_value() && r.path == "/" + *want_target,
+                spec.name + " fill routed to wrong path at seq " + std::to_string(r.sequence));
+        if (r.status == 204) {
+            require(ok_by_seq.emplace(r.sequence, r).second,
+                    spec.name + " duplicate 204 routed delivery at seq " +
+                        std::to_string(r.sequence));
+        }
+    }
+    require_precondition(ok_by_seq.size() == expected_entries + expected_exits, spec.name,
+                         "routed 204 payloads stay fill-only set",
+                         std::to_string(ok_by_seq.size()),
+                         std::to_string(expected_entries + expected_exits));
+    for (std::size_t i = 0; i < journal.fills.size(); ++i) {
+        const std::uint64_t seq = static_cast<std::uint64_t>(i + 1);
+        if (!expected_target_by_seq.at(seq).has_value()) continue;
+        require(ok_by_seq.at(seq).body == journal.fill_payloads[i],
+                spec.name + " routed delivered body differs from journal at seq " +
+                    std::to_string(seq));
+    }
+    receiver.stop();
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " fills=" << journal.fills.size() << " delivered_order_events=0 ["
+              << kArrayReplayStepNote << "]\n";
+}
+
+void verify_service_lifecycle_order_events_case(const std::string& runner_bin,
+                                                const std::string& library_path,
+                                                const StrategyLib& lib, const CaseSpec& spec) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path config_path = tmp.path / "native.json";
+    const fs::path ledger_path = tmp.path / "service-oe.sqlite3";
+    const fs::path status_path = tmp.path / "service-oe.status.json";
+    const fs::path control_dir = tmp.path / "control";
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    std::vector<std::string> lines;
+    lines.reserve(spec.bars.size() - spec.split);
+    for (std::size_t i = spec.split; i < spec.bars.size(); ++i) {
+        lines.push_back(bar_event_json(spec.bars[i]));
+    }
+    const std::size_t cut = lines.size() / 2;
+    const auto stream = run_kernel_bar_stream_order_events_replay(
+        lib, spec, spec.bars.size() - spec.split, tmp.path);
+    const auto batch =
+        run_kernel_batch_order_events_replay(lib, spec, tmp.path, stream.warmup_end_ordinal);
+
+    replay_test::LocalWebhookReceiver receiver;
+    receiver.set_fail_first_n("/svc", 2);
+
+    auto cmd = build_live_run_cmd_with_source(
+        runner_bin, library_path, warmup_path, "--feed", "-", ledger_path, "bars", spec,
+        config_path);
+    cmd.insert(cmd.end(),
+               {"--order-events", "--status-file", status_path.string(), "--status-interval", "1",
+                "--control-dir", control_dir.string(), "--webhook-url", receiver.url("/svc"),
+                "--allow-insecure-http", "--max-attempts", "1"});
+
+    replay_test::InteractiveRunner proc(cmd, tmp.path, "service-oe");
+    wait_for_condition(
+        [&] {
+            if (!fs::exists(status_path)) return false;
+            const auto doc = parse_json(read_file(status_path));
+            return doc.at("state").text() == "running" && doc.at("ready").value == "true";
+        },
+        15000, spec.name + " wait running", &proc);
+
+    proc.write_stdin(join_lines(lines, cut));
+    wait_for_condition(
+        [&] {
+            const auto doc = parse_json(read_file(status_path));
+            return doc.at("metrics").at("committed_input").integer<std::uint64_t>() == cut &&
+                   query_sqlite_u64(
+                       ledger_path,
+                       "SELECT COUNT(*) FROM delivery_log WHERE phase='completed' AND success=0") ==
+                       2;
+        },
+        15000, spec.name + " wait first half committed and failed deliveries logged", &proc);
+
+    const auto probe_live = run_process(
+        {runner_bin, "probe", "--status-file", status_path.string(), "--max-age", "10", "--ready"},
+        tmp.path);
+    require(probe_live.exit_code == 0,
+            spec.name + " probe --ready failed while running: " + probe_live.stderr_text);
+
+    const std::string deployment = parse_json(read_file(status_path)).at("deployment").text();
+    receiver.clear_failures();
+    const auto live_rd = run_process(
+        {runner_bin, "redeliver", "--ledger", ledger_path.string(), "--deployment", deployment,
+         "--target", "default", "--failed-only", "--control-dir", control_dir.string()},
+        tmp.path);
+    require(live_rd.exit_code == 0,
+            spec.name + " live control-dir redeliver failed: " + live_rd.stderr_text);
+    const std::string request_id = parse_json(live_rd.stdout_text).at("request_id").text();
+    const fs::path ack_path = control_dir / (request_id + ".ack.json");
+    wait_for_condition([&] { return fs::exists(ack_path); }, 15000,
+                       spec.name + " wait control-dir ack", &proc);
+    const std::string req_sql =
+        "SELECT COUNT(*) FROM delivery_log WHERE phase='completed' AND success=1 AND request_id='" +
+        request_id + "'";
+    wait_for_condition([&] { return query_sqlite_u64(ledger_path, req_sql.c_str()) == 2; },
+                       15000, spec.name + " wait live redelivery completion", &proc);
+
+    std::ostringstream tail;
+    for (std::size_t i = cut; i < lines.size(); ++i) tail << lines[i] << '\n';
+    proc.write_stdin(tail.str());
+    proc.close_stdin();
+    require(proc.wait_exit() == 0, spec.name + " service --order-events failed: " + proc.stderr_text());
+
+    const auto journal =
+        read_and_validate_order_events_journal(runner_bin, ledger_path, tmp.path, spec, true);
+    const std::string report = read_live_report(runner_bin, ledger_path, tmp.path, spec.name);
+    assert_order_events_match_replays(spec.name + " service-journal", journal, batch, stream,
+                                      report);
+
+    std::map<std::uint64_t, replay_test::WebhookReceipt> ok_by_seq;
+    for (const auto& r : receiver.receipts()) {
+        require(parse_json(r.body).at("schema_version").text() ==
+                    "pineforge-native-order-action/v1",
+                spec.name + " non-fill order_event delivered in service mode");
+        if (r.status == 204) {
+            require(ok_by_seq.emplace(r.sequence, r).second,
+                    spec.name + " duplicate 204 receipt at seq " + std::to_string(r.sequence));
+        }
+    }
+    require_precondition(ok_by_seq.size() == journal.fills.size(), spec.name,
+                         "service delivered 204 fills == journal fills",
+                         std::to_string(ok_by_seq.size()), std::to_string(journal.fills.size()));
+    receiver.stop();
+
+    std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
+              << " fills=" << journal.fills.size() << " delivered_order_events=0 ["
+              << kArrayReplayStepNote << "]\n";
+}
+
+void verify_service_budget_order_events_case(const std::string& runner_bin,
+                                             const std::string& library_path,
+                                             const StrategyLib& lib, const CaseSpec& spec) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path empty_feed = tmp.path / "empty.jsonl";
+    const fs::path full_feed = tmp.path / "full.jsonl";
+    const fs::path config_path = tmp.path / "native.json";
+    const fs::path probe0_ledger = tmp.path / "probe0-oe.sqlite3";
+    const fs::path probe_full_ledger = tmp.path / "probe-full-oe.sqlite3";
+    const fs::path budget_ledger = tmp.path / "budget-oe.sqlite3";
+    const fs::path status_stop_path = tmp.path / "budget-stop-oe.status.json";
+    const fs::path status_resume_path = tmp.path / "budget-resume-oe.status.json";
+    const std::size_t feed_count = spec.bars.size() - spec.split;
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    write_file(empty_feed, "");
+    write_feed_jsonl(full_feed, spec.bars, spec.split);
+    if (spec.native.present) write_file(config_path, native_config_json(spec.native));
+
+    constexpr const char* kGenerousBudget = "67108864";
+    auto probe0_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, empty_feed,
+                                         probe0_ledger, "bars", spec, config_path);
+    probe0_cmd.insert(probe0_cmd.end(), {"--order-events", "--max-ledger-bytes", kGenerousBudget});
+    require(run_process(probe0_cmd, tmp.path).exit_code == 0, spec.name + " probe0 failed");
+    const std::uint64_t bytes_0 = ledger_bytes(probe0_ledger.string());
+
+    auto probe_full_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed,
+                                             probe_full_ledger, "bars", spec, config_path);
+    probe_full_cmd.insert(probe_full_cmd.end(),
+                          {"--order-events", "--max-ledger-bytes", kGenerousBudget});
+    require(run_process(probe_full_cmd, tmp.path).exit_code == 0, spec.name + " probe_full failed");
+    const std::uint64_t bytes_full = ledger_bytes(probe_full_ledger.string());
+    require_precondition(bytes_full > bytes_0 + 131072, spec.name,
+                         "ledger byte growth sufficient for mid-stream budget stop",
+                         std::to_string(bytes_0) + "->" + std::to_string(bytes_full),
+                         "growth>131072");
+
+    auto budget_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed,
+                                         budget_ledger, "bars", spec, config_path);
+    budget_cmd.insert(budget_cmd.end(), {"--order-events", "--status-file",
+                                         status_stop_path.string(), "--max-ledger-bytes",
+                                         std::to_string(bytes_full)});
+    const auto stop_res = run_process(budget_cmd, tmp.path);
+    require_precondition(stop_res.exit_code == 3, spec.name,
+                         "storage budget stop exits with code 3",
+                         std::to_string(stop_res.exit_code), "3");
+    const auto stop_sum = parse_json(stop_res.stdout_text);
+    const std::uint64_t committed = stop_sum.at("inputs_committed").integer<std::uint64_t>();
+    require_precondition(committed > 0 && committed < feed_count, spec.name,
+                         "mid-stream durable commit count before budget stop",
+                         std::to_string(committed), "0<K<" + std::to_string(feed_count));
+
+    const auto partial_journal =
+        read_and_validate_order_events_journal(runner_bin, budget_ledger, tmp.path, spec, false);
+    const auto prefix = run_kernel_bar_stream_order_events_replay(
+        lib, spec, static_cast<std::size_t>(committed), tmp.path);
+    require_precondition(!prefix.order_events.empty() &&
+                             partial_journal.order_events.size() == prefix.order_events.size(),
+                         spec.name, "budget-stopped partial order_events == stream prefix",
+                         std::to_string(partial_journal.order_events.size()),
+                         std::to_string(prefix.order_events.size()));
+    for (std::size_t i = 0; i < partial_journal.order_events.size(); ++i) {
+        compare_order_event(spec.name + " budget-stop vs stream-prefix", i, prefix.order_events[i],
+                            partial_journal.order_events[i], true);
+    }
+    require_precondition(partial_journal.fills.size() == prefix.fills.size(), spec.name,
+                         "budget-stopped partial fills == stream prefix",
+                         std::to_string(partial_journal.fills.size()),
+                         std::to_string(prefix.fills.size()));
+    for (std::size_t i = 0; i < partial_journal.fills.size(); ++i) {
+        compare_fill(spec.name + " budget-stop fills vs stream-prefix", i, prefix.fills[i],
+                     partial_journal.fills[i], true);
+    }
+
+    auto resume_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, full_feed,
+                                         budget_ledger, "bars", spec, config_path);
+    resume_cmd.insert(resume_cmd.end(), {"--order-events", "--status-file",
+                                         status_resume_path.string(), "--max-ledger-bytes",
+                                         kGenerousBudget});
+    const auto resume_res = run_process(resume_cmd, tmp.path);
+    require(resume_res.exit_code == 0,
+            spec.name + " budget resume --order-events failed: " + resume_res.stderr_text);
+    const auto final_journal =
+        read_and_validate_order_events_journal(runner_bin, budget_ledger, tmp.path, spec, true);
+    assert_order_event_ids_preserved(spec.name + " budget-stop->resumed",
+                                     partial_journal.order_events, final_journal.order_events);
+    const auto stream = run_kernel_bar_stream_order_events_replay(lib, spec, feed_count, tmp.path);
+    const auto batch =
+        run_kernel_batch_order_events_replay(lib, spec, tmp.path, stream.warmup_end_ordinal);
+    const std::string final_report =
+        read_live_report(runner_bin, budget_ledger, tmp.path, spec.name + " budget-resumed");
+    assert_order_events_match_replays(spec.name + " budget-resumed", final_journal, batch, stream,
+                                      final_report);
+
+    std::cout << "PASS " << spec.name << " stopped_at=" << committed << "/" << feed_count
+              << " partial_oe=" << partial_journal.order_events.size()
+              << " total_oe=" << final_journal.order_events.size() << " [" << kArrayReplayStepNote
+              << "]\n";
+}
+
+void verify_report_variants_pine_order_events_case(const std::string& runner_bin,
+                                                   const std::string& library_path,
+                                                   const StrategyLib& lib, const CaseSpec& spec) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path feed_path = tmp.path / "feed.jsonl";
+    const fs::path config_path = tmp.path / "native.json";
+    const std::size_t feed_count = spec.bars.size() - spec.split;
+    constexpr std::uint64_t kRatioInterval = 7;
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    write_feed_jsonl(feed_path, spec.bars, spec.split);
+    const std::string feed_text = read_file(feed_path);
+
+    const auto stream = run_kernel_bar_stream_order_events_replay(lib, spec, feed_count, tmp.path);
+    const auto batch =
+        run_kernel_batch_order_events_replay(lib, spec, tmp.path, stream.warmup_end_ordinal);
+
+    // 1. --report-jsonl=full + --trade-text + --order-events
+    {
+        const fs::path ledger = tmp.path / "full-oe.sqlite3";
+        const fs::path trade_text = tmp.path / "full-oe-trades.jsonl";
+        auto cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path, ledger,
+                                      "bars", spec, config_path);
+        cmd.insert(cmd.end(),
+                   {"--order-events", "--report-jsonl=full", "--trade-text", trade_text.string()});
+        const auto res = run_process(cmd, tmp.path);
+        require(res.exit_code == 0, spec.name + " full --order-events failed: " + res.stderr_text);
+        const auto out_lines = split_lines(res.stdout_text);
+        const auto sum = parse_json(out_lines.back());
+        const std::string run_id = sum.at("deployment").text() + ":" + std::to_string(feed_count);
+        verify_trade_text_matches_replays(lib, spec, trade_text, run_id);
+        const auto journal =
+            read_and_validate_order_events_journal(runner_bin, ledger, tmp.path, spec, true);
+        const std::string ledger_report = read_live_report(runner_bin, ledger, tmp.path, spec.name);
+        assert_order_events_match_replays(spec.name + " full+trade-text", journal, batch, stream,
+                                          ledger_report);
+    }
+
+    // 2. --report-jsonl=delta + --ratio-interval 7 + --order-events
+    {
+        const fs::path ledger = tmp.path / "delta-oe.sqlite3";
+        auto cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path, ledger,
+                                      "bars", spec, config_path);
+        cmd.insert(cmd.end(), {"--order-events", "--report-jsonl=delta", "--ratio-interval",
+                               std::to_string(kRatioInterval)});
+        const auto res = run_process(cmd, tmp.path);
+        require(res.exit_code == 0, spec.name + " delta --order-events failed: " + res.stderr_text);
+        const auto journal =
+            read_and_validate_order_events_journal(runner_bin, ledger, tmp.path, spec, true);
+        const std::string ledger_report = read_live_report(runner_bin, ledger, tmp.path, spec.name);
+        assert_order_events_match_replays(spec.name + " delta+ratio7", journal, batch, stream,
+                                          ledger_report);
+    }
+
+    // 3. --report-jsonl=delta-v2 + --ratio-interval 7 + --order-events (stdin pipe)
+    {
+        const fs::path ledger = tmp.path / "delta-v2-oe.sqlite3";
+        auto cmd = build_live_run_cmd_with_source(
+            runner_bin, library_path, warmup_path, "--feed", "-", ledger, "bars", spec,
+            config_path);
+        cmd.insert(cmd.end(), {"--order-events", "--report-jsonl=delta-v2", "--ratio-interval",
+                               std::to_string(kRatioInterval)});
+        const auto res = run_process(cmd, tmp.path, {}, feed_text);
+        require(res.exit_code == 0,
+                spec.name + " delta-v2 --order-events failed: " + res.stderr_text);
+        const auto journal =
+            read_and_validate_order_events_journal(runner_bin, ledger, tmp.path, spec, true);
+        const std::string ledger_report = read_live_report(runner_bin, ledger, tmp.path, spec.name);
+        assert_order_events_match_replays(spec.name + " delta-v2+ratio7", journal, batch, stream,
+                                          ledger_report);
+    }
+
+    std::cout << "PASS " << spec.name << " order_events=" << stream.order_events.size() << " ["
+              << kArrayReplayStepNote << "]\n";
+}
+
+void verify_report_variants_native_order_events_case(const std::string& runner_bin,
+                                                     const std::string& library_path,
+                                                     const StrategyLib& lib, const CaseSpec& spec) {
+    TemporaryDirectory tmp;
+    const fs::path warmup_path = tmp.path / "warmup.csv";
+    const fs::path feed_path = tmp.path / "feed.jsonl";
+    const fs::path config_path = tmp.path / "native.json";
+    const std::size_t feed_count = spec.bars.size() - spec.split;
+    constexpr std::uint64_t kRatioInterval = 7;
+    write_warmup_csv(warmup_path, spec.bars, spec.split);
+    write_feed_jsonl(feed_path, spec.bars, spec.split);
+    write_file(config_path, native_config_json(spec.native));
+    const std::string feed_text = read_file(feed_path);
+
+    const auto stream = run_kernel_bar_stream_order_events_replay(lib, spec, feed_count, tmp.path);
+    const auto batch =
+        run_kernel_batch_order_events_replay(lib, spec, tmp.path, stream.warmup_end_ordinal);
+
+    const fs::path base_ledger = tmp.path / "default-oe.sqlite3";
+    auto base_cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path,
+                                       base_ledger, "bars", spec, config_path);
+    base_cmd.push_back("--order-events");
+    const auto base_res = run_process(base_cmd, tmp.path);
+    require(base_res.exit_code == 0,
+            spec.name + " default retention --order-events failed: " + base_res.stderr_text);
+    const auto base_journal =
+        read_and_validate_order_events_journal(runner_bin, base_ledger, tmp.path, spec, true);
+    assert_order_events_match_replays(
+        spec.name + " default-retention", base_journal, batch, stream,
+        read_live_report(runner_bin, base_ledger, tmp.path, spec.name + " default"));
+
+    for (const std::string& retention : {"window", "commands", "full"}) {
+        const fs::path ledger = tmp.path / ("ret-oe-" + retention + ".sqlite3");
+        const fs::path trade_text = tmp.path / ("ret-oe-" + retention + "-trades.jsonl");
+        auto cmd = build_live_run_cmd(runner_bin, library_path, warmup_path, feed_path, ledger,
+                                      "bars", spec, config_path);
+        const std::string report_flag =
+            (retention == "commands") ? "--report-jsonl=delta" : "--report-jsonl=full";
+        cmd.insert(cmd.end(), {"--order-events", "--native-event-retention", retention, report_flag,
+                               "--trade-text", trade_text.string()});
+        const auto res = run_process(cmd, tmp.path);
+        require(res.exit_code == 0,
+                spec.name + " retention=" + retention + " --order-events failed: " +
+                    res.stderr_text);
+        require(res.stderr_text.find("is not applied") == std::string::npos,
+                spec.name + " --native-event-retention " + retention + " was not applied");
+        const auto out_lines = split_lines(res.stdout_text);
+        const auto sum = parse_json(out_lines.back());
+        const std::string run_id = sum.at("deployment").text() + ":" + std::to_string(feed_count);
+        verify_trade_text_matches_replays(lib, spec, trade_text, run_id);
+        const auto journal =
+            read_and_validate_order_events_journal(runner_bin, ledger, tmp.path, spec, true);
+        require(journal.raw_actions_stdout == base_journal.raw_actions_stdout,
+                spec.name + " retention=" + retention + " altered --order-events journal bytes");
+        assert_order_events_match_replays(
+            spec.name + " retention=" + retention, journal, batch, stream,
+            read_live_report(runner_bin, ledger, tmp.path, spec.name + " " + retention));
+    }
+
+    {
+        const fs::path ledger = tmp.path / "window-delta-v2-oe.sqlite3";
+        const fs::path trade_text = tmp.path / "window-delta-v2-oe-trades.jsonl";
+        auto cmd = build_live_run_cmd_with_source(
+            runner_bin, library_path, warmup_path, "--feed", "-", ledger, "bars", spec,
+            config_path);
+        cmd.insert(cmd.end(), {"--order-events", "--native-event-retention", "window",
+                               "--report-jsonl=delta-v2", "--ratio-interval",
+                               std::to_string(kRatioInterval), "--trade-text",
+                               trade_text.string()});
+        const auto res = run_process(cmd, tmp.path, {}, feed_text);
+        require(res.exit_code == 0,
+                spec.name + " window+delta-v2 --order-events failed: " + res.stderr_text);
+        const auto out_lines = split_lines(res.stdout_text);
+        const auto sum = parse_json(out_lines.back());
+        const std::string run_id = sum.at("deployment").text() + ":" + std::to_string(feed_count);
+        verify_trade_text_matches_replays(lib, spec, trade_text, run_id);
+        const auto journal =
+            read_and_validate_order_events_journal(runner_bin, ledger, tmp.path, spec, true);
+        assert_order_events_match_replays(
+            spec.name + " window+delta-v2+ratio7", journal, batch, stream,
+            read_live_report(runner_bin, ledger, tmp.path, spec.name + " window-delta-v2"));
+    }
+
+    std::cout << "PASS " << spec.name << " order_events=" << stream.order_events.size()
+              << " retention=default|window|commands|full [" << kArrayReplayStepNote << "]\n";
+}
+
+void run_bars_1m_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    {
+        CaseSpec utc;
+        utc.name = "bars-1m-utc-24x7-order-events";
+        utc.input_tf = "1";
+        utc.script_tf = "1";
+        utc.timezone = "UTC";
+        utc.chart_timezone = "UTC";
+        utc.session = "24x7";
+        utc.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        utc.split = 25;
+        verify_bars_order_events_case(runner, library, lib, utc);
+    }
+    {
+        CaseSpec ny;
+        ny.name = "bars-1m-ny-rth-order-events";
+        ny.input_tf = "1";
+        ny.script_tf = "1";
+        ny.timezone = "America/New_York";
+        ny.chart_timezone = "America/New_York";
+        ny.session = "0930-1600:23456";
+        ny.bars = make_contiguous_1m_bars(INT64_C(1736190000000), 96);
+        ny.split = 24;
+        verify_bars_order_events_case(runner, library, lib, ny);
+    }
+}
+
+void run_bars_chart_tf_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    {
+        CaseSpec tf5;
+        tf5.name = "bars-chart-tf-5m-utc-order-events";
+        tf5.input_tf = "5";
+        tf5.script_tf = "5";
+        tf5.bars = make_calendar_bars("5", "UTC", "24x7", INT64_C(1735689600000), 108);
+        tf5.split = 23;
+        verify_bars_order_events_case(runner, library, lib, tf5);
+    }
+    {
+        CaseSpec tf15;
+        tf15.name = "bars-chart-tf-15m-ny-dst-order-events";
+        tf15.input_tf = "15";
+        tf15.script_tf = "15";
+        tf15.timezone = "America/New_York";
+        tf15.chart_timezone = "America/New_York";
+        tf15.session = "0930-1600:23456";
+        tf15.bars = make_calendar_bars("15", "America/New_York", "0930-1600:23456",
+                                       INT64_C(1741357800000), 96);
+        tf15.split = 23;
+        tf15.omit_input_tf = true;
+        verify_bars_order_events_case(runner, library, lib, tf15);
+    }
+    {
+        CaseSpec daily;
+        daily.name = "bars-chart-tf-1D-ny-dst-order-events";
+        daily.input_tf = "1D";
+        daily.script_tf = "1D";
+        daily.timezone = "America/New_York";
+        daily.chart_timezone = "America/New_York";
+        daily.session = "0930-1600:23456";
+        daily.bars = make_calendar_bars("1D", "America/New_York", "0930-1600:23456",
+                                        INT64_C(1741012200000), 60);
+        daily.split = 17;
+        verify_bars_order_events_case(runner, library, lib, daily);
+    }
+    {
+        CaseSpec weekly;
+        weekly.name = "bars-chart-tf-1W-utc-order-events";
+        weekly.input_tf = "1W";
+        weekly.script_tf = "1W";
+        weekly.bars = make_calendar_bars("1W", "UTC", "24x7", INT64_C(1736121600000), 60);
+        weekly.split = 17;
+        verify_bars_order_events_case(runner, library, lib, weekly);
+    }
+}
+
+void run_bars_native_config_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    {
+        CaseSpec m1;
+        m1.name = "bars-native-config-1m-next-eligible-order-events";
+        m1.native = base_native_config("replay-native-1m", "1");
+        m1.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        m1.split = 25;
+        verify_bars_order_events_case(runner, library, lib, m1);
+    }
+    {
+        CaseSpec agg5;
+        agg5.name = "bars-native-config-1m-to-5m-constrained-order-events";
+        agg5.native = base_native_config("replay-native-5m", "5");
+        agg5.native.fee_kind = 0;
+        agg5.native.fee_value = 0.05;
+        agg5.native.quantity_grid = 0.5;
+        agg5.native.max_abs_units = 10.0;
+        agg5.native.initial_margin_fraction = 0.25;
+        agg5.native.max_open_lots = 8;
+        agg5.native.optional_mask = 0xfu;
+        agg5.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 250, 5.0, 1.5);
+        agg5.split = 67;
+        verify_bars_order_events_case(runner, library, lib, agg5);
+    }
+    {
+        CaseSpec aoc;
+        aoc.name = "bars-native-config-1m-after-calculation-order-events";
+        aoc.native = base_native_config("replay-native-aoc", "1");
+        aoc.native.price_tick = 0.01;
+        aoc.native.slippage_ticks = 0;
+        aoc.native.fee_kind = 1;
+        aoc.native.fee_value = 0.5;
+        aoc.native.close_execution = 1;
+        aoc.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        aoc.split = 25;
+        verify_bars_order_events_case(runner, library, lib, aoc);
+    }
+    {
+        CaseSpec ny_rth;
+        ny_rth.name = "bars-native-config-1m-to-5m-ny-rth-order-events";
+        ny_rth.native = base_native_config("replay-native-ny-rth", "5");
+        ny_rth.native.timezone = "America/New_York";
+        ny_rth.native.chart_timezone = "America/New_York";
+        ny_rth.native.session = "0930-1600:23456";
+        ny_rth.bars = make_calendar_bars("1", "America/New_York", "0930-1600:23456",
+                                         INT64_C(1736190000000), 250, 5.0, 1.5);
+        ny_rth.split = 117;
+        verify_bars_order_events_case(runner, library, lib, ny_rth);
+    }
+    {
+        CaseSpec lc;
+        lc.name = "bars-native-config-1m-lifecycle-order-events";
+        lc.native = base_native_config("replay-oe-lifecycle-1m", "1");
+        lc.native.max_abs_units = 5.0;
+        lc.native.optional_mask = 2u;
+        lc.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        lc.split = 25;
+        verify_bars_order_events_case(runner, library, lib, lc, true);
+    }
+}
+
+void run_ticks_pine_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    {
+        CaseSpec utc1;
+        utc1.name = "ticks-pine-1m-utc-24x7-order-events";
+        utc1.input_tf = "1";
+        utc1.script_tf = "1";
+        utc1.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        utc1.split = 25;
+        verify_ticks_order_events_case(runner, library, lib, utc1);
+    }
+    {
+        CaseSpec utc5;
+        utc5.name = "ticks-pine-5m-utc-24x7-order-events";
+        utc5.input_tf = "5";
+        utc5.script_tf = "5";
+        utc5.bars = make_calendar_bars("5", "UTC", "24x7", INT64_C(1735689600000), 88);
+        utc5.split = 23;
+        utc5.omit_input_tf = true;
+        verify_ticks_order_events_case(runner, library, lib, utc5);
+    }
+    {
+        CaseSpec ny5;
+        ny5.name = "ticks-pine-5m-ny-rth-order-events";
+        ny5.input_tf = "5";
+        ny5.script_tf = "5";
+        ny5.timezone = "America/New_York";
+        ny5.chart_timezone = "America/New_York";
+        ny5.session = "0930-1600:23456";
+        ny5.bars = make_calendar_bars("5", "America/New_York", "0930-1600:23456",
+                                      INT64_C(1736190000000), 88);
+        ny5.split = 20;
+        verify_ticks_order_events_case(runner, library, lib, ny5);
+    }
+}
+
+void run_ticks_native_config_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    {
+        CaseSpec m1;
+        m1.name = "ticks-native-config-1m-next-eligible-order-events";
+        m1.native = base_native_config("replay-ticks-1m", "1");
+        m1.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        m1.split = 25;
+        verify_ticks_order_events_case(runner, library, lib, m1);
+    }
+    {
+        CaseSpec agg5;
+        agg5.name = "ticks-native-config-1m-to-5m-constrained-order-events";
+        agg5.native = base_native_config("replay-ticks-5m", "5");
+        agg5.native.fee_kind = 0;
+        agg5.native.fee_value = 0.05;
+        agg5.native.quantity_grid = 0.5;
+        agg5.native.max_abs_units = 10.0;
+        agg5.native.initial_margin_fraction = 0.25;
+        agg5.native.max_open_lots = 8;
+        agg5.native.optional_mask = 0xfu;
+        agg5.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 250, 5.0, 1.5);
+        agg5.split = 67;
+        verify_ticks_order_events_case(runner, library, lib, agg5);
+    }
+    {
+        CaseSpec aoc;
+        aoc.name = "ticks-native-config-1m-after-calculation-order-events";
+        aoc.native = base_native_config("replay-ticks-aoc", "1");
+        aoc.native.price_tick = 0.01;
+        aoc.native.slippage_ticks = 0;
+        aoc.native.fee_kind = 1;
+        aoc.native.fee_value = 0.5;
+        aoc.native.close_execution = 1;
+        aoc.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        aoc.split = 25;
+        verify_ticks_order_events_case(runner, library, lib, aoc);
+    }
+    {
+        CaseSpec ny_rth;
+        ny_rth.name = "ticks-native-config-1m-to-5m-ny-rth-order-events";
+        ny_rth.native = base_native_config("replay-ticks-ny-rth", "5");
+        ny_rth.native.timezone = "America/New_York";
+        ny_rth.native.chart_timezone = "America/New_York";
+        ny_rth.native.session = "0930-1600:23456";
+        ny_rth.bars = make_calendar_bars("1", "America/New_York", "0930-1600:23456",
+                                         INT64_C(1736190000000), 250, 5.0, 1.5);
+        ny_rth.split = 117;
+        verify_ticks_order_events_case(runner, library, lib, ny_rth);
+    }
+}
+
+void run_batch_intake_pine_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    {
+        CaseSpec bars1;
+        bars1.name = "batch-framed-bars-pine-1m-order-events";
+        bars1.input_tf = "1";
+        bars1.script_tf = "1";
+        bars1.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        bars1.split = 25;
+        verify_batch_framed_order_events_case(runner, library, lib, bars1, false, {1, 2, 4, 6, 3});
+    }
+    {
+        CaseSpec ticks5;
+        ticks5.name = "batch-framed-ticks-pine-5m-order-events";
+        ticks5.input_tf = "5";
+        ticks5.script_tf = "5";
+        ticks5.bars = make_calendar_bars("5", "UTC", "24x7", INT64_C(1735689600000), 88);
+        ticks5.split = 23;
+        ticks5.omit_input_tf = true;
+        verify_batch_framed_order_events_case(runner, library, lib, ticks5, true, {1, 3, 5, 9, 13});
+    }
+}
+
+void run_batch_intake_native_config_order_events(const std::string& runner,
+                                                 const std::string& library) {
+    StrategyLib lib(library);
+    verify_batch_framed_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("batch-framed-bars-native-config-order-events",
+                                      "replay-batch-bars-5m"),
+        false, {1, 2, 3, 5, 7});
+    verify_batch_framed_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("batch-framed-ticks-native-config-order-events",
+                                      "replay-batch-ticks-5m"),
+        true, {1, 3, 7, 11, 17});
+}
+
+void run_stop_resume_pine_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    {
+        CaseSpec bars1;
+        bars1.name = "stop-resume-bars-pine-1m-full-order-events";
+        bars1.input_tf = "1";
+        bars1.script_tf = "1";
+        bars1.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        bars1.split = 25;
+        verify_stop_resume_bars_order_events_case(runner, library, lib, bars1, 29, 60, false, 0);
+    }
+    {
+        CaseSpec bars5;
+        bars5.name = "stop-resume-bars-pine-5m-from-input-order-events";
+        bars5.input_tf = "5";
+        bars5.script_tf = "5";
+        bars5.bars = make_calendar_bars("5", "UTC", "24x7", INT64_C(1735689600000), 108);
+        bars5.split = 23;
+        bars5.omit_input_tf = true;
+        verify_stop_resume_bars_order_events_case(runner, library, lib, bars5, 27, 58, true, 12);
+    }
+    {
+        CaseSpec ticks1;
+        ticks1.name = "stop-resume-ticks-pine-1m-from-input-order-events";
+        ticks1.input_tf = "1";
+        ticks1.script_tf = "1";
+        ticks1.bars = make_contiguous_1m_bars(INT64_C(1735689600000), 120);
+        ticks1.split = 25;
+        verify_stop_resume_ticks_order_events_case(runner, library, lib, ticks1, 11);
+    }
+    {
+        CaseSpec batch5;
+        batch5.name = "stop-resume-batch-pine-from-input-order-events";
+        batch5.input_tf = "5";
+        batch5.script_tf = "5";
+        batch5.bars = make_calendar_bars("5", "UTC", "24x7", INT64_C(1735689600000), 88);
+        batch5.split = 23;
+        batch5.omit_input_tf = true;
+        verify_stop_resume_batch_order_events_case(runner, library, lib, batch5, {1, 3, 5, 9, 13});
+    }
+}
+
+void run_stop_resume_native_config_order_events(const std::string& runner,
+                                                const std::string& library) {
+    StrategyLib lib(library);
+    verify_stop_resume_bars_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("stop-resume-bars-native-config-full-order-events",
+                                      "replay-sr-bars-full"),
+        42, 97, false, 0);
+    verify_stop_resume_bars_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("stop-resume-bars-native-config-from-input-order-events",
+                                      "replay-sr-bars-from"),
+        51, 122, true, 16);
+    verify_stop_resume_ticks_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("stop-resume-ticks-native-config-from-input-order-events",
+                                      "replay-sr-ticks-from"),
+        13);
+}
+
+void run_http_polling_pine_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    verify_http_polling_order_events_case(
+        runner, library, lib, make_transport_pine_1m_spec("http-polling-bars-pine-1m-order-events"),
+        false);
+    verify_http_polling_order_events_case(
+        runner, library, lib,
+        make_transport_pine_5m_spec("http-polling-ticks-pine-5m-order-events"), true);
+}
+
+void run_http_polling_native_config_order_events(const std::string& runner,
+                                                 const std::string& library) {
+    StrategyLib lib(library);
+    verify_http_polling_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("http-polling-bars-native-config-order-events",
+                                      "replay-http-bars-5m"),
+        false);
+    verify_http_polling_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("http-polling-ticks-native-config-order-events",
+                                      "replay-http-ticks-5m"),
+        true);
+}
+
+bool run_websocket_pine_order_events(const std::string& runner, const std::string& library) {
+    if (!replay_test::supports_ws_runtime()) {
+        std::cout << "NOT COMPARED [websocket-pine-order-events] "
+                     "libcurl lacks WS protocol support (exit 77)\n";
+        return false;
+    }
+    StrategyLib lib(library);
+    verify_websocket_order_events_case(
+        runner, library, lib,
+        make_transport_pine_1m_spec("websocket-bars-no-subscribe-pine-order-events"), false, false);
+    verify_websocket_order_events_case(
+        runner, library, lib,
+        make_transport_pine_5m_spec("websocket-ticks-subscribe-pine-order-events"), true, true);
+    return true;
+}
+
+bool run_websocket_native_config_order_events(const std::string& runner,
+                                              const std::string& library) {
+    if (!replay_test::supports_ws_runtime()) {
+        std::cout << "NOT COMPARED [websocket-native-config-order-events] "
+                     "libcurl lacks WS protocol support (exit 77)\n";
+        return false;
+    }
+    StrategyLib lib(library);
+    verify_websocket_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("websocket-bars-no-subscribe-native-config-order-events",
+                                      "replay-ws-bars-5m"),
+        false, false);
+    verify_websocket_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("websocket-ticks-subscribe-native-config-order-events",
+                                      "replay-ws-ticks-5m"),
+        true, true);
+    return true;
+}
+
+void run_webhook_pine_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    verify_webhook_single_order_events_case(
+        runner, library, lib, make_transport_pine_1m_spec("webhook-single-pine-1m-order-events"));
+    verify_webhook_routed_order_events_case(
+        runner, library, lib, make_transport_pine_5m_spec("webhook-routed-pine-5m-order-events"));
+}
+
+void run_webhook_native_config_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    verify_webhook_single_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("webhook-single-native-config-order-events",
+                                      "replay-wh-single-5m"));
+    verify_webhook_routed_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("webhook-routed-native-config-order-events",
+                                      "replay-wh-routed-5m"));
+}
+
+void run_service_pine_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    verify_service_lifecycle_order_events_case(
+        runner, library, lib,
+        make_transport_pine_1m_spec("service-lifecycle-pine-1m-order-events", 120));
+    verify_service_budget_order_events_case(
+        runner, library, lib,
+        make_transport_pine_1m_spec("service-budget-pine-1m-order-events", 320));
+}
+
+void run_service_native_config_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    verify_service_lifecycle_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("service-lifecycle-native-config-order-events",
+                                      "replay-svc-life-5m", 250));
+    verify_service_budget_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("service-budget-native-config-order-events",
+                                      "replay-svc-budget-5m", 480));
+}
+
+void run_report_variants_pine_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    verify_report_variants_pine_order_events_case(
+        runner, library, lib,
+        make_transport_pine_1m_spec("report-variants-pine-1m-order-events", 120));
+}
+
+void run_report_variants_native_config_order_events(const std::string& runner,
+                                                    const std::string& library) {
+    StrategyLib lib(library);
+    verify_report_variants_native_order_events_case(
+        runner, library, lib,
+        make_transport_native_5m_spec("report-variants-native-config-5m-order-events",
+                                      "replay-rep-var-5m", 250));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3872,7 +6309,8 @@ int main(int argc, char** argv) {
                      "|stop-resume-pine|stop-resume-native-config|http-polling-pine"
                      "|http-polling-native-config|websocket-pine|websocket-native-config"
                      "|webhook-pine|webhook-native-config|service-pine|service-native-config"
-                     "|report-variants-pine|report-variants-native-config>\n";
+                     "|report-variants-pine|report-variants-native-config"
+                     "|*-order-events>\n";
         return 2;
     }
     try {
@@ -3903,6 +6341,42 @@ int main(int argc, char** argv) {
         else if (mode == "report-variants-pine") run_report_variants_pine(runner, library);
         else if (mode == "report-variants-native-config")
             run_report_variants_native_config(runner, library);
+        else if (mode == "bars-1m-order-events") run_bars_1m_order_events(runner, library);
+        else if (mode == "bars-chart-tf-order-events")
+            run_bars_chart_tf_order_events(runner, library);
+        else if (mode == "bars-native-config-order-events")
+            run_bars_native_config_order_events(runner, library);
+        else if (mode == "ticks-pine-order-events") run_ticks_pine_order_events(runner, library);
+        else if (mode == "ticks-native-config-order-events")
+            run_ticks_native_config_order_events(runner, library);
+        else if (mode == "batch-intake-pine-order-events")
+            run_batch_intake_pine_order_events(runner, library);
+        else if (mode == "batch-intake-native-config-order-events")
+            run_batch_intake_native_config_order_events(runner, library);
+        else if (mode == "stop-resume-pine-order-events")
+            run_stop_resume_pine_order_events(runner, library);
+        else if (mode == "stop-resume-native-config-order-events")
+            run_stop_resume_native_config_order_events(runner, library);
+        else if (mode == "http-polling-pine-order-events")
+            run_http_polling_pine_order_events(runner, library);
+        else if (mode == "http-polling-native-config-order-events")
+            run_http_polling_native_config_order_events(runner, library);
+        else if (mode == "websocket-pine-order-events")
+            return run_websocket_pine_order_events(runner, library) ? 0 : 77;
+        else if (mode == "websocket-native-config-order-events")
+            return run_websocket_native_config_order_events(runner, library) ? 0 : 77;
+        else if (mode == "webhook-pine-order-events")
+            run_webhook_pine_order_events(runner, library);
+        else if (mode == "webhook-native-config-order-events")
+            run_webhook_native_config_order_events(runner, library);
+        else if (mode == "service-pine-order-events")
+            run_service_pine_order_events(runner, library);
+        else if (mode == "service-native-config-order-events")
+            run_service_native_config_order_events(runner, library);
+        else if (mode == "report-variants-pine-order-events")
+            run_report_variants_pine_order_events(runner, library);
+        else if (mode == "report-variants-native-config-order-events")
+            run_report_variants_native_config_order_events(runner, library);
         else throw std::runtime_error("unknown mode: " + mode);
         return 0;
     } catch (const std::exception& error) {
