@@ -52,6 +52,7 @@ enum class Shape {
     PercentOfEquitySizing,
     PoeDefaultExplicitFixedEntry,
     RestedLimitTurn,
+    ReopenWithPendingRelativeExit,
 };
 
 enum class Schedule {
@@ -155,7 +156,9 @@ public:
                     strategy_exit(tag + "-base-x", tag + "-base",
                                   lot_long ? 250.0 : 150.0, lot_long ? 150.0 : 250.0);
                 }
-            } else if (i == 1 && !placed_extra_ && c_.shape != Shape::FlattenedAndReopenedNewCycle) {
+            } else if (i == 1 && !placed_extra_
+                       && c_.shape != Shape::FlattenedAndReopenedNewCycle
+                       && c_.shape != Shape::ReopenWithPendingRelativeExit) {
                 placed_extra_ = true;
                 if (c_.shape == Shape::SecondLotByOrder
                     || c_.shape == Shape::SecondLotByOrderDefaultQty
@@ -175,6 +178,12 @@ public:
                     strategy_close(tag + "-base");
                     strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, 1.0);
                     strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                } else if (c_.shape == Shape::ReopenWithPendingRelativeExit) {
+                    strategy_close(tag + "-base");
+                    strategy_entry(tag + "-reopen", lot_long, kNaN, kNaN, 1.0);
+                    strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
+                    strategy_exit(tag + "-px", tag + "-turn", kNaN, kNaN, kNaN, kNaN, kNaN,
+                                  100.0, {}, kNaN, {}, 100.0, 100.0);
                 } else if (c_.shape == Shape::ExplicitQtyPartialClose) {
                     strategy_close(tag + "-base", "", 1.0);
                     strategy_entry(tag + "-turn", opp_long, kNaN, kNaN, 1.0);
@@ -396,6 +405,11 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {first, "__close__", c.lot_is_long, lot_qty},
             {tag + "-reopen", turn, c.lot_is_long, lot_qty},
         };
+    case Shape::ReopenWithPendingRelativeExit:
+        return {
+            {first, "__close__" + first, c.lot_is_long, lot_qty},
+            {tag + "-reopen", turn, c.lot_is_long, lot_qty},
+        };
     case Shape::PercentOfEquitySizing:
         return {
             {first, "__close__" + first, c.lot_is_long, 4.0},
@@ -449,6 +463,7 @@ int run_case(const Case& c) {
                ? 1.0
                : (is_same_bar_pair(c.schedule) ? 2.0 : 1.0));
     const double held_lots = (c.shape == Shape::FlattenedAndReopenedNewCycle
+                              || c.shape == Shape::ReopenWithPendingRelativeExit
                               || c.shape == Shape::CloseAllReopen
                               || c.shape == Shape::PercentPartialClose
                               || c.shape == Shape::SingleLotExplicitQtyWithAdd)
@@ -630,6 +645,9 @@ int main() {
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, true, -1.0},
         {"sc-poe-default-fixed-entry-m", "poe-default-explicit-fixed-entry-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, false, 1.0},
+        // SCOPE (not read on TradingView): one held lot, a same-bar same-side reopen and a relative exit waiting on the turn keep the current result
+        {"nr-reopen-rel-exit", "pooc-reopen-pending-relative-exit-not-read-keeps-main",
+         Schedule::PoocStaggered, Shape::ReopenWithPendingRelativeExit, false, 0.0},
     };
     int status = 0;
     for (const auto& c : cases) {
