@@ -80,8 +80,10 @@ static_assert(sizeof(Host) == 109840, "PineStrategyHost size changed; measure an
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 9u,
-              "BacktestEngine::security_eval_ambient (a vtable slot) requires layout stamp 9");
+// expectation corrected: 9 -> 11 (10 was an unmerged stamp and is retired), because
+// the merged members moved the engine layout; its pins are measured for 11.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 11u,
+              "the merged engine layout requires layout stamp 11");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
