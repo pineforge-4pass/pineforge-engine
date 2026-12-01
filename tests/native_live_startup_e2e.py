@@ -150,7 +150,7 @@ def old_layout_refusal_proof(probe, declared=2):
     # creates no ledger. Modules that omit the stamp or declare 0 are admitted
     # on the public report path (opaque_report_proof covers that case). The
     # control module declares 2 by default; the prior-release control declares
-    # 4, the stamp a module built against 1.13.x headers carries; the stamp-6
+    # 5, the stamp a module built against 1.14.x headers carries; the stamp-6
     # control declares 6, the stamp prior to layout version 7.
     assert module_layout(probe, stub) == {'has_stamp': True, 'version': declared}, (
         'the old-layout control module must export the stamp it is built to declare')
