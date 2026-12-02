@@ -938,7 +938,8 @@ class RiskBoundaryStrat final : public RiskHost {
 public:
     RiskBoundaryStrat(bool is_long, const char* session, const char* chart_timezone,
                       bool process_orders_on_close = true,
-                      double commission_per_order = 0.0)
+                      double commission_per_order = 0.0,
+                      const char* exchange_timezone = "America/New_York")
         : is_long_(is_long) {
         source::PineStrategyConfig cfg{};
         cfg.process_orders_on_close = process_orders_on_close;
@@ -949,7 +950,7 @@ public:
         configure_pine_strategy(cfg);
         set_margin_call_enabled(false);
         set_syminfo_session(session);
-        set_syminfo_timezone("America/New_York");
+        set_syminfo_timezone(exchange_timezone);
         set_chart_timezone(chart_timezone);
     }
 
@@ -1115,11 +1116,51 @@ void test_pine_max_cons_loss_days_counts_adjacent_timed_sessions() {
     }
 }
 
-void test_intraday_loss_block_follows_chart_day_for_continuous_session() {
-    std::printf("test_intraday_loss_block_follows_chart_day_for_continuous_session\n");
-    // The 14:00 UTC attempt is still on the loss day in UTC+8.
-    // The 16:00 UTC entry is at midnight on that chart.
-    check_intraday_loss_boundary("24x7", "UTC+8", 12, 14, 16);
+// expectation corrected (was the chart's midnight, now the exchange's UTC day),
+// because TradingView measured a 24x7 market's cap day in UTC
+void test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session() {
+    std::printf("test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session\n");
+    constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
+    for (bool is_long : {true, false}) {
+        const Bar bars[] = {
+            flat_risk_bar(0, 100.0),
+            flat_risk_bar(1, 100.0),
+            flat_risk_bar(2, 100.0),
+            flat_risk_bar(16, 100.0),  // Midnight on the UTC+8 chart.
+            bar(kT0_UTC + 17 * kHour_ms, 100.0, 101.0, 99.0, 100.0),  // A range after the fill.
+            flat_risk_bar(24, 100.0),  // The next UTC day starts here.
+            flat_risk_bar(25, 100.0),
+            flat_risk_bar(26, is_long ? 110.0 : 90.0),
+        };
+        RiskBoundaryStrat s(is_long, "24x7", "UTC+8", false, 3.0, "UTC");
+        s.set_pine_risk_max_intraday_loss(5.0, false);
+        s.entries = {{0, 1, "first"}, {3, 4, "capped"}, {5, 6, "next"}};
+        s.run(bars, 8, "60", "60");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position(), 0.0));
+        const int count = s.trade_count();
+        CHECK(count == 3);
+        if (count != 3) {
+            std::printf("NOT COMPARED: expected 3 closed trades, got %d\n", count);
+            continue;
+        }
+
+        const Trade first = s.row(0);
+        CHECK(first.entry_id == "first");
+        CHECK(first.pnl < 0.0);
+        CHECK(first.exit_comment.empty());  // the script's own close
+        CHECK(first.exit_time == bars[2].timestamp);
+        const Trade capped = s.row(1);
+        CHECK(capped.entry_id == "capped");
+        CHECK(capped.entry_time == bars[4].timestamp);
+        CHECK(capped.exit_time == bars[4].timestamp);
+        CHECK(capped.exit_comment == loss_comment);
+        const Trade next = s.row(2);
+        CHECK(next.entry_id == "next");
+        CHECK(next.pnl > 0.0);
+        CHECK(next.entry_time == bars[6].timestamp);
+    }
 }
 
 // ── 7b. #1179: max_position_size cuts an entry to the room left ──────────
@@ -1316,7 +1357,7 @@ int main() {
     test_intraday_loss_block_follows_timed_session();
     test_intraday_loss_capped_entry_follows_timed_session();
     test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
-    test_intraday_loss_block_follows_chart_day_for_continuous_session();
+    test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session();
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
