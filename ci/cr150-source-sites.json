@@ -35498,7 +35498,7 @@
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
     "if ( ! same_bar_market_candidate && config_ . pyramiding > 0 && current ! = 0 . 0 && ( ( current > 0 . 0 ) = = is_long ) && ! ( priced && config_ . process_orders_on_close && ! coof_recalc_active_ ) ) #1",
-    "if ( ! ( config_ . process_orders_on_close && close_precedes_entry ) && ! named_close_flattens_same_side && accepted_in_cycle > = static_cast < std :: size_t > ( config_ . pyramiding ) && ! short_seed_final_candidate && ! paired_all_in_reentry && ! default_gross_over_cap_candidate && ! ( config_ . process_orders_on_close && opposite_opening_pending && ( opposite_opening_in_close_pass || detail :: run_position ( require_host ( ) ) . lot_count < static_cast < std :: size_t > ( config_ . pyramiding ) ) ) ) #1",
+    "if ( ! ( config_ . process_orders_on_close && close_precedes_entry ) && accepted_in_cycle > = static_cast < std :: size_t > ( config_ . pyramiding ) && ! short_seed_final_candidate && ! paired_all_in_reentry && ! default_gross_over_cap_candidate && ! ( config_ . process_orders_on_close && opposite_opening_pending && ( opposite_opening_in_close_pass || detail :: run_position ( require_host ( ) ) . lot_count < static_cast < std :: size_t > ( config_ . pyramiding ) ) ) ) #1",
     "if ( priced ) #1",
     "if ( prior ! = live_by_source_key_ . end ( ) ) #1"
    ],
@@ -35909,7 +35909,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( same_bar_market_candidate && ! opens_after_flatten && ! ( named_close_flattens_same_side && preceding_close_all . incarnation ! = 0 ) ) #1",
+    "if ( same_bar_market_candidate && ! opens_after_flatten ) #1",
     "if ( ! ( over_cap && ! opposite_market_pending ) && finite_positive ( own_units ) ) #1",
     "if ( finite_positive ( transaction ) ) #1",
     "if ( existing = = pending_same_bar_commands_ . end ( ) ) #1"
