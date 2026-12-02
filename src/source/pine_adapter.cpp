@@ -13346,6 +13346,18 @@ bool source_market_entry(const PlacementSnapshot& row) noexcept {
     return row.family == PineOrderFamily::Entry
         && !price_present(row.exit_levels.limit) && !price_present(row.exit_levels.stop);
 }
+
+bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionContext& context,
+                            double closing_units) {
+    return context.coordinate.path_phase == NativePathPhase::Open && context.sub_index == 0
+        && row.placement_script_open_ms < context.script_bar_open_ms
+        && row.opening && source_market_entry(row) && row.reverse_to
+        && row.projection_position_side == static_cast<std::int32_t>(
+               row.is_long ? PositionSide::SHORT : PositionSide::LONG)
+        && row.projection_tv_carry_qty == closing_units
+        && !row.projection_after_close && !row.close_first_entry && !row.replaced_opening
+        && !row.has_full_entry_bracket && row.oca_name.empty() && !row.birth.from_fill();
+}
 } // namespace
 
 // Same ancestry and sealed-row fallback as the whole-position percentage
@@ -24779,6 +24791,65 @@ bool PineExecutionAdapter::declined_reversal_at_open(const Bar& bar) const {
     return false;
 }
 
+// Resolve the lone market entry on the untouched book. Only an opening leg
+// that passes its own fill admission can replace the book at this print.
+bool PineExecutionAdapter::plain_reversal_admitted_at_open(
+        native_order::RequestHandle handle, const Bar& bar, const NativeDecisionContext& context) const {
+    const auto& core = detail::run_consumer(require_host()).request_core();
+    const auto* live = core.find_live(handle);
+    if (!live || !std::holds_alternative<native_order::Market>(live->request().trigger)
+        || !std::holds_alternative<native_order::Independent>(live->request().owner)
+        || !std::holds_alternative<native_order::ImmediateRemaining>(live->request().capacity))
+        return false;
+    NativeExecutionTermsFacts facts{};
+    facts.target = handle;
+    facts.definition = live->definition;
+    facts.cursor.point = context.coordinate;
+    facts.driver_class = context.coordinate.provenance == NativePriceProvenance::CarriedOpen
+        ? native_order::DriverEligibilityClass::CarriedOpen
+        : native_order::DriverEligibilityClass::ConfirmedOpen;
+    facts.trigger_state = live->trigger_state;
+    facts.allowance = live->allowance;
+    facts.remaining = live->remaining;
+    if (std::holds_alternative<native_order::Sized>(facts.definition->request.intent)) {
+        if (!live->sizing_units) return false;
+        facts.remaining = native_order::RemainingUnits{*live->sizing_units};
+    }
+    facts.scope = execution::Book{};
+    facts.position = detail::run_position(require_host());
+    facts.opposite_book_units = facts.scope_exposure_units = std::abs(facts.position.signed_units);
+    facts.is_buy = facts.position.signed_units < 0.0;
+    facts.raw_price = bar.open;
+    facts.default_resolved_price = source_bar_fill_price(bar.open, staged_.syminfo.mintick,
+                                                        config_.slippage, facts.is_buy);
+    facts.fx_effective_time_ms = context.coordinate.effective_time_ms;
+    facts.active_fx = active_staged_fx(facts.fx_effective_time_ms);
+    const auto terms = resolve_terms(facts);
+    const auto* target = std::get_if<native_order::ReverseTo>(&facts.definition->request.intent);
+    if (!target && (terms.shape != native_order::OpeningShape::ReverseTo
+                    || !terms.units || !finite_positive(*terms.units)))
+        return false;
+    const execution::ReverseTo reversal{target ? target->signed_units
+                                              : (facts.is_buy ? *terms.units : -*terms.units)};
+    const auto* pine = pine_view_of(&require_host());
+    if (!pine) return false;
+    NativePrecommitView view{};
+    view.target = handle;
+    view.definition = facts.definition;
+    view.cursor = facts.cursor;
+    view.plan = reversal;
+    view.scope = facts.scope;
+    view.raw_price = bar.open;
+    view.resolved_price = terms.resolved_price;
+    view.inspected_closed_units = facts.opposite_book_units;
+    view.inspected_opened_units = std::abs(reversal.signed_units);
+    view.account = pine->project_native_reversal_v1(reversal, execution::Fill{
+        terms.resolved_price, view.definition->request.label, view.definition->request.comment,
+        handle.incarnation});
+    return view.account.status == execution::Status::Applied && view.account.would_open
+        && validate_precommit(view) == NativePrecommitVerdict::AdmitWithHostMargin;
+}
+
 void PineExecutionAdapter::defer_declined_reversal_exits_at_adverse(
         const Bar& bar, const NativeDecisionContext&, bool margin_scheduled) {
     const auto position = detail::run_position(require_host());
@@ -26784,6 +26855,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                                               : 0.0;
         bool opposite_entry_waits = false;
         bool whole_market_close_waits = false;
+        bool plain_reversal_waits = false;
         // Read only by protective_exit, which the point order gates.
         const bool opposite_entry_pending = point_order && any_live_row(live_handles_, placement_,
             [&](const PlacementSnapshot& row) {
@@ -26807,6 +26879,10 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 && pending.is_long != held_long_at_open
                 && !(point_order && pending.close_first_entry)) {
                 opposite_entry_waits = true;
+                // A point value of 1 keeps the earlier order until it is measured.
+                plain_reversal_waits = point_order && live_handles_.size() == 1
+                    && std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12
+                    && plain_reversal_at_open(pending, context, held_at_open);
             }
             const bool market_close = pending.family == PineOrderFamily::Close
                 || pending.family == PineOrderFamily::CloseAll;
@@ -26940,7 +27016,12 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         // open); when the remainder is still short the call at the open comes
         // first, as before, which no tape decides yet.
         bool open_exit_fills_first = false;
+        bool reversal_fills_first = false;
         if (!(close_margined_units > 0.0)) {
+            reversal_fills_first = plain_reversal_waits && !close_call_queued
+                && last_margin_call_script_bar_ != context.script_bar_open_ms
+                && plain_reversal_admitted_at_open(live_handles_.front(), bar, context);
+            if (reversal_fills_first) whole_market_close_waits = true;
             if (protective_whole_waits && !opposite_entry_waits) whole_market_close_waits = true;
             if (PF_RARE(protective_partial_closing > internal::kQtyEpsilon
                         && !whole_market_close_waits)) {
@@ -26995,8 +27076,9 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         // an unprotected position can take a second slice at the adverse
         // extreme on the same bar.
         // Quiet: only a live opening reversal entry can be declined.
-        const bool declined_reversal = !skip_quiet(QuietHook::DeclinedReversalAtOpen,
-                !any_live_row(live_handles_, placement_, opening_reversal_entry))
+        const bool declined_reversal = !reversal_fills_first
+            && !skip_quiet(QuietHook::DeclinedReversalAtOpen,
+                           !any_live_row(live_handles_, placement_, opening_reversal_entry))
             && declined_reversal_at_open(bar);
         // A vetoed deficit pending at the open is checked at the bar's first
         // path point before an exit touched on the way (pending_veto_point_first).
@@ -28798,6 +28880,8 @@ void PineExecutionAdapter::run_opening_checkpoint(
 
 void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent& event,
                                       const NativeDecisionContext& context) {
+    const bool sole_reversing_fill = event.closed_units > 0.0 && event.opened_units != 0.0
+        && live_handles_.size() == 1 && live_handles_.front() == event.handle();
     retired_row_scratch_.roster_pass_due = true;
     fold_source_money();
     // Nested reissues see new rows now, before the live maps' ordinary debit.
@@ -30686,12 +30770,29 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && position_open_script_bar_ == context.script_bar_open_ms
                 && slipped_long_unit_shortfall(nearest_tick(policy_script_bar_.close,
                                                        staged_.syminfo.mintick));
+            const bool non_unit_long = long_full_margin && !sibling_book
+                && std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12;
+            // No measurement covers a long opened from flat; it keeps the earlier exclusion.
+            const auto reversal_shortfall = [&] {
+                if (!sole_reversing_fill
+                    || !std::holds_alternative<native_order::Market>(event.request().trigger)
+                    || !plain_reversal_at_open(*placement_snapshot, context, event.closed_units)
+                    || !detail::margin_rule_switches().point_fills_before_margin || !pinned_lot_grid()
+                    || !staged_.account_fx_effective_from_ms.empty()
+                    || last_margin_call_script_bar_ == context.script_bar_open_ms)
+                    return false;
+                const auto money = source_margin_money(event.resolved_price, context.sub_bar_open_ms);
+                // Implementation tolerance for floating-point rounding of the unrounded requirement
+                // and equity. It is not a measured value; a deficit above it is a real shortfall.
+                const double roundoff = 8.0 * std::numeric_limits<double>::epsilon()
+                    * std::max(money.exact_required, std::abs(money.equity));
+                return money.valid && money.exact_required - money.equity > roundoff;
+            };
             const bool opening_check_due = !zero_fee_true_flat_default && !called_at_next_open
                 && !priced_opening_waypoint && !slipped_long_called_at_next_open
                 && !sibling_fill_follows && !add_fill_follows && !pooc_add_book
                 && !flat_dual_stop_member && !prearmed_entry_bar_margin
-                && !(long_full_margin && !sibling_book
-                     && std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12);
+                && (!non_unit_long || reversal_shortfall());
             if (opening_check_due && !short_preempted_by_priced_exit
                 && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                  event.resolved_price)) {
