@@ -820,10 +820,10 @@ int row_host_refuses_a_table_off_its_finest_grid() {
                   refused && named ? 0 : 1);
 }
 
-// l1: the stream engine layout stamp is pinned at 11u across the header,
-// runtime export and measured pin table (expectation corrected: 10u -> 11u).
+// l1: the stream engine layout stamp is pinned at 12u across the header,
+// runtime export and measured pin table (expectation corrected: 11u -> 12u).
 int row_layout_stamp_matches_pinned_table() {
-    constexpr std::uint32_t kExpectedStamp = 11u;
+    constexpr std::uint32_t kExpectedStamp = 12u;
     const std::uint32_t header_stamp = PF_STREAM_ENGINE_LAYOUT_VERSION;
     const std::uint32_t runtime_stamp = strategy_stream_engine_layout_version();
     std::uint32_t pin_stamp = 0u;
