@@ -7325,9 +7325,9 @@ void NativeExecutionConsumer::match_path(
         return false;
     };
 
-    // #1223: the price rule for a stop or limit already marketable at birth
-    // is provisional. Include the next eligible leg's start: the first-touch
-    // search then returns its quote at t=0 on the later driver. A birth or
+    // #1223: a stop or limit already marketable when placed fills at the
+    // placement quote, the next eligible leg's start, at t=0 on the later
+    // driver (measured on TradingView with owned scripts). A birth or
     // after-print arm during matching cannot inherit the consumed print.
     auto include_priced_search_start = [&](const native_order::LiveRequest& live) {
         return !born_on_remaining_path(live) && !armed_after_print_here(live);
