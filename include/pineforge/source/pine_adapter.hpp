@@ -2479,6 +2479,7 @@ private:
                                  native_order::ExecutionTerms& result, bool& admitted) const;
     bool unified_fill_admits(const PlacementSnapshot&, double units, double quote) const;
     void record_close_first(bool whole_position);
+    bool close_after_long_markets(double held, const char* label, const std::string& comment);
     void credit_pyramiding_record(const SourceId& id, std::uint64_t incarnation, double units);
     void book_pyramiding_records(const SourceId& id, std::uint64_t armed_for, double units);
     std::optional<std::size_t> open_ledger_records() const;
@@ -2827,6 +2828,10 @@ private:
     static bool same_projected_order(const PlacementSnapshot& left,
                                      const PlacementSnapshot& right) noexcept;
     void apply_open_market_admission(const NativeDecisionContext&);
+    void order_open_markets(const Bar&, const NativeDecisionContext&);
+    bool named_flip_leg(const PlacementSnapshot&) const;
+    const PlacementSnapshot* return_market_for(const SourceId&, std::int32_t side) const;
+    bool bracket_follows_return(const PlacementSnapshot&) const;
     void defer_open_marketable_sells(const Bar& bar);
     void admit_deferred_open_marketable_sells();
     void rearm_throttled_reopens();
