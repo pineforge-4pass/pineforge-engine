@@ -1033,7 +1033,7 @@ buckets. Full final-state release notes: [v0.5.0 release](https://github.com/pin
 
 ### Engine bug filed during sprint
 
-- **GitHub Issue [#16](https://github.com/pineforge-4pass/pineforge-engine/issues/16):** `max_intraday_filled_orders` cap-day boundary uses `chart_timezone` instead of exchange `syminfo.timezone`. Workaround shipped: validator `engine_chart_timezone` override key (per-probe). The issue was closed on 2026-05-24.
+- **GitHub Issue [#16](https://github.com/pineforge-4pass/pineforge-engine/issues/16):** `max_intraday_filled_orders` used `chart_timezone` instead of the exchange's `syminfo.timezone`. The validator shipped a per-probe `engine_chart_timezone` override, and the issue was closed on 2026-05-24. Continuous or unset sessions now roll the cap at midnight in the exchange time zone.
 
 ### Validator workflow improvements (the maintainers' private validator)
 

@@ -102,9 +102,9 @@ No strategy name, winning-probe selector or alternate unused reducer is used.
 Positive limit activates quota enforcement. Existing shortcut guards that
 required exactly zero still distinguish a negative disabled limit from zero.
 Changing a limit does not renew quota; placement/admission on a new active
-risk day does. Explicit timed sessions use the existing unmerged exchange
-session clock; continuous/unconfigured sessions keep the existing chart-date
-fallback, including its omitted year. No other risk clock is changed.
+risk day does. The filled-order cap, intraday loss cap and consecutive-loss
+streak share that day. Timed sessions use the unmerged exchange session
+boundary; continuous or unset sessions roll at midnight in the exchange time zone.
 
 ## Engine intervention and lifetime
 

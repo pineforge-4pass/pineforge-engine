@@ -409,16 +409,18 @@ block is the `PF_NATIVE_SPEC_EXT_RISK` native_c_api.h:754 tail.
 | `strategy.risk.max_position_size()` | `max_abs_units` native_run_spec.hpp:665 | `max_abs_units` pineforge.h:518 | `tests/test_native_run_spec.cpp` | Tests the *resulting* book. TradingView gates the *live* book before the fill, so an entry is refused only once the book already holds the limit — ruled **adapter-policy** in ADR-0001's `max_abs_units` row, with lane N12's measurement (the adapter ends at 4 where the kernel cap ends at 2). |
 | `strategy.risk.max_drawdown()` | `NativeRiskLimits::max_drawdown` native_run_spec.hpp:313 | `risk_max_drawdown` native_c_api.h:2372 | `native_risk_limits_strategy.cpp` | `NativeLossLimit` native_run_spec.hpp:261 is account currency, or a percent of the running peak when `percent` native_run_spec.hpp:263 is set. Blocks openings to the end of the run. |
 | `strategy.risk.max_intraday_loss()` | `NativeRiskLimits::max_intraday_loss` native_run_spec.hpp:314 | `risk_max_intraday_loss` native_c_api.h:2375 | `native_risk_limits_strategy.cpp` | Percent is of the day's opening equity. Blocks to the end of its own day. |
-| `strategy.risk.max_cons_loss_days()` | `NativeRiskLimits::max_consecutive_loss_days` native_run_spec.hpp:315 | `risk_max_consecutive_loss_days` native_c_api.h:2377 | `native_risk_limits_strategy.cpp` | Counts *days* that close with a realized loss; TradingView's streak counts trades. `NativeRiskDay` native_run_spec.hpp:272 chooses the session day or the civil date in the spec timezone. |
+| `strategy.risk.max_cons_loss_days()` | `NativeRiskLimits::max_consecutive_loss_days` native_run_spec.hpp:315 | `risk_max_consecutive_loss_days` native_c_api.h:2377 | `native_risk_limits_strategy.cpp` | Counts *days* that close with a realized loss; the adapter's streak also counts days, settled by each day's net result. `NativeRiskDay` native_run_spec.hpp:272 chooses the session day or the civil date in the spec timezone. |
 | `strategy.risk.max_intraday_filled_orders()` | `NativeRiskLimits::max_fills_per_day` native_run_spec.hpp:316 | `risk_max_fills_per_day` native_c_api.h:2379 | `native_trail_risk_strategy.cpp` | Applied fills counted as they settle, so the fills of one matching point all settle and the limit blocks the next admission. Read the ledger back with `native_risk_state` native_host.hpp:1365. |
 
-The whole block is **native-only by ruling**: no adapter run declares it, and
-lane N12 measured why — TradingView's drawdown latch samples at the close and
-still admits a reversal, its loss-day streak counts trades, its intraday loss
-closes at the path's adverse extreme and withdraws the book, and its fill cap
-charges slots and transfers quota on a chart-day key. The ruling of record is
-ADR-0001's `risk` row and the design record's §3.6.1; the permanent witness
-is `tests/test_adapter_risk_relower.cpp`.
+The whole block is **native-only by ruling**: no adapter run declares it.
+The N12 comparison found that the drawdown latch sampled at the close and
+still admitted a reversal. The intraday loss cap closes at the path's adverse
+extreme and withdraws the book; the fill cap charges slots and transfers quota.
+Both use the same risk day as the loss-day streak, which extends on a net loss
+and resets on a zero or gain. Timed sessions use the unmerged exchange session
+boundary; continuous or unset sessions roll at midnight in the exchange time zone.
+See ADR-0001's `risk` row and the design record's §3.6.1 for the ruling;
+`tests/test_adapter_risk_relower.cpp` compares the two paths.
 
 ## Margin and liquidation {#pine_to_native_map_margin}
 

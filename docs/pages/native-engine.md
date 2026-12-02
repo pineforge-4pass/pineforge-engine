@@ -1677,21 +1677,20 @@ adapter.** The adapter never sets `risk`, for a structural
 reason first: Pine's risk calls are per-bar script statements, so the adapter
 learns a limit on the first script bar, after `configure_native` has fixed
 and digested the spec — a begin-time declaration has nowhere to receive it.
-Measured against the kernel on the same tapes, each rule also differs in
-substance: the drawdown latch samples once per bar at the close and still
-admits a reversal while latched (the kernel measures at the open, the close
-and after each drain, and refuses every opening); the consecutive-loss streak
-settles each chart day's net closed result at the next day's open (the
-kernel settles a day's net result on its spec's risk day); the intraday loss
+The adapter tests drawdown at fills that close units; the kernel measures at
+the open, the close and after each drain. The adapter's consecutive-loss streak
+settles each exchange risk day's net closed result at the next risk day's open. A net
+loss extends the streak; a zero or gain resets it. The intraday loss
 is checked along the bar's path and closes at the adverse extreme, then
 refuses every placement for the day and withdraws the working book (the
 kernel checks at its three points, closes at that point under its own ticket
 and blocks openings only); the filled-orders cap charges slots, transfers
-quota, closes at the fill or the bar's better extreme and keys its day on the
-chart timezone (the kernel counts settled fills, closes at the evaluation
-point and keys on the spec timezone). Every difference is pinned, with the
-adapter's rows harvested before the re-lowering, in
-`tests/test_adapter_risk_relower.cpp`; the rulings and the corpus measurement
+quota and closes at the fill or the bar's better extreme. The cap and both
+loss rules share the unmerged exchange session boundary for timed sessions
+and roll at midnight in the exchange time zone for continuous or unset sessions.
+The kernel counts settled fills, closes at the evaluation point and uses the
+day basis and time zone in its spec. `tests/test_adapter_risk_relower.cpp`
+compares the adapter and kernel outcomes; the rulings and the corpus measurement
 are in `docs/design/native-feature-parity.md` §3.6.
 
 **Native-only by ruling.** That retention is final, and it is
