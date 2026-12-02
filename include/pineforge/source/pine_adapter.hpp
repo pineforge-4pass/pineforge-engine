@@ -2457,7 +2457,8 @@ private:
     // when the execution price is forced.
     bool submit_margin_call_slice(double mark_price, const NativeDecisionContext&,
                                   bool opening_checkpoint = false,
-                                  std::optional<double> resolved_execution_price = std::nullopt);
+                                  std::optional<double> resolved_execution_price = std::nullopt,
+                                  std::optional<double> paid_order_equity = std::nullopt);
     bool submit_margin_call_units(double mark_price, const NativeDecisionContext&,
                                   double units,
                                   bool force_execution_price = true,
@@ -2537,8 +2538,11 @@ private:
     bool priced_exit_precedes_opening(bool short_book, std::uint64_t opening,
                                       const SourceId& opening_id, const NativeDecisionContext&,
                                       const PlacementSnapshot* filled, bool* at_open) const;
+    bool single_contract_entry(const PlacementSnapshot&, const NativeCoordinate&, double closing,
+                               std::optional<std::size_t> prior_trades = std::nullopt) const;
     void run_opening_checkpoint(double fill, bool market, bool sibling_book,
-                                bool adds_book_last, const NativeDecisionContext&);
+                                bool adds_book_last, const NativeDecisionContext&,
+                                std::optional<double> paid_order_equity = std::nullopt);
     double open_print_follow_up_units(double held_before, double equity_before, double entry,
                                       double called, double fill, bool short_book,
                                       std::int64_t sub_bar_open_ms) const;

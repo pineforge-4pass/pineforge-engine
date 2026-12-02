@@ -569,7 +569,7 @@
     "predicate": "Modeled stop-opening/path waypoint, retaining actual path/magnifier qualification",
     "old": "                && !stream_mode_ && !bar_magnifier_;",
     "new": "                && modeled_input() && !bar_magnifier_;",
-    "window": "                && std::holds_alternative<native_order::Stop>(event.request().trigger)\n                && !sibling_book && !placed_add\n                && !config_.process_orders_on_close && !config_.calc_on_order_fills\n                && modeled_input() && !bar_magnifier_;\n            // The 10-significant-digit long residual is same-currency,\n            // pointvalue-one policy.  A non-unit point value does not inherit\n            // an exact-money opening slice merely because the generic"
+    "window": "                && std::holds_alternative<native_order::Stop>(event.request().trigger)\n                && !sibling_book && !placed_add\n                && !config_.process_orders_on_close && !config_.calc_on_order_fills\n                && modeled_input() && !bar_magnifier_;\n            // A commission-free slipped full-margin long filled at its bar's\n            // close is checked at the next open (slipped_long_margin_units).\n            const bool slipped_long_called_at_next_open = config_.process_orders_on_close"
   },
   {
     "file": "src/source/pine_adapter.cpp",
