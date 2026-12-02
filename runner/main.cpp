@@ -130,6 +130,7 @@ struct Config {
     std::vector<std::pair<std::string, std::string>> inputs, overrides, syminfo;
     std::set<std::string> explicit_flags;
     NativeConfigValues native;
+    std::uint32_t native_limit_fill_penetration_ticks = 0;
     std::optional<pineforge::native_calendar::Timeframe> input_clock;
     std::optional<pineforge::native_calendar::SessionCalendar> input_calendar;
     mutable pineforge::native_calendar::SessionDayMemo input_calendar_memo;
@@ -434,9 +435,12 @@ Config args(int argc, char **argv) {
                 throw std::runtime_error("duplicate strategy setting: " + k);
     }
     // These semantics are not supplied by the existing native stream engine.
-    for (const auto &[k, v] : c.overrides)
+    for (const auto &[k, v] : c.overrides) {
         if ((k == "calc_on_every_tick" || k == "calc_on_order_fills") && v != "false" && v != "0")
             throw std::runtime_error("native runner supports close-only strategy calculation");
+        if (k == "backtest_fill_limits_assumption")
+            (void)parse_limit_fill_penetration_assumption(v);
+    }
     auto ledger = fs::weakly_canonical(fs::absolute(c.ledger));
     if (!c.status_file.empty()) {
         const auto status = fs::weakly_canonical(fs::absolute(c.status_file));
@@ -760,6 +764,7 @@ class Strategy {
             spec.max_abs_units = c.native.max_abs_units;
             spec.initial_margin_fraction = c.native.initial_margin_fraction;
             spec.max_open_lots = c.native.max_open_lots;
+            spec.limit_fill_penetration_ticks = c.native_limit_fill_penetration_ticks;
             if (configure_native_(state, &spec) != 0) {
                 const char *e = error(state);
                 throw std::runtime_error(std::string("native configure refused: ") +
@@ -779,7 +784,24 @@ class Strategy {
                 set_input(state, key.c_str(), value.c_str());
             }
         }
+        auto set_metadata = optional_symbol<decltype(&strategy_set_syminfo_metadata)>(
+            "strategy_set_syminfo_metadata");
         for (const auto &[key, value] : c.overrides) {
+            if (key == "backtest_fill_limits_assumption") {
+                const auto penetration = parse_limit_fill_penetration_assumption(value);
+                if (set_override_checked_) {
+                    char message[512]{};
+                    if (set_override_checked_(state, key.c_str(), value.c_str(), message,
+                                              sizeof(message)) != PF_SETTINGS_OK && !set_metadata)
+                        throw std::runtime_error("override '" + key + "' refused: " + message);
+                } else if (!set_metadata) {
+                    set_override(state, key.c_str(), value.c_str());
+                }
+                if (set_metadata)
+                    set_metadata(state, "backtest_fill_limits_assumption",
+                                 static_cast<double>(penetration));
+                continue;
+            }
             if (set_override_checked_) {
                 char message[512]{};
                 if (set_override_checked_(state, key.c_str(), value.c_str(), message,
@@ -830,6 +852,12 @@ class Strategy {
                     symbol<decltype(&strategy_set_syminfo_metadata)>(
                         "strategy_set_syminfo_metadata")(state, key.c_str(), v);
             }
+        }
+    }
+    void apply_limit_fill_penetration(std::uint32_t ticks) {
+        if (auto set_metadata = optional_symbol<decltype(&strategy_set_syminfo_metadata)>(
+                "strategy_set_syminfo_metadata")) {
+            set_metadata(state, "backtest_fill_limits_assumption", static_cast<double>(ticks));
         }
     }
     void begin(const Config &c, const std::vector<pf_bar_t> &warmup) {
@@ -1172,7 +1200,10 @@ int run(Config c) {
     }
     if (!c.native_config.empty()) {
         if (c.input_tf.empty()) c.input_tf = "1";
-        c.native = parse_native_config(read_file(c.native_config, MAX_FRAME));
+        const auto native_text = read_file(c.native_config, MAX_FRAME);
+        c.native = parse_native_config(native_text);
+        c.native_limit_fill_penetration_ticks =
+            parse_native_limit_fill_penetration(parse_json(native_text).at("execution"));
         NativeClockBindings clock{c.input_tf, c.script_tf, c.timezone, c.session,
                                   c.chart_timezone, c.symbol, c.explicit_flags};
         apply_native_config(clock, c.native);
@@ -1249,17 +1280,39 @@ int run(Config c) {
     clock.timezone = c.timezone;
     clock.chart_timezone = c.chart_timezone;
     clock.session = c.session;
+    std::optional<std::uint32_t> override_limit_penetration;
+    for (const auto& [name, value] : c.overrides) {
+        if (name == "backtest_fill_limits_assumption")
+            override_limit_penetration = parse_limit_fill_penetration_assumption(value);
+    }
     if (!capabilities_receipt.empty()) {
         require_close_only_capabilities(capabilities_receipt, confirmed_bar_receipt,
                                        c.mode, c.input_tf, c.script_tf,
                                        !c.native.present && c.session == "24x7" &&
                                        c.timezone == "UTC" && c.chart_timezone == "UTC");
-        for (const auto& [name, value] : c.overrides)
+        const auto declared_limit_penetration =
+            capabilities_limit_fill_penetration(capabilities_receipt);
+        for (const auto& [name, value] : c.overrides) {
             require_close_only_boolean(name, value == "true" || value == "1");
+            if (name == "backtest_fill_limits_assumption")
+                (void)parse_limit_fill_penetration_assumption(value);
+        }
         if (parse_json(capabilities_receipt).at("declarations").at("process_orders_on_close").value == "true") {
             for (const auto& [name, value] : c.overrides) {
                 throw std::runtime_error("close-only stream cannot honour compiled declaration: process_orders_on_close override " + name);
             }
+        }
+        if (!c.native.present && !override_limit_penetration)
+            strategy.apply_limit_fill_penetration(declared_limit_penetration);
+    } else if (!c.native.present) {
+        const auto reported = settings_limit_fill_penetration(settings_receipt);
+        if (reported) {
+            if (!override_limit_penetration)
+                strategy.apply_limit_fill_penetration(*reported);
+        } else if (!override_limit_penetration) {
+            std::cerr << "pineforge-live: notice: compiled strategy cannot report "
+                         "backtest_fill_limits_assumption; taking backtest_fill_limits_assumption as 0\n";
+            strategy.apply_limit_fill_penetration(0u);
         }
     }
     if (chart_delivery(c))
@@ -1268,6 +1321,9 @@ int run(Config c) {
         c.native.present
             ? native_identity(c.native, c.mode, c.name, c.webhook, original, library)
             : identity(legacy_fields(c), original, library);
+    if (c.native.present && c.native_limit_fill_penetration_ticks > 0)
+        deployment = sha256_hex(deployment + ":limit-fill-penetration-ticks-v1:" +
+                                std::to_string(c.native_limit_fill_penetration_ticks));
     deployment = bind_deployment_identity(deployment, settings_receipt, capabilities_receipt,
                                           c.routing.routed, c.routing.file_identity, confirmed_bar_receipt);
     // The opt-in changes immutable report payloads, so replay must use the

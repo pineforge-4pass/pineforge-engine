@@ -104,10 +104,10 @@ classification selects the ordinary fast tier and fails the aggregate.
 also avoids the Doxygen build.
 
 `preflight --tier fast` excludes `verifier-tests`, `kernel-residuals-tests`,
-`unittest-shards-tests`, `run-json-harness-tests` and
-`promote-guard-lookup-tests`. No GitHub job runs
-`--tier slow` any more: the lab's `preflight` step runs every tier, those
-five stages included. A plain local invocation below retains
+`retired-test-sources-tests`, `unittest-shards-tests`, `run-json-harness-tests`
+and `promote-guard-lookup-tests`. No GitHub job runs `--tier slow` any more:
+the lab's `preflight` step runs every tier, those six stages included. A plain
+local invocation below retains
 all stages and its existing event-aware verifier-class selection. `runner-allowlist` independently scans workflow runner labels against the committed mirror in the fast tier's parallel group; `preflight-tests` runs every discovered method across up to eight shards, sized to available CPUs, with separate logs in `build-ci-preflight/preflight-tests-shards/`.
 
 The smoke configures Release, builds `pineforge_pr_smoke` and directly runs
@@ -2209,3 +2209,11 @@ request that removes the corpus job and restores OLD result wiring is admitted.
 A workflow without that job is a valid OLD workflow; these rules cannot tell
 a removal from an old branch. A later, separate change must stop accepting
 corpus OLD once no open branch lacks the job.
+
+## Retired test-source guard
+
+`scripts/check_retired_test_sources.py` is the preflight stage `retired-test-sources`. It runs in the `fast` and default `all` tiers; the `slow` and `github-only` tiers exclude it. Its test module, `scripts/test_check_retired_test_sources.py`, is the stage `retired-test-sources-tests` in the `slow` and default `all` tiers.
+
+The stage evaluates `tests/CMakeLists.txt` and its included `tests/lanes.d/*.cmake` files at the head commit, treating a test file cut from `TEST_SOURCES` as retired only if it stays out of the list and has no registration. Any change in the commit range that adds lines to a retired file fails with exit 1 and names the retired file alongside its registered live twin (a registered `tests/` file whose stem is the retired file's stem followed by `_` and a suffix), or notes that none is registered. Pure line cuts from a retired file, edits to kept behavioral tests, and edits to live twins pass with exit 0.
+
+The range comes from `scripts/check_abi_pin_guard.py`'s `find_range` helper: the pull request or push event payload, else `PINEFORGE_DOC_REVERT_BASE`, else the merge base with `origin/main` or `main`. An unestablishable range, an empty bound range, or a missing or unreadable `tests/CMakeLists.txt` exits 2. Outside a pull request or push event, a `HEAD` already contained in its base prints the same main-tip notice as `abi-pin-guard` and exits 77, which preflight records as skipped.

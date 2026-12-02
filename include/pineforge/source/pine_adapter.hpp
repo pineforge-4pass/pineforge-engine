@@ -2596,8 +2596,8 @@ private:
                                                   bool margin_scheduled);
     bool intraday_loss_breached(double mark_price) const;
     bool submit_intraday_loss_close(double mark_price, const NativeDecisionContext&,
-                                    bool execute_current);
-    void schedule_intraday_loss_path(const Bar&, const NativeDecisionContext&);
+                                    bool execute_current, bool use_limit = false);
+    void schedule_intraday_loss_path(const Bar&, const NativeDecisionContext&); bool cap_first_bar_adverse(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&, bool day_start_bar);
     void update_risk_state(double mark_price);
     bool intraday_loss_orders_blocked() const noexcept;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
@@ -2655,6 +2655,10 @@ private:
     void cancel_bracket_siblings(native_order::RequestHandle, std::uint64_t executed_at = 0);
     void cancel_exit_orders_for_full_close(const SourceId& from_entry);
     void cancel_exit_orders_for_full_close(const detail::ScratchByteSource& from_entry);
+    void cancel_exit_orders_for_full_close(const SourceId& from_entry,
+                                           bool preserve_resting_relative);
+    void cancel_exit_orders_for_full_close(const detail::ScratchByteSource& from_entry,
+                                           bool preserve_resting_relative);
     void retire_in_position_exits_at_flat(bool preserve_pending_parents,
                                           bool dormant_rows_only,
                                           const PlacementSnapshot* paired_close);
@@ -2758,7 +2762,8 @@ private:
     bool core_sizing_price_matches(const PineSizingSnapshot&, bool is_long) const;
     double default_market_sizing_price(double mark, bool is_long) const noexcept;
     native_order::Trigger trigger_for(double limit_price, double stop_price) const;
-    native_order::Group group_for(const std::string&, int, std::int64_t = 0) const;
+    native_order::Group group_for(const std::string&, int, std::int64_t = 0,
+                                  bool exit_family = false) const;
     PineSizingSnapshot sizing_snapshot() const;
     std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;

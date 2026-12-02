@@ -171,6 +171,9 @@ if(PINEFORGE_BUILD_TESTS)
             $<TARGET_FILE:native_live_example> $<TARGET_FILE:native_market_example>
             $<TARGET_FILE:live_contract_absent> $<TARGET_FILE:live_contract_unknown>
             $<TARGET_FILE:live_contract_native_no_export> $<TARGET_FILE:live_contract_native_stub>)
+        add_test(NAME native_live_limit_fill_penetration_e2e COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/test_native_live_limit_fill_penetration.py
+            $<TARGET_FILE:pineforge-live> ${PROJECT_SOURCE_DIR})
     endif()
     # Exercise the real MODULE through its C ABI, without linking a second engine.
     add_executable(test_native_example_batch

@@ -374,7 +374,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(staged_.syminfo.ticker); f.s(staged_.syminfo.tickerid); f.s(staged_.syminfo.currency);
     f.s(staged_.syminfo.basecurrency); f.s(staged_.syminfo.type); f.s(staged_.syminfo.timezone);
     f.s(staged_.syminfo.session); f.s(staged_.syminfo.volumetype); f.s(staged_.syminfo.description);
-    f.d(staged_.syminfo.mintick); f.d(staged_.syminfo.pointvalue); f.d(staged_.syminfo.qty_step);
+    f.d(staged_.syminfo.mintick); f.d(staged_.syminfo.pointvalue); f.d(staged_.syminfo.qty_step); staged_.syminfo.tick_table.hash_into(f);
     f.s(staged_.chart_timezone); f.d(staged_.account_fx);
     f.u(staged_.account_fx_effective_from_ms.size());
     for (const auto timestamp : staged_.account_fx_effective_from_ms) f.i(timestamp);

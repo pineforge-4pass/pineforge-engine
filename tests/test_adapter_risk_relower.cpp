@@ -163,13 +163,12 @@ Tape drawdown_reversal_tape() { return Tape(5).at(1, 94.0).at(2, 94.0).at(3, 94.
 
 // MG11. The consecutive-loss-days streak. Each "trade" is an entry at one
 // bar's close and a close at the next bar's close; the day rolls every 24
-// bars. The adapter counts one losing TRADE per new chart day and resets on
-// any winning trade at that fill; the kernel settles each day's NET realized
-// result when the next day opens.
+// bars. Both the adapter (#1178) and the kernel settle each day's NET
+// realized result when the next chart day opens.
 //
-// CL-a: day 1 loses; day 2 wins then loses; day 3 loses. Adapter: 1, then
-// 0 -> 1, then 2 = the limit, latched at day 3's second trade. Kernel: day 2
-// nets +100 (reset), day 3 nets -100 (streak 1): never blocked.
+// CL-a: day 1 loses (-100); day 2 wins (+200) then loses (-100) for net +100
+// (resets streak to 0); day 3 loses twice (-100, -100) for net -200 (streak
+// 1 < 2): neither adapter nor kernel blocks day 4 (+100).
 class LossDaysOrdered final : public Probe {
 public:
     void on_source_bar(const Bar&) override {
@@ -183,16 +182,16 @@ Tape loss_days_ordered_tape() {
     Tape t(76);
     t.at(1, 99.0);                 // day 1: -100
     t.at(24, 100.0).at(25, 102.0); // day 2: +200
-    t.at(26, 100.0).at(27, 99.0);  //        -100
-    t.at(48, 100.0).at(49, 99.0);  // day 3: -100 -> adapter latches here
-    t.at(50, 100.0).at(51, 99.0);  //        the adapter refuses this entry
-    t.at(72, 100.0).at(73, 101.0); // day 4: +100 if admitted
+    t.at(26, 100.0).at(27, 99.0);  //        -100 (day 2 net +100)
+    t.at(48, 100.0).at(49, 99.0);  // day 3: -100
+    t.at(50, 100.0).at(51, 99.0);  //        -100 (day 3 net -200)
+    t.at(72, 100.0).at(73, 101.0); // day 4: +100 (admitted)
     return t;
 }
 
-// CL-b: the mirror image. Each day loses then wins by less. Adapter: the win
-// resets the count every day, never halted. Kernel: each day nets -50, two
-// days make the streak 2 = the limit at day 3's open: blocked from then on.
+// CL-b: the mirror image. Each day loses (-100) then wins by less (+50) for
+// net -50. Two netted losing days make the streak 2 = the limit at day 3's
+// open, so both the adapter (#1178) and the kernel block day 3's entry.
 class LossDaysNetted final : public Probe {
 public:
     void on_source_bar(const Bar&) override {
@@ -495,7 +494,7 @@ int main() {
             CHECK(kernel.outcome.find("pos=100") != std::string::npos);
         }
     }
-    // MG11 CL-a: per-trade sign, immediate latch.
+    // MG11 CL-a: net-result day count, positive day 2 resets streak.
     {
         auto s = kernel_spec("n12-cl-ordered");
         NativeRiskLimits limits; limits.max_consecutive_loss_days = 2;
@@ -507,9 +506,11 @@ int main() {
         const auto adapter = run_adapter<LossDaysOrdered>(loss_days_ordered_tape());
         verify(kLossDaysOrdered, adapter, kernel);
         if (!dumping) {
-            // The adapter latches at day 3's first loss and books four rows;
-            // the kernel's netted streak never reaches 2 and books all six.
-            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 4);
+            // expectation corrected: 5 -> 6 rows, because the adapter now
+            // settles max_cons_loss_days on each day's net realized result
+            // (#1178): day 2 nets +100 (reset) and day 3 nets -200 (streak 1),
+            // so day 4 is admitted and both adapter and kernel book all six.
+            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 6);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 6);
             CHECK(kernel.refused.empty());
             CHECK(kernel.risk_events == 0);
@@ -527,9 +528,11 @@ int main() {
         const auto adapter = run_adapter<LossDaysNetted>(loss_days_netted_tape());
         verify(kLossDaysNetted, adapter, kernel);
         if (!dumping) {
-            // Every day's win resets the adapter's count: five rows, never
-            // halted. Two netted losing days block the kernel at day 3's open.
-            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 5);
+            // expectation corrected: 5 -> 4 rows, because the adapter now
+            // settles max_cons_loss_days on each day's net realized result
+            // (#1178): two netted -50 days halt both adapter and kernel at
+            // day 3's open, so day 3's entry is refused and both book four.
+            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 4);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 4);
             CHECK(kernel.refused == std::vector<int>{48});
             CHECK(kernel.risk_events == 1);
@@ -638,7 +641,7 @@ int main() {
         const auto adapter = run_adapter<PositionSize>(position_size_tape());
         verify(kPositionSize, adapter, kernel);
         if (!dumping) {
-            CHECK(adapter.find("pos=4") != std::string::npos);
+            CHECK(adapter.find("pos=3") != std::string::npos);
             CHECK(kernel.outcome.find("pos=2") != std::string::npos);
             CHECK(kernel.capped == (std::vector<int>{1, 2}));
         }

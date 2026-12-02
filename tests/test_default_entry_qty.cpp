@@ -54,8 +54,7 @@ public:
         config.default_qty_value = inputs.value;
         config.commission_type = static_cast<int>(inputs.fee_type);
         config.commission_value = inputs.fee;
-        // A hypothetical fill is already a price: do not add slippage or
-        // snap it to mintick as if this query were placing a market order.
+        // A hypothetical fill rounds to mintick without adding slippage.
         config.slippage = 3;
         configure_pine_strategy(config);
         set_syminfo_mintick(0.25);
@@ -102,7 +101,8 @@ public:
                 double budget = inputs_.value;
                 double unit_cost = 1.0;
                 if (inputs_.type != QtyType::FIXED) {
-                    unit_cost = price * inputs_.point_value * fx;
+                    const double rounded = std::floor(price / 0.25 + 0.5) * 0.25;
+                    unit_cost = rounded * inputs_.point_value * fx;
                     if (inputs_.type == QtyType::PERCENT_OF_EQUITY) {
                         budget = inputs_.value / 100.0 * equity;
                         if (inputs_.fee_type == CommissionType::PERCENT) {
@@ -141,7 +141,8 @@ public:
                     const double equity = native_marked_equity(bar.close);
                     const double budget = inputs_.type == QtyType::CASH
                         ? inputs_.value : inputs_.value / 100.0 * equity;
-                    double unit_cost = -price * inputs_.point_value * inputs_.fx;
+                    const double rounded_mag = std::floor(-price / 0.25 + 0.5) * 0.25;
+                    double unit_cost = rounded_mag * inputs_.point_value * inputs_.fx;
                     if (inputs_.type == QtyType::PERCENT_OF_EQUITY
                         && inputs_.fee_type == CommissionType::PERCENT) {
                         unit_cost *= 1.0 + inputs_.fee / 100.0;
@@ -264,6 +265,175 @@ void check_negative_grid_queries() {
     }
 }
 
+class TickRoundingQueryHost final : public PineStrategyHost {
+public:
+    TickRoundingQueryHost(QtyType type, double capital, double value, double price)
+        : capital_(capital), price_(price) {
+        source::PineStrategyConfig config;
+        config.initial_capital = capital;
+        config.default_qty_type = static_cast<int>(type);
+        config.default_qty_value = value;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = 0.0;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1.0);
+        account_currency_fx_ = 1.0;
+        qty_step_ = 0.0001;
+    }
+
+    int calculations = 0;
+    double answer = 0.0;
+
+    void on_source_bar(const Bar& bar) override {
+        ++calculations;
+        assert(native_marked_equity(bar.close) == capital_);
+        const auto hash = broker_state_hash();
+        const auto floor = native_decision_floor();
+        const auto position = physical_position();
+        const int pending = pending_order_count();
+        const int trades = trade_count();
+        const int index = pine_bar_index();
+        const auto events = native_events(0).size();
+        const PineStrategyHost& view = *this;
+        answer = view.default_entry_qty(price_);
+        assert(view.default_entry_qty(price_) == answer);
+        assert(broker_state_hash() == hash);
+        assert(native_decision_floor() == floor);
+        assert(physical_position().signed_units == position.signed_units);
+        assert(physical_position().lot_count == position.lot_count);
+        assert(pending_order_count() == pending);
+        assert(trade_count() == trades);
+        assert(pine_bar_index() == index);
+        assert(native_events(0).size() == events);
+    }
+
+private:
+    double capital_;
+    double price_;
+};
+
+void check_tick_rounding_queries() {
+    // Tick 0.01 and quantity step 0.0001 with budget 10000:
+    // - Cash 10000 and percent_of_equity 25% of 40000 both yield 10000.
+    // - Half-tick 1204.395 rounds to 1204.40 -> 10000 / 1204.40 = 8.302889... -> 8.3028.
+    // - Off-tick 1204.391 rounds to nearest 1204.39 -> 10000 / 1204.39 = 8.302958... -> 8.3029
+    //   (rounding up to 1204.40 would give 8.3028).
+    // - Off-tick 1204.396 rounds up to 1204.40 -> 8.3028 (unrounded, 10000 / 1204.396 = 8.302917... -> 8.3029).
+    // - On-tick 1204.40 stays 1204.40 -> 8.3028.
+    // - Negative -1204.395 rounds its magnitude 1204.395 to 1204.40 -> -8.3028.
+    // - Fixed sizing ignores the price argument.
+    struct Row {
+        const char* name;
+        QtyType type;
+        double capital;
+        double value;
+        double price;
+        double expected;
+    };
+    const Row rows[] = {
+        {"cash_half_tick_1204_395", QtyType::CASH, 100000.0, 10000.0, 1204.395, 8.3028},
+        {"cash_off_tick_not_half_1204_391", QtyType::CASH, 100000.0, 10000.0, 1204.391, 8.3029},
+        {"cash_off_tick_rounds_up_1204_396", QtyType::CASH, 100000.0, 10000.0, 1204.396, 8.3028},
+        {"cash_on_tick_control_1204_40", QtyType::CASH, 100000.0, 10000.0, 1204.40, 8.3028},
+        {"percent_half_tick_1204_395", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.395, 8.3028},
+        {"percent_off_tick_not_half_1204_391", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.391, 8.3029},
+        {"percent_on_tick_control_1204_40", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.40, 8.3028},
+        {"cash_negative_half_tick_neg_1204_395", QtyType::CASH, 100000.0, 10000.0, -1204.395, -8.3028},
+        {"percent_negative_half_tick_neg_1204_395", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, -1204.395, -8.3028},
+        {"fixed_ignores_half_tick_1204_395", QtyType::FIXED, 100000.0, 7.0, 1204.395, 7.0},
+        {"fixed_ignores_off_tick_1204_391", QtyType::FIXED, 100000.0, 7.0, 1204.391, 7.0},
+        {"fixed_ignores_negative_neg_1204_395", QtyType::FIXED, 100000.0, 7.0, -1204.395, 7.0},
+    };
+    const auto feed = bars();
+    for (const auto& row : rows) {
+        TickRoundingQueryHost host(row.type, row.capital, row.value, row.price);
+        host.run(feed.data(), 1);
+        assert(host.last_error().empty());
+        assert(host.calculations == 1);
+        assert(host.trade_count() == 0);
+        assert(host.physical_position().lot_count == 0);
+        assert(row.name != nullptr && std::abs(host.answer - row.expected) < 1e-8
+               && "tick-rounding default_entry_qty mismatch");
+    }
+}
+
+class HalfTickEntryHost final : public PineStrategyHost {
+public:
+    explicit HalfTickEntryHost(bool is_long) : is_long_(is_long) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 100000.0;
+        config.default_qty_type = static_cast<int>(QtyType::CASH);
+        config.default_qty_value = 10000.0;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = 0.0;
+        config.margin_long = 100.0;
+        config.margin_short = 100.0;
+        config.pyramiding = 1;
+        config.slippage = 0;
+        config.process_orders_on_close = true;
+        config.calc_on_order_fills = false;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1.0);
+        account_currency_fx_ = 1.0;
+        qty_step_ = 0.0001;
+    }
+
+    int calculations = 0;
+    double queried_qty = 0.0;
+    double opened_position = 0.0;
+
+    void on_source_bar(const Bar& bar) override {
+        ++calculations;
+        if (pine_bar_index() == 0) {
+            queried_qty = default_entry_qty(bar.close * 0.5);
+            strategy_entry("half_tick", is_long_,
+                           std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::quiet_NaN(),
+                           queried_qty);
+        } else if (pine_bar_index() == 1) {
+            opened_position = live_position_size();
+            strategy_close_all();
+        }
+    }
+
+private:
+    bool is_long_;
+};
+
+void check_half_tick_entry_orders() {
+    // Entry-level check (long and short) at close = 2408.79 so close * 0.5 = 1204.395
+    // (half-tick at mintick 0.01). Cash 10000 at rounded 1204.40 yields 8.3028.
+    std::vector<Bar> feed;
+    for (int index = 0; index < 3; ++index) {
+        Bar bar{};
+        bar.timestamp = 300000LL * index;
+        bar.open = 2408.79;
+        bar.high = 2408.79;
+        bar.low = 2408.79;
+        bar.close = 2408.79;
+        bar.volume = 1.0;
+        feed.push_back(bar);
+    }
+    for (const bool is_long : {true, false}) {
+        HalfTickEntryHost host(is_long);
+        host.run(feed.data(), static_cast<int>(feed.size()));
+        assert(host.last_error().empty());
+        assert(host.calculations == static_cast<int>(feed.size()));
+        assert(std::abs(host.queried_qty - 8.3028) < 1e-8);
+        const double signed_expected = is_long ? 8.3028 : -8.3028;
+        assert(std::abs(host.opened_position - signed_expected) < 1e-8);
+        assert(host.trade_count() == 1);
+        const Trade trade = host.get_trade(0);
+        assert(trade.is_long == is_long);
+        assert(trade.entry_id == "half_tick");
+        assert(!trade.open_at_end);
+        assert(std::abs(trade.qty - 8.3028) < 1e-8 && "half-tick entry qty mismatch");
+        assert(host.live_position_size() == 0.0);
+    }
+}
+
 void check_query(const Inputs& inputs) {
     const auto feed = bars();
     QueryHost queried(inputs, true);
@@ -292,6 +462,8 @@ void check_query(const Inputs& inputs) {
 
 int main() {
     check_negative_grid_queries();
+    check_tick_rounding_queries();
+    check_half_tick_entry_orders();
     for (const auto type : {QtyType::FIXED, QtyType::CASH, QtyType::PERCENT_OF_EQUITY}) {
         for (const double fx : {0.8, 1.6}) {
             for (const double point_value : {1.0, 7.5}) {

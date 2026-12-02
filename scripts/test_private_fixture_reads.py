@@ -378,6 +378,43 @@ class PrivateFixtureReadsControls(unittest.TestCase):
         self.assertIn('unpinned rows naming removed data: 0', result.stdout)
         self.assertIn('skip markers not naming a removed file: 0', result.stdout)
 
+    def _cmake_evidence(self) -> tuple[str, str]:
+        evidence = self.tree.root / 'tests' / 'private_fixture_reads.evidence'
+        for number, line in enumerate(evidence.read_text().splitlines(), 1):
+            if not line.strip() or line.startswith('//'):
+                continue
+            _, cite, anchor, _ = (field.strip() for field in line.split('\t'))
+            if cite.partition(':')[0] == 'tests/CMakeLists.txt':
+                return anchor, f'{evidence}:{number}:'
+        self.fail(f'{evidence} has no record for tests/CMakeLists.txt')
+
+    def test_evidence_anchor_survives_line_shift(self):
+        cmake = self.tree.root / 'tests' / 'CMakeLists.txt'
+        cmake.write_text('# Shift the evidence anchor by one line.\n' + cmake.read_text())
+        result = run_sweep(self.tree.root)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_missing_evidence_anchor_is_caught(self):
+        anchor, record = self._cmake_evidence()
+        cmake = self.tree.root / 'tests' / 'CMakeLists.txt'
+        lines = cmake.read_text().splitlines(keepends=True)
+        index = next(i for i, line in enumerate(lines) if line.strip() == anchor)
+        # Change the line's content without changing the CMake condition.
+        first, rest = anchor.split(' ', 1)
+        lines[index] = lines[index].replace(anchor, f'{first}  {rest}', 1)
+        cmake.write_text(''.join(lines))
+        result = run_sweep(self.tree.root)
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        # Both forms of the checker identify the record by this location.
+        self.assertIn(record, result.stdout)
+
+    def test_repeated_evidence_anchor_is_caught(self):
+        anchor, record = self._cmake_evidence()
+        self.tree.append('tests/CMakeLists.txt', f'\n{anchor}\nendif()\n')
+        result = run_sweep(self.tree.root)
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        self.assertIn(record, result.stdout)
+
     def test_missing_equivalence_probe_registration_is_caught(self):
         probe = EQUIVALENCE_PROBE
         child = f'{EQUIVALENCE_PARENT}_{probe}'

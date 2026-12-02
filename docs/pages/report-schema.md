@@ -87,7 +87,7 @@ typedef struct pf_report_s {
 
 @note The `metrics` / `equity_curve` fields were appended in **ABI
 version 2** (`PF_ABI_VERSION`). `pf_report_t` is caller-allocated, so
-consumers must check `pf_abi_version() == PF_ABI_VERSION` (5 from v1.8.0)
+consumers must check `pf_abi_version() == PF_ABI_VERSION` (6 from v1.15.0; 5 from v1.8.0 until then)
 before running. Earlier 1.x libraries answered 4; a v0.13.1 `.so`
 answers 3. A `.so`
 with no `pf_abi_version` symbol is ABI v1 and predates these fields.
@@ -251,7 +251,7 @@ typedef struct pf_report_envelope_v1 {
 ```
 
 Initialize metadata's `struct_size` and `version` before a versioned native
-read. `PF_ABI_VERSION` is 5: passing an envelope to a legacy report function
+read. `PF_ABI_VERSION` is 6: passing an envelope to a legacy report function
 is invalid. Free the embedded payload with the existing report free operation;
 the caller owns the envelope. Bounded per-definition security diagnostics
 remain in the payload in all modes.

@@ -100,25 +100,23 @@ class SurfaceGuardTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("cancel_gone", err)
 
-    # --- the 1.0 C boundary (R5 lane H-DOCGATES) ---
-    # Each case adds the spelling a 1.1.0 lane would most likely give a
-    # capability the 1.0 C surface lacks. A pin that caught only the plain
-    # spelling let the first four through (AUDIT4 cparity mutants M1, M3, M4
-    # and M5): the gap would close and the boundary table would still list it.
+    # --- the 1.0 C boundary ---
+    # A declaration can close a gap using a suffixed or prefixed spelling.
 
-    def assert_boundary_fails(self, key: str, anchor: str, addition: str) -> None:
+    def assert_boundary_fails(self, key: str, anchor: str, addition: str) -> str:
         self.assertEqual(C_API_TEXT.count(anchor), 1, anchor)
         self.c_api.write_text(C_API_TEXT.replace(anchor, anchor + addition, 1), encoding="utf-8")
         code, err = self.run_guard()
         self.assertEqual(code, 1, err)
         self.assertIn(f'C_V1_EXCLUSIONS["{key}"]', err)
         self.assertIn("is now declared", err)
+        return err
 
-    def test_a_suffixed_entry_comment_accessor_closes_the_gap(self) -> None:
-        self.assert_boundary_fails(
-            "closed_entry_comment", "PF_API int strategy_native_submit_v1(",
-            "\n/* x */ const char* strategy_closed_trade_entry_comment_v1(pf_strategy_t s, int i);\n"
-            "PF_API int strategy_native_submit_v1(")
+    def test_a_suffixed_closed_trade_accessor_closes_the_gap(self) -> None:
+        err = self.assert_boundary_fails(
+            "closed_rows_in_place", "uint32_t fill_point);",
+            "\nPF_API int strategy_closed_trade_get_v1(pf_strategy_t s, int i, pf_trade_t* out);")
+        self.assertIn("`strategy_closed_trade_get_v1` is now declared in @declarations", err)
 
     def test_a_replace_call_with_options_closes_the_gap(self) -> None:
         self.assert_boundary_fails(

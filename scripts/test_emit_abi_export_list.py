@@ -117,8 +117,12 @@ class ExportListTests(unittest.TestCase):
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
         # also exports pf_ta_lookback_limit_set_checked.
-        self.assertEqual(len(runtime), 129)
-        self.assertEqual(len(implemented_names), 109)
+        # expectation corrected: 129 -> 130 and 109 -> 110, because the runtime
+        # also exports strategy_set_syminfo_tick_table (#1189).
+        # expectation corrected: 130 -> 131 and 110 -> 111, because the runtime
+        # also exports strategy_closed_trade_entry_comment (#1207).
+        self.assertEqual(len(runtime), 131)
+        self.assertEqual(len(implemented_names), 111)
         self.assertIn(
             ["strategy_stream_engine_layout_version", "pineforge.h", "yes"],
             runtime,
@@ -134,8 +138,11 @@ class ExportListTests(unittest.TestCase):
         self.assertIn(
             ["strategy_set_scratch_live_order_ids_limit_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(["pf_ta_lookback_limit_set_checked", "pineforge.h", "yes"], runtime)
+        self.assertIn(["strategy_set_syminfo_tick_table", "pineforge.h", "yes"], runtime)
+        self.assertIn(
+            ["strategy_closed_trade_entry_comment", "pineforge.h", "yes"], runtime)
         yes_count = sum(row[2] == "yes" for row in runtime)
-        self.assertEqual(yes_count, 109)
+        self.assertEqual(yes_count, 111)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):

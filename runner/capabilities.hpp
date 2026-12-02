@@ -1,9 +1,14 @@
 #pragma once
 
 #include "json.hpp"
+#include <charconv>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace pineforge::live {
 
@@ -24,6 +29,37 @@ inline void require_close_only_boolean(const std::string& name, bool enabled) {
         if (name == policy.name && enabled && policy.refuse_true)
             throw std::runtime_error("close-only stream cannot honour compiled declaration: " +
                                      name + policy.reason);
+}
+
+inline std::uint32_t parse_limit_fill_penetration_assumption(std::string_view text) {
+    if (text.empty())
+        throw std::runtime_error("backtest_fill_limits_assumption must be a non-negative integer");
+    for (const char c : text) {
+        if (c < '0' || c > '9')
+            throw std::runtime_error("backtest_fill_limits_assumption must be a non-negative integer");
+    }
+    std::uint32_t value = 0;
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
+        value > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
+        throw std::runtime_error("backtest_fill_limits_assumption must be a non-negative integer");
+    }
+    return value;
+}
+
+inline std::uint32_t parse_native_limit_fill_penetration(const Json& execution) {
+    const auto* field = execution.find("limit_fill_penetration_ticks");
+    if (!field)
+        return 0u;
+    if (field->kind != Json::Kind::Number)
+        throw std::runtime_error(
+            "native spec limit_fill_penetration_ticks must be a non-negative integer");
+    try {
+        return field->integer<std::uint32_t>();
+    } catch (const std::exception&) {
+        throw std::runtime_error(
+            "native spec limit_fill_penetration_ticks must be a non-negative integer");
+    }
 }
 
 inline bool matches_pooc_evidence_set(const Json& orders) {
@@ -141,8 +177,13 @@ inline void require_close_only_capabilities(const std::string& receipt,
         require_close_only_boolean(policy.name, value.value == "true");
     }
     const auto& assumption = declarations.at("backtest_fill_limits_assumption");
-    if (assumption.kind != Json::Kind::Number || assumption.value != "0")
-        refuse("backtest_fill_limits_assumption (backtest-only limit penetration is not proven for the live stream)");
+    if (assumption.kind != Json::Kind::Number)
+        refuse("backtest_fill_limits_assumption (must be a non-negative integer)");
+    try {
+        (void)parse_limit_fill_penetration_assumption(assumption.value);
+    } catch (const std::exception&) {
+        refuse("backtest_fill_limits_assumption (must be a non-negative integer)");
+    }
     const auto& currency = declarations.at("currency");
     if (currency.kind != Json::Kind::String || currency.value != "currency.NONE")
         refuse("currency (account FX curve)");
@@ -167,6 +208,71 @@ inline void require_close_only_capabilities(const std::string& receipt,
 
 inline void require_close_only_capabilities(const std::string& receipt) {
     require_close_only_capabilities(receipt, {}, "unproven", {}, {}, false);
+}
+
+inline std::uint32_t capabilities_limit_fill_penetration(const std::string& receipt) {
+    const auto document = parse_json(receipt);
+    const auto& assumption = document.at("declarations").at("backtest_fill_limits_assumption");
+    if (assumption.kind != Json::Kind::Number)
+        throw std::runtime_error(
+            "close-only stream cannot honour compiled declaration: "
+            "backtest_fill_limits_assumption (must be a non-negative integer)");
+    try {
+        return parse_limit_fill_penetration_assumption(assumption.value);
+    } catch (const std::exception&) {
+        throw std::runtime_error(
+            "close-only stream cannot honour compiled declaration: "
+            "backtest_fill_limits_assumption (must be a non-negative integer)");
+    }
+}
+
+inline std::uint32_t parse_reported_limit_fill_penetration(const Json& node) {
+    if (node.kind != Json::Kind::Number && node.kind != Json::Kind::String)
+        throw std::runtime_error("backtest_fill_limits_assumption must be a non-negative integer");
+    return parse_limit_fill_penetration_assumption(node.value);
+}
+
+inline std::optional<std::uint32_t> settings_limit_fill_penetration(const std::string& settings_receipt) {
+    if (settings_receipt.empty())
+        return std::nullopt;
+    const auto document = parse_json(settings_receipt);
+    if (document.kind != Json::Kind::Object)
+        return std::nullopt;
+    if (const auto* declarations = document.find("declarations");
+        declarations && declarations->kind == Json::Kind::Object) {
+        if (const auto* value = declarations->find("backtest_fill_limits_assumption"))
+            return parse_reported_limit_fill_penetration(*value);
+    }
+    const auto extract_entry = [](const Json& entry) -> std::uint32_t {
+        if (entry.kind == Json::Kind::Object) {
+            if (const auto* effective = entry.find("effective"))
+                return parse_reported_limit_fill_penetration(*effective);
+            if (const auto* value = entry.find("value"))
+                return parse_reported_limit_fill_penetration(*value);
+            if (const auto* def = entry.find("default"))
+                return parse_reported_limit_fill_penetration(*def);
+        }
+        return parse_reported_limit_fill_penetration(entry);
+    };
+    if (const auto* overrides = document.find("overrides")) {
+        if (overrides->kind == Json::Kind::Object) {
+            if (const auto* entry = overrides->find("backtest_fill_limits_assumption"))
+                return extract_entry(*entry);
+        } else if (overrides->kind == Json::Kind::Array) {
+            for (const auto& item : overrides->items) {
+                if (item.kind != Json::Kind::Object)
+                    continue;
+                const auto* key = item.find("key");
+                if (!key)
+                    key = item.find("name");
+                if (key && key->kind == Json::Kind::String &&
+                    key->value == "backtest_fill_limits_assumption") {
+                    return extract_entry(item);
+                }
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 }

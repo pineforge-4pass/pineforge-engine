@@ -7,14 +7,21 @@
 #undef main
 
 namespace sc412_source {
-// BASE GOLDENS ONLY: this constant block was recorded from the unchanged
-// engine (frozen base 6b33c47fda4e), never from the cached path.
-// No expected hash may come from the changed product. Missing is a failure.
+// GOLDENS: re-recorded on the merged head f893eb4e with the four sc412 caches
+// bypassed (zero geometry: the uncached reference); the default and the one-line
+// cache geometries printed the same "sc412 observed source" line on their first
+// repeat. The frozen base 6b33c47fda4e is retired: the merged adapter members
+// (#1128, #1178, #1196, #1201, #1204) change source semantics and 6b33c47fda4e
+// cannot build this test. Trades and equity equal the frozen-base values, so no
+// outcome moved; only the broker-state hashes moved (#1196 and #1204 fold new
+// state into them). expectation corrected: digests 0xd7b6d2c373c1690f ->
+// 0x36dfccc888323024, final_digest 0x26efe3569ea4d9d8 -> 0xd21ba5419eb26306.
+// No expected hash may come from the cached path. Missing is a failure.
 struct SourceGolden {
     std::uint64_t trades, equity, digests, observations, final_digest, final_leaves;
     std::uint64_t trade_count, equity_count, digest_count, observation_count;
 };
-inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{0xfaef911c850b9799ULL, 0x23ee94bd5e8fd03aULL, 0xd7b6d2c373c1690fULL, 0xdeb6770c10307e67ULL, 0x26efe3569ea4d9d8ULL, 0xcb33ebf48b35ad82ULL, 36, 128, 128, 128};
+inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{0xfaef911c850b9799ULL, 0x23ee94bd5e8fd03aULL, 0x36dfccc888323024ULL, 0xdeb6770c10307e67ULL, 0xd21ba5419eb26306ULL, 0xcb33ebf48b35ad82ULL, 36, 128, 128, 128};
 
 using Adapter = pineforge::source::PineExecutionAdapter;
 template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };

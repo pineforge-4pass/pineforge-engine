@@ -34,7 +34,7 @@ The separate PineForge compiler, [`pineforge-codegen`](https://github.com/pinefo
 - **Open runtime.** The engine and native live runner are Apache-2.0. The separately distributed [PineForge compiler](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/LICENSE) is source-available under the PineForge Source License 1.2 from its release 1.3.0 (release 1.2.0 keeps the PineForge Source License 1.1, and releases up to 1.1.0 keep the PolyForm Noncommercial terms they shipped with); personal trading is free, and commercial use requires a separate license; the capital in an account a proprietary-trading firm or funded-trader program provides or allocates, including a challenge, evaluation or simulated account, is investment capital. Public reference strategies, benchmarks and validation tooling are available in their respective repositories; the community-script test set is not redistributed.
 - **Fast.** In-process, no interpreter: median **36× faster than PyneCore** on the 200 strategies both engines time (100 corpus probes and 100 held-out private strategies), measured at engine `35db01c8` on 2026-09-29 on an AWS c7a.8xlarge with PyneCore timed as a subprocess, its interpreter start-up included (PineForge runs a median 807k bars/s per strategy over its 201 slots with the bar magnifier on; [method](benchmarks/results/speed.md)). Parameter sweeps re-run a loaded `.so` with new inputs — no recompile, no fork.
 - **Deterministic to the bit.** Two runs with the same inputs produce identical trade lists.
-- **Yours to embed.** 175 `PF_API` declarations across six installed headers — `pineforge.h`'s 118 (98 of the 109 runtime exports and up to 20 per-strategy functions a generated module defines), eleven more runtime declarations in `execution_observer.h`, `selected_window.h` and `report_sink.h` (three, three and five), `native_c_api.h`'s 44 native-host declarations and `selected_window_plan.h`'s two planner declarations — an ABI that is append-only within a major version from 1.0 on. Call it from C, Python, Rust, Go, Node, Julia — or let an AI agent drive it over MCP.
+- **Yours to embed.** 177 `PF_API` declarations across six installed headers — `pineforge.h`'s 120 (100 of the 111 runtime exports and up to 20 per-strategy functions a generated module defines), eleven more runtime declarations in `execution_observer.h`, `selected_window.h` and `report_sink.h` (three, three and five), `native_c_api.h`'s 44 native-host declarations and `selected_window_plan.h`'s two planner declarations — an ABI that is append-only within a major version from 1.0 on. Call it from C, Python, Rust, Go, Node, Julia — or let an AI agent drive it over MCP.
 
 Recorded outputs and their additional API declarations described here are
 part of **1.5.0**.
@@ -575,11 +575,11 @@ is in [CHANGELOG.md](CHANGELOG.md).
 
 The counts below describe the current API, including recorded outputs, the report sink and scratch-table selection; recorded outputs are not part of 1.4.0.
 
-A newly generated strategy `.so` exposes 125 compiled-strategy `PF_API` declarations
-(109 runtime implementations plus sixteen generated exports) plus 44 native-host
-declarations: 169 `PF_API` exports in total; `use_bar_magnifier = true` adds
+A newly generated strategy `.so` exposes 127 compiled-strategy `PF_API` declarations
+(111 runtime implementations plus sixteen generated exports) plus 44 native-host
+declarations: 171 `PF_API` exports in total; `use_bar_magnifier = true` adds
 `strategy_declares_bar_magnifier` and a module that records [outputs](docs/outputs.md) its
-three outputs exports, bringing the inventories to at most 129 and 173. Older modules lack the six opt-in
+three outputs exports, bringing the inventories to at most 131 and 175. Older modules lack the six opt-in
 [checked-settings exports](docs/checked-settings.md). Older modules can also lack
 the two opt-in [execution-capability exports](docs/strategy-capabilities.md).
 In an optimized build `nm -gU` also shows libc++'s
@@ -616,7 +616,7 @@ inventories are pinned by `scripts/check_c_abi_runtime.py`:
 | `pf_report_cache_stats` | Per-handle live command-cache and ledger resident bytes, counted once, plus the run's optional-allocation bypass total; `run_json` emits `cache_bypass_reason: "alloc_failed"` and `allocation_bypass_count` only for a positive count |
 | `strategy_require_report_scratch_arena_v1` | Jailed startup admission: attach/validate the inherited fd-5 arena, or refuse with typed `report_sink_failed/arena_backing`; no temporary-file fallback |
 | `strategy_report_sink_diagnostics_v1` | Fixed-size presented equity endpoints and first-bar trade provenance after a completed sink; stdout annualization needs no sink read-back |
-| `pf_version_get` / `pf_version_string` / `pf_abi_version` | Runtime version, version string, module compatibility version (`PF_ABI_VERSION == 5`) |
+| `pf_version_get` / `pf_version_string` / `pf_abi_version` | Runtime version, version string, module compatibility version (`PF_ABI_VERSION == 6` from 1.15.0) |
 | `strategy_execution_contract` / `strategy_configure_native_v1` / `strategy_configure_native_fx_curve_v1` / `_fx_curve_ext_v1` | Query Legacy vs NativeMarketV1; apply the versioned native run specification (an invalid or refused base call returns `-1` and leaves the handle Failed; a cooperative `Aborted` handle may be reused with the same key and a higher run number); stage or clear an immutable native FX curve, `_fx_curve_ext_v1` also writing the typed refusal (`pf_native_fx_curve_error_e`) and the offending point's index |
 | `strategy_request_abort` / `strategy_last_run_status` | Cooperative abort of a run in progress; status `0`=completed, `1`=`NOT_COMPLETED` (failed, aborted, or void setter failure), `-1`=NULL handle. A zero status alone does not establish success; read `strategy_get_last_error` and `strategy_get_last_error_code` after every start. |
 | `strategy_set_scratch_tables_v1` | Copy disk-scratch or bounded-memory table policy and its eleven admission maxima while idle; NULL restores disk defaults (since 1.7.0) |
@@ -634,7 +634,7 @@ inventories are pinned by `scripts/check_c_abi_runtime.py`:
 | `strategy_position_avg_price` / `strategy_position_cycle_seq` / `strategy_position_size` | ABI v4: the live position's volume-weighted average entry price, its cycle id, and its script-facing signed size |
 | `strategy_closed_trade_entry_id` / `_exit_id` / `_exit_comment` / `_close_cause` | ABI v4: per-closed-trade id/comment strings and a `close_cause` (`pf_close_cause_t`: `SCRIPT`, `BRACKET`, `LIQUIDATION` for a margin call, `RISK_LIMIT` for the intraday loss cap, `FILL_CAP` for the intraday fill cap, `RANGE_END`), indexed like `strategy_closed_trade_entry_incarnation` |
 | `strategy_initial_capital` | ABI v4: the engine's effective configured initial capital, after the native run specification or strategy override; `NaN` if `s` is `NULL` or the read raises |
-| `strategy_net_profit_sum` / `strategy_report_pointvalue` | Additive replay accessors, with ABI version unchanged at 5: raw whole-lot realized P&L and effective pointvalue; `NaN` on `NULL` |
+| `strategy_net_profit_sum` / `strategy_report_pointvalue` | Additive replay accessors introduced under ABI 5: raw whole-lot realized P&L and effective pointvalue; `NaN` on `NULL` |
 | `strategy_set_report_replay_v1` | Opt in to a separate [report replay companion](docs/pages/report-replay-rq.md) while idle; no existing report or sink layout changes |
 | `strategy_current_equity` / `strategy_script_bars_processed` | ABI v4: `initial_capital + netprofit` (not Pine's `strategy.equity`, which also adds open profit); total script bars dispatched by the most recent run |
 
@@ -708,7 +708,7 @@ POD types `pf_bar_t`, `pf_trade_tick_t`, `pf_trade_t`, `pf_report_t`, `pf_securi
 
 Full flag semantics, string lifetimes and the three evidence scripts behind the ABI v4 live surface: [`docs/pages/live-surface.md`](docs/pages/live-surface.md).
 
-**Stability guarantee.** From 1.0.0, within a major version, struct layouts and `extern "C"` signatures are append-only — fields and functions are added, never reordered, removed or retyped; `static_assert`s in `src/c_abi.cpp` pin the layouts. The 1.8.0 module rebuild requirement is an explicit exception to the earlier promise of one C ABI number throughout 1.x: a loader refuses a strategy stamped 4 against ABI 5. The [public contract](docs/pages/public-contract.md) states each rule and what holds it. The 0.x releases did not keep layout stability: v0.10.2 grew `pf_report_t` (ABI v2) and v0.12.1 added exports, so a 0.x consumer checks `pf_abi_version()` and rebuilds against the release it runs.
+**Stability guarantee.** From 1.0.0, within a major version, struct layouts and `extern "C"` signatures are append-only — fields and functions are added, never reordered, removed or retyped; `static_assert`s in `src/c_abi.cpp` pin the layouts. The 1.8.0 module rebuild requirement was an explicit exception to the earlier promise of one C ABI number throughout 1.x: the 1.8.0 loader refuses a strategy stamped 4 against ABI 5. From 1.15.0, `PF_ABI_VERSION` is 6: the loader refuses libraries stamped 5, so rebuild them against the matching headers and archive. The [public contract](docs/pages/public-contract.md) states each rule and what holds it. The 0.x releases did not keep layout stability: v0.10.2 grew `pf_report_t` (ABI v2) and v0.12.1 added exports, so a 0.x consumer checks `pf_abi_version()` and rebuilds against the release it runs.
 
 ---
 

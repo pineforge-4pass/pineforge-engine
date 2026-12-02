@@ -11,13 +11,14 @@ against tomorrow's runtime — and tells you when it won't.
 From 1.0.0, within one `PINEFORGE_VERSION_MAJOR` (the
 [public contract](public-contract.md) is the full statement):
 
-- **`PF_ABI_VERSION` is 5 from 1.8.0.** This release requires rebuilding
-  strategy libraries for the native order layout change; libraries stamped 4
-  are refused by the loader's ABI mismatch check. The previous 1.x releases
+- **`PF_ABI_VERSION` is 6 from 1.15.0.** This release appends
+  `limit_fill_penetration_ticks` to the size-prefixed `pf_native_run_spec_v1`.
+  Rebuild strategy libraries: the loader refuses stamp 5. Version 1.8.0
+  raised the stamp to 5 for the native order layouts; earlier 1.x releases
   used `PF_ABI_VERSION` 4. <!-- verified HEAD -->
-  The layouts a caller allocates or strides
-  over (`pf_report_t`, `pf_trade_t`, the metrics structs) do not change; a
-  size-prefixed native struct grows only by an appended tail.
+  The layouts a caller allocates or strides over (`pf_report_t`, `pf_trade_t`,
+  the metrics structs) do not change; a size-prefixed native struct grows
+  only by an appended tail.
 - **`extern "C"` functions are append-only.** New functions may be added;
   existing ones are never removed or renamed.
 - **Enum values** are **stable**. New enumerators may be added; existing
@@ -44,14 +45,15 @@ need to know the script host's layout.
 | Scenario | Outcome |
 | --- | --- |
 | A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:2968`); probe a newer symbol with `dlsym` first. |
+| A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | Consumer and library from different majors, or from different 0.x minors. | **No guarantee.** Check `pf_abi_version()` and rebuild. |
 | A generated strategy or native host is compiled with headers from one release and linked with the archive from another. | **Not supported.** The host's private layout can change between releases. Rebuild the C++ object with the headers that match the archive. |
 
 `pineforge-live` opens the module (`runner/main.cpp:588`), checks the C ABI,
-and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:598-603`).
+and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:602-607`).
 Before creating a strategy, it compares the module's optional layout stamp
-with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:604-614`).
+with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:608-618`).
 A different nonzero stamp is refused. If the stamp is absent or zero, the
 runner uses the module's C report function (`runner/main.cpp:948`).
 A matching stamp lets the runner read the engine base and its execution
@@ -83,9 +85,9 @@ Four layers:
 4. **Module stamp check** — the public Unix CTest row
    `test_strategy_module_abi_epoch` loads compiled stamp probes through
    `docker/run_json.py::load_strategy`. It requires the typed ABI mismatch,
-   both version numbers and zero strategy entry-point calls for stamp 4,
-   plus acceptance of the current header stamp. Dynamic-loader resolution
-   and initializers precede this function-based stamp check.
+   both version numbers and zero strategy entry-point calls for stamps 4
+   and 5, plus acceptance of the current header stamp (6 from 1.15.0).
+   Dynamic-loader resolution and initializers precede this function-based stamp check.
 
 A further check holds the stamps themselves to those layouts before a change
 merges. The preflight stage `abi-pin-guard` (`scripts/check_abi_pin_guard.py`)
@@ -115,8 +117,8 @@ stage reads, the row and what both leave to review.
 The append-only nonvirtual function
 `strategy_net_profit_sum(pf_strategy_t)` returns the raw
 `BacktestEngine::net_profit_sum_` value used by the opt-in report replay
-extension. A null handle returns `NaN`. The function leaves
-`PF_ABI_VERSION` unchanged at 5 and appends no fields to any existing C struct,
+extension. A null handle returns `NaN`. The function was added under
+runtime ABI version 5 and appends no fields to any existing C struct,
 including `pf_report_t`, `pf_trade_t`, `pf_equity_point_t`, or report sink
 receipts. It reads the accumulator directly before or after report retrieval,
 without summing report rows or using the Pine shadow accessor.
@@ -169,7 +171,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:4705`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:4746`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 evaluated time. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -202,8 +204,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 129 compiled-strategy `PF_API` declarations
-(109 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 131 compiled-strategy `PF_API` declarations
+(111 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 44 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -219,6 +221,7 @@ not the complete inventory:
 | `run_backtest_full` | @ref pf_lifecycle |
 | `report_free` | @ref pf_lifecycle |
 | `strategy_closed_trade_entry_incarnation` | @ref pf_lifecycle |
+| `strategy_closed_trade_entry_comment` | Closed-trade entry comment over the report row space (@ref pf_live) |
 | `strategy_set_input` | @ref pf_config |
 | `strategy_set_override` | @ref pf_config |
 | `strategy_set_magnifier_volume_weighted` | @ref pf_config |
@@ -321,7 +324,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The remaining 109 runtime implementations, including the
+functions. The remaining 111 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.
@@ -336,9 +339,9 @@ nm -D --defined-only my_strategy.so | awk '$2=="T"{print $3}' | sort
 
 Include `<pineforge/report_sink.h>` for the additive
 `pf_report_sink_fd_v1` descriptor and `strategy_set_report_sink_fd_v1`.
-`pf_report_sink_version()` remains 1, the wire format remains version 1,
-and `PF_ABI_VERSION` is 5. The existing path descriptor and all existing
-report, trade and receipt layouts stay unchanged.
+`pf_report_sink_version()` and the wire format both remain at version 1.
+The module stamp is `PF_ABI_VERSION` 6 from 1.15.0. The existing path
+descriptor and all existing report, trade and receipt layouts stay unchanged.
 
 | Field | Type | Offset |
 | --- | --- | --- |
@@ -407,8 +410,8 @@ only after the fd API is admitted.
 `strategy_report_sink_summary_v1` is an additive query in
 `<pineforge/report_sink.h>` for both sink transports. It avoids a record
 read-back when a jailed child publishes its summary. The existing
-`pf_report_sink_receipt_v1` remains exactly 144 bytes, the wire and report
-sink ABI version remain 1, and `PF_ABI_VERSION` is 5.
+`pf_report_sink_receipt_v1` remains exactly 144 bytes. The wire and report
+sink ABI versions remain 1; the module stamp is `PF_ABI_VERSION` 6 from 1.15.0.
 
 `pf_report_sink_summary_v1` is 64 bytes, aligned to 8 bytes, with these
 offsets on both LP64 and ILP32:
@@ -517,26 +520,35 @@ declares stamp 4. Rebuild such modules against the matching 1.14.0 headers.
 Versions 1.12.0 and 1.13.0 each changed the internal layout but kept stamp 4,
 so a 1.12.x runner did not catch the layout mismatch when loading a 1.11.x
 module, nor a 1.13.x runner when loading a 1.11.x or 1.12.x module. Use
-matching headers and runtime for those releases too. The C ABI remains at
-version 5.
+matching headers and runtime for those releases too. The C ABI was 5 in
+1.11.0 through 1.14.0.
 
 After 1.14.0, the live layout stamp advances from 5 to 6 because the consumer
 stores each strategy's series-length TA lookback setting. Rebuild modules that
-declare an older nonzero stamp with the matching engine headers. The public
-C ABI remains 5.
+declare an older nonzero stamp with the matching engine headers. This
+layout change did not raise the public C ABI.
 
 The stamp then advances from 6 to 7 because `NativeRunSpec` adds
 `limit_fill_penetration_ticks` and `Limit` adds `ignore_penetration`, and from
 7 to 8 because `RejectedEvent`, `ReplaceRejectedEvent` and `CancelledEvent`
 carry the decision bar index and time. Modules declaring an older nonzero
 stamp must be rebuilt against the matching engine headers. The public C ABI
-remains 5.
+rises to 6 in 1.15.0, when `pf_native_run_spec_v1` gains the same field (#1161).
 
 Recompile C++ objects that embed a series-length TA adapter or
 `ta::PercentileWindow` as well: the adapters now store the captured cap, and
 the percentile window uses size-based indices. Regenerate and relink strategy
 modules with the paired engine and code generator. The series-length SMA also
 stores its running sum, before and after the current bar.
+
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 11 for the price bands in #1189. On
+Linux x86_64 with GNU libstdc++, `SymInfo::tick_table` holds the 24-byte
+vectors `thresholds` and `ticks`. This adds 48 bytes to
+`PineExecutionAdapter` (90760 to 90808) through `staged_.syminfo`.
+`PineStrategyHost` grows by 96 bytes (109840 to 109936): 48 in `adapter_`
+and 48 in its `BacktestEngine` base's `syminfo_`. The 4-byte
+`PineStrategyConfig::backtest_fill_limits_assumption` fits in former
+padding in each `config_` and contributes no growth.
 
 | Matrix role | Internal identity |
 | --- | --- |
@@ -646,7 +658,7 @@ part of this aggregate ABI.
 capability, not the class layout version. Regenerate and rebuild a strategy
 module to obtain complete script-state reset; replacing an archive does not
 retrofit an old module. Public C function signatures and
-`strategy_stream_api_version()` (1) are unchanged; `PF_ABI_VERSION` is now 5
+`strategy_stream_api_version()` (1) are unchanged; `PF_ABI_VERSION` rose to 5
 for the 1.8.0 module rebuild requirement. The pending-order v1
 mirror preserves all 406 pre-change field names/types/offsets and its full
 3192-byte size. No field is added for these placement derivations: the original

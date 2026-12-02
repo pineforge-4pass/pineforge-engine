@@ -4171,7 +4171,13 @@ PF_API int strategy_configure_native_ext_result_v1(
         auto* host = host_of(s);
         if (!host) return PF_NATIVE_E_HANDLE;
         if (!base || !ext) return c_refuse(host, PF_NATIVE_E_ARGUMENT);
-        if (base->struct_size != sizeof(pf_native_run_spec_v1)) return c_refuse(host, PF_NATIVE_E_STRUCT);
+        constexpr uint32_t kV1LegacySize =
+            static_cast<uint32_t>(offsetof(pf_native_run_spec_v1, limit_fill_penetration_ticks));
+        constexpr uint32_t kV1CurrentSize =
+            static_cast<uint32_t>(sizeof(pf_native_run_spec_v1));
+        if (base->struct_size != kV1LegacySize && base->struct_size != kV1CurrentSize) {
+            return c_refuse(host, PF_NATIVE_E_STRUCT);
+        }
         /* Six published layouts, and only six: the base one the lane
          * first shipped, that plus L9's risk tail, that plus N8's intrabar /
          * policy tail, that plus the auxiliary-feed tail, that plus V19-B's
@@ -4217,6 +4223,9 @@ PF_API int strategy_configure_native_ext_result_v1(
         pineforge::NativeRunSpec spec;
         if (int rc = translate_base_spec(*base, spec); rc != PF_NATIVE_OK) {
             return c_refuse(host, rc);
+        }
+        if (base->struct_size >= kV1CurrentSize) {
+            spec.limit_fill_penetration_ticks = base->limit_fill_penetration_ticks;
         }
         if (int rc = apply_spec_ext(spec, *ext, has_risk_tail, has_policy_tail,
                                     has_auxiliary_tail, has_retention_tail,

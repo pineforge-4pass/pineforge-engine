@@ -3407,7 +3407,9 @@ class PostFleetRunnerPolicy(unittest.TestCase):
         # for the C ABI and the engine layout adds sixteen lines to docs/ci.md.
         # expectation corrected: 2204 -> 2211, because the promotion guard's lookup retry and
         # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
-        self.assertEqual(len(docs.splitlines()), 2211)
+        # expectation corrected: 2211 -> 2219, because the retired test-source guard section
+        # adds eight lines to docs/ci.md (#1206).
+        self.assertEqual(len(docs.splitlines()), 2219)
         # The test-owned job catalog defines the protected label inventory.
         tables = re.findall(
             r"^\| Workflow \| Events/callers \| Inline jobs' `runs-on` \|\n"
@@ -5187,10 +5189,12 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'source-guard-adapter-spec-shadowing', 'source-guard-dangling-comment-names',
             'source-guard-run-failure-codes', 'source-guard-run-failure-diff',
             'source-guard-selected-window-ownership', 'source-guard-market-admission',
-            'source-guard-cancellation', 'abi-pin-guard', 'source-guard-cr150-source-bounds',
+            'source-guard-cancellation', 'abi-pin-guard', 'retired-test-sources',
+            'source-guard-cr150-source-bounds',
             'cr150-source-gate-tests', 'rng-draw-order-tests', 'rng-draw-order', 'verifier-tests',
             'preflight-tests', 'unittest-shards-tests', 'verifier-paths-tests',
             'native-c-surface-tests', 'native-x86-release-tests', 'kernel-residuals-tests',
+            'retired-test-sources-tests',
             'corpus-parity-identity-tests',
             'corpus-parity-subset-cover-tests', 'corpus-sha-validation-tests',
             'corpus-gitlink-result-tests', 'corpus-file-digest-tests',
@@ -5220,9 +5224,12 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # the abi-pin-guard stage runs in the full and fast tiers.
             # expectation corrected: 74 -> 75 and 4 -> 5, because the
             # promote-guard-lookup-tests stage runs in the full and slow tiers.
-            self.assertEqual(len(expected) + 1, 75)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 69)
-            self.assertEqual(len(check_commands(ROOT, tier='slow')), 5)
+            # expectation corrected: 75 -> 77, 69 -> 70, 5 -> 6 and 67 -> 68,
+            # because retired-test-sources runs in full/fast and
+            # retired-test-sources-tests runs in full/slow.
+            self.assertEqual(len(expected) + 1, 77)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)
+            self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
             with mock.patch.object(ci_preflight.sys, 'platform', platform):
@@ -5230,7 +5237,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 67)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 68)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -5919,7 +5926,9 @@ class PreflightFailures(unittest.TestCase):
         # for the C ABI and the engine layout adds sixteen lines to docs/ci.md.
         # expectation corrected: 2204 -> 2211, because the promotion guard's lookup retry and
         # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
-        self.assertEqual(len(text.splitlines()), 2211)
+        # expectation corrected: 2211 -> 2219, because the retired test-source guard section
+        # adds eight lines to docs/ci.md (#1206).
+        self.assertEqual(len(text.splitlines()), 2219)
         slices = tuple(name for name in EXPECTED_PR_SLOW_ROWS
                        if name.startswith('test_ci_verify_slice_'))
         self.assertTrue(slices, 'verifier slice inventory must not be empty')
@@ -7060,6 +7069,7 @@ exit "$lookup_exit"
         # Expectations are independent of SLOW_PREFLIGHT_STAGES: losing a
         # classification must not also remove its control.
         slow_names = {'verifier-tests', 'kernel-residuals-tests',
+                      'retired-test-sources-tests',
                       'unittest-shards-tests', 'run-json-harness-tests',
                       'promote-guard-lookup-tests'}
         for event in ('pull_request', 'push', 'schedule', 'workflow_dispatch'):
@@ -14661,8 +14671,8 @@ class AbiPinGuardStage(unittest.TestCase):
     def test_abi_pin_guard_accepts_a_change_of_the_host_and_adapter_probe_only(self):
         result = self.judge(lambda repo: self.edit(
             repo, self.PROBE,
-            'static_assert(sizeof(Adapter) == 90760, "PineExecutionAdapter size changed");',
-            'static_assert(sizeof(Adapter) == 90800, "PineExecutionAdapter size changed");'))
+            'static_assert(sizeof(Adapter) == 90808, "PineExecutionAdapter size changed");',
+            'static_assert(sizeof(Adapter) == 90848, "PineExecutionAdapter size changed");'))
         self.assert_passed(result, changes={})
         self.assertNotIn('tests/', result[1])
 

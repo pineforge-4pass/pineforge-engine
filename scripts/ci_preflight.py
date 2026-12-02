@@ -618,8 +618,8 @@ echo "$tools_dir" >> "$GITHUB_PATH"'''.splitlines())
 # pytest dependency. The rest are source/documentation/policy checks. A local
 # unfiltered invocation retains every stage; CI runs both disjoint tiers.
 SLOW_PREFLIGHT_STAGES = frozenset((
-    'verifier-tests', 'kernel-residuals-tests', 'unittest-shards-tests', 'run-json-harness-tests',
-    'promote-guard-lookup-tests',
+    'verifier-tests', 'kernel-residuals-tests', 'retired-test-sources-tests',
+    'unittest-shards-tests', 'run-json-harness-tests', 'promote-guard-lookup-tests',
 ))
 GITHUB_ONLY_PREFLIGHT_STAGES = frozenset((
     'shellcheck-version', 'actionlint-runner-labels', 'runner-allowlist', 'workflow-lint',
@@ -6318,6 +6318,11 @@ def check_commands(source: Path, output: Path | None = None,
         # touches no source file.
         ('abi-pin-guard',
          [sys.executable, str(source / 'scripts/check_abi_pin_guard.py')]),
+        # Retired test sources: refuse lines added to a test file cut from
+        # TEST_SOURCES in tests/CMakeLists.txt. Same range and tiers as
+        # abi-pin-guard.
+        ('retired-test-sources',
+         [sys.executable, str(source / 'scripts/check_retired_test_sources.py')]),
         # Source bounds: a new growable container in the scanned engine, inline
         # header or generated C++ needs a manifest entry whose bound names only
         # declared fixed inputs; the existing sites are listed OPEN, never PASS
@@ -6364,6 +6369,8 @@ def check_commands(source: Path, output: Path | None = None,
          [sys.executable, str(source / 'scripts/test_ci_native_x86_release.py')]),
         ('kernel-residuals-tests',
          [sys.executable, str(source / 'scripts/test_check_kernel_residuals.py')]),
+        ('retired-test-sources-tests',
+         [sys.executable, str(source / 'scripts/test_check_retired_test_sources.py')]),
         ('corpus-parity-identity-tests',
          [sys.executable, str(source / 'scripts/test_corpus_trades_identity.py')]),
         # Parity subset coverage: the pull-request subset witnesses
@@ -6558,7 +6565,7 @@ def run_checks(commands: list[tuple], output: Path, *, source: Path = ROOT) -> i
         advisory = bool(entry[2]) if len(entry) > 2 else False
         # Stages that judge a range of commits: at main's own tip, outside a
         # pull request or push event, they have nothing to compare.
-        history_stage = name in ('doc-reverts', 'doc-reverts-net', 'abi-pin-guard')
+        history_stage = name in ('doc-reverts', 'doc-reverts-net', 'abi-pin-guard', 'retired-test-sources')
         with record_lock:
             print(f'ci_preflight: {name}: {shlex.join(argv)}'
                   + (' [advisory]' if advisory else ''), flush=True)

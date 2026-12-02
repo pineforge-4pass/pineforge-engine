@@ -58,15 +58,15 @@ hash request would put the work on the per-bar path. The scheduler calls
 its quiet carried-callback branch
 (`src/source/pine_scheduler_native.cpp:758`,
 `src/source/pine_scheduler_native.cpp:805`). With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4202`).
+calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4243`).
 `on_native_bar` then refreshes the recorded row after the adapter's close
-(`src/source/pine_strategy_host.cpp:956`); its `recording` guard
-(`src/source/pine_strategy_host.cpp:974`) enables
+(`src/source/pine_strategy_host.cpp:976`); its `recording` guard
+(`src/source/pine_strategy_host.cpp:994`) enables
 `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:879`). Thus an ordinary recorded script
+(`src/source/pine_strategy_host.cpp:896`). Thus an ordinary recorded script
 bar folds the table twice. Recorded magnifier sub-bars can refresh it too.
 Terminal input updates also call `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:908`). Without recording, that refresh
+(`src/source/pine_strategy_host.cpp:925`). Without recording, that refresh
 does not call the broker hash; explicit broker/stream hash queries still do.
 Each broker hash reaches `hash_host_extension`
 (`src/engine_state_hash.cpp:165`); the adapter's `hash_state`

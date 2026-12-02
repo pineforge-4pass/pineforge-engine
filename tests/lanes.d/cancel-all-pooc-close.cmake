@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_issue_cancel_all_pooc_close)
+    pineforge_add_unit_test(test_issue_cancel_all_pooc_close)
+    set_tests_properties(test_issue_cancel_all_pooc_close PROPERTIES SKIP_RETURN_CODE 77)
+endif()

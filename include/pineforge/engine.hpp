@@ -477,6 +477,63 @@ enum class QtyType { FIXED = 0, PERCENT_OF_EQUITY = 1, CASH = 2 };
 // commission_type constants
 enum class CommissionType { PERCENT = 0, CASH_PER_ORDER = 1, CASH_PER_CONTRACT = 2 };
 
+// A tick size that depends on the price (issue #1189), for any market:
+// ascending price thresholds, the tick below each, and the tick at and above
+// the last. `ticks` holds one entry more than `thresholds`. Band i is every
+// price below thresholds[i] that no earlier band holds, and the last band is
+// every price at or above the last threshold, so a price equal to a threshold
+// belongs to the band above it. Empty (the default) means no table: the
+// instrument has its one tick, as before. Source-blind: which price picks the
+// band a script reads is a front end's rule, never this struct's.
+struct PriceTickTable {
+    std::vector<double> thresholds;
+    std::vector<double> ticks;
+
+    bool empty() const noexcept { return ticks.empty(); }
+    // The tick of the band that holds `price`; NaN when there is no table. A
+    // price that is not finite has no band of its own and reads the lowest.
+    double tick_at(double price) const noexcept {
+        if (ticks.empty()) return std::numeric_limits<double>::quiet_NaN();
+        std::size_t band = 0;
+        if (std::isfinite(price)) {
+            while (band < thresholds.size() && !(price < thresholds[band])) ++band;
+        }
+        return ticks[band < ticks.size() ? band : ticks.size() - 1];
+    }
+    // The smallest tick of the table, NaN when there is no table: the one
+    // grid every band's prices lie on when each tick is a whole multiple of it.
+    double finest_tick() const noexcept {
+        if (ticks.empty()) return std::numeric_limits<double>::quiet_NaN();
+        double finest = ticks.front();
+        for (const double tick : ticks) {
+            if (tick < finest) finest = tick;
+        }
+        return finest;
+    }
+    // Whether every tick is a whole multiple of the finest one, so that one
+    // grid holds every band's prices.
+    bool on_finest_grid() const noexcept {
+        const double finest = finest_tick();
+        if (!(finest > 0.0)) return ticks.empty();
+        for (const double tick : ticks) {
+            const double ratio = tick / finest;
+            const double whole = std::floor(ratio + 0.5);
+            if (whole < 1.0 || std::abs(ratio - whole) > 1e-9 * whole) return false;
+        }
+        return true;
+    }
+    // Folds the table into a state hash sink (its `s`, `u` and `d`). An empty
+    // table folds nothing, so a run without one hashes as it did before.
+    template <class Sink> void hash_into(Sink& sink) const {
+        if (ticks.empty()) return;
+        sink.s("pineforge-price-tick-table/v1");
+        sink.u(thresholds.size());
+        for (const double threshold : thresholds) sink.d(threshold);
+        sink.u(ticks.size());
+        for (const double tick : ticks) sink.d(tick);
+    }
+};
+
 // Pine user enum → str.tostring (field payloads). Transpiler enforces enum decl before
 // input.enum; this clamps the index so bad values never read past the table.
 struct SymInfo {
@@ -499,6 +556,28 @@ struct SymInfo {
     // spec's quantity_grid, where admission requires on-grid units and the
     // kernel's liquidation floors an off-grid slice onto it.
     double qty_step = 0.0;
+    // The instrument's price-banded tick table (issue #1189). Empty (the
+    // default) means none: `mintick` is the instrument's one tick and every
+    // run is the run it was before this member existed. With a table, the
+    // kernel rounds a price with the tick of the band that holds it
+    // (BacktestEngine::round_to_mintick), and `mintick` is the one tick a
+    // front end stages for its own single-value readers. Last member, so the
+    // offsets of the members above are the ones they had.
+    PriceTickTable tick_table;
+    // The finest price increment of the instrument: `mintick` without a
+    // table, the table's smallest tick with one.
+    double finest_tick() const noexcept {
+        return tick_table.empty() ? mintick : tick_table.finest_tick();
+    }
+    // How many finest increments `mintick` spans: exactly 1 without a table.
+    double tick_scale() const noexcept {
+        if (tick_table.empty()) return 1.0;
+        const double finest = tick_table.finest_tick();
+        if (!(finest > 0.0) || !(mintick > 0.0)) return 1.0;
+        const double ratio = mintick / finest;
+        const double whole = std::floor(ratio + 0.5);
+        return whole >= 1.0 && std::abs(ratio - whole) <= 1e-9 * whole ? whole : ratio;
+    }
 };
 
 // Value-owned runtime input transport shared by the public rich run overload
@@ -1058,9 +1137,17 @@ protected:
     // the code reads as the census formula it was fitted to.
     // Money is not rounded here at all: ten-significant-digit money is the
     // source adapter's own arithmetic, and the kernel's money is exact.
+    // With a price-banded tick table (SymInfo::tick_table, issue #1189) the
+    // tick is the one of the band that holds the price being rounded; with
+    // none it is the run's one tick and the arithmetic is the line it was.
+    double price_tick_at(double price) const {
+        return syminfo_.tick_table.empty() ? syminfo_mintick_
+                                           : syminfo_.tick_table.tick_at(price);
+    }
     double round_to_mintick(double price) const {
-        if (std::isnan(price) || syminfo_mintick_ <= 0.0) return price;
-        return std::floor(price / syminfo_mintick_ + 0.5) * syminfo_mintick_;
+        const double tick = price_tick_at(price);
+        if (std::isnan(price) || tick <= 0.0) return price;
+        return std::floor(price / tick + 0.5) * tick;
     }
 
     // A fill taken AT A RAW BAR PRICE — a market fill at a bar point (the
@@ -1105,14 +1192,15 @@ protected:
     // quantization is the broker's. Trail legs, stop-limit entries and the
     // after-close / fill-recalculation cursors were not pinned and stay raw.
     double tick_grid_price(double price) const {
-        if (std::isnan(price) || syminfo_mintick_ <= 0.0) return price;
-        const double k = std::floor(price / syminfo_mintick_ + 0.5);
-        const double inv = 1.0 / syminfo_mintick_;
+        const double tick = price_tick_at(price);
+        if (std::isnan(price) || tick <= 0.0) return price;
+        const double k = std::floor(price / tick + 0.5);
+        const double inv = 1.0 / tick;
         const double inv_int = std::floor(inv + 0.5);
         if (inv_int > 0.0 && std::abs(inv - inv_int) <= 1e-6 * inv_int) {
             return k / inv_int;
         }
-        return k * syminfo_mintick_;
+        return k * tick;
     }
     // A level on the instrument's PRICE GRID: multiples of 1 / pricescale,
     // pricescale = 10^(the tick's decimals). A level within
@@ -2466,6 +2554,51 @@ public:
         syminfo_.mintick = m;
         syminfo_mintick_ = m;
     }
+    // An optional price-banded tick table (issue #1189), for any market:
+    // `threshold_count` ascending thresholds and `threshold_count + 1` ticks,
+    // the tick below each threshold and then the tick at and above the last
+    // (PriceTickTable). round_to_mintick and tick_grid_price then round a
+    // price with the tick of the band that holds it; every other reader of
+    // the one tick keeps it. A count of zero removes the table. A table that
+    // cannot be read is refused whole and the one already held stays.
+    [[noreturn]] static void refuse_price_tick_table(const std::string& why) {
+        throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
+            {{"field", "price_tick_table"}}, "price tick table: " + why);
+    }
+    void set_price_tick_table(const double* thresholds, const double* ticks,
+                              int threshold_count) {
+        guard_native_mutation("set_price_tick_table");
+        if (threshold_count == 0) {
+            syminfo_.tick_table = PriceTickTable{};
+            return;
+        }
+        if (threshold_count < 0)
+            refuse_price_tick_table("the threshold count must not be negative, got "
+                                    + std::to_string(threshold_count));
+        if (thresholds == nullptr || ticks == nullptr)
+            refuse_price_tick_table("the thresholds and the ticks must both be given");
+        for (int i = 0; i <= threshold_count; ++i) {
+            if (!std::isfinite(ticks[i]) || !(ticks[i] > 0.0))
+                refuse_price_tick_table("tick " + std::to_string(i + 1)
+                                        + " must be positive and finite, got "
+                                        + std::to_string(ticks[i]));
+        }
+        for (int i = 0; i < threshold_count; ++i) {
+            if (!std::isfinite(thresholds[i]) || !(thresholds[i] > 0.0))
+                refuse_price_tick_table("threshold " + std::to_string(i + 1)
+                                        + " must be positive and finite, got "
+                                        + std::to_string(thresholds[i]));
+            if (i > 0 && !(thresholds[i] > thresholds[i - 1]))
+                refuse_price_tick_table("threshold " + std::to_string(i + 1)
+                                        + " must be above threshold " + std::to_string(i)
+                                        + ", got " + std::to_string(thresholds[i]));
+        }
+        PriceTickTable table;
+        table.thresholds.assign(thresholds, thresholds + threshold_count);
+        table.ticks.assign(ticks, ticks + threshold_count + 1);
+        syminfo_.tick_table = std::move(table);
+    }
+    const PriceTickTable& price_tick_table() const { return syminfo_.tick_table; }
     void set_syminfo_pointvalue(double pv) {
         guard_native_mutation("set_syminfo_pointvalue");
         if (!(pv > 0.0))

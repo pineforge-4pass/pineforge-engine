@@ -3385,14 +3385,18 @@ class CAbiRuntimeInventory(unittest.TestCase):
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 118 + observer 3 + window 3 + sink 5;
-        # 109 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 120 + observer 3 + window 3 + sink 5;
+        # 111 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
         # also exports pf_ta_lookback_limit_set_checked.
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 129)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 109)
+        # expectation corrected: 129 -> 130 and 109 -> 110, because the runtime
+        # also exports strategy_set_syminfo_tick_table (#1189).
+        # expectation corrected: 130 -> 131 and 110 -> 111, because the runtime
+        # also exports strategy_closed_trade_entry_comment (#1207).
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 131)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 111)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))

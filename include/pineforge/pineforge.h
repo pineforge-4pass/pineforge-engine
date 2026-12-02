@@ -95,8 +95,11 @@
  *  Value 4 appended live-runtime accessors and the per-bar broker-state
  *  hash array to pf_report_t.
  *  Value 5 requires a 1.8.0 module rebuild for the native order layouts,
- *  without growing the caller-allocated C report/trade layouts. */
-#define PF_ABI_VERSION 5
+ *  without growing the caller-allocated C report/trade layouts.
+ *  Value 6 (1.15.0) appends limit_fill_penetration_ticks to the size-prefixed
+ *  pf_native_run_spec_v1. The caller's report and trade layouts do not change.
+ *  A module stamped 5 must be rebuilt. */
+#define PF_ABI_VERSION 6
 
 /** Feature probe for the opt-in split chart/request.security feed boundary.
  *  When defined, #strategy_set_aux_security_feed is available. */
@@ -496,7 +499,13 @@ typedef enum pf_native_spec_optional_e {
  *  extended path validates before configuring: #strategy_configure_native_ext_v1
  *  keeps the handle Unconfigured on a validation refusal, and
  *  #strategy_configure_native_ext_result_v1 additionally writes the exact
- *  #pf_native_spec_error_t / #pf_native_spec_field_t pair. */
+ *  #pf_native_spec_error_t / #pf_native_spec_field_t pair.
+ *
+ *  Append-only `struct_size` versioning (within PINEFORGE_VERSION_MAJOR):
+ *  callers set `struct_size = sizeof(pf_native_run_spec_v1)`. Callers compiled
+ *  against the pre-penetration prefix (ending at `max_open_lots`) pass that
+ *  smaller `struct_size` and default `limit_fill_penetration_ticks` to 0;
+ *  any other `struct_size` is refused. */
 typedef struct pf_native_run_spec_v1 {
     uint32_t struct_size;
     const char *session_key; uint64_t run_number;
@@ -508,6 +517,7 @@ typedef struct pf_native_run_spec_v1 {
     uint32_t optional_mask, close_execution, allowed_open_directions;
     double quantity_grid, max_abs_units, initial_margin_fraction;
     uint64_t max_open_lots;
+    uint32_t limit_fill_penetration_ticks;
 } pf_native_run_spec_v1;
 
 /** Apply a native v1 specification. Returns 0 on success, -1 on failure.
@@ -1508,7 +1518,7 @@ PF_API double strategy_position_avg_price(pf_strategy_t s);
  *  adds -- the id `created_position_cycle_seq` on a mirrored order refers
  *  to. -1 when @p s is NULL. */
 PF_API int64_t strategy_position_cycle_seq(pf_strategy_t s);
-/** Task 9: closed-trade id / exit-comment string accessors, indexing the
+/** Task 9: closed-trade id / comment string accessors, indexing the
  *  same REPORT row space as #strategy_closed_trade_entry_incarnation
  *  (`trades_` then the range-end rows, `open_at_end`). The returned pointer
  *  is valid until the next run(), stream call, or #strategy_release_run_results_v1
@@ -1517,6 +1527,9 @@ PF_API int64_t strategy_position_cycle_seq(pf_strategy_t s);
  *  unless a run failure is already latched. This legacy API materializes rows;
  *  full-history reads use growing RAM. */
 PF_API const char* strategy_closed_trade_entry_id(pf_strategy_t s, int trade_index);
+/** See #strategy_closed_trade_entry_id for the row-space/lifetime/NULL
+ *  contract. Returns the closed trade's entry comment (`Trade::entry_comment`). */
+PF_API const char* strategy_closed_trade_entry_comment(pf_strategy_t s, int trade_index);
 /** See #strategy_closed_trade_entry_id for the row-space/lifetime/NULL
  *  contract. The returned string is the engine's own INTERNAL exit id, not
  *  always the script's `strategy.exit`/`strategy.close` id verbatim:
@@ -1694,6 +1707,25 @@ PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
  *  per-instrument (e.g. 0.25 for ES, 0.00001 for FX). Non-positive and NaN values record a typed refusal.
  *  Call before #run_backtest / #run_backtest_full. */
 PF_API void strategy_set_syminfo_mintick(pf_strategy_t s, double mintick);
+
+/** Install the instrument's price-banded tick table (issue #1189), for an
+ *  instrument whose tick depends on the price: @p n_thresholds ascending,
+ *  positive, finite thresholds and @p n_thresholds + 1 positive, finite ticks,
+ *  the tick below each threshold and then the tick at and above the last. A
+ *  price equal to a threshold belongs to the band above it. Arrays are copied.
+ *  With a table, a price is rounded with the tick of the band that holds it,
+ *  and the Pine host reads ``syminfo.mintick`` and every tick-denominated
+ *  offset (``profit``, ``loss``, ``trail_points``, ``trail_offset``) with the
+ *  tick of the band of the chart bar's open; each tick must then be a whole
+ *  multiple of the smallest one, or the run is refused at its begin.
+ *  @p n_thresholds 0 removes the table. Without a table (the default) every
+ *  run is unchanged and #strategy_set_syminfo_mintick stays the one tick.
+ *  Returns 0 when installed or removed; -1 for a `NULL` handle or a table that
+ *  cannot be read, which records a typed refusal (symbol_metadata_rejected,
+ *  field price_tick_table) and keeps the table already held. Call before
+ *  #run_backtest / #run_backtest_full. */
+PF_API int strategy_set_syminfo_tick_table(pf_strategy_t s, const double* thresholds,
+                                           const double* ticks, int n_thresholds);
 
 /** Set the instrument point value (``syminfo.pointvalue``, default 1.0) — the
  *  $-per-point-per-contract multiplier applied to every money path: realized
@@ -2214,7 +2246,7 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 9u
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 11u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

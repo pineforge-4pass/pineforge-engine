@@ -885,6 +885,17 @@ protected:
     // The price open_profit marks the position at: `price` itself, or its
     // tick when it lies off the mintick grid (ScriptRuleSwitches).
     double script_mark_price(double price) const;
+    // The price-banded tick table (BacktestEngine::set_price_tick_table,
+    // issue #1189) as this host reads it. A script's syminfo.mintick and every
+    // tick-denominated offset (profit, loss, trail_points, trail_offset) take
+    // the tick of the band of ONE reference price per chart bar, and
+    // tick_band_reference_price is the only place that names it: the chart
+    // bar's open. stage_tick_band writes that band's tick where the one tick
+    // lives (syminfo_.mintick, syminfo_mintick_ and the adapter's staged copy)
+    // before the bar's first adapter callback. With no table both do nothing
+    // and the run is the run it was.
+    static double tick_band_reference_price(const Bar& bar) noexcept;
+    void stage_tick_band(const Bar& bar);
     // Initial capital plus the closed trades' net profit: current_equity()
     // before the open lots' paid entry fees are charged.
     double closed_trade_equity() const { return BacktestEngine::current_equity(); }

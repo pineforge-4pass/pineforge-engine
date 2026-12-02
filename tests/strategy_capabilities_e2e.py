@@ -40,7 +40,7 @@ try:
                 '--allow-insecure-http', '--webhook-url', f'http://127.0.0.1:{server.server_port}/webhook']
         declarations = {'tick': 'calc_on_every_tick', 'fills': 'calc_on_order_fills',
                         'pooc': 'process_orders_on_close', 'magnifier': 'use_bar_magnifier',
-                        'standard': 'fill_orders_on_standard_ohlc', 'limits': 'backtest_fill_limits_assumption',
+                        'standard': 'fill_orders_on_standard_ohlc',
                         'currency': 'currency', 'timeframe': 'timeframe', 'history_tick': 'calc_on_every_history_tick',
                         'unresolved': 'pyramiding', 'varip': 'intrabar_persistence', 'realtime': 'barstate.isrealtime',
                         'unresolved_tick': 'calc_on_every_tick', 'islast': 'barstate.islast',
@@ -49,7 +49,7 @@ try:
                         'timenow': 'timenow', 'security': 'request.security', 'lower_tf': 'request.security_lower_tf',
                         'recorded': 'request.earnings', 'unpinned': 'request.security', 'footprint': 'request.footprint',
                         'positional': 'calc_on_every_tick', 'unknown': 'version mismatch'}
-        assert set(libraries) == set(declarations) | {'close', 'clock_flags'}
+        assert set(libraries) == set(declarations) | {'close', 'clock_flags', 'limits'}
         for index, (kind, declaration) in enumerate(declarations.items()):
             library = libraries[kind]
             ledger = root / f'refused-{index}.sqlite'
@@ -101,6 +101,14 @@ try:
                                   capture_output=True, text=True)
         assert admitted.returncode == 0, admitted.stderr
         assert json.loads(admitted.stdout)['execution_capabilities'] != receipt
+        # expectation corrected (#1161: the runner now applies a declared
+        # backtest_fill_limits_assumption, so this library is admitted, not refused)
+        limits = subprocess.run(base + ['--strategy', libraries['limits'], '--ledger', str(root / 'limits.sqlite')],
+                                capture_output=True, text=True)
+        assert limits.returncode == 0, limits.stderr
+        declared = json.loads(limits.stdout)['execution_capabilities']['declarations']
+        assert type(declared['backtest_fill_limits_assumption']) is int, declared
+        assert declared['backtest_fill_limits_assumption'] > 0, declared
         feed.write_text('')
         old_ledger = root / 'old.sqlite'
         old = subprocess.run(base + ['--strategy', old_library, '--ledger', str(old_ledger)],
@@ -109,7 +117,7 @@ try:
         assert 'warning: compiled strategy lacks execution capabilities' in old.stderr
         assert 'legacy behavior retained' in old.stderr
         assert old_ledger.exists() and json.loads(old.stdout)['execution_capabilities'] is None
-    print('strategy capabilities E2E: 25 generated/ABI refusals and two POOC override refusals before ledger/HTTP, four bar-end builtins, unresolved boolean reason, two admitted classes, changed-receipt resume and legacy warning PASS')
+    print('strategy capabilities E2E: 24 generated/ABI refusals and two POOC override refusals before ledger/HTTP, four bar-end builtins, unresolved boolean reason, three admitted classes, changed-receipt resume and legacy warning PASS')
 finally:
     server.shutdown()
     server.server_close()
