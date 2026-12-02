@@ -2632,6 +2632,11 @@ std::uint64_t source::PineStrategyHost::runtime_security_frontier() const {
     return service.frontier_before(chart_time_close());
 }
 
+namespace source {
+int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
+        const std::string& requested_tf, int64_t first_chart_ms, int64_t declared_ms);
+}
+
 void source::PineRuntimeSecurityCursor::feed(
         const RuntimeContextEvent& event, const Delivery& deliver,
         const std::function<void()>& begin_chart) {
@@ -2714,8 +2719,11 @@ void source::PineRuntimeSecurityCursor::feed(
     }
     prior_input = event.bar.timestamp;
     if (no_loaded_bars) return;
-    if (owner && owner->security_range_start_na_warmup_ &&
-        aggregator.bucket_open_ms(event.bar.timestamp) < owner->security_range_start_ms_) return;
+    if (owner && owner->security_range_start_na_warmup_) {
+        const int64_t start = requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
+            timeframe, owner->security_first_chart_bar_ms_, owner->security_range_start_ms_);
+        if (aggregator.bucket_open_ms(event.bar.timestamp) < start) return;
+    }
     if (subdivision) {
         for (const auto& sub_bar : runtime_subdivide(event.bar, *subdivision)) {
             slot_new = true;

@@ -645,6 +645,20 @@ void source::PineStrategyHost::publish_security_eval_state_at_calling_boundary(
 }
 
 
+namespace source {
+
+// Both request clocks count whole buckets from the same first daily date.
+int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
+        const std::string& requested_tf, int64_t first_chart_ms, int64_t declared_ms) {
+    if (chart_seconds != 86400 || calendar_period_for(chart_tf) != CalendarPeriod::DAY
+        || requested_tf.empty()) return declared_ms;
+    const int seconds = safe_tf_to_clock_seconds(requested_tf);
+    if (seconds <= 0 || seconds >= chart_seconds) return declared_ms;
+    return session_period_open_ms(first_chart_ms, "UTC", "24x7", CalendarPeriod::DAY);
+}
+
+}  // namespace source
+
 bool source::PineStrategyHost::security_input_precedes_range_start(
         const SecurityEvalState& state, int64_t input_ts) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
@@ -701,7 +715,9 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
             }
         }
 #endif
-        return state.aggregator.bucket_open_ms(input_ts) < security_range_start_ms_;
+        const int64_t start = requested_range_start_ms(script_tf_, script_tf_seconds_,
+            state.tf, security_first_chart_bar_ms_, security_range_start_ms_);
+        return state.aggregator.bucket_open_ms(input_ts) < start;
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // R19 OTC daily pins: a historical intraday chart beginning mid-session
@@ -859,9 +875,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         SecurityEvalState& state, const Bar& input_bar,
         bool calling_bar_complete) {
     // Opt-in HTF warmup parity (security_range_start_na_warmup run flag):
-    //   (a) start every request.security aggregation at range_start_ms, not the
-    //       feed start — drop every input bar whose HTF bucket opened before
-    //       the range start (security_input_precedes_range_start) so the
+    //   (a) use UTC midnight of the first chart date for a finer request on
+    //       a daily chart, and the declared start otherwise. Skip inputs whose
+    //       requested bucket opened before that boundary so the
     //       aggregator, its TA members, and the exposed history all begin at
     //       the first WHOLE bucket opening at/after the range start;
     //   (b) its embedded lookback ta.ema na-warms per TV built-in semantics —
@@ -2306,6 +2322,8 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 // does.
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
+    // The cut chooses the first requested bar. A finer daily request still
+    // needs a full lookback, counting the bars delivered from UTC midnight.
     if (security_range_start_na_warmup_) return true;
     // A declared chart-only range window: the run carries the syminfo
     // metadata key security_chart_only_range (a value above 0), and no request

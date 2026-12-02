@@ -194,6 +194,11 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
     };
     if (calendar_chart) {
         const int64_t first_chart_timestamp = chart_bars[0].timestamp;
+        const bool daily_range = security_range_start_na_warmup_
+            && chart_period == CalendarPeriod::DAY && chart_seconds == 86400;
+        const int64_t first_request_timestamp = daily_range
+            ? session_period_open_ms(first_chart_timestamp, "UTC", "24x7", CalendarPeriod::DAY)
+            : first_chart_timestamp;
         for (std::size_t aux_index = 0;
              aux_index < aux_security_bars_.size(); ++aux_index) {
             const int64_t aux_timestamp =
@@ -201,8 +206,10 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
             const int64_t period_key = session_period_open_ms(
                 aux_timestamp, syminfo_.timezone, syminfo_.session,
                 chart_period);
-            if (period_key < first_chart_key || period_key > last_chart_key
-                || aux_timestamp < first_chart_timestamp) {
+            // The earlier part of this UTC date can belong to the previous
+            // session. It is history for finer requests on chart bar zero.
+            if (aux_timestamp < first_request_timestamp || period_key > last_chart_key
+                || (aux_timestamp >= first_chart_timestamp && period_key < first_chart_key)) {
                 continue;
             }
             while (chart_index + 1 < static_cast<std::size_t>(n_chart)
@@ -357,6 +364,24 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     // The calling chart bar's time, where TradingView merges a finer
     // lookahead_on request (calling_open_latches_first).
     const int64_t calling_open_ms = calling_bar->timestamp;
+    std::size_t chart_begin = begin;
+    // Preserve the original session slice for chart and coarser requests.
+    if (idx == 0 && security_range_start_na_warmup_ && script_tf_seconds_ == 86400
+        && calendar_period_for(script_tf_) == CalendarPeriod::DAY
+        && aux_security_bars_[begin].timestamp < security_first_chart_bar_ms_) {
+        const auto& tz = syminfo_.timezone;
+        const auto& session = syminfo_.session;
+        const auto first_key = session_period_open_ms(
+            session_covered_instant_ms(security_first_chart_bar_ms_, tz, session),
+            tz, session, CalendarPeriod::DAY);
+        while (chart_begin < end) {
+            const auto stamp = aux_security_bars_[chart_begin].timestamp;
+            if (stamp >= security_first_chart_bar_ms_
+                && session_period_open_ms(stamp, tz, session, CalendarPeriod::DAY) >= first_key)
+                break;
+            ++chart_begin;
+        }
+    }
 
     // A first-bucket-latched evaluator (calling_open_latches_first) starts
     // every chart bar's slice live and is deferred once its first bucket of
@@ -365,8 +390,8 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
         pine.first_bucket_published = false;
         pine.deferred_aux.clear();
-        pine.slice_open_label = begin < end
-            ? state.aggregator.bucket_open_ms(aux_security_bars_[begin].timestamp)
+        pine.slice_open_label = chart_begin < end
+            ? state.aggregator.bucket_open_ms(aux_security_bars_[chart_begin].timestamp)
             : 0;
     }
 
@@ -387,6 +412,16 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             auto& state = security_eval_states_[state_index];
             if (uses_native_chart[state_index]) continue;
             PineSecurityEvalState& pine = pine_security_state(state.sec_id);
+            if (i < chart_begin) {
+                const int seconds = state.tf.empty() ? 0 : internal::tf_to_clock_seconds(state.tf);
+                if (seconds <= 0 || seconds >= script_tf_seconds_) continue;
+                // History warms a finer series before lookahead chooses the
+                // first bucket of the chart session.
+                if (!pine.lower_tf_array_requested) {
+                    pine_feed_security_eval_state(state, aux_bar, calling_bar_complete);
+                }
+                continue;
+            }
             if (!pine.lower_tf_array_requested) {
                 // TradingView merges the requested bar opening at or before
                 // the calling bar's time. When none does -- OANDA stamps its
