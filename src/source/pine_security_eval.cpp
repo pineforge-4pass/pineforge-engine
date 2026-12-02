@@ -85,6 +85,22 @@ void source::PineStrategyHost::register_security_chart_eval(
     pine_security_state(sec_id).separate_chart_publication = true;
 }
 
+void source::PineStrategyHost::mark_security_series_selected(int sec_id) {
+    if (std::any_of(security_eval_states_.rbegin(), security_eval_states_.rend(),
+                    [sec_id](const auto& state) { return state.sec_id == sec_id; })) {
+        pine_security_state(sec_id).series_selected_timeframe = true;
+        return;
+    }
+    const auto other = foreign_security_sites_.find(sec_id);
+    if (other != foreign_security_sites_.end()) {
+        other->second.series_selected_timeframe = true;
+        return;
+    }
+    throw coded<std::runtime_error>(
+        RunFailureCode::request_unsupported, {{"reason", "unknown_security_id"}},
+        "request.security: unknown evaluator id " + std::to_string(sec_id));
+}
+
 void source::PineStrategyHost::register_security_eval(
         int sec_id, const std::string& requested_tf, const std::string& input_tf,
         bool lookahead_on, bool gaps_on, bool heikinashi) {
@@ -662,6 +678,7 @@ int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
 bool source::PineStrategyHost::security_input_precedes_range_start(
         const SecurityEvalState& state, int64_t input_ts) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
+    if (pine.series_selected_timeframe) return false;
     if (security_range_start_na_warmup_) {
         // TradingView's deep-backtest request.security series are built from the
         // HTF bars whose OPEN lies inside the loaded chart range: a bucket that
@@ -1137,8 +1154,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         if (aux_security_feed_enabled()) calling = scheduler_.current_script_bar();
 #endif
+        const bool before_chart = calling && pine.series_selected_timeframe
+            && input_bar.timestamp < calling->timestamp;
         const auto chart = consumer.script_calendar_interval(
-            calling ? calling->timestamp : input_bar.timestamp);
+            calling && !before_chart ? calling->timestamp : input_bar.timestamp);
         if (!chart) return;
         const auto previous_chart = pine.native_gap_chart_open;
         pine_begin_native_fixed_chart(state, chart->open_ms);
@@ -1315,8 +1334,12 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         return;
     }
 
+    // Before the first projected chart child, a marked request still has real
+    // input bars. Aggregate those bars on the request's own clock below.
     if (!pine.separate_chart_publication && historical_security_lookahead_projection_active_
-            && !pine.historical_projections.empty()) {
+            && !pine.historical_projections.empty()
+            && (!pine.series_selected_timeframe
+                || input_bar.timestamp >= pine.historical_projections.front().first_child_ms)) {
         const auto* projection = projection_at_input();
         state.feed_count++;
         if (!projection || pine.historical_projection_dispatched) {
@@ -1340,11 +1363,14 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         if (pine.heikinashi) {
             apply_ha(projected_bar, projection->is_complete);
         }
-        state.current_bar = projected_bar;
-        // A forming child in an already published partial bucket rewrites its history slot.
-        // A new period, even a one-child forming period, opens its own slot.
-        const bool rewrite = forming_period && state.eval_partial_count > 0
+        // The first projection can finish a slot opened by earlier inputs.
+        const bool has_open_slot = state.eval_partial_count > 0
             && state.ta_bar_index == state.eval_complete_count;
+        const bool rewrite = has_open_slot && (forming_period
+            || (pine.series_selected_timeframe && pine.historical_projection_cursor == 0
+                && state.aggregator.bucket_open_ms(state.current_bar.timestamp)
+                    == state.aggregator.bucket_open_ms(projected_bar.timestamp)));
+        state.current_bar = projected_bar;
         state.current_sub_bar_count = rewrite ? 2 : 1;
         if (projection->is_complete) {
             state.eval_complete_count++;
@@ -1820,7 +1846,8 @@ void source::PineStrategyHost::run_foreign_site_bar(
         }
     } scope(*this, site);
     internal::AmbientEmaSeedingScope warmup(
-        NativeExecutionConsumer::bound(*this).pump_ambient(), security_range_start_na_warmup_);
+        NativeExecutionConsumer::bound(*this).pump_ambient(),
+        security_range_start_na_warmup_ && !site.series_selected_timeframe);
     PineRequestCallerScope caller_scope(
         *this, request_foreign_caller(sec_id, index), 0);
     dispatch_pine_request(site.eval, bar, true, index, true);
@@ -2308,8 +2335,9 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 
 // Whether a ta.ema inside this evaluator's request.security expression warms
 // up as TradingView's built-in does: na for its first length - 1 requested
-// bars, then their simple average, then the recursion. True under
-// security_range_start_na_warmup_. Otherwise it follows the default cut of
+// bars, then their simple average, then the recursion. A timeframe chosen
+// per bar seeds from its first value. For a fixed timeframe the warm-up is
+// on under security_range_start_na_warmup_. Otherwise it follows the default cut of
 // security_input_precedes_range_start, by its gates and by its evidence: a
 // request feed is attached, the requested timeframe is the chart's or
 // coarser, and the request feed holds a bar before the run's first chart bar
@@ -2322,6 +2350,8 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 // does.
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
+    const auto& pine = pine_security_state(state.sec_id);
+    if (pine.series_selected_timeframe) return false;
     // The cut chooses the first requested bar. A finer daily request still
     // needs a full lookback, counting the bars delivered from UTC midnight.
     if (security_range_start_na_warmup_) return true;
@@ -2351,8 +2381,7 @@ bool source::PineStrategyHost::security_ema_na_warmup(
         // the range start, so no requested bar precedes its first one. The
         // same evaluators as the request-feed rule below: the chart's
         // timeframe or coarser, never a lower-timeframe request.
-        const PineSecurityEvalState& chart_only = pine_security_state(state.sec_id);
-        if (chart_only.lower_tf_requested || chart_only.lower_tf_array_requested
+        if (pine.lower_tf_requested || pine.lower_tf_array_requested
             || script_tf_seconds_ <= 0) {
             return false;
         }
@@ -2361,7 +2390,6 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // The same evaluators as the default cut's.
-    const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     if (security_first_chart_bar_ms_ <= 0 || !aux_security_feed_enabled()
         || pine.lower_tf_requested || pine.lower_tf_array_requested
         || script_tf_seconds_ <= 0) {

@@ -295,6 +295,22 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             && same_calendar_timeframe(*requested_timeframe, *chart_timeframe)
             && !pine.heikinashi && !pine.lower_tf_array_requested);
     }
+    // Earlier inputs belong to each selected timeframe's history. Feed them
+    // in time order before publishing even the first native chart value.
+    if (idx == 0 && std::any_of(pine_security_states_.begin(), pine_security_states_.end(),
+            [](const auto& entry) { return entry.second.series_selected_timeframe; })) {
+        const auto next = security_next_input_ms_;
+        for (std::size_t i = 0; i < aux_security_bars_.size()
+                && aux_security_bars_[i].timestamp < calling_bar->timestamp; ++i) {
+            security_next_input_ms_ = i + 1 < aux_security_bars_.size()
+                ? aux_security_bars_[i + 1].timestamp : 0;
+            for (auto& state : security_eval_states_) {
+                if (pine_security_state(state.sec_id).series_selected_timeframe)
+                    pine_feed_security_eval_state(state, aux_security_bars_[i], false);
+            }
+        }
+        security_next_input_ms_ = next;
+    }
     const std::size_t missing = std::numeric_limits<std::size_t>::max();
     // A chart bar that lies before the request feed's first bar has no slice,
     // and nothing is missing there for a request of the chart's own
@@ -413,6 +429,8 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             if (uses_native_chart[state_index]) continue;
             PineSecurityEvalState& pine = pine_security_state(state.sec_id);
             if (i < chart_begin) {
+                // A marked request has already consumed these earlier inputs.
+                if (pine.series_selected_timeframe) continue;
                 const int seconds = state.tf.empty() ? 0 : internal::tf_to_clock_seconds(state.tf);
                 if (seconds <= 0 || seconds >= script_tf_seconds_) continue;
                 // History warms a finer series before lookahead chooses the

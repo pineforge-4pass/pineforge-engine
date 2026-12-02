@@ -78,6 +78,8 @@ void source::PineRuntimeSecurityCursor::hash_request_state(BrokerStateHashSink& 
         f.b(request_selection_enabled);
         f.b(selected_request_available);
     }
+    // Folded only when set: an unmarked cursor keeps the digest it had.
+    if (series_selected_timeframe) f.s("series-selected-timeframe/v1");
     hash_request_delivery(f, last_request_delivery, "runtime-last-request/v1");
     hash_request_delivery(f, selected_request_delivery, "runtime-selected-request/v1");
     // request_owner_ and request_run_ only reject foreign/stale bindings.
@@ -1336,6 +1338,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
                 f.s("historical-lookahead-site/v1");
             }
             if (pine.separate_chart_publication) f.s("security-chart-publication/v1");
+            if (pine.series_selected_timeframe) f.s("series-selected-timeframe/v1");
             if (pine.native_gap_chart_open) {
                 f.s("native-gap-chart/v1");
                 f.b(pine.native_gap_chart_open.has_value());
@@ -1456,6 +1459,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(site.lookahead);
             f.b(site.gaps);
             f.b(site.ignore_invalid);
+            if (site.series_selected_timeframe) f.s("series-selected-timeframe/v1");
             f.s(site.tf);
             f.b(site.invalid);
             f.i(site.subscription);

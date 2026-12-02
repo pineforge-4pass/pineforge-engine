@@ -24,6 +24,7 @@
 // The run-time symbol key overload of register_security_eval (lane XSYM-D):
 // a request site of another symbol reads the feed installed for that symbol.
 #define PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1 1
+#define PINEFORGE_HAS_SERIES_SELECTED_TIMEFRAME_V1 1
 #define PINEFORGE_HAS_TRADE_SCRATCH_V1 1
 
 namespace pineforge::source {
@@ -78,6 +79,7 @@ struct PineRuntimeSecurityCursor {
     bool lookahead_on = false, gaps_on = false, lower_array = false;
     bool heikinashi = false, ha_seeded = false;
     bool no_loaded_bars = false;
+    bool series_selected_timeframe = false;
     std::optional<RuntimeSubdivision> subdivision;
     double ha_open = 0, ha_close = 0;
     bool slot_new = true;
@@ -218,6 +220,8 @@ struct PineSecurityEvalState {
     bool historical_lookahead_projection = false;
     // Publish the projection separately while the evaluator keeps its real input clock.
     bool separate_chart_publication = false;
+    // A timeframe chosen per bar has its own history from the first available bar.
+    bool series_selected_timeframe = false;
     // Native fixed-period publication clears once per observable chart,
     // independently of how many finer evaluator inputs that chart contains.
     std::optional<std::int64_t> native_gap_chart_open;
@@ -985,6 +989,8 @@ protected:
     void register_security_eval(int sec_id, const std::string& requested_tf,
                                 const std::string& input_tf, bool lookahead_on,
                                 bool gaps_on = false, bool heikinashi = false);
+    // Generated code marks each timeframe choice immediately after registration.
+    void mark_security_series_selected(int sec_id);
     // A same-symbol site may request the final higher-timeframe value on historical bars.
     void register_security_eval(int sec_id, const std::string& requested_tf,
                                 const std::string& input_tf, bool lookahead_on, bool gaps_on,
@@ -1243,6 +1249,7 @@ private:
         bool lookahead = false;       // barmerge.lookahead_on
         bool gaps = false;            // barmerge.gaps_on
         bool ignore_invalid = false;  // ignore_invalid_symbol
+        bool series_selected_timeframe = false;
         // Per run: the feed key's timeframe (canonical spelling), whether the
         // symbol is invalid (the site then reads na throughout), the kernel
         // series the site reads (-1 when none), the feed the kernel serves it
@@ -1640,8 +1647,8 @@ protected:
     // Scoped independently from request.security, so neither context leaks its
     // warmup mode into the other. Default ON; the key's value 0 switches it off.
     bool chart_ema_na_warmup_ = true;
-    // Opt-in HTF warmup parity with an explicit epoch. When enabled, every
-    // request.security series aggregates from security_range_start_ms_ and
+    // Opt-in HTF warmup parity with an explicit epoch. When enabled, a
+    // fixed-timeframe request aggregates from security_range_start_ms_ and
     // its embedded ta.ema na-warms per TV built-in semantics. The cut is
     // taken per evaluator on HTF-BUCKET opens, not on input timestamps: an
     // input bar is left out when the D/W/M (or intraday grid) bucket it

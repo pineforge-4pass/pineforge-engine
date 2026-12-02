@@ -2642,6 +2642,9 @@ void source::PineRuntimeSecurityCursor::feed(
         const std::function<void()>& begin_chart) {
     PineStrategyHost* const owner = request_owner_
         && request_owner_->request_cursor_is_current(*this) ? request_owner_ : nullptr;
+    const auto range_warmup = [&] {
+        return owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe;
+    };
     // The enclosing body may change while the cursor survives. In particular,
     // nested requested slots and COOF re-entry are not construction metadata.
     const auto parent = owner ? owner->request_runtime_parent(*this)
@@ -2701,8 +2704,7 @@ void source::PineRuntimeSecurityCursor::feed(
         try {
             PineRequestDeliveryScope delivery_scope(*owner, *this, facts, bar.timestamp);
             internal::AmbientEmaSeedingScope warmup(
-                NativeExecutionConsumer::bound(*owner).pump_ambient(),
-                owner->security_range_start_na_warmup_);
+                NativeExecutionConsumer::bound(*owner).pump_ambient(), range_warmup());
             deliver(bar, complete);
         } catch (...) {
             selected_request_available = previous_selected;
@@ -2719,7 +2721,7 @@ void source::PineRuntimeSecurityCursor::feed(
     }
     prior_input = event.bar.timestamp;
     if (no_loaded_bars) return;
-    if (owner && owner->security_range_start_na_warmup_) {
+    if (range_warmup()) {
         const int64_t start = requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
             timeframe, owner->security_first_chart_bar_ms_, owner->security_range_start_ms_);
         if (aggregator.bucket_open_ms(event.bar.timestamp) < start) return;
