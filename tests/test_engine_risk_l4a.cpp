@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <pineforge/bar.hpp>
@@ -299,8 +300,8 @@ void test_intraday_loss_short_close_bar() {
             make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 3 * kBar15m_ms),
             make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 4 * kBar15m_ms),
             // Bar 5 (01:15): IL_2 enters at open (2426), H == O, L == 2422.
-            // Both long and short must close on bar 5 at 2422.
-            make_ohlc(2426.0, 2426.0, 2422.0, 2422.0, kT0_UTC + 5 * kBar15m_ms),
+            // Both sides must exit at the low (2422) before the close (2424).
+            make_ohlc(2426.0, 2426.0, 2422.0, 2424.0, kT0_UTC + 5 * kBar15m_ms),
             make_ohlc(2422.0, 2422.0, 2420.0, 2420.0, kT0_UTC + 6 * kBar15m_ms),
             make_ohlc(2420.0, 2420.0, 2420.0, 2420.0, kT0_UTC + 7 * kBar15m_ms),
         };
@@ -329,6 +330,63 @@ void test_intraday_loss_short_close_bar() {
 
     run_mirror(/*is_long=*/true);   // control
     run_mirror(/*is_long=*/false);  // #1176 short close bar
+}
+
+// This pins current engine behavior; there is no TradingView reading for it.
+void test_intraday_loss_resting_close_cancels_at_flat() {
+    class Strat final : public RiskHost {
+    public:
+        Strat() {
+            source::PineStrategyConfig cfg{};
+            cfg.process_orders_on_close = false;
+            configure_pine_strategy(cfg);
+            set_margin_call_enabled(false);
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_loss(5.0, false);
+            const int index = pine_bar_index();
+            if (index == 0) strategy_entry("first", true, kNaN, kNaN, 1.0);
+            if (index == 1) strategy_exit("script_exit", "first", 101.0, kNaN);
+        }
+    };
+
+    const Bar bars[] = {
+        bar(kStart, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + 60'000, 100.0, 100.0, 100.0, 100.0),
+        // The limit at 101 is reached before the resting loss stop at 90.
+        bar(kStart + 120'000, 100.0, 102.0, 90.0, 100.0),
+    };
+    Strat s;
+    s.fixture_retain_all_events();
+    s.run(bars, 3);
+
+    constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
+    CHECK(s.last_error().empty());
+    CHECK(near(s.position(), 0.0));
+    const int count = s.trade_count();
+    CHECK(count == 1);
+    if (count == 1) {
+        const Trade trade = s.row(0);
+        CHECK(trade.entry_id == "first");
+        CHECK(trade.exit_id == "script_exit");
+        CHECK(trade.exit_time == bars[2].timestamp);
+        CHECK(trade.exit_comment != loss_comment);
+    } else {
+        std::printf("NOT COMPARED: expected 1 closed trade, got %d\n", count);
+    }
+
+    int cancellations = 0;
+    for (const auto& event : s.native_events(0)) {
+        if (!event.command) continue;
+        const auto* cancel = std::get_if<native_order::CancelledEvent>(&*event.command);
+        if (!cancel || cancel->request().comment != loss_comment) continue;
+        const auto* stop = std::get_if<native_order::Stop>(&cancel->request().trigger);
+        CHECK(stop && near(stop->price, 90.0));
+        CHECK(cancel->reason == native_order::CancelReason::User);
+        CHECK(cancel->decision_bar_index == 2);
+        ++cancellations;
+    }
+    CHECK(cancellations == 1);
 }
 
 // ── 7.1. #1176/#1195 F3: a flat entry bar after the day loss is breached
@@ -485,6 +543,62 @@ void test_intraday_filled_orders_cap_close_bar_and_block() {
 
     run_mirror(/*is_long=*/true);
     run_mirror(/*is_long=*/false);
+}
+
+// This pins current engine behavior for a strategy family graded excellent.
+void test_intraday_filled_orders_cap_counts_close_all_at_open() {
+    class Strat final : public RiskHost {
+    public:
+        Strat() {
+            source::PineStrategyConfig cfg{};
+            cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+            cfg.default_qty_value = 1.0;
+            cfg.process_orders_on_close = false;
+            configure_pine_strategy(cfg);
+            set_syminfo_session("24x7");
+            set_chart_timezone("UTC");
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_filled_orders(2);
+            const int index = pine_bar_index();
+            if (index == 0) strategy_entry("first", true);
+            if (index == 1) strategy_close_all();
+            if (index == 2) strategy_entry("blocked", true);
+            if (index == 4) strategy_entry("next_day", true);
+            if (index == 5) strategy_close("next_day");
+        }
+    };
+
+    const Bar bars[] = {
+        bar(kStart, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + 60'000, 100.0, 100.0, 100.0, 100.0),
+        // The first entry and close_all use both fills by this open.
+        bar(kStart + 120'000, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + 180'000, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + kDay, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + kDay + 60'000, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + kDay + 120'000, 100.0, 100.0, 100.0, 100.0),
+    };
+    Strat s;
+    s.run(bars, 7);
+
+    CHECK(s.last_error().empty());
+    CHECK(near(s.position(), 0.0));
+    const int count = s.trade_count();
+    CHECK(count == 2);
+    if (count == 2) {
+        const Trade first = s.row(0);
+        CHECK(first.entry_id == "first");
+        CHECK(first.entry_time == bars[1].timestamp);
+        CHECK(first.exit_time == bars[2].timestamp);
+        CHECK(first.exit_comment.empty());
+        const Trade next = s.row(1);
+        CHECK(next.entry_id == "next_day");
+        CHECK(next.entry_time == bars[5].timestamp);
+        CHECK(next.exit_time == bars[6].timestamp);
+    } else {
+        std::printf("NOT COMPARED: expected 2 closed trades, got %d\n", count);
+    }
 }
 
 // ── 7a. #1178: max_cons_loss_days counts a losing day when that day ends ─
@@ -1136,8 +1250,10 @@ int main() {
     test_intraday_loss_closes_at_path_extreme_and_rolls_over();
     test_consecutive_loss_latch_counts_one_row_per_chart_day();
     test_intraday_loss_short_close_bar();
+    test_intraday_loss_resting_close_cancels_at_flat();
     test_intraday_loss_flat_entry_bar_closes_next_open();
     test_intraday_filled_orders_cap_close_bar_and_block();
+    test_intraday_filled_orders_cap_counts_close_all_at_open();
     test_pine_max_cons_loss_days_counts_at_day_end();
     test_pine_max_cons_loss_days_positive_net_day_admits_day3();
     test_pine_max_cons_loss_days_negative_net_day_refuses_day3();
