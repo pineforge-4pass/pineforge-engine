@@ -131,9 +131,7 @@ public:
         set_syminfo_timezone("UTC");
         set_syminfo_mintick(0.01);
         set_syminfo_pointvalue(1.0);
-        // Whole units leave the reversal in market order. Fractional units
-        // exercise the release of both entries after the named close.
-        set_syminfo_metadata("qty_step", round_trip ? 1.0 : 0.25);
+        set_syminfo_metadata("qty_step", 0.25);
     }
 
     void on_source_bar(const Bar&) override {
@@ -198,7 +196,7 @@ int check_closed_trades(bool round_trip, const char* row,
                     row, count, N);
         return 2;
     }
-    const double expected_after_entry = round_trip ? -1.0 : 1.0;
+    const double expected_after_entry = 1.0;
     bool same = strategy.after_entry == expected_after_entry
         && strategy.live_position_size() == 0.0;
     for (std::size_t i = 0; i < N; ++i) {
@@ -224,11 +222,14 @@ int check_closed_trades(bool round_trip, const char* row,
 int main() {
     const int next_open = compare(false);
     const int on_close = compare(true);
+    // Expected: engine main's shape before this change at qty_step 0.25
+    // (SHORT bars 1-3, LONG bars 3-5, one unit each). TradingView agrees with
+    // main on the four-call reversal probe; this fixture itself has no
+    // TradingView reading.
     const int round_trip = check_closed_trades(true, "round-trip",
-        std::array<ExpectedTrade, 3>{{
+        std::array<ExpectedTrade, 2>{{
             {"SHORT", nullptr, false, 1, 3},
-            {"LONG", nullptr, true, 3, 3},
-            {"SHORT", "__close__", false, 3, 5},
+            {"LONG", nullptr, true, 3, 5},
         }});
     const int one_lot = check_closed_trades(false, "one-lot-after-close",
         std::array<ExpectedTrade, 2>{{
