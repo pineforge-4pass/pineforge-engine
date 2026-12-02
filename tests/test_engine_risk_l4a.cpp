@@ -721,6 +721,104 @@ void test_pine_max_cons_loss_days_negative_net_day_refuses_day3() {
     run_side(false);
 }
 
+class LossSessionStrat final : public RiskHost {
+public:
+    explicit LossSessionStrat(bool is_long) : is_long_(is_long) {
+        set_chart_timezone("UTC");
+        source::PineStrategyConfig cfg{};
+        cfg.initial_capital = 1000000.0;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1.0;
+        cfg.pyramiding = 4;
+        cfg.commission_value = 0.0;
+        cfg.slippage = 0;
+        configure_pine_strategy(cfg);
+    }
+
+    void add_session(int day, const char* entry_id = nullptr) {
+        const auto timestamp = kT0_UTC + (day - 1) * kDay_ms;
+        const int index = static_cast<int>(bars_.size());
+        bars_.push_back(make_bar(100.0, timestamp));
+        if (!entry_id) return;
+        entries_.push_back({index, entry_id});
+        bars_.push_back(make_bar(100.0, timestamp + kHour_ms));
+        bars_.push_back(make_bar(is_long_ ? 90.0 : 110.0, timestamp + 2 * kHour_ms));
+    }
+
+    void run_sessions() { run(bars_.data(), static_cast<int>(bars_.size())); }
+
+    void on_source_bar(const Bar&) override {
+        set_pine_risk_max_cons_loss_days(2);
+        const int index = pine_bar_index();
+        for (const auto& entry : entries_) {
+            if (index == entry.index) strategy_entry(entry.id, is_long_);
+            if (index == entry.index + 1) strategy_close(entry.id);
+        }
+    }
+
+private:
+    struct Entry {
+        int index;
+        const char* id;
+    };
+
+    bool is_long_;
+    std::vector<Bar> bars_;
+    std::vector<Entry> entries_;
+};
+
+void test_pine_max_cons_loss_days_empty_sessions_reset_streak() {
+    for (bool is_long : {true, false}) {
+        LossSessionStrat s(is_long);
+        s.add_session(1, "D1");
+        s.add_session(2);
+        s.add_session(3, "D3");
+        s.add_session(4);
+        s.add_session(5, "D5");
+        s.add_session(6);
+        s.add_session(7, "D7");
+        s.add_session(8, "D8");
+        s.add_session(9, "D9");
+        s.run_sessions();
+
+        CHECK(s.last_error().empty());
+        CHECK(s.trade_count() == 5);
+        if (s.trade_count() == 5) {
+            const char* const ids[] = {"D1", "D3", "D5", "D7", "D8"};
+            for (int i = 0; i < 5; ++i) {
+                const Trade trade = s.row(i);
+                CHECK(trade.entry_id == ids[i]);
+                CHECK(trade.is_long == is_long);
+                CHECK(trade.pnl < 0.0);
+            }
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
+void test_pine_max_cons_loss_days_missing_days_keep_streak() {
+    for (bool is_long : {true, false}) {
+        LossSessionStrat s(is_long);
+        s.add_session(1, "D1");
+        s.add_session(4, "D4");
+        s.add_session(5, "D5");
+        s.run_sessions();
+
+        CHECK(s.last_error().empty());
+        CHECK(s.trade_count() == 2);
+        if (s.trade_count() == 2) {
+            const char* const ids[] = {"D1", "D4"};
+            for (int i = 0; i < 2; ++i) {
+                const Trade trade = s.row(i);
+                CHECK(trade.entry_id == ids[i]);
+                CHECK(trade.is_long == is_long);
+                CHECK(trade.pnl < 0.0);
+            }
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
 // ── 7b. #1179: max_position_size cuts an entry to the room left ──────────
 void test_pine_max_position_size_cuts_to_room_left() {
     std::printf("test_pine_max_position_size_cuts_to_room_left\n");
@@ -908,6 +1006,8 @@ int main() {
     test_pine_max_cons_loss_days_counts_at_day_end();
     test_pine_max_cons_loss_days_positive_net_day_admits_day3();
     test_pine_max_cons_loss_days_negative_net_day_refuses_day3();
+    test_pine_max_cons_loss_days_empty_sessions_reset_streak();
+    test_pine_max_cons_loss_days_missing_days_keep_streak();
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
