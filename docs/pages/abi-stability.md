@@ -712,6 +712,9 @@ at once again: the deferred continuation capture's deferred view saved the v18 l
 v19 no longer makes, and no value moves with it. `native_run_spec_digest`
 keeps its byte-wise FNV-1a and its values. The values the tree pins were
 re-pinned once, each marked "expectation corrected".
+Exact waypoint execution (#1223) bumps the consumer identity v9 -> v10:
+`NativeRunSpec` gains `exact_waypoint_execution`, and the pinned continuation
+and broker-state digests move once more, while no trade moves.
 The journal window originally moved the request values to
 the previous `native_order_v7`: the order core's command journal is a window with <!-- verified HEAD -->
 absolute positions, `RequestDefinition::root` and the core's chain index
