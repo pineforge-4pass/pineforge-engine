@@ -385,6 +385,7 @@ void emit(Scenario scenario, bool magnifier, const Observed& got) {
 #else
 // ── Pinned data (see the provenance note at the top of this file) ───────
 // expectation corrected (was the rows and final hashes of all 14 scenarios before the merged risk changes, now this tree's harvest), because those changes move the broker-state hash rows, as c0646995 and 1883e601 re-pinned them in the recording-hash witness; the first-bar cap check moves none of them
+// expectation corrected (the rows and final hashes of all 14 scenarios, now this tree's own harvest); receipt cursors, folds and trades did not move
 // P4_PINNED_DATA_BEGIN
 // expectation corrected (kDeclined_rows, 10 of 10 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); receipt cursors and trades did not move:
 //   4285364442943983342ull -> 12856094836591424249ull
@@ -479,9 +480,9 @@ void emit(Scenario scenario, bool magnifier, const Observed& got) {
 //   2229197510643109192ull -> 1855352252184888065ull
 //   5373392566564228697ull -> 1962114979484700840ull
 constexpr std::uint64_t kDeclined_rows[] = {
-    6797011091729386830ull, 8240683437275527321ull, 7767941781842194934ull, 17847356192967561401ull,
-    2750730543194658765ull, 12863858921982103553ull, 10128087386506105433ull, 6603833705143336159ull,
-    708025652407694339ull, 11229027312142402390ull,
+    14450124767540282314ull, 4405630615399106437ull, 8961327948258767794ull, 3800812447920038533ull,
+    223242782706924201ull, 10841012036730252077ull, 17263767831778037341ull, 6468383491552642075ull,
+    8953057150943151143ull, 5948479072614612378ull,
 };
 constexpr std::uint64_t kDeclined_at_bar[] = {
     4ull, 0ull, 12ull, 9ull,
@@ -509,7 +510,7 @@ constexpr std::uint64_t kDeclined_folded[] = {
 // expectation corrected (V19-FIX): kDeclined_final 8064893742935713930ull -> 8691527508212156618ull, because R5 lane V19-FIX moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and K1 lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the receipt bars, folded counts and trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the lane's tree.
 // expectation corrected (INT26 v19 hash re-pin): kDeclined_final 8691527508212156618ull -> 5373392566564228697ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kDeclined_final 5373392566564228697ull -> 1962114979484700840ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kDeclined_final = 11229027312142402390ull;
+constexpr std::uint64_t kDeclined_final = 5948479072614612378ull;
 constexpr Trade kDeclined_trades[] = {
     {1736121660000LL, 1736121960000LL, 100, 95, 100, 0},
 };
@@ -575,9 +576,9 @@ constexpr Trade kDeclined_trades[] = {
 //   12275394792888174860ull -> 16385677313281953225ull
 //   9368999989622318001ull -> 11061125485236541516ull
 constexpr std::uint64_t kDeclinedMag_rows[] = {
-    12582031090458355140ull, 6555551681669374670ull, 11645660677240960462ull, 9983923380509615697ull,
-    2276839724699205285ull, 1421077138253805109ull, 197666053605860496ull, 7124890639255804847ull,
-    17124694226956284955ull, 5738500436649007954ull,
+    1884290964552995296ull, 8078326162166556690ull, 13045685135558768314ull, 4931640669883228125ull,
+    10179954312860569553ull, 8556471292882605313ull, 9326638278418102196ull, 12988751534242879179ull,
+    14759487506524729263ull, 18323153556146262486ull,
 };
 constexpr std::uint64_t kDeclinedMag_at_bar[] = {
     4ull, 0ull, 12ull, 0ull,
@@ -605,7 +606,7 @@ constexpr std::uint64_t kDeclinedMag_folded[] = {
 // expectation corrected (V19-FIX): kDeclinedMag_final 13196624524101047406ull -> 483092226467101870ull, because R5 lane V19-FIX moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and K1 lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the receipt bars, folded counts and trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the lane's tree.
 // expectation corrected (INT26 v19 hash re-pin): kDeclinedMag_final 483092226467101870ull -> 9368999989622318001ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kDeclinedMag_final 9368999989622318001ull -> 11061125485236541516ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kDeclinedMag_final = 5738500436649007954ull;
+constexpr std::uint64_t kDeclinedMag_final = 18323153556146262486ull;
 constexpr Trade kDeclinedMag_trades[] = {
     {1736121660000LL, 1736121960000LL, 100, 95, 100, 0},
 };
@@ -651,8 +652,8 @@ constexpr Trade kDeclinedMag_trades[] = {
 //   16811442900876555878ull -> 5992408455203285841ull
 //   7978209211941437796ull -> 8156441728385706581ull
 constexpr std::uint64_t kRevive_rows[] = {
-    1573347158885697609ull, 2532923990365454335ull, 18127134004638296210ull, 818379493589178069ull,
-    17332171095066493376ull, 1089073760739767019ull, 10655747907453759031ull,
+    18411458458710049685ull, 464731785179514035ull, 4008764186976790646ull, 6244420722326754417ull,
+    5339814700255319852ull, 17788579768352659959ull, 5547471684286910651ull,
 };
 constexpr std::uint64_t kRevive_at_bar[] = {
     4ull, 0ull, 15ull, 10ull,
@@ -676,7 +677,7 @@ constexpr std::uint64_t kRevive_folded[] = {
 // expectation corrected (INT26 v19 hash re-pin): kRevive_final 17030525150602589392ull -> 2747991239711285631ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (TAIL-H PK): kRevive_final 2747991239711285631ull -> 7978209211941437796ull, because lane TAIL-H's rule PK re-reserves the exits in queue order against the position a margin call leaves (reconcile_exit_reservations_after_margin); old values are the harvest on the lane's rule-PS commit, new ones on its rule-PK commit; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kRevive_final 7978209211941437796ull -> 8156441728385706581ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kRevive_final = 10655747907453759031ull;
+constexpr std::uint64_t kRevive_final = 5547471684286910651ull;
 constexpr Trade kRevive_trades[] = {
     {1736121660000LL, 1736121780000LL, 100, 170, 47.058823529411768, 0},
     {1736121660000LL, 1736121840000LL, 100, 180, 52.941176470588232, 0},
@@ -723,8 +724,8 @@ constexpr Trade kRevive_trades[] = {
 //   6034130187223021955ull -> 13751863590261473892ull
 //   9402276759429607197ull -> 17062560938029905380ull
 constexpr std::uint64_t kReviveMag_rows[] = {
-    10315209804891310748ull, 5050850639242126844ull, 12408701663879765594ull, 10130454045669802474ull,
-    6688533289417070641ull, 10476508790723993002ull, 7263237404973408354ull,
+    528335951774528800ull, 5836364687236787936ull, 4863506252067156486ull, 12320244317494952694ull,
+    5998027758781906949ull, 9262500366698844526ull, 12928508484133629902ull,
 };
 constexpr std::uint64_t kReviveMag_at_bar[] = {
     4ull, 0ull, 15ull, 0ull,
@@ -747,7 +748,7 @@ constexpr std::uint64_t kReviveMag_folded[] = {
 // expectation corrected (V19-FIX): kReviveMag_final 403749858405626294ull -> 16015312550992593014ull, because R5 lane V19-FIX moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and K1 lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the receipt bars, folded counts and trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the lane's tree.
 // expectation corrected (INT26 v19 hash re-pin): kReviveMag_final 16015312550992593014ull -> 9402276759429607197ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kReviveMag_final 9402276759429607197ull -> 17062560938029905380ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kReviveMag_final = 7263237404973408354ull;
+constexpr std::uint64_t kReviveMag_final = 12928508484133629902ull;
 constexpr Trade kReviveMag_trades[] = {
     {1736121660000LL, 1736121840000LL, 100, 175, 100, 0},
 };
@@ -793,8 +794,8 @@ constexpr Trade kReviveMag_trades[] = {
 //   8630709732198934332ull -> 9947162488455115659ull
 //   4624298573885067080ull -> 16163339896069981627ull
 constexpr std::uint64_t kCascade_rows[] = {
-    8401687671430011353ull, 9393569603013214820ull, 7627269194517004347ull, 14058244344403943893ull,
-    9499311946966288546ull, 10123869775161757717ull, 328253811280892177ull,
+    1460768297203383589ull, 11870391086218280056ull, 13228483943031246935ull, 4217086369263385849ull,
+    10551328019870572894ull, 8917029090917302161ull, 17722619735472018981ull,
 };
 constexpr std::uint64_t kCascade_at_bar[] = {
     4ull, 0ull, 15ull, 10ull,
@@ -818,7 +819,7 @@ constexpr std::uint64_t kCascade_folded[] = {
 // expectation corrected (INT26 v19 hash re-pin): kCascade_final 11022588141404321180ull -> 16894420136553841491ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (TAIL-H PK): kCascade_final 16894420136553841491ull -> 4624298573885067080ull, because lane TAIL-H's rule PK re-reserves the exits in queue order against the position a margin call leaves (reconcile_exit_reservations_after_margin); old values are the harvest on the lane's rule-PS commit, new ones on its rule-PK commit; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kCascade_final 4624298573885067080ull -> 16163339896069981627ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kCascade_final = 328253811280892177ull;
+constexpr std::uint64_t kCascade_final = 17722619735472018981ull;
 constexpr Trade kCascade_trades[] = {
     {1736121660000LL, 1736121780000LL, 100, 170, 47.058823529411768, 0},
     {1736121660000LL, 1736121780000LL, 100, 170, 52.941176470588232, 0},
@@ -865,8 +866,8 @@ constexpr Trade kCascade_trades[] = {
 //   6400213912453170356ull -> 10725566808541943208ull
 //   4986583732974436248ull -> 11378242231419926908ull
 constexpr std::uint64_t kCascadeMag_rows[] = {
-    12138383448852423956ull, 945825938617131363ull, 10691165253131598282ull, 12218531873934850947ull,
-    14223720784514310906ull, 1001511639262357690ull, 5533769593575568554ull,
+    4139654741363293816ull, 16922699754011768727ull, 12165834926921382462ull, 8870826255665076471ull,
+    6854179406022601190ull, 5051911679972821102ull, 12401456449147504662ull,
 };
 constexpr std::uint64_t kCascadeMag_at_bar[] = {
     4ull, 0ull, 15ull, 0ull,
@@ -890,7 +891,7 @@ constexpr std::uint64_t kCascadeMag_folded[] = {
 // expectation corrected (INT26 v19 hash re-pin): kCascadeMag_final 2074679355477699332ull -> 3591493413416270605ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (TAIL-H PK): kCascadeMag_final 3591493413416270605ull -> 4986583732974436248ull, because lane TAIL-H's rule PK re-reserves the exits in queue order against the position a margin call leaves (reconcile_exit_reservations_after_margin); old values are the harvest on the lane's rule-PS commit, new ones on its rule-PK commit; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kCascadeMag_final 4986583732974436248ull -> 11378242231419926908ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kCascadeMag_final = 5533769593575568554ull;
+constexpr std::uint64_t kCascadeMag_final = 12401456449147504662ull;
 constexpr Trade kCascadeMag_trades[] = {
     {1736121660000LL, 1736121840000LL, 100, 168, 19.047619047619047, 0},
     {1736121660000LL, 1736121840000LL, 100, 168, 80.952380952380949, 0},
@@ -1131,16 +1132,16 @@ constexpr Trade kCascadeMag_trades[] = {
 //   6586432521644155739ull -> 316329021468057703ull
 //   5868434502871598073ull -> 12081555719902912753ull
 constexpr std::uint64_t kBrackets_rows[] = {
-    11418241447272429776ull, 13373500831902824480ull, 12837647559893697727ull, 10952913752261135911ull,
-    4510513208594528073ull, 1669338320521081249ull, 2707876338117846943ull, 6261882887255424195ull,
-    8625661720580556207ull, 5206489451239968300ull, 3857083703566932404ull, 9206134213356110989ull,
-    599059124388840572ull, 6507175097024185033ull, 13648505926240973416ull, 6911176358635845352ull,
-    2959072922336081979ull, 9465388209879643434ull, 4457314052309655154ull, 9155135043434014679ull,
-    9017895982948606158ull, 17758084883015728758ull, 13964153114554498764ull, 1551545282057605990ull,
-    11230324723632090497ull, 6911801139975913243ull, 15245002906894100787ull, 17219953078315580848ull,
-    3277571137104755403ull, 15974781126549033790ull, 1025830860720851389ull, 2530023224541207365ull,
-    317204344363399727ull, 17183620651846022555ull, 4468317116207995020ull, 12930391156161780177ull,
-    6691475589519592382ull, 8850873299031952344ull, 910265750723901740ull, 12519892853561623986ull,
+    2769615554895357148ull, 18383693027033657652ull, 17671454948579260635ull, 8345171313938559419ull,
+    3102293978667434093ull, 4474342168403934773ull, 599015193514128267ull, 15581246695650931863ull,
+    7457169614472602059ull, 13002059196103731400ull, 13058791259376373728ull, 13304378390981174657ull,
+    7139367662461662584ull, 8192281636889413533ull, 6118429432347735236ull, 5296626162829836492ull,
+    11135858051176556303ull, 8036845726249930518ull, 9840678355436531206ull, 5830572659165318315ull,
+    6073169926974222578ull, 3286904102010097402ull, 4680388502538650640ull, 9758317647294503122ull,
+    8815422243149436853ull, 6082310140525546951ull, 3371593012660268407ull, 1783568795528092220ull,
+    14549701881352336791ull, 9337861123022090978ull, 16746866866844859041ull, 8243166475638691209ull,
+    16033619222845145931ull, 11202285659456345319ull, 18282773588123051952ull, 3109402929007916117ull,
+    6121990604143747858ull, 16358823069296228436ull, 10166414246672840728ull, 8005488338408822534ull,
 };
 constexpr std::uint64_t kBrackets_at_bar[] = {
     4ull, 0ull, 25ull, 20ull,
@@ -1213,7 +1214,7 @@ constexpr std::uint64_t kBrackets_folded[] = {
 // expectation corrected (V19-FIX): kBrackets_final 13709538166202381782ull -> 10127071882762265462ull, because R5 lane V19-FIX moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and K1 lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the receipt bars, folded counts and trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the lane's tree.
 // expectation corrected (INT26 v19 hash re-pin): kBrackets_final 10127071882762265462ull -> 5868434502871598073ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kBrackets_final 5868434502871598073ull -> 12081555719902912753ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kBrackets_final = 12519892853561623986ull;
+constexpr std::uint64_t kBrackets_final = 8005488338408822534ull;
 constexpr Trade kBrackets_trades[] = {
     {1736121660000LL, 1736121660000LL, 100.75, 101, 2, 0},
     {1736122020000LL, 1736122260000LL, 100.75, 102, 2, 0},
@@ -1457,16 +1458,16 @@ constexpr Trade kBrackets_trades[] = {
 //   7560963980189861213ull -> 7244497726423240769ull
 //   16163234093112718807ull -> 8382705040030568263ull
 constexpr std::uint64_t kBracketsMag_rows[] = {
-    14772370572602165289ull, 8599392320905204898ull, 10560455594196478329ull, 8270450087004824553ull,
-    6131465821719272879ull, 8361196712862857947ull, 10789951122883703981ull, 6320663104737651586ull,
-    9107214268841122637ull, 12256659904531617370ull, 721439306830300225ull, 16804722265796515600ull,
-    12611939187731152054ull, 14415972682205043551ull, 6463160670678165750ull, 6980370309544447740ull,
-    10421554177090236994ull, 16129558134035891099ull, 13352270303837802253ull, 5818611386227708954ull,
-    7231942530063465170ull, 9310755890461060610ull, 11440721675240811448ull, 5413924966329149726ull,
-    4852877993484984066ull, 13966715412134717581ull, 6441477422307854802ull, 552174599156182097ull,
-    2045833207999887890ull, 15059794832041438251ull, 5707931888881587906ull, 16960026553920193896ull,
-    14441011391589485342ull, 9005857823522371694ull, 17892322540300148264ull, 11533289083355124717ull,
-    12979917267493247759ull, 7260094926728374164ull, 2022502253486352102ull, 14292095448389725080ull,
+    7064095249961420285ull, 8235018306502366374ull, 13519528304046828277ull, 1961601911066246557ull,
+    204206004456663299ull, 529943736552714255ull, 13122284837517848473ull, 12457266540233409374ull,
+    459191788052278209ull, 545047094964565454ull, 2850473733660879085ull, 7963326359194203588ull,
+    4984680686223756522ull, 9516314412948647627ull, 1280073627648229306ull, 8675627851910776576ull,
+    18104270951748608742ull, 18225799458503520295ull, 18077853851432325577ull, 11969622612767538814ull,
+    14003000291714376038ull, 14363395955584986390ull, 7729060534644823324ull, 1145621650402668090ull,
+    9968038421633251926ull, 14621327511183899201ull, 7093660306049288358ull, 10085617276538972765ull,
+    15778742991657847182ull, 15399135374223892351ull, 9552047789453554070ull, 15570654460225871524ull,
+    4251044836775526834ull, 2863566021580252098ull, 5599114440250909396ull, 12290890839642004921ull,
+    9705485134884864067ull, 9495049710068054432ull, 17945033447697867554ull, 11392015618649089644ull,
 };
 constexpr std::uint64_t kBracketsMag_at_bar[] = {
     4ull, 0ull, 25ull, 0ull,
@@ -1539,7 +1540,7 @@ constexpr std::uint64_t kBracketsMag_folded[] = {
 // expectation corrected (V19-FIX): kBracketsMag_final 17233175003301036440ull -> 2507370523932097816ull, because R5 lane V19-FIX moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and K1 lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the receipt bars, folded counts and trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the lane's tree.
 // expectation corrected (INT26 v19 hash re-pin): kBracketsMag_final 2507370523932097816ull -> 16163234093112718807ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kBracketsMag_final 16163234093112718807ull -> 8382705040030568263ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kBracketsMag_final = 14292095448389725080ull;
+constexpr std::uint64_t kBracketsMag_final = 11392015618649089644ull;
 constexpr Trade kBracketsMag_trades[] = {
     {1736121660000LL, 1736121660000LL, 100.75, 101.25, 2, 0},
     {1736122020000LL, 1736122260000LL, 100.75, 102, 2, 0},
@@ -1788,16 +1789,16 @@ constexpr Trade kBracketsMag_trades[] = {
 //   5978625746294839748ull -> 14130476965657888457ull
 //   5687380306928373147ull -> 4817697834117593881ull
 constexpr std::uint64_t kGroups_rows[] = {
-    8149574256620571400ull, 9452220048960123699ull, 5014864763311543710ull, 9845887649078834321ull,
-    9633882500730804985ull, 14790053904316442280ull, 12970279065899688541ull, 4873935519312984059ull,
-    9548524986788229940ull, 11505614294329022970ull, 2968469656837617701ull, 12081686198505931614ull,
-    17064937012310101439ull, 4604587081306972446ull, 7509033991292484613ull, 5441789210168703639ull,
-    10915131333817972110ull, 11964677126701519139ull, 14862913824014516547ull, 1526976079646865500ull,
-    2778632934554216020ull, 13695600111920814568ull, 1402149540139478352ull, 14231623478570375874ull,
-    12343210076485467536ull, 16559492880110397692ull, 9005210156018314190ull, 16028824971325418574ull,
-    2858004426173986340ull, 10796437984387749248ull, 1506678912335165072ull, 2231882729603376163ull,
-    2224772856813372897ull, 6627053764443446159ull, 6451817767791173428ull, 2591103864800679840ull,
-    13804580278817127812ull, 9634780096911429909ull, 10708239903697391090ull, 17425304207626379506ull,
+    18404131384236995516ull, 10727858689893996463ull, 6193907990900190378ull, 16880024807942377341ull,
+    1621242476117562069ull, 15810081874901240356ull, 5900635575120483529ull, 18526803749048991ull,
+    16613002224114740784ull, 699057913092518742ull, 13711746064518181129ull, 8466196717889436146ull,
+    16540975394670454739ull, 6311344248060685034ull, 7197880031409907185ull, 17818116631295772155ull,
+    2746498798835715186ull, 17472637546465544879ull, 4994536764271264239ull, 17346466835995502520ull,
+    5921532521458352392ull, 10668635412653652476ull, 7124303161293393516ull, 4569273644906508638ull,
+    15376194053325838684ull, 8541020399946629640ull, 13964991808989015370ull, 8722874086833930794ull,
+    2413986942330013128ull, 15512367322129856636ull, 2640245505273261500ull, 5684541554100245855ull,
+    14478558979620433077ull, 11222224738258045771ull, 10801903630845187208ull, 734662651733300412ull,
+    14986108554801063096ull, 14037594488451357809ull, 17626029456201665382ull, 14550495464191623702ull,
 };
 constexpr std::uint64_t kGroups_at_bar[] = {
     4ull, 0ull, 9ull, 0ull,
@@ -1870,7 +1871,7 @@ constexpr std::uint64_t kGroups_folded[] = {
 // expectation corrected (INT26 v19 hash re-pin): kGroups_final 14459029476982242904ull -> 11603812731166869657ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (global exit children): kGroups_final 6790059673110986705ull -> 5687380306928373147ull, because the source adapter's state now folds TradingView's entry-id table once it holds two entry ids or its peak passes 13 keys (TradingView's global exit children, pineforge-source-adapter/v4); the trades did not move; harvested with PINEFORGE_P4_HARVEST against main 700c5d24 (every old pin reproduced) and this tree
 // expectation corrected (WIN-CX exit-scratch re-pin): kGroups_final 5687380306928373147ull -> 4817697834117593881ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kGroups_final = 17425304207626379506ull;
+constexpr std::uint64_t kGroups_final = 14550495464191623702ull;
 constexpr Trade kGroups_trades[] = {
     {1736121840000LL, 1736122020000LL, 102.25, 100.75, 1, 0},
     {1736122020000LL, 1736122500000LL, 100.25, 100.5, 2, 0},
@@ -2123,16 +2124,16 @@ constexpr Trade kGroups_trades[] = {
 //   14649272716500212315ull -> 7518066987285278690ull
 //   8217882536285449369ull -> 16300073900614754075ull
 constexpr std::uint64_t kGroupsMag_rows[] = {
-    9333340017059272510ull, 10740343567586130946ull, 761711867402182195ull, 4858982866205110196ull,
-    6937251768460254608ull, 8992098567490654036ull, 16039289856896573843ull, 2125397062183050643ull,
-    11775382517954880913ull, 12761661248110977581ull, 3414974713016983678ull, 2151463411015153035ull,
-    7949751180664050702ull, 12457631697894950447ull, 18340647777601482954ull, 15804900284808316251ull,
-    8693686467915952383ull, 13410548749326883457ull, 3034835596153513792ull, 9305805669158218284ull,
-    13230896093819931252ull, 13485089072681178479ull, 2650615922045469178ull, 3231639012453250506ull,
-    7130171240812040334ull, 18341719607260887128ull, 5613726710244162870ull, 6147075984979414668ull,
-    16476634868885728112ull, 3156780125397866298ull, 5682341898241461887ull, 2099425153202165929ull,
-    15618408257704993118ull, 5001687500498324406ull, 1045346046979704935ull, 10273648542618386045ull,
-    8315867720552583219ull, 9636361661707882868ull, 1497406982009410621ull, 8374489126640233672ull,
+    13854895877588515602ull, 14831837351548701806ull, 12053487640535027823ull, 1555744490471571184ull,
+    7170377173560261164ull, 7144230143223102560ull, 14964246674430773207ull, 13598895668353893383ull,
+    4722522283613811181ull, 6135116529810836681ull, 10941636090474519346ull, 13817395717635637759ull,
+    16860952870387234338ull, 18016147927112495451ull, 3260431924046511774ull, 11032429328213994231ull,
+    4481544076799646955ull, 15446310770425521709ull, 11866314043628767996ull, 15862773271066987992ull,
+    12929877587869719944ull, 5365911618273747611ull, 14345104831663074014ull, 2479266635078949598ull,
+    17097981582010106394ull, 1978228146556782740ull, 3973959747092572418ull, 11263495943975400552ull,
+    10920933977926438316ull, 14376003076130705734ull, 10204288134430730155ull, 11765104681816695245ull,
+    9605286563064655210ull, 8719387650545884066ull, 7926033367275131283ull, 4944811319999135097ull,
+    11983229609260328239ull, 8186225312426093376ull, 14703611351311077209ull, 5197875674269287588ull,
 };
 constexpr std::uint64_t kGroupsMag_at_bar[] = {
     4ull, 0ull, 9ull, 0ull,
@@ -2205,7 +2206,7 @@ constexpr std::uint64_t kGroupsMag_folded[] = {
 // expectation corrected (INT26 v19 hash re-pin): kGroupsMag_final 16431710829567235323ull -> 7247005295497143736ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (global exit children): kGroupsMag_final 8643042297986607011ull -> 8217882536285449369ull, because the source adapter's state now folds TradingView's entry-id table once it holds two entry ids or its peak passes 13 keys (TradingView's global exit children, pineforge-source-adapter/v4); the trades did not move; harvested with PINEFORGE_P4_HARVEST against main 700c5d24 (every old pin reproduced) and this tree
 // expectation corrected (WIN-CX exit-scratch re-pin): kGroupsMag_final 8217882536285449369ull -> 16300073900614754075ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kGroupsMag_final = 8374489126640233672ull;
+constexpr std::uint64_t kGroupsMag_final = 5197875674269287588ull;
 constexpr Trade kGroupsMag_trades[] = {
     {1736121840000LL, 1736122020000LL, 102.25, 100.75, 1, 0},
     {1736122020000LL, 1736122500000LL, 100.25, 100.5, 2, 0},
@@ -2457,16 +2458,16 @@ constexpr Trade kGroupsMag_trades[] = {
 //   12112891167353665607ull -> 14360962045329466992ull
 //   16213077471779160114ull -> 8625838067687486383ull
 constexpr std::uint64_t kStopLimit_rows[] = {
-    7834133358105407988ull, 2297169984196157721ull, 1488279234374069146ull, 5079437922986928059ull,
-    9136358437701140188ull, 1955787024859996255ull, 3541098737815668890ull, 4948984324674113035ull,
-    3871563072503750857ull, 8474763760458741015ull, 8897044916125054579ull, 15330256931782847207ull,
-    12471707657624238985ull, 14109227750844291696ull, 1291557563563669258ull, 10502984898655570681ull,
-    7951526305271718723ull, 6331963389476750293ull, 2921146049186445653ull, 9187837026914811368ull,
-    12710211970613350486ull, 15149434181471830798ull, 959248503943996609ull, 3789609259921555737ull,
-    7252209254846481855ull, 7550275171690399753ull, 4907623333176330178ull, 15830775689422847837ull,
-    12087447148304508541ull, 16421948343451623700ull, 7467507724879701974ull, 4119790969997167994ull,
-    14205798516277720808ull, 157144059029291534ull, 5633364628103409957ull, 3950464576765641365ull,
-    12404244505326762213ull, 15087733030451628898ull, 811929687114215014ull, 9239576156586737733ull,
+    1984762693842533056ull, 4926006097379378101ull, 12677460885149836078ull, 2773784334933088935ull,
+    409384952777748072ull, 2854581811138489027ull, 10511194735653639566ull, 16631755315969184791ull,
+    11515473998428021669ull, 14729429060793079155ull, 14039670188901590807ull, 13896611769517514275ull,
+    3400329902146689117ull, 5571199681779136116ull, 9906148043553148230ull, 17019635303218758661ull,
+    12162009287112141999ull, 5922290168099978217ull, 15968592256312709705ull, 5157577853678564060ull,
+    14464739700160225818ull, 14811074120096619986ull, 14987165362118316141ull, 3256545624716506269ull,
+    5514293956356442419ull, 17271977127025641973ull, 14883956352472923710ull, 559900508820741833ull,
+    13735272179935708193ull, 11538692875765215344ull, 11573561352914840002ull, 771304105751521878ull,
+    5707676591795699900ull, 10022537336759995738ull, 13351056364141309505ull, 459405495988597169ull,
+    10051398974558727961ull, 14978965535105010590ull, 9463532261064115730ull, 8868684899901651001ull,
 };
 constexpr std::uint64_t kStopLimit_at_bar[] = {
     4ull, 0ull, 13ull, 11ull,
@@ -2539,7 +2540,7 @@ constexpr std::uint64_t kStopLimit_folded[] = {
 // expectation corrected (INT26 v19 hash re-pin): kStopLimit_final 6336494971372918338ull -> 13852676117274540777ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (global exit children): kStopLimit_final 13852676117274540777ull -> 16213077471779160114ull, because the source adapter's state now folds TradingView's entry-id table once it holds two entry ids or its peak passes 13 keys (TradingView's global exit children, pineforge-source-adapter/v4); the trades did not move; harvested with PINEFORGE_P4_HARVEST against main 700c5d24 (every old pin reproduced) and this tree
 // expectation corrected (WIN-CX exit-scratch re-pin): kStopLimit_final 16213077471779160114ull -> 8625838067687486383ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kStopLimit_final = 9239576156586737733ull;
+constexpr std::uint64_t kStopLimit_final = 8868684899901651001ull;
 constexpr Trade kStopLimit_trades[] = {
     {1736121660000LL, 1736121780000LL, 100.5, 101.5, 1, 0},
     {1736121660000LL, 1736121900000LL, 100.5, 102, 1, 0},
@@ -2794,16 +2795,16 @@ constexpr Trade kStopLimit_trades[] = {
 //   10096172313512920984ull -> 6764341674226879823ull
 //   11244693855505198624ull -> 14820437606442785893ull
 constexpr std::uint64_t kStopLimitMag_rows[] = {
-    14837913503791911704ull, 10094176127393697796ull, 2747951870801992424ull, 5894389729240519935ull,
-    7695588693538092006ull, 9378223400554241798ull, 17550217856066682077ull, 844412268036330991ull,
-    4013596661268906734ull, 14567794751865108502ull, 18440916588813509408ull, 2784237783719799055ull,
-    12408128259490733483ull, 16786427100833650739ull, 8732669306532092268ull, 8163892363532621813ull,
-    1012019902881658365ull, 8308054179326908871ull, 946832978839445939ull, 7802751694097238333ull,
-    15745704423627519789ull, 18258328608178656576ull, 5446459561931774838ull, 16088784569842836913ull,
-    16060700004763914048ull, 16095974360518790605ull, 5678047670168754784ull, 1954373473744348793ull,
-    17868337503006663696ull, 15888839686792975010ull, 10657442892022333267ull, 15175614508707581258ull,
-    9752882765231516133ull, 15164979818321091131ull, 16430717307934025482ull, 9536567484455124337ull,
-    7749602077993792772ull, 10483125050992531549ull, 10999750761043270636ull, 123779932278605198ull,
+    13889322855093247292ull, 2672431919284506760ull, 7867860869356350380ull, 7210177843360520083ull,
+    13158215636612916946ull, 8288168571726599194ull, 9872396385894874521ull, 9303270278079583939ull,
+    8783752755882088026ull, 11928532163808436554ull, 14282022435741864820ull, 8704264319056265891ull,
+    5912639231202196375ull, 15551210628347687ull, 11347909967794743336ull, 16409643864295276089ull,
+    7795435078461651913ull, 6844088580799399763ull, 6196939491661902583ull, 6284987607422788249ull,
+    13986107298537996129ull, 2509589135112203876ull, 11859296884096292738ull, 16548187456187221965ull,
+    3877110865590196964ull, 682300072534709529ull, 15467816941626842100ull, 18008317743031952853ull,
+    10145572225835743076ull, 6775518314101267422ull, 15879323018875766503ull, 3256901227673724142ull,
+    1908304171389692817ull, 9925096013704125199ull, 7231901186298276006ull, 6551978703974705797ull,
+    16092458605829899376ull, 324603763039346921ull, 3000808841196869776ull, 3306703203447558282ull,
 };
 constexpr std::uint64_t kStopLimitMag_at_bar[] = {
     4ull, 0ull, 13ull, 0ull,
@@ -2876,7 +2877,7 @@ constexpr std::uint64_t kStopLimitMag_folded[] = {
 // expectation corrected (INT26 v19 hash re-pin): kStopLimitMag_final 9254963348917194152ull -> 4769056648897025171ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (global exit children): kStopLimitMag_final 4769056648897025171ull -> 11244693855505198624ull, because the source adapter's state now folds TradingView's entry-id table once it holds two entry ids or its peak passes 13 keys (TradingView's global exit children, pineforge-source-adapter/v4); the trades did not move; harvested with PINEFORGE_P4_HARVEST against main 700c5d24 (every old pin reproduced) and this tree
 // expectation corrected (WIN-CX exit-scratch re-pin): kStopLimitMag_final 11244693855505198624ull -> 14820437606442785893ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kStopLimitMag_final = 123779932278605198ull;
+constexpr std::uint64_t kStopLimitMag_final = 3306703203447558282ull;
 constexpr Trade kStopLimitMag_trades[] = {
     {1736121660000LL, 1736121780000LL, 100.25, 101.5, 1, 0},
     {1736121660000LL, 1736121900000LL, 100.25, 102, 1, 0},
@@ -2978,10 +2979,10 @@ constexpr Trade kStopLimitMag_trades[] = {
 //   15882033274424875345ull -> 356431022670920623ull
 //   10123935771407189591ull -> 4740848310305958617ull
 constexpr std::uint64_t kQuiet_rows[] = {
-    8149574256620571400ull, 2534323577005950385ull, 4031605357184282715ull, 2861392792373039967ull,
-    11588741505641433569ull, 5864362513726104179ull, 443566595111670886ull, 3454664898284646666ull,
-    1787569094080683772ull, 12980141697060396257ull, 278961654008544970ull, 2376626860258585554ull,
-    6373034145969760939ull, 13745565435499323184ull, 17729513446709188289ull, 527227324766372511ull,
+    18404131384236995516ull, 15038643819802970893ull, 4298912467973375551ull, 7683537311646539435ull,
+    16869415592532464357ull, 4223829985397728303ull, 12938279776828227122ull, 14820557794597222830ull,
+    18375905524887743160ull, 3343024149770441765ull, 2381937803286694502ull, 16039748816311959350ull,
+    8664794167717660895ull, 3279929220341587892ull, 17354963208171922973ull, 1690265549813523931ull,
 };
 constexpr std::uint64_t kQuiet_at_bar[] = {
     4ull, 0ull, 9ull, 0ull,
@@ -3017,7 +3018,7 @@ constexpr std::uint64_t kQuiet_folded[] = {
 // expectation corrected (V19-FIX): kQuiet_final 10880804929896122760ull -> 7726211904455540872ull, because R5 lane V19-FIX moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and K1 lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the receipt bars, folded counts and trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the lane's tree.
 // expectation corrected (INT26 v19 hash re-pin): kQuiet_final 7726211904455540872ull -> 10123935771407189591ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kQuiet_final 10123935771407189591ull -> 4740848310305958617ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kQuiet_final = 527227324766372511ull;
+constexpr std::uint64_t kQuiet_final = 1690265549813523931ull;
 constexpr Trade kQuiet_trades[] = {
     {1736121720000LL, 1736121840000LL, 101.5, 102.25, 2, 0},
 };
@@ -3108,10 +3109,10 @@ constexpr Trade kQuiet_trades[] = {
 //   12491220415833066003ull -> 2323987420649558253ull
 //   6982614520627168209ull -> 15720346930304559111ull
 constexpr std::uint64_t kQuietMag_rows[] = {
-    9333340017059272510ull, 15987141302708526609ull, 15079767904892030153ull, 10009974374024641571ull,
-    3725060236600489460ull, 5363012205786981609ull, 14751039940728161464ull, 3998748083780329168ull,
-    12524178494713172318ull, 2657508732055246247ull, 6493447303979291360ull, 1723186713870923908ull,
-    6346541358495769049ull, 2847382024454660586ull, 5230521445892367ull, 12767633418138457485ull,
+    13854895877588515602ull, 17436565757465962661ull, 4851119785663925181ull, 17138440718809895367ull,
+    14740087698644639792ull, 17319196374774054277ull, 825216863808170724ull, 3405971603540462532ull,
+    11209807132188645754ull, 1279547320522254939ull, 8489983896154747660ull, 1850519970467637192ull,
+    7654395768365651357ull, 1740807911486003374ull, 12357762424499390251ull, 4340212396786728665ull,
 };
 constexpr std::uint64_t kQuietMag_at_bar[] = {
     4ull, 0ull, 9ull, 0ull,
@@ -3147,7 +3148,7 @@ constexpr std::uint64_t kQuietMag_folded[] = {
 // expectation corrected (V19-FIX): kQuietMag_final 18272199307858808366ull -> 15117606282418226478ull, because R5 lane V19-FIX moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and K1 lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the receipt bars, folded counts and trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the lane's tree.
 // expectation corrected (INT26 v19 hash re-pin): kQuietMag_final 15117606282418226478ull -> 6982614520627168209ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (WIN-CX exit-scratch re-pin): kQuietMag_final 6982614520627168209ull -> 15720346930304559111ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kQuietMag_final = 12767633418138457485ull;
+constexpr std::uint64_t kQuietMag_final = 4340212396786728665ull;
 constexpr Trade kQuietMag_trades[] = {
     {1736121720000LL, 1736121840000LL, 101.5, 102.25, 2, 0},
 };

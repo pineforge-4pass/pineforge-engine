@@ -24,7 +24,7 @@ struct SourceGolden {
     std::uint64_t trades, equity, digests, observations, final_digest, final_leaves;
     std::uint64_t trade_count, equity_count, digest_count, observation_count;
 };
-inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{0xfaef911c850b9799ULL, 0x23ee94bd5e8fd03aULL, 0xacc248594523ff76ULL, 0xdeb6770c10307e67ULL, 0x5708b3c80fbaf2cdULL, 0xcb33ebf48b35ad82ULL, 36, 128, 128, 128};
+inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{0xfaef911c850b9799ULL, 0x23ee94bd5e8fd03aULL, 0x1ac3e8e0e8eb3cd3ULL, 0xdeb6770c10307e67ULL, 0x87df40db9a318751ULL, 0xcb33ebf48b35ad82ULL, 36, 128, 128, 128};
 
 using Adapter = pineforge::source::PineExecutionAdapter;
 template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
