@@ -31,7 +31,7 @@ LEDGER = ROOT / "tests/twin_parity_ledger.md"
 # what the guard proves.
 BASE_MANIFEST_SHA256 = "09782aaa98b74892b1bfcc304f3f815c9390f65e1b4a920929d2c1c005714994"
 INVENTORY_SHA256 = "64b4206924358644f66a3791869daf9f87c4f78c3585ce9f0b0e6b0dfa7d5b9b"
-LEDGER_SHA256 = "31ff658ac7b31538ae8410a48a597a673f921ef39172e2bf50002d177d794778"
+LEDGER_SHA256 = "5bcf1ec3e6fc2ec516f866051ed02e24007f6de63d0ebe87a6dc00fa5960ddaf"
 
 APPENDIX_HEADING = "## Appendix 5 — CHECK-parity unobservable literal ledger"
 TABLE_HEADING = "| base file:line | CHECK text | reason unobservable | covering twin row |"
