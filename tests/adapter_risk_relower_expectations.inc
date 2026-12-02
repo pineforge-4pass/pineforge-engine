@@ -83,6 +83,7 @@ const Expected kFillCap{
     "L 1 @0:100->2:101 pnl=1 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @1:101->2:101 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @24:101->25:101 pnl=0 id='__close__L' c='' cause=1 | pos=0",
     "L 1 @1:100->2:101 pnl=1 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @2:101->2:101 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @25:101->26:101 pnl=0 id='X' c='' cause=1 | pos=0"};
 
+// The continuous-session fill cap uses the measured loss cap's day; its own boundary is unmeasured.
 const Expected kFillCapChartDay{
     "MG14",
     "L 1 @0:100->2:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @1:100->2:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @24:100->25:100 pnl=0 id='' c='' cause=6 | pos=1",
