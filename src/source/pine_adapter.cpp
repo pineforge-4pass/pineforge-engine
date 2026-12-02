@@ -24775,7 +24775,7 @@ bool PineExecutionAdapter::submit_intraday_loss_close(
             {*accepted, NativeCurrentPriceRule::NearestTick});
         if (const auto* applied = std::get_if<native_order::ExecutionAppliedEvent>(&result);
             applied && applied->closed_units > 0.0) {
-            risk_.intraday_block_day = chart_day_key(context.sub_bar_open_ms);
+            risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
             risk_.intraday_cancel_pending = true;
         }
     }
@@ -26440,7 +26440,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
     pooc_open_script_bar_ = context.script_bar_open_ms;
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
-    day_ledger_.current_day = chart_day_key(context.sub_bar_open_ms);
+    day_ledger_.current_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
     if (day_ledger_.intraday_loss_day != day_ledger_.current_day) {
         if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()) {
             if (day_ledger_.intraday_realized < 0.0) {
@@ -30298,7 +30298,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         }
         if (placement_snapshot->family == PineOrderFamily::Risk
             && event.closed_units > 0.0) {
-            risk_.intraday_block_day = chart_day_key(context.sub_bar_open_ms);
+            risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
             risk_.intraday_cancel_pending = true;
         }
     }
@@ -30326,7 +30326,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         cancel_all();
     }
     if (preclose_intraday_loss) {
-        risk_.intraday_block_day = chart_day_key(context.sub_bar_open_ms);
+        risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
         risk_.intraday_cancel_pending = true;
         if (detail::run_position(require_host()).signed_units != 0.0) {
             native_order::Request request;
