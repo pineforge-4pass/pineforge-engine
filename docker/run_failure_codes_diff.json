@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "d8c3370018f9d372bac28e8fe228583e791d60d69b025be64e8014201e645e7c"
+    "catalogSha256": "caa53a7815c4e1783cf718bdb780c39d2f59eeee397e62db6cd74ea02c6bd3db"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -491,6 +491,40 @@
           "after": [
             "Error on bar {bar_index}: A map cannot have more than {maxSize} key-value pairs. The current size is {currSize}.",
             "Error before the first bar: A map cannot have more than {maxSize} key-value pairs. The current size is {currSize}."
+          ]
+        }
+      ]
+    },
+    {
+      "code": "request_unsupported",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.reason.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "lower_tf_lookahead_or_gaps",
+            "nested_heikinashi_request"
+          ],
+          "after": [
+            "lower_tf_lookahead_or_gaps",
+            "nested_heikinashi_request",
+            "unknown_security_id"
+          ]
+        },
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "request.security lower TF emulation only supports lookahead=barmerge.lookahead_off and gaps=barmerge.gaps_off",
+            "request.security: a Heikin-Ashi request inside another request's expression reads that request's Heikin-Ashi bars, which PineForge does not build"
+          ],
+          "after": [
+            "request.security lower TF emulation only supports lookahead=barmerge.lookahead_off and gaps=barmerge.gaps_off",
+            "request.security: a Heikin-Ashi request inside another request's expression reads that request's Heikin-Ashi bars, which PineForge does not build",
+            "request.security: unknown evaluator id"
           ]
         }
       ]

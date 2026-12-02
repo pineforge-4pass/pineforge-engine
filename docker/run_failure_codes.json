@@ -1306,7 +1306,8 @@
      "kind": "vocab",
      "values": [
       "lower_tf_lookahead_or_gaps",
-      "nested_heikinashi_request"
+      "nested_heikinashi_request",
+      "unknown_security_id"
      ]
     }
    },
@@ -1314,7 +1315,8 @@
    "description": "A request shape PineForge does not support.",
    "english": [
     "request.security lower TF emulation only supports lookahead=barmerge.lookahead_off and gaps=barmerge.gaps_off",
-    "request.security: a Heikin-Ashi request inside another request's expression reads that request's Heikin-Ashi bars, which PineForge does not build"
+    "request.security: a Heikin-Ashi request inside another request's expression reads that request's Heikin-Ashi bars, which PineForge does not build",
+    "request.security: unknown evaluator id"
    ],
    "retryable": false,
    "since": "1.4.0"
