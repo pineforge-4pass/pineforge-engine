@@ -31,7 +31,7 @@
 //   s1  a series that begins on the coarsest band still runs on the table's
 //       finest grid, and its first bar reads the band it opens on;
 //   o4  the same trail issued again while it rides keeps its ride;
-//   l1  the stream engine layout stamp is pinned at 11u across the header,
+//   l1  the stream engine layout stamp is pinned across the header,
 //       runtime export and measured pin table.
 //
 // expectation corrected: b1, b2 -> b1, b2, b3, because fills alone can hide
@@ -847,7 +847,7 @@ int row_layout_stamp_matches_pinned_table() {
                     static_cast<unsigned>(kExpectedStamp));
         status = 1;
     }
-    return report("l1", "stream-engine-layout-stamp-is-pinned-at-11", status);
+    return report("l1", "stream-engine-layout-stamp-is-pinned", status);
 }
 } // namespace
 

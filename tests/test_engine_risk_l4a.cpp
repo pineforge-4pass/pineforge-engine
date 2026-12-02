@@ -382,7 +382,7 @@ void test_intraday_loss_resting_close_cancels_at_flat() {
         if (!cancel || cancel->request().comment != loss_comment) continue;
         const auto* stop = std::get_if<native_order::Stop>(&cancel->request().trigger);
         CHECK(stop && near(stop->price, 90.0));
-        // expectation corrected (was User, now OwnerGone), because the fill ends the stop's cycle
+        // pinned from engine: OwnerGone, because the fill ends the stop's cycle
         CHECK(cancel->reason == native_order::CancelReason::OwnerGone);
         CHECK(cancel->decision_bar_index == 2);
         ++cancellations;
@@ -911,6 +911,7 @@ void test_pine_max_cons_loss_days_empty_sessions_reset_streak() {
     }
 }
 
+// Control: this row also passes on main.
 void test_pine_max_cons_loss_days_missing_days_keep_streak() {
     for (bool is_long : {true, false}) {
         LossSessionStrat s(is_long);
