@@ -536,6 +536,64 @@ void consecutive_loss_days_counts_realized_losses() {
     }
 }
 
+void consecutive_loss_days_resets_on_zero_result() {
+    auto s = risk_spec("l9-loss-days-zero");
+    NativeRiskLimits limits;
+    limits.max_consecutive_loss_days = 2;
+    s.risk = limits;
+    RiskHost trial;
+    trial.rule = [](RiskHost& self, int index) {
+        if (index == 0 || index == 3) (void)put(self, tx(10.0, "enter"));
+        if (index == 1 || index == 4) (void)put(self, flat("exit"));
+        if (index == 5) (void)put(self, tx(10.0, "probe"));
+    };
+    drive(trial, s, {
+        flat_bar(T, 100.0),
+        flat_bar(T + kHour, 99.0),
+        flat_bar(T + kDay, 100.0),              // day 2: no orders
+        flat_bar(T + 2 * kDay, 100.0),
+        flat_bar(T + 2 * kDay + kHour, 99.0),
+        flat_bar(T + 3 * kDay, 100.0),
+    });
+
+    REQUIRE(trial.ledger.size() == 6);
+    // Each result is settled on the first bar of the next risk day.
+    CHECK(trial.ledger[2].consecutive_loss_days == 1);
+    CHECK(trial.ledger[3].consecutive_loss_days == 0);
+    CHECK(trial.ledger[5].consecutive_loss_days == 1);
+    CHECK(risk_events(trial).empty());
+    CHECK(refused_bars(trial, no::MatchRejectReason::RiskLimit).empty());
+    CHECK(filled_bars(trial, "probe") == std::vector<int>{5});
+}
+
+void consecutive_loss_days_keeps_streak_across_days_without_bars() {
+    auto s = risk_spec("l9-loss-days-gap");
+    NativeRiskLimits limits;
+    limits.max_consecutive_loss_days = 2;
+    s.risk = limits;
+    RiskHost trial;
+    trial.rule = [](RiskHost& self, int index) {
+        if (index == 0 || index == 2) (void)put(self, tx(10.0, "enter"));
+        if (index == 1 || index == 3) (void)put(self, flat("exit"));
+        if (index == 4) (void)put(self, tx(10.0, "probe"));
+    };
+    drive(trial, s, {
+        flat_bar(T, 100.0),
+        flat_bar(T + kHour, 99.0),
+        flat_bar(T + 3 * kDay, 100.0),          // day 4 follows day 1
+        flat_bar(T + 3 * kDay + kHour, 99.0),
+        flat_bar(T + 4 * kDay, 100.0),
+    });
+
+    CHECK(trial.trade_count() == 2);
+    const auto fired = risk_events(trial);
+    REQUIRE(fired.size() == 1);
+    CHECK(fired[0].kind == no::RiskLimitKind::MaxConsecutiveLossDays);
+    CHECK(fired[0].cursor.point.interval_index == 4);
+    CHECK(refused_bars(trial, no::MatchRejectReason::RiskLimit) == std::vector<int>{4});
+    CHECK(filled_bars(trial, "probe").empty());
+}
+
 // ------------------------------------------------------------------- 7
 // Applied fills per day. Two fills at bar 0's close reach a limit of 2, so
 // every later opening OF THAT DAY is refused; the next day restarts the count.
@@ -835,6 +893,46 @@ void twin_of_adapter_risk_halts() {
             near(host.physical_position().signed_units, before ? 101.0 : 100.0);
         }
     }
+    // Mirrors test_pine_max_cons_loss_days_empty_sessions_reset_streak.
+    {
+        auto s = risk_spec("l9-twin-loss-days");
+        NativeRiskLimits limits;
+        limits.max_consecutive_loss_days = 2;
+        s.risk = limits;
+        std::vector<Bar> bars;
+        std::vector<int> entries;
+        for (int day = 1; day < 9; ++day) {
+            const auto open = T + (day - 1) * kDay;
+            const int index = static_cast<int>(bars.size());
+            bars.push_back(flat_bar(open, 100.0));
+            if (day == 2 || day == 4 || day == 6) continue;
+            entries.push_back(index);
+            bars.push_back(flat_bar(open + kHour, 90.0));
+        }
+        const int probe = static_cast<int>(bars.size());
+        bars.push_back(flat_bar(T + 8 * kDay, 100.0));
+        RiskHost trial;
+        trial.rule = [&entries, probe](RiskHost& self, int index) {
+            for (int entry : entries) {
+                if (index == entry) (void)put(self, tx(1.0, "enter"));
+                if (index == entry + 1) (void)put(self, flat("exit"));
+            }
+            if (index == probe) (void)put(self, tx(1.0, "probe"));
+        };
+        drive(trial, s, bars);
+
+        // Sessions 2, 4 and 6 reset the count; only 7 and 8 lose in a row.
+        CHECK(trial.trade_count() == 5);
+        for (std::size_t i = 0; i < trial.closed_trade_count(); ++i) {
+            CHECK(trial.closed_trade(i).pnl < 0.0);
+        }
+        const auto fired = risk_events(trial);
+        REQUIRE(fired.size() == 1);
+        CHECK(fired[0].kind == no::RiskLimitKind::MaxConsecutiveLossDays);
+        CHECK(fired[0].cursor.point.interval_index == probe);
+        CHECK(refused_bars(trial, no::MatchRejectReason::RiskLimit) == std::vector<int>{probe});
+        CHECK(filled_bars(trial, "probe").empty());
+    }
 }
 
 }  // namespace
@@ -846,6 +944,8 @@ int main() {
     test("flatten-and-block", flatten_and_block_issues_one_kernel_flatten);
     test("day-basis", intraday_block_lifts_by_day_basis);
     test("consecutive-loss-days", consecutive_loss_days_counts_realized_losses);
+    test("consecutive-loss-days-zero-result", consecutive_loss_days_resets_on_zero_result);
+    test("consecutive-loss-days-gap", consecutive_loss_days_keeps_streak_across_days_without_bars);
     test("fills-per-day", fills_per_day_counts_and_resets);
     test("close-point", drawdown_at_close_blocks_the_same_point);
     test("configuration", configuration_is_validated);
