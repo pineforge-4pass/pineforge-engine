@@ -9188,11 +9188,12 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && !config_.calc_on_order_fills && !coof_recalc_active_;
     const bool pooc_pass_flattens = pooc_pass && close_precedes_entry && current != 0.0
         && preceding_close_qty + internal::kQtyEpsilon >= std::abs(current);
-    // A queued opposite entry already takes the opening after the close.
+    // A close of the queued opposite entry intervened before this re-entry.
     const auto opposite_queued_after_flatten = [&] {
         return source_point && std::any_of(pending_entries_.begin(), pending_entries_.end(),
             [&](const PendingEntry& entry) {
-                return entry.follows_pooc_flatten && entry.snapshot.is_long != is_long
+                return entry.follows_pooc_flatten && entry.intervening_close
+                    && entry.snapshot.is_long != is_long
                     && entry.snapshot.placement_cycle == current_position_cycle_
                     && entry.snapshot.placement_script_open_ms
                         == source_point->decision.script_bar_open_ms;
@@ -9252,6 +9253,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && ((current > 0.0) == is_long)
         && !(priced && config_.process_orders_on_close
              && !coof_recalc_active_)) {
+        if (pooc_pass_flattens && opposite_queued_after_flatten()) {
+            if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
+            return;
+        }
         auto accepted_in_cycle = accepted_entries_in_cycle(is_long, id);
         // The pyramiding cap: the open close-ledger records and the same-side market
         // entries the bar placed before this one, in place of the cycle's
@@ -11352,6 +11357,17 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     if (const auto point = detail::callback_point(require_host());
         point && cap_placement_denied(point->decision)) {
         return;
+    } else if (point && !id.empty()) {
+        // A close of a queued entry counts even when there is no fill to close.
+        for (auto& entry : pending_entries_) {
+            if (entry.follows_pooc_flatten && !entry.intervening_close
+                && entry.snapshot.source_id == id
+                && entry.snapshot.placement_cycle == current_position_cycle_
+                && entry.snapshot.placement_script_open_ms
+                    == point->decision.script_bar_open_ms) {
+                pending_write(entry).intervening_close = true;
+            }
+        }
     }
     require_cohort_ticket();
     const bool default_fifo_close = !config_.close_entries_rule_any

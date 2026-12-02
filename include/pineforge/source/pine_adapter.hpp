@@ -2172,6 +2172,7 @@ private:
         SourceId replacement_key;
         // Read only while admitting later calls of the same calculation.
         bool follows_pooc_flatten = false;
+        bool intervening_close = false;
     };
 
     struct DelayedMarketOrder {
