@@ -2322,7 +2322,7 @@ struct RegimeHost : pineforge::NativeStrategyHost {
 ### What the continuation and the broker-state hash fold
 
 Both digests fold **state**, not history (the v19 value epoch, the v19 live-state hash change:
-`native-consumer/v9`, `pineforge-broker-state/v19`, stream fingerprint 19).
+`pineforge-broker-state/v19`, stream fingerprint 19).
 
 - `native_continuation_hash()` folds what a resume continues from: the three
   semantic versions; the lifecycle and its phase; the bound session, the

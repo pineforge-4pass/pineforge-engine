@@ -65,7 +65,8 @@ int failures = 0;
 // 07e7642149f3dcb09feeff1bde1050e415488abe6efdc0a3bbfc9bad8cba28b9) that holds
 // none of this group's code: continuation hash 8797707128881238685
 // (0x7a17bc057ee3529d) and one trade row.
-constexpr std::uint64_t kBaseContinuationHash = 8797707128881238685ULL;
+// expectation corrected (#1223): 8797707128881238685 -> 3880617907096792917, because the consumer identity stepped to native-consumer/v10; the trade row count did not move.
+constexpr std::uint64_t kBaseContinuationHash = 3880617907096792917ULL;
 constexpr std::size_t kBaseTradeRows = 1;
 
 class Host final : public NativeStrategyHost {

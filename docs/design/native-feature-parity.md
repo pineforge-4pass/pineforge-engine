@@ -1426,7 +1426,7 @@ Linux aarch64 (12.87× → 11.45×); the Pine benchmark 0.84× there, the median
 14 shared probes and of the 100 public slots, magnifier off and on.
 
 **Revised again by the v19 live-state hash change: the capture is eager.** The v19 continuation
-(`native-consumer/v9`) folds the consumer's live state alone — no command
+folds the consumer's live state alone — no command
 history, driver log or account log — so what a view would record is as many
 words as the fold mixes, one multiply-xorshift each, and deferring them saves
 nothing a reader does not pay back. `capture_script_continuation_hash` takes
