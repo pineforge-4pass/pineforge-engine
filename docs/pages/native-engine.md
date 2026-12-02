@@ -255,7 +255,7 @@ identity.
   (default) keeps the open-proximity rule that decides whether a modeled bar
   walks its high or its low first. `HighFirst` / `LowFirst` state it, so a
   replay or a live host does not depend on that inference.
-- `abort_reporting` (`NativeAbortReporting` `native_run_spec.hpp:43`) —
+- `abort_reporting` (`NativeAbortReporting` `native_run_spec.hpp:44`) —
   `Error` (default) presents a cooperative abort as an error diagnostic;
   `Quiet` presents it as a status result, for a host that models cancellation
   itself. It is presentation only: the run still ends `Failed` (`Aborted`).
@@ -300,12 +300,12 @@ the sub-bar sections of `tests/test_native_calc_timing.cpp`.
 
 ### Validating a spec
 
-`validate_native_run_spec(spec)` (`native_run_spec.hpp:928`) answers a
-`NativeRunSpecValidation` (`native_run_spec.hpp:911`): a
-`NativeRunSpecError` (`native_run_spec.hpp:779`) and the
-`NativeRunSpecField` (`native_run_spec.hpp:744`) it first failed on, with
+`validate_native_run_spec(spec)` (`native_run_spec.hpp:933`) answers a
+`NativeRunSpecValidation` (`native_run_spec.hpp:916`): a
+`NativeRunSpecError` (`native_run_spec.hpp:784`) and the
+`NativeRunSpecField` (`native_run_spec.hpp:749`) it first failed on, with
 `ok()` and an explicit `operator bool`. `normalize_native_run_spec(spec)`
-(`native_run_spec.hpp:938`) validates and rewrites the one admitted literal —
+(`native_run_spec.hpp:943`) validates and rewrites the one admitted literal —
 a numeric `-0` fee becomes `+0` — leaving every other literal alone. Neither
 allocates on the failure path, neither changes a spec it rejects, and the
 field order is deterministic, so a host can report "which field" rather than
@@ -323,7 +323,7 @@ field order is deterministic, so a host can report "which field" rather than
 valid and clear the curve. `validate_native_fx_curve`
 (`native_fx_curve.hpp:48`) is the same judgement as a pure query.
 
-`native_run_spec_digest(spec)` (`native_run_spec.hpp:1039`) is the portable
+`native_run_spec_digest(spec)` (`native_run_spec.hpp:1044`) is the portable
 constant described under *Lifecycle and run identity*: exactly the fields the
 consumer folds into a run's continuation identity, and nothing else. Each
 feature suite pins the refusals of the fields it owns — the
@@ -637,7 +637,7 @@ pump's operation (`Input` or `Stream`) and ordinal 0; until then the run goes on
 with the configuration it wrote, fills and notifications included.
 
 Generated Pine code runs on this same consumer: `source::PineStrategyHost`
-derives from `NativeStrategyHost` (`pine_strategy_host.hpp:418`) and lowers
+derives from `NativeStrategyHost` (`pine_strategy_host.hpp:422`) and lowers
 every `strategy.*` command into the native requests above. What the source
 layer keeps on top of them is TradingView's *policy* — the command batching,
 the priority and activation quirks, the money rounding — never a second
@@ -649,11 +649,11 @@ a host reacts to its own execution and may submit again. A request born there,
 mid-bar on a continuous segment, is eligible on the **remaining path suffix** of
 that segment — the birth is admitted at the current cursor and the geometric
 search then sees only the unconsumed suffix (`born_on_remaining_path`,
-`native_execution_consumer.cpp:7292-7296`). Requests accepted before the
+`native_execution_consumer.cpp:7297-7301`). Requests accepted before the
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9019`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9041`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
 `engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8949`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
@@ -1056,7 +1056,7 @@ cannot receive a fresh partial bracket merely because the caller changes
 its percentage or cancels its members. Unfilled withdrawals remain
 replaceable. The
 family keeps consumed facts separately from members
-(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1313`), refuses
+(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1323`), refuses
 to archive a fact-only family, and drops its facts at the opening's lifetime
 boundary. This policy uses native opening/fill provenance; native hosts
 continue to choose their own bracket policy.
@@ -1518,7 +1518,7 @@ adapter answers `margin_check_allowed` with TradingView's scheduling — which
 includes the post-exit re-size: when a priced bracket leg of the script bar
 fills, the slice resting at that bar's adverse extreme was sized on the
 pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:21632-21672`), so the adapter admits
+(`margin_check_allowed` `pine_adapter.cpp:21802-21842`), so the adapter admits
 the kernel's own point for that driver point while (and only while) a slice
 rests —
 `resolve_margin_requirement` with its ten-significant-digit money and
@@ -2134,7 +2134,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:9939`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:9972`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -3121,7 +3121,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15345`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15377`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -3698,10 +3698,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:827`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:908`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:828`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:909`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:731`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:732`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
@@ -3746,7 +3746,7 @@ The Pine adapter emits `Sized` for the default-quantity entries above and no
 Pine/generated hosts derive from `pineforge::source::PineStrategyHost`, which
 derives from `NativeStrategyHost`; handwritten native hosts also derive from
 `NativeStrategyHost`. The source adapter/scheduler hash domain is
-`kSourceAdapterDomain` `pine_adapter.hpp:60`
+`kSourceAdapterDomain` `pine_adapter.hpp:61`
 (`"pineforge-source-adapter/v4"`), while the public C ABI remains version 4.
 
 The ownership switch is complete: the compatibility loop and the source
@@ -4596,7 +4596,7 @@ The standalone native host has no Pine decision path at runtime, and the
 constructor/member cut has since landed: `engine.hpp` has **zero** references to
 `CapAttachment`, `OrderPriority` or `IntradayCap`. `NativeStrategyHost` is
 zero-argument (`native_host.hpp:865`); the `CapAttachment` constructor belongs
-to `source::PineStrategyHost` (`pine_strategy_host.hpp:418-421`), and the cap
+to `source::PineStrategyHost` (`pine_strategy_host.hpp:422-425`), and the cap
 type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:88`).
 
 Nor is there a build-level one. The two source sets are disjoint:
