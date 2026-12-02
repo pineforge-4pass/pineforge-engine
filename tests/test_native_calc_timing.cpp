@@ -594,8 +594,8 @@ void test_priced_crossing_before_endpoint_market() {
     }
 }
 
-void test_provisional_marketable_at_birth_price() {
-    scenario = "provisional price for a stop or limit already marketable at birth";
+void test_marketable_at_birth_fills_at_placement_quote() {
+    scenario = "a stop or limit already marketable at birth fills at the placement quote";
     const std::vector<Bar> bars{{100, 102, 96, 99, 10, 0}, {104, 105, 103, 104, 10, 60000}};
     auto spec = base_spec("marketable-at-birth");
     spec.path_order = NativePathOrder::HighFirst;
@@ -861,7 +861,7 @@ int main() {
     test_every_modeled_point_intrabar();
     test_later_market_destination();
     test_priced_crossing_before_endpoint_market();
-    test_provisional_marketable_at_birth_price();
+    test_marketable_at_birth_fills_at_placement_quote();
     test_sub_bar_hook_needs_a_lower_feed();
     test_every_modeled_point_stream();
     test_open_bar_view();
