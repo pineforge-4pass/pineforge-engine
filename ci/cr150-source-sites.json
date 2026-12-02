@@ -39900,17 +39900,6 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "key",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "compat :: pine :: CapClock PineExecutionAdapter :: cap_clock ( const NativeDecisionContext & context ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "key = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
    "symbol": "remaining",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
