@@ -454,6 +454,7 @@ set(TEST_SOURCES
     test_margin_call_intrabar_chronology
     test_margin_call_trail_exit_chronology
     test_margin_call_1x_long_entry_fill
+    test_issue_1234_opening_funds_margin
     test_tv_money_long_margin_call_eth
     test_tv_money_carried_pooc
     test_margin_call_gap_open
