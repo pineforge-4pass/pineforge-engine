@@ -85,7 +85,7 @@ const Expected kFillCap{
 
 const Expected kFillCapChartDay{
     "MG14",
-    "L 1 @0:100->2:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @1:100->2:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @4:100->25:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @24:100->25:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | pos=0",
+    "L 1 @0:100->2:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @1:100->2:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @24:100->25:100 pnl=0 id='' c='' cause=6 | pos=1",
     "L 1 @1:100->2:100 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @2:100->2:100 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | pos=1"};
 
 const Expected kPositionSize{

@@ -614,14 +614,14 @@ int main() {
         const auto adapter = run_adapter<FillCapChartDay>(fill_cap_chart_day_tape());
         verify(kFillCapChartDay, adapter, kernel);
         if (!dumping) {
-            // Bar 4 is 00:00 New York: a new chart day for the adapter, whose
-            // entry fills and whose bar-24 fill is that chart day's second, so
-            // the cap closes the book again (four cap rows, flat). The kernel
-            // is still on the same UTC day at bar 4 (refused) and only bar
-            // 24's entry fills.
-            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 4);
-            CHECK(adapter.find("L 1 @4:100->25:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5") != std::string::npos);
-            CHECK(adapter.find("pos=0") != std::string::npos);
+            // Bar 4 (00:00 New York) is still in the exchange's UTC day, so
+            // the adapter, like the kernel, refuses it. Bar 24's entry fills
+            // on the next UTC day and is still open at the end.
+            // expectation corrected (was a new chart day at 00:00 New York, now the exchange's UTC day), because TradingView measured a 24x7 market's cap day in UTC and the filled-order counter shares that risk day
+            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 3);
+            CHECK(adapter.find("L 1 @24:100->25:100 pnl=0 id='' c='' cause=6") != std::string::npos);
+            CHECK(adapter.find("pos=1") != std::string::npos);
+            CHECK(adapter.find(" @4:") == std::string::npos);
             CHECK(kernel.outcome.find("pos=1") != std::string::npos);
             CHECK(kernel.refused == std::vector<int>{4});
         }
