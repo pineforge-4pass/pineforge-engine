@@ -667,6 +667,23 @@ for both runners to agree.
 at every release, so the metadata handling (`mincontract`, `series_origin_ms`)
 lives in this file.
 
+### Matching a TradingView backtest range
+
+Without `series_origin_ms`, a run calculates from the first bar in the feed.
+If the feed starts before TradingView's first computed bar, those extra bars
+warm up indicators on history TradingView did not use. If TradingView starts
+calculating at the first bar of your range, start your feed at that bar and set
+`series_origin_ms` to its open time in epoch milliseconds. Declaring the
+start does not trim the feed. If TradingView uses earlier bars, include that
+history in the feed and leave `series_origin_ms` unset.
+
+TradingView includes the bar that opens at the end time of a backtest range.
+For example, on a continuous 15-minute chart, an end time of 00:00 UTC includes
+the 00:00 bar. Include that bar in the feed to match TradingView trade for
+trade. If the feed stops before the end time, a market order placed on the
+previous bar for the next open cannot fill. If it was an order to close a
+position, that position stays open.
+
 ### Other symbols' bars (`PINEFORGE_SYMBOL_FEEDS`)
 
 A script that calls `request.security` on another symbol reads that symbol's
