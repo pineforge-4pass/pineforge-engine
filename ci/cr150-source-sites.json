@@ -42583,7 +42583,7 @@
    "symbol": "<temp:vector>",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context ) #1",
+    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context , std :: optional < double > paid_order_equity ) #1",
     "else if ( ! defer_slipped_pooc_rounding ) #1"
    ],
    "cls": "temp",
@@ -42595,7 +42595,7 @@
    "symbol": "next",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context ) #1",
+    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context , std :: optional < double > paid_order_equity ) #1",
     "else if ( ! defer_slipped_pooc_rounding ) #1"
    ],
    "cls": "assign",
@@ -42607,7 +42607,7 @@
    "symbol": "taken",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context ) #1",
+    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context , std :: optional < double > paid_order_equity ) #1",
     "else if ( ! defer_slipped_pooc_rounding ) #1",
     "if ( called && adds_book && finite_positive ( next ) ) #1"
    ],
