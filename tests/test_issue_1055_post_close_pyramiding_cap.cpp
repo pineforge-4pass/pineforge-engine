@@ -1,10 +1,7 @@
-// Issue #1055: same-side market entries queued behind a flattening named close
-// remain subject to the pyramiding cap at both placement and release (at P=1
-// and P>=2, with 1-lot and full 2-lot bases, default and explicit qty, and the
-// bar magnifier off and on). Opposite-side magnified releases and close_all
-// releases print NOT COMPARED with TradingView's reading on #1055 (one lot); the
-// binary prints its compared and not-compared counts, fails when it compared
-// no case, and passes only when every compared case passes.
+// Issue #1055: same-side market entries after a flattening named close
+// respect pyramiding with the bar magnifier off or on. At pyramiding 1,
+// only the first opposite-side entry fills when placed with a named close
+// or close_all. The base exits via the first entry if close_all comes last.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -127,29 +124,6 @@ int run_case(const Case& c) {
              c.magnified ? "5" : "15", "15", c.magnified);
 
     const double expected_before = two_lot_base ? (2.0 * sign) : sign;
-    if (!host.last_error().empty() || host.before_pos != expected_before) {
-        std::fprintf(stderr, "NOT COMPARED %s: error='%s' before_pos=%g expected=%g\n",
-                     c.name, host.last_error().c_str(), host.before_pos, expected_before);
-        return 2;
-    }
-
-    const bool main_release_control = close_all_mode
-        || (c.mode == Mode::OppositeSideAfterClose && c.magnified);
-    if (main_release_control) {
-        // TradingView's reading on #1055 opens one other-side lot in these cases;
-        // the pins move in a follow-up. Print the engine's outcome, unasserted.
-        if (std::isnan(host.after_pos)) {
-            std::printf("NOT COMPARED: %s (TradingView reading on #1055: one other-side lot; "
-                        "the pins move in a follow-up) engine value unavailable\n",
-                        c.name);
-        } else {
-            std::printf("NOT COMPARED: %s (TradingView reading on #1055: one other-side lot; "
-                        "the pins move in a follow-up) engine after_pos=%g trades=%zu\n",
-                        c.name, host.after_pos, host.closed_trade_count());
-        }
-        return 77;
-    }
-
     const bool opens_opposite =
         c.mode == Mode::OppositeSideAfterClose || close_all_mode;
     const bool open_is_long = opens_opposite ? !c.is_long : c.is_long;
@@ -158,6 +132,14 @@ int run_case(const Case& c) {
     const double expected_after = open_sign * static_cast<double>(expected_lots);
     const std::size_t base_trades = two_lot_base ? 2U : 1U;
     const std::size_t expected_trades = base_trades + static_cast<std::size_t>(expected_lots);
+    if (!host.last_error().empty() || host.before_pos != expected_before
+        || std::isnan(host.after_pos)) {
+        std::fprintf(stderr, "NOT COMPARED %s: error='%s' before_pos=%g (expected %g) "
+                             "after_pos=%g (expected %g)\n",
+                     c.name, host.last_error().c_str(), host.before_pos, expected_before,
+                     host.after_pos, expected_after);
+        return 2;
+    }
     bool ok = host.after_pos == expected_after
         && host.closed_trade_count() == expected_trades
         && host.live_position_size() == 0.0;
@@ -181,7 +163,9 @@ int run_case(const Case& c) {
                 && t3.entry_bar_index == 3 && t3.exit_bar_index == 4;
         } else {
             const Trade t0 = host.get_trade(0);
-            const std::string base_exit = close_all_mode ? "__close__" : "__close__base";
+            // expectation corrected (#1055, TradingView reading)
+            const std::string base_exit = c.mode == Mode::EntriesBeforeCloseAll
+                ? "a" : (close_all_mode ? "__close__" : "__close__base");
             ok = ok && t0.entry_id == "base" && t0.exit_id == base_exit
                 && t0.is_long == c.is_long && t0.qty == 1.0
                 && t0.entry_bar_index == 1 && t0.exit_bar_index == 3;
@@ -201,9 +185,9 @@ int run_case(const Case& c) {
             }
         }
     }
-    std::printf("%s %s: after_pos=%g (expected %g) trades=%zu\n",
+    std::printf("%s %s: after_pos=%g (expected %g) trades=%zu (expected %zu)\n",
                 ok ? "PASS" : "FAIL", c.name, host.after_pos, expected_after,
-                host.closed_trade_count());
+                host.closed_trade_count(), expected_trades);
     return ok ? 0 : 1;
 }
 } // namespace
@@ -230,14 +214,35 @@ int main() {
         {"short-pyr2-full-2lot-base-mag-on", false, true, 2, false, false, Mode::TwoLotBaseSameSideAfterClose},
         {"short-close-then-two-long-capped-mag-off", false, false, 1, false, false, Mode::OppositeSideAfterClose},
         {"long-close-then-two-short-capped-mag-off", true, false, 1, false, false, Mode::OppositeSideAfterClose},
-        // TradingView's reading on #1055 (one other-side lot) is not pinned yet:
-        // these six cases previously pinned two lots at pyramiding=1 and print
-        // NOT COMPARED (run_case's 77; not counted as compared).
+        // expectation corrected (#1055, TradingView reading)
+        // Short base enters bar 1 at 101 and exits via __close__base at bar 3: 101 - 103 = -2.
+        // Long a1 enters bar 3 at 103 and exits via __close__ at bar 4: 104 - 103 = +1.
+        // Position +1 at bar 3; two trades by bar 4; a2 never fills.
         {"short-close-then-two-long-mag-on-main-release-control", false, true, 1, false, false, Mode::OppositeSideAfterClose},
+        // expectation corrected (#1055, TradingView reading)
+        // Long base enters bar 1 at 101 and exits via __close__base at bar 3: 103 - 101 = +2.
+        // Short a1 enters bar 3 at 103 and exits via __close__ at bar 4: 103 - 104 = -1.
+        // Position -1 at bar 3; two trades by bar 4; a2 never fills.
         {"long-close-then-two-short-mag-on-main-release-control", true, true, 1, false, false, Mode::OppositeSideAfterClose},
+        // expectation corrected (#1055, TradingView reading)
+        // Short base enters bar 1 at 101 and exits via a at bar 3: 101 - 103 = -2.
+        // Long a enters bar 3 at 103 and exits via __close__ at bar 4: 104 - 103 = +1.
+        // Position +1 at bar 3; two trades by bar 4; b never fills.
         {"short-two-long-before-close-all-main-release-control", false, false, 1, false, false, Mode::EntriesBeforeCloseAll},
+        // expectation corrected (#1055, TradingView reading)
+        // Long base enters bar 1 at 101 and exits via a at bar 3: 103 - 101 = +2.
+        // Short a enters bar 3 at 103 and exits via __close__ at bar 4: 103 - 104 = -1.
+        // Position -1 at bar 3; two trades by bar 4; b never fills.
         {"long-two-short-before-close-all-main-release-control", true, false, 1, false, false, Mode::EntriesBeforeCloseAll},
+        // expectation corrected (#1055, TradingView reading)
+        // Short base enters bar 1 at 101 and exits via __close__ at bar 3: 101 - 103 = -2.
+        // Long a1 enters bar 3 at 103 and exits via __close__ at bar 4: 104 - 103 = +1.
+        // Position +1 at bar 3; two trades by bar 4; a2 never fills.
         {"short-close-all-then-two-long-main-release-control", false, false, 1, false, false, Mode::EntriesAfterCloseAll},
+        // expectation corrected (#1055, TradingView reading)
+        // Long base enters bar 1 at 101 and exits via __close__ at bar 3: 103 - 101 = +2.
+        // Short a1 enters bar 3 at 103 and exits via __close__ at bar 4: 103 - 104 = -1.
+        // Position -1 at bar 3; two trades by bar 4; a2 never fills.
         {"long-close-all-then-two-short-main-release-control", true, false, 1, false, false, Mode::EntriesAfterCloseAll},
     };
     int status = 0;
@@ -245,11 +250,11 @@ int main() {
     int not_compared = 0;
     for (const auto& c : cases) {
         const int rc = run_case(c);
-        if (rc == 77) {
+        if (rc == 2) {
             ++not_compared;
-            continue;
+        } else {
+            ++compared;
         }
-        ++compared;
         if (rc > status) status = rc;
     }
     std::printf("compared %d, not compared %d\n", compared, not_compared);

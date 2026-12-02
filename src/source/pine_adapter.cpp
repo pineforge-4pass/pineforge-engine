@@ -12339,6 +12339,13 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     }
 }
 
+namespace {
+bool cap_opposite_market_after_close(const PineStrategyConfig& config) {
+    return config.pyramiding == 1 && !config.process_orders_on_close
+        && !config.calc_on_order_fills;
+}
+} // namespace
+
 void PineExecutionAdapter::close_all() {
     if (intraday_loss_orders_blocked()) return;
     require_cohort_ticket();
@@ -12347,6 +12354,44 @@ void PineExecutionAdapter::close_all() {
     if (held == 0.0) return;
     const auto* const point = detail::callback_point(require_host());
     if (point && cap_placement_denied(point->decision)) return;
+    const bool close_follows_reversals = point && cap_opposite_market_after_close(config_)
+        && pending_entries_.empty()
+        && (!pending_same_bar_commands_.empty() || has_live_family(PineOrderFamily::Entry))
+        && [&] {
+            const auto reversal = [&](const PlacementSnapshot& row) {
+                return row.opening && row.family == PineOrderFamily::Entry && row.reverse_to
+                    && row.is_long != (held > 0.0)
+                    && row.placement_script_open_ms == point->decision.script_bar_open_ms
+                    && !row.projection_after_close && !row.replaced_opening
+                    && !finite_positive(row.exit_levels.limit)
+                    && !finite_positive(row.exit_levels.stop);
+            };
+            const auto& queued = pending_same_bar_commands_;
+            if (!std::all_of(queued.begin(), queued.end(),
+                    [&](const auto& command) { return reversal(command.snapshot); })) {
+                return false;
+            }
+            if (queued.size() >= 2U) return true;
+            const auto& placements = std::as_const(placement_);
+            const auto live_reversals = std::count_if(live_handles_.begin(), live_handles_.end(),
+                [&](const auto& handle) {
+                    const auto found = placements.find(handle.incarnation);
+                    return found != placements.end() && reversal(found->second);
+                });
+            return queued.size() + static_cast<std::size_t>(live_reversals) >= 2U;
+        }();
+    if (close_follows_reversals && !pending_same_bar_commands_.empty()) {
+        // #1055: the first market entry reverses before a later close_all.
+        // Publish the queued entries as ordinary reversals so the fill-time
+        // cap reads the new position before admitting the next entry.
+        auto queued = std::move(pending_write(pending_same_bar_commands_));
+        pending_write(pending_same_bar_commands_).clear();
+        for (auto& command : queued) {
+            command.snapshot.frozen_market_instruction = false;
+            (void)submit_or_replace(std::move(command.request), std::move(command.snapshot),
+                                    true, command.replacement_key);
+        }
+    }
     // The close-first fact (record_close_first: a whole close of the open
     // position) and the bar of the pending close_all, from the point and the
     // position read above; nothing between them moves either.
@@ -12425,6 +12470,9 @@ void PineExecutionAdapter::close_all() {
         pending.preserved_by_close_all = *accepted; invalidate_retirement();
         pending.preserved_close_all_bar = close->second.projection_created_bar;
     }
+    // The reversal keeps its place ahead of the close; a close of the old
+    // position cannot flatten a new position opened ahead of it.
+    if (close_follows_reversals) return;
     const double cur_pos = detail::run_position(require_host()).signed_units;
     const auto cur_pt = detail::callback_point(require_host());
     if (cur_pos != 0.0 && cur_pt) {
@@ -28816,18 +28864,21 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     entry.snapshot.is_long ? units : -units};
                 entry.request.owner = native_order::WaitForApplied{prior_flip_stop};
             }
-            // Cap only same-side entries paired at placement behind a named
-            // close, counted per parent (#1055); opposite-side entries and
-            // close_all releases keep main's release path.
-            const auto closed_side = static_cast<PositionSide>(
-                placement_snapshot->projection_position_side);
             const bool entry_is_long = entry.snapshot.is_long;
             const bool same_side_as_closed = closed_side != PositionSide::FLAT
                 && entry_is_long == (closed_side == PositionSide::LONG);
+            // #1055: after a flatten, one opposite market entry from the
+            // close's calculation can open at pyramiding 1.
+            const bool cap_opposite_release = cap_opposite_market_after_close(config_)
+                && paired_close_flattened && closed_side != PositionSide::FLAT
+                && !same_side_as_closed
+                && entry.snapshot.placement_script_open_ms
+                    == placement_snapshot->placement_script_open_ms
+                && std::holds_alternative<native_order::Market>(entry.request.trigger);
             const bool cap_paired_release =
-                placement_snapshot->family == PineOrderFamily::Close
-                && same_side_as_closed
-                && entry.snapshot.command_ordinal > placement_snapshot->command_ordinal
+                (cap_opposite_release || (placement_snapshot->family == PineOrderFamily::Close
+                    && same_side_as_closed
+                    && entry.snapshot.command_ordinal > placement_snapshot->command_ordinal))
                 && marketable_now && prior_flip_stop.incarnation == 0
                 && entry.snapshot.opening
                 && entry.snapshot.family == PineOrderFamily::Entry
@@ -28844,8 +28895,9 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             if (accepted && marketable_now && prior_flip_stop.incarnation == 0) {
                 const auto outcome = require_host().execute_current(
                     {*accepted, NativeCurrentPriceRule::NearestTick});
-                if (cap_paired_release
-                    && std::holds_alternative<native_order::ExecutionAppliedEvent>(outcome)) {
+                if (const auto* applied = std::get_if<native_order::ExecutionAppliedEvent>(&outcome);
+                    cap_paired_release && applied
+                    && (!cap_opposite_release || applied->opened_units != 0.0)) {
                     ++released_paired_entries[entry_is_long ? 1U : 0U];
                 }
             }
