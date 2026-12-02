@@ -349,7 +349,13 @@ ceilings:
   # adds two OPEN groups: PriceTickTable::thresholds (U1985) and
   # PriceTickTable::ticks (U1986). BacktestEngine::set_price_tick_table
   # populates both; neither has a declared fixed input that bounds its length.
-  unreviewed: 1495
+  # expectation corrected: 1495 -> 1496, because #1217 adds one OPEN group in
+  # src/source/pine_adapter.cpp, cancel_groups (U1987): the names of the cancel
+  # groups that the members of a withdrawn limit entry's own calculation belong
+  # to, a local list of one PineExecutionAdapter::cancel call. It grows by one
+  # name per distinct group and no fixed input is declared for it, so it is not
+  # bounded in the gate's sense; it stays OPEN.
+  unreviewed: 1496
   pending-flat-memory: 179
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
@@ -1213,6 +1219,7 @@ entries:
   - {id: "U0812", file: "src/source/pine_adapter.cpp", symbol: "bucket", ops: ["decl"], container: "std::vector<std::uint32_t>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 7748}
   - {id: "U0813", file: "src/source/pine_adapter.cpp", symbol: "buys", ops: ["assign", "decl", "grow"], container: "std::vector<Candidate>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 25227}
   - {id: "U0814", file: "src/source/pine_adapter.cpp", symbol: "cancel", ops: ["assign", "decl", "grow"], container: "std::vector<native_order::RequestHandle>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 6678}
+  - {id: "U1987", file: "src/source/pine_adapter.cpp", symbol: "cancel_groups", ops: ["decl", "grow"], container: "std::vector<SourceId>", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "The names of the cancel groups that the members of a withdrawn limit entry's own calculation belong to, collected by PineExecutionAdapter::cancel for #1217. One push per distinct name; the list is local to the call and freed when it returns. No fixed input is declared for it. OPEN.", line: 17483}
   - {id: "U0815", file: "src/source/pine_adapter.cpp", symbol: "cancellations", ops: ["decl", "grow"], container: "std::vector<native_order::RequestHandle>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 25100}
   - {id: "U0816", file: "src/source/pine_adapter.cpp", symbol: "cancelled", ops: ["assign", "decl", "grow"], container: "std::vector<std::pair<std::uint64_t, std::uint64_t>>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 8091}
   - {id: "U0817", file: "src/source/pine_adapter.cpp", symbol: "candidate_names", ops: ["grow"], container: "unresolved by the index: candidate_names.push_back(...)", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 4659}
