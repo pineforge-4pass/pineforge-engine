@@ -1639,8 +1639,8 @@ stays an adapter quirk on top of it.
 timezone. Every point of a script bar takes the day of that bar's own open, so
 a bar never straddles two risk days. A day's realized result is the change in
 realized balance across it: a day that closes negative extends the
-consecutive-loss streak, one that closes positive restarts it, and one that
-realized nothing leaves it alone. The streak is settled when the next day
+consecutive-loss streak, and every other day restarts it, including one that
+realized nothing. The streak is settled when the next day
 opens.
 
 **The block.** While it lasts, every opening is refused with

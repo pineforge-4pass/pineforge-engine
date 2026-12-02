@@ -4975,16 +4975,16 @@ std::optional<std::int64_t> NativeExecutionConsumer::risk_day(
 void NativeExecutionConsumer::risk_roll_day(const BacktestEngine& engine, std::int64_t day,
                                             double mark, double fx) {
     if (risk_limits() == nullptr) return;
-    // The closing day's own realized result decides the streak: a loss
-    // extends it, a profit restarts it, and a day that realized nothing
-    // leaves it exactly where it was.
+    // The closing day's realized result decides the streak: a finite loss
+    // extends it, a finite zero or gain resets it, and a nonfinite result
+    // leaves it as it was.
     if (risk_.has_day) {
         const double realized = engine.net_profit_sum_ - risk_.day_open_realized;
         if (std::isfinite(realized) && realized < 0.0) {
             if (risk_.consecutive_loss_days < std::numeric_limits<std::uint32_t>::max()) {
                 ++risk_.consecutive_loss_days;
             }
-        } else if (std::isfinite(realized) && realized > 0.0) {
+        } else if (std::isfinite(realized)) {
             risk_.consecutive_loss_days = 0;
         }
     }
