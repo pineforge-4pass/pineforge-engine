@@ -1444,6 +1444,10 @@
   },
   "run_mode_unsupported": {
    "args": {
+    "chart_interval": {
+     "kind": "timeframe",
+     "optional": true
+    },
     "feature": {
      "kind": "vocab",
      "values": [
@@ -1457,8 +1461,13 @@
       "stream_fx_curve_input",
       "fx_series_calc_on_order_fills",
       "fx_series_bar_magnifier",
-      "stream_report_sink"
+      "stream_report_sink",
+      "calc_on_every_history_tick"
      ]
+    },
+    "history_tick_coverage": {
+     "kind": "string",
+     "optional": true
     }
    },
    "class": "unsupported",
@@ -1481,12 +1490,28 @@
   },
   "run_options_rejected": {
    "args": {
+    "chart_interval": {
+     "kind": "timeframe",
+     "optional": true
+    },
+    "chart_open_ms": {
+     "kind": "integer",
+     "optional": true
+    },
+    "history_tick_coverage": {
+     "kind": "string",
+     "optional": true
+    },
     "input_tf": {
      "kind": "timeframe",
      "optional": true
     },
     "intrabar_tf": {
      "kind": "timeframe",
+     "optional": true
+    },
+    "lower_clock": {
+     "kind": "string",
      "optional": true
     },
     "option": {
@@ -1502,8 +1527,13 @@
       "intrabar_sample_eligibility",
       "intrabar_path",
       "magnifier",
-      "path_order"
+      "path_order",
+      "calc_on_every_history_tick"
      ]
+    },
+    "phase": {
+     "kind": "string",
+     "optional": true
     },
     "reason": {
      "kind": "vocab",

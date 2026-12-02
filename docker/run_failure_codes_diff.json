@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "cfcbb696d9512a205bb35e8d0c3116865fc41f027c9a2ae3b33d999dc8f92129"
+    "catalogSha256": "d8c3370018f9d372bac28e8fe228583e791d60d69b025be64e8014201e645e7c"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -496,9 +496,149 @@
       ]
     },
     {
+      "code": "run_mode_unsupported",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.chart_interval",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "timeframe",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.feature.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "stream_native_security_feed",
+            "stream_symbol_feeds",
+            "stream_calc_on_order_fills",
+            "stream_probe_overrides",
+            "stream_account_currency_fx",
+            "stream_instrument_feeds",
+            "stream_monthly_input",
+            "stream_fx_curve_input",
+            "fx_series_calc_on_order_fills",
+            "fx_series_bar_magnifier",
+            "stream_report_sink"
+          ],
+          "after": [
+            "stream_native_security_feed",
+            "stream_symbol_feeds",
+            "stream_calc_on_order_fills",
+            "stream_probe_overrides",
+            "stream_account_currency_fx",
+            "stream_instrument_feeds",
+            "stream_monthly_input",
+            "stream_fx_curve_input",
+            "fx_series_calc_on_order_fills",
+            "fx_series_bar_magnifier",
+            "stream_report_sink",
+            "calc_on_every_history_tick"
+          ]
+        },
+        {
+          "path": "args.history_tick_coverage",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
+        }
+      ]
+    },
+    {
       "code": "run_options_rejected",
       "collection": "codes",
       "fields": [
+        {
+          "path": "args.chart_interval",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "timeframe",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.chart_open_ms",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "integer",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.history_tick_coverage",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.lower_clock",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.option.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "input_timeframe",
+            "script_timeframe",
+            "timeframes",
+            "intrabar_timeframe",
+            "intrabar_samples",
+            "intrabar_distribution",
+            "intrabar_volume_samples",
+            "intrabar_sample_eligibility",
+            "intrabar_path",
+            "magnifier",
+            "path_order"
+          ],
+          "after": [
+            "input_timeframe",
+            "script_timeframe",
+            "timeframes",
+            "intrabar_timeframe",
+            "intrabar_samples",
+            "intrabar_distribution",
+            "intrabar_volume_samples",
+            "intrabar_sample_eligibility",
+            "intrabar_path",
+            "magnifier",
+            "path_order",
+            "calc_on_every_history_tick"
+          ]
+        },
+        {
+          "path": "args.phase",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
+        },
         {
           "path": "english",
           "beforePresent": true,

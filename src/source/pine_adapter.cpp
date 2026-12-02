@@ -3457,7 +3457,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
             spec.input_tf, spec.script_tf, session, timezone, args.bar_magnifier);
         const auto refuse = [&](RunFailureCode code, const std::string& reason,
                                 const HistoryTickCoverage* at = nullptr) {
-            RunFailureArgs facts{{"option", "calc_on_every_history_tick"},
+            const char* key = code == RunFailureCode::run_mode_unsupported ? "feature" : "option";
+            RunFailureArgs facts{{key, "calc_on_every_history_tick"},
                                  {"chart_interval", spec.script_tf}};
             if (at) {
                 facts.emplace_back("lower_clock", at->lower_clock);
