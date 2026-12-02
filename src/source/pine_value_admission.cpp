@@ -1,5 +1,6 @@
 #include "pine_value_admit_doors.hpp"
 #include "pine_value_admission.hpp"
+#include <pineforge/engine.hpp>
 
 #include <cmath>
 #include <cstddef>
@@ -67,15 +68,22 @@ void admit_level(double value, const char* field) {
 } // namespace
 
 void admit_strategy_entry(const std::string& id, bool,
-                          double limit_price, double stop_price, double,
+                          double limit_price, double stop_price, double qty,
                           const std::string& comment, const std::string& oca_name,
-                          int, int) {
+                          int, int qty_type) {
     admit_text(id, value_field::entry_id);
     admit_level(limit_price, value_field::entry_limit_price);
     admit_level(stop_price, value_field::entry_stop_price);
     admit_comment(comment, value_field::entry_comment);
     admit_text(oca_name, value_field::entry_oca_name);
     // Entry qty NaN and both infinities keep the documented default.
+    // A quantity in units (no type given, or FIXED) that is negative or above
+    // 1e12 stops the run, as TradingView does; a money or percent quantity is
+    // sized later.
+    if (std::isfinite(qty) && (qty < 0.0 || qty > 1000000000000.0)
+        && (qty_type < 0 || qty_type == static_cast<int>(QtyType::FIXED)))
+        throw_strategy_value_invalid(value_field::entry_qty,
+                                     StrategyValueReason::numeric_overflow);
 }
 
 void admit_strategy_close(const std::string& id, const std::string& comment,

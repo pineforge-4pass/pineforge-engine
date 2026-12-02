@@ -148,7 +148,7 @@ if [[ "${SKIP_RUN:-0}" != "1" ]]; then
 
         canary_args+=("$strat_dir")
         run_output=""
-        if run_output="$("${run_cmd[@]}" 2>&1)"; then
+        if run_output="$(PINEFORGE_CORPUS_PARITY=1 "${run_cmd[@]}" 2>&1)"; then
             n_ok=$((n_ok + 1))
         else
             n_fail=$((n_fail + 1))

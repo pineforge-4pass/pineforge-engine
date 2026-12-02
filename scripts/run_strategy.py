@@ -4320,7 +4320,8 @@ class SeriesOriginPlan(NamedTuple):
 
 def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | None,
                         feed_ts: list[int], *,
-                        chart_only: bool = False) -> SeriesOriginPlan:
+                        chart_only: bool = False,
+                        same_symbol_daily_feed: bool = False) -> SeriesOriginPlan:
     """The reference series' origin a TV tape run declares to the engine, as
     the run's syminfo metadata in the order Strategy.run applies it.
 
@@ -4345,15 +4346,11 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       length - 1 loaded bars, where the reference's was already running.
       ``detail`` says which of the three the run is.
     * The engine's ``series_origin_ms`` also enables the request.security
-      range-start warm-up. When ``chart_only`` is true (no auxiliary, native
-      or pinned request feed is attached), the loaded feed starts on
-      ``tv_first_bar``, and the probe does not set
-      ``security_range_start_na_warmup`` itself, the driver writes no
-      ``security_range_start_na_warmup`` so the engine derives that warm-up
-      from the declared origin. Every other declared run follows the origin
-      with ``security_range_start_na_warmup`` = 0 unless the probe sets that
-      key itself (default ``chart_only=False`` keeps that behaviour for
-      callers that do not pass the feed route).
+      range-start warm-up. If the chart feed starts on ``tv_first_bar``, the
+      driver lets the engine derive that warm-up for a chart-only run or a
+      run with just one same-symbol daily request feed. Other declared runs
+      follow the origin with ``security_range_start_na_warmup`` = 0. A
+      probe's explicit ``security_range_start_na_warmup`` always wins.
     * The probe's own metadata is applied after the origin, so its
       ``chart_ema_na_warmup`` (0 selects the first-value seed on purpose, the
       choice for a feed without the reference's earlier bars) and its
@@ -4375,7 +4372,8 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     probe_sets_security = SECURITY_RANGE_START_KEY in probe
     feed_starts_at_origin = bool(feed_ts) and feed_ts[0] == origin_ms
     security_from_origin = (
-        chart_only and feed_starts_at_origin and not probe_sets_security
+        (chart_only or same_symbol_daily_feed)
+        and feed_starts_at_origin and not probe_sets_security
     )
     if not probe_sets_security and not security_from_origin:
         declared[SECURITY_RANGE_START_KEY] = 0
@@ -5107,6 +5105,36 @@ def main() -> int:
         return _main_run(args, resources)
 
 
+# TradingView's minimum contract size for each ticker ID.
+_CORPUS_MINCONTRACTS = {
+    "BINANCE:ETHUSDT.P": 0.0001,
+    "BINANCE:BTCUSDT": 0.00001,
+    "OANDA:EURUSD": 0.01,
+    "OANDA:XAUUSD": 0.01,
+    "NASDAQ:AAPL": 1.0,
+    "NYSE:F": 1.0,
+    "NSE:NIFTY": 1.0,
+    "CME_MINI:ES1!": 1.0,
+    "CME_MINI:NQ1!": 1.0,
+}
+
+
+def _declare_corpus_mincontract(ohlcv_path: Path, run_kwargs: dict) -> None:
+    metadata = run_kwargs["syminfo_metadata"] or {}
+    if metadata.get("qty_step") is not None or metadata.get("mincontract") is not None:
+        return
+    strings = run_kwargs["syminfo_strings"] or {}
+    tickerid = strings.get("tickerid")
+    if tickerid is None and strings.get("ticker") in (None, "ETHUSDT.P"):
+        # The standard corpus feeds are all from BINANCE:ETHUSDT.P.
+        if ohlcv_path in (DERIVED_15M.resolve(), DERIVED_15M_WINDOW.resolve(),
+                          _derive_corpus_feeds.SOURCE_1M.resolve()):
+            tickerid = "BINANCE:ETHUSDT.P"
+    minimum = _CORPUS_MINCONTRACTS.get(tickerid)
+    if minimum is not None:
+        run_kwargs["syminfo_metadata"] = {**metadata, "mincontract": minimum}
+
+
 def _main_run(args, resources) -> int:
     strategy_dir = args.strategy_dir.resolve()
     out_path = (args.output.resolve() if args.output
@@ -5132,6 +5160,8 @@ def _main_run(args, resources) -> int:
     ohlcv_path, run_kwargs = inputs_run_kwargs(
         params, strategy_dir, args.ohlcv.resolve(),
         default_chart_tz=args.chart_tz or "")
+    if os.environ.get("PINEFORGE_CORPUS_PARITY") == "1":
+        _declare_corpus_mincontract(ohlcv_path, run_kwargs)
     # Lane XSYM-D: the probe's pinned request data, when the case runner
     # pinned any (PINEFORGE_REQUESTS_ROOT). Unset or no manifest: nothing.
     try:
@@ -5221,6 +5251,7 @@ def _main_run(args, resources) -> int:
             trade_start_ms = emit_window[0]
 
     run_ohlcv = ohlcv_path   # the feed the engine reads (a declared magnifier's 1m feed)
+    magnified_feed = False
     if args.runner == "docker":
         if args.trace_json is not None:
             sys.exit("error: --trace-json needs --emit-plots (deferred); not supported with --runner docker.")
@@ -5333,6 +5364,7 @@ def _main_run(args, resources) -> int:
             # feed's (above); the engine's input may become the 1m feed.
             plan = _declared_magnifier_plan(params, ohlcv_path, run_kwargs)
             run_ohlcv, run_kwargs = plan.ohlcv_path, plan.run_kwargs
+            magnified_feed = plan.status == "declared"
             print(f"  magnifier: {plan.status}: {plan.detail}")
 
         def run_engine(start_ms):
@@ -5352,20 +5384,26 @@ def _main_run(args, resources) -> int:
         # The reference series' ORIGIN is TradingView's first computed bar when
         # the tape records it: that bar is declared to the engine as
         # series_origin_ms, whatever bar the window above opens on and wherever
-        # the loaded feed starts, and the feed is left as it is. On a chart-only
-        # run whose loaded feed starts on that bar (computed from the final
-        # run_kwargs, after any declared magnifier plan), request.security
-        # warm-up comes from the declared origin; otherwise it is left off
-        # unless the probe sets it, the chart ta.ema default does not depend on
-        # it, and the probe's own metadata wins (_series_origin_plan has the
-        # rule). Like the range end, only with a tape in use.
+        # the loaded feed starts, and the feed is left as it is. Classify
+        # the request feeds after the magnifier plan: native and auxiliary
+        # feeds belong to the chart symbol, and a daily feed installed for
+        # magnification keeps its existing warm-up rule. The probe's own
+        # metadata wins (_series_origin_plan has the rule). Like the range
+        # end, only with a recorded run in use.
         has_aux_feed = run_kwargs.get("aux_security_ohlcv_csv") is not None
-        has_native_feed = bool(run_kwargs.get("native_security_feeds"))
+        native_feeds = run_kwargs.get("native_security_feeds") or {}
         has_probe_requests = run_kwargs.get("probe_requests") is not None
+        same_symbol_daily_feed = (
+            not has_probe_requests and not magnified_feed
+            and ((has_aux_feed and not native_feeds
+                  and run_kwargs.get("aux_security_input_tf") in ("D", "1D"))
+                 or (not has_aux_feed and len(native_feeds) == 1
+                     and next(iter(native_feeds)) in ("D", "1D")))
+        )
         origin_plan = _series_origin_plan(
             run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts,
-            chart_only=(not has_aux_feed and not has_native_feed
-                        and not has_probe_requests))
+            chart_only=not (has_aux_feed or native_feeds or has_probe_requests),
+            same_symbol_daily_feed=same_symbol_daily_feed)
         run_kwargs["syminfo_metadata"] = origin_plan.metadata
         origin_declared = origin_plan.declared
         print(f"  series-origin: {origin_plan.detail}")

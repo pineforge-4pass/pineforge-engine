@@ -2140,7 +2140,11 @@ class RealTree(unittest.TestCase):
         # unreviewed groups in include/pineforge/engine.hpp: PriceTickTable's
         # ascending price thresholds (thresholds) and the tick sizes below each
         # threshold and at or above the last (ticks). Both remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2
+        # expectation corrected: 1674 -> 1675, because U1987 adds one
+        # unreviewed group in src/source/pine_adapter.cpp: cancel_groups, the
+        # names of the cancel groups that the members of a withdrawn limit
+        # entry's own calculation belong to. It remains OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

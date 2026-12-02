@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Focused CSV tests for physical closed-trade entry provenance."""
+"""Runner tests for trade identity, quantity output, and corpus symbol metadata."""
 
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import run_strategy
 
 from pf_release_run import report_trades_to_runstrategy_shape
 from run_strategy import format_trade_qty, write_engine_trades_csv
@@ -124,6 +130,48 @@ class EngineTradeQtyFormatTests(unittest.TestCase):
             with path.open(newline="", encoding="utf-8") as handle:
                 rows = list(csv.DictReader(handle))
         self.assertEqual([row["Qty"] for row in rows], ["923941.16", "923941.16"])
+
+
+class _FakeStrategy:
+    calls: list[dict] = []
+    declares_bar_magnifier = False
+
+    def __init__(self, so_path: Path) -> None:
+        self.lib = None
+
+    def run(self, bars_csv: Path, params=None, **kwargs) -> dict:
+        _FakeStrategy.calls.append(kwargs)
+        return {"trades": [], "trace": [], "trace_names": [], "net_profit": 0.0,
+                "input_bars_processed": 0}
+
+
+class CorpusMincontractTests(unittest.TestCase):
+    def test_corpus_declares_the_eth_perpetual_mincontract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed = d / "ohlcv_ETH-USDT-USDT_15m.csv"
+            feed.write_text("timestamp,open,high,low,close,volume\n"
+                            "0,10,10,10,10,1\n900000,10,10,10,10,1\n",
+                            encoding="utf-8")
+            (d / "inputs.json").write_text("{}", encoding="utf-8")
+            argv = ["run_strategy.py", str(d), "--no-trim-output"]
+            _FakeStrategy.calls.clear()
+            with mock.patch.object(run_strategy, "DEFAULT_OHLCV", feed), \
+                    mock.patch.object(run_strategy, "DERIVED_15M", feed), \
+                    mock.patch.object(run_strategy, "ensure_derived", return_value=None), \
+                    mock.patch.object(run_strategy, "find_strategy_lib",
+                                      return_value=d / "strategy.so"), \
+                    mock.patch.object(run_strategy, "Strategy", _FakeStrategy), \
+                    mock.patch.dict(run_strategy.os.environ,
+                                    {"PINEFORGE_CORPUS_PARITY": "1"}, clear=True), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(run_strategy.main(), 0)
+            count = len(_FakeStrategy.calls)
+            self.assertEqual(count, 1,
+                             f"NOT COMPARED: engine calls: got {count}, expected 1")
+            self.assertEqual(_FakeStrategy.calls[0]["syminfo_metadata"],
+                             {"mincontract": 0.0001})
 
 
 if __name__ == "__main__":

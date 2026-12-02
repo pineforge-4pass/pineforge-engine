@@ -1,0 +1,7 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_issue_1055_close_then_same_side_entry_cap)
+    pineforge_add_unit_test(test_issue_1055_close_then_same_side_entry_cap)
+    list(APPEND TEST_SOURCES test_issue_1055_post_close_pyramiding_cap)
+    pineforge_add_unit_test(test_issue_1055_post_close_pyramiding_cap)
+    set_tests_properties(test_issue_1055_post_close_pyramiding_cap PROPERTIES SKIP_RETURN_CODE 77)
+endif()
