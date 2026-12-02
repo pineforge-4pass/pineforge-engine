@@ -69,6 +69,29 @@ def feed(*timestamps):
     )
 
 
+def history_bar(chart_minutes, input_clock, lower_clock, slots, points, *, minute=0):
+    start = 1_735_689_600_000 + minute * 60_000  # 2025-01-01 00:00 UTC + minute
+    end = start + chart_minutes * 60_000
+    return dict(chart_open_ms=start, chart_end_ms=end, session="24x7", timezone="UTC",
+                required_input_clock=input_clock, actual_input_clock=input_clock,
+                lower_clock=lower_clock, path_kind="retained lower" if slots else "chart OHLC only",
+                required_slots=slots, actual_slots=slots, required_points=points,
+                actual_points=points, bodies=points, available_from_ms=start, available_to_ms=end)
+
+
+def grade_history(bars, *, reference=None):
+    meta = {"tv_trades_csv_tz": "utc", "parity_profile": "strict"}
+    if reference is not None:
+        meta["tv_history_tick_reference"] = reference
+    tape = trade_tape(("2025-01-01 00:00", "2025-01-01 00:01", 1, "L", ""))
+    return analyze_strategy(probe({
+        "strategy.pine": 'strategy("History", calc_on_every_history_tick = true)',
+        "inputs.json": json.dumps(meta),
+        "engine_history_tick_coverage.json": json.dumps({"reference": reference, "bars": bars}),
+        "tv_trades.csv": tape, "engine_trades.csv": tape,
+    }))
+
+
 class ReadingRulesTests(unittest.TestCase):
     def test_history_input_coverage_precedes_trade_files(self):
         reference = {"chart_open_ms": 0, "chart_end_ms": 60000, "session": "24x7",
@@ -107,6 +130,54 @@ class ReadingRulesTests(unittest.TestCase):
                 self.assertEqual(result.label, "NOT COMPARED")
                 self.assertIn(f"required_points={count}", result.notes)
                 self.assertIn(f"actual_points={count + 1}", result.notes)
+
+    def test_history_without_reference_grades_trades_on_measured_grids(self):
+        for grid, bars in (
+            ("plain", [history_bar(1, "1m", "none", 0, 4)]),
+            ("one minute", [dict(history_bar(1, "10s", "10s", 6, 24), actual_input_clock="5s")]),
+            ("quarter hours", [history_bar(15, "1m", "2m", 7, 29),
+                               history_bar(15, "1m", "2m", 8, 33, minute=15)]),
+        ):
+            with self.subTest(grid=grid):
+                result = grade_history(bars)
+                self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+
+    def test_history_without_reference_rejects_unmeasured_grids(self):
+        for grid in ((2, "10s", "10s", 6, 24), (1, "10s", "5s", 6, 24),
+                     (15, "2m", "2m", 7, 29), (15, "1m", "2m", 7, 28)):
+            with self.subTest(grid=grid):
+                result = grade_history([history_bar(*grid)])
+                self.assertEqual(result.label, "NOT COMPARED")
+                self.assertIn("unmeasured input shape", result.notes)
+
+    def test_history_without_reference_requires_every_body(self):
+        result = grade_history([dict(history_bar(1, "1m", "none", 0, 4), bodies=3)])
+        self.assertEqual(result.label, "NOT COMPARED")
+        for detail in ("execution count", "required_points=4", "actual_points=4", "bodies=3"):
+            self.assertIn(detail, result.notes)
+
+    def test_history_without_reference_reports_missing_lower_feed(self):
+        first = history_bar(1, "10s", "10s", 6, 24)
+        second = history_bar(1, "10s", "10s", 6, 24, minute=1)
+        second.update(actual_input_clock="1m", actual_slots=0, actual_points=4,
+                      bodies=None, path_kind="chart OHLC only", reason="missing lower-timeframe feed",
+                      missing_from_ms=second["chart_open_ms"], missing_to_ms=second["chart_end_ms"])
+        result = grade_history([first, second])
+        self.assertEqual(result.label, "NOT COMPARED")
+        for detail in (f"bar={second['chart_open_ms']} NOT COMPARED: missing lower-timeframe feed",
+                       "required_input_clock=10s", "actual_input_clock=1m", "lower_slots=0/6",
+                       "required_points=24", "actual_points=4", "bodies=not run",
+                       f"missing_interval=[{second['chart_open_ms']},{second['chart_end_ms']})"):
+            self.assertIn(detail, result.notes)
+
+    def test_history_reference_without_quotes_grades_trades(self):
+        bar = history_bar(1, "1m", "none", 0, 4)
+        bar["observations"] = [[1, 100], [2, 99], [3, 102], [4, 101]]
+        reference = [{"chart_open_ms": bar["chart_open_ms"], "chart_end_ms": bar["chart_end_ms"],
+                      "session": "24x7", "timezone": "UTC", "required_input_clock": "1m",
+                      "required_slots": 0, "required_points": 4}]
+        result = grade_history([bar], reference=reference)
+        self.assertEqual((result.label, result.matched_count), ("excellent", 1))
 
     def test_profile_scan_ignores_string_literals_and_comparisons(self):
         cases = (
