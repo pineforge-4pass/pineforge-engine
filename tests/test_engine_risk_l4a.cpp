@@ -1409,6 +1409,50 @@ void test_pine_max_position_size_nonbinding_same_bar_pair() {
     CHECK(std::abs(s.live_position_size()) < 1e-9);
 }
 
+void test_intraday_loss_capped_entry_on_close_follows_timed_session() {
+    std::printf("test_intraday_loss_capped_entry_on_close_follows_timed_session\n");
+    constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
+    for (bool is_long : {true, false}) {
+        const Bar bars[] = {
+            flat_risk_bar(22, 100.0),
+            flat_risk_bar(23, 100.0),
+            flat_risk_bar(25, 100.0),  // After UTC midnight, still in the same session.
+            bar(kT0_UTC + 26 * kHour_ms, 100.0, 101.0, 99.0, 100.0),
+            flat_risk_bar(27, 100.0),  // Script close if the cap did not close the trade.
+            flat_risk_bar(46, 100.0),  // After the 17:00 New York session roll.
+            flat_risk_bar(47, is_long ? 110.0 : 90.0),
+        };
+        RiskBoundaryStrat s(is_long, "1700-1700", "UTC", true, 3.0);
+        s.set_pine_risk_max_intraday_loss(5.0, false);
+        s.entries = {{0, 1, "first"}, {2, 4, "capped"}, {5, 6, "next"}};
+        s.run(bars, 7, "15", "15");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position(), 0.0));
+        const int count = s.trade_count();
+        CHECK(count == 3);
+        if (count != 3) {
+            std::printf("NOT COMPARED: expected 3 closed trades, got %d\n", count);
+            continue;
+        }
+
+        const Trade first = s.row(0);
+        CHECK(first.entry_id == "first");
+        CHECK(near(first.pnl, -6.0));
+        CHECK(first.exit_comment.empty());
+        CHECK(first.exit_time == bars[1].timestamp);
+        const Trade capped = s.row(1);
+        CHECK(capped.entry_id == "capped");
+        CHECK(capped.entry_time == bars[2].timestamp);
+        CHECK(capped.exit_time == bars[3].timestamp);
+        CHECK(capped.exit_comment == loss_comment);
+        const Trade next = s.row(2);
+        CHECK(next.entry_id == "next");
+        CHECK(next.pnl > 0.0);
+        CHECK(next.entry_time == bars[5].timestamp);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1431,6 +1475,7 @@ int main() {
     test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
     test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session();
     test_continuous_risk_day_rolls_at_new_york_midnight();
+    test_intraday_loss_capped_entry_on_close_follows_timed_session();
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
