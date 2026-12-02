@@ -1635,10 +1635,10 @@ protected:
     // Scoped independently from request.security, so neither context leaks its
     // warmup mode into the other. Default ON; the key's value 0 switches it off.
     bool chart_ema_na_warmup_ = true;
-    // Opt-in HTF warmup parity with an explicit epoch. When enabled, every
-    // request.security series aggregates from security_range_start_ms_ and
-    // its embedded ta.ema na-warms per TV built-in semantics. The cut is
-    // taken per evaluator on HTF-BUCKET opens, not on input timestamps: an
+    // Opt-in HTF warmup parity with an explicit epoch. Finer scalar requests
+    // keep earlier inputs and seed their EMA from the first requested value.
+    // Other requests aggregate from security_range_start_ms_ and na-warm their
+    // EMA. The cut uses the evaluator's bucket open, not the input timestamp: an
     // input bar is left out when the D/W/M (or intraday grid) bucket it
     // belongs to opened before the range start, so the first HTF bar is a
     // whole bucket (security_input_precedes_range_start). Default OFF, which

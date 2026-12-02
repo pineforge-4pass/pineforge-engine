@@ -645,11 +645,21 @@ void source::PineStrategyHost::publish_security_eval_state_at_calling_boundary(
 }
 
 
+static bool finer_scalar_request(const source::PineSecurityEvalState& pine,
+                                 const std::string& tf, int chart_seconds) {
+    if (pine.lower_tf_array_requested || tf.empty()) return false;
+    const int requested_seconds = safe_tf_to_clock_seconds(tf);
+    return requested_seconds > 0 && (chart_seconds == -1 || requested_seconds < chart_seconds);
+}
+
 bool source::PineStrategyHost::security_input_precedes_range_start(
         const SecurityEvalState& state, int64_t input_ts) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     if (security_range_start_na_warmup_) {
-        // TradingView's deep-backtest request.security series are built from the
+        // Finer scalar requests keep their earlier bars and first-value EMA seed.
+        // Lower-timeframe arrays keep the timestamp cut on their inputs.
+        if (finer_scalar_request(pine, state.tf, script_tf_seconds_)) return false;
+        // At the chart timeframe or above, TradingView builds the series from the
         // HTF bars whose OPEN lies inside the loaded chart range: a bucket that
         // opened before the range start is not a partial first bar, it is absent.
         // Keying the cut on the bucket open (session_period_open_ms for D/W/M,
@@ -660,7 +670,6 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         // the range start, the month opening Feb 28 17:00 ET before it). With a
         // range start on the bucket grid — 24x7 UTC midnight for every intraday
         // TF and D, Monday for W, the 1st for M — this is the timestamp cut.
-        // Lower-TF (passthrough) evaluators keep the timestamp cut exactly.
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         // A strictly-coarser-than-chart calendar evaluator whose partition is
         // the chart's own dailies (a "W" / "M" on a 1D chart: the implicit
@@ -859,8 +868,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         SecurityEvalState& state, const Bar& input_bar,
         bool calling_bar_complete) {
     // Opt-in HTF warmup parity (security_range_start_na_warmup run flag):
-    //   (a) start every request.security aggregation at range_start_ms, not the
-    //       feed start — drop every input bar whose HTF bucket opened before
+    //   (a) skip any chart-timeframe or coarser bucket whose open precedes
     //       the range start (security_input_precedes_range_start) so the
     //       aggregator, its TA members, and the exposed history all begin at
     //       the first WHOLE bucket opening at/after the range start;
@@ -2292,8 +2300,8 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 
 // Whether a ta.ema inside this evaluator's request.security expression warms
 // up as TradingView's built-in does: na for its first length - 1 requested
-// bars, then their simple average, then the recursion. True under
-// security_range_start_na_warmup_. Otherwise it follows the default cut of
+// bars, then their simple average, then the recursion. The explicit range
+// applies except on finer scalar requests. Without it, follow the default cut of
 // security_input_precedes_range_start, by its gates and by its evidence: a
 // request feed is attached, the requested timeframe is the chart's or
 // coarser, and the request feed holds a bar before the run's first chart bar
@@ -2306,7 +2314,10 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 // does.
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
-    if (security_range_start_na_warmup_) return true;
+    if (security_range_start_na_warmup_) {
+        return !finer_scalar_request(pine_security_state(state.sec_id),
+                                     state.tf, script_tf_seconds_);
+    }
     // A declared chart-only range window: the run carries the syminfo
     // metadata key security_chart_only_range (a value above 0), and no request
     // feed is attached. The run states it; no feed bar is read to decide it.
