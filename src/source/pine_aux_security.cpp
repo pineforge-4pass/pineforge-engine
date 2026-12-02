@@ -172,8 +172,8 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
         // nifty-1d lane) covers the NEXT regular session. The calendar route
         // below partitions by the native timestamps, which are strictly
         // increasing (checked above), so the two keep their own slices; only
-        // a key that runs backwards is refused there. Intraday keys are the
-        // routing labels themselves and stay strictly increasing.
+        // a key that runs backwards is refused there. Intraday slices start
+        // at the native opens, which serve as their keys.
         if (!chart_route_keys.empty()
             && (calendar_chart ? key < chart_route_keys.back()
                                : key <= chart_route_keys.back())) {
@@ -212,21 +212,21 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
             record_aux(aux_index);
         }
     } else {
+        const uint64_t chart_ms = static_cast<uint64_t>(chart_seconds) * 1000;
         for (std::size_t aux_index = 0;
              aux_index < aux_security_bars_.size(); ++aux_index) {
-            const int64_t label = chart_router.bar_label_ms(
-                aux_security_bars_[aux_index].timestamp);
-            // Intraday native bars remain exact session-grid labels.  Wider
-            // leading/trailing coverage is inert, but an interior grid hole
-            // must fail closed rather than attach to a neighbouring bar.
-            if (label < first_chart_key || label > last_chart_key) {
-                continue;
-            }
-            while (chart_index + 1 < static_cast<std::size_t>(n_chart)
-                   && chart_route_keys[chart_index] < label) {
+            const int64_t aux_timestamp = aux_security_bars_[aux_index].timestamp;
+            // Route from the latest native open for at most one chart interval.
+            // Ignore wider coverage before or after the chart span, and
+            // refuse a finer bar in a gap inside it.
+            if (aux_timestamp < first_chart_key) continue;
+            while (chart_index + 1 < chart_route_keys.size()
+                   && chart_route_keys[chart_index + 1] <= aux_timestamp) {
                 ++chart_index;
             }
-            if (chart_route_keys[chart_index] != label) {
+            if (static_cast<uint64_t>(aux_timestamp)
+                - static_cast<uint64_t>(chart_route_keys[chart_index]) >= chart_ms) {
+                if (chart_index + 1 == chart_route_keys.size()) continue;
                 throw coded<std::runtime_error>(
                     RunFailureCode::engine_invariant, {},
                     "auxiliary request.security bar does not map to a native chart bar");
