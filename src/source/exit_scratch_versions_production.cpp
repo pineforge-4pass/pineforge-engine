@@ -26,6 +26,9 @@ namespace {
 // and version 4 pooc_old_exit_cancel_flip. Use fresh per-run scratch; earlier
 // positional records are rejected before their fields are decoded.
 constexpr std::uint64_t payload_schema = 4;
+// Only placements issued by a history execution carry the suffix. Ordinary
+// requests, placements, sequence counters and their scratch digests stay v4.
+constexpr std::uint64_t history_placement_schema = 5;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -603,6 +606,17 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
     }
 }
 
+template<class T> bool has_history_placement(const T&) noexcept { return false; }
+bool has_history_placement(const PlacementSnapshot& v) noexcept {
+    return v.sizing.placement_evaluation != 0;
+}
+template<class Archive, class T> void history_placement_fields(Archive& a, T& v) {
+    if constexpr (std::is_same_v<std::remove_const_t<T>, PlacementSnapshot>) {
+        a(v.sizing.placement_evaluation, v.history_cancel_close, v.history_whole_lot_close);
+        if (!v.sizing.placement_evaluation) a.invalid();
+    }
+}
+
 template<class... T> class PayloadSource final : public ScratchByteSource {
 public:
     explicit PayloadSource(const T&... values) : values_(values...) {
@@ -622,8 +636,12 @@ public:
     }
 private:
     void emit(PayloadOutput& output) const noexcept {
-        output(payload_schema);
-        std::apply([&](const auto&... value) { output(value...); }, values_);
+        std::apply([&](const auto&... value) {
+            const bool history = (has_history_placement(value) || ...);
+            output(history ? history_placement_schema : payload_schema);
+            output(value...);
+            if (history) (history_placement_fields(output, value), ...);
+        }, values_);
     }
     std::tuple<const T&...> values_;
     std::uint64_t size_ = 0;
@@ -644,8 +662,11 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     PayloadInput input(store, version, info.value_bytes);
     std::uint64_t schema = 0;
     input(schema);
-    if (schema != payload_schema) input.invalid();
+    const bool history = schema == history_placement_schema
+        && (kind == placement_kind || kind == pending_kind);
+    if (schema != payload_schema && !history) input.invalid();
     input(values...);
+    if (history) (history_placement_fields(input, values), ...);
     if (input.remaining()) input.invalid();
 }
 

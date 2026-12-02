@@ -740,6 +740,9 @@ public:
     // a whole run's native_events() asks for this before the run. The spec,
     // its digest and every decision stay the adapter's.
     void fixture_retain_all_events();
+    const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
+        return adapter_.history_tick_coverage();
+    }
 
 protected:
     // The observer seam: on_native_applied is final, so a host that has to
@@ -1451,7 +1454,9 @@ private:
     detail::CommandScratchStore& trade_scratch();
     std::optional<std::size_t> sort_same_bar_exit_trades(
         TradeLedger&, PineExecutionAdapter&);
-    bool scheduler_coof_enabled() const noexcept { return config_.calc_on_order_fills; }
+    bool scheduler_coof_enabled() const noexcept {
+        return config_.calc_on_order_fills && !config_.calc_on_every_history_tick;
+    }
     // The range-end row an applied execution may complete. It stays ordered
     // after the fill's calc_on_order_fills recalculation, which can advance
     // the source bar counter, so it runs in whichever of the two callbacks is

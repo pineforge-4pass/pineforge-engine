@@ -57,6 +57,7 @@ public:
     void input(const Bar&, const NativeInputContext&, PineStrategyHost&);
     void tick(const Bar&, const NativeTickContext&, PineStrategyHost&);
     void bar_open(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
+    void history_tick(const NativeDecisionContext&, PineStrategyHost&);
     void bar(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
     // Applied-notification bookkeeping only. The calc_on_order_fills
     // recalculation itself is the kernel's cadence now
@@ -77,7 +78,7 @@ public:
     bool is_last_tick() const noexcept { return language_.is_last_tick_; }
     bool bar_magnifier_enabled() const noexcept { return retained_.bar_magnifier; }
     bool history_advances_new_bar() const noexcept {
-        return language_.is_first_tick_ && language_.history_slot_is_new_;
+        return (history_mode_ || language_.is_first_tick_) && language_.history_slot_is_new_;
     }
     bool security_series_slot_is_new(int) const noexcept {
         return language_.history_slot_is_new_;
@@ -94,6 +95,8 @@ public:
     void fixture_publish_source_series(const Bar&, bool new_history_slot);
     int source_bar_count() const noexcept { return source_bar_count_; }
     std::optional<Bar> next_source_bar(int interval_index) const {
+        if (history_mode_ && history_checkpoint_valid_ && !language_.is_last_tick_)
+            return std::nullopt; // the next execution is still on this chart
         if (retained_.is_stream || retained_.bar_magnifier
             || (!retained_.input_tf.empty() && !retained_.script_tf.empty()
                 && retained_.input_tf != retained_.script_tf)
@@ -279,6 +282,7 @@ private:
     void snapshot_coof_script_state(PineStrategyHost&);
     void restore_coof_script_state(PineStrategyHost&);
     void commit_coof_script_state(PineStrategyHost&);
+    void history_body(const Bar&, const NativeDecisionContext&, bool terminal, PineStrategyHost&);
 
     struct DeferredBoundaryInput {
         Bar bar{};
@@ -304,6 +308,9 @@ private:
 
     // @source-state begin
     PineLanguageState language_;
+    bool history_mode_ = false, history_checkpoint_valid_ = false;
+    int history_bodies_ = 0, history_sub_index_ = -1, history_sample_ = 0;
+    std::uint64_t history_point_ordinal_ = 0;
     RetainedBegin retained_;
     // The hash retains its old consumed count after bars becomes {nullptr,0}.
     // Unconsumed future input remains transport, as in the v3 hash domain.

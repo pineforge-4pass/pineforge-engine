@@ -2465,6 +2465,10 @@ def _add_run_warnings(lib, state, diagnostics):
     if getter is None:
         return
     warnings = _engine_warnings(getter(state))
+    coverage = [item for item in warnings if item["code"] == "history_tick_coverage"]
+    if coverage:
+        diagnostics["history_tick_coverage"] = coverage[0]["args"].get("rows")
+        warnings = [item for item in warnings if item["code"] != "history_tick_coverage"]
     if warnings:
         diagnostics["warnings"] = warnings
 
@@ -5152,6 +5156,22 @@ def _main_run(args, resources) -> int:
     if inputs_path.exists():
         with inputs_path.open(encoding="utf-8") as f:
             params = json.load(f)
+    coverage_path = out_path.with_name(
+        "engine_history_tick_coverage.json" if out_path.name == "engine_trades.csv"
+        else out_path.name + ".history_tick_coverage.json")
+    expects_coverage = "tv_history_tick_reference" in params
+    def write_coverage(rows, reason=None):
+        # Keep the recorded expectation separate from what this input and
+        # these executions supplied. Input coverage comes from the engine.
+        document = {"reference": params.get("tv_history_tick_reference"), "bars": rows}
+        if reason:
+            document["reason"] = reason
+        coverage_path.write_text(json.dumps(document, allow_nan=False) + "\n", encoding="utf-8")
+
+    if expects_coverage or coverage_path.exists():
+        # Invalidate the previous invocation before a refusal can leave its
+        # CSV or coverage looking like this invocation's result.
+        write_coverage(None, "no completed run")
     if _reads_derived_feed(params, strategy_dir, args.ohlcv, args.emit_window_ohlcv):
         _ensure_derived()
     # Per-probe inputs.json metadata (ohlcv_csv / chart_timezone /
@@ -5412,7 +5432,17 @@ def _main_run(args, resources) -> int:
         print("note: --runner docker does not apply the declared series origin (the image "
               "takes it only with the request.security warm-up); use --runner ctypes",
               file=sys.stderr)
-    report = run_engine(trade_start_ms)
+    def run_with_coverage(start_ms):
+        try:
+            return run_engine(start_ms)
+        except RuntimeError as error:
+            details = json.loads(getattr(error, "run_failure_args", "{}"))
+            if "history_tick_coverage" in details:
+                rows = json.loads(details["history_tick_coverage"])
+                write_coverage(rows, str(error))
+            raise
+
+    report = run_with_coverage(trade_start_ms)
     if (signal_start_ms is not None and trade_start_ms is not None
             and trade_start_ms < signal_start_ms and report_window is not None):
         early = _entered_before_tv(report["trades"], report_window[0])
@@ -5425,7 +5455,7 @@ def _main_run(args, resources) -> int:
                   f"nothing: run again from {_fmt_utc_ms(signal_start_ms)}")
             trade_start_ms = signal_start_ms
             emit_window = (signal_start_ms, emit_window[1])
-            report = run_engine(trade_start_ms)
+            report = run_with_coverage(trade_start_ms)
     if isinstance(report, _SinkReport):
         # The final report only: a discarded rerun's sink is always unlinked.
         # Set before the outputs, so a probe that fails after this point still
@@ -5443,6 +5473,9 @@ def _main_run(args, resources) -> int:
     # the range-end close rows among them.
     range_end_rows = sum(1 for t in trades_to_write if t.get("open_at_end"))
     write_engine_trades_csv(trades_to_write, out_path)
+    diagnostics = report.get("diagnostics", {})
+    if "history_tick_coverage" in diagnostics or expects_coverage or coverage_path.exists():
+        write_coverage(diagnostics.get("history_tick_coverage"))
     run_warnings = report.get("diagnostics", {}).get("warnings")
     if args.trace_json is not None:
         trace_to_write = _filter_trace_to_window(report["trace"], emit_window)

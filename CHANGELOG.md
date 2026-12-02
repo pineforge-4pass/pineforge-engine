@@ -295,6 +295,10 @@ version number follows semantic versioning over the surfaces the
   against the headers and archive of the release whose `pineforge-live` loads
   it. (#1042)
 ### State hashes
+- Historical execution at each OHLC point includes the Pine declaration,
+  chart checkpoint and point progress, observed points and placement execution
+  identities in the source state hash. The default schedule adds no fields
+  to that fold. (#1223)
 - Setting `NativeRunSpec::exact_waypoint_execution` to `true` includes it in
   the native spec digest and continuation hash. Omitting it or setting it to
   `false` adds no bytes to either hash. (#1223)

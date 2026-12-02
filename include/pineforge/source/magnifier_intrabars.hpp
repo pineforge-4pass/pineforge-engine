@@ -4,6 +4,7 @@
 #include <pineforge/native_bar_views.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,6 +20,24 @@ namespace pineforge::source {
 /// uses against TradingView's own request.security_lower_tf bars and
 /// magnified tapes (tests/fixtures/magnifier_intrabars).
 std::string tradingview_intrabar_timeframe(std::string_view chart_tf);
+
+// Input coverage and body observations have different owners. Admission can
+// describe the available path even if the strategy never starts.
+struct HistoryTickCoverage {
+    std::optional<std::int64_t> chart_open_ms, chart_end_ms, available_from_ms,
+        available_to_ms, missing_from_ms, missing_to_ms;
+    std::string session, timezone, required_input_clock, actual_input_clock, lower_clock;
+    std::string path_kind = "unavailable", phase = "unavailable", reason;
+    int required_slots = -1, actual_slots = -1, required_points = -1, actual_points = -1;
+    std::optional<int> bodies;
+    struct Observation { std::uint64_t ordinal; double quote; };
+    std::vector<Observation> observations;
+};
+
+std::vector<HistoryTickCoverage> history_tick_window(
+    const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
+    const std::string& session, const std::string& timezone, bool magnified);
+std::string history_tick_coverage_json(const std::vector<HistoryTickCoverage>&);
 
 /// The lower-timeframe path TradingView's bar magnifier walks for every chart
 /// bar of a run whose chart bars are aggregated from `bars` (input timeframe
