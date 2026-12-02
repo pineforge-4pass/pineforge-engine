@@ -2,8 +2,8 @@
  * test_limit_fill_penetration.cpp — limit fill penetration (N ticks).
  *
  * Covers all 36 measured cells (N in {0, 1, 3}, buy/sell, k in {0, 1, 2, 3, 4, 6}
- * ticks beyond the limit on mintick = 0.01), three unread boundary controls kept
- * unchanged from existing behaviour, and direct kernel NativeRunSpec coverage.
+ * ticks beyond the limit on mintick = 0.01), historical limit order paths,
+ * and the direct native penetration option.
  *
  * NDEBUG-PROOF: every assertion uses the returning CHECK macro.
  */
@@ -232,8 +232,8 @@ void test_all_36_read_cells() {
 }
 
 void test_boundary_gap_open_through_limit() {
-    std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
-                "gap open through limit by >= N ticks\n");
+    // TradingView reading, 2026-12-02: an open at or beyond the required distance fills at the open
+    std::printf("Open at or beyond the required distance fills at the open\n");
     // Buy limit at 2357.29, N = 3: bar 1 opens at 2357.20 (9 ticks through).
     {
         const double limit = 2357.29;
@@ -273,6 +273,7 @@ void test_boundary_gap_open_through_limit() {
 }
 
 void test_boundary_bar_magnifier_on() {
+    // derived: the ordinary bar rule does not establish the magnifier result.
     std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
                 "bar magnifier on\n");
     const double limit = 2357.29;
@@ -299,11 +300,11 @@ void test_boundary_bar_magnifier_on() {
 }
 
 void test_boundary_stop_limit_orders() {
-    std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
-                "stop-limit orders\n");
+    std::printf("Activated stop-limit requires penetration\n");
+    // expectation corrected: TradingView applies the setting to the activated stop-limit (TradingView reading, 2026-12-02)
     // Buy stop-limit (stop = 2358.00, limit = 2357.29) with N = 3:
     // bar 1 triggers stop at 2358.00 (stays above 2357.29), bar 2 touches
-    // limit exactly (k = 0 < 3) and must still fill as today.
+    // the limit without reaching the required distance.
     const double stop = 2358.00;
     const double limit = 2357.29;
     const std::vector<Bar> bars = {
@@ -313,13 +314,11 @@ void test_boundary_stop_limit_orders() {
         mk_bar(3, 2358.00, 2358.40, 2357.80, 2358.00),
         mk_bar(4, 2358.00, 2358.40, 2357.80, 2358.00),
     };
-    LimitPenetrationProbe host(3, true, limit, stop, 3);
-    host.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(host.trade_count() == 1);
-    if (host.trade_count() == 1) {
-        CHECK(host.get_trade(0).entry_bar_index == 2);
-        CHECK(near(host.get_trade(0).entry_price, limit));
-    }
+    LimitPenetrationProbe strategy(3, true, limit, stop, 3);
+    strategy.run(bars.data(), static_cast<int>(bars.size()));
+    CHECK(strategy.last_run_status() == 0);
+    CHECK(strategy.trade_count() == 0);
+    CHECK(near(strategy.live_position_size(), 0.0));
 }
 
 #ifdef PINEFORGE_HAS_LIMIT_FILL_PENETRATION_V1
@@ -486,6 +485,7 @@ public:
 };
 
 void test_boundary_second_same_level_limit() {
+    // derived: both requests reach the required distance; keep the shared crossing's price.
     std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
                 "second same-level limit at N > 0 (F2)\n");
     const double limit = 2357.29;
@@ -519,6 +519,7 @@ void test_boundary_second_same_level_limit() {
 }
 
 void test_quantized_penetration_and_off_grid_level() {
+    // derived: keep the existing off-grid entry and sub-tick rounding results.
     std::printf("BOUNDARY [TradingView not read]: off-grid levels kept as today; "
                 "sub-tick extremes follow the adapter's Pine half-tick rounding (D3)\n");
     // Off-grid limit levels (not read; kept as today: touch fill at every N).
@@ -715,9 +716,8 @@ public:
 };
 
 void test_boundary_unread_limit_paths() {
-    // F4a: strategy.exit limit leg
-    std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
-                "strategy.exit limit leg at N = 3 (F4)\n");
+    // expectation corrected: TradingView applies the setting to the strategy.exit limit leg (TradingView reading, 2026-12-02)
+    std::printf("strategy.exit limit leg at zero and three ticks\n");
     {
         const std::vector<Bar> bars = {
             away_bar(0, 2390.00),
@@ -726,18 +726,20 @@ void test_boundary_unread_limit_paths() {
             away_bar(3, 2390.00),
         };
         for (int n_ticks : {0, 3}) {
-            ExitLimitProbe host(n_ticks, 2400.00, false);
-            host.run(bars.data(), static_cast<int>(bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
-                CHECK(host.get_trade(0).exit_bar_index == 2);
-                CHECK(near(host.get_trade(0).exit_price, 2400.00));
+            ExitLimitProbe strategy(n_ticks, 2400.00, false);
+            strategy.run(bars.data(), static_cast<int>(bars.size()));
+            CHECK(strategy.last_run_status() == 0);
+            const int expected_trades = n_ticks == 0 ? 1 : 0;
+            CHECK(strategy.trade_count() == expected_trades);
+            if (n_ticks == 0 && strategy.trade_count() == 1) {
+                CHECK(strategy.get_trade(0).exit_bar_index == 2);
+                CHECK(near(strategy.get_trade(0).exit_price, 2400.00));
             }
+            CHECK(near(strategy.live_position_size(), n_ticks == 0 ? 0.0 : 1.0));
         }
     }
-    // F4b: strategy.order limit
-    std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
-                "strategy.order limit at N = 3 (F4)\n");
+    // expectation corrected: TradingView applies the setting to the strategy.order limit (TradingView reading, 2026-12-02)
+    std::printf("strategy.order limit at zero and three ticks\n");
     {
         const double limit = 2357.29;
         const std::vector<Bar> bars = {
@@ -747,16 +749,19 @@ void test_boundary_unread_limit_paths() {
             away_bar(3, limit + 2.0),
         };
         for (int n_ticks : {0, 3}) {
-            OrderLimitProbe host(n_ticks, limit);
-            host.run(bars.data(), static_cast<int>(bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
-                CHECK(host.get_trade(0).entry_bar_index == 1);
-                CHECK(near(host.get_trade(0).entry_price, limit));
+            OrderLimitProbe strategy(n_ticks, limit);
+            strategy.run(bars.data(), static_cast<int>(bars.size()));
+            CHECK(strategy.last_run_status() == 0);
+            const int expected_trades = n_ticks == 0 ? 1 : 0;
+            CHECK(strategy.trade_count() == expected_trades);
+            if (n_ticks == 0 && strategy.trade_count() == 1) {
+                CHECK(strategy.get_trade(0).entry_bar_index == 1);
+                CHECK(near(strategy.get_trade(0).entry_price, limit));
             }
+            CHECK(near(strategy.live_position_size(), 0.0));
         }
     }
-    // F4c: calc_on_order_fills newborn-limit rule
+    // derived: the exit is created during the fill recalculation; the reading covers resting limits.
     std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
                 "calc_on_order_fills newborn-limit rule at N = 3 (F4)\n");
     {
@@ -775,11 +780,10 @@ void test_boundary_unread_limit_paths() {
             }
         }
     }
-    // F4d: open-through by 0 < k < N
-    std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
-                "open-through by 0 < k < N (F4)\n");
+    // expectation corrected: TradingView applies the setting to the open (TradingView reading, 2026-12-02)
+    std::printf("Open two ticks beyond with three required\n");
     {
-        // Buy limit 2357.29, N = 3: open 2357.27 (k = 2 < 3), low 2357.20 -> fills at 2357.27.
+        // Buy: at N = 3 the low qualifies, so the fill moves from 2357.27 to 2357.29.
         const std::vector<Bar> buy_bars = {
             away_bar(0, 2359.29),
             mk_bar(1, 2357.27, 2358.00, 2357.20, 2357.80),
@@ -787,15 +791,15 @@ void test_boundary_unread_limit_paths() {
             away_bar(3, 2359.29),
         };
         for (int n_ticks : {0, 3}) {
-            LimitPenetrationProbe host(n_ticks, true, 2357.29, kNaN, 2);
-            host.run(buy_bars.data(), static_cast<int>(buy_bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
-                CHECK(host.get_trade(0).entry_bar_index == 1);
-                CHECK(near(host.get_trade(0).entry_price, 2357.27));
+            LimitPenetrationProbe strategy(n_ticks, true, 2357.29, kNaN, 2);
+            strategy.run(buy_bars.data(), static_cast<int>(buy_bars.size()));
+            CHECK(strategy.trade_count() == 1);
+            if (strategy.trade_count() == 1) {
+                CHECK(strategy.get_trade(0).entry_bar_index == 1);
+                CHECK(near(strategy.get_trade(0).entry_price, n_ticks == 0 ? 2357.27 : 2357.29));
             }
         }
-        // Sell limit 2393.25, N = 3: open 2393.27 (k = 2 < 3), high 2393.35 -> fills at 2393.27.
+        // Sell: at N = 3 the high qualifies, so the fill moves from 2393.27 to 2393.25.
         const std::vector<Bar> sell_bars = {
             away_bar(0, 2391.25),
             mk_bar(1, 2393.27, 2393.35, 2392.50, 2392.80),
@@ -803,12 +807,12 @@ void test_boundary_unread_limit_paths() {
             away_bar(3, 2391.25),
         };
         for (int n_ticks : {0, 3}) {
-            LimitPenetrationProbe host(n_ticks, false, 2393.25, kNaN, 2);
-            host.run(sell_bars.data(), static_cast<int>(sell_bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
-                CHECK(host.get_trade(0).entry_bar_index == 1);
-                CHECK(near(host.get_trade(0).entry_price, 2393.27));
+            LimitPenetrationProbe strategy(n_ticks, false, 2393.25, kNaN, 2);
+            strategy.run(sell_bars.data(), static_cast<int>(sell_bars.size()));
+            CHECK(strategy.trade_count() == 1);
+            if (strategy.trade_count() == 1) {
+                CHECK(strategy.get_trade(0).entry_bar_index == 1);
+                CHECK(near(strategy.get_trade(0).entry_price, n_ticks == 0 ? 2393.27 : 2393.25));
             }
         }
     }
@@ -1085,10 +1089,10 @@ void test_checked_overflow_at_positive_n() {
 }
 
 void test_boundary_open_at_exact_limit() {
-    std::printf("BOUNDARY [TradingView not read; kept as today]: "
-                "bar opens at exact limit (D3)\n");
+    std::printf("Bar opens at the limit with no further penetration\n");
+    // expectation corrected: TradingView applies the setting to the open (TradingView reading, 2026-12-02)
     // Buy limit 2357.29, bar 1 opens at 2357.29 and never trades below it.
-    // Main (N = 0) fills at the open 2357.29; N = 3 keeps that fill.
+    // N = 0 fills at the open; N = 3 leaves the order resting.
     {
         const double limit = 2357.29;
         const std::vector<Bar> bars = {
@@ -1098,13 +1102,15 @@ void test_boundary_open_at_exact_limit() {
             away_bar(3, limit + 2.0),
         };
         for (int n_ticks : {0, 3}) {
-            LimitPenetrationProbe host(n_ticks, true, limit, kNaN, 2);
-            host.run(bars.data(), static_cast<int>(bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
-                CHECK(host.get_trade(0).entry_bar_index == 1);
-                CHECK(near(host.get_trade(0).entry_price, limit));
+            LimitPenetrationProbe strategy(n_ticks, true, limit, kNaN, 2);
+            strategy.run(bars.data(), static_cast<int>(bars.size()));
+            CHECK(strategy.last_run_status() == 0);
+            CHECK(strategy.trade_count() == (n_ticks == 0 ? 1 : 0));
+            if (n_ticks == 0 && strategy.trade_count() == 1) {
+                CHECK(strategy.get_trade(0).entry_bar_index == 1);
+                CHECK(near(strategy.get_trade(0).entry_price, limit));
             }
+            CHECK(near(strategy.live_position_size(), 0.0));
         }
         BareLimitHost bare;
         bare.units_ = 1.0;
@@ -1118,8 +1124,9 @@ void test_boundary_open_at_exact_limit() {
         CHECK(near(pos.signed_units, 1.0));
         CHECK(near(pos.average_price, limit));
     }
+    // expectation corrected: TradingView applies the setting to the open (TradingView reading, 2026-12-02)
     // Sell limit 2393.25, bar 1 opens at 2393.25 and never trades above it.
-    // Main (N = 0) fills at the open 2393.25; N = 3 keeps that fill.
+    // N = 0 fills at the open; N = 3 leaves the order resting.
     {
         const double limit = 2393.25;
         const std::vector<Bar> bars = {
@@ -1129,13 +1136,15 @@ void test_boundary_open_at_exact_limit() {
             away_bar(3, limit - 2.0),
         };
         for (int n_ticks : {0, 3}) {
-            LimitPenetrationProbe host(n_ticks, false, limit, kNaN, 2);
-            host.run(bars.data(), static_cast<int>(bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
-                CHECK(host.get_trade(0).entry_bar_index == 1);
-                CHECK(near(host.get_trade(0).entry_price, limit));
+            LimitPenetrationProbe strategy(n_ticks, false, limit, kNaN, 2);
+            strategy.run(bars.data(), static_cast<int>(bars.size()));
+            CHECK(strategy.last_run_status() == 0);
+            CHECK(strategy.trade_count() == (n_ticks == 0 ? 1 : 0));
+            if (n_ticks == 0 && strategy.trade_count() == 1) {
+                CHECK(strategy.get_trade(0).entry_bar_index == 1);
+                CHECK(near(strategy.get_trade(0).entry_price, limit));
             }
+            CHECK(near(strategy.live_position_size(), 0.0));
         }
         BareLimitHost bare;
         bare.units_ = -1.0;
@@ -1313,9 +1322,10 @@ public:
 
 void test_d6_ignore_penetration_round_trip() {
     std::printf("test_d6_ignore_penetration_round_trip (D6)\n");
+    // expectation corrected: TradingView applies the setting to the relative strategy.exit profit limit (TradingView reading, 2026-12-02)
     // 1a. N = 1, pyramiding 2: long E1 + global strategy.exit(profit=100, loss=200)
     // + later buy-stop add E2; bar 2 touches 101.00 (k = 0 < N = 1).
-    // Expected values = main (N = 0): profit leg touch-fills on bar 2 at 101.00.
+    // Only N = 0 fills the profit leg on bar 2 at 101.00.
     {
         const std::vector<Bar> bars = {
             mk_bar(0, 100.00, 100.05,  99.95, 100.00),
@@ -1330,20 +1340,19 @@ void test_d6_ignore_penetration_round_trip() {
         CHECK(main_n0.last_run_status() == 0);
         CHECK(fix_n1.last_run_status() == 0);
         CHECK(main_n0.trade_count() == 1);
-        CHECK(fix_n1.trade_count() == 1);
-        if (main_n0.trade_count() == 1 && fix_n1.trade_count() == 1) {
+        CHECK(fix_n1.trade_count() == 0);
+        if (main_n0.trade_count() == 1) {
             CHECK(main_n0.get_trade(0).exit_bar_index == 2);
             CHECK(near(main_n0.get_trade(0).exit_price, 101.00));
-            CHECK(fix_n1.get_trade(0).exit_bar_index == main_n0.get_trade(0).exit_bar_index);
-            CHECK(near(fix_n1.get_trade(0).exit_price, main_n0.get_trade(0).exit_price));
         }
         CHECK(near(main_n0.live_position_size(), 0.0));
-        CHECK(near(fix_n1.live_position_size(), main_n0.live_position_size()));
+        CHECK(near(fix_n1.live_position_size(), 1.0));
     }
+    // expectation corrected: TradingView applies the setting to the relative strategy.exit profit limit (TradingView reading, 2026-12-02)
     // 1b. N = 1, pyramiding 3: two open longs (E1 @ 100.00, E2 @ 100.50) + global
     // strategy.exit(profit=100, loss=200) creating per-entry legs + later buy-stop
     // add E3; bar 3 touches E1's profit leg 101.00 (k = 0 < N = 1).
-    // Expected values = main (N = 0): E1 profit leg touch-fills on bar 3 at 101.00.
+    // Only N = 0 fills E1's profit leg on bar 3 at 101.00.
     {
         const std::vector<Bar> bars = {
             mk_bar(0, 100.00, 100.05,  99.95, 100.00),
@@ -1359,15 +1368,13 @@ void test_d6_ignore_penetration_round_trip() {
         CHECK(main_n0.last_run_status() == 0);
         CHECK(fix_n1.last_run_status() == 0);
         CHECK(main_n0.trade_count() == 1);
-        CHECK(fix_n1.trade_count() == 1);
-        if (main_n0.trade_count() == 1 && fix_n1.trade_count() == 1) {
+        CHECK(fix_n1.trade_count() == 0);
+        if (main_n0.trade_count() == 1) {
             CHECK(main_n0.get_trade(0).exit_bar_index == 3);
             CHECK(near(main_n0.get_trade(0).exit_price, 101.00));
-            CHECK(fix_n1.get_trade(0).exit_bar_index == main_n0.get_trade(0).exit_bar_index);
-            CHECK(near(fix_n1.get_trade(0).exit_price, main_n0.get_trade(0).exit_price));
         }
         CHECK(near(main_n0.live_position_size(), 1.0));
-        CHECK(near(fix_n1.live_position_size(), main_n0.live_position_size()));
+        CHECK(near(fix_n1.live_position_size(), 2.0));
     }
     // 2. exit_payload_codec.inc: freeze_request must emit Limit::ignore_penetration.
     {
@@ -1774,20 +1781,17 @@ void test_intrabar_and_stop_limit_penetration_warnings() {
         CHECK(count_occurrences(err_n3, expected_intrabar) == 1u);
     }
 
-    // (b) Stop-limit entry at N = 3: warns once across two stop-limit entries
-    // and keeps the N = 0 fill price.
+    // expectation corrected: TradingView applies the setting to the activated stop-limit (TradingView reading, 2026-12-02)
+    // At N = 3 the touch leaves both orders unfilled and emits no warning.
     {
-        TwoPathPenetrationProbe host(3, limit, stop, 2359.00, 2360.00, 3);
+        TwoPathPenetrationProbe strategy(3, limit, stop, 2359.00, 2360.00, 3);
         const std::string err = capture_stderr([&] {
-            host.run(sl_bars.data(), static_cast<int>(sl_bars.size()));
+            strategy.run(sl_bars.data(), static_cast<int>(sl_bars.size()));
         });
-        CHECK(host.last_run_status() == 0);
-        CHECK(host.trade_count() == 1);
-        if (host.trade_count() == 1) {
-            CHECK(host.get_trade(0).entry_bar_index == 2);
-            CHECK(near(host.get_trade(0).entry_price, sl_n0_price));
-        }
-        CHECK(count_occurrences(err, expected_stop_limit) == 1u);
+        CHECK(strategy.last_run_status() == 0);
+        CHECK(strategy.trade_count() == 0);
+        CHECK(near(strategy.live_position_size(), 0.0));
+        CHECK(count_occurrences(err, expected_stop_limit) == 0u);
         CHECK(count_occurrences(err, "intrabar path") == 0u);
     }
 
@@ -1802,14 +1806,16 @@ void test_intrabar_and_stop_limit_penetration_warnings() {
         CHECK(host.trade_count() == 1);
         CHECK(count_occurrences(err, expected_intrabar) == 1u);
     }
+    // expectation corrected: TradingView applies the setting to the activated stop-limit (TradingView reading, 2026-12-02)
     {
-        TwoPathPenetrationProbe host(3, limit, stop, 2359.00, 2360.00, 3);
+        TwoPathPenetrationProbe strategy(3, limit, stop, 2359.00, 2360.00, 3);
         const std::string err = capture_stderr([&] {
-            host.run(sl_bars.data(), static_cast<int>(sl_bars.size()));
+            strategy.run(sl_bars.data(), static_cast<int>(sl_bars.size()));
         });
-        CHECK(host.last_run_status() == 0);
-        CHECK(host.trade_count() == 1);
-        CHECK(count_occurrences(err, expected_stop_limit) == 1u);
+        CHECK(strategy.last_run_status() == 0);
+        CHECK(strategy.trade_count() == 0);
+        CHECK(near(strategy.live_position_size(), 0.0));
+        CHECK(count_occurrences(err, expected_stop_limit) == 0u);
     }
 
     // Control: magnifier off with non-default samples (inert lower_tf) at N = 3

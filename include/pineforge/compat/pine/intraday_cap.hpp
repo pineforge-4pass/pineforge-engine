@@ -10,6 +10,7 @@
 #include "../../timeframe.hpp"
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -35,8 +36,11 @@ struct CapClock {
     int64_t timestamp = 0;
     std::string session;
     std::string timezone;
+    // Kept for callers that still supply the chart date.
     int chart_day = 0;
     int chart_month = 0;
+    // Set from the chart memo only when both clocks use UTC.
+    std::optional<std::int64_t> utc_day_key = std::nullopt;
 };
 struct Calculation {
     bool process_on_close;
@@ -155,18 +159,18 @@ public:
         configuration_ = configuration;
         declared_ = declared;
     }
-    static bool uses_chart_clock(const std::string& session) {
-        return !(session.size() >= 9 && session[4] == '-'
+    static bool has_timed_session(const std::string& session) {
+        return session.size() >= 9 && session[4] == '-'
             && hhmm_to_minutes(session.substr(0, 4)) >= 0
-            && hhmm_to_minutes(session.substr(5, 4)) >= 0);
+            && hhmm_to_minutes(session.substr(5, 4)) >= 0;
     }
     static OrderRiskDay risk_day(const CapClock& clock) {
-        if (!uses_chart_clock(clock.session)) {
+        if (has_timed_session(clock.session)) {
             return {internal::session_trading_day_index(
                 clock.timestamp, clock.timezone, clock.session)};
         }
-        // Preserve the existing fallback, including its omitted year.
-        return {clock.chart_day * 100 + clock.chart_month};
+        return {clock.utc_day_key ? *clock.utc_day_key
+                                  : exchange_day_key(clock.timestamp, clock.timezone)};
     }
     Placement placement(const CapClock& clock) {
         if (!active()) return Placement::Allow;
@@ -262,6 +266,7 @@ public:
         next_action_ = 1;
     }
 private:
+    static std::int64_t exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone);
     static bool ordinary(const Calculation& c) {
         return c.process_on_close && !c.calc_on_fills && !c.magnifier
             && !c.stream_warmup && c.stream_idle;

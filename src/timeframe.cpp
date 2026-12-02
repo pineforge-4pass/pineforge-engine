@@ -240,7 +240,13 @@ static int session_open_offset_minutes(const std::string& session) {
     return (value / 100) * 60 + (value % 100);
 }
 
-static int session_length_minutes(const std::string& session);
+struct SessionGridWindow {
+    int open_minute = 0;
+    int close_minute = 0;
+};
+
+static int session_length_minutes(const std::string& session, int64_t into = 0,
+                                  SessionGridWindow* grid_window = nullptr);
 static int64_t floor_div_day(int64_t ms);
 static int64_t calendar_sum(int64_t a, int64_t b);  // a + b, or the coded EOVERFLOW past int64
 
@@ -260,8 +266,8 @@ static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_inst
 }
 
 /// Minutes from symbol-local midnight to the symbol's DAY STAMP: the instant its daily bar
-/// starts, which is where TradingView anchors the intraday HTF grid ("45", "240", ...) and
-/// where the session-day ordinal below rolls (one session's grid leads it: session_grid_lead_ms).
+/// starts and where the session-day ordinal rolls. It also anchors the default intraday
+/// grid; a recorded lead or window grid can choose a different origin.
 /// For every declared session that is the session open -- 09:30 ET on NYSE
 /// RTH, 09:15 IST on NSE, 17:00 CT on CME 1700-1600, 17:00 ET on OANDA forex
 /// 1700-1700, midnight on 24x7 -- with ONE exception the engine has to know
@@ -325,11 +331,11 @@ struct IntradayBucket {
 /// One pure boundary writer. The key floors the WITHIN-session-day clock, never a continuous multi-day
 /// clock; consumers count encountered key changes globally, without counting empty overnight buckets.
 ///
-/// `civil` (stamp-only open/end readers) counts elapsed widths from the day's civil stamp and resolves
-/// the cap apart: a day can be 23 or 25 hours. Otherwise a named zone keeps the per-UTC-date clock.
+/// Stamp-only readers and recorded window grids resolve boundaries on the civil clock.
+/// For other grids the aggregator in a named zone keeps the per-UTC-date clock.
 ///
-/// A declared late open owns bucket zero, including any earlier inputs in
-/// that session-day. Its end is origin + width, capped at the session end.
+/// A declared late open owns bucket zero, including earlier inputs in the same grid.
+/// Its end is origin + width, capped at the window or session close.
 /// The exceptions to origin-anchored opens: under a recorded lead (session_grid_lead_ms) the day's
 /// first bucket opens at the day stamp, after its grid cell; and that late-open bucket's observed
 /// prefix, whose first actual input stamp is supplied by the aggregator, never recovered from a
@@ -347,33 +353,44 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     if (bucket_sec <= 0) return {{0, 0}, ms, ms};
     const int64_t bucket_ms = bucket_sec * 1000;
     const int stamp_minutes = session_day_stamp_offset_minutes(session);
-    const int span = std::min(1440,
-        session_open_offset_minutes(session) - stamp_minutes + session_length_minutes(session));
-    const bool dated = !civil && !is_utc_tz(tz);  // aggregator keys in a named zone: the per-UTC-date clock
+    const bool window_grid = bucket_sec < kSecPerDay &&
+        session_grid_policy::windows_anchor_own_grid(session);
+    const bool dated = !civil && !window_grid && !is_utc_tz(tz);
     const int64_t clock = calendar_sum(calendar_clock_ms(ms, tz, !dated), -int64_t{60000} * stamp_minutes);
     const int64_t day = floor_div_day(clock), stamp = day * 1440 + stamp_minutes;
     const int64_t into = (clock % kMsPerDay + kMsPerDay) % kMsPerDay;  // elapsed since the day's stamp
+    SessionGridWindow grid_window;
+    const int span = std::min(1440, session_open_offset_minutes(session) - stamp_minutes +
+        session_length_minutes(session, into, window_grid ? &grid_window : nullptr));
     const int64_t day_start = dated ? calendar_sum(ms, -into) : session_wall_minute_ms(stamp, tz);
-    const int64_t day_end = dated ? calendar_sum(day_start, span * int64_t{60000}) : session_wall_minute_ms(stamp + span, tz);
-    int64_t origin = day_start - session_grid_lead_ms(session);  // a recorded lead, else 0
+    const int64_t grid_start = window_grid && grid_window.open_minute != 0
+        ? session_wall_minute_ms(stamp + grid_window.open_minute, tz) : day_start;
+    const int close_minute = window_grid ? grid_window.close_minute : span;
+    const int64_t grid_end = dated ? calendar_sum(day_start, close_minute * int64_t{60000})
+                                   : session_wall_minute_ms(stamp + close_minute, tz);
+    int64_t origin = window_grid ? grid_start : day_start - session_grid_lead_ms(session);
     if (late_opens != nullptr) {
         // Include the declared open even when the query precedes it: every
         // prefix input and every post-open member must use the same key/end.
-        const auto it = std::lower_bound(late_opens->begin(), late_opens->end(), day_start);
-        if (it != late_opens->end() && *it < day_end) origin = *it;
+        const auto it = std::lower_bound(late_opens->begin(), late_opens->end(), grid_start);
+        if (it != late_opens->end() && *it < grid_end) origin = *it;
     }
-    const int64_t ordinal = ms < origin ? 0 : (ms - origin) / bucket_ms;
-    const int64_t grid_open = std::max(origin + ordinal * bucket_ms, day_start);
+    // A point in a break uses the preceding window's final cell.
+    const int64_t grid_at = window_grid ? std::min(ms, grid_end - 1) : ms;
+    const int64_t ordinal = grid_at < origin ? 0 : (grid_at - origin) / bucket_ms;
+    const int64_t grid_open = std::max(origin + ordinal * bucket_ms, grid_start);
     // Validate the caller's prefix-open context; do not infer a first input.
     // A query outside the retained observation's day/bucket has only its
     // own point context, just as a stamp-only caller does.
-    const bool observed_prefix = ordinal == 0 && origin > day_start
-        && prefix_open_ms >= day_start && prefix_open_ms < origin && prefix_open_ms <= ms;
+    const bool observed_prefix = ordinal == 0 && origin > grid_start
+        && prefix_open_ms >= grid_start && prefix_open_ms < origin && prefix_open_ms <= ms;
     const int64_t actual_open = observed_prefix ? prefix_open_ms : std::min(ms, grid_open);
-    const int64_t capped_end = std::min(origin + (ordinal + 1) * bucket_ms, day_end);
+    const int64_t capped_end = window_grid && bucket_ms >= grid_end - grid_open
+        ? grid_end : std::min(origin + (ordinal + 1) * bucket_ms, grid_end);
     // The session-end cap applies to valid session members. An out-of-session
     // point whose open is past that cap is clamped to empty, not negative length.
-    return {{day, ordinal}, actual_open, std::max(actual_open, capped_end)};
+    // The grid open orders cells across windows even when the local ordinal restarts.
+    return {{day, window_grid ? grid_open : ordinal}, actual_open, std::max(actual_open, capped_end)};
 }
 
 /// Open of the `bucket_sec`-wide bucket holding `ms` on that grid clock.
@@ -609,9 +626,19 @@ static int first_window_length_minutes(const std::string& session) {
 /// -> 1440), and from the first window's open to the last window's close for a
 /// session with breaks (0900-1130,1230-1500 -> 360, not the first window's
 /// 150).
-static int session_length_minutes(const std::string& session) {
+static int session_length_minutes(const std::string& session, int64_t into,
+                                  SessionGridWindow* grid_window) {
     SessionDaySchedule breaks;
-    if (parse_session_breaks(session, breaks)) return breaks.closes()[breaks.count - 1];
+    if (parse_session_breaks(session, breaks)) {
+        if (grid_window != nullptr) {
+            int window_index = 0;
+            while (window_index + 1 < breaks.count &&
+                   breaks.opens()[window_index + 1] * int64_t{60000} <= into)
+                ++window_index;
+            *grid_window = {breaks.opens()[window_index], breaks.closes()[window_index]};
+        }
+        return breaks.closes()[breaks.count - 1];
+    }
     return first_window_length_minutes(session);
 }
 
@@ -1295,7 +1322,7 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         }
         AggregatedBar completed{clock.observed, true, clock.observed_count};
         completed.bar.timestamp = bucket.open_ms;
-        // Keep the grid successor when a split-session window clips a bucket.
+        // Keep the grid successor when completion is earlier than the cell end.
         clock.cursor_ms = bucket.end_ms;
         clock.observed = Bar{};
         clock.observed_count = 0;

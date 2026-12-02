@@ -8,13 +8,10 @@
 //
 //   * ADAPTER: a PineStrategyHost that applies the strategy.risk.* rule the
 //     way generated code does — as a statement inside on_source_bar, every
-//     bar — and whose outcome is the report rows plus the final book. Every
-//     adapter expectation is a DIFFERENTIAL literal harvested from the
-//     adapter as it stood on main 683a82f ("Docs: the subscription pump's
-//     chronology against the script interval (R5 lane L6d, item 3)"), the
-//     tree every R5 lane merged into and the base of this lane, by compiling
-//     this same translation unit against that library and running it with
-//     PF_DUMP=1. The adapter after this lane must reproduce them bit for bit.
+//     bar — and whose outcome is the report rows plus the final book. The
+//     original literals came from PF_DUMP=1 against main 683a82f. Cases
+//     updated since then pin corrected behavior, with the reasons recorded
+//     alongside the expectations in adapter_risk_relower_expectations.inc.
 //
 //   * KERNEL: a bare NativeStrategyHost driving the kernel through the
 //     closest NativeRiskLimits declaration on the same tape. Its outcome is
@@ -161,14 +158,13 @@ public:
 };
 Tape drawdown_reversal_tape() { return Tape(5).at(1, 94.0).at(2, 94.0).at(3, 94.0).at(4, 94.0); }
 
-// MG11. The consecutive-loss-days streak. Each "trade" is an entry at one
-// bar's close and a close at the next bar's close; the day rolls every 24
-// bars. Both the adapter (#1178) and the kernel settle each day's NET
-// realized result when the next chart day opens.
+// MG11. Both paths count each chart day's net realized result at the next
+// day's open. The limit is two consecutive losing days. In the adapter
+// rows, each entry and its exit fill at the closes of consecutive bars.
 //
-// CL-a: day 1 loses (-100); day 2 wins (+200) then loses (-100) for net +100
-// (resets streak to 0); day 3 loses twice (-100, -100) for net -200 (streak
-// 1 < 2): neither adapter nor kernel blocks day 4 (+100).
+// CL-a: day 1 nets -100, day 2 nets +100 (+200 then -100), and day 3 nets
+// -200. Day 2 resets the streak, so both paths admit all six trades.
+// expectation corrected (was @50 refused, now @50 and @72 filled), because day 2's net gain resets the streak.
 class LossDaysOrdered final : public Probe {
 public:
     void on_source_bar(const Bar&) override {
@@ -184,8 +180,8 @@ Tape loss_days_ordered_tape() {
     t.at(24, 100.0).at(25, 102.0); // day 2: +200
     t.at(26, 100.0).at(27, 99.0);  //        -100 (day 2 net +100)
     t.at(48, 100.0).at(49, 99.0);  // day 3: -100
-    t.at(50, 100.0).at(51, 99.0);  //        -100 (day 3 net -200)
-    t.at(72, 100.0).at(73, 101.0); // day 4: +100 (admitted)
+    t.at(50, 100.0).at(51, 99.0);  // day 3: second entry fills, for a net day loss of 200
+    t.at(72, 100.0).at(73, 101.0); // day 4: streak is one, so the entry fills and earns +100
     return t;
 }
 
@@ -280,10 +276,10 @@ Tape fill_cap_tape() {
 }
 
 // MG14. The risk day. The same two fills, on a chart whose timezone is New
-// York while the symbol's is UTC: TradingView's cap keys its day on the
-// CHART day (04:00 UTC is midnight in New York, so bar 4 is a new day and
-// the entry there fills); the kernel keys on the spec timezone's civil date
-// and refuses until bar 24.
+// York while the symbol's is UTC: the adapter's cap keys its day on the
+// exchange's day, so bar 4 (04:00 UTC, midnight in New York) is still the
+// UTC day and its entry is refused; the kernel keys on the spec timezone's
+// civil date and refuses it too, until bar 24.
 class FillCapChartDay final : public Probe {
 public:
     FillCapChartDay() {
@@ -299,12 +295,11 @@ public:
 };
 Tape fill_cap_chart_day_tape() { return Tape(26); }
 
-// PS. The position-size gate. The adapter refuses a flat or same-side entry
-// at its fill when the LIVE book already holds at least the limit; the
-// kernel's max_abs_units refuses a fill whose RESULTING book would exceed
-// it. Two-unit entries against a limit of three: the adapter admits the
-// second (live 2 < 3, book 4) and refuses the third; the kernel refuses the
-// second (4 > 3).
+// PS. Three requests of two units against a cap of three. The adapter
+// fills two units, trims the second request to one unit, and refuses the
+// third. The kernel keeps two units because either later fill would take
+// its position to four.
+// expectation corrected (was 4 units, now 3), because the adapter trims the second fill to the remaining room.
 class PositionSize final : public Probe {
 public:
     PositionSize() { default_qty_value_ = 2.0; pyramiding_ = 5; }
@@ -619,14 +614,14 @@ int main() {
         const auto adapter = run_adapter<FillCapChartDay>(fill_cap_chart_day_tape());
         verify(kFillCapChartDay, adapter, kernel);
         if (!dumping) {
-            // Bar 4 is 00:00 New York: a new chart day for the adapter, whose
-            // entry fills and whose bar-24 fill is that chart day's second, so
-            // the cap closes the book again (four cap rows, flat). The kernel
-            // is still on the same UTC day at bar 4 (refused) and only bar
-            // 24's entry fills.
-            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 4);
-            CHECK(adapter.find("L 1 @4:100->25:100 pnl=0 id='' c='Close Position (Max number of filled orders in one day)' cause=5") != std::string::npos);
-            CHECK(adapter.find("pos=0") != std::string::npos);
+            // Bar 4 (00:00 New York) is still in the exchange's UTC day, so
+            // the adapter, like the kernel, refuses it. Bar 24's entry fills
+            // on the next UTC day and is still open at the end.
+            // expectation corrected (was a new chart day at 00:00 New York, now the exchange's UTC day), because TradingView measured a 24x7 market's cap day in UTC and the filled-order counter shares that risk day
+            CHECK(std::count(adapter.begin(), adapter.end(), '|') == 3);
+            CHECK(adapter.find("L 1 @24:100->25:100 pnl=0 id='' c='' cause=6") != std::string::npos);
+            CHECK(adapter.find("pos=1") != std::string::npos);
+            CHECK(adapter.find(" @4:") == std::string::npos);
             CHECK(kernel.outcome.find("pos=1") != std::string::npos);
             CHECK(kernel.refused == std::vector<int>{4});
         }

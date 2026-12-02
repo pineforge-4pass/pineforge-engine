@@ -107,7 +107,7 @@ public:
     }
 };
 
-void test_continuous_and_unconfigured_sessions_keep_chart_clock() {
+void test_continuous_and_unconfigured_sessions_follow_the_exchange_day() {
     for (const char* session : {"", "24x7", "regular"}) {
         LegacyClock utc;
         utc.set_syminfo_session(session);
@@ -118,8 +118,10 @@ void test_continuous_and_unconfigured_sessions_keep_chart_clock() {
         shifted.set_syminfo_session(session);
         shifted.set_chart_timezone("Asia/Taipei");
         shifted.exhaust_at(1744243200000LL+15*hour);
+        // expectation corrected (was the chart's midnight, now the exchange's UTC day), because TradingView measured a 24x7 market's cap day in UTC and the filled-order counter shares that risk day
         CHECK(shifted.latched_at(1744243200000LL+15*hour+45*minute));
-        CHECK(!shifted.latched_at(1744243200000LL+16*hour));
+        CHECK(shifted.latched_at(1744243200000LL+16*hour));
+        CHECK(!shifted.latched_at(1744243200000LL+24*hour));
     }
 }
 
@@ -259,7 +261,7 @@ void test_close_quota_transfer_requires_all_owners_and_consumes_once() {
 
 int main() {
     test_session_boundary_uses_exchange_clock_and_dst();
-    test_continuous_and_unconfigured_sessions_keep_chart_clock();
+    test_continuous_and_unconfigured_sessions_follow_the_exchange_day();
     test_native_holiday_merge_does_not_hold_broker_limit();
     test_other_timed_sessions_resume_on_the_next_open();
     test_close_quota_transfer_requires_all_owners_and_consumes_once();

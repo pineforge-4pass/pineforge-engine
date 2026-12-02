@@ -550,6 +550,13 @@ and 48 in its `BacktestEngine` base's `syminfo_`. The 4-byte
 `PineStrategyConfig::backtest_fill_limits_assumption` fits in former
 padding in each `config_` and contributes no growth.
 
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 12 for the limit penetration policy in
+#1220 and the per-window intraday grids in #1221. `WorkingRequestCore`'s
+nested `InstanceBinding` gains two `LimitPenetrationPolicy` members, and
+`FixedGridLeads` gains `window_grid`. The stamp rises for these declarations
+although no measured size or offset moves: the pins for 12 differ from those
+for 11 only in their stamp row.
+
 | Matrix role | Internal identity |
 | --- | --- |
 | Live engine/host library | `engine_script_run_v20` |

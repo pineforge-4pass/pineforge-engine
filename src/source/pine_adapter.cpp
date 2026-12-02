@@ -259,6 +259,14 @@ bool pure_limit_entry(const PlacementSnapshot& snapshot) noexcept {
         && !finite_positive(snapshot.exit_levels.trail_offset);
 }
 
+bool source_stop_limit_order(const PlacementSnapshot& snapshot) noexcept {
+    return (snapshot.family == PineOrderFamily::Entry
+            || snapshot.family == PineOrderFamily::Order)
+        && finite_positive(snapshot.exit_levels.limit)
+        && finite_positive(snapshot.exit_levels.stop)
+        && !finite_positive(snapshot.forced_execution_price);
+}
+
 double next_source_path_waypoint(const Bar& bar, NativePathPhase phase,
                                  double current, bool high_first,
                                  double tick = 0.0, int slippage = 0) noexcept {
@@ -3334,8 +3342,22 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.account_fx = staged.account_fx;
     spec.price_tick = staged.syminfo.finest_tick();
     spec.slippage_ticks = config.slippage < 0 ? 0U : static_cast<std::uint32_t>(config.slippage);
-    spec.limit_fill_penetration_ticks = config.backtest_fill_limits_assumption < 0
-        ? 0U : static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
+    if (config.backtest_fill_limits_assumption > 0) {
+        const auto count = static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
+        // Tick bands use whole multiples of the finest step. Round the ratio
+        // before multiplying so the distance is exact in native price ticks.
+        const double ticks_per_mintick = staged.syminfo.tick_table.empty()
+            ? 1.0 : std::round(staged.syminfo.tick_scale());
+        if (!(ticks_per_mintick >= 1.0)
+            || ticks_per_mintick > std::numeric_limits<std::uint32_t>::max() / count) {
+            throw coded<std::overflow_error>(
+                RunFailureCode::run_options_rejected,
+                {{"option", "backtest_fill_limits_assumption"}},
+                "backtest_fill_limits_assumption exceeds the native tick count");
+        }
+        spec.limit_fill_penetration_ticks =
+            count * static_cast<std::uint32_t>(ticks_per_mintick);
+    }
     spec.fee_kind = fee_kind_for(config.commission_type);
     spec.fee_value = config.commission_value;
     spec.quantity_grid = staged.quantity_grid;
@@ -3568,6 +3590,17 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     const CacheDefaults defaults;
     const auto& cache_policy = host_ ? host_->cache_policy_for_run() : defaults;
     auto exit_scratch = detail::make_exit_scratch(spec.identity, cache_policy.projection_exit_pages);
+    if (host_ && spec.limit_fill_penetration_ticks != 0u && finite_positive(spec.price_tick)
+        && !args.is_stream && !args.bar_magnifier) {
+        native_order::stage_limit_penetration_policy(
+            NativeExecutionConsumer::bound(*host_).request_core(),
+            {true, this, [](const void* context,
+                            const native_order::RequestHandle& handle) noexcept {
+                const auto& adapter = *static_cast<const PineExecutionAdapter*>(context);
+                const auto row = adapter.placement_.find(handle.incarnation);
+                return row != adapter.placement_.end() && source_stop_limit_order(row->second);
+            }});
+    }
     exit_scratch_ = std::move(exit_scratch);
     return spec;
 }
@@ -5192,11 +5225,9 @@ bool opening_percent_limit(const PlacementSnapshot& row) noexcept {
 std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_replace(
         native_order::Request request, PlacementSnapshot snapshot, bool opening,
         const SourceId& replacement_key) {
-    // Only resting pure on-grid entry limits have measured penetration
-    // behaviour. Exits, strategy.order limits, COOF newborn limits, off-grid
-    // entry limits and internal touch limits keep today's k = 0 touch semantics
-    // at every N via ignore_penetration (keeping fill_through and limit price
-    // protection unchanged).
+    // Apply penetration to resting limit prices on ordinary historical bars.
+    // Preserve the separate rules for off-grid entries, exits born during
+    // fill recalculation, and internal touch triggers.
     if (config_.backtest_fill_limits_assumption > 0) {
         if (auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
             const bool on_grid_limit = !finite_positive(staged_.syminfo.mintick)
@@ -5212,7 +5243,14 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                 && !finite_positive(snapshot.exit_levels.stop)
                 && !finite_positive(snapshot.forced_execution_price)
                 && !on_grid_limit;
-            if (!entry_limit) {
+            const bool ordinary_limit = !stream_mode_ && !bar_magnifier_
+                && !finite_positive(snapshot.forced_execution_price);
+            const bool order_limit = ordinary_limit && snapshot.family == PineOrderFamily::Order
+                && finite_positive(snapshot.exit_levels.limit)
+                && !finite_positive(snapshot.exit_levels.stop);
+            const bool exit_limit = ordinary_limit && snapshot.family == PineOrderFamily::ExitLimit
+                && !snapshot.birth.from_fill();
+            if (!entry_limit && !order_limit && !exit_limit) {
                 limit->ignore_penetration = true;
                 if (off_grid_entry_limit
                     || (!finite_positive(snapshot.forced_execution_price)
@@ -5227,18 +5265,12 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                     config_.backtest_fill_limits_assumption,
                     PenetrationIgnoredPath::Intrabar);
             }
-        } else if (std::holds_alternative<native_order::StopLimit>(request.trigger)) {
-            const bool stop_limit_order =
-                (snapshot.family == PineOrderFamily::Entry
-                 || snapshot.family == PineOrderFamily::Order)
-                && finite_positive(snapshot.exit_levels.limit)
-                && finite_positive(snapshot.exit_levels.stop)
-                && !finite_positive(snapshot.forced_execution_price);
-            if (stop_limit_order) {
-                warn_penetration_not_applied_on_path(
-                    config_.backtest_fill_limits_assumption,
-                    PenetrationIgnoredPath::StopLimit);
-            }
+        } else if (std::holds_alternative<native_order::StopLimit>(request.trigger)
+                   && source_stop_limit_order(snapshot)
+                   && (stream_mode_ || bar_magnifier_
+                       || !finite_positive(staged_.syminfo.finest_tick()))) {
+            warn_penetration_not_applied_on_path(
+                config_.backtest_fill_limits_assumption, PenetrationIgnoredPath::StopLimit);
         }
     }
     // The accepted opening appends its cohort below. Hold the complete node
@@ -9188,6 +9220,17 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && !config_.calc_on_order_fills && !coof_recalc_active_;
     const bool pooc_pass_flattens = pooc_pass && close_precedes_entry && current != 0.0
         && preceding_close_qty + internal::kQtyEpsilon >= std::abs(current);
+    // A close of the queued opposite entry intervened before this re-entry.
+    const auto opposite_queued_after_flatten = [&] {
+        return source_point && std::any_of(pending_entries_.begin(), pending_entries_.end(),
+            [&](const PendingEntry& entry) {
+                return entry.follows_pooc_flatten && entry.intervening_close
+                    && entry.snapshot.is_long != is_long
+                    && entry.snapshot.placement_cycle == current_position_cycle_
+                    && entry.snapshot.placement_script_open_ms
+                        == source_point->decision.script_bar_open_ms;
+            });
+    };
     const std::size_t post_close_entry_cap =
         static_cast<std::size_t>(std::max(1, config_.pyramiding));
     std::size_t queued_behind_close = 0;
@@ -9229,7 +9272,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     }
     if (!same_bar_market_candidate && current != 0.0
         && ((current > 0.0) == is_long) && config_.pyramiding == 0
-        && !(priced && config_.process_orders_on_close) && !pooc_pass_flattens) {
+        && !(priced && config_.process_orders_on_close)
+        && (!pooc_pass_flattens || opposite_queued_after_flatten())) {
         // A zero pyramiding setting permits the flat opening but makes a
         // same-direction MARKET reissue a source no-op.  It must be dropped
         // before native matching so IntradayCap's factor-A policy observes no
@@ -9241,6 +9285,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && ((current > 0.0) == is_long)
         && !(priced && config_.process_orders_on_close
              && !coof_recalc_active_)) {
+        if (pooc_pass_flattens && opposite_queued_after_flatten()) {
+            if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
+            return;
+        }
         auto accepted_in_cycle = accepted_entries_in_cycle(is_long, id);
         // The pyramiding cap: the open close-ledger records and the same-side market
         // entries the bar placed before this one, in place of the cycle's
@@ -10401,7 +10449,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const EntrySubmissionContext submission_context{
         current, limit_price, stop_price, default_sized, priced, reverses,
         opposite_opening_pending, pure_stop_entry, coof_market_next_open,
-        coof_priced_next_open, coof_market_at_second_extreme, paired_all_in_reentry};
+        coof_priced_next_open, coof_market_at_second_extreme, paired_all_in_reentry,
+        pooc_pass_flattens};
     if (preceding_close_all.incarnation != 0) {
         // A preceding close (close_all or named close) holds the prior entry
         // behind its fill (#1052). Replace a same-id call in place instead of
@@ -10417,7 +10466,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 snapshot.replaced_opening = true;
                 snapshot.replacement_predecessor_market = true;
             }
-            pending_write(*queued) = PendingEntry{std::move(request), std::move(snapshot), id};
+            pending_write(*queued) = PendingEntry{
+                std::move(request), std::move(snapshot), id, pooc_pass_flattens};
             return;
         }
     }
@@ -10637,7 +10687,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
     }
     if (preceding_close_all.incarnation != 0) {
-        pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
+        pending_write(pending_entries_).push_back(
+            {std::move(request), std::move(snapshot), id, pooc_pass_flattens});
         return;
     }
     submit_entry_with_policy(std::move(request), std::move(snapshot), id, submission_context);
@@ -10731,7 +10782,8 @@ void PineExecutionAdapter::submit_entry_with_policy(
             // reversal before either definition reaches the generic core.
             // Flushing the old priced row after submitting this one reverses
             // the replacement and leaves the market instruction unreachable.
-            pending_write(*queued) = PendingEntry{std::move(request), std::move(snapshot), id};
+            pending_write(*queued) = PendingEntry{
+                std::move(request), std::move(snapshot), id, context.follows_pooc_flatten};
             return;
         }
     }
@@ -10759,7 +10811,8 @@ void PineExecutionAdapter::submit_entry_with_policy(
             snapshot.projection_after_close = true;
             snapshot.pooc_old_exit_cancel_flip = true;
         }
-        pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
+        pending_write(pending_entries_).push_back(
+            {std::move(request), std::move(snapshot), id, context.follows_pooc_flatten});
         return;
     }
     // The legacy source selector orders a flat COOF book by the first
@@ -11336,6 +11389,17 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     if (const auto point = detail::callback_point(require_host());
         point && cap_placement_denied(point->decision)) {
         return;
+    } else if (point && !id.empty()) {
+        // A close of a queued entry counts even when there is no fill to close.
+        for (auto& entry : pending_entries_) {
+            if (entry.follows_pooc_flatten && !entry.intervening_close
+                && entry.snapshot.source_id == id
+                && entry.snapshot.placement_cycle == current_position_cycle_
+                && entry.snapshot.placement_script_open_ms
+                    == point->decision.script_bar_open_ms) {
+                pending_write(entry).intervening_close = true;
+            }
+        }
     }
     require_cohort_ticket();
     const bool default_fifo_close = !config_.close_entries_rule_any
@@ -17052,7 +17116,8 @@ PineExecutionAdapter::relative_leg_shapes(const PendingRelativeExit& value,
     if (finite_positive(value.profit_ticks)) {
         shapes.push_back({PineOrderFamily::ExitLimit,
                           native_order::Limit{0.0, false,
-                                              config_.backtest_fill_limits_assumption > 0},
+                              (stream_mode_ || bar_magnifier_)
+                                  && config_.backtest_fill_limits_assumption > 0},
                           side * value.profit_ticks, value.profit_ticks});
     }
     if (finite_positive(value.loss_ticks)) {
@@ -17197,8 +17262,8 @@ void PineExecutionAdapter::anchor_relative_exits() {
                 const auto result = require_host().submit(leg.request);
                 if (result.status != native_order::SubmitStatus::Accepted || !result.handle)
                     continue;
-                if (config_.backtest_fill_limits_assumption > 0
-                    && std::holds_alternative<native_order::Limit>(leg.request.trigger)) {
+                if (const auto* limit = std::get_if<native_order::Limit>(&leg.request.trigger);
+                    limit && limit->ignore_penetration) {
                     warn_non_entry_limit_ignores_penetration(
                         config_.backtest_fill_limits_assumption, shape.family);
                 }
@@ -21054,7 +21119,7 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
 }
 
 namespace {
-
+bool utc_day_zone(const std::string& tz) { return tz.empty() || tz == "UTC" || tz == "Etc/UTC"; }
 constexpr std::int64_t kChartDayCivilSpan = std::int64_t{1} << 40;
 
 // chart_day_key on a UTC chart for a second `secs` inside the arithmetic's
@@ -21108,7 +21173,7 @@ constexpr std::int64_t kChartDayCivilSpan = std::int64_t{1} << 40;
 std::int64_t PineExecutionAdapter::chart_day_key(std::int64_t timestamp_ms) const {
     const std::time_t seconds = static_cast<std::time_t>(timestamp_ms / 1000);
     const std::string& timezone = staged_.chart_timezone;
-    const bool utc_chart = timezone.empty() || timezone == "UTC" || timezone == "Etc/UTC";
+    const bool utc_chart = utc_day_zone(timezone);
     if (utc_chart) {
         // gmtime_r's day and month without the libc call every bar paid:
         // civil arithmetic on the floor day, exact for every second within
@@ -21130,11 +21195,11 @@ std::int64_t PineExecutionAdapter::chart_day_key(std::int64_t timestamp_ms) cons
 
 compat::pine::CapClock PineExecutionAdapter::cap_clock(
         const NativeDecisionContext& context) const {
-    const std::int64_t key = chart_day_key(context.sub_bar_open_ms);
+    const auto& tz = staged_.syminfo.timezone;
     return {context.sub_bar_open_ms,
             staged_.syminfo.session.empty() ? "24x7" : staged_.syminfo.session,
-            staged_.syminfo.timezone.empty() ? "UTC" : staged_.syminfo.timezone,
-            static_cast<int>(key / 100), static_cast<int>(key % 100)};
+            tz.empty() ? "UTC" : tz, 0, 0, utc_day_zone(tz) && utc_day_zone(staged_.chart_timezone)
+                ? std::optional{chart_day_key(context.sub_bar_open_ms)} : std::nullopt};
 }
 
 compat::pine::Calculation PineExecutionAdapter::cap_calculation(
@@ -24710,7 +24775,7 @@ bool PineExecutionAdapter::submit_intraday_loss_close(
             {*accepted, NativeCurrentPriceRule::NearestTick});
         if (const auto* applied = std::get_if<native_order::ExecutionAppliedEvent>(&result);
             applied && applied->closed_units > 0.0) {
-            risk_.intraday_block_day = chart_day_key(context.sub_bar_open_ms);
+            risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
             risk_.intraday_cancel_pending = true;
         }
     }
@@ -26375,7 +26440,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
     pooc_open_script_bar_ = context.script_bar_open_ms;
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
-    day_ledger_.current_day = chart_day_key(context.sub_bar_open_ms);
+    day_ledger_.current_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
     if (day_ledger_.intraday_loss_day != day_ledger_.current_day) {
         if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()) {
             if (day_ledger_.intraday_realized < 0.0) {
@@ -26389,7 +26454,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                     && day_ledger_.consecutive_loss_days >= risk_.max_cons_loss_days) {
                     risk_.halted = true;
                 }
-            } else if (day_ledger_.intraday_realized > 0.0) {
+            } else {
                 day_ledger_.consecutive_loss_days = 0;
             }
         }
@@ -30233,7 +30298,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         }
         if (placement_snapshot->family == PineOrderFamily::Risk
             && event.closed_units > 0.0) {
-            risk_.intraday_block_day = chart_day_key(context.sub_bar_open_ms);
+            risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
             risk_.intraday_cancel_pending = true;
         }
     }
@@ -30261,7 +30326,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         cancel_all();
     }
     if (preclose_intraday_loss) {
-        risk_.intraday_block_day = chart_day_key(context.sub_bar_open_ms);
+        risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
         risk_.intraday_cancel_pending = true;
         if (detail::run_position(require_host()).signed_units != 0.0) {
             native_order::Request request;
@@ -35709,3 +35774,16 @@ bool PineExecutionAdapter::cap_first_bar_adverse(
 }
 
 } // namespace pineforge::source
+
+namespace pineforge::compat::pine {
+
+std::int64_t IntradayCap::exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone) {
+    const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
+    const bool utc = source::utc_day_zone(timezone);
+    const auto secs = static_cast<std::int64_t>(seconds);
+    if (utc && secs > -source::kChartDayCivilSpan && secs < source::kChartDayCivilSpan)
+        return source::civil_chart_day_key(nullptr, secs);
+    return source::libc_chart_day_key(timezone, utc, seconds);
+}
+
+} // namespace pineforge::compat::pine

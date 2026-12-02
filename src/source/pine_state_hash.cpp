@@ -469,6 +469,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     for (const auto& entry : pending_entries_) {
         hash_native_request(f, entry.request); hash_placement(f, entry.snapshot);
         f.s(entry.replacement_key);
+        // Folded only when set, so an entry that does not follow a pooc flatten keeps its digest.
+        if (entry.follows_pooc_flatten) f.b(entry.follows_pooc_flatten);
+        // Folded only when set, so an entry without an intervening close keeps its digest.
+        if (entry.intervening_close) f.b(entry.intervening_close);
     }
     f.u(delayed_market_orders_.size());
     for (const auto& order : delayed_market_orders_) {

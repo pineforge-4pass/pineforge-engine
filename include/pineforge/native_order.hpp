@@ -1846,6 +1846,16 @@ struct TailWindowStats {
 
 enum class TailWindowKind { successor_roots, receipts, chain_segments };
 
+// Internal matching inputs for a run. The borrowed context must outlive
+// matching. The selector is a read-only query on an accepted request; its
+// answer is folded for each live stop-limit. The defaults retain ordinary
+// open and stop-limit matching.
+struct LimitPenetrationPolicy {
+    bool require_at_open = false;
+    const void* context = nullptr;
+    bool (*for_activated_stop)(const void*, const RequestHandle&) noexcept = nullptr;
+};
+
 class WorkingRequestCore {
 public:
     class CohortView;
@@ -2386,6 +2396,8 @@ private:
     // The matcher reuses a row it scanned outside the heap through the place
     // its walk found the row at (book_generation, hold_scanned below).
     friend class ::pineforge::engine_script_run_v20::NativeExecutionConsumer;
+    friend void stage_limit_penetration_policy(const WorkingRequestCore&,
+                                              LimitPenetrationPolicy);
 
     static void require_identity(const RunIdentity& identity);
     static void require_grid(std::optional<double> quantity_grid);
@@ -2505,6 +2517,8 @@ private:
         uint64_t generation = 1;
         bool expired = false;
         std::exception_ptr resident_read_failure;
+        LimitPenetrationPolicy staged_limit_penetration{};
+        LimitPenetrationPolicy limit_penetration{};
     };
     struct MutationPlan {
         std::weak_ptr<InstanceBinding> instance;
@@ -2716,6 +2730,15 @@ private:
     // receipt, independently of how many of their rows have been retired.
     std::size_t cohort_receipts_base_ = 0;
 };
+
+// Project a policy for the next begin without modifying the previous run's
+// active policy. The consumer takes it when it starts the new request core.
+inline void stage_limit_penetration_policy(const WorkingRequestCore& core,
+                                          LimitPenetrationPolicy policy) {
+    if (!core.instance_)
+        throw std::logic_error("cannot configure matching on an unbound request core");
+    core.instance_->staged_limit_penetration = policy;
+}
 
 // A non-owning read view. Iteration preserves CohortRoster references for
 // existing typed predicates and iterator arrow reads. An empty row belongs

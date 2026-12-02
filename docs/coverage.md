@@ -269,16 +269,16 @@ The generated strategy declares the six `strategy.risk.*` limits through
 `set_pine_risk_max_cons_loss_days` and `set_pine_risk_max_intraday_filled_orders`;
 the Pine adapter enforces them (`PineExecutionAdapter::update_risk_state`):
 
-
 | Pine limit                                            | Effect                                                                                                        |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `strategy.risk.allow_entry_in` | Block entries against the allowed direction.                                                                  |
 | `strategy.risk.max_position_size` | Block new entries when current `position_qty_` ≥ cap.                                                         |
 | `strategy.risk.max_drawdown` | Halt strategy when peak-to-trough drawdown crosses the cap (absolute $ or % of peak equity).                  |
-| `strategy.risk.max_intraday_loss` | Halt strategy when running intraday P&L crosses the cap. Day boundary uses month / day-of-month, not session. |
+| `strategy.risk.max_intraday_loss` | Close the position when the intraday loss reaches the cap, then block placements for the rest of the risk day. |
 | `strategy.risk.max_cons_loss_days` | Halt strategy after N consecutive losing days.                                                                |
-| `strategy.risk.max_intraday_filled_orders` | Latch-till-day-rollover fill cap: the cap-triggering fill emits TV's synthetic cap-close, then all further fills (and order placement) on that chart-day are dropped. The chart-day key and the quota rules are `compat::pine::IntradayCap`'s (`include/pineforge/compat/pine/intraday_cap.hpp`). |
+| `strategy.risk.max_intraday_filled_orders` | The fill that spends the last slot triggers the cap close. Further fills and order placements are blocked until the next risk day (`compat::pine::IntradayCap`, `include/pineforge/compat/pine/intraday_cap.hpp`). |
 
+The filled-order cap and both loss rules share one risk day: timed sessions use the unmerged exchange session boundary; continuous or unset sessions roll at midnight in the exchange time zone.
 
 The drawdown and consecutive-loss-day halts are one-way: once either
 latches, no new entries are accepted for the remainder of the run. None of

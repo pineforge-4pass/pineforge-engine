@@ -295,6 +295,7 @@ set(TEST_SOURCES
     test_aux_security_feed
     test_aux_security_range_capacity
     test_aux_security_segment_route
+    test_security_window_grid
     test_native_security_feed
     test_split_feed_partial_bucket
     test_ltf_lookahead_first_bucket
@@ -7919,6 +7920,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         set_tests_properties(test_entry_runner_all_equity PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
     endif()
 endif()
+
+list(APPEND TEST_SOURCES test_session_window_grid)
+pineforge_add_unit_test(test_session_window_grid)
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
 file(GLOB LANE_CMAKE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")

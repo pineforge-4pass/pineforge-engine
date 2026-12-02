@@ -649,13 +649,13 @@ a host reacts to its own execution and may submit again. A request born there,
 mid-bar on a continuous segment, is eligible on the **remaining path suffix** of
 that segment — the birth is admitted at the current cursor and the geometric
 search then sees only the unconsumed suffix (`born_on_remaining_path`,
-`native_execution_consumer.cpp:7271-7275`). Requests accepted before the
+`native_execution_consumer.cpp:7292-7296`). Requests accepted before the
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:8992`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9019`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8922`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8949`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1518,7 +1518,7 @@ adapter answers `margin_check_allowed` with TradingView's scheduling — which
 includes the post-exit re-size: when a priced bracket leg of the script bar
 fills, the slice resting at that bar's adverse extreme was sized on the
 pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:21567-21607`), so the adapter admits
+(`margin_check_allowed` `pine_adapter.cpp:21632-21672`), so the adapter admits
 the kernel's own point for that driver point while (and only while) a slice
 rests —
 `resolve_margin_requirement` with its ten-significant-digit money and
@@ -1639,8 +1639,8 @@ stays an adapter quirk on top of it.
 timezone. Every point of a script bar takes the day of that bar's own open, so
 a bar never straddles two risk days. A day's realized result is the change in
 realized balance across it: a day that closes negative extends the
-consecutive-loss streak, one that closes positive restarts it, and one that
-realized nothing leaves it alone. The streak is settled when the next day
+consecutive-loss streak, and every other day restarts it, including one that
+realized nothing. The streak is settled when the next day
 opens.
 
 **The block.** While it lasts, every opening is refused with
@@ -1677,21 +1677,20 @@ adapter.** The adapter never sets `risk`, for a structural
 reason first: Pine's risk calls are per-bar script statements, so the adapter
 learns a limit on the first script bar, after `configure_native` has fixed
 and digested the spec — a begin-time declaration has nowhere to receive it.
-Measured against the kernel on the same tapes, each rule also differs in
-substance: the drawdown latch samples once per bar at the close and still
-admits a reversal while latched (the kernel measures at the open, the close
-and after each drain, and refuses every opening); the consecutive-loss streak
-settles each chart day's net closed result at the next day's open (the
-kernel settles a day's net result on its spec's risk day); the intraday loss
+The adapter tests drawdown at fills that close units; the kernel measures at
+the open, the close and after each drain. The adapter's consecutive-loss streak
+settles each exchange risk day's net closed result at the next risk day's open. A net
+loss extends the streak; a zero or gain resets it. The intraday loss
 is checked along the bar's path and closes at the adverse extreme, then
 refuses every placement for the day and withdraws the working book (the
 kernel checks at its three points, closes at that point under its own ticket
 and blocks openings only); the filled-orders cap charges slots, transfers
-quota, closes at the fill or the bar's better extreme and keys its day on the
-chart timezone (the kernel counts settled fills, closes at the evaluation
-point and keys on the spec timezone). Every difference is pinned, with the
-adapter's rows harvested before the re-lowering, in
-`tests/test_adapter_risk_relower.cpp`; the rulings and the corpus measurement
+quota and closes at the fill or the bar's better extreme. The cap and both
+loss rules share the unmerged exchange session boundary for timed sessions
+and roll at midnight in the exchange time zone for continuous or unset sessions.
+The kernel counts settled fills, closes at the evaluation point and uses the
+day basis and time zone in its spec. `tests/test_adapter_risk_relower.cpp`
+compares the adapter and kernel outcomes; the rulings and the corpus measurement
 are in `docs/design/native-feature-parity.md` §3.6.
 
 **Native-only by ruling.** That retention is final, and it is
@@ -2135,7 +2134,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:9912`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:9939`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -3122,7 +3121,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15318`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15345`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -4598,7 +4597,7 @@ constructor/member cut has since landed: `engine.hpp` has **zero** references to
 `CapAttachment`, `OrderPriority` or `IntradayCap`. `NativeStrategyHost` is
 zero-argument (`native_host.hpp:865`); the `CapAttachment` constructor belongs
 to `source::PineStrategyHost` (`pine_strategy_host.hpp:418-421`), and the cap
-type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:84`).
+type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:88`).
 
 Nor is there a build-level one. The two source sets are disjoint:
 `PINEFORGE_SOURCE_LAYER_SOURCES` (`CMakeLists.txt:92`) holds all six

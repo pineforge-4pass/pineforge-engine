@@ -286,15 +286,14 @@ inline bool limit_penetration_reached(
 // inactive price_tick) delegates unchanged to first_region_entry; positive
 // penetration requires an intrabar path to reach at least `penetration_ticks`
 // ticks beyond the plain `level` (or beyond the run's active `grid` threshold)
-// while a crossing still books at `level`. An opening print already at or past
-// the limit keeps open-point execution (`in_region` against `level`, or the
-// active `grid` threshold); a mid-segment cursor whose path has reached the
-// penetration threshold books a same-level resting order at `level`.
+// while a crossing still books at `level`. By default an opening print in the
+// unshifted limit region can execute there. When the open also requires
+// penetration, it uses the same shifted threshold as other points.
 inline std::optional<GeometricHit> first_limit_entry(
         double from, double to, const GeometricHit& start, double level, bool buy,
         bool include_current, const GridThreshold& grid,
         std::uint32_t penetration_ticks, double price_tick,
-        bool is_open_point = false) noexcept {
+        bool is_open_point = false, bool require_open_penetration = false) noexcept {
     if (penetration_ticks == 0u || !grid_active(price_tick)) {
         return first_region_entry(from, to, start, level, buy, include_current, grid);
     }
@@ -321,12 +320,13 @@ inline std::optional<GeometricHit> first_limit_entry(
                    : target_index - (1.0 - kGridBoundaryTicks)) * grid.tick;
         if (!std::isfinite(target_threshold)) return std::nullopt;
         use_threshold = true;
-        if (is_open_point) {
+        if (is_open_point && !require_open_penetration) {
             const double open_threshold = grid_region_threshold(level, buy, grid);
             open_in_region = std::isfinite(open_threshold)
                 && in_region(current, open_threshold, buy);
         }
-    } else if (is_open_point && std::isfinite(tick_position(level, price_tick))) {
+    } else if (is_open_point && !require_open_penetration
+               && std::isfinite(tick_position(level, price_tick))) {
         open_in_region = in_region(current, level, buy);
     }
     const auto reached = [&](double price) noexcept -> bool {

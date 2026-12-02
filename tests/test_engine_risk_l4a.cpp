@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <pineforge/bar.hpp>
@@ -299,8 +300,8 @@ void test_intraday_loss_short_close_bar() {
             make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 3 * kBar15m_ms),
             make_ohlc(2426.0, 2426.0, 2426.0, 2426.0, kT0_UTC + 4 * kBar15m_ms),
             // Bar 5 (01:15): IL_2 enters at open (2426), H == O, L == 2422.
-            // Both long and short must close on bar 5 at 2422.
-            make_ohlc(2426.0, 2426.0, 2422.0, 2422.0, kT0_UTC + 5 * kBar15m_ms),
+            // Both sides must exit at the low (2422) before the close (2424).
+            make_ohlc(2426.0, 2426.0, 2422.0, 2424.0, kT0_UTC + 5 * kBar15m_ms),
             make_ohlc(2422.0, 2422.0, 2420.0, 2420.0, kT0_UTC + 6 * kBar15m_ms),
             make_ohlc(2420.0, 2420.0, 2420.0, 2420.0, kT0_UTC + 7 * kBar15m_ms),
         };
@@ -329,6 +330,64 @@ void test_intraday_loss_short_close_bar() {
 
     run_mirror(/*is_long=*/true);   // control
     run_mirror(/*is_long=*/false);  // #1176 short close bar
+}
+
+// This pins current engine behavior; there is no TradingView reading for it.
+void test_intraday_loss_resting_close_cancels_at_flat() {
+    class Strat final : public RiskHost {
+    public:
+        Strat() {
+            source::PineStrategyConfig cfg{};
+            cfg.process_orders_on_close = false;
+            configure_pine_strategy(cfg);
+            set_margin_call_enabled(false);
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_loss(5.0, false);
+            const int index = pine_bar_index();
+            if (index == 0) strategy_entry("first", true, kNaN, kNaN, 1.0);
+            if (index == 1) strategy_exit("script_exit", "first", 101.0, kNaN);
+        }
+    };
+
+    const Bar bars[] = {
+        bar(kStart, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + 60'000, 100.0, 100.0, 100.0, 100.0),
+        // The limit at 101 is reached before the resting loss stop at 90.
+        bar(kStart + 120'000, 100.0, 102.0, 90.0, 100.0),
+    };
+    Strat s;
+    s.fixture_retain_all_events();
+    s.run(bars, 3);
+
+    constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
+    CHECK(s.last_error().empty());
+    CHECK(near(s.position(), 0.0));
+    const int count = s.trade_count();
+    CHECK(count == 1);
+    if (count == 1) {
+        const Trade trade = s.row(0);
+        CHECK(trade.entry_id == "first");
+        CHECK(trade.exit_id == "script_exit");
+        CHECK(trade.exit_time == bars[2].timestamp);
+        CHECK(trade.exit_comment != loss_comment);
+    } else {
+        std::printf("NOT COMPARED: expected 1 closed trade, got %d\n", count);
+    }
+
+    int cancellations = 0;
+    for (const auto& event : s.native_events(0)) {
+        if (!event.command) continue;
+        const auto* cancel = std::get_if<native_order::CancelledEvent>(&*event.command);
+        if (!cancel || cancel->request().comment != loss_comment) continue;
+        const auto* stop = std::get_if<native_order::Stop>(&cancel->request().trigger);
+        CHECK(stop && near(stop->price, 90.0));
+        // expectation corrected (was User, now OwnerGone), because the fill ends the stop's cycle
+        CHECK(cancel->reason == native_order::CancelReason::OwnerGone);
+        CHECK(cancel->decision_bar_index == 2);
+        ++cancellations;
+    }
+    CHECK(cancellations == 1);
 }
 
 // ── 7.1. #1176/#1195 F3: a flat entry bar after the day loss is breached
@@ -485,6 +544,62 @@ void test_intraday_filled_orders_cap_close_bar_and_block() {
 
     run_mirror(/*is_long=*/true);
     run_mirror(/*is_long=*/false);
+}
+
+// This pins current engine behavior for a strategy family graded excellent.
+void test_intraday_filled_orders_cap_counts_close_all_at_open() {
+    class Strat final : public RiskHost {
+    public:
+        Strat() {
+            source::PineStrategyConfig cfg{};
+            cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+            cfg.default_qty_value = 1.0;
+            cfg.process_orders_on_close = false;
+            configure_pine_strategy(cfg);
+            set_syminfo_session("24x7");
+            set_chart_timezone("UTC");
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_filled_orders(2);
+            const int index = pine_bar_index();
+            if (index == 0) strategy_entry("first", true);
+            if (index == 1) strategy_close_all();
+            if (index == 2) strategy_entry("blocked", true);
+            if (index == 4) strategy_entry("next_day", true);
+            if (index == 5) strategy_close("next_day");
+        }
+    };
+
+    const Bar bars[] = {
+        bar(kStart, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + 60'000, 100.0, 100.0, 100.0, 100.0),
+        // The first entry and close_all use both fills by this open.
+        bar(kStart + 120'000, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + 180'000, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + kDay, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + kDay + 60'000, 100.0, 100.0, 100.0, 100.0),
+        bar(kStart + kDay + 120'000, 100.0, 100.0, 100.0, 100.0),
+    };
+    Strat s;
+    s.run(bars, 7);
+
+    CHECK(s.last_error().empty());
+    CHECK(near(s.position(), 0.0));
+    const int count = s.trade_count();
+    CHECK(count == 2);
+    if (count == 2) {
+        const Trade first = s.row(0);
+        CHECK(first.entry_id == "first");
+        CHECK(first.entry_time == bars[1].timestamp);
+        CHECK(first.exit_time == bars[2].timestamp);
+        CHECK(first.exit_comment.empty());
+        const Trade next = s.row(1);
+        CHECK(next.entry_id == "next_day");
+        CHECK(next.entry_time == bars[5].timestamp);
+        CHECK(next.exit_time == bars[6].timestamp);
+    } else {
+        std::printf("NOT COMPARED: expected 2 closed trades, got %d\n", count);
+    }
 }
 
 // ── 7a. #1178: max_cons_loss_days counts a losing day when that day ends ─
@@ -721,6 +836,405 @@ void test_pine_max_cons_loss_days_negative_net_day_refuses_day3() {
     run_side(false);
 }
 
+class LossSessionStrat final : public RiskHost {
+public:
+    explicit LossSessionStrat(bool is_long) : is_long_(is_long) {
+        set_chart_timezone("UTC");
+        source::PineStrategyConfig cfg{};
+        cfg.initial_capital = 1000000.0;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1.0;
+        cfg.pyramiding = 4;
+        cfg.commission_value = 0.0;
+        cfg.slippage = 0;
+        configure_pine_strategy(cfg);
+    }
+
+    void add_session(int day, const char* entry_id = nullptr) {
+        const auto timestamp = kT0_UTC + (day - 1) * kDay_ms;
+        const int index = static_cast<int>(bars_.size());
+        bars_.push_back(make_bar(100.0, timestamp));
+        if (!entry_id) return;
+        entries_.push_back({index, entry_id});
+        bars_.push_back(make_bar(100.0, timestamp + kHour_ms));
+        bars_.push_back(make_bar(is_long_ ? 90.0 : 110.0, timestamp + 2 * kHour_ms));
+    }
+
+    void run_sessions() { run(bars_.data(), static_cast<int>(bars_.size())); }
+
+    void on_source_bar(const Bar&) override {
+        set_pine_risk_max_cons_loss_days(2);
+        const int index = pine_bar_index();
+        for (const auto& entry : entries_) {
+            if (index == entry.index) strategy_entry(entry.id, is_long_);
+            if (index == entry.index + 1) strategy_close(entry.id);
+        }
+    }
+
+private:
+    struct Entry {
+        int index;
+        const char* id;
+    };
+
+    bool is_long_;
+    std::vector<Bar> bars_;
+    std::vector<Entry> entries_;
+};
+
+void test_pine_max_cons_loss_days_empty_sessions_reset_streak() {
+    for (bool is_long : {true, false}) {
+        LossSessionStrat s(is_long);
+        s.add_session(1, "D1");
+        s.add_session(2);
+        s.add_session(3, "D3");
+        s.add_session(4);
+        s.add_session(5, "D5");
+        s.add_session(6);
+        s.add_session(7, "D7");
+        s.add_session(8, "D8");
+        s.add_session(9, "D9");
+        s.run_sessions();
+
+        CHECK(s.last_error().empty());
+        CHECK(s.trade_count() == 5);
+        if (s.trade_count() == 5) {
+            const char* const ids[] = {"D1", "D3", "D5", "D7", "D8"};
+            for (int i = 0; i < 5; ++i) {
+                const Trade trade = s.row(i);
+                CHECK(trade.entry_id == ids[i]);
+                CHECK(trade.is_long == is_long);
+                CHECK(trade.pnl < 0.0);
+            }
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
+void test_pine_max_cons_loss_days_missing_days_keep_streak() {
+    for (bool is_long : {true, false}) {
+        LossSessionStrat s(is_long);
+        s.add_session(1, "D1");
+        s.add_session(4, "D4");
+        s.add_session(5, "D5");
+        s.run_sessions();
+
+        CHECK(s.last_error().empty());
+        CHECK(s.trade_count() == 2);
+        if (s.trade_count() == 2) {
+            const char* const ids[] = {"D1", "D4"};
+            for (int i = 0; i < 2; ++i) {
+                const Trade trade = s.row(i);
+                CHECK(trade.entry_id == ids[i]);
+                CHECK(trade.is_long == is_long);
+                CHECK(trade.pnl < 0.0);
+            }
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
+class RiskBoundaryStrat final : public RiskHost {
+public:
+    RiskBoundaryStrat(bool is_long, const char* session, const char* chart_timezone,
+                      bool process_orders_on_close = true,
+                      double commission_per_order = 0.0,
+                      const char* exchange_timezone = "America/New_York")
+        : is_long_(is_long) {
+        source::PineStrategyConfig cfg{};
+        cfg.process_orders_on_close = process_orders_on_close;
+        if (commission_per_order != 0.0) {
+            cfg.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+            cfg.commission_value = commission_per_order;
+        }
+        configure_pine_strategy(cfg);
+        set_margin_call_enabled(false);
+        set_syminfo_session(session);
+        set_syminfo_timezone(exchange_timezone);
+        set_chart_timezone(chart_timezone);
+    }
+
+    void on_source_bar(const Bar&) override {
+        const int index = pine_bar_index();
+        if (index == observe_at) position_after_attempt = position();
+        for (const auto& entry : entries) {
+            if (index == entry.open_at) strategy_entry(entry.id, is_long_);
+            if (index == entry.close_at) strategy_close(entry.id);
+        }
+    }
+
+    struct Entry {
+        int open_at;
+        int close_at;
+        const char* id;
+    };
+    std::vector<Entry> entries;
+    int observe_at = -1;
+    double position_after_attempt = kNaN;
+
+private:
+    bool is_long_;
+};
+
+Bar flat_risk_bar(std::int64_t hour, double price) {
+    return bar(kT0_UTC + hour * kHour_ms, price, price, price, price);
+}
+
+bool has_two_boundary_trades(const RiskBoundaryStrat& s) {
+    const int count = s.trade_count();
+    CHECK(count == 2);
+    if (count == 2) return true;
+    std::printf("NOT COMPARED: expected 2 closed trades, got %d\n", count);
+    return false;
+}
+
+void check_intraday_loss_boundary(const char* session, const char* chart_timezone,
+                                  int start_hour, int blocked_hour, int next_hour) {
+    for (bool is_long : {true, false}) {
+        const Bar bars[] = {
+            flat_risk_bar(start_hour, 100.0),
+            flat_risk_bar(start_hour + 1, is_long ? 90.0 : 110.0),
+            flat_risk_bar(blocked_hour, 100.0),
+            flat_risk_bar(blocked_hour + 1, 100.0),
+            flat_risk_bar(next_hour, 100.0),
+            flat_risk_bar(next_hour + 1, is_long ? 102.0 : 98.0),
+        };
+        RiskBoundaryStrat s(is_long, session, chart_timezone);
+        s.set_pine_risk_max_intraday_loss(5.0, false);
+        s.entries = {{0, -1, "first"}, {2, 3, "blocked"}, {4, 5, "next"}};
+        s.observe_at = 3;
+        s.run(bars, 6, "60", "60");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position_after_attempt, 0.0));
+        if (has_two_boundary_trades(s)) {
+            const Trade first = s.row(0);
+            CHECK(first.entry_id == "first");
+            CHECK(first.is_long == is_long);
+            CHECK(first.pnl < 0.0);
+            CHECK(first.exit_comment == "Close Position (Max intraday Loss)");
+            CHECK(first.exit_time == bars[1].timestamp);
+            const Trade next = s.row(1);
+            CHECK(next.entry_id == "next");
+            CHECK(next.is_long == is_long);
+            CHECK(next.pnl > 0.0);
+            CHECK(next.entry_time == bars[4].timestamp);
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
+void test_intraday_loss_block_follows_timed_session() {
+    std::printf("test_intraday_loss_block_follows_timed_session\n");
+    // Hours from March 31 UTC. The loss at 23:00 and the April 1 01:00
+    // attempt share a session; April 1 22:00 is after the 17:00 New York roll.
+    check_intraday_loss_boundary("1700-1700", "UTC", 22, 25, 46);
+}
+
+void test_intraday_loss_capped_entry_follows_timed_session() {
+    std::printf("test_intraday_loss_capped_entry_follows_timed_session\n");
+    // setup corrected (the first version let the cap close first, scenario B);
+    // now the script's own exit crosses the cap, as measured
+    constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
+    for (bool is_long : {true, false}) {
+        const Bar bars[] = {
+            flat_risk_bar(21, 100.0),
+            flat_risk_bar(22, 100.0),
+            flat_risk_bar(23, 100.0),
+            flat_risk_bar(25, 100.0),  // Past UTC midnight, still in the same session.
+            bar(kT0_UTC + 26 * kHour_ms, 100.0, 101.0, 99.0, 100.0),  // a range after the fill
+            flat_risk_bar(46, 100.0),  // After the 17:00 New York session roll.
+            flat_risk_bar(47, 100.0),
+            flat_risk_bar(48, is_long ? 110.0 : 90.0),
+        };
+        RiskBoundaryStrat s(is_long, "1700-1700", "UTC", false, 3.0);
+        s.set_pine_risk_max_intraday_loss(5.0, false);
+        s.entries = {{0, 1, "first"}, {3, 4, "capped"}, {5, 6, "next"}};
+        s.run(bars, 8, "60", "60");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position(), 0.0));
+        const int count = s.trade_count();
+        CHECK(count == 3);
+        if (count != 3) {
+            std::printf("NOT COMPARED: expected 3 closed trades, got %d\n", count);
+            continue;
+        }
+
+        const Trade first = s.row(0);
+        CHECK(first.entry_id == "first");
+        CHECK(first.pnl < 0.0);
+        CHECK(first.exit_comment.empty());  // the script's own close
+        CHECK(first.exit_time == bars[2].timestamp);
+        const Trade capped = s.row(1);
+        CHECK(capped.entry_id == "capped");
+        CHECK(capped.entry_time == bars[4].timestamp);
+        CHECK(capped.exit_time == bars[4].timestamp);
+        CHECK(capped.exit_comment == loss_comment);
+        const Trade next = s.row(2);
+        CHECK(next.entry_id == "next");
+        CHECK(next.pnl > 0.0);
+        CHECK(next.entry_time == bars[6].timestamp);
+    }
+}
+
+void test_pine_max_cons_loss_days_counts_adjacent_timed_sessions() {
+    std::printf("test_pine_max_cons_loss_days_counts_adjacent_timed_sessions\n");
+    for (bool is_long : {true, false}) {
+        const double adverse = is_long ? 90.0 : 110.0;
+        const Bar bars[] = {
+            flat_risk_bar(22, 100.0),  // March 31: enter in session A.
+            flat_risk_bar(23, adverse),
+            flat_risk_bar(24, 100.0),  // April 1: no trade closes on this date.
+            flat_risk_bar(45, 100.0),  // Session B starts at 21:00 UTC.
+            flat_risk_bar(48, 100.0),  // April 2: still session B.
+            flat_risk_bar(49, 100.0),
+            flat_risk_bar(50, adverse),
+            flat_risk_bar(73, 100.0),  // Session C, after the April 3 UTC rollover.
+            flat_risk_bar(74, adverse),
+        };
+        RiskBoundaryStrat s(is_long, "1700-1700", "UTC");
+        s.set_pine_risk_max_cons_loss_days(2);
+        s.entries = {{0, 1, "A"}, {5, 6, "B"}, {7, 8, "C"}};
+        s.observe_at = 8;
+        s.run(bars, 9, "60", "60");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position_after_attempt, 0.0));
+        if (has_two_boundary_trades(s)) {
+            const char* const ids[] = {"A", "B"};
+            for (int i = 0; i < 2; ++i) {
+                const Trade trade = s.row(i);
+                CHECK(trade.entry_id == ids[i]);
+                CHECK(trade.is_long == is_long);
+                CHECK(trade.pnl < 0.0);
+            }
+            CHECK(s.row(0).exit_time == bars[1].timestamp);
+            CHECK(s.row(1).exit_time == bars[6].timestamp);
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
+// expectation corrected (was the chart's midnight, now the exchange's UTC day),
+// because TradingView measured a 24x7 market's cap day in UTC
+void test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session() {
+    std::printf("test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session\n");
+    constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
+    for (bool is_long : {true, false}) {
+        const Bar bars[] = {
+            flat_risk_bar(0, 100.0),
+            flat_risk_bar(1, 100.0),
+            flat_risk_bar(2, 100.0),
+            flat_risk_bar(16, 100.0),  // Midnight on the UTC+8 chart.
+            bar(kT0_UTC + 17 * kHour_ms, 100.0, 101.0, 99.0, 100.0),  // A range after the fill.
+            flat_risk_bar(24, 100.0),  // The next UTC day starts here.
+            flat_risk_bar(25, 100.0),
+            flat_risk_bar(26, is_long ? 110.0 : 90.0),
+        };
+        RiskBoundaryStrat s(is_long, "24x7", "UTC+8", false, 3.0, "UTC");
+        s.set_pine_risk_max_intraday_loss(5.0, false);
+        s.entries = {{0, 1, "first"}, {3, 4, "capped"}, {5, 6, "next"}};
+        s.run(bars, 8, "60", "60");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position(), 0.0));
+        const int count = s.trade_count();
+        CHECK(count == 3);
+        if (count != 3) {
+            std::printf("NOT COMPARED: expected 3 closed trades, got %d\n", count);
+            continue;
+        }
+
+        const Trade first = s.row(0);
+        CHECK(first.entry_id == "first");
+        CHECK(first.pnl < 0.0);
+        CHECK(first.exit_comment.empty());  // the script's own close
+        CHECK(first.exit_time == bars[2].timestamp);
+        const Trade capped = s.row(1);
+        CHECK(capped.entry_id == "capped");
+        CHECK(capped.entry_time == bars[4].timestamp);
+        CHECK(capped.exit_time == bars[4].timestamp);
+        CHECK(capped.exit_comment == loss_comment);
+        const Trade next = s.row(2);
+        CHECK(next.entry_id == "next");
+        CHECK(next.pnl > 0.0);
+        CHECK(next.entry_time == bars[6].timestamp);
+    }
+}
+
+void test_continuous_risk_day_rolls_at_new_york_midnight() {
+    constexpr const char* exchange = "America/New_York";
+    constexpr const char* chart = "Asia/Tokyo";
+    for (bool is_long : {true, false}) {
+        // Hours since March 31 00:00 UTC: April 1 starts at 15 in Tokyo,
+        // 24 in UTC and 28 in New York. The first round trip ends before all three.
+        const Bar bars[] = {
+            flat_risk_bar(12, 100.0),
+            flat_risk_bar(13, 100.0),
+            flat_risk_bar(14, 100.0),
+            flat_risk_bar(26, 100.0),
+            bar(kT0_UTC + 27 * kHour_ms, 100.0, 101.0, 99.0, 100.0),
+            flat_risk_bar(28, 100.0),
+            flat_risk_bar(29, 100.0),
+            flat_risk_bar(30, is_long ? 110.0 : 90.0),
+        };
+        const auto run = [&](RiskBoundaryStrat& s) {
+            s.entries = {{0, 1, "first"}, {3, 4, "before"}, {5, 6, "after"}};
+            s.run(bars, 8, "60", "60");
+            CHECK(s.last_error().empty());
+            CHECK(near(s.position(), 0.0));
+        };
+
+        // Two fees of 3 on the first round trip put the day past the cap of 5.
+        RiskBoundaryStrat loss(is_long, "24x7", chart, false, 3.0, exchange);
+        loss.set_pine_risk_max_intraday_loss(5.0, false);
+        run(loss);
+        const int count = loss.trade_count();
+        CHECK(count == 3);
+        if (count == 3) {
+            CHECK(loss.row(0).entry_id == "first");
+            CHECK(loss.row(0).pnl < -5.0);
+            CHECK(loss.row(0).exit_comment.empty());
+            CHECK(loss.row(0).exit_time == bars[2].timestamp);
+            const Trade capped = loss.row(1);
+            CHECK(capped.entry_id == "before");
+            CHECK(capped.entry_time == bars[4].timestamp);
+            CHECK(capped.exit_time == bars[4].timestamp);
+            CHECK(capped.exit_comment == "Close Position (Max intraday Loss)");
+            CHECK(loss.row(2).entry_id == "after");
+            CHECK(loss.row(2).entry_time == bars[6].timestamp);
+            CHECK(loss.row(2).exit_time == bars[7].timestamp);
+            CHECK(loss.row(2).pnl > 0.0);
+        } else {
+            std::printf("NOT COMPARED: expected 3 closed trades, got %d\n", count);
+        }
+
+        // The losing day settles at New York midnight: only the last entry is refused.
+        RiskBoundaryStrat streak(is_long, "24x7", chart, true, 3.0, exchange);
+        streak.set_pine_risk_max_cons_loss_days(1);
+        run(streak);
+        if (has_two_boundary_trades(streak)) {
+            CHECK(streak.row(0).entry_id == "first");
+            CHECK(streak.row(0).pnl < 0.0);
+            CHECK(streak.row(1).entry_id == "before");
+            CHECK(streak.row(1).exit_time == bars[4].timestamp);
+        }
+
+        // The first entry and its close spend both fills. Only midnight renews them.
+        RiskBoundaryStrat fills(is_long, "24x7", chart, true, 0.0, exchange);
+        fills.set_pine_risk_max_intraday_filled_orders(2);
+        run(fills);
+        if (has_two_boundary_trades(fills)) {
+            CHECK(fills.row(0).entry_id == "first");
+            CHECK(fills.row(0).exit_time == bars[1].timestamp);
+            CHECK(fills.row(1).entry_id == "after");
+            CHECK(fills.row(1).entry_time == bars[5].timestamp);
+            CHECK(fills.row(1).exit_time == bars[6].timestamp);
+        }
+    }
+}
+
 // ── 7b. #1179: max_position_size cuts an entry to the room left ──────────
 void test_pine_max_position_size_cuts_to_room_left() {
     std::printf("test_pine_max_position_size_cuts_to_room_left\n");
@@ -903,11 +1417,20 @@ int main() {
     test_intraday_loss_closes_at_path_extreme_and_rolls_over();
     test_consecutive_loss_latch_counts_one_row_per_chart_day();
     test_intraday_loss_short_close_bar();
+    test_intraday_loss_resting_close_cancels_at_flat();
     test_intraday_loss_flat_entry_bar_closes_next_open();
     test_intraday_filled_orders_cap_close_bar_and_block();
+    test_intraday_filled_orders_cap_counts_close_all_at_open();
     test_pine_max_cons_loss_days_counts_at_day_end();
     test_pine_max_cons_loss_days_positive_net_day_admits_day3();
     test_pine_max_cons_loss_days_negative_net_day_refuses_day3();
+    test_pine_max_cons_loss_days_empty_sessions_reset_streak();
+    test_pine_max_cons_loss_days_missing_days_keep_streak();
+    test_intraday_loss_block_follows_timed_session();
+    test_intraday_loss_capped_entry_follows_timed_session();
+    test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
+    test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session();
+    test_continuous_risk_day_rolls_at_new_york_midnight();
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
