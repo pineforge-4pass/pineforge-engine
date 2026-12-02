@@ -2146,7 +2146,10 @@ class RealTree(unittest.TestCase):
         # entry's own calculation belong to. It remains OPEN.
         # expectation corrected: 1675 -> 1691, because #1223 adds sixteen
         # unreviewed groups for history tick coverage, admission and reporting.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16
+        # expectation corrected: 1691 -> 1692, because U2004 adds one
+        # unreviewed group in src/source/pine_adapter.cpp: previous_day, the
+        # intraday cap's memo of its last exchange date conversion. It remains OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

@@ -358,7 +358,9 @@ ceilings:
   # expectation corrected: 1496 -> 1512, because #1223 adds sixteen groups
   # for history tick input coverage, body observations and their report.
   # U1988-U2003 have no declared fixed bound and remain OPEN.
-  unreviewed: 1512
+  # expectation corrected: 1512 -> 1513, because U2004 adds one group: the
+  # intraday cap's memo of its last exchange date conversion. It remains OPEN.
+  unreviewed: 1513
   pending-flat-memory: 179
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
@@ -2156,3 +2158,5 @@ entries:
   - {id: "U2001", file: "src/source/pine_adapter.cpp", symbol: "history_coverage_", ops: ["assign"], container: "unresolved by the index: history_coverage_ = ...", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "Stores the coverage returned for the input supplied at admission.", line: 3434}
   - {id: "U2002", file: "src/source/pine_adapter.cpp", symbol: "standalone", ops: ["grow"], container: "unresolved by the index: standalone.emplace(...)", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "Constructs one optional scheduler when there is no bound host scheduler to supply the input.", line: 3432}
   - {id: "U2003", file: "src/source/pine_scheduler_native.cpp", symbol: "observations", ops: ["grow"], container: "unresolved by the index: observations.push_back(...)", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "Appends the current point ordinal and close after a historical strategy body returns.", line: 807}
+  # The intraday cap's exchange date memo.
+  - {id: "U2004", file: "src/source/pine_adapter.cpp", symbol: "previous_day", ops: ["grow"], container: "unresolved by the index: previous_day.emplace(...)", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "Keeps the last exchange date conversion for repeated checks within one second; emplace replaces its one value.", line: 36068}
