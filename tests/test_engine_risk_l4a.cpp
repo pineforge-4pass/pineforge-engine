@@ -819,6 +819,141 @@ void test_pine_max_cons_loss_days_missing_days_keep_streak() {
     }
 }
 
+class RiskBoundaryStrat final : public RiskHost {
+public:
+    RiskBoundaryStrat(bool is_long, const char* session, const char* chart_timezone)
+        : is_long_(is_long) {
+        source::PineStrategyConfig cfg{};
+        cfg.process_orders_on_close = true;
+        configure_pine_strategy(cfg);
+        set_margin_call_enabled(false);
+        set_syminfo_session(session);
+        set_syminfo_timezone("America/New_York");
+        set_chart_timezone(chart_timezone);
+    }
+
+    void on_source_bar(const Bar&) override {
+        const int index = pine_bar_index();
+        if (index == observe_at) position_after_attempt = position();
+        for (const auto& entry : entries) {
+            if (index == entry.open_at) strategy_entry(entry.id, is_long_);
+            if (index == entry.close_at) strategy_close(entry.id);
+        }
+    }
+
+    struct Entry {
+        int open_at;
+        int close_at;
+        const char* id;
+    };
+    std::vector<Entry> entries;
+    int observe_at = -1;
+    double position_after_attempt = kNaN;
+
+private:
+    bool is_long_;
+};
+
+Bar flat_risk_bar(std::int64_t hour, double price) {
+    return bar(kT0_UTC + hour * kHour_ms, price, price, price, price);
+}
+
+bool has_two_boundary_trades(const RiskBoundaryStrat& s) {
+    const int count = s.trade_count();
+    CHECK(count == 2);
+    if (count == 2) return true;
+    std::printf("NOT COMPARED: expected 2 closed trades, got %d\n", count);
+    return false;
+}
+
+void check_intraday_loss_boundary(const char* session, const char* chart_timezone,
+                                  int start_hour, int blocked_hour, int next_hour) {
+    for (bool is_long : {true, false}) {
+        const Bar bars[] = {
+            flat_risk_bar(start_hour, 100.0),
+            flat_risk_bar(start_hour + 1, is_long ? 90.0 : 110.0),
+            flat_risk_bar(blocked_hour, 100.0),
+            flat_risk_bar(blocked_hour + 1, 100.0),
+            flat_risk_bar(next_hour, 100.0),
+            flat_risk_bar(next_hour + 1, is_long ? 102.0 : 98.0),
+        };
+        RiskBoundaryStrat s(is_long, session, chart_timezone);
+        s.set_pine_risk_max_intraday_loss(5.0, false);
+        s.entries = {{0, -1, "first"}, {2, 3, "blocked"}, {4, 5, "next"}};
+        s.observe_at = 3;
+        s.run(bars, 6, "60", "60");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position_after_attempt, 0.0));
+        if (has_two_boundary_trades(s)) {
+            const Trade first = s.row(0);
+            CHECK(first.entry_id == "first");
+            CHECK(first.is_long == is_long);
+            CHECK(first.pnl < 0.0);
+            CHECK(first.exit_comment == "Close Position (Max intraday Loss)");
+            CHECK(first.exit_time == bars[1].timestamp);
+            const Trade next = s.row(1);
+            CHECK(next.entry_id == "next");
+            CHECK(next.is_long == is_long);
+            CHECK(next.pnl > 0.0);
+            CHECK(next.entry_time == bars[4].timestamp);
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
+void test_intraday_loss_block_follows_timed_session() {
+    std::printf("test_intraday_loss_block_follows_timed_session\n");
+    // Hours from March 31 UTC. The loss at 23:00 and the April 1 01:00
+    // attempt share a session; April 1 22:00 is after the 17:00 New York roll.
+    check_intraday_loss_boundary("1700-1700", "UTC", 22, 25, 46);
+}
+
+void test_pine_max_cons_loss_days_counts_adjacent_timed_sessions() {
+    std::printf("test_pine_max_cons_loss_days_counts_adjacent_timed_sessions\n");
+    for (bool is_long : {true, false}) {
+        const double adverse = is_long ? 90.0 : 110.0;
+        const Bar bars[] = {
+            flat_risk_bar(22, 100.0),  // March 31: enter in session A.
+            flat_risk_bar(23, adverse),
+            flat_risk_bar(24, 100.0),  // April 1: no trade closes on this date.
+            flat_risk_bar(45, 100.0),  // Session B starts at 21:00 UTC.
+            flat_risk_bar(48, 100.0),  // April 2: still session B.
+            flat_risk_bar(49, 100.0),
+            flat_risk_bar(50, adverse),
+            flat_risk_bar(73, 100.0),  // Session C, after the April 3 UTC rollover.
+            flat_risk_bar(74, adverse),
+        };
+        RiskBoundaryStrat s(is_long, "1700-1700", "UTC");
+        s.set_pine_risk_max_cons_loss_days(2);
+        s.entries = {{0, 1, "A"}, {5, 6, "B"}, {7, 8, "C"}};
+        s.observe_at = 8;
+        s.run(bars, 9, "60", "60");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position_after_attempt, 0.0));
+        if (has_two_boundary_trades(s)) {
+            const char* const ids[] = {"A", "B"};
+            for (int i = 0; i < 2; ++i) {
+                const Trade trade = s.row(i);
+                CHECK(trade.entry_id == ids[i]);
+                CHECK(trade.is_long == is_long);
+                CHECK(trade.pnl < 0.0);
+            }
+            CHECK(s.row(0).exit_time == bars[1].timestamp);
+            CHECK(s.row(1).exit_time == bars[6].timestamp);
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
+void test_intraday_loss_block_follows_chart_day_for_continuous_session() {
+    std::printf("test_intraday_loss_block_follows_chart_day_for_continuous_session\n");
+    // The 14:00 UTC attempt is still on the loss day in UTC+8.
+    // The 16:00 UTC entry is at midnight on that chart.
+    check_intraday_loss_boundary("24x7", "UTC+8", 12, 14, 16);
+}
+
 // ── 7b. #1179: max_position_size cuts an entry to the room left ──────────
 void test_pine_max_position_size_cuts_to_room_left() {
     std::printf("test_pine_max_position_size_cuts_to_room_left\n");
@@ -1008,6 +1143,9 @@ int main() {
     test_pine_max_cons_loss_days_negative_net_day_refuses_day3();
     test_pine_max_cons_loss_days_empty_sessions_reset_streak();
     test_pine_max_cons_loss_days_missing_days_keep_streak();
+    test_intraday_loss_block_follows_timed_session();
+    test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
+    test_intraday_loss_block_follows_chart_day_for_continuous_session();
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
