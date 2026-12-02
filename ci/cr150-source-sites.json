@@ -9292,6 +9292,59 @@
   },
   {
    "file": "include/pineforge/source/magnifier_intrabars.hpp",
+   "symbol": "session",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct HistoryTickCoverage #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/magnifier_intrabars.hpp",
+   "symbol": "path_kind",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct HistoryTickCoverage #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/magnifier_intrabars.hpp",
+   "symbol": "observations",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct HistoryTickCoverage #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Observation >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/magnifier_intrabars.hpp",
+   "symbol": "history_tick_window",
+   "scope": [
+    "namespace pineforge :: source #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < HistoryTickCoverage >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/magnifier_intrabars.hpp",
+   "symbol": "history_tick_coverage_json",
+   "scope": [
+    "namespace pineforge :: source #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/magnifier_intrabars.hpp",
    "symbol": "tradingview_magnifier_bars",
    "scope": [
     "namespace pineforge :: source #1"
@@ -11053,6 +11106,17 @@
    "cls": "assign",
    "spelling": "from_entry = . . .",
    "ordinal": 2
+  },
+  {
+   "file": "include/pineforge/source/pine_adapter.hpp",
+   "symbol": "history_coverage_",
+   "scope": [
+    "namespace pineforge :: source #2",
+    "class PineExecutionAdapter #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < HistoryTickCoverage >",
+   "ordinal": 1
   },
   {
    "file": "include/pineforge/source/pine_adapter.hpp",
@@ -31660,12 +31724,407 @@
   },
   {
    "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "clock_name",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1",
+    "std :: string clock_name ( std :: int64_t ms ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1",
+    "std :: string clock_name ( std :: int64_t ms ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
    "symbol": "tradingview_intrabar_timeframe",
    "scope": [
     "namespace pineforge :: source #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "history_tick_window",
+   "scope": [
+    "namespace pineforge :: source #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < HistoryTickCoverage >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: vector < HistoryTickCoverage > history_tick_window ( const Bar * input , int n , const std :: string & input_tf , const std :: string & script_tf , const std :: string & session , const std :: string & timezone , bool magnified ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < HistoryTickCoverage >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: vector < HistoryTickCoverage > history_tick_window ( const Bar * input , int n , const std :: string & input_tf , const std :: string & script_tf , const std :: string & session , const std :: string & timezone , bool magnified ) #1",
+    "while ( first ! = input + n ) #1",
+    "if ( ! b || b -> last_traded_close_ms < = first -> timestamp || b -> next_period_open_ms < = first -> timestamp ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: vector < HistoryTickCoverage > history_tick_window ( const Bar * input , int n , const std :: string & input_tf , const std :: string & script_tf , const std :: string & session , const std :: string & timezone , bool magnified ) #1",
+    "while ( first ! = input + n ) #1",
+    "if ( calendar -> all_day ( ) && ! result . empty ( ) && result . back ( ) . chart_end_ms < begin ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: vector < HistoryTickCoverage > history_tick_window ( const Bar * input , int n , const std :: string & input_tf , const std :: string & script_tf , const std :: string & session , const std :: string & timezone , bool magnified ) #1",
+    "while ( first ! = input + n ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "history_tick_coverage_json",
+   "scope": [
+    "namespace pineforge :: source #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto integer = [ & ] ( const char * name , std :: optional < std :: int64_t > value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto integer = [ & ] ( const char * name , std :: optional < std :: int64_t > value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto integer = [ & ] ( const char * name , std :: optional < std :: int64_t > value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 3
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto integer = [ & ] ( const char * name , std :: optional < std :: int64_t > value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 4
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto integer = [ & ] ( const char * name , std :: optional < std :: int64_t > value ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto integer = [ & ] ( const char * name , std :: optional < std :: int64_t > value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 5
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto word = [ & ] ( const char * name , const std :: string & value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto word = [ & ] ( const char * name , const std :: string & value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto word = [ & ] ( const char * name , const std :: string & value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 3
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "const auto word = [ & ] ( const char * name , const std :: string & value ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 4
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 3
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "for ( const auto & p : r . observations ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "for ( const auto & p : r . observations ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "for ( const auto & p : r . observations ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 3
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "for ( const auto & p : r . observations ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "for ( const auto & p : r . observations ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 4
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "for ( const auto & p : r . observations ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 5
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1",
+    "for ( const auto & p : r . observations ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 6
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1",
+    "for ( const auto & r : rows ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
+   "ordinal": 4
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "out",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: string history_tick_coverage_json ( const std :: vector < HistoryTickCoverage > & rows ) #1"
+   ],
+   "cls": "append",
+   "spelling": "out + = . . .",
    "ordinal": 1
   },
   {
@@ -33251,6 +33710,98 @@
    ],
    "cls": "assign",
    "spelling": "pending = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "standalone",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "if ( config . calc_on_every_history_tick ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "standalone . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "history_coverage_",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "if ( config . calc_on_every_history_tick ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "history_coverage_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "facts",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "if ( config . calc_on_every_history_tick ) #1",
+    "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "RunFailureArgs",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "facts",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "if ( config . calc_on_every_history_tick ) #1",
+    "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1",
+    "if ( at ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "facts . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "facts",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "if ( config . calc_on_every_history_tick ) #1",
+    "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1",
+    "if ( at ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "facts . emplace_back ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "facts",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "if ( config . calc_on_every_history_tick ) #1",
+    "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1",
+    "if ( at ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "facts . emplace_back ( . . . )",
+   "ordinal": 3
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "facts",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "if ( config . calc_on_every_history_tick ) #1",
+    "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "facts . emplace_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -46164,6 +46715,17 @@
    ],
    "cls": "subscript",
    "spelling": "pos_view_frozen_entry_qty_ [ . . . ]",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_scheduler_native.cpp",
+   "symbol": "observations",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void PineScheduler :: history_body ( const Bar & working , const NativeDecisionContext & context , bool terminal , PineStrategyHost & host ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "observations . push_back ( . . . )",
    "ordinal": 1
   },
   {
