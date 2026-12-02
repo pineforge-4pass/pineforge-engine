@@ -236,8 +236,8 @@
       "baseAssertions": 56,
       "reason": "protected risk-latch reads are rewritten to public trade and position outcomes",
       "twin": "test_engine_risk_l4a.cpp",
-      "twinAssertionSha256": "794e299f7630a61090f6e60f13f13daa7f1da0c1651d380719e6dfb61cf98c4d",
-      "twinAssertions": 148
+      "twinAssertionSha256": "2100d128b1afcb9dbc197c07ee947b697851f55d552badd9425a4aa26ab5dac8",
+      "twinAssertions": 254
     },
     "test_entry_bar_margin_path": {
       "baseAssertions": 53,

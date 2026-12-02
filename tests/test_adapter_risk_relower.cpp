@@ -276,10 +276,10 @@ Tape fill_cap_tape() {
 }
 
 // MG14. The risk day. The same two fills, on a chart whose timezone is New
-// York while the symbol's is UTC: TradingView's cap keys its day on the
-// CHART day (04:00 UTC is midnight in New York, so bar 4 is a new day and
-// the entry there fills); the kernel keys on the spec timezone's civil date
-// and refuses until bar 24.
+// York while the symbol's is UTC: the adapter's cap keys its day on the
+// exchange's day, so bar 4 (04:00 UTC, midnight in New York) is still the
+// UTC day and its entry is refused; the kernel keys on the spec timezone's
+// civil date and refuses it too, until bar 24.
 class FillCapChartDay final : public Probe {
 public:
     FillCapChartDay() {

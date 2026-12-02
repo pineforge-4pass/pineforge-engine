@@ -1163,6 +1163,78 @@ void test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session() {
     }
 }
 
+void test_continuous_risk_day_rolls_at_new_york_midnight() {
+    constexpr const char* exchange = "America/New_York";
+    constexpr const char* chart = "Asia/Tokyo";
+    for (bool is_long : {true, false}) {
+        // Hours since March 31 00:00 UTC: April 1 starts at 15 in Tokyo,
+        // 24 in UTC and 28 in New York. The first round trip ends before all three.
+        const Bar bars[] = {
+            flat_risk_bar(12, 100.0),
+            flat_risk_bar(13, 100.0),
+            flat_risk_bar(14, 100.0),
+            flat_risk_bar(26, 100.0),
+            bar(kT0_UTC + 27 * kHour_ms, 100.0, 101.0, 99.0, 100.0),
+            flat_risk_bar(28, 100.0),
+            flat_risk_bar(29, 100.0),
+            flat_risk_bar(30, is_long ? 110.0 : 90.0),
+        };
+        const auto run = [&](RiskBoundaryStrat& s) {
+            s.entries = {{0, 1, "first"}, {3, 4, "before"}, {5, 6, "after"}};
+            s.run(bars, 8, "60", "60");
+            CHECK(s.last_error().empty());
+            CHECK(near(s.position(), 0.0));
+        };
+
+        // Two fees of 3 on the first round trip put the day past the cap of 5.
+        RiskBoundaryStrat loss(is_long, "24x7", chart, false, 3.0, exchange);
+        loss.set_pine_risk_max_intraday_loss(5.0, false);
+        run(loss);
+        const int count = loss.trade_count();
+        CHECK(count == 3);
+        if (count == 3) {
+            CHECK(loss.row(0).entry_id == "first");
+            CHECK(loss.row(0).pnl < -5.0);
+            CHECK(loss.row(0).exit_comment.empty());
+            CHECK(loss.row(0).exit_time == bars[2].timestamp);
+            const Trade capped = loss.row(1);
+            CHECK(capped.entry_id == "before");
+            CHECK(capped.entry_time == bars[4].timestamp);
+            CHECK(capped.exit_time == bars[4].timestamp);
+            CHECK(capped.exit_comment == "Close Position (Max intraday Loss)");
+            CHECK(loss.row(2).entry_id == "after");
+            CHECK(loss.row(2).entry_time == bars[6].timestamp);
+            CHECK(loss.row(2).exit_time == bars[7].timestamp);
+            CHECK(loss.row(2).pnl > 0.0);
+        } else {
+            std::printf("NOT COMPARED: expected 3 closed trades, got %d\n", count);
+        }
+
+        // The losing day settles at New York midnight: only the last entry is refused.
+        RiskBoundaryStrat streak(is_long, "24x7", chart, true, 3.0, exchange);
+        streak.set_pine_risk_max_cons_loss_days(1);
+        run(streak);
+        if (has_two_boundary_trades(streak)) {
+            CHECK(streak.row(0).entry_id == "first");
+            CHECK(streak.row(0).pnl < 0.0);
+            CHECK(streak.row(1).entry_id == "before");
+            CHECK(streak.row(1).exit_time == bars[4].timestamp);
+        }
+
+        // The first entry and its close spend both fills. Only midnight renews them.
+        RiskBoundaryStrat fills(is_long, "24x7", chart, true, 0.0, exchange);
+        fills.set_pine_risk_max_intraday_filled_orders(2);
+        run(fills);
+        if (has_two_boundary_trades(fills)) {
+            CHECK(fills.row(0).entry_id == "first");
+            CHECK(fills.row(0).exit_time == bars[1].timestamp);
+            CHECK(fills.row(1).entry_id == "after");
+            CHECK(fills.row(1).entry_time == bars[5].timestamp);
+            CHECK(fills.row(1).exit_time == bars[6].timestamp);
+        }
+    }
+}
+
 // ── 7b. #1179: max_position_size cuts an entry to the room left ──────────
 void test_pine_max_position_size_cuts_to_room_left() {
     std::printf("test_pine_max_position_size_cuts_to_room_left\n");
@@ -1358,6 +1430,7 @@ int main() {
     test_intraday_loss_capped_entry_follows_timed_session();
     test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
     test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session();
+    test_continuous_risk_day_rolls_at_new_york_midnight();
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
