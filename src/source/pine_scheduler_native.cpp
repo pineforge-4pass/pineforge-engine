@@ -797,13 +797,13 @@ void PineScheduler::history_body(const Bar& working, const NativeDecisionContext
     if (terminal) host.scheduler_finish_native_fixed_security(working);
     if (first) host.scheduler_update_session_state();
     host.adapter_.begin_history_evaluation(context.coordinate.ordinal);
-    try {
+    {
+        struct EndHistoryEvaluation {
+            PineExecutionAdapter& adapter;
+            ~EndHistoryEvaluation() { adapter.end_history_evaluation(); }
+        } end{host.adapter_};
         host.scheduler_publish_source_bar(working, first, first);
-    } catch (...) {
-        host.adapter_.end_history_evaluation();
-        throw;
     }
-    host.adapter_.end_history_evaluation();
     coverage.observations.push_back({history_point_ordinal_, working.close});
     coverage.bodies = ++history_bodies_;
     BrokerStateHashSink fold;
