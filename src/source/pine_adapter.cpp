@@ -21119,7 +21119,7 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
 }
 
 namespace {
-
+bool utc_day_zone(const std::string& tz) { return tz.empty() || tz == "UTC" || tz == "Etc/UTC"; }
 constexpr std::int64_t kChartDayCivilSpan = std::int64_t{1} << 40;
 
 // chart_day_key on a UTC chart for a second `secs` inside the arithmetic's
@@ -21173,7 +21173,7 @@ constexpr std::int64_t kChartDayCivilSpan = std::int64_t{1} << 40;
 std::int64_t PineExecutionAdapter::chart_day_key(std::int64_t timestamp_ms) const {
     const std::time_t seconds = static_cast<std::time_t>(timestamp_ms / 1000);
     const std::string& timezone = staged_.chart_timezone;
-    const bool utc_chart = timezone.empty() || timezone == "UTC" || timezone == "Etc/UTC";
+    const bool utc_chart = utc_day_zone(timezone);
     if (utc_chart) {
         // gmtime_r's day and month without the libc call every bar paid:
         // civil arithmetic on the floor day, exact for every second within
@@ -21195,11 +21195,11 @@ std::int64_t PineExecutionAdapter::chart_day_key(std::int64_t timestamp_ms) cons
 
 compat::pine::CapClock PineExecutionAdapter::cap_clock(
         const NativeDecisionContext& context) const {
-    const std::int64_t key = chart_day_key(context.sub_bar_open_ms);
+    const auto& tz = staged_.syminfo.timezone;
     return {context.sub_bar_open_ms,
             staged_.syminfo.session.empty() ? "24x7" : staged_.syminfo.session,
-            staged_.syminfo.timezone.empty() ? "UTC" : staged_.syminfo.timezone,
-            static_cast<int>(key / 100), static_cast<int>(key % 100)};
+            tz.empty() ? "UTC" : tz, 0, 0, utc_day_zone(tz) && utc_day_zone(staged_.chart_timezone)
+                ? std::optional{chart_day_key(context.sub_bar_open_ms)} : std::nullopt};
 }
 
 compat::pine::Calculation PineExecutionAdapter::cap_calculation(
@@ -35774,3 +35774,16 @@ bool PineExecutionAdapter::cap_first_bar_adverse(
 }
 
 } // namespace pineforge::source
+
+namespace pineforge::compat::pine {
+
+std::int64_t IntradayCap::exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone) {
+    const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
+    const bool utc = source::utc_day_zone(timezone);
+    const auto secs = static_cast<std::int64_t>(seconds);
+    if (utc && secs > -source::kChartDayCivilSpan && secs < source::kChartDayCivilSpan)
+        return source::civil_chart_day_key(nullptr, secs);
+    return source::libc_chart_day_key(timezone, utc, seconds);
+}
+
+} // namespace pineforge::compat::pine
