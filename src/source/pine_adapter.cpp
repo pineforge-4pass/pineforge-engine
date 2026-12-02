@@ -8711,10 +8711,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         if (!priced && current != 0.0 && ((current > 0.0) == is_long)
             && !config_.process_orders_on_close && !config_.calc_on_order_fills
             && has_live_family(PineOrderFamily::Close)) {
-            for (const auto& handle : live_handles_) {
-                const auto found = placement_.find(handle.incarnation);
-                if (found == placement_.end()) continue;
-                const auto& row = found->second;
+            const auto note_opposite_market_entry = [&](const PlacementSnapshot& row) {
                 if (row.family == PineOrderFamily::Entry && row.opening
                     && row.is_long != is_long && row.placement_script_open_ms == script_bar
                     && row.placement_cycle == current_position_cycle_
@@ -8723,6 +8720,15 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                     last_opposite_market_ordinal =
                         std::max(last_opposite_market_ordinal, row.command_ordinal);
                 }
+            };
+            for (const auto& handle : live_handles_) {
+                const auto found = placement_.find(handle.incarnation);
+                if (found == placement_.end()) continue;
+                note_opposite_market_entry(found->second);
+            }
+            for (const auto& entry : pending_entries_) {
+                if (entry.snapshot.paired_reversal_parent.incarnation != 0)
+                    note_opposite_market_entry(entry.snapshot);
             }
         }
         for (auto it = live_handles_.rbegin(); it != live_handles_.rend(); ++it) {
