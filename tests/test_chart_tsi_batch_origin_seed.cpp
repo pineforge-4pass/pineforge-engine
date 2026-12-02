@@ -283,6 +283,91 @@ std::vector<Bar> swing_feed(int count) {
     return bars;
 }
 
+struct ChartSample {
+    std::int64_t open_ms;
+    double ema;
+    double tsi;
+};
+
+class ChartWarmupStrategy final : public source::PineStrategyHost {
+public:
+    explicit ChartWarmupStrategy(std::int64_t range_start_ms)
+        : range_start_ms_(range_start_ms) {}
+
+    void on_source_bar(const Bar& bar) override {
+        const double ema = ema_.compute(bar.close);
+        const double tsi = tsi_.compute(bar.close);
+        if (bar.timestamp >= range_start_ms_)
+            samples.push_back({bar.timestamp, ema, tsi});
+    }
+
+    std::vector<ChartSample> samples;
+
+private:
+    std::int64_t range_start_ms_;
+    source::PineEma ema_{9};
+    source::PineTsi tsi_{13, 25};
+};
+
+bool check_chart_samples(const ChartWarmupStrategy& strategy, const std::vector<Bar>& bars,
+                         std::size_t first) {
+    if (!strategy.last_error().empty()) {
+        std::printf("NOT COMPARED [%s] run error: observed %s, expected no error\n",
+                    row.c_str(), strategy.last_error().c_str());
+        ++failures;
+        return false;
+    }
+    const std::size_t expected_count = bars.size() - first;
+    if (strategy.samples.size() != expected_count) {
+        std::printf("NOT COMPARED [%s] range bar count: observed %zu, expected %zu\n",
+                    row.c_str(), strategy.samples.size(), expected_count);
+        ++failures;
+        return false;
+    }
+    for (std::size_t i = 0; i < expected_count; ++i) {
+        const auto observed = strategy.samples[i].open_ms;
+        const auto expected = bars[first + i].timestamp;
+        if (observed == expected) continue;
+        std::printf("NOT COMPARED [%s] range bar %zu open: observed %lld, expected %lld\n",
+                    row.c_str(), i, static_cast<long long>(observed),
+                    static_cast<long long>(expected));
+        ++failures;
+        return false;
+    }
+    return true;
+}
+
+void chart_warmup_row(const char* name, std::size_t first) {
+    row = name;
+    const int before = failures;
+    const auto bars = swing_feed(40);
+    const auto range_start_ms = bars[first].timestamp;
+    ChartWarmupStrategy strategy(range_start_ms);
+    if (first == 0)
+        strategy.set_syminfo_metadata("series_origin_ms", static_cast<double>(range_start_ms));
+    else
+        strategy.set_trade_start_time(range_start_ms);
+    strategy.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (check_chart_samples(strategy, bars, first)) {
+        const auto& samples = strategy.samples;
+        if (first == 0) {
+            for (std::size_t i = 0; i < 8; ++i)
+                expect(std::isnan(samples[i].ema), "ta.ema is na at index " + std::to_string(i));
+            double sum = 0.0;
+            for (std::size_t i = 0; i < 9; ++i) sum += bars[i].close;
+            expect(samples[8].ema == sum / 9.0, "ta.ema at index 8 is the mean of nine closes");
+
+            for (std::size_t i = 0; i < 37; ++i)
+                expect(std::isnan(samples[i].tsi), "ta.tsi is na at index " + std::to_string(i));
+            expect(std::isfinite(samples[37].tsi), "ta.tsi has its first value at index 37");
+        } else {
+            expect(std::isfinite(samples.front().ema), "ta.ema has a value at range start");
+            expect(std::isfinite(samples.front().tsi), "ta.tsi has a value at range start");
+        }
+    }
+    finish_row(before);
+}
+
 // The metadata of a row, with series_origin_ms set to the feed's first bar.
 Metadata applied_to(const Metadata& metadata, const std::vector<Bar>& bars) {
     Metadata applied;
@@ -351,6 +436,9 @@ int main() {
             /*sma_seed=*/false);
     tsi_row("ta.tsi 3/5, declared origin, then chart_ema_na_warmup=0 on purpose",
             {{"series_origin_ms", 0.0}, {"chart_ema_na_warmup", 0.0}}, /*sma_seed=*/false);
+
+    chart_warmup_row("declared start: first ta.ema and ta.tsi values", 0);
+    chart_warmup_row("earlier bars: ta.ema and ta.tsi have values at range start", 38);
 
     std::printf("chart ta.tsi batch origin seed: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
