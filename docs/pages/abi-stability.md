@@ -494,7 +494,7 @@ order type; the source extension hashes adapter and scheduler state instead
 (under `pineforge-source-adapter/v3`, advanced to v4). <!-- verified HEAD -->
 Native request/core/event values are `native_order_v8`, the private
 consumer identity is
-`native-consumer/v9`, driver types are `native_driver_v5`, and run specs are
+`native-consumer/v10`, driver types are `native_driver_v5`, and run specs are
 `native_run_spec_v3` (the higher-timeframe update adds `NativeRunSpec::subscriptions`, folded into
 the continuation hash only when it is non-empty; the margin update adds
 `NativeRunSpec::margin`, folded only when it is set; the calculation update adds `calculation`,
@@ -556,6 +556,13 @@ nested `InstanceBinding` gains two `LimitPenetrationPolicy` members, and
 `FixedGridLeads` gains `window_grid`. The stamp rises for these declarations
 although no measured size or offset moves: the pins for 12 differ from those
 for 11 only in their stamp row.
+
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 13 for exact waypoint execution in
+#1223. `NativeRunSpec` gains `exact_waypoint_execution`, so the consumer's
+`state_` grows from 1200 to 1208 bytes and `NativeExecutionConsumer` from
+11856 to 11864; `running_spec_`, `consumed_high_water_`, `rows_current_` and
+the three `selected_epoch_` members move by 8 bytes. No `BacktestEngine`
+size or offset moves.
 
 | Matrix role | Internal identity |
 | --- | --- |
@@ -682,7 +689,7 @@ its own matching runtime; this check does not turn it into a module of the curre
 The current integrated representation uses generic broker fingerprint domain
 `pineforge-broker-state/v19` and stream fingerprint version 19; the source
 extension begins with `pineforge-source-adapter/v4`. Native consumer identity
-is `native-consumer/v9`, driver values own `native_driver_v5`, and run specs own
+is `native-consumer/v10`, driver values own `native_driver_v5`, and run specs own
 `native_run_spec_v3`. The timezone-content identity change bumped the consumer identity v7 -> v8: the
 continuation digest's *recipe* changed, because the timezone identity entered
 it as `TimezoneIdentityDescriptor::resource_digest` — an FNV-1a over the zone

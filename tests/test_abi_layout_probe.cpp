@@ -171,12 +171,14 @@ int main() {
         // the size is unchanged, the bools after it move by one byte.
         using Snap = pineforge::source::PlacementSnapshot;
         const Snap snap{};
-        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2040);
+        // expectation corrected: sizeof 2040 -> 2048 and projection_opposite_market_predecessor 529 -> 531, because
+        // #1223's history-tick state adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
+        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2048);
         pins_hold &= pin("PlacementSnapshot::projection_after_close", member_offset(snap, &Snap::projection_after_close), 524);
         pins_hold &= pin("PlacementSnapshot::pooc_old_exit_cancel_flip", member_offset(snap, &Snap::pooc_old_exit_cancel_flip), 525);
         pins_hold &= pin("PlacementSnapshot::close_first_entry", member_offset(snap, &Snap::close_first_entry), 526);
         pins_hold &= pin("PlacementSnapshot::projection_opposite_market_predecessor",
-                         member_offset(snap, &Snap::projection_opposite_market_predecessor), 529);
+                         member_offset(snap, &Snap::projection_opposite_market_predecessor), 531);
         pins_hold &= pin("PlacementSnapshot::projection_predecessor", member_offset(snap, &Snap::projection_predecessor), 536);
     }
     pins_hold &= pin("RetiredRowScratch::roots",
@@ -237,12 +239,14 @@ int main() {
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::origin_fronts_pinned), 664);
     // expectation corrected: pine_view_ 89112 -> 89160, retired_row_scratch_ 89120 -> 89168, staged_scopes_ 89792 -> 89840
     // and adapter_ 6440 -> 6488 (+48 each), because SymInfo's price tick table (#1189, 48 bytes) sits ahead of them.
+    // expectation corrected: pine_view_ 89160 -> 89216, retired_row_scratch_ 89168 -> 89224, staged_scopes_ 89840 -> 89896
+    // (+56 each), because #1223's history-tick state grows the adapter ahead of them; adapter_ stays at 6488.
     pins_hold &= pin("PineExecutionAdapter::pine_view_",
-                     member_offset(adapter, access(BeforeScratch{})), 89160);
+                     member_offset(adapter, access(BeforeScratch{})), 89216);
     pins_hold &= pin("PineExecutionAdapter::retired_row_scratch_",
-                     member_offset(adapter, access(RetiredScratch{})), 89168);
+                     member_offset(adapter, access(RetiredScratch{})), 89224);
     pins_hold &= pin("PineExecutionAdapter::staged_scopes_",
-                     member_offset(adapter, access(AfterScratch{})), 89840);
+                     member_offset(adapter, access(AfterScratch{})), 89896);
     pins_hold &= pin("PineStrategyHost::adapter_",
                      member_offset(host, access(HostAdapter{})), 6488);
     return pins_hold ? 0 : 1;
