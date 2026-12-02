@@ -2170,6 +2170,8 @@ private:
         native_order::Request request;
         PlacementSnapshot snapshot;
         SourceId replacement_key;
+        // Read only while admitting later calls of the same calculation.
+        bool follows_pooc_flatten = false;
     };
 
     struct DelayedMarketOrder {
@@ -2211,6 +2213,7 @@ private:
         bool coof_priced_next_open = false;
         bool coof_market_at_second_extreme = false;
         bool paired_all_in_reentry = false;
+        bool follows_pooc_flatten = false;
     };
 
     struct PendingSameBarCommand {

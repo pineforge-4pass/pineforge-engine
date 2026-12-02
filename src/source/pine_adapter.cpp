@@ -9188,6 +9188,16 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && !config_.calc_on_order_fills && !coof_recalc_active_;
     const bool pooc_pass_flattens = pooc_pass && close_precedes_entry && current != 0.0
         && preceding_close_qty + internal::kQtyEpsilon >= std::abs(current);
+    // A queued opposite entry already takes the opening after the close.
+    const auto opposite_queued_after_flatten = [&] {
+        return source_point && std::any_of(pending_entries_.begin(), pending_entries_.end(),
+            [&](const PendingEntry& entry) {
+                return entry.follows_pooc_flatten && entry.snapshot.is_long != is_long
+                    && entry.snapshot.placement_cycle == current_position_cycle_
+                    && entry.snapshot.placement_script_open_ms
+                        == source_point->decision.script_bar_open_ms;
+            });
+    };
     const std::size_t post_close_entry_cap =
         static_cast<std::size_t>(std::max(1, config_.pyramiding));
     std::size_t queued_behind_close = 0;
@@ -9229,7 +9239,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     }
     if (!same_bar_market_candidate && current != 0.0
         && ((current > 0.0) == is_long) && config_.pyramiding == 0
-        && !(priced && config_.process_orders_on_close) && !pooc_pass_flattens) {
+        && !(priced && config_.process_orders_on_close)
+        && (!pooc_pass_flattens || opposite_queued_after_flatten())) {
         // A zero pyramiding setting permits the flat opening but makes a
         // same-direction MARKET reissue a source no-op.  It must be dropped
         // before native matching so IntradayCap's factor-A policy observes no
@@ -10401,7 +10412,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const EntrySubmissionContext submission_context{
         current, limit_price, stop_price, default_sized, priced, reverses,
         opposite_opening_pending, pure_stop_entry, coof_market_next_open,
-        coof_priced_next_open, coof_market_at_second_extreme, paired_all_in_reentry};
+        coof_priced_next_open, coof_market_at_second_extreme, paired_all_in_reentry,
+        pooc_pass_flattens};
     if (preceding_close_all.incarnation != 0) {
         // A preceding close (close_all or named close) holds the prior entry
         // behind its fill (#1052). Replace a same-id call in place instead of
@@ -10417,7 +10429,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 snapshot.replaced_opening = true;
                 snapshot.replacement_predecessor_market = true;
             }
-            pending_write(*queued) = PendingEntry{std::move(request), std::move(snapshot), id};
+            pending_write(*queued) = PendingEntry{
+                std::move(request), std::move(snapshot), id, pooc_pass_flattens};
             return;
         }
     }
@@ -10637,7 +10650,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
     }
     if (preceding_close_all.incarnation != 0) {
-        pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
+        pending_write(pending_entries_).push_back(
+            {std::move(request), std::move(snapshot), id, pooc_pass_flattens});
         return;
     }
     submit_entry_with_policy(std::move(request), std::move(snapshot), id, submission_context);
@@ -10731,7 +10745,8 @@ void PineExecutionAdapter::submit_entry_with_policy(
             // reversal before either definition reaches the generic core.
             // Flushing the old priced row after submitting this one reverses
             // the replacement and leaves the market instruction unreachable.
-            pending_write(*queued) = PendingEntry{std::move(request), std::move(snapshot), id};
+            pending_write(*queued) = PendingEntry{
+                std::move(request), std::move(snapshot), id, context.follows_pooc_flatten};
             return;
         }
     }
@@ -10759,7 +10774,8 @@ void PineExecutionAdapter::submit_entry_with_policy(
             snapshot.projection_after_close = true;
             snapshot.pooc_old_exit_cancel_flip = true;
         }
-        pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
+        pending_write(pending_entries_).push_back(
+            {std::move(request), std::move(snapshot), id, context.follows_pooc_flatten});
         return;
     }
     // The legacy source selector orders a flat COOF book by the first
