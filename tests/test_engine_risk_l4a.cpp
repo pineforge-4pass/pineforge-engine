@@ -935,10 +935,11 @@ void test_pine_max_cons_loss_days_missing_days_keep_streak() {
 
 class RiskBoundaryStrat final : public RiskHost {
 public:
-    RiskBoundaryStrat(bool is_long, const char* session, const char* chart_timezone)
+    RiskBoundaryStrat(bool is_long, const char* session, const char* chart_timezone,
+                      bool process_orders_on_close = true)
         : is_long_(is_long) {
         source::PineStrategyConfig cfg{};
-        cfg.process_orders_on_close = true;
+        cfg.process_orders_on_close = process_orders_on_close;
         configure_pine_strategy(cfg);
         set_margin_call_enabled(false);
         set_syminfo_session(session);
@@ -1021,6 +1022,52 @@ void test_intraday_loss_block_follows_timed_session() {
     // Hours from March 31 UTC. The loss at 23:00 and the April 1 01:00
     // attempt share a session; April 1 22:00 is after the 17:00 New York roll.
     check_intraday_loss_boundary("1700-1700", "UTC", 22, 25, 46);
+}
+
+void test_intraday_loss_capped_entry_follows_timed_session() {
+    std::printf("test_intraday_loss_capped_entry_follows_timed_session\n");
+    // The measured order: the script's own close realizes the loss past the cap first.
+    constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
+    for (bool is_long : {true, false}) {
+        const Bar bars[] = {
+            flat_risk_bar(21, 100.0),
+            flat_risk_bar(22, 100.0),
+            flat_risk_bar(23, is_long ? 90.0 : 110.0),
+            flat_risk_bar(25, 100.0),  // Past UTC midnight, still in the same session.
+            flat_risk_bar(26, 100.0),
+            flat_risk_bar(46, 100.0),  // After the 17:00 New York session roll.
+            flat_risk_bar(47, 100.0),
+            flat_risk_bar(48, is_long ? 102.0 : 98.0),
+        };
+        RiskBoundaryStrat s(is_long, "1700-1700", "UTC", false);
+        s.set_pine_risk_max_intraday_loss(5.0, false);
+        s.entries = {{0, 1, "first"}, {3, 4, "capped"}, {5, 6, "next"}};
+        s.run(bars, 8, "60", "60");
+
+        CHECK(s.last_error().empty());
+        CHECK(near(s.position(), 0.0));
+        const int count = s.trade_count();
+        CHECK(count == 3);
+        if (count != 3) {
+            std::printf("NOT COMPARED: expected 3 closed trades, got %d\n", count);
+            continue;
+        }
+
+        const Trade first = s.row(0);
+        CHECK(first.entry_id == "first");
+        CHECK(first.pnl < 0.0);
+        CHECK(first.exit_comment.empty());  // the script's own close
+        CHECK(first.exit_time == bars[2].timestamp);
+        const Trade capped = s.row(1);
+        CHECK(capped.entry_id == "capped");
+        CHECK(capped.entry_time == bars[4].timestamp);
+        CHECK(capped.exit_time == bars[4].timestamp);
+        CHECK(capped.exit_comment == loss_comment);
+        const Trade next = s.row(2);
+        CHECK(next.entry_id == "next");
+        CHECK(next.pnl > 0.0);
+        CHECK(next.entry_time == bars[6].timestamp);
+    }
 }
 
 void test_pine_max_cons_loss_days_counts_adjacent_timed_sessions() {
@@ -1260,6 +1307,7 @@ int main() {
     test_pine_max_cons_loss_days_empty_sessions_reset_streak();
     test_pine_max_cons_loss_days_missing_days_keep_streak();
     test_intraday_loss_block_follows_timed_session();
+    test_intraday_loss_capped_entry_follows_timed_session();
     test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
     test_intraday_loss_block_follows_chart_day_for_continuous_session();
     test_pine_max_position_size_cuts_to_room_left();
