@@ -382,7 +382,8 @@ void test_intraday_loss_resting_close_cancels_at_flat() {
         if (!cancel || cancel->request().comment != loss_comment) continue;
         const auto* stop = std::get_if<native_order::Stop>(&cancel->request().trigger);
         CHECK(stop && near(stop->price, 90.0));
-        CHECK(cancel->reason == native_order::CancelReason::User);
+        // expectation corrected (was User, now OwnerGone), because the fill ends the stop's cycle
+        CHECK(cancel->reason == native_order::CancelReason::OwnerGone);
         CHECK(cancel->decision_bar_index == 2);
         ++cancellations;
     }
@@ -936,10 +937,15 @@ void test_pine_max_cons_loss_days_missing_days_keep_streak() {
 class RiskBoundaryStrat final : public RiskHost {
 public:
     RiskBoundaryStrat(bool is_long, const char* session, const char* chart_timezone,
-                      bool process_orders_on_close = true)
+                      bool process_orders_on_close = true,
+                      double commission_per_order = 0.0)
         : is_long_(is_long) {
         source::PineStrategyConfig cfg{};
         cfg.process_orders_on_close = process_orders_on_close;
+        if (commission_per_order != 0.0) {
+            cfg.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+            cfg.commission_value = commission_per_order;
+        }
         configure_pine_strategy(cfg);
         set_margin_call_enabled(false);
         set_syminfo_session(session);
@@ -1026,20 +1032,21 @@ void test_intraday_loss_block_follows_timed_session() {
 
 void test_intraday_loss_capped_entry_follows_timed_session() {
     std::printf("test_intraday_loss_capped_entry_follows_timed_session\n");
-    // The measured order: the script's own close realizes the loss past the cap first.
+    // setup corrected (the first version let the cap close first, scenario B);
+    // now the script's own exit crosses the cap, as measured
     constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
     for (bool is_long : {true, false}) {
         const Bar bars[] = {
             flat_risk_bar(21, 100.0),
             flat_risk_bar(22, 100.0),
-            flat_risk_bar(23, is_long ? 90.0 : 110.0),
+            flat_risk_bar(23, 100.0),
             flat_risk_bar(25, 100.0),  // Past UTC midnight, still in the same session.
-            flat_risk_bar(26, 100.0),
+            bar(kT0_UTC + 26 * kHour_ms, 100.0, 101.0, 99.0, 100.0),  // a range after the fill
             flat_risk_bar(46, 100.0),  // After the 17:00 New York session roll.
             flat_risk_bar(47, 100.0),
-            flat_risk_bar(48, is_long ? 102.0 : 98.0),
+            flat_risk_bar(48, is_long ? 110.0 : 90.0),
         };
-        RiskBoundaryStrat s(is_long, "1700-1700", "UTC", false);
+        RiskBoundaryStrat s(is_long, "1700-1700", "UTC", false, 3.0);
         s.set_pine_risk_max_intraday_loss(5.0, false);
         s.entries = {{0, 1, "first"}, {3, 4, "capped"}, {5, 6, "next"}};
         s.run(bars, 8, "60", "60");
