@@ -1179,7 +1179,8 @@ def check_texts(files):
                   'bool execution_terms_grid_representable(',
                   'bool path_uses_high_first(',
                   'path_uses_high_first(sub, spec->path_order)',
-                  'const bool intrabar_points_drive_floor = kind == InputContribution::ConfirmedBar',
+                  'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
+                  '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);',
                   'input_callback_context_', 'hash_input_context',
                   'tick_callback_context_', 'hash_tick_context',
                   'invoke_tick_callback(engine, tick_bar, tick_context)',

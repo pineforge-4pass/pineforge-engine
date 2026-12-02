@@ -412,8 +412,10 @@ class NativeVersions(unittest.TestCase):
                     'const auto* synthesized = spec ? spec->intrabar.synthesized_path() : nullptr;',
                     'const auto* synthesized = nullptr;')
         self.reject(FILES[10],
-                    'const bool intrabar_points_drive_floor = kind == InputContribution::ConfirmedBar',
-                    'const bool removed_intrabar_points_drive_floor = kind == InputContribution::ConfirmedBar')
+                    'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
+                    '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);',
+                    'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
+                    '        && spec && spec->exact_waypoint_execution;')
 
     def test_current(self):
         check_texts(DATA)
