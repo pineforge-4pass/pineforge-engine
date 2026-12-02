@@ -5475,7 +5475,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
         && last_margin_call_closed_units_ == 1.0
         && last_margin_call_remaining_units_ == std::abs(physical.signed_units)) {
         const auto* pine_host = pine_view_of(&host);
-        const auto state = detail::run_state(host);
+        [[maybe_unused]] const auto state = detail::run_state(host);
         const bool magnifier = pine_host
             && pine_host->scheduler_.bar_magnifier_enabled();
         const double carried = last_margin_call_remaining_units_
@@ -19230,7 +19230,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
                     break;
                 }
             }
-            const auto state = detail::run_state(require_host());
+            [[maybe_unused]] const auto state = detail::run_state(require_host());
             const auto* pine_host = pine_view_of(&require_host());
             const bool magnifier = pine_host
                 && pine_host->scheduler_.bar_magnifier_enabled();
@@ -29777,7 +29777,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 == nearest_tick(policy_script_bar_.close, staged_.syminfo.mintick);
         last_margin_call_closed_units_ = event.closed_units;
         last_margin_call_remaining_units_ = std::abs(physical.signed_units);
-        const auto state = detail::run_state(require_host());
+        [[maybe_unused]] const auto state = detail::run_state(require_host());
         const auto* pine_host = pine_view_of(&require_host());
         const bool magnifier = pine_host
             && pine_host->scheduler_.bar_magnifier_enabled();

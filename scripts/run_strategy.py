@@ -5389,7 +5389,7 @@ def _main_run(args, resources) -> int:
         # feeds belong to the chart symbol, and a daily feed installed for
         # magnification keeps its existing warm-up rule. The probe's own
         # metadata wins (_series_origin_plan has the rule). Like the range
-        # end, only with a tape in use.
+        # end, only with a recorded run in use.
         has_aux_feed = run_kwargs.get("aux_security_ohlcv_csv") is not None
         native_feeds = run_kwargs.get("native_security_feeds") or {}
         has_probe_requests = run_kwargs.get("probe_requests") is not None
