@@ -26454,7 +26454,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                     && day_ledger_.consecutive_loss_days >= risk_.max_cons_loss_days) {
                     risk_.halted = true;
                 }
-            } else if (day_ledger_.intraday_realized > 0.0) {
+            } else {
                 day_ledger_.consecutive_loss_days = 0;
             }
         }
