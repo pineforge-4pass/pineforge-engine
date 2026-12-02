@@ -241,10 +241,8 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
             record_aux(aux_index);
         }
     }
-    // An exchange chart can retain a short/early-close chart slot for which
-    // the finer export has no bar. Retain the sentinel so the native-hook
-    // route supplies no auxiliary evaluator input at that slot and holds the
-    // existing request.security value instead of rejecting the chart run.
+    // Keep the sentinel for a chart interval with no finer bars. Each
+    // request can then distinguish an empty slice from a missing chart bar.
 }
 
 int64_t source::PineStrategyHost::aux_security_calling_close_ms() const {
@@ -312,32 +310,19 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         security_next_input_ms_ = next;
     }
     const std::size_t missing = std::numeric_limits<std::size_t>::max();
-    // A chart bar that lies before the request feed's first bar has no slice,
-    // and nothing is missing there for a request of the chart's own
-    // timeframe: its input is the chart bar itself, as it is on every bar of
-    // a calendar chart (the gate above). The rule reads the evidence the
-    // default cut (security_input_precedes_range_start) and the requested
-    // EMA's warm-up (security_ema_na_warmup) read, from the chart bar's side.
-    // A feed that holds a bar before the first chart bar leaves no chart bar
-    // before its own first bar: where they cut and warm up, this rule hands
-    // nothing over. A feed that starts later shows no earlier history: they
-    // keep every requested bar and the first-value seed, and the chart's
-    // earlier bars are those requested bars. The key is the feed's first bar,
-    // not the empty slice: a chart bar that has no slice once the feed has
-    // started (an early-close slot, a hole in the feed) holds the last value
-    // as before. The chart's own timeframe and no other: a coarser request,
-    // like a finer one, is fed nothing before the feed's first bar, as
-    // before. Intraday charts: a calendar chart keeps the gate above.
-    const bool precedes_request_feed = (begin == missing || end == missing)
+    const bool empty_slice = begin == missing || end == missing;
+    // The chart supplies its own intraday candle even inside a finer-feed gap.
+    // Longer fixed periods keep their fallback before the first finer bar.
+    const bool use_chart_for_empty_slice = empty_slice && script_tf_seconds_ > 0
+        && calendar_period_for(script_tf_) == CalendarPeriod::NONE
         && !aux_security_bars_.empty()
-        && calling_bar->timestamp < aux_security_bars_.front().timestamp
-        && script_tf_seconds_ > 0
-        && calendar_period_for(script_tf_) == CalendarPeriod::NONE;
+        && (script_tf_seconds_ < kSecPerDay
+            || calling_bar->timestamp < aux_security_bars_.front().timestamp);
     for (std::size_t state_index = 0; state_index < security_eval_states_.size();
          ++state_index) {
         auto& state = security_eval_states_[state_index];
         bool chart_series = uses_native_chart[state_index];
-        if (precedes_request_feed && !chart_series) {
+        if (use_chart_for_empty_slice && !chart_series) {
             // The same two exclusions as the gate above, and a requested
             // timeframe of the chart's own fixed length.
             const auto& site = pine_security_state(state.sec_id);
@@ -374,7 +359,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         dispatch_pine_request(state, *calling_bar, true,
                               state.eval_complete_count - 1, true);
     }
-    if (begin == missing || end == missing) return;
+    if (empty_slice) return;
 
     security_calling_close_ms_ = aux_security_calling_close_ms();
     // The calling chart bar's time, where TradingView merges a finer
