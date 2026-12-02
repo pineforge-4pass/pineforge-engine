@@ -20,4 +20,9 @@ inline int grid_lead_minutes(std::string_view session) {
     return has_windows(session, "0930-1200,1300-1600") ? 30 : 0;
 }
 
+inline bool windows_anchor_own_grid(std::string_view session) {
+    return has_windows(session, "1725-0500,0845-1345") ||
+           has_windows(session, "1500-0500,0845-1345");
+}
+
 }  // namespace pineforge::session_grid_policy

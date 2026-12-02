@@ -74,6 +74,7 @@ struct PeriodCore {
 struct FixedGridLeads {
     int64_t stamp_ms;
     int64_t grid_ms;  // Relative to the stamp.
+    bool window_grid;
 };
 
 bool mul_ok(int64_t a, int64_t b, int64_t& out) {
@@ -862,20 +863,53 @@ std::optional<PeriodCore> calendar_core(const SessionCalendar& cal,
     return core;
 }
 
-// A symbol's fixed cells count from its grid and are clipped to its stamp
-// day. The trading day still starts at the first window and supplies the
-// spans. For 1800-1700 the closed hour before the open belongs to the next
+EpochSpan fixed_grid_window(const SessionCalendar& cal, const SessionDay& day, int64_t ms) {
+    if (!day.spans.empty()) {
+        const EpochSpan* preceding = &day.spans.front();
+        for (const EpochSpan& span : day.spans) {
+            if (span.start_ms > ms) break;
+            preceding = &span;
+        }
+        return *preceding;
+    }
+    // Even on a closed date the declared windows supply the grid, without
+    // supplying any tradable instants.
+    EpochSpan grid_window{};
+    for (const SessionWindow& declared : cal.windows()) {
+        const CivilDate window_date = declared.start_minutes() < cal.origin_minutes()
+            ? add_days(day.open_date, 1) : day.open_date;
+        int64_t wall_grid_start = 0, wall_grid_close = 0;
+        if (!civil_window_instance(declared, window_date, wall_grid_start, wall_grid_close))
+            continue;
+        const auto resolved_grid_start = resolve_civil_minutes(cal.timezone(), wall_grid_start);
+        if (!resolved_grid_start || *resolved_grid_start > ms) continue;
+        const auto resolved_grid_close = resolve_civil_minutes(cal.timezone(), wall_grid_close);
+        if (resolved_grid_close && *resolved_grid_close > *resolved_grid_start &&
+            (grid_window.end_ms <= grid_window.start_ms || *resolved_grid_start > grid_window.start_ms))
+            grid_window = {*resolved_grid_start, *resolved_grid_close};
+    }
+    return grid_window;
+}
+
+// Fixed cells use the session grid or a recorded window grid. The trading
+// day still starts at the first window and supplies the spans.
+// For 1800-1700 the closed hour before the open belongs to the next
 // stamp day; a cell there is tradable only if it extends into the real
 // session. For 0930-1200,1300-1600 only the grid leads the open.
-std::optional<PeriodCore> fixed_day_core(const SessionDay& day, int64_t ms,
+std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const SessionDay& day, int64_t ms,
                                          int64_t bucket, FixedGridLeads leads) {
     const int64_t stamp = day.origin_ms - leads.stamp_ms;
     const int64_t next_stamp = day.next_origin_ms - leads.stamp_ms;
-    const int64_t grid = stamp - leads.grid_ms;
-    const int64_t idx = floor_div(ms - grid, bucket);
+    const EpochSpan grid_window = leads.window_grid && bucket < 24 * kMsPerHour
+        ? fixed_grid_window(cal, day, ms) : EpochSpan{};
+    const bool from_window = grid_window.end_ms > grid_window.start_ms;
+    const int64_t grid = from_window ? grid_window.start_ms : stamp - leads.grid_ms;
+    const int64_t grid_at = from_window ? std::min(ms, grid_window.end_ms - 1) : ms;
+    const int64_t idx = floor_div(grid_at - grid, bucket);
     int64_t offset = 0, open = 0, raw_end = 0;
-    if (!mul_ok(idx, bucket, offset) || !add_ok(grid, offset, open)
-        || !add_ok(open, bucket, raw_end)) return std::nullopt;
+    if (!mul_ok(idx, bucket, offset) || !add_ok(grid, offset, open)) return std::nullopt;
+    if (from_window && bucket >= grid_window.end_ms - open) raw_end = grid_window.end_ms;
+    else if (!add_ok(open, bucket, raw_end)) return std::nullopt;
     const bool led = (leads.stamp_ms != 0 || leads.grid_ms != 0) && stamp <= ms && ms < next_stamp;
     const int64_t cell_open = led ? std::max(open, stamp) : open;
     const int64_t cell_end = led ? std::min(raw_end, next_stamp) : raw_end;
@@ -885,7 +919,8 @@ std::optional<PeriodCore> fixed_day_core(const SessionDay& day, int64_t ms,
 
 FixedGridLeads fixed_grid_leads(const SessionCalendar& cal) {
     return {session_grid_policy::stamp_lead_minutes(cal.literal()) * kMsPerMinute,
-            session_grid_policy::grid_lead_minutes(cal.literal()) * kMsPerMinute};
+            session_grid_policy::grid_lead_minutes(cal.literal()) * kMsPerMinute,
+            session_grid_policy::windows_anchor_own_grid(cal.literal())};
 }
 
 std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,
@@ -900,7 +935,7 @@ std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,
     if (!add_ok(ms, leads.stamp_ms, day_query)) return std::nullopt;
     auto day = session_day_containing(cal, day_query);
     if (!day) return std::nullopt;
-    return fixed_day_core(*day, ms, bucket, leads);
+    return fixed_day_core(cal, *day, ms, bucket, leads);
 }
 
 std::optional<PeriodCore> core_containing(const SessionCalendar& cal,
@@ -2369,7 +2404,7 @@ std::optional<PeriodCore> memo_fixed_core(const SessionCalendar& cal,
     if (!add_ok(ms, m.leads.stamp_ms, day_query)) return std::nullopt;
     const SessionDay* day = memo_session_day_containing(cal, day_query, m);
     if (!day) return std::nullopt;
-    return fixed_day_core(*day, ms, bucket, m.leads);
+    return fixed_day_core(cal, *day, ms, bucket, m.leads);
 }
 
 std::optional<PeriodCore> memo_core_containing(const SessionCalendar& cal,
@@ -2909,9 +2944,9 @@ std::optional<CycleCertificate> cycle_certificate(const SessionCalendar& calenda
                                                   SessionDayMemo& memo) {
     MemoState& m = memo.state(calendar);
     if (!m.valid) return std::nullopt;
-    // Preserve the split-session grid-only exception. A stamp lead keeps
-    // the trading-cycle certificate and is carried separately to its reader.
-    if (m.leads.grid_ms != 0) return std::nullopt;
+    // The certificate reader can shift a stamp but uses a single grid.
+    // A grid lead or a window grid needs the interval reader instead.
+    if (m.leads.grid_ms != 0 || m.leads.window_grid) return std::nullopt;
     // The zone first, over the reach of every cycle within two days of `ms`:
     // where it holds, the cycle holding `ms` is one of them (it spans a day
     // and at most a step). Nothing is resolved for an instant it refuses.
@@ -2945,7 +2980,7 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
 
     const auto* day = memo_session_day_containing(calendar, chart_open, m);
     if (!day || day->spans.empty() || day->spans.front().start_ms != day->origin_ms) return {};
-    const auto opening = fixed_day_core(*day, day->origin_ms, width, m.leads);
+    const auto opening = fixed_day_core(calendar, *day, day->origin_ms, width, m.leads);
     if (!opening || opening->open_ms != day->origin_ms) return {};
     const auto next = opening->next_period_open_ms;
     // Only adjacent eligible chart opens share an edge. A lunch break in
@@ -2953,7 +2988,7 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
     if (next <= opening->open_ms || next - opening->open_ms >= width ||
         next >= day->last_traded_ms || (chart_open != opening->open_ms && chart_open != next))
         return {};
-    const auto following = fixed_day_core(*day, next, width, m.leads);
+    const auto following = fixed_day_core(calendar, *day, next, width, m.leads);
     if (!following || following->eligible_open_ms != next || following->last_traded_close_ms <= next)
         return {};
     // The clipped bar's nominal width reaches into the next cell. That
