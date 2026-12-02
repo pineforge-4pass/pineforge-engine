@@ -18686,6 +18686,14 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
                 * config_.slippage * staged_.syminfo.mintick;
             return directional_tick(slipped, staged_.syminfo.mintick, facts.is_buy);
         }
+        // A stop already reached at its placement waypoint fills at that
+        // quote when the next leg starts. A later crossing still books the level.
+        if (config_.calc_on_every_history_tick && source.family == PineOrderFamily::ExitStop
+            && facts.driver_class == native_order::DriverEligibilityClass::ConfirmedExcursion
+            && facts.cursor.t == 0.0
+            && facts.price_kind == native_order::NativeCandidatePriceKind::PointPrice
+            && nearest_tick(facts.raw_price, staged_.syminfo.mintick) == source.sizing.price)
+            return source_bar_fill();
         const double source_level = source.family == PineOrderFamily::ExitTrail
             ? source.exit_levels.trail_price : source.exit_levels.stop;
         const double level = finite_positive(source_level) ? source_level
