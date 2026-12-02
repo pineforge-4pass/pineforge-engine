@@ -33,6 +33,7 @@ struct Row {
     std::vector<ExpectedTrade> trades;
     double qty_percent = 100.0;
     double commission_percent = 0.01;
+    int pyramiding = 0;
 
     bool starts_long() const { return shape != Shape::FourCalls; }
     bool four_calls() const { return shape == Shape::FourCalls || shape == Shape::FourCallsMirror; }
@@ -47,7 +48,7 @@ public:
         cfg.initial_capital = 10000000.0;
         cfg.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         cfg.default_qty_value = row.qty_percent;
-        cfg.pyramiding = 0;
+        cfg.pyramiding = row.pyramiding;
         cfg.commission_type = static_cast<int>(CommissionType::PERCENT);
         cfg.commission_value = row.commission_percent;
         configure_pine_strategy(cfg);
@@ -200,6 +201,8 @@ int main() {
         // second S in give 0 fills. One long at p7; two signal trades.
         {"4call-on", Shape::FourCalls, true, 1,
          {{false, "__close__SHORT", 1, 6}, {true, "__close__", 6, 11}}},
+        {"4call-on-pyr1", Shape::FourCalls, true, 1,
+         {{false, "__close__SHORT", 1, 6}, {true, "__close__", 6, 11}}, 100.0, 0.01, 1},
         // TradingView: long p6-1=5 bars and short p11-6=5 bars, so 2 signal trades.
         // L out and S in give 2 p6 fills; S out and the second L in give 0.
         // The one short is held at p7 and closes at p11.
