@@ -34,8 +34,9 @@
 #include <vector>
 
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
+// expectation corrected: 2040 -> 2048, because #1223 adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
 static_assert(
-    sizeof(pineforge::source::PlacementSnapshot) == 2040,
+    sizeof(pineforge::source::PlacementSnapshot) == 2048,
     "PlacementSnapshot size changed: add the new field to PAYLOAD_MEMBERS in "
     "src/source/exit_payload_codec.inc, payload_fields in "
     "src/source/exit_scratch_versions_production.cpp, and this test's field list");
@@ -176,6 +177,7 @@ source::PineSizingSnapshot make_non_default_sizing() {
     s.frozen_units = 7.5;
     s.at_fill = true;
     s.strategy_equity = 9950.25;
+    s.placement_evaluation = 317;
     return s;
 }
 
@@ -453,6 +455,8 @@ Snapshot build_non_default_placement() {
     p.pooc_global_full_exit_tracks_bound_adds = true;
     p.pooc_global_full_exit_bound_add = true;
     p.cancellation = make_non_default_cancellation();
+    p.history_cancel_close = true;
+    p.history_whole_lot_close = true;
     return p;
 }
 bool open_sub(const pd::PayloadReadback& view, std::string_view name,
@@ -488,6 +492,7 @@ void decode_sizing(const pd::PayloadReadback& parent, std::string_view name,
     read_double(sub, "frozen_units", out.frozen_units, st);
     read_bool(sub, "at_fill", out.at_fill, st);
     read_double(sub, "strategy_equity", out.strategy_equity, st);
+    read_int(sub, "placement_evaluation", out.placement_evaluation, st);
 }
 
 void decode_exit_levels(const pd::PayloadReadback& parent, std::string_view name,
@@ -1071,6 +1076,8 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_bool(view, "pooc_global_full_exit_tracks_bound_adds", out.pooc_global_full_exit_tracks_bound_adds, st);
     read_bool(view, "pooc_global_full_exit_bound_add", out.pooc_global_full_exit_bound_add, st);
     decode_cancellation(view, "cancellation", out.cancellation, st);
+    read_bool(view, "history_cancel_close", out.history_cancel_close, st);
+    read_bool(view, "history_whole_lot_close", out.history_whole_lot_close, st);
 }
 bool verify_logical_decode(const char* label, const source::PlacementReadback& view,
                            std::uint64_t expected_hash) {
