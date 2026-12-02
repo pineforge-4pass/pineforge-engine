@@ -939,6 +939,126 @@ static void test_oca_cancel_two_entries_same_name_control() {
     }
 }
 
+namespace {
+
+constexpr int kNone = 0;
+constexpr int kCancel = 1;
+constexpr int kReduce = 2;
+constexpr double kNoPrice = std::numeric_limits<double>::quiet_NaN();
+constexpr double kFirstQty = 2.0;
+constexpr int kFillBar = 2;
+
+struct SameBarOcaRow {
+    const char* name;
+    const char* group;
+    int first_type;
+    int second_type;
+    double second_qty;
+    bool use_order;
+    bool check_totals;
+};
+
+struct SameBarOcaReadout {
+    struct Fill {
+        double qty = 0.0;
+        int bar = -1;
+
+        void record(const Trade& trade) {
+            if (qty == 0.0 || trade.entry_bar_index != kFillBar) bar = trade.entry_bar_index;
+            qty += trade.qty;
+        }
+    };
+
+    bool reached = false;
+    bool flat = false;
+    Fill first;
+    Fill second;
+    double position = 0.0;
+    int trades = 0;
+};
+
+class SameBarOcaPair final : public pineforge::source::PineStrategyHost {
+public:
+    explicit SameBarOcaPair(const SameBarOcaRow& row) : row_(row) {
+        pyramiding_ = 2;
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        if (bar_index_ == 1) {
+            place("A", kFirstQty, bar.close + 0.30, row_.first_type);
+            place("B", row_.second_qty, bar.close + 0.40, row_.second_type);
+        } else if (bar_index_ == kFillBar && position_side_ == PositionSide::LONG) {
+            // A full exit on the next bar records each trade and its size.
+            strategy_exit("Readout", "", 108.0, kNoPrice);
+        } else if (bar_index_ == kFillBar + 1) {
+            readout.reached = true;
+            readout.flat = position_side_ == PositionSide::FLAT;
+            for (const auto& trade : trades_) {
+                if (trade.entry_id == "A") readout.first.record(trade);
+                if (trade.entry_id == "B") readout.second.record(trade);
+                readout.position += trade.qty;
+                ++readout.trades;
+            }
+        }
+    }
+
+    SameBarOcaReadout readout;
+
+private:
+    void place(const char* id, double qty, double limit, int type) {
+        if (row_.use_order) {
+            strategy_order(id, true, qty, limit, kNoPrice, row_.group, type);
+        } else {
+            strategy_entry(id, true, limit, kNoPrice, qty, "", row_.group, type);
+        }
+    }
+
+    const SameBarOcaRow& row_;
+};
+
+void run_same_bar_oca_row(const SameBarOcaRow& row) {
+    std::printf("%s\n", row.name);
+    Bar bars[4] = {
+        {100, 101,  99, 100, 1000,  60'000},
+        {100, 101,  99, 100, 1000, 120'000},  // Place both buy limits.
+        {100, 106, 100, 105, 1000, 180'000},  // Both limits are marketable at the open.
+        {110, 111, 109, 110, 1000, 240'000},  // Only the exit can fill here.
+    };
+    const double expected_position = kFirstQty + row.second_qty;
+    SameBarOcaReadout observed;
+    const char* unavailable = nullptr;
+    try {
+        SameBarOcaPair p(row);
+        p.run(bars, 4);
+        observed = p.readout;
+        if (!observed.reached) unavailable = "readout bar not reached";
+        else if (!observed.flat) unavailable = "readout exit did not flatten the position";
+    } catch (...) {
+        unavailable = "backtest did not complete";
+    }
+
+    const bool matches =
+        !unavailable && observed.first.qty == kFirstQty && observed.second.qty == row.second_qty
+        && observed.first.bar == kFillBar && observed.second.bar == kFillBar
+        && (!row.check_totals || (observed.position == expected_position && observed.trades == 2));
+    CHECK(matches);
+    if (matches) return;
+
+    std::printf("  expected=A=%g@bar%d,B=%g@bar%d",
+                kFirstQty, kFillBar, row.second_qty, kFillBar);
+    if (row.check_totals) std::printf(",position=%g,trades=2", expected_position);
+    if (unavailable) {
+        std::printf(" observed=NOT COMPARED (%s)\n", unavailable);
+    } else {
+        std::printf(" observed=A=%g@bar%d,B=%g@bar%d",
+                    observed.first.qty, observed.first.bar, observed.second.qty, observed.second.bar);
+        if (row.check_totals) std::printf(",position=%g,trades=%d", observed.position, observed.trades);
+        std::printf("\n");
+    }
+}
+
+}  // namespace
+
 int main() {
     test_reduce_two_sibling_partial();
     test_reduce_three_sibling();
@@ -956,6 +1076,11 @@ int main() {
     test_oca_exit_and_entry_same_name_entry_first_keeps_exit();
     test_oca_exit_and_entry_same_name_exit_first_entry_qty();
     test_oca_cancel_two_entries_same_name_control();
+
+    run_same_bar_oca_row({"cancel_reduce_entries", "Entries", kCancel, kReduce, 5.0, false, true});
+    run_same_bar_oca_row({"cancel_none_entries", "Entries", kCancel, kNone, 3.0, false, true});
+    run_same_bar_oca_row({"cancel_none_orders", "Entries", kCancel, kNone, 3.0, true, true});
+    run_same_bar_oca_row({"no_group_entries", "", kNone, kNone, 3.0, false, false});
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
