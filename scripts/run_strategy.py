@@ -4319,8 +4319,8 @@ class SeriesOriginPlan(NamedTuple):
 
 
 def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | None,
-                        feed_ts: list[int], *,
-                        chart_only: bool = False) -> SeriesOriginPlan:
+                        feed_ts: list[int], *, chart_only: bool = False,
+                        unmagnified_request_feeds: bool = False) -> SeriesOriginPlan:
     """The reference series' origin a TV tape run declares to the engine, as
     the run's syminfo metadata in the order Strategy.run applies it.
 
@@ -4345,15 +4345,13 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       length - 1 loaded bars, where the reference's was already running.
       ``detail`` says which of the three the run is.
     * The engine's ``series_origin_ms`` also enables the request.security
-      range-start warm-up. When ``chart_only`` is true (no auxiliary, native
-      or pinned request feed is attached), the loaded feed starts on
-      ``tv_first_bar``, and the probe does not set
-      ``security_range_start_na_warmup`` itself, the driver writes no
-      ``security_range_start_na_warmup`` so the engine derives that warm-up
-      from the declared origin. Every other declared run follows the origin
-      with ``security_range_start_na_warmup`` = 0 unless the probe sets that
-      key itself (default ``chart_only=False`` keeps that behaviour for
-      callers that do not pass the feed route).
+      range-start warm-up. If the loaded chart starts on ``tv_first_bar``,
+      chart-only runs derive warm-up from the origin, even if magnified.
+      Runs with native or auxiliary request feeds, or both, do so without a
+      magnifier. Pinned or probe requests exclude both routes. The engine
+      skips requested buckets that opened before the origin. Other declared
+      runs set ``security_range_start_na_warmup`` to 0. The probe's own
+      value wins.
     * The probe's own metadata is applied after the origin, so its
       ``chart_ema_na_warmup`` (0 selects the first-value seed on purpose, the
       choice for a feed without the reference's earlier bars) and its
@@ -4375,7 +4373,8 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     probe_sets_security = SECURITY_RANGE_START_KEY in probe
     feed_starts_at_origin = bool(feed_ts) and feed_ts[0] == origin_ms
     security_from_origin = (
-        chart_only and feed_starts_at_origin and not probe_sets_security
+        feed_starts_at_origin and not probe_sets_security
+        and (chart_only or unmagnified_request_feeds)
     )
     if not probe_sets_security and not security_from_origin:
         declared[SECURITY_RANGE_START_KEY] = 0
@@ -5349,23 +5348,16 @@ def _main_run(args, resources) -> int:
                 resources.callback(result.close)
             return result
     if tv_window_used:
-        # The reference series' ORIGIN is TradingView's first computed bar when
-        # the tape records it: that bar is declared to the engine as
-        # series_origin_ms, whatever bar the window above opens on and wherever
-        # the loaded feed starts, and the feed is left as it is. On a chart-only
-        # run whose loaded feed starts on that bar (computed from the final
-        # run_kwargs, after any declared magnifier plan), request.security
-        # warm-up comes from the declared origin; otherwise it is left off
-        # unless the probe sets it, the chart ta.ema default does not depend on
-        # it, and the probe's own metadata wins (_series_origin_plan has the
-        # rule). Like the range end, only with a tape in use.
-        has_aux_feed = run_kwargs.get("aux_security_ohlcv_csv") is not None
-        has_native_feed = bool(run_kwargs.get("native_security_feeds"))
-        has_probe_requests = run_kwargs.get("probe_requests") is not None
+        # The magnifier can attach a daily chart as a native feed for bar labels.
+        # An intraday magnifier with no request feeds is still chart-only.
+        has_request_feed = (run_kwargs.get("aux_security_ohlcv_csv") is not None
+                            or bool(run_kwargs.get("native_security_feeds")))
+        no_probe_requests = run_kwargs.get("probe_requests") is None
         origin_plan = _series_origin_plan(
             run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts,
-            chart_only=(not has_aux_feed and not has_native_feed
-                        and not has_probe_requests))
+            chart_only=no_probe_requests and not has_request_feed,
+            unmagnified_request_feeds=(no_probe_requests and has_request_feed
+                                       and not run_kwargs.get("bar_magnifier")))
         run_kwargs["syminfo_metadata"] = origin_plan.metadata
         origin_declared = origin_plan.declared
         print(f"  series-origin: {origin_plan.detail}")
