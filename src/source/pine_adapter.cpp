@@ -21298,30 +21298,31 @@ constexpr std::int64_t kChartDayCivilSpan = std::int64_t{1} << 40;
     return key;
 }
 
-// chart_day_key's libc half, for a second the civil arithmetic does not answer:
-// localtime_r under a chart timezone, gmtime_r on a UTC chart, each falling
-// back to gmtime_r as it always did.
-[[gnu::noinline]] std::int64_t libc_chart_day_key(const std::string& timezone, bool utc_chart,
-                                                  std::time_t seconds) {
-    std::tm fields{};
+// Decompose on the exchange or chart clock, with a UTC fallback.
+enum class DayFields { Unavailable, Utc, Local };
+
+[[gnu::noinline]] DayFields libc_day_fields(const std::string& timezone, bool utc_chart,
+                                           std::time_t seconds, std::tm& fields) {
     const auto utc = [&]() {
-        return ::gmtime_r(&seconds, &fields) != nullptr;
+        return ::gmtime_r(&seconds, &fields) ? DayFields::Utc : DayFields::Unavailable;
     };
-    if (utc_chart) {
-        if (!utc()) return std::numeric_limits<std::int64_t>::min();
-    } else {
-        bool local = false;
-        try {
-            tz_util::ScopedTimezone guard(timezone);
-            local = ::localtime_r(&seconds, &fields) != nullptr;
-        } catch (const std::exception& error) {
-            if (tz_util::timezone_failure_is_resource(error)) throw;
-        } catch (...) {  // Non-standard errors retain the UTC fallback.
-        }
-        // The run-spec validator owns name rejection. Preserve the legacy
-        // UTC fallback for other failures, while resource failures end the run.
-        if (!local && !utc()) return std::numeric_limits<std::int64_t>::min();
+    if (utc_chart) return utc();
+    bool local = false;
+    try {
+        tz_util::ScopedTimezone guard(timezone);
+        local = ::localtime_r(&seconds, &fields) != nullptr;
+    } catch (const std::exception& error) {
+        if (tz_util::timezone_failure_is_resource(error)) throw;
+    } catch (...) {  // Other conversion failures retain the UTC fallback.
     }
+    return local ? DayFields::Local : utc();
+}
+
+std::int64_t libc_chart_day_key(const std::string& timezone, bool utc_chart,
+                               std::time_t seconds) {
+    std::tm fields{};
+    if (libc_day_fields(timezone, utc_chart, seconds, fields) == DayFields::Unavailable)
+        return std::numeric_limits<std::int64_t>::min();
     return static_cast<std::int64_t>(fields.tm_mday) * 100
         + static_cast<std::int64_t>(fields.tm_mon + 1);
 }
@@ -21356,8 +21357,7 @@ compat::pine::CapClock PineExecutionAdapter::cap_clock(
     const auto& tz = staged_.syminfo.timezone;
     return {context.sub_bar_open_ms,
             staged_.syminfo.session.empty() ? "24x7" : staged_.syminfo.session,
-            tz.empty() ? "UTC" : tz, 0, 0, utc_day_zone(tz) && utc_day_zone(staged_.chart_timezone)
-                ? std::optional{chart_day_key(context.sub_bar_open_ms)} : std::nullopt};
+            tz.empty() ? "UTC" : tz};
 }
 
 compat::pine::Calculation PineExecutionAdapter::cap_calculation(
@@ -26601,7 +26601,8 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
     day_ledger_.current_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
     if (day_ledger_.intraday_loss_day != day_ledger_.current_day) {
-        if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()) {
+        if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()
+            && std::isfinite(day_ledger_.intraday_realized)) {
             if (day_ledger_.intraday_realized < 0.0) {
                 if (day_ledger_.consecutive_loss_days
                     == std::numeric_limits<int>::max()) {
@@ -35940,11 +35941,32 @@ namespace pineforge::compat::pine {
 
 std::int64_t IntradayCap::exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone) {
     const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
-    const bool utc = source::utc_day_zone(timezone);
-    const auto secs = static_cast<std::int64_t>(seconds);
-    if (utc && secs > -source::kChartDayCivilSpan && secs < source::kChartDayCivilSpan)
-        return source::civil_chart_day_key(nullptr, secs);
-    return source::libc_chart_day_key(timezone, utc, seconds);
+    if (source::utc_day_zone(timezone)) {
+        const auto secs = static_cast<std::int64_t>(seconds);
+        return secs / 86400 - (secs % 86400 < 0);
+    }
+    // Several risk checks use the same bar open. Reuse that second's date
+    // without extending it across an offset change or a midnight boundary.
+    const std::string_view zone(timezone);
+    thread_local std::array<char, 64> zone_bytes{};
+    thread_local std::string_view previous_zone;
+    thread_local std::optional<std::pair<std::time_t, std::int64_t>> previous_day;
+    if (previous_day && previous_day->first == seconds && previous_zone == zone)
+        return previous_day->second;
+
+    std::tm fields{};
+    const auto converted = source::libc_day_fields(timezone, false, seconds, fields);
+    if (converted == source::DayFields::Unavailable) return std::numeric_limits<std::int64_t>::min();
+    const auto day = native_calendar::native_civil_days(fields.tm_year + 1900, fields.tm_mon + 1,
+                                                       fields.tm_mday);
+    if (converted == source::DayFields::Local && zone.size() <= zone_bytes.size()) {
+        if (previous_zone != zone) {
+            std::copy(zone.begin(), zone.end(), zone_bytes.begin());
+            previous_zone = {zone_bytes.data(), zone.size()};
+        }
+        previous_day.emplace(seconds, day);
+    }
+    return day;
 }
 
 } // namespace pineforge::compat::pine
