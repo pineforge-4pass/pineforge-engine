@@ -7325,14 +7325,6 @@ void NativeExecutionConsumer::match_path(
         return false;
     };
 
-    // #1223: a stop or limit already marketable when placed fills at the
-    // placement quote, the next eligible leg's start, at t=0 on the later
-    // driver (measured on TradingView with owned scripts). A birth or
-    // after-print arm during matching cannot inherit the consumed print.
-    auto include_priced_search_start = [&](const native_order::LiveRequest& live) {
-        return !born_on_remaining_path(live) && !armed_after_print_here(live);
-    };
-
     // Whether a request's allowance was already evaluated at this point. Every
     // Allowance alternative but AllowanceUnset carries the point it was
     // evaluated at.
@@ -7657,7 +7649,15 @@ void NativeExecutionConsumer::match_path(
                     continue;
                 }
             }
-            const bool include_current = include_priced_search_start(*live);
+            // #1223: a stop or limit already marketable when placed fills at the
+            // placement quote, the next eligible leg's start, at t=0 on the later
+            // driver (measured on TradingView with owned scripts).
+            // A callback-born priced request begins immediately after the
+            // birth print. It may cross a later level on this suffix, but
+            // it does not inherit an already-consumed/equal crossing from
+            // the request that produced the callback.
+            const bool include_current = !born_on_remaining_path(*live)
+                && !armed_after_print_here(*live);
             const bool endpoint_market = exact_endpoint
                 && std::holds_alternative<native_order::MarketReady>(live->trigger_state);
             if (endpoint_market && first_ordinal_at_endpoint
