@@ -4265,9 +4265,10 @@ def _feed_timestamps(csv_path: Path, *, ohlcv_start_ms: int | None = None,
 
 def _tv_first_bar(strategy_dir: Path, meta: dict) -> tuple[int, str] | None:
     """TradingView's first computed chart bar for the tape (UTC ms), with
-    where it was read: metrics.json ``rangeProvenance.returnedRange.from``.
-    The ``range`` record carries the same bar as ``range.returned.from``
-    (_metrics_range_provenance).
+    where it was read: metrics.json ``rangeProvenance.returnedRange.from``,
+    or the same field of the other provenance record that
+    _metrics_range_provenance reads. The ``range`` record carries the same
+    bar as ``range.returned.from``.
 
     TradingView's deep backtest in a recorded reference run computes the
     script from the first chart bar at or after the requested ``from`` and
