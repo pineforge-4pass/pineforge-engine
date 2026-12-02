@@ -70,6 +70,44 @@ def feed(*timestamps):
 
 
 class ReadingRulesTests(unittest.TestCase):
+    def test_history_input_coverage_precedes_trade_files(self):
+        reference = {"chart_open_ms": 0, "chart_end_ms": 60000, "session": "24x7",
+                     "timezone": "UTC", "required_input_clock": "10s",
+                     "required_slots": 6, "required_points": 24}
+        for actual_clock, slots, points, kind, reason in (
+                ("1m", 0, 4, "chart OHLC only", "missing lower-timeframe feed"),
+                ("10s", 5, 20, "partial lower", "incomplete lower-timeframe feed")):
+            with self.subTest(clock=actual_clock):
+                actual = dict(reference, actual_input_clock=actual_clock, actual_slots=slots,
+                              actual_points=points, path_kind=kind, bodies=None, reason=reason,
+                              missing_from_ms=0, missing_to_ms=10000 if slots else 60000)
+                result = analyze_strategy(probe({
+                    "inputs.json": json.dumps({"tv_history_tick_reference": [reference]}),
+                    "engine_history_tick_coverage.json": json.dumps({"reference": [reference], "bars": [actual]}),
+                }))
+                self.assertEqual(result.label, "NOT COMPARED")
+                for field in (reason, "required_input_clock=10s", f"actual_input_clock={actual_clock}",
+                              f"lower_slots={slots}/6", "required_points=24", f"actual_points={points}",
+                              kind, "bodies=not run", "missing_interval="):
+                    self.assertIn(field, result.notes)
+
+    def test_history_unmeasured_print_count(self):
+        for slots, count in ((7, 28), (8, 32)):
+            with self.subTest(points=count):
+                ref = {"chart_open_ms": 0, "chart_end_ms": 900000, "session": "24x7",
+                       "timezone": "UTC", "required_input_clock": "1m",
+                       "required_slots": slots, "required_points": count}
+                run = dict(ref, required_points=count + 1, actual_points=count + 1,
+                           actual_slots=slots, actual_input_clock="1m", path_kind="retained lower",
+                           available_from_ms=0, available_to_ms=900000, bodies=count + 1)
+                result = analyze_strategy(probe({
+                    "inputs.json": json.dumps({"tv_history_tick_reference": [ref]}),
+                    "engine_history_tick_coverage.json": json.dumps({"reference": [ref], "bars": [run]}),
+                }))
+                self.assertEqual(result.label, "NOT COMPARED")
+                self.assertIn(f"required_points={count}", result.notes)
+                self.assertIn(f"actual_points={count + 1}", result.notes)
+
     def test_profile_scan_ignores_string_literals_and_comparisons(self):
         cases = (
             ('strategy.exit("ordinary", limit=101)', "strict"),
