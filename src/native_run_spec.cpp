@@ -9,6 +9,7 @@
 #include <limits>
 #include <new>
 #include <string_view>
+#include <type_traits>
 
 namespace pineforge {
 inline namespace native_run_spec_v3 {
@@ -734,8 +735,11 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
     if (const auto risk = validate_risk(spec); !risk) return risk;
     if (!valid_report_policy(spec.report_policy))
         return {Error::UnknownReportPolicy, Field::ReportPolicy};
-    // L5 calculation timing. Every bound is legal, including zero: a host may
-    // ask for the fills to be delivered without ever driving a recalculation.
+    // Both values of exact_waypoint_execution are valid for every cadence.
+    // Every bound is legal, including zero: a host may ask for fills to be
+    // delivered without ever driving a recalculation.
+    static_assert(std::is_same_v<decltype(spec.exact_waypoint_execution), bool>,
+                  "validate waypoint execution modes here if the field is widened");
     if (!valid_calculation_trigger(spec.calculation))
         return {Error::UnknownCalculationTrigger, Field::Calculation};
     if (!valid_open_bar_view(spec.open_bar_view))

@@ -295,6 +295,9 @@ version number follows semantic versioning over the surfaces the
   against the headers and archive of the release whose `pineforge-live` loads
   it. (#1042)
 ### State hashes
+- Setting `NativeRunSpec::exact_waypoint_execution` to `true` includes it in
+  the native spec digest and continuation hash. Omitting it or setting it to
+  `false` adds no bytes to either hash. (#1223)
 - A positive series-length TA lookback cap is included in the continuation
   hash. The unlimited setting adds no field to the hash.
 - Runs with bounded scratch tables no longer stop at 4,096 active order IDs
