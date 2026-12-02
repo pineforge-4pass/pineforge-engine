@@ -8706,6 +8706,25 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     native_order::RequestHandle preceding_close_request{};
     double preceding_live_close_qty = 0.0;
     if (source_point) {
+        const auto script_bar = source_point->decision.script_bar_open_ms;
+        std::uint64_t last_opposite_market_ordinal = 0;
+        if (!priced && current != 0.0 && ((current > 0.0) == is_long)
+            && !config_.process_orders_on_close && !config_.calc_on_order_fills
+            && has_live_family(PineOrderFamily::Close)) {
+            for (const auto& handle : live_handles_) {
+                const auto found = placement_.find(handle.incarnation);
+                if (found == placement_.end()) continue;
+                const auto& row = found->second;
+                if (row.family == PineOrderFamily::Entry && row.opening
+                    && row.is_long != is_long && row.placement_script_open_ms == script_bar
+                    && row.placement_cycle == current_position_cycle_
+                    && std::isnan(row.exit_levels.limit) && std::isnan(row.exit_levels.stop)
+                    && !row.signal_price_refused && !row.affordability_close_only) {
+                    last_opposite_market_ordinal =
+                        std::max(last_opposite_market_ordinal, row.command_ordinal);
+                }
+            }
+        }
         for (auto it = live_handles_.rbegin(); it != live_handles_.rend(); ++it) {
             const auto& handle = *it;
             const auto prior = placement_.find(handle.incarnation);
@@ -8727,14 +8746,17 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             if ((row.family == PineOrderFamily::Close
                  || row.family == PineOrderFamily::CloseAll)
                 && !row.immediately
-                && row.placement_script_open_ms
-                    == source_point->decision.script_bar_open_ms) {
+                && row.placement_script_open_ms == script_bar) {
                 if (preceding_close_request.incarnation == 0) {
                     close_precedes_entry = true;
                     preceding_close_request = handle;
                 }
+                // A later opposite market entry owns the next opening.
+                // Earlier closes still sequence entries but do not free a slot
+                // for a return to the held side ahead of that opening.
                 if (row.family == PineOrderFamily::Close
                     && row.paired_reversal_parent.incarnation == 0
+                    && row.command_ordinal >= last_opposite_market_ordinal
                     && finite_positive(row.projection_remaining_qty)) {
                     preceding_live_close_qty += row.projection_remaining_qty;
                 }
