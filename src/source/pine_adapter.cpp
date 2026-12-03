@@ -21572,8 +21572,8 @@ bool PineExecutionAdapter::intraday_loss_breached(double mark_price) const {
         || !std::isfinite(mark_price)) {
         return false;
     }
-    const double equity = require_host().native_marked_equity(mark_price);
-    const double loss = day_ledger_.intraday_start_equity - equity;
+    const auto& broker = require_host();
+    const double equity = broker.native_marked_equity(mark_price);
     const double threshold = risk_.max_intraday_loss_percent
         ? day_ledger_.intraday_start_equity * risk_.max_intraday_loss / 100.0
         : risk_.max_intraday_loss;
@@ -21581,9 +21581,17 @@ bool PineExecutionAdapter::intraday_loss_breached(double mark_price) const {
         engine_command_value_invalid_or_count("risk.threshold",
             EngineValueStage::risk, EngineValueReason::numeric_overflow);
     }
-    if (!(threshold > 0.0) || !(loss > 0.0) || !std::isfinite(loss)) return false;
+    if (!(threshold > 0.0)) return false;
     const double epsilon = 1e-9 * std::max(1.0, std::abs(threshold));
-    return loss + epsilon >= threshold;
+    const auto reaches_cap = [&](double marked_equity) {
+        const double loss = day_ledger_.intraday_start_equity - marked_equity;
+        return loss > 0.0 && std::isfinite(loss) && loss + epsilon >= threshold;
+    };
+    if (!reaches_cap(equity)) return false;
+    // A raw waypoint can reach the cap while its fill tick is still inside it.
+    const double tick_price = source_bar_fill_tick(mark_price, staged_.syminfo.mintick);
+    return tick_price == mark_price
+        || (std::isfinite(tick_price) && reaches_cap(broker.native_marked_equity(tick_price)));
 }
 
 // =========================================================== R5 margin policy
