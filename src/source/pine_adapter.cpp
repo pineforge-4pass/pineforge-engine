@@ -15273,6 +15273,13 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             pooc_current_close_family = PineOrderFamily::ExitLimit;
     }
     auto submit_leg = [&](PineOrderFamily family, native_order::Trigger trigger) {
+        // A stop for an unfilled market turn belongs to the new entry. The
+        // current fill is on the old side and cannot reach that stop for it.
+        const bool stop_for_market_turn = family == PineOrderFamily::ExitStop
+            && !config_.close_entries_rule_any && !config_.process_orders_on_close
+            && !from_entry.empty() && waiting_market_entry && std::isfinite(requested_qty)
+            && physical.signed_units != 0.0 && parent_long != (physical.signed_units > 0.0);
+        const bool price_at_recalc = coof_recalc_active_ && !stop_for_market_turn;
         bool defer_marketable_coof_stop = false;
         // A stop reached at the point its recalculating fill ended the leg on:
         // executed there, so never staged behind the recalculation.
@@ -15296,7 +15303,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             trigger = native_order::Market{};
             coof_limit_waypoint_price = coof_script_bar_.open;
             coof_stop_at_leg_end = true;
-        } else if (coof_recalc_active_ && !coof_first_open_ && historical_cascade
+        } else if (price_at_recalc && !coof_first_open_ && historical_cascade
             && coof_script_bar_valid_) {
             const auto native = detail::run_state(require_host());
             const bool ordinary_path = !native.spec || native.spec->intrabar.is_none();
@@ -15466,7 +15473,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             && source_decimal_tick(coof_script_bar_.open, staged_.syminfo.mintick)
                 == source_decimal_tick(coof_script_bar_.high, staged_.syminfo.mintick);
         const bool opening_market_short = opening_market_short_scope(family);
-        if (coof_recalc_active_ && (coof_first_open_ || opening_market_short)
+        if (price_at_recalc && (coof_first_open_ || opening_market_short)
             && family == PineOrderFamily::ExitStop
             && finite_positive(stop_price) && physical.signed_units != 0.0) {
             const auto native = detail::run_state(require_host());
@@ -15611,7 +15618,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                     && same_double_bits(prior->second.exit_levels.stop, stop_price)
                     && !finite_positive(prior->second.forced_execution_price);
             }();
-            if (coof_recalc_active_ && !coof_first_open_ && historical_cascade
+            if (price_at_recalc && !coof_first_open_ && historical_cascade
                 && family == PineOrderFamily::ExitStop
                 && finite_positive(stop_price) && !stop_leg_rests) {
                 const auto point = detail::callback_point(require_host());
@@ -15735,7 +15742,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                     broker_open_epoch_ + 1U, true});
                 return;
             }
-            if (coof_recalc_active_ && physical.signed_units != 0.0) {
+            if (price_at_recalc && physical.signed_units != 0.0) {
                 const auto point = detail::callback_point(require_host());
                 const double birth = point ? point->price : kNaN;
                 const bool long_position = physical.signed_units > 0.0;
@@ -20919,9 +20926,25 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
             [&](const PendingRelativeExit& rel_exit) {
                 return rel_exit.from_entry == source.source_id;
             });
+    const bool close_first_turn = !(bar_magnifier_ && config_.calc_on_order_fills)
+        && (source.close_first_entry || source.history_whole_lot_close
+            || (source.command_sequence != 0
+                && source.command_sequence == whole_lot_qty_close_entry_seq_));
+    // Once another fill has changed this bar's book, the market turn opens
+    // its own units after closing whatever opposite lots are still there.
+    const auto follows_fill = [&] {
+        if (!source_close_precedes || !config_.calc_on_order_fills || !market_trigger
+            || !source.reverse_to || !source_market_entry(source)
+            || !has_requested_units(source) || fill_bar < 0)
+            return false;
+        if (entry_openings_interval_index_ == fill_bar && entry_openings_this_interval_ > 0)
+            return true;
+        const auto* pine = pine_view_of(host_);
+        return pine && pine->trades_.size() > pine->trades_.base()
+            && pine->trades_.exit_bar_index_at(pine->trades_.size() - 1) == fill_bar;
+    };
     const bool read_reversal_shape = non_stop_entry
         && !config_.close_entries_rule_any
-        && !(bar_magnifier_ && config_.calc_on_order_fills)
         && !pooc_and_coof
         && !non_pooc_cancel_flip
         && !pooc_cancel_flip_pyr2
@@ -20929,9 +20952,7 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
         && !percent_of_equity_sizing
         && !rested_limit_turn
         && !reopen_with_pending_relative_exit
-        && (source.close_first_entry || source.history_whole_lot_close
-            || (source.command_sequence != 0
-                && source.command_sequence == whole_lot_qty_close_entry_seq_))
+        && (close_first_turn || follows_fill())
         && !(source_close_precedes && open_lots_include_raw_order());
     if ((source_close_precedes && !read_reversal_shape) || replacement_transaction)
         return native_order::OpeningShape::Transact;
