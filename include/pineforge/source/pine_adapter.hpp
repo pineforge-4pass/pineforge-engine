@@ -2183,9 +2183,12 @@ private:
         native_order::Request request;
         PlacementSnapshot snapshot;
         SourceId replacement_key;
+        std::shared_ptr<const std::uint64_t> entry_cut{};
         // Read only while admitting later calls of the same calculation.
         bool follows_pooc_flatten = false;
         bool intervening_close = false;
+        std::int64_t turn_open = -1;
+        double turn_units = 0;
     };
 
     struct DelayedMarketOrder {
@@ -2239,10 +2242,13 @@ private:
         // and the held opposite units it left out, which the
         // short-seed book puts back.
         bool staged_reversal = false;
+        bool size_at_call = false;
+        std::uint64_t empty_return_at_close = 0;
         double staged_reversal_held_units = 0.0;
         std::optional<native_order::Request> unbatched_request;
         std::optional<PlacementSnapshot> unbatched_snapshot;
         EntrySubmissionContext unbatched_context;
+        std::shared_ptr<const std::uint64_t> entry_cut{};
     };
 
     // A source command can remain observable through the enclosing source
@@ -2349,6 +2355,7 @@ private:
         bool opening = false;
         std::uint64_t family_key = 0;
         bool next_open = false;
+        std::shared_ptr<const std::uint64_t> entry_cut{};
     };
 
     struct PendingMarginRevival {
@@ -2497,6 +2504,9 @@ private:
                                  native_order::ExecutionTerms& result, bool& admitted) const;
     bool unified_fill_admits(const PlacementSnapshot&, double units, double quote) const;
     void record_close_first(bool whole_position);
+    bool close_after_markets(double held, const char* label, const std::string& comment);
+    bool empty_return_close(const SourceId* named);
+    bool held_return_due(const PlacementSnapshot& close, const NativeCoordinate& point) const;
     void credit_pyramiding_record(const SourceId& id, std::uint64_t incarnation, double units);
     void book_pyramiding_records(const SourceId& id, std::uint64_t armed_for, double units);
     std::optional<std::size_t> open_ledger_records() const;
@@ -2847,6 +2857,11 @@ private:
     static bool same_projected_order(const PlacementSnapshot& left,
                                      const PlacementSnapshot& right) noexcept;
     void apply_open_market_admission(const NativeDecisionContext&);
+    void order_open_markets(const Bar&, const NativeDecisionContext&);
+    void release_turn_before_close(const NativeDecisionContext&);
+    bool named_flip_leg(const PlacementSnapshot&) const;
+    const PlacementSnapshot* return_market_for(const SourceId&, std::int32_t side) const;
+    bool bracket_follows_return(const PlacementSnapshot&) const;
     void defer_open_marketable_sells(const Bar& bar);
     void admit_deferred_open_marketable_sells();
     void rearm_throttled_reopens();
@@ -2938,12 +2953,19 @@ private:
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
 
+    struct EntryCallBook;
+    std::shared_ptr<const std::uint64_t> entry_cut(const PlacementSnapshot&) const;
+    std::uint64_t next_call_sequence();
+    double cancel_any_percent_closes(std::int64_t script_open_ms, double max_units);
+
     // @source-state begin
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
-    // Retired ownership slots, kept empty to preserve generated host layout.
-    // Trade/dependency scratch now belongs to the admitted native run.
-    mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
+    // Reuses the retired trade scratch slot's storage; size and alignment
+    // remain those of the former shared pointer.
+    std::shared_ptr<EntryCallBook> entry_calls_;
+    // The dependency scratch remains in its own former field and keeps its
+    // generated layout position.
     mutable std::shared_ptr<detail::CommandScratchRun> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;
     // Run-result evidence, not executable state. Only the scheduler advances
@@ -3472,7 +3494,8 @@ private:
     bool same_cycle_opposite_market_read_shape(
         const NativePhysicalPosition& base_pos, int cycle_bar, std::int64_t cycle_open_ms,
         bool candidates_unit_qty, const std::vector<NativeWorkingRequest>& live_requests,
-        std::size_t long_count, std::size_t short_count, bool turn_called_before_reopen) const;
+        std::size_t long_count, std::size_t short_count,
+        bool turn_called_before_reopen, bool reopen_before_buy) const;
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
     // The configurations those flat-pair rules cover,
     // and whether a pair's opposite member fills next at the same price.
