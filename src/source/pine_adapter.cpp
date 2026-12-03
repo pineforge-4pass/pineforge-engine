@@ -18931,6 +18931,11 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         && !std::holds_alternative<native_order::HostSized>(facts.definition->request.intent)) {
         if (std::holds_alternative<native_order::Market>(trigger)) {
             result.resolved_price = source_bar_fill();
+        } else if (source.family == PineOrderFamily::Risk && source.comment == kIntradayLossComment) {
+            // Match the raw extreme; shift the stop's existing fill by only the rounding difference.
+            const double rounded = source_bar_fill_tick(facts.raw_price, staged_.syminfo.mintick);
+            result.resolved_price = limit_fill ? rounded
+                : facts.default_resolved_price + (rounded - facts.raw_price);
         } else if (limit_fill) {
             result.resolved_price = source_limit_fill();
         } else if (named_tick_child(source) && source.family == PineOrderFamily::ExitStop
