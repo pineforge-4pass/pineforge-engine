@@ -1056,7 +1056,7 @@ cannot receive a fresh partial bracket merely because the caller changes
 its percentage or cancels its members. Unfilled withdrawals remain
 replaceable. The
 family keeps consumed facts separately from members
-(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1323`), refuses
+(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1325`), refuses
 to archive a fact-only family, and drops its facts at the opening's lifetime
 boundary. This policy uses native opening/fill provenance; native hosts
 continue to choose their own bracket policy.
