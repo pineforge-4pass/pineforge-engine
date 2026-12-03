@@ -1056,6 +1056,80 @@ int issue1236_row(Issue1236Case kind, const char* name, bool magnified) {
     return 0;
 }
 
+class MarketFillBarRead final : public source::PineStrategyHost {
+public:
+    MarketFillBarRead() {
+        // Use the final C1 host's strategy settings through the fixture accessor.
+        const Issue1236Read c1(Issue1236Case::C1);
+        const source::PineStrategyConfig& (PineStrategyHost::*config)() const noexcept =
+            &MarketFillBarRead::fixture_configuration;
+        configure_pine_strategy((c1.*config)());
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+        set_syminfo_mintick(1);
+        set_syminfo_metadata("qty_step", 0.5);
+    }
+    void on_source_bar(const Bar& bar) override {
+        const int index = pine_bar_index();
+        if (calls.empty() || calls.back().first != index) ++first_calculations;
+        calls.emplace_back(index, static_cast<int>((bar.timestamp - start) / period));
+        if (index == 2 && placement_bar < 0) {
+            placement_bar = index;
+            strategy_entry("P", true);
+        }
+        if (index == 7 && !close_called) {
+            close_called = true;
+            strategy_close_all();
+        }
+    }
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
+                                 const NativeDecisionContext&) override {
+        if (e.request().label != "P") return;
+        const int bar = static_cast<int>((e.interval_open_ms() - start) / period);
+        fills.push_back({bar, e.cursor.point.path_phase});
+    }
+    struct FillPoint { int bar; NativePathPhase phase; };
+    int placement_bar = -1, first_calculations = 0;
+    bool close_called = false;
+    std::vector<FillPoint> fills;
+    std::vector<std::pair<int, int>> calls;
+};
+
+int market_fill_bar(const char* name, const char* data_timeframe, bool magnified) {
+    MarketFillBarRead read;
+    std::vector<Bar> bars;
+    const int slices = magnified ? 3 : 1;
+    for (int i = 0; i < 9; ++i) {
+        for (int j = 0; j < slices; ++j)
+            bars.push_back({100, 101, 99, 100, 1000,
+                            start + i * period + j * period / slices});
+    }
+    read.run(bars.data(), static_cast<int>(bars.size()), data_timeframe, "15", magnified);
+    const bool comparable = read.last_error().empty() && read.first_calculations >= 8
+        && read.placement_bar == 2 && read.close_called && read.fills.size() == 1;
+    if (comparable && read.fills.front().bar == 2
+        && read.fills.front().phase == NativePathPhase::Close) {
+        std::fprintf(stderr, "PASS %s\n", name);
+        return 0;
+    }
+    std::fprintf(stderr, "FAIL %s: ", name);
+    if (!comparable) {
+        std::fprintf(stderr, "NOT COMPARED: first calculations %d expected at least 8, "
+                     "close called %d expected 1, P fills %zu expected 1, error '%s' expected ''; ",
+                     read.first_calculations, int(read.close_called), read.fills.size(),
+                     read.last_error().c_str());
+    }
+    std::fprintf(stderr, "placement bar %d expected 2; P fill bar/phase:", read.placement_bar);
+    if (read.fills.empty()) std::fputs(" absent", stderr);
+    for (const auto& fill : read.fills)
+        std::fprintf(stderr, " %d/%d", fill.bar, static_cast<int>(fill.phase));
+    std::fprintf(stderr, " expected 2/%d (Close); on_source_bar calls %zu (pine_bar_index/open period):",
+                 static_cast<int>(NativePathPhase::Close), read.calls.size());
+    for (const auto& call : read.calls) std::fprintf(stderr, " %d/%d", call.first, call.second);
+    std::fputc('\n', stderr);
+    return 1;
+}
+
 enum class Issue1138Case { C1a, C2, C1, C0, F2, Fe0, Fe1, Fm };
 
 class Issue1138Read final : public source::PineStrategyHost {
@@ -1232,6 +1306,9 @@ int main() {
     failures += issue1236_row(Issue1236Case::C2, "1236 C2", false);
     // FIFO late reversal, closing print and fill recalculations, limit reached on bar 4; measured on TradingView with owned scripts (2026-12-03)
     failures += issue1236_row(Issue1236Case::C2, "1236 C2 magnified", true);
+    failures += market_fill_bar("market fill bar", "15", false);
+    failures += market_fill_bar("market fill bar magnified 15", "15", true);
+    failures += market_fill_bar("market fill bar magnified 5", "5", true);
     // Part of #1138; close then cancel then opposite entry, measured on TradingView with owned scripts (2026-12-03).
     failures += issue1138_row(Issue1138Case::C1a, "1138 c1a");
     // Part of #1138; cancel then close then cancel then opposite entry, measured on TradingView with owned scripts (2026-12-03).
