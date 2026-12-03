@@ -5332,34 +5332,28 @@ bool opening_percent_limit(const PlacementSnapshot& row) noexcept {
 std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_replace(
         native_order::Request request, PlacementSnapshot snapshot, bool opening,
         const SourceId& replacement_key) {
-    // Apply penetration to resting limit prices on ordinary historical bars.
-    // Preserve the separate rules for off-grid entries, exits born during
-    // fill recalculation, and internal touch triggers.
+    // An ordinary entry rests at the bar threshold for its outward tick,
+    // whether the requested limit was on that tick or between two ticks.
     if (config_.backtest_fill_limits_assumption > 0) {
         if (auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
-            const bool on_grid_limit = !finite_positive(staged_.syminfo.mintick)
-                || source_bar_fill_tick(snapshot.exit_levels.limit, staged_.syminfo.mintick)
-                       == snapshot.exit_levels.limit;
+            const bool ordinary_limit = !stream_mode_ && !bar_magnifier_
+                && !finite_positive(snapshot.forced_execution_price);
             const bool entry_limit = snapshot.family == PineOrderFamily::Entry
                 && finite_positive(snapshot.exit_levels.limit)
                 && !finite_positive(snapshot.exit_levels.stop)
-                && !finite_positive(snapshot.forced_execution_price)
-                && on_grid_limit;
-            const bool off_grid_entry_limit = snapshot.family == PineOrderFamily::Entry
-                && finite_positive(snapshot.exit_levels.limit)
-                && !finite_positive(snapshot.exit_levels.stop)
-                && !finite_positive(snapshot.forced_execution_price)
-                && !on_grid_limit;
-            const bool ordinary_limit = !stream_mode_ && !bar_magnifier_
                 && !finite_positive(snapshot.forced_execution_price);
+            const bool off_grid_touch_entry = entry_limit && (stream_mode_ || bar_magnifier_)
+                && finite_positive(staged_.syminfo.mintick)
+                && source_bar_fill_tick(snapshot.exit_levels.limit, staged_.syminfo.mintick)
+                       != snapshot.exit_levels.limit;
             const bool order_limit = ordinary_limit && snapshot.family == PineOrderFamily::Order
                 && finite_positive(snapshot.exit_levels.limit)
                 && !finite_positive(snapshot.exit_levels.stop);
             const bool exit_limit = ordinary_limit && snapshot.family == PineOrderFamily::ExitLimit
                 && !snapshot.birth.from_fill();
-            if (!entry_limit && !order_limit && !exit_limit) {
+            if (off_grid_touch_entry || (!entry_limit && !order_limit && !exit_limit)) {
                 limit->ignore_penetration = true;
-                if (off_grid_entry_limit
+                if (off_grid_touch_entry
                     || (!finite_positive(snapshot.forced_execution_price)
                         && snapshot.family != PineOrderFamily::Entry
                         && (snapshot.family != PineOrderFamily::Order
@@ -9690,11 +9684,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // entry limit, explicit-qty included, is tested against the
         // tick-quantized bar, so an off-grid level triggers on the half-up
         // rounded print (synthetic NYSE:F limits 25.045 / 26.045 / 27.00).
-        // Keep this adapter-computed half-tick threshold at every N so the
-        // adapter (not the generic kernel) applies Pine's tick convention when
-        // mapping backtest_fill_limits_assumption onto kernel penetration
-        // (checked admission runs at every N; off-grid levels opt out via
-        // ignore_penetration in submit_or_replace).
+        // The lower tick for a buy or upper tick for a sell gives the same
+        // threshold as an entry placed directly at that tick, at every N.
         native_limit = source_trigger_threshold(
             limit_price, staged_.syminfo.mintick, is_long, true, value_field::entry_limit_price);
     } else if (finite_positive(stop_price) && !finite_positive(limit_price)
