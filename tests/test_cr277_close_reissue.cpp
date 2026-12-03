@@ -293,6 +293,7 @@ void check_row(const Row& row) {
             }
         }
         const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*event.command);
+        if (fill && row.close == Close::Named && fill->request().label == "__close__L") ++parent_fills;
         if (fill && close_first && fill->handle() == host.parent_close) {
             ++parent_fills;
             parent_fill_ordinal = fill->ordinal;
@@ -305,26 +306,23 @@ void check_row(const Row& row) {
         x_closed += fill->closed_units;
         x_fill_ordinal = fill->ordinal;
     }
-    // order_action::plan(Transact) subtracts closed opposite units from the
-    // transaction and keeps the remainder's sign. The R1 same-id rule uses
-    // the reissue's own transaction. A full close consumes the seed first;
-    // otherwise X consumes it. These are engine contracts, not a TV verdict.
-    const double expected_x_closed = close_first ? 0.0 : seed_units;
+    // expectation corrected: TradingView includes the seed in the reissued transaction.
+    // Measured on TradingView with owned scripts (2026-12-02)
+    const double expected_x_closed = seed_units;
     const double expected_short = reissue_units - expected_x_closed;
     std::fprintf(stderr, "[%s] close fills=%d, X fills=%d, closed=%.17g, opened=%.17g, position=%.17g, lots=%zu\n",
                  row_name, parent_fills, x_fills, x_closed, x_opened, host.physical_position().signed_units,
                  host.physical_position().lot_count);
     CHECK(accepted_x_after_boundary(host) == 1);
-    CHECK(parent_fills == (close_first ? 1 : 0));
+    // expectation corrected: TradingView leaves the close without a fill.
+    // Measured on TradingView with owned scripts (2026-12-02)
+    CHECK(parent_fills == 0);
     if (close_first) {
-        CHECK(parent_fill_ordinal != 0);
+        CHECK(parent_fill_ordinal == 0);
         CHECK(x_acceptance_ordinal > parent_fill_ordinal);
         CHECK(x_fill_ordinal > x_acceptance_ordinal);
     }
     CHECK(x_fills == 1);
-    // ExecutionAppliedEvent carries signed opened units. A Transact of -2
-    // against +1 closes one unit and opens the negative remainder; after a
-    // full close it opens the whole negative transaction instead.
     CHECK(x_opened == -expected_short);
     CHECK(x_closed == expected_x_closed);
     CHECK(host.physical_position().signed_units == -expected_short);
@@ -339,7 +337,9 @@ void check_row(const Row& row) {
         CHECK(trade.qty == seed_units);
         CHECK(trade.entry_price == 100.0);
         CHECK(trade.exit_price == 100.0);
-        CHECK(trade.exit_id == (close_first ? close_label(row.close) : "X"));
+        // expectation corrected: TradingView credits the seed exit to the reversal.
+        // Measured on TradingView with owned scripts (2026-12-02)
+        CHECK(trade.exit_id == "X");
         CHECK(trade.entry_time == start + 60'000);
         CHECK(trade.exit_time == start + 120'000);
     }
