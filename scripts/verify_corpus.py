@@ -1263,6 +1263,9 @@ def _history_tick_verdict(strategy_dir, meta):
                 return None
     path = strategy_dir / "engine_history_tick_coverage.json"
     has_report = path.exists()
+    # No reference and no run record: the coverage rule does not apply, so base grading proceeds.
+    if not has_reference and not has_report:
+        return None
     try:
         if has_report:
             with path.open(encoding="utf-8") as stream:
