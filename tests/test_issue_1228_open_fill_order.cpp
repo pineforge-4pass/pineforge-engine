@@ -719,7 +719,7 @@ int any_reversal(AnyCase kind, const char* name) {
                         {100, 101, 99, 100, 10, start + 4 * period}};
     read.run(bars, 5, "15", "15", false);
     if (!read.last_error().empty()
-        || read.before != (kind == AnyCase::Mirror || kind == AnyCase::FifoMirror ? 2 : -2)
+        || read.before != (kind == AnyCase::Mirror || kind == AnyCase::MirrorOn || kind == AnyCase::FifoMirror ? 2 : -2)
         || std::isnan(read.after)) {
         std::fprintf(stderr, "NOT COMPARED %s: before/after %g/%g, error %s\n",
                      name, read.before, read.after, read.last_error().c_str());
