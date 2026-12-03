@@ -337,7 +337,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 }
                 chart_series = requested_seconds == script_tf_seconds_
                     && calendar_period_for(state.tf) == CalendarPeriod::NONE;
-                if (five_second_gap && requested_seconds > script_tf_seconds_ && !site.calling_open_latches_first) {
+                if (five_second_gap && requested_seconds > script_tf_seconds_ && !site.lookahead_on) {
                     const auto period = calendar_period_for(state.tf);
                     chart_bucket_input = period == CalendarPeriod::NONE
                         || period == CalendarPeriod::DAY;
