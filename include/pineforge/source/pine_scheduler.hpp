@@ -282,6 +282,15 @@ private:
     void snapshot_coof_script_state(PineStrategyHost&);
     void restore_coof_script_state(PineStrategyHost&);
     void commit_coof_script_state(PineStrategyHost&);
+    bool fill_supplies_close(std::int64_t bar_open) const noexcept {
+        // Before commit, only a fill can have published this bar. Its callback
+        // stamp names the bar if that fill restored the opening checkpoint.
+        return last_published_script_open_ms_ == bar_open
+            && coof_callback_script_open_ != bar_open
+            && !language_.coof_checkpoint_contains_current_bar_;
+    }
+    bool keep_fill_at_close(const native_order::ExecutionAppliedEvent&,
+                            const NativeDecisionContext&, const PineStrategyHost&) const;
     void history_body(const Bar&, const NativeDecisionContext&, bool terminal, PineStrategyHost&);
 
     struct DeferredBoundaryInput {
