@@ -160,8 +160,9 @@ void test_third_fill_on_return_supplies_close_run() {
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::OneReturn);
     check_path_fills(strategy, {{Phase::Open, 100}, {Phase::High, 108}, {Phase::Close, 106}});
-    CHECK(strategy.runs == 3);
-    CHECK(!strategy.close_order_filled);
+    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
+    CHECK(strategy.runs == 4);
+    CHECK(strategy.close_order_filled);
 }
 
 void test_fourth_fill_on_return_supplies_close_run() {
@@ -169,8 +170,9 @@ void test_fourth_fill_on_return_supplies_close_run() {
     CloseRunOrders strategy(FillSequence::TwoReturns);
     check_path_fills(strategy, {{Phase::Open, 100}, {Phase::High, 108},
                                 {Phase::Close, 106}, {Phase::Close, 104}});
-    CHECK(strategy.runs == 4);
-    CHECK(!strategy.close_order_filled);
+    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
+    CHECK(strategy.runs == 5);
+    CHECK(strategy.close_order_filled);
 }
 
 void test_immediate_exit_at_close_fill_supplies_close_run() {
@@ -179,8 +181,9 @@ void test_immediate_exit_at_close_fill_supplies_close_run() {
     check_path_fills(strategy, {{Phase::Open, 100}, {Phase::Close, 100}, {Phase::Close, 100}});
     CHECK(strategy.immediate_exit_at_close);
     CHECK(strategy.immediate_exit_runs == 1);
-    CHECK(strategy.runs == 3);
-    CHECK(!strategy.close_order_filled);
+    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
+    CHECK(strategy.runs == 4);
+    CHECK(strategy.close_order_filled);
 }
 
 class CloseRunBracket final : public CoofBase {
@@ -223,16 +226,17 @@ private:
 void test_carried_bracket_keeps_last_fill_count() {
     CloseRunBracket strategy;
     run_close_path(strategy);
-    CHECK(strategy.runs == 2);
+    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
+    CHECK(strategy.runs == 3);
     CHECK(strategy.prior_slots == 2);
-    CHECK(strategy.prior_runs == 2);
+    CHECK(strategy.prior_runs == 3);
     CHECK(strategy.trade_count() == 1);
     if (strategy.trade_count() == 1) {
         const auto& trade = strategy.get_trade(0);
         CHECK(trade.entry_id == "Long" && trade.entry_bar_index == 1);
         CHECK(trade.exit_id == "Exit" && trade.exit_bar_index == 2);
         CHECK(trade.exit_price == 120);
-        CHECK(trade.exit_comment == "2");
+        CHECK(trade.exit_comment == "3");
     }
 }
 

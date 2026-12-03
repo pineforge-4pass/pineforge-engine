@@ -8,8 +8,8 @@
 #include <pineforge/run_failure.hpp>
 #include <pineforge/selected_window.h>
 #include <pineforge/selected_window_plan.hpp>
-
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -1154,7 +1154,35 @@ bool PineScheduler::keep_fill_at_close(const native_order::ExecutionAppliedEvent
     if (event.cursor.point.provenance == NativePriceProvenance::CurrentExecution)
         return fill_supplies_close(context.script_bar_open_ms);
     if (!(event.cursor.t > 0.0)) return false;
-    return strategy.adapter_.placement_.contains(event.handle().incarnation);
+
+    const auto& placements = strategy.adapter_.placement_;
+    const auto found = placements.find(event.handle().incarnation);
+    if (found == placements.end()) return false;
+    const auto& order = found->second;
+    if (order.birth.bar() < 0 || order.birth.bar() != context.coordinate.interval_index) return false;
+
+    // A single limit or stop placed on this bar can supply its close calculation
+    // when it fills an exit or opens a position from flat.
+    const auto& levels = order.exit_levels;
+    if (!std::isnan(levels.trail_price) || !std::isnan(levels.trail_points)
+        || !std::isnan(levels.trail_offset)) return false;
+    const bool has_limit = !std::isnan(levels.limit) || !std::isnan(levels.profit_ticks);
+    const bool has_stop = !std::isnan(levels.stop) || !std::isnan(levels.loss_ticks);
+    const bool limit_only = has_limit && !has_stop;
+    const bool stop_only = has_stop && !has_limit;
+    const bool entry_from_flat = order.family == PineOrderFamily::Entry
+        && event.cycle_before == 0 && event.cycle_after != 0;
+
+    const bool single_limit_exit = order.family == PineOrderFamily::ExitLimit && limit_only;
+    const bool single_stop_exit = order.family == PineOrderFamily::ExitStop && stop_only;
+    const bool stop_entry_from_flat = entry_from_flat && stop_only;
+    const bool limit_entry_from_flat = entry_from_flat && limit_only;
+    // Measured on the long side only: an entry that opens a long, or an exit placed while long.
+    const bool long_side = entry_from_flat
+        ? order.is_long
+        : order.projection_position_side == static_cast<std::int32_t>(PositionSide::LONG);
+    if (!long_side) return false;
+    return single_limit_exit || single_stop_exit || stop_entry_from_flat || limit_entry_from_flat;
 }
 
 // What a script-bucket cursor of this scheduler is told follows a retained input.
