@@ -226,16 +226,16 @@ references; L15a must maintain these anchors and mechanically pin every current
 | Kernel instrument-feed pump: current bar, close, next open, count | `NativeExecutionConsumer::pump_instrument_subscription` `src/native_execution_consumer.hpp:1405` | 357-358 |
 | Host feed lookup/delivery and column reads | `installed_symbol_feed` `src/source/pine_security_eval.cpp:1646-1655`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:1885-1896`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:1915-1923` | 359-360 |
 | Feed validation: bar values/order, close length/bounds, column length; configure and consumer entry points | `feed.bars` `src/native_run_spec.cpp:235-266`; `instrument_feed_shapes` `src/native_run_spec.cpp:756`; `validate_native_instrument_feeds` `src/native_run_spec.cpp:1032-1035`; `validate_native_timeframe_subscriptions` `src/native_execution_consumer.cpp:10620`; `validate_native_timeframe_subscriptions` `src/native_execution_consumer.cpp:10645` | 361-363 |
-| Adapter projection validation: use the context normalizer; host stages after lending and before projection, using a context built from its store | `normalize_projected_spec` `src/source/pine_adapter.cpp:3685` | 361-363; V1/V2 change 5 |
+| Adapter projection validation: use the context normalizer; host stages after lending and before projection, using a context built from its store | `normalize_projected_spec` `src/source/pine_adapter.cpp:3686` | 361-363; V1/V2 change 5 |
 | Instrument-feed digest and cached/uncached continuation folds | `digest_instrument_feed_views` `src/native_run_spec.cpp:1171-1214`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:335`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:3148`; `native_run_spec_digest` `src/native_execution_consumer.cpp:15481` | 364-365 |
 | Staged feed counts in host state and its hash | `installed_symbol_feed` `src/source/pine_strategy_host.cpp:548-558`; `staged_.instrument_feeds` `src/source/pine_state_hash.cpp:396-403` | 366-367 |
-| Refresh of symbol-data digest and host hash fold | `refresh_symbol_data_digest` `src/source/pine_security_eval.cpp:2212-2225`; `symbol_data_digest_` `src/source/pine_state_hash.cpp:1444-1450` | 367-368 |
+| Refresh of symbol-data digest and host hash fold | `refresh_symbol_data_digest` `src/source/pine_security_eval.cpp:2212-2225`; `symbol_data_digest_` `src/source/pine_state_hash.cpp:1447-1453` | 367-368 |
 | Restore/store upkeep and column-setter length check | `held.bars` `src/source/pine_security_eval.cpp:1679-1689`; `data.bars` `src/source/pine_security_eval.cpp:2031-2037` | 369-370 |
 | Lower-path preflight/validation | `NativeExecutionConsumer::preflight_intrabar_path` `src/native_execution_consumer.hpp:1358` | 371,1221-1222 |
 | Lower-path digest (count first) and continuation hash | `native_intrabar_path_digest` `src/native_run_spec.cpp:900-928`; `native_intrabar_path_digest` `src/native_execution_consumer.cpp:300` | 371,1223-1224 |
 | Per-script-bar lower-path binary search/walk | `candidate` `src/native_execution_consumer.cpp:9696-9701` | 371,1225 |
 | Scheduler sub-bar lookup and one-bar look-ahead | `PineScheduler::lower_path_bar_at` `src/source/pine_scheduler_native.cpp:345-367`; `next_open` `src/source/pine_scheduler_native.cpp:414-415` | 371,1226-1227 |
-| Lower-path emptiness test | `inactive_sampler_path` `src/source/pine_adapter.cpp:4176` | 371,1228 |
+| Lower-path emptiness test | `inactive_sampler_path` `src/source/pine_adapter.cpp:4177` | 371,1228 |
 
 Every count/digest must fold the same bytes/order for copied and borrowed
 feeds, including cached and uncached paths (2.2:372-375). Views replace storage;
@@ -333,7 +333,7 @@ already in the sink are emitted exactly once, followed by the resident suffix
 and open rows. The sink remains the complete row report.
 
 HostRecorded contract, also to be carried into DESIGN 3.6 and the release-notes
-draft: a host that owns and pushes the curve owns its memory; the production Pine host uses KernelRecordedAtHostMarks (src/source/pine_adapter.cpp:3430), whose recorded curve, with a report sink installed, is held as one point and streamed to the scratch file; without a sink the curve stays in memory.
+draft: a host that owns and pushes the curve owns its memory; the production Pine host uses KernelRecordedAtHostMarks (src/source/pine_adapter.cpp:3431), whose recorded curve, with a report sink installed, is held as one point and streamed to the scratch file; without a sink the curve stays in memory.
 HostRecorded's host-owned curve and the sink-OFF curve path retain their
 existing behavior.
 
