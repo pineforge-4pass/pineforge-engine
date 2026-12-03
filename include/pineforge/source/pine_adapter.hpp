@@ -2726,6 +2726,9 @@ private:
     bool coof_fill_at_path_point(double waypoint) const noexcept;
     bool coof_waits_for_next_sub_bar() const noexcept;
     bool coof_current_fill_was_forced_waypoint() const noexcept;
+    enum class OpenBracketFill : std::uint8_t { Other, Reentry, ThroughLimit };
+    OpenBracketFill open_bracket_fill(const native_order::ExecutionAppliedEvent&,
+                                      const NativeDecisionContext&, const PlacementSnapshot&) const;
     double coof_next_waypoint(int* path_index = nullptr) const noexcept;
     bool coof_remaining_recrosses(double level, bool long_position) const noexcept;
     bool coof_leg_reaches_exit(const PlacementSnapshot&) const noexcept;
@@ -3108,6 +3111,7 @@ private:
     // next 8-byte member, so the class layout does not move.
     bool coof_fill_forced_ = false;
     bool non_pooc_close_cancel_pending_ = false;
+    OpenBracketFill coof_open_bracket_fill_ = OpenBracketFill::Other;
     std::uint64_t coof_market_entry_recalc_incarnation_ = 0;
     std::uint64_t coof_market_entry_recalc_fill_seq_ = 0;
     std::uint64_t coof_current_fill_seq_ = 0;
