@@ -2572,6 +2572,7 @@ void PineExecutionAdapter::purge_brackets_after_applied_reversal(
     const auto& consumer = detail::run_consumer(host);
     const auto targets_prior = [&](const PlacementSnapshot& leg) {
         if (leg.from_entry.empty() || leg.void_issue) return false;
+        if (bracket_follows_return(leg)) return false;
         const auto cohort = cohorts_by_id_.find(leg.from_entry);
         if (cohort == cohorts_by_id_.end() || !cohort_opened_on_side(cohort->second, prior_long)) return false;
         // An unbound leg can share an ID with a retired opening.
@@ -2855,6 +2856,102 @@ void PineExecutionAdapter::revive_brackets_after_margin(
     }
 }
 
+struct PineExecutionAdapter::EntryCallBook : std::enable_shared_from_this<EntryCallBook> {
+    using Token = std::shared_ptr<const std::uint64_t>;
+    struct Cut {
+        std::uint64_t sequence = 0;
+        std::weak_ptr<EntryCallBook> book;
+        ~Cut() { if (auto b = book.lock()) b->cuts.erase(sequence); }
+    };
+    std::map<std::uint64_t, std::weak_ptr<const std::uint64_t>> cuts;
+    std::map<std::uint64_t, Token> placed;
+    std::map<std::uint64_t, native_order::RequestHandle> percent_closes;
+
+    Token lookup(std::uint64_t sequence) const {
+        if (sequence == 0) return {};
+        const auto at = cuts.find(sequence);
+        return at == cuts.end() ? nullptr : at->second.lock();
+    }
+    Token mark(std::uint64_t sequence) {
+        if (sequence == 0) return {};
+        if (auto token = lookup(sequence)) return token;
+        auto cut = std::make_shared<Cut>();
+        cut->sequence = sequence;
+        cut->book = weak_from_this();
+        Token token(cut, &cut->sequence);
+        cuts.emplace(sequence, token);
+        return token;
+    }
+};
+
+void PineExecutionAdapter::hash_entry_calls(
+        BrokerStateHashSink& f,
+        void (*hash_handle)(BrokerStateHashSink&, const native_order::RequestHandle&)) const {
+    const auto& book = *entry_calls_;
+    if (book.cuts.empty() && book.placed.empty() && book.percent_closes.empty()) return;
+
+    f.s("entry-call-book/v1");
+    f.u(book.cuts.size());
+    // Each key is the marked sequence; its last owner removes the key.
+    for (const auto& cut : book.cuts) f.u(cut.first);
+    f.u(book.placed.size());
+    for (const auto& [incarnation, cut] : book.placed) {
+        f.u(incarnation);
+        f.u(*cut);
+    }
+    f.u(book.percent_closes.size());
+    for (const auto& [incarnation, handle] : book.percent_closes) {
+        f.u(incarnation);
+        hash_handle(f, handle);
+    }
+}
+
+std::shared_ptr<const std::uint64_t> PineExecutionAdapter::entry_cut(const PlacementSnapshot& row) const {
+    return entry_calls_ ? entry_calls_->lookup(row.command_sequence) : nullptr;
+}
+
+double PineExecutionAdapter::cancel_any_percent_closes(
+        std::int64_t script_open_ms, double max_units) {
+    if (!entry_calls_) return 0.0;
+    double units = 0.0;
+    std::vector<std::pair<native_order::RequestHandle, double>> candidates;
+    for (const auto& item : entry_calls_->percent_closes) {
+        const auto found = placement_.find(item.first);
+        if (found == placement_.end()
+            || found->second.family != PineOrderFamily::Close
+            || found->second.placement_script_open_ms != script_open_ms
+            || !std::isfinite(found->second.qty_percent)
+            || found->second.qty_percent >= 100.0 - 1e-9) {
+            continue;
+        }
+        const SourceId& from_entry = found->second.from_entry.empty()
+            ? found->second.source_id : found->second.from_entry;
+        const double share = quantize_close_units(
+            cohort_exposure_for(from_entry), found->second.qty_percent);
+        if (!finite_positive(share)) continue;
+        units += share;
+        candidates.push_back({item.second, share});
+    }
+    if (!(units < max_units)) return 0.0;
+    double cancelled = 0.0;
+    for (const auto& candidate : candidates) {
+        if (require_host().cancel(candidate.first).status
+                == native_order::CancelStatus::Cancelled) {
+            cancelled += candidate.second;
+            retire(candidate.first);
+        }
+    }
+    if (!(cancelled < max_units)) return 0.0;
+    return cancelled;
+}
+
+std::uint64_t PineExecutionAdapter::next_call_sequence() {
+    if (source_command_sequence_ == std::numeric_limits<std::uint64_t>::max())
+        throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
+                                         "Pine source command sequence exhausted");
+    return ++source_command_sequence_;
+}
+
 void PineExecutionAdapter::release_run_results() noexcept {
     position_tail_spill_.reset();
     if (position_tail_summary_) position_tail_summary_->release_scratch();
@@ -3044,6 +3141,7 @@ void PineExecutionAdapter::reset_for_run() {
     broker_open_epoch_ = 0;
     last_broker_open_ms_ = std::numeric_limits<std::int64_t>::min();
     source_command_sequence_ = 0;
+    entry_calls_.reset();
     entry_attempt_bar_ = -1;
     entry_attempts_on_bar_ = 0;
     cap.reset_run();
@@ -5647,13 +5745,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
     }
     snapshot.placement_open_epoch = broker_open_epoch_;
     if (snapshot.command_ordinal == 0) snapshot.command_ordinal = ++command_ordinal_;
-    if (snapshot.command_sequence == 0) {
-        if (source_command_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
-            throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
-                                             "Pine source command sequence exhausted");
-        }
-        snapshot.command_sequence = ++source_command_sequence_;
-    }
+    if (snapshot.command_sequence == 0) snapshot.command_sequence = next_call_sequence();
     std::optional<admission::Allocation> admission_allocation;
     std::shared_ptr<const admission::CommandObservation> admission_observation;
     if (snapshot.family == PineOrderFamily::Entry
@@ -5831,7 +5923,8 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                 // close quantity is resolved at fill time, so a normal-bar
                 // reissue has no new executable fact to record.
                 if (unchanged_dynamic_exit(previous->second)
-                    && !reissue_revives_declined_exit(previous->second)) {
+                    && !reissue_revives_declined_exit(previous->second)
+                    && !(bracket_follows_return(snapshot) && !bracket_follows_return(previous->second))) {
                     if (previous->second.void_issue && !snapshot.void_issue)
                         unvoid_exit(previous->second);
                     return existing_handle;
@@ -7531,6 +7624,7 @@ void PineExecutionAdapter::cancel_exit_orders_for_full_close(
             || snapshot.family == PineOrderFamily::ExitStop
             || snapshot.family == PineOrderFamily::ExitTrail;
         return exit && !(keep_pending_bound && snapshot.pending_bound_exit)
+            && !(preserve_resting_relative && bracket_follows_return(snapshot))
             && detail::exit_scratch_equal(detail::exit_scratch_text(snapshot.from_entry),
                                            from_entry);
     };
@@ -7674,6 +7768,8 @@ void PineExecutionAdapter::retire_in_position_exits_at_flat(
     // cell H; lane W4-ENG-POOC-SAMEPASS).
     const auto pending_parent = [&](const PlacementSnapshot& row) {
         if (!preserve_pending_parents || row.from_entry.empty()) return false;
+        if (named_flip_leg(row) && return_market_for(row.from_entry, row.projection_position_side))
+            return bracket_follows_return(row);
         if (paired_close != nullptr
             && row.projection_created_bar != paired_close->projection_created_bar) {
             return false;
@@ -8805,6 +8901,86 @@ bool PineExecutionAdapter::opposite_entry_opening_pending(bool is_long) const {
         });
 }
 
+namespace {
+bool plain_entry_call(const PlacementSnapshot& row) {
+    return row.opening && row.family == PineOrderFamily::Entry
+        && !price_present(row.exit_levels.limit) && !price_present(row.exit_levels.stop)
+        && row.oca_name.empty() && !row.birth.from_fill()
+        && !row.paired_reversal_parent.incarnation && !row.projection_after_close
+        && !row.signal_price_refused && !row.affordability_close_only && !row.direction_gate
+        && (row.cancellation.cause == PineCancellationCause::None
+            || row.cancellation.cause == PineCancellationCause::Replacement);
+}
+
+void capture_market_units(PlacementSnapshot& row, double own, double movement) {
+    row.reverse_to = false;
+    row.frozen_market_instruction = true;
+    row.frozen_market_own_units = own;
+    row.frozen_market_transaction_units = movement;
+}
+
+bool captured_held_market(const PlacementSnapshot& row) {
+    return row.frozen_market_instruction && !row.reverse_to && plain_entry_call(row)
+        && row.projection_position_side != static_cast<int>(PositionSide::FLAT)
+        && finite_positive(row.frozen_market_own_units)
+        && row.frozen_market_transaction_units > row.frozen_market_own_units;
+}
+
+bool netted_flat_reversal(const PlacementSnapshot& row) {
+    return row.opening && row.family == PineOrderFamily::Entry
+        && row.projection_position_side == static_cast<int>(PositionSide::FLAT)
+        && row.projection_opposite_market_predecessor && !row.frozen_market_instruction
+        && !row.reverse_to && finite_positive(row.frozen_market_own_units)
+        && row.frozen_market_transaction_units > row.frozen_market_own_units;
+}
+
+bool called_market_close(const PlacementSnapshot& row) {
+    return row.family == PineOrderFamily::CloseAll && finite_positive(row.requested_qty);
+}
+
+bool return_for_close(const PlacementSnapshot& entry, const PlacementSnapshot& close) {
+    return entry.is_long == (close.projection_position_side == static_cast<int>(PositionSide::LONG))
+        && entry.projection_position_side == close.projection_position_side
+        && entry.projection_opposite_market_predecessor && captured_held_market(entry)
+        && !entry.replaced_opening && entry.placement_cycle == close.placement_cycle
+        && entry.placement_script_open_ms == close.placement_script_open_ms
+        && entry.command_sequence < close.command_sequence;
+}
+} // namespace
+
+bool PineExecutionAdapter::named_flip_leg(const PlacementSnapshot& leg) const {
+    const auto& p = leg.exit_levels;
+    return (leg.family == PineOrderFamily::ExitStop || leg.family == PineOrderFamily::ExitLimit)
+        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        && config_.default_qty_value < 100.0 && config_.pyramiding == 1
+        && !bar_magnifier_ && !stream_mode_ && !config_.process_orders_on_close
+        && !config_.close_entries_rule_any && !config_.calc_on_order_fills && !cap.active()
+        && !leg.from_entry.empty() && !leg.void_issue && !leg.per_entry_origin && leg.oca_name.empty()
+        && leg.projection_position_side != static_cast<int>(PositionSide::FLAT)
+        && finite_positive(p.limit) && finite_positive(p.stop) && std::isnan(p.trail_offset)
+        && whole_level_exit(p.limit, p.stop, p.trail_points, p.trail_price,
+                            p.profit_ticks, p.loss_ticks, leg.requested_qty, leg.qty_percent);
+}
+
+const PlacementSnapshot* PineExecutionAdapter::return_market_for(
+        const SourceId& id, std::int32_t side) const {
+    const auto entry = live_by_source_key_.find(checked_live_key(id));
+    if (entry == live_by_source_key_.end()) return nullptr;
+    const auto found = placement_.find(entry->second.incarnation);
+    if (found == placement_.end()) return nullptr;
+    const auto& row = found->second;
+    return captured_held_market(row) && row.projection_opposite_market_predecessor
+        && row.projection_position_side == side && !row.replaced_opening
+        && row.is_long == (side == static_cast<int>(PositionSide::LONG))
+        && detail::run_consumer(require_host()).request_core().find_live(entry->second) ? &row : nullptr;
+}
+
+bool PineExecutionAdapter::bracket_follows_return(const PlacementSnapshot& leg) const {
+    if (!named_flip_leg(leg)) return false;
+    const auto* entry = return_market_for(leg.from_entry, leg.projection_position_side);
+    return entry && leg.command_sequence > entry->command_sequence;
+}
+
 void PineExecutionAdapter::entry(const SourceId& id, bool is_long, double limit_price,
                                  double stop_price, double qty, const std::string& comment,
                                  const std::string& oca_name, int oca_type, int qty_type) {
@@ -8861,7 +9037,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         snapshot.opening = true;
         snapshot.deferred_cohort = default_sized;
         snapshot.command_ordinal = ++command_ordinal_;
-        snapshot.command_sequence = ++source_command_sequence_;
+        snapshot.command_sequence = next_call_sequence();
         snapshot.source_sequence = ++source_sequence_;
         snapshot.exit_levels.limit = limit_price;
         snapshot.exit_levels.stop = stop_price;
@@ -8906,6 +9082,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && detail::margin_rule_switches().close_first_admission;
     native_order::RequestHandle preceding_close_request{};
     double preceding_live_close_qty = 0.0;
+    std::vector<native_order::RequestHandle> earlier_markets;
+    bool older_opening = false, raw_peer = false;
     if (source_point) {
         const auto script_bar = source_point->decision.script_bar_open_ms;
         std::uint64_t last_opposite_market_ordinal = 0;
@@ -8938,6 +9116,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             const auto prior = placement_.find(handle.incarnation);
             if (prior == placement_.end()) continue;
             const auto& row = prior->second;
+            if (!priced && !config_.process_orders_on_close && !config_.calc_on_order_fills && row.opening) {
+                if (row.placement_script_open_ms != script_bar) older_opening = true;
+                else if (row.family == PineOrderFamily::Order) raw_peer = true;
+                else if (plain_entry_call(row) && !entry_cut(row)) earlier_markets.push_back(handle);
+            }
             // Ignore a close already waiting on an earlier same-side reversal
             // entry (#1058, #1127): a later entry on that reversal's side in
             // the same calculation must not queue behind that child close,
@@ -9243,7 +9426,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         shadow.is_long = is_long;
         shadow.opening = true;
         shadow.command_ordinal = ++command_ordinal_;
-        shadow.command_sequence = ++source_command_sequence_;
+        shadow.command_sequence = next_call_sequence();
         shadow.source_sequence = ++source_sequence_;
         shadow.projection_created_bar = source_point
             ? projection_bar_index(source_point->decision) : -1;
@@ -9282,6 +9465,100 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const bool short_seed_final_candidate = current < 0.0 && !is_long
         && short_seed_long_candidate_.incarnation != 0;
     const bool opposite_opening_pending = opposite_entry_opening_pending(is_long);
+    // Project only surviving calls of this evaluation, in command order.
+    // Physical fill order is decided after admission at the next open.
+    struct Call {
+        SourceId id;
+        std::uint64_t seq, slot;
+        double own, movement;
+        bool buy, replacement;
+    };
+    std::vector<Call> prefix;
+    double projected = current;
+    const bool percent_flip = config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        && config_.default_qty_value < 100.0 && config_.pyramiding == 1;
+    const bool fixed_flip = (current > 0.0 || !same_bar_market_tx_scope())
+        && config_.default_qty_type == static_cast<int>(QtyType::FIXED)
+        && !fixed_unmargined_market_batch_scope();
+    const bool check_prefix = source_point && current != 0.0 && (current > 0.0) == is_long
+        && !priced && default_sized && oca_name.empty() && !close_precedes_entry
+        && !close_all_pending_now && (percent_flip || fixed_flip)
+        && config_.pyramiding >= 1 && config_.pyramiding <= 2
+        && !config_.process_orders_on_close && !config_.calc_on_order_fills
+        && !config_.close_entries_rule_any && !coof_recalc_active_ && !bar_magnifier_ && !stream_mode_
+        && !cap.active() && !risk_.halted && config_.slippage == 0
+        && risk_.direction == 0 && risk_.max_position_size <= 0.0;
+    const bool flat_market = source_point && current == 0.0 && !priced
+        && !config_.process_orders_on_close && !config_.calc_on_order_fills
+        && !coof_recalc_active_ && !bar_magnifier_ && config_.slippage == 0
+        && !cap.active() && !close_precedes_entry && !close_all_pending_now
+        && (explicit_fixed || (default_sized && config_.default_qty_type == static_cast<int>(QtyType::FIXED)));
+    bool money_sell = false;
+    const bool amend_turn = source_point && close_all_pending_now && explicit_fixed && !priced
+        && !config_.process_orders_on_close && !config_.calc_on_order_fills && current != 0.0
+        && is_long != (current > 0.0) && live_by_source_key_.count(checked_live_key(id));
+    if (check_prefix || flat_market || amend_turn) {
+        const auto consider = [&](const PlacementSnapshot& prior, const native_order::Request& req) {
+            if (prior.placement_script_open_ms != source_point->decision.script_bar_open_ms) {
+                if (prior.opening) older_opening = true;
+                return;
+            }
+            if (entry_cut(prior) || !plain_entry_call(prior)
+                || !std::holds_alternative<native_order::Market>(req.trigger)
+                || !std::holds_alternative<native_order::Independent>(req.owner)) return;
+            double own = prior.frozen_market_own_units;
+            if (std::isfinite(prior.requested_qty) && !has_requested_units(prior)) {
+                // The fixed buy follows a sell sized from fresh cash or equity.
+                if (!flat_market || !is_long || prior.is_long || !explicit_fixed
+                    || require_host().closed_trade_count() != 0) return;
+                const bool equity = prior.qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+                if (!equity && prior.qty_type != static_cast<int>(QtyType::CASH)) return;
+                own = typed_quantity_units(equity ? prior.sizing.equity * prior.requested_qty / 100.0
+                                                  : prior.requested_qty,
+                                           equity, prior.sizing.price, prior.sizing.fx);
+                money_sell = finite_positive(own);
+            } else if (!finite_positive(own)) {
+                own = has_requested_units(prior) ? prior.requested_qty
+                    : finite_positive(prior.sizing.frozen_units) ? prior.sizing.frozen_units
+                    : floor_quantity_grid(config_.default_qty_value, staged_.quantity_grid);
+            }
+            if (!finite_positive(own)) return;
+            double movement = prior.frozen_market_transaction_units;
+            if ((flat_market || amend_turn) && !finite_positive(movement)) {
+                if (const auto* units = std::get_if<native_order::Transact>(&req.intent))
+                    movement = std::abs(units->signed_units);
+            }
+            prefix.push_back({prior.source_id, prior.command_sequence, prior.command_ordinal, own,
+                              movement, prior.is_long,
+                              prior.replaced_opening && prior.replacement_predecessor_market});
+        };
+        const auto& core = detail::run_consumer(require_host()).request_core();
+        for (const auto& handle : earlier_markets) {
+            if (const auto* live = core.find_live(handle))
+                consider(std::as_const(placement_).at(handle.incarnation), live->request());
+        }
+        for (const auto& call : pending_same_bar_commands_) consider(call.snapshot, call.request);
+        for (const auto& call : pending_entries_) consider(call.snapshot, call.request);
+        std::sort(prefix.begin(), prefix.end(), [](const Call& a, const Call& b) { return a.seq < b.seq; });
+        for (auto at = prefix.begin(); at != prefix.end(); ++at) {
+            if (std::any_of(at + 1, prefix.end(), [&](const Call& later) { return later.id == at->id; }))
+                continue;
+            if (!finite_positive(at->movement)) {
+                const bool reverses_book = projected != 0 && at->buy != (projected > 0);
+                at->movement = at->own + (reverses_book && !at->replacement ? std::abs(projected) : 0);
+            }
+            projected += at->buy ? at->movement : -at->movement;
+        }
+    }
+    const bool size_flat_call = flat_market && !older_opening;
+    const auto reversal_amount = [&](double own) {
+        return own + (projected != 0.0 && (projected > 0.0) != is_long ? std::abs(projected) : 0.0);
+    };
+    const bool return_market = check_prefix && projected != 0.0 && (projected > 0.0) != is_long;
+    if (check_prefix && !return_market && prefix.empty()
+        && open_ledger_records().value_or(detail::run_position(require_host()).lot_count)
+            >= static_cast<std::size_t>(config_.pyramiding))
+        return;
     // Under process_orders_on_close a pending opposite opening defers the
     // pyramiding cap below to the close pass, where ab9714be counted the
     // entries then filled (add_to_pyramid_market's position_entry_count_) and
@@ -9485,6 +9762,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             && !named_close_flattens_same_side
             && accepted_in_cycle >= static_cast<std::size_t>(config_.pyramiding)
             && !short_seed_final_candidate && !paired_all_in_reentry
+            && !return_market
             && !default_gross_over_cap_candidate
             && !(config_.process_orders_on_close && opposite_opening_pending
                  && (opposite_opening_in_close_pass
@@ -9871,6 +10149,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     snapshot.opening = true;
     snapshot.paired_reversal_parent = preceding_close_all;
     snapshot.command_ordinal = ++command_ordinal_;
+    if (size_flat_call) {
+        for (const auto& call : prefix)
+            if (call.id == id) snapshot.command_ordinal = std::min(snapshot.command_ordinal, call.slot);
+    }
     snapshot.direction_gate = direction_blocked;
     snapshot.deferred_cohort = default_sized;
     if (reverses && source_point) {
@@ -9893,11 +10175,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         snapshot.paired_flat_market_transaction_qty =
             normalized_qty + flat_pending_opposite_market_units;
     }
-    if (source_command_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
-        throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
-                                         "Pine source command sequence exhausted");
-    }
-    snapshot.command_sequence = ++source_command_sequence_;
+    snapshot.command_sequence = next_call_sequence();
     // Reuse the durable level tuple for the parent trigger facts.  A deferred
     // relative exit may safely arm from a non-gap LIMIT parent's known entry
     // level before that parent is applied.
@@ -10634,28 +10912,125 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             id, source_point->decision.coordinate.interval_index,
             source_point->decision.script_bar_open_ms);
     }
+    if (config_.close_entries_rule_any && !config_.process_orders_on_close
+        && current != 0.0 && is_long != (current > 0.0)
+        && explicit_fixed && !priced && source_point) {
+        const double partial_units = cancel_any_percent_closes(
+            source_point->decision.script_bar_open_ms, normalized_qty);
+        if (finite_positive(partial_units)) {
+            const double transaction = normalized_qty - partial_units;
+            if (finite_positive(transaction))
+                request.intent = native_order::Transact{
+                    is_long ? transaction : -transaction};
+        }
+    }
     const EntrySubmissionContext submission_context{
         current, limit_price, stop_price, default_sized, priced, reverses,
         opposite_opening_pending, pure_stop_entry, coof_market_next_open,
         coof_priced_next_open, coof_market_at_second_extreme, paired_all_in_reentry,
         pooc_pass_flattens};
+    if (size_flat_call && !same_bar_market_candidate && !snapshot.direction_gate
+        && !snapshot.signal_price_refused && !snapshot.affordability_close_only
+        && (money_sell || raw_peer || !prefix.empty())) {
+        const double own = default_sized ? floor_quantity_grid(config_.default_qty_value, staged_.quantity_grid)
+                                         : normalized_qty;
+        const double units = reversal_amount(own);
+        if (!finite_positive(own) || !finite_positive(units)) return;
+        request.intent = native_order::Transact{is_long ? units : -units};
+        snapshot.reverse_to = false;
+    }
+    if (return_market && (!same_bar_market_candidate || (percent_flip
+            && (current > 0.0 || has_live_family(PineOrderFamily::ExitStop))))
+        && !snapshot.replaced_opening && !snapshot.signal_price_refused
+        && !snapshot.affordability_close_only && !snapshot.direction_gate) {
+        const double own = percent_flip ? snapshot.sizing.frozen_units
+            : floor_quantity_grid(config_.default_qty_value, staged_.quantity_grid);
+        if (!finite_positive(own)) return;
+        if (!pending_same_bar_commands_.empty()) flush_pending_same_bar_commands();
+        if (!pending_entries_.empty()) flush_pending_entries();
+        capture_market_units(snapshot, own, own + std::abs(projected));
+        snapshot.projection_opposite_market_predecessor = true;
+        // Keep the usual fill-price and affordability decisions for both calls.
+        request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
+            is_long ? native_order::Side::Long : native_order::Side::Short};
+        if (submit_or_replace(std::move(request), std::move(snapshot), true, id)) {
+            for (const auto& call : prefix) {
+                const auto key = live_by_source_key_.find(checked_live_key(call.id));
+                if (key == live_by_source_key_.end()) continue;
+                auto prior = placement_.find(key->second.incarnation);
+                if (prior != placement_.end() && prior->second.command_sequence == call.seq)
+                    capture_market_units(prior->second, call.own, call.movement);
+            }
+        }
+        return;
+    }
     if (preceding_close_all.incarnation != 0) {
         // A preceding close (close_all or named close) holds the prior entry
         // behind its fill (#1052). Replace a same-id call in place instead of
         // appending a second order behind the same parent.
+        const auto close_it = std::as_const(placement_).find(preceding_close_all.incarnation);
+        const auto live_turn = live_by_source_key_.find(checked_live_key(id));
+        const bool closing_amend_turn = (config_.process_orders_on_close || config_.calc_on_order_fills)
+            && explicit_fixed && !priced && current != 0.0
+            && is_long != (current > 0.0) && live_handles_.size() == 2
+            && live_turn != live_by_source_key_.end();
+        const bool next_open_amend_turn = amend_turn && live_turn != live_by_source_key_.end();
+        // An amendment keeps its turn's earlier slot; only an executable held-side return can still use the close.
+        if (close_it != std::as_const(placement_).end() && called_market_close(close_it->second)
+            && (next_open_amend_turn || closing_amend_turn)) {
+            const auto& old = std::as_const(placement_).at(live_turn->second.incarnation);
+            if (plain_entry_call(old) && old.is_long == is_long
+                && old.placement_script_open_ms == close_it->second.placement_script_open_ms
+                && old.command_ordinal < close_it->second.command_ordinal) {
+                snapshot.command_ordinal = old.command_ordinal;
+                snapshot.paired_reversal_parent = {};
+                snapshot.projection_after_close = snapshot.close_first_entry = snapshot.reverse_to = false;
+                if (next_open_amend_turn) {
+                    const auto& core = detail::run_consumer(require_host()).request_core();
+                    const bool has_return = std::any_of(earlier_markets.begin(), earlier_markets.end(),
+                        [&](const auto& h) {
+                            const auto* live = core.find_live(h);
+                            return live && native_order::has_market_defaults(live->request())
+                                && return_for_close(std::as_const(placement_).at(h.incarnation), close_it->second);
+                        });
+                    request.intent = entry_transaction(snapshot, reversal_amount(normalized_qty));
+                    if (submit_or_replace(std::move(request), std::move(snapshot), true, id) && !has_return
+                        && require_host().cancel(preceding_close_all).status == native_order::CancelStatus::Cancelled)
+                        retire(preceding_close_all);
+                } else {
+                    request.intent = entry_transaction(snapshot, normalized_qty);
+                    if (submit_or_replace(std::move(request), std::move(snapshot), true, id)
+                        && require_host().cancel(preceding_close_all).status == native_order::CancelStatus::Cancelled)
+                        retire(preceding_close_all);
+                }
+                return;
+            }
+        }
         auto queued = std::find_if(pending_entries_.begin(), pending_entries_.end(),
             [&](const PendingEntry& prior) {
                 return prior.replacement_key == id
                     && prior.snapshot.paired_reversal_parent == preceding_close_all;
             });
         if (queued != pending_entries_.end()) {
+            if (close_all_precedes && explicit_fixed && !priced && current != 0.0
+                && is_long != (current > 0.0) && queued->snapshot.is_long == is_long
+                && native_order::has_market_defaults(queued->request)
+                && close_it != std::as_const(placement_).end()
+                && queued->snapshot.command_ordinal < close_it->second.command_ordinal) {
+                // The earlier version already reversed the projection. The
+                // amendment keeps that slot and trades its own units.
+                snapshot.command_ordinal = queued->snapshot.command_ordinal;
+                snapshot.replaced_opening = snapshot.replacement_predecessor_market = true;
+                snapshot.reverse_to = false;
+                request.intent = entry_transaction(snapshot, normalized_qty);
+            }
             if (!close_all_precedes && !priced
                 && std::holds_alternative<native_order::Market>(queued->request.trigger)) {
                 snapshot.replaced_opening = true;
                 snapshot.replacement_predecessor_market = true;
             }
             pending_write(*queued) = PendingEntry{
-                std::move(request), std::move(snapshot), id, pooc_pass_flattens};
+                std::move(request), std::move(snapshot), id, {}, pooc_pass_flattens};
             return;
         }
     }
@@ -10694,7 +11069,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         if (same_side && projected_entries >= entry_cap) return;
         const double held_opposite = projected_units != 0.0 && !same_side
             ? std::abs(projected_units) : 0.0;
-        const double transaction = own_units + held_opposite;
+        const double transaction = size_flat_call ? reversal_amount(own_units) : own_units + held_opposite;
         request.intent = native_order::Transact{is_long ? transaction : -transaction};
         snapshot.reverse_to = false;
         snapshot.projection_over_pyramiding = false;
@@ -10706,15 +11081,17 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 return !pending.snapshot.frozen_market_targeted_close
                     && pending.replacement_key == id;
             });
-        PendingSameBarCommand pending{std::move(request), std::move(snapshot), id, true};
-        pending.unbatched_request = std::move(unbatched_request);
-        pending.unbatched_snapshot = std::move(unbatched_snapshot);
-        pending.unbatched_context = submission_context;
+        if (size_flat_call) unbatched_request.intent = request.intent;
+        PendingSameBarCommand call{std::move(request), std::move(snapshot), id, true};
+        call.size_at_call = size_flat_call;
+        call.unbatched_request = std::move(unbatched_request);
+        call.unbatched_snapshot = std::move(unbatched_snapshot);
+        call.unbatched_context = submission_context;
         if (existing == pending_same_bar_commands_.end()) {
-            pending_write(pending_same_bar_commands_).push_back(std::move(pending));
+            pending_write(pending_same_bar_commands_).push_back(std::move(call));
         } else {
             source_batch_mutated_ = true;
-            pending_write(*existing) = std::move(pending);
+            pending_write(*existing) = std::move(call);
         }
         return;
     }
@@ -10825,12 +11202,44 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         if (over_cap && !opposite_market_pending && !opposite_entry_pending) return;
         if (!(over_cap && !opposite_market_pending)
             && finite_positive(own_units)) {
+            const bool keep_held_units = [&] {
+                if (!default_sized || config_.default_qty_type != static_cast<int>(QtyType::FIXED)
+                    || config_.pyramiding != 1 || is_long || current <= 0.0 || !close_first_fact
+                    || snapshot.replaced_opening || snapshot.direction_gate || snapshot.signal_price_refused
+                    || snapshot.affordability_close_only || opposite_market_pending || opposite_entry_pending
+                    || pending_same_bar_commands_.size() != 1) return false;
+                const auto& close = pending_same_bar_commands_.front().snapshot;
+                if (!close.frozen_market_targeted_close || !close.frozen_market_target_was_long
+                    || close.requested_qty != current || close.placement_cycle != current_position_cycle_
+                    || close.placement_script_open_ms != snapshot.placement_script_open_ms
+                    || detail::run_position(require_host()).lot_count != 1U) return false;
+                const auto frame = detail::live_callback_point(require_host());
+                if (!frame) return false;
+                const auto point = frame->decision.coordinate.ordinal;
+                // A named cancel of a working leg records the cancel receipt's ordinal.
+                // A named cancel after the close withdrew that leg records the evaluation
+                // point instead. A repeat cannot replace the first withdrawal's ordinal.
+                return detail::run_consumer(require_host()).visit_commands_after(point,
+                    [&](const native_order::CommandEvent& event) {
+                        const auto* ended = std::get_if<native_order::CancelledEvent>(&event);
+                        if (!ended) return false;
+                        const auto& rows = std::as_const(placement_);
+                        const auto leg = rows.find(ended->handle().incarnation);
+                        if (leg == rows.end() || leg->second.from_entry != close.source_id
+                            || leg->second.placement_cycle != close.placement_cycle) return false;
+                        const auto& last = leg->second.legs.last_action();
+                        return last && last->cause.bar == close.birth.bar() && last->cause.event == point
+                            && std::holds_alternative<exit_legs::Cancel>(last->operation);
+                    });
+            }();
             // R1: a staged reversal's same-id reissue transacts its own units
             // only; it does not carry the held opposite side.
             const double held_opposite_units = current != 0.0 && ((current > 0.0) != is_long)
                 ? std::max(0.0, std::abs(current) - preceding_close_qty) : 0.0;
             const double held_opposite = staged_reversal_replacement ? 0.0 : held_opposite_units;
-            const double transaction = own_units + held_opposite + opposite_pending_own;
+            const double transaction = keep_held_units ? own_units + current
+                : size_flat_call ? reversal_amount(own_units)
+                : own_units + held_opposite + opposite_pending_own;
             if (finite_positive(transaction)) {
                 if (over_cap && opposite_market_pending
                     && config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
@@ -10854,21 +11263,24 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 snapshot.frozen_market_instruction = true;
                 snapshot.frozen_market_own_units = own_units;
                 snapshot.frozen_market_transaction_units = transaction;
+                if (return_market || (current < 0.0 && !is_long && opposite_market_pending))
+                    snapshot.projection_opposite_market_predecessor = true;
                 auto existing = std::find_if(pending_same_bar_commands_.begin(),
                     pending_same_bar_commands_.end(), [&](const PendingSameBarCommand& row) {
                         return !row.snapshot.frozen_market_targeted_close
                             && row.replacement_key == id;
                     });
-                PendingSameBarCommand pending{std::move(request), std::move(snapshot), id, true};
+                PendingSameBarCommand call{std::move(request), std::move(snapshot), id, true};
+                call.size_at_call = size_flat_call || keep_held_units;
                 if (staged_reversal_replacement) {
-                    pending.staged_reversal = true;
-                    pending.staged_reversal_held_units = held_opposite_units;
+                    call.staged_reversal = true;
+                    call.staged_reversal_held_units = held_opposite_units;
                 }
                 if (existing == pending_same_bar_commands_.end()) {
-                    pending_write(pending_same_bar_commands_).push_back(std::move(pending));
+                    pending_write(pending_same_bar_commands_).push_back(std::move(call));
                 } else {
                     source_batch_mutated_ = true;
-                    pending_write(*existing) = std::move(pending);
+                    pending_write(*existing) = std::move(call);
                 }
                 return;
             }
@@ -10876,7 +11288,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     }
     if (preceding_close_all.incarnation != 0) {
         pending_write(pending_entries_).push_back(
-            {std::move(request), std::move(snapshot), id, pooc_pass_flattens});
+            {std::move(request), std::move(snapshot), id, {}, pooc_pass_flattens});
         return;
     }
     submit_entry_with_policy(std::move(request), std::move(snapshot), id, submission_context);
@@ -10885,6 +11297,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
 void PineExecutionAdapter::submit_entry_with_policy(
         native_order::Request request, PlacementSnapshot snapshot, const SourceId& id,
         const EntrySubmissionContext& context) {
+    const auto cut = entry_cut(snapshot);
     const double current = context.current;
     const double limit_price = context.limit_price;
     const double stop_price = context.stop_price;
@@ -10917,7 +11330,8 @@ void PineExecutionAdapter::submit_entry_with_policy(
     if (source_same_side_market_add || close_first_percent_add) {
         auto queued = std::find_if(pending_entries_.begin(), pending_entries_.end(),
             [&](const PendingEntry& value) { return value.replacement_key == id; });
-        PendingEntry pending{std::move(request), std::move(snapshot), id};
+        PendingEntry pending{std::move(request), std::move(snapshot), id, cut,
+                             false, false, -1, 0};
         if (queued == pending_entries_.end()) pending_write(pending_entries_).push_back(std::move(pending));
         else pending_write(*queued) = std::move(pending);
         return;
@@ -10958,7 +11372,7 @@ void PineExecutionAdapter::submit_entry_with_policy(
             }
             snapshot.source_sequence = source_sequence_ + 1;
             if (child_families.size() != 1) named_entry_cancel_tokens_.erase(token);
-            pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
+            pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id, cut});
             return;
         }
     }
@@ -10971,7 +11385,7 @@ void PineExecutionAdapter::submit_entry_with_policy(
             // Flushing the old priced row after submitting this one reverses
             // the replacement and leaves the market instruction unreachable.
             pending_write(*queued) = PendingEntry{
-                std::move(request), std::move(snapshot), id, context.follows_pooc_flatten};
+                std::move(request), std::move(snapshot), id, cut, context.follows_pooc_flatten};
             return;
         }
     }
@@ -10979,7 +11393,8 @@ void PineExecutionAdapter::submit_entry_with_policy(
         && !config_.calc_on_order_fills) {
         auto queued = std::find_if(pending_entries_.begin(), pending_entries_.end(),
             [&](const PendingEntry& value) { return value.replacement_key == id; });
-        PendingEntry pending{std::move(request), std::move(snapshot), id};
+        PendingEntry pending{std::move(request), std::move(snapshot), id, cut,
+                             false, false, -1, 0};
         if (queued == pending_entries_.end()) pending_write(pending_entries_).push_back(std::move(pending));
         else pending_write(*queued) = std::move(pending);
         return;
@@ -11000,7 +11415,7 @@ void PineExecutionAdapter::submit_entry_with_policy(
             snapshot.pooc_old_exit_cancel_flip = true;
         }
         pending_write(pending_entries_).push_back(
-            {std::move(request), std::move(snapshot), id, context.follows_pooc_flatten});
+            {std::move(request), std::move(snapshot), id, cut, context.follows_pooc_flatten});
         return;
     }
     // The legacy source selector orders a flat COOF book by the first
@@ -11025,16 +11440,16 @@ void PineExecutionAdapter::submit_entry_with_policy(
             == stop_price;
     }();
     if (coof_flat_priced || ordinary_flat_pure_stop) {
-        pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
+        pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id, cut});
         return;
     }
     if (coof_market_next_open || coof_priced_next_open) {
         pending_write(pending_coof_requests_).push_back(
-            {std::move(request), std::move(snapshot), id, true, 0, true});
+            {std::move(request), std::move(snapshot), id, true, 0, true, cut});
         return;
     }
     if (defer_coof_tail() && !coof_market_at_second_extreme) {
-        pending_write(pending_coof_requests_).push_back({std::move(request), std::move(snapshot), id, true, 0});
+        pending_write(pending_coof_requests_).push_back({std::move(request), std::move(snapshot), id, true, 0, false, cut});
         return;
     }
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), true, id);
@@ -11571,6 +11986,186 @@ void PineExecutionAdapter::record_close_first(bool whole_position) {
     close_first_side_ = held > 0.0 ? 1 : -1;
 }
 
+namespace {
+template<class Calls, class Match>
+auto reversal_calls(Calls& calls, const SourceId& held_id, bool held_long, std::int64_t bar, Match match) {
+    const auto market = [&](const auto& call) {
+        return plain_entry_call(call.snapshot) && call.snapshot.placement_script_open_ms == bar
+            && native_order::has_market_defaults(call.request);
+    };
+    const auto back = std::find_if(calls.begin(), calls.end(), [&](const auto& call) {
+        return call.snapshot.is_long == held_long && call.snapshot.source_id == held_id && market(call);
+    });
+    auto turn = calls.end();
+    if (back != calls.end()) turn = std::find_if(calls.begin(), calls.end(), [&](const auto& call) {
+        return call.snapshot.is_long != held_long && call.snapshot.source_id != held_id
+            && call.snapshot.command_sequence < back->snapshot.command_sequence
+            && market(call) && match(call, *back);
+    });
+    return std::make_pair(turn, back);
+}
+}
+
+bool PineExecutionAdapter::empty_return_close(const SourceId* named) {
+    if (!current_position_sign_ || pending_same_bar_commands_.empty()) return false;
+    const auto* point = detail::callback_point(require_host());
+    if (!point) return false;
+    auto& calls = pending_same_bar_commands_;
+    // The empty held id must be reentered and its opposite named in a close before the full close.
+    const auto pair = reversal_calls(calls, {}, current_position_sign_ > 0, point->decision.script_bar_open_ms,
+        [&](const auto& turn, const auto& back) {
+            return named ? turn.snapshot.source_id == *named
+                         : turn.empty_return_at_close == back.snapshot.command_sequence;
+        });
+    if (pair.first == calls.end() || !open_lot_of({})) return false;
+    if (named) {
+        const auto index = static_cast<std::size_t>(pair.first - calls.begin());
+        pending_write(pending_same_bar_commands_)[index].empty_return_at_close =
+            pair.second->snapshot.command_sequence;
+    }
+    return true;
+}
+
+bool PineExecutionAdapter::close_after_markets(
+        double held, const char* label, const std::string& comment) {
+    if (held == 0.0 || config_.process_orders_on_close || config_.calc_on_order_fills
+        || config_.close_entries_rule_any || config_.default_qty_type != static_cast<int>(QtyType::FIXED)
+        || config_.pyramiding < 1 || config_.pyramiding > 2 || cap.active()
+        || detail::run_position(require_host()).lot_count != 1) return false;
+    const auto* point = detail::callback_point(require_host());
+    if (!point || close_all_pending_script_bar_ == point->decision.script_bar_open_ms) return false;
+    const bool held_long = held > 0.0;
+    const PlacementSnapshot* turn = nullptr;
+    const PlacementSnapshot* back = nullptr;
+    bool other = false, repeated_side = false;
+    const auto note = [&](const PlacementSnapshot& row, const native_order::Request& request) {
+        if (row.placement_script_open_ms != point->decision.script_bar_open_ms) {
+            other = true;
+            return;
+        }
+        if (const auto* stop = std::get_if<native_order::Stop>(&request.trigger)) {
+            if (!(row.family == PineOrderFamily::Entry && row.is_long == held_long
+                  && (held_long ? stop->price > point->price : stop->price < point->price)))
+                other = true;
+            return;
+        }
+        if (!plain_entry_call(row) || std::isfinite(row.requested_qty)
+            || !native_order::has_market_defaults(request)) other = true;
+        else {
+            auto& slot = row.is_long == held_long ? back : turn;
+            if (slot) repeated_side = true;
+            slot = &row;
+        }
+    };
+    for (const auto& live : detail::run_consumer(require_host()).request_core().live()) {
+        const auto found = std::as_const(placement_).find(live.handle().incarnation);
+        if (found != std::as_const(placement_).end()) note(found->second, live.request());
+    }
+    for (const auto& call : pending_same_bar_commands_) note(call.snapshot, call.request);
+    for (const auto& call : pending_entries_) note(call.snapshot, call.request);
+    if (other || !turn) return false;
+    if (empty_return_close(nullptr)) {
+        const auto bar = point->decision.script_bar_open_ms;
+        if (std::any_of(source_shadow_pending_.begin(), source_shadow_pending_.end(), [&](const auto& s) {
+                return s.snapshot.family == PineOrderFamily::CloseAll && s.snapshot.placement_script_open_ms == bar;
+            })) return true;
+        SourceShadowPending close;
+        close.snapshot.family = PineOrderFamily::CloseAll;
+        close.snapshot.placement_script_open_ms = bar;
+        close.snapshot.source_id = label;
+        close.snapshot.comment = comment;
+        close.snapshot.sizing = sizing_snapshot();
+        close.label = label;
+        pending_write(source_shadow_pending_).push_back(std::move(close));
+        return true;
+    }
+    if (repeated_side) return false;
+    // On the stream the full close and its queued turn remain visible until
+    // the opening tick. A later amendment can still take the turn's slot.
+    if (stream_mode_ && !back && !turn->replaced_opening) return false;
+    SourceId return_id;
+    std::uint64_t return_sequence = 0;
+    if (back) {
+        if (held_long) {
+            if (!back->projection_opposite_market_predecessor || !back->frozen_market_instruction)
+                return false;
+        } else {
+            // The return has already been sized against the turn.
+            if (back->command_sequence <= turn->command_sequence || back->source_id == turn->source_id
+                || back->replaced_opening || turn->replaced_opening
+                || !back->projection_opposite_market_predecessor || !back->frozen_market_instruction
+                || risk_.halted || risk_.direction != 0 || risk_.max_position_size > 0.0
+                || risk_.max_drawdown > 0.0 || risk_.max_intraday_loss > 0.0
+                || risk_.max_cons_loss_days != 0 || config_.slippage != 0) return false;
+            return_id = back->source_id;
+            return_sequence = back->command_sequence;
+        }
+    }
+
+    // Publish the earlier calls before recording this close. A replacement
+    // remains one entry, with its own units and its own exit credit.
+    if (!pending_same_bar_commands_.empty() || !pending_entries_.empty()) flush_pending_entries();
+    native_order::RequestHandle return_handle{};
+    if (return_sequence != 0) {
+        const auto key = live_by_source_key_.find(checked_live_key(return_id));
+        if (key != live_by_source_key_.end()) {
+            const auto& entry = std::as_const(placement_).at(key->second.incarnation);
+            if (entry.command_sequence == return_sequence && captured_held_market(entry))
+                return_handle = key->second;
+        }
+    }
+    record_close_first(true);
+    close_all_pending_script_bar_ = point->decision.script_bar_open_ms;
+    whole_lot_qty_close_side_ = 0;
+    whole_lot_qty_close_entry_seq_ = 0;
+    cancelled_close_exit_bar_ = -1;
+    non_pooc_close_cancel_pending_ = false;
+    native_order::Request request;
+    request.label = label;
+    request.comment = comment;
+    const double units = std::abs(held);
+    // A buy between the turn and the return must outlive the short it was
+    // called on. A book reduction expires when that short is reversed.
+    if (return_handle.incarnation) request.intent = native_order::Transact{units};
+    else request.intent = native_order::Reduce{native_order::ExplicitUnits{units}};
+    PlacementSnapshot row;
+    row.family = PineOrderFamily::CloseAll;
+    row.source_id = label;
+    row.comment = comment;
+    row.requested_qty = units;
+    row.sizing = sizing_snapshot();
+    const auto accepted = submit_or_replace(std::move(request), std::move(row), false, "__pine_close_all");
+    if (accepted && return_handle.incarnation) {
+        const auto* back_order = detail::run_consumer(require_host()).request_core().find_live(return_handle);
+        if (back_order) {
+            // The turn's buy is already first. Keep the sell's units and
+            // identity while moving it behind the just accepted buy.
+            native_order::ReplaceOptions keep;
+            keep.keep_handle = true;
+            const auto order = back_order->request();
+            if (require_host().replace(return_handle, order, keep).status == native_order::ReplaceStatus::Replaced)
+                requeue_live(return_handle);
+        }
+    }
+    return true;
+}
+
+bool PineExecutionAdapter::held_return_due(
+        const PlacementSnapshot& close, const NativeCoordinate& point) const {
+    if (point.path_phase != NativePathPhase::Open || close.birth.bar() != point.interval_index - 1
+        || close.projection_created_bar != projection_bar_index(point) - 1
+        || cap.active() || risk_.halted || risk_.direction != 0 || risk_.max_position_size > 0.0)
+        return false;
+    const auto& core = detail::run_consumer(require_host()).request_core();
+    for (const auto& live : core.live()) {
+        if (!native_order::has_market_defaults(live.request())
+            || !native_order::point_eligible(live, point.ordinal, point.effective_time_ms)) continue;
+        const auto found = placement_.find(live.handle().incarnation);
+        if (found != placement_.end() && return_for_close(found->second, close)) return true;
+    }
+    return false;
+}
+
 void PineExecutionAdapter::close(const SourceId& id, const std::string& comment, double qty,
                                  double qty_percent, bool immediately, std::uint64_t callsite_token) {
     if (intraday_loss_orders_blocked()) return;
@@ -11592,6 +12187,10 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     require_cohort_ticket();
     const bool default_fifo_close = !config_.close_entries_rule_any
         && std::isnan(qty) && std::isnan(qty_percent);
+    if (default_fifo_close && !immediately && !id.empty() && empty_return_close(&id)) {
+        record_dropped_close(id, comment, qty, qty_percent, immediately, callsite_token);
+        return;
+    }
     // On the lower-timeframe path these orders are already working or waiting
     // for a close's fill. A spent close must not become a new reversal parent
     // or record a close-first fact for an entry the script calls later.
@@ -11692,7 +12291,10 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // entry-id cohort), and it retains its caller-supplied report comment.
     if (id.empty()) {
         // ab9714be pine_strategy_commands.cpp:694-696: strategy_close returns immediately when physical position is flat
-        if (detail::run_position(require_host()).signed_units == 0.0) return;
+        const double held = detail::run_position(require_host()).signed_units;
+        if (held == 0.0) return;
+        if (default_fifo_close && !immediately && close_after_markets(held, "__pine_close_all", comment))
+            return;
         const std::uint64_t command_ordinal = ++command_ordinal_;
         if (const auto point = detail::callback_point(require_host())) {
             close_all_pending_script_bar_ = point->decision.script_bar_open_ms;
@@ -11941,7 +12543,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                         req.comment = entry_snapshot.comment;
                         req.group = group_for(entry_snapshot.oca_name, entry_snapshot.oca_type);
                         const SourceId replacement_key = entry_snapshot.source_id;
-                        pending_write(pending_entries_).push_back({std::move(req), std::move(entry_snapshot), replacement_key});
+                        const auto cut = entry_cut(entry_snapshot);
+                        pending_write(pending_entries_).push_back({std::move(req), std::move(entry_snapshot), replacement_key, cut});
 #ifdef PINEFORGE_CR277_DIAGNOSTIC
                         cr277_pending_close_pushes[0].fetch_add(1, std::memory_order_relaxed);
 #endif
@@ -11959,7 +12562,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                     if (!replaced_reversal) {
                         it->snapshot.paired_reversal_parent = *accepted;
                         it->snapshot.market_admission = {};
-                        pending_write(pending_entries_).push_back({std::move(it->request), std::move(it->snapshot), it->replacement_key});
+                        pending_write(pending_entries_).push_back({std::move(it->request), std::move(it->snapshot),
+                                                                  it->replacement_key, std::move(it->entry_cut)});
                     }
                     it = pending_write(pending_same_bar_commands_).erase(it);
                 } else {
@@ -12289,6 +12893,19 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         pending_write(pending_same_bar_commands_).push_back(
             {std::move(request), std::move(snapshot), replacement_key, false});
         pending_same_bar_close_qty_ += frozen_qty;
+        // A named close publishes the batch once the turn and the named return both have their transaction units.
+        if (config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
+            const auto& calls = pending_same_bar_commands_;
+            const auto pair = reversal_calls(calls, id, current > 0.0, calls.back().snapshot.placement_script_open_ms,
+                [](const auto& turn, const auto& back) {
+                    return std::isnan(turn.snapshot.requested_qty)
+                        && std::isnan(back.snapshot.requested_qty)
+                        && finite_positive(turn.snapshot.frozen_market_transaction_units)
+                        && finite_positive(back.snapshot.frozen_market_transaction_units);
+                });
+            if (pair.first != calls.end())
+                flush_pending_same_bar_commands();
+        }
         return;
     }
     // P-DA4: immediate closes keep their command-time cohort. Only an
@@ -12609,8 +13226,15 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             }
         }
     }
+    const bool percent_partial_any = config_.close_entries_rule_any
+        && std::isnan(qty) && std::isfinite(qty_percent)
+        && qty_percent < 100.0 - 1e-9;
     const PlacementSnapshot shadow_snapshot = snapshot;
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), false, replacement_key);
+    if (accepted && percent_partial_any) {
+        if (!entry_calls_) entry_calls_ = std::make_shared<EntryCallBook>();
+        entry_calls_->percent_closes[accepted->incarnation] = *accepted;
+    }
     if (!accepted && all_in_dependent_close) {
         pending_write(source_shadow_pending_).push_back({shadow_snapshot, "__close__" + id});
     }
@@ -12645,6 +13269,7 @@ void PineExecutionAdapter::close_all() {
     if (held == 0.0) return;
     const auto* const point = detail::callback_point(require_host());
     if (point && cap_placement_denied(point->decision)) return;
+    if (close_after_markets(held, "__close__", {})) return;
     const bool close_follows_reversals = point && cap_opposite_market_after_close(config_)
         && pending_entries_.empty()
         && (!pending_same_bar_commands_.empty() || has_live_family(PineOrderFamily::Entry))
@@ -12809,7 +13434,8 @@ void PineExecutionAdapter::close_all() {
                         req.comment = entry_snapshot.comment;
                         req.group = group_for(entry_snapshot.oca_name, entry_snapshot.oca_type);
                         const SourceId replacement_key = entry_snapshot.source_id;
-                        pending_write(pending_entries_).push_back({std::move(req), std::move(entry_snapshot), replacement_key});
+                        const auto cut = entry_cut(entry_snapshot);
+                        pending_write(pending_entries_).push_back({std::move(req), std::move(entry_snapshot), replacement_key, cut});
 #ifdef PINEFORGE_CR277_DIAGNOSTIC
                         cr277_pending_close_pushes[1].fetch_add(1, std::memory_order_relaxed);
 #endif
@@ -12827,7 +13453,8 @@ void PineExecutionAdapter::close_all() {
                     if (!replaced_reversal) {
                         it->snapshot.paired_reversal_parent = *accepted;
                         it->snapshot.market_admission = {};
-                        pending_write(pending_entries_).push_back({std::move(it->request), std::move(it->snapshot), it->replacement_key});
+                        pending_write(pending_entries_).push_back({std::move(it->request), std::move(it->snapshot),
+                                                                  it->replacement_key, std::move(it->entry_cut)});
                     }
                     it = pending_write(pending_same_bar_commands_).erase(it);
                 } else {
@@ -13611,11 +14238,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         && detail::run_position(require_host()).signed_units < 0.0) {
         flush_pending_same_bar_commands();
     }
-    if (source_command_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
-        throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
-                                         "Pine source command sequence exhausted");
-    }
-    const std::uint64_t command_sequence = ++source_command_sequence_;
+    const std::uint64_t command_sequence = next_call_sequence();
     const auto next_queue_sequence = [&] {
         if (source_sequence_ >= static_cast<std::uint64_t>(
                 std::numeric_limits<std::int64_t>::max())) {
@@ -14162,7 +14785,11 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         && std::isnan(trail_offset) && std::isnan(trail_price)
         && std::isnan(profit_ticks) && std::isnan(loss_ticks)
         && (finite_positive(limit_price) || finite_positive(stop_price));
-    if (plain_dynamic_bracket && !percentage_target
+    const bool reissued_over_return = plain_dynamic_bracket && !from_entry.empty()
+        && finite_positive(limit_price) && finite_positive(stop_price)
+        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        && return_market_for(from_entry, static_cast<int>(parent_long ? PositionSide::LONG : PositionSide::SHORT));
+    if (plain_dynamic_bracket && !percentage_target && !reissued_over_return
         && (!finite_positive(limit_price)
             || unchanged_dynamic_leg(PineOrderFamily::ExitLimit, limit_price))
         && (!finite_positive(stop_price)
@@ -14240,6 +14867,13 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             || parent.projection_over_pyramiding) {
             return;
         }
+        // A whole bracket over this flip reserves the named position seen
+        // by the call. The unfilled return contributes no additional units.
+        if (captured_held_market(parent) && parent.projection_opposite_market_predecessor
+            && finite_positive(limit_price) && finite_positive(stop_price) && oca_name.empty()
+            && std::isnan(trail_offset) && whole_level_exit(limit_price, stop_price,
+                trail_points, trail_price, profit_ticks, loss_ticks, requested_qty, requested_qty_percent))
+            return;
         const bool fixed_qty = parent.qty_type < 0 || parent.qty_type == static_cast<int>(QtyType::FIXED);
         const double units = fixed_qty && finite_positive(parent.requested_qty)
             ? std::abs(parent.requested_qty) : parent.frozen_market_own_units;
@@ -16538,6 +17172,13 @@ void PineExecutionAdapter::flush_pending_entries() {
     flush_pending_same_bar_commands(false, false);
     auto queued = std::move(pending_write(pending_entries_));
     pending_write(pending_entries_).clear();
+    struct CloseGroup {
+        bool turns = false, returns = false;
+        std::vector<std::size_t> calls;
+    };
+    // Identify each close's children in the calculation that already visits them.
+    std::map<std::uint64_t, CloseGroup> groups;
+    const auto* calculation = detail::callback_point(require_host());
     auto deferred = std::remove_if(queued.begin(), queued.end(), [&](PendingEntry& entry) {
         const auto parent = entry.snapshot.paired_reversal_parent;
         if (parent.incarnation == 0) return false;
@@ -16563,10 +17204,70 @@ void PineExecutionAdapter::flush_pending_entries() {
                 })) return true;
             }
         }
+        const auto& close = found->second;
+        const auto& row = entry.snapshot;
+        entry.turn_open = -1;
+        entry.turn_units = 0;
+        if (calculation && close.family == PineOrderFamily::CloseAll && !close.immediately
+            && !config_.process_orders_on_close && !config_.calc_on_order_fills
+            && !config_.close_entries_rule_any && !cap.active()
+            && config_.default_qty_type == static_cast<int>(QtyType::FIXED)
+            && current_position_sign_ && close.placement_cycle == current_position_cycle_
+            && close.placement_script_open_ms == calculation->decision.script_bar_open_ms
+            && finite_positive(close.projection_tv_carry_qty)) {
+            auto& group = groups[parent.incarnation];
+            if (row.placement_script_open_ms == close.placement_script_open_ms
+                && source_market_entry(row) && native_order::has_market_defaults(entry.request)) {
+                const bool prior = row.command_ordinal < close.command_ordinal;
+                const bool held_side = row.is_long == (current_position_sign_ > 0);
+                const bool fixed = row.qty_type < 0 || row.qty_type == static_cast<int>(QtyType::FIXED);
+                group.turns |= prior && !held_side && (stream_mode_ || row.replaced_opening)
+                    && fixed && !row.direction_gate && !row.affordability_close_only;
+                group.returns |= prior && held_side;
+            }
+            group.calls.push_back(pending_entries_.size());
+        }
         pending_write(pending_entries_).push_back(std::move(entry));
         return true;
     });
     queued.erase(deferred, queued.end());
+    std::vector<PendingEntry> due;
+    for (auto& item : groups) {
+        auto& group = item.second;
+        if (!group.turns || group.returns) continue;
+        auto& entries = pending_write(pending_entries_);
+        const auto& close = std::as_const(placement_).at(item.first);
+        double projected = current_position_sign_ * close.projection_tv_carry_qty;
+        std::stable_sort(group.calls.begin(), group.calls.end(), [&](auto a, auto b) {
+            return entries[a].snapshot.command_ordinal < entries[b].snapshot.command_ordinal;
+        });
+        for (auto index : group.calls) {
+            auto& call = entries[index];
+            auto& row = call.snapshot;
+            if (row.placement_script_open_ms == close.placement_script_open_ms
+                && source_market_entry(row) && native_order::has_market_defaults(call.request)
+                && (row.qty_type < 0 || row.qty_type == static_cast<int>(QtyType::FIXED))
+                && !row.direction_gate && !row.affordability_close_only) {
+                const double own = has_requested_units(row) ? row.requested_qty
+                    : floor_quantity_grid(config_.default_qty_value, staged_.quantity_grid);
+                const bool reverses = projected != 0 && row.is_long != (projected > 0);
+                const double units = own + (reverses && !row.replacement_predecessor_market ? std::abs(projected) : 0);
+                if (finite_positive(own) && finite_positive(units)) {
+                    projected += row.is_long ? units : -units;
+                    call.turn_units = units;
+                }
+            }
+            call.turn_open = static_cast<std::int64_t>(close.birth.bar()) + 1;
+            due.push_back(std::move(call));
+        }
+    }
+    if (!due.empty()) {
+        auto& entries = pending_write(pending_entries_);
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+            [](const auto& call) { return call.turn_open >= 0; }), entries.end());
+        // The next open reads only this suffix, leaving all other waits in order.
+        entries.insert(entries.end(), std::make_move_iterator(due.begin()), std::make_move_iterator(due.end()));
+    }
     const bool recreated_parent = std::any_of(queued.begin(), queued.end(),
         [](const PendingEntry& entry) {
             return entry.snapshot.retained_parent_topology;
@@ -16662,7 +17363,7 @@ void PineExecutionAdapter::reroute_fixed_entries_before_request(bool invalidate_
             // Restore the ordinary flat-pair sizing against preceding restored
             // requests, which were not live when this batch member was staged.
             const auto& snapshot = command.snapshot;
-            if (detail::run_position(require_host()).signed_units == 0.0
+            if (!command.size_at_call && detail::run_position(require_host()).signed_units == 0.0
                 && finite_positive(snapshot.requested_qty)
                 && (snapshot.qty_type < 0
                     || snapshot.qty_type == static_cast<int>(QtyType::FIXED))
@@ -16819,6 +17520,7 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
         && queued[1].snapshot.family == PineOrderFamily::Entry
         && queued[0].snapshot.source_id != queued[1].snapshot.source_id
         && queued[0].snapshot.is_long != queued[1].snapshot.is_long
+        && !entry_cut(queued[0].snapshot) && !entry_cut(queued[1].snapshot)
         && queued[0].snapshot.command_ordinal < queued[1].snapshot.command_ordinal
         && finite_positive(queued[0].snapshot.requested_qty)
         && finite_positive(queued[1].snapshot.requested_qty)
@@ -16828,10 +17530,8 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
         && queued[1].snapshot.frozen_market_instruction;
     if (config_.pyramiding == 2 && !p2_explicit_pair && !potential_short_seed
         && !fixed_unmargined_market_batch_scope()) {
-        // Exact pair finalization is a whole-source-batch decision. Any
-        // replacement/cancel, third entry-like instruction, prior resting
-        // entry, or live risk/config deviation sends every survivor through
-        // ordinary source order with only its own frozen quantity.
+        // Only the exact pair shares its gross margin check. A market's
+        // called units survive amendments, cancellations and other entries.
         std::stable_sort(queued.begin(), queued.end(), [&](const auto& left,
                                                            const auto& right) {
             const bool left_replaces = live_by_source_key_.find(
@@ -16879,6 +17579,8 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
             flat_pair_member[0] = !foreign
                 && (flat_pair_follows ? opposite == 0 : opposite == 1);
         }
+        const bool netted_entries = queued.size() > 2 && std::all_of(queued.begin(), queued.end(),
+            [](const auto& call) { return call.opening && call.size_at_call; });
         for (std::size_t i = 0; i < queued.size(); ++i) {
             auto& command = queued[i];
             auto request = std::move(command.request);
@@ -16890,11 +17592,12 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
             snapshot.frozen_market_instruction = false;
             const double own = finite_positive(snapshot.frozen_market_own_units)
                 ? snapshot.frozen_market_own_units : snapshot.requested_qty;
-            if (command.opening && finite_positive(own) && flat_pair_member[i]) {
+            if (command.opening && finite_positive(own) && (command.size_at_call || flat_pair_member[i])) {
                 const double units = finite_positive(snapshot.frozen_market_transaction_units)
                     ? snapshot.frozen_market_transaction_units : own;
                 request.intent = native_order::Transact{snapshot.is_long ? units : -units};
                 snapshot.reverse_to = false;
+                snapshot.projection_opposite_market_predecessor = netted_entries && units > own;
             } else if (command.opening && finite_positive(own)) {
                 request.intent = native_order::HostSized{
                     native_order::HostSizedKind::Open,
@@ -16908,6 +17611,14 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
         return;
     }
     if (variable_short_context && !potential_short_seed) {
+        const bool return_pair = queued.size() == 2 && config_.pyramiding == 1
+            && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+            && plain_entry_call(queued[0].snapshot) && plain_entry_call(queued[1].snapshot)
+            && queued[0].snapshot.is_long && !queued[1].snapshot.is_long
+            && queued[0].snapshot.command_sequence < queued[1].snapshot.command_sequence
+            && queued[0].snapshot.source_id != queued[1].snapshot.source_id
+            && !queued[0].snapshot.replaced_opening && !queued[1].snapshot.replaced_opening
+            && queued[0].snapshot.frozen_market_instruction && queued[1].snapshot.frozen_market_instruction;
         // A variable-size source callback is tentatively staged because the
         // exact ShortSeed book is only recognizable after all commands return.
         // A nonmatching batch must go back through ordinary native requests in
@@ -16922,6 +17633,9 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
                 snapshot.deferred_cohort = true;
                 snapshot.frozen_market_targeted_close = false;
                 snapshot.frozen_market_instruction = false;
+            } else if (return_pair) {
+                snapshot.reverse_to = false;
+                snapshot.projection_opposite_market_predecessor = !snapshot.is_long;
             } else {
                 snapshot.frozen_market_instruction = false;
             }
@@ -17009,7 +17723,8 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
 
         if (!snapshot.frozen_market_targeted_close) {
             double units = snapshot.frozen_market_transaction_units;
-            if (cap_close_continuation && simulated == 0.0
+            const bool keep_call_size = command.size_at_call && snapshot.close_first_entry;
+            if (cap_close_continuation && simulated == 0.0 && !keep_call_size
                 && finite_positive(snapshot.frozen_market_own_units)) {
                 units = snapshot.frozen_market_own_units;
             }
@@ -17027,6 +17742,8 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
                 }
             }
             if (single_entry && !fixed_unmargined_market_batch_scope()) {
+                if (command.size_at_call && units > snapshot.frozen_market_own_units)
+                    request.intent = entry_transaction(snapshot, units);
                 const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), opening,
                                                         command.replacement_key);
                 apply_known_reversal_gap(accepted);
@@ -17037,7 +17754,7 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
             const bool affordability_reversal = snapshot.affordability_policy_active
                 && batch_start != 0.0
                 && ((batch_start > 0.0) != snapshot.is_long)
-                && (snapshot.affordability_close_only || one_entry_one_close);
+                && (snapshot.affordability_close_only || (one_entry_one_close && !keep_call_size));
             if (affordability_reversal) {
                 request.intent = native_order::HostSized{
                     native_order::HostSizedKind::Open,
@@ -17782,6 +18499,16 @@ void PineExecutionAdapter::exit_cancel_bracket(const SourceId& exit_id,
 
 void PineExecutionAdapter::cancel(const SourceId& id) {
     reroute_fixed_entries_before_request();
+    const auto* at_cancel = detail::callback_point(require_host());
+    const auto end_projection = [&](const PlacementSnapshot& entry) -> EntryCallBook::Token {
+        if (at_cancel && entry.family == PineOrderFamily::Entry && entry.opening
+            && entry.placement_script_open_ms == at_cancel->decision.script_bar_open_ms
+            && !price_present(entry.exit_levels.limit) && !price_present(entry.exit_levels.stop)) {
+            if (!entry_calls_) entry_calls_ = std::make_shared<EntryCallBook>();
+            return entry_calls_->mark(entry.command_sequence);
+        }
+        return {};
+    };
     stash_id_bound_exits(id);
     if (PF_RARE(!id_bound_exits_.empty())) {
         id_bound_exits_.erase(std::remove_if(id_bound_exits_.begin(), id_bound_exits_.end(),
@@ -17854,7 +18581,8 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
         return family == PineOrderFamily::Close || family == PineOrderFamily::CloseAll;
     };
     pending_write(pending_same_bar_commands_).erase(std::remove_if(pending_same_bar_commands_.begin(),
-        pending_same_bar_commands_.end(), [&](const PendingSameBarCommand& command) {
+        pending_same_bar_commands_.end(), [&](PendingSameBarCommand& command) {
+            if (auto cut = end_projection(command.snapshot)) command.entry_cut = std::move(cut);
             return matches_cancel(command.snapshot)
                 && !is_close_family(command.snapshot.family);
         }), pending_same_bar_commands_.end());
@@ -17912,7 +18640,8 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     withdraw_anchored_relative_legs(&id, nullptr);
     withdraw_anchored_relative_legs(nullptr, &id);
     pending_write(pending_entries_).erase(std::remove_if(pending_entries_.begin(), pending_entries_.end(),
-        [&](const PendingEntry& entry) {
+        [&](PendingEntry& entry) {
+            if (auto cut = end_projection(entry.snapshot)) entry.entry_cut = std::move(cut);
             if (!matches_cancel(entry.snapshot) || is_close_family(entry.snapshot.family))
                 return false;
             if (entry.snapshot.command_sequence == whole_lot_qty_close_entry_seq_)
@@ -17938,6 +18667,10 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     std::vector<native_order::RequestHandle> matches;
     for (const auto& handle : live_handles_) {
         const auto snapshot = placement_.find(handle.incarnation);
+        if (snapshot != placement_.end()) {
+            if (auto cut = end_projection(snapshot->second))
+                entry_calls_->placed[handle.incarnation] = std::move(cut);
+        }
         if (snapshot != placement_.end() && matches_cancel(snapshot->second)
             && !is_close_family(snapshot->second.family)
             && !coof_leg_reaches_exit(snapshot->second)) {
@@ -18165,6 +18898,7 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     const bool default_sized = std::isnan(qty);
     const double normalized_qty = default_sized ? qty
         : floor_quantity_grid(std::abs(qty), staged_.quantity_grid);
+    const double current = detail::run_position(require_host()).signed_units;
     // The CANCEL group is source-gated by its original requested quantity:
     // an opposite-side partial fill must not erase its sibling.  Resolve that
     // shape through host terms so the adapter can retain the source operand.
@@ -18298,11 +19032,7 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     snapshot.exit_levels.stop = stop_price;
     snapshot.forced_execution_price = finite_positive(risk_coof_forced_price)
         ? risk_coof_forced_price : coof_market_fill;
-    if (source_command_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
-        throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
-                                         "Pine source command sequence exhausted");
-    }
-    snapshot.command_sequence = ++source_command_sequence_;
+    snapshot.command_sequence = next_call_sequence();
     snapshot.sizing = sizing_snapshot();
     if (default_sized && finite_positive(snapshot.sizing.price)
         && (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
@@ -18323,6 +19053,20 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
         delayed_market_orders_.push_back({std::move(request), std::move(snapshot), id,
                                           broker_open_epoch_ + 1U});
         return;
+    }
+    if (config_.close_entries_rule_any && !config_.process_orders_on_close
+        && !config_.calc_on_order_fills
+        && current != 0.0 && is_long != (current > 0.0) && std::isfinite(qty)
+        && finite_positive(normalized_qty) && std::holds_alternative<native_order::Market>(request.trigger)) {
+        const auto point = detail::callback_point(require_host());
+        const double partial_units = point
+            ? cancel_any_percent_closes(point->decision.script_bar_open_ms, normalized_qty) : 0.0;
+        if (finite_positive(partial_units)) {
+            const double transaction = normalized_qty - partial_units;
+            if (finite_positive(transaction))
+                request.intent = native_order::Transact{
+                    is_long ? transaction : -transaction};
+        }
     }
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), true, id);
     if (!accepted) return;
@@ -19027,7 +19771,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
                 : facts.default_resolved_price + (rounded - facts.raw_price);
         } else if (limit_fill) {
             result.resolved_price = source_limit_fill();
-        } else if (named_tick_child(source) && source.family == PineOrderFamily::ExitStop
+        } else if ((named_tick_child(source) || source.crosses_zero) && source.family == PineOrderFamily::ExitStop
                    && std::holds_alternative<native_order::Stop>(trigger)) {
             // The shared group's quantity is explicit. Its stop still books
             // the entry's tick level (or the open through it), not the raw
@@ -19876,6 +20620,11 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         }
         return result;
     }
+    if (captured_held_market(source)) {
+        result.units = source.frozen_market_transaction_units;
+        result.shape = native_order::OpeningShape::Transact;
+        return result;
+    }
     if (sequential_pair_member(source)) {
         const bool opposite = facts.position.signed_units != 0.0
             && ((facts.position.signed_units > 0.0) != source.is_long);
@@ -20233,6 +20982,21 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
     if (snapshot != placement_.end()) {
         const auto& source = snapshot->second;
         const auto physical = detail::run_position(require_host());
+        if (source.family == PineOrderFamily::ExitStop && source.crosses_zero
+            && !(physical.signed_units != 0.0
+                 && (physical.signed_units > 0.0) == (source.projection_position_side == static_cast<int>(PositionSide::LONG))
+                 && open_lot_of(source.from_entry))
+            && !bracket_follows_return(source))
+            return NativePrecommitVerdict::Refuse;
+        const bool called_close = called_market_close(source);
+        if (called_close) {
+            const int held_side = source.projection_position_side == static_cast<int>(PositionSide::LONG) ? 1 : -1;
+            const bool spent = physical.lot_count == 0 || current_position_sign_ != held_side
+                || source.placement_cycle != current_position_cycle_;
+            if ((spent || view.account.would_open)
+                && !(view.definition && std::holds_alternative<native_order::Transact>(view.definition->request.intent)
+                     && held_return_due(source, view.cursor.point))) return NativePrecommitVerdict::Refuse;
+        }
         // Both indices count chart bars. On a tick stream an opening can
         // carry the print's timestamp; on a magnified chart the pending
         // projection counts input bars. Neither measures the close's age.
@@ -20246,6 +21010,7 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
                 ? position_open_bar_index_ > source.birth.bar()
                 : position_open_script_bar_ > source.placement_script_open_ms)
             && !source.frozen_market_targeted_close
+            && !called_close
             && !(short_seed_.active && view.target == short_seed_.materialize_long);
         if (stale_close_for_new_position) {
             if (source.family != PineOrderFamily::Close || !source.from_entry.empty()
@@ -20500,7 +21265,8 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
             || source.family == PineOrderFamily::ExitStop
             || source.family == PineOrderFamily::ExitTrail;
         if (exit && !source.immediately) {
-            if (!config_.close_entries_rule_any && !source.from_entry.empty()) {
+            if (!config_.close_entries_rule_any && !source.from_entry.empty()
+                && !(source.crosses_zero && bracket_follows_return(source))) {
                 const auto cohort = cohorts_by_id_.find(source.from_entry);
                 if (cohort == cohorts_by_id_.end() || cohort->second.opened.empty()) {
                     return NativePrecommitVerdict::Refuse;
@@ -20644,7 +21410,7 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
     // The scope includes the current batch phase. Cross-phase frozen sizing
     // remains outside this route; persisting placement scope also needs the
     // snapshot's state-hash and placement-receipt representation.
-    if (source.crosses_zero
+    if ((source.crosses_zero && source.family != PineOrderFamily::ExitStop)
         || (source.frozen_market_instruction && fixed_unmargined_market_batch_scope())) {
         return NativePrecommitVerdict::AdmitWithHostMargin;
     }
@@ -20706,7 +21472,8 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
         if (!(margin_pct > 0.0) || !std::isfinite(margin_pct))
             return NativePrecommitVerdict::AdmitWithHostMargin;
         const double fx = active_staged_fx(view.cursor.point.effective_time_ms);
-        const double own_units = finite_positive(source.sizing.frozen_units)
+        const double own_units = netted_flat_reversal(source) ? source.frozen_market_own_units
+            : finite_positive(source.sizing.frozen_units)
                 && !std::isfinite(source.requested_qty)
             ? source.sizing.frozen_units : std::abs(view.inspected_opened_units);
         const double unit_margin = view.resolved_price * staged_.syminfo.pointvalue * fx
@@ -20902,6 +21669,7 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
             && physical.lot_count < static_cast<std::size_t>(config_.pyramiding)) {
             units = placed_held + std::abs(view.inspected_opened_units);
         }
+        if (netted_flat_reversal(source)) units = std::min(units, source.frozen_market_own_units);
         // Margin rule 2 at a next-bar fill: an explicit quantity market long
         // that opens from flat at full margin is dropped only when the equity
         // is below sig10(Q x the fill's UNSLIPPED quote); its slippage was
@@ -21096,6 +21864,7 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
     // LIMIT entry the cap admitted at placement fills however many are open.
     const auto fill_records = open_ledger_records();
     if (PF_RARE(fill_records && source.family == PineOrderFamily::Entry && source.opening
+        && !(source.projection_opposite_market_predecessor && captured_held_market(source))
         && config_.pyramiding > 0 && view.inspected_closed_units == 0.0
         && !pure_limit_entry(source))) {
         // The position at the fill, read only where the cap can decide.
@@ -21109,6 +21878,7 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
     // lots are open by then (lane W8A-SIGSTATE-1 R-B,
     // tests/fixtures/pyramiding_open_order).
     if (variable_default && !source.frozen_market_instruction && config_.pyramiding > 0
+        && !(source.crosses_zero && source.family == PineOrderFamily::ExitStop)
         && view.inspected_closed_units == 0.0
         && !(source.family == PineOrderFamily::Entry && pure_limit_entry(source))
         && (fill_records ? *fill_records : detail::run_position(require_host()).lot_count)
@@ -25619,7 +26389,8 @@ void PineExecutionAdapter::apply_open_market_admission(
     if (market.size() == 2 && !foreign_live_order && commands_on_bar() == 2) {
         const auto& first = *market[0].snapshot;
         const auto& second = *market[1].snapshot;
-        if (first.projection_predecessor == 0 && second.projection_predecessor == 0) {
+        if (first.projection_predecessor == 0 && second.projection_predecessor == 0
+            && !entry_cut(first) && !entry_cut(second)) {
             const bool default_pair =
                 compat::pine::awaits_default_review(first.market_admission)
                 && compat::pine::awaits_default_review(second.market_admission)
@@ -25695,7 +26466,11 @@ void PineExecutionAdapter::apply_open_market_admission(
         const auto opposite = [&](const Candidate& peer) {
             return peer.snapshot->is_long != row.is_long;
         };
-        const bool earlier_opposite = std::any_of(market.begin(), here, opposite)
+        const bool earlier_opposite = row.projection_opposite_market_predecessor && captured_held_market(row)
+            ? std::any_of(market.begin(), market.end(), [&](const Candidate& peer) {
+                return opposite(peer) && peer.snapshot->command_sequence < row.command_sequence;
+            })
+            : std::any_of(market.begin(), here, opposite)
             || (!foreign_live_order && row.frozen_market_instruction
                 && fixed_unmargined_market_batch_scope()
                 && std::any_of(here + 1, market.end(), [&](const Candidate& peer) {
@@ -25979,6 +26754,9 @@ void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
                     ? bar.open >= priced_level : bar.open <= priced_level));
         const bool reorder_priced_leg = gapped_priced_leg
             && (!gap_decline || opening_margin_slice);
+        if (leg.family == PineOrderFamily::ExitStop && named_flip_leg(leg)
+            && !gap_decline && !opening_margin_slice
+            && return_market_for(leg.from_entry, leg.projection_position_side)) continue;
         // A declined reversal makes a standing non-gapped bracket dormant; it
         // does not delete it.  Only a leg already marketable at this opening
         // needs the L5b reorder/retirement path.  The broader condition erased
@@ -26137,6 +26915,8 @@ void PineExecutionAdapter::reaccept_gapped_bracket_behind_same_id_add(
         if (found == placement_.end()) continue;
         const auto& leg = found->second;
         const bool global_leg = leg.from_entry.empty() && fill_time_global_exit(leg);
+        if (leg.family == PineOrderFamily::ExitStop && named_flip_leg(leg)
+            && return_market_for(leg.from_entry, leg.projection_position_side)) continue;
         // The same-id order is the owner's without calc_on_order_fills
         // only; TradingView's from_entry "" order holds with it too
         // (w4-f19a-plain-coof cell B).
@@ -26241,6 +27021,272 @@ void PineExecutionAdapter::reaccept_gapped_bracket_behind_same_id_add(
             std::move(request), std::move(leg), false, replacement_key);
         if (accepted) bracket_family(family_key).push_back(*accepted);
     }
+}
+
+namespace {
+struct PointRank {
+    native_order::RequestHandle handle;
+    int rank;
+    std::uint64_t queue;
+    double transaction_units = 0.0;
+    std::uint64_t call_slot = 0;
+};
+
+int entry_point_rank(bool buy, bool stop, bool limit) {
+    return limit ? (buy ? 4 : 5) : stop ? (buy ? 1 : 3) : (buy ? 0 : 2);
+}
+
+template<class Move>
+void order_point_ranks(std::vector<PointRank>& rows, Move move) {
+    std::stable_sort(rows.begin(), rows.end(), [](const PointRank& a, const PointRank& b) {
+        if (a.rank != b.rank) return a.rank < b.rank;
+        if (a.call_slot != b.call_slot) return a.call_slot < b.call_slot;
+        return a.queue < b.queue;
+    });
+    std::uint64_t highest = 0;
+    bool suffix = false;
+    for (const auto& row : rows) {
+        suffix = suffix || row.queue < highest || row.transaction_units != 0.0;
+        if (suffix && !move(row)) break;
+        highest = row.queue;
+    }
+}
+} // namespace
+
+void PineExecutionAdapter::order_open_markets(const Bar& bar, const NativeDecisionContext& context) {
+    if (live_handles_.size() < 2 || config_.process_orders_on_close || config_.calc_on_order_fills
+        || (!has_live_family(PineOrderFamily::Entry) && !has_live_family(PineOrderFamily::Order))
+        || context.sub_index != 0)
+        return;
+    auto& engine = require_host();
+    const auto& core = detail::run_consumer(engine).request_core();
+    std::vector<PointRank> rows;
+    for (const auto& live : core.live()) {
+        // The opening match takes its ordinal after this callback. A later
+        // decision floor still excludes a request from this opening print.
+        if (live.birth().decision_time_lower_bound > context.sub_bar_open_ms) continue;
+        const auto it = std::as_const(placement_).find(live.handle().incarnation);
+        if (it == std::as_const(placement_).end()) return;
+        const auto& row = it->second;
+        const auto& request = live.request();
+        const auto* allowance = std::get_if<native_order::AllowanceUnits>(&live.allowance);
+        const bool used = allowance && allowance->left != allowance->initial;
+        if (!std::holds_alternative<native_order::Market>(request.trigger)) {
+            // A later touch does not share this cursor. An unrelated order
+            // that can trade here keeps its established priority.
+            const bool buy = row.opening ? row.is_long
+                : row.projection_position_side == static_cast<int>(PositionSide::SHORT);
+            if (const auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
+                if (buy ? bar.open > limit->price : bar.open < limit->price) continue;
+            } else if (const auto* stop = std::get_if<native_order::Stop>(&request.trigger)) {
+                const bool named = named_flip_leg(row) && row.family == PineOrderFamily::ExitStop;
+                const auto* back = named ? return_market_for(row.from_entry, row.projection_position_side) : nullptr;
+                const bool transact = back && (buy ? row.command_sequence > back->command_sequence
+                                                    : row.command_sequence < back->command_sequence);
+                // An earlier reversal call can have moved this stop to a
+                // later waypoint before the return call existed.
+                const double level = transact ? source_trigger_threshold(row.exit_levels.stop,
+                    staged_.syminfo.mintick, buy, false) : stop->price;
+                if (buy ? bar.open < level : bar.open > level) continue;
+                const auto* group = std::get_if<native_order::Member>(&request.group);
+                if (!named
+                    || !group || group->effect != native_order::GroupEffect::Cancel
+                    || !std::holds_alternative<native_order::StopIdle>(live.trigger_state)
+                    || !std::holds_alternative<native_order::ImmediateRemaining>(request.capacity)
+                    || used
+                    || !(std::holds_alternative<native_order::Independent>(request.owner)
+                         || std::holds_alternative<native_order::BindCohort>(request.owner))
+                    || !finite_positive(row.projection_remaining_qty) || !open_lot_of(row.from_entry))
+                    return;
+                const bool flip = any_live_row(live_handles_, placement_, [&](const PlacementSnapshot& entry) {
+                    return plain_entry_call(entry) && entry.is_long == buy
+                        && entry.projection_created_bar == projection_bar_index(context) - 1
+                        && entry.projection_position_side == row.projection_position_side;
+                });
+                if (!flip) return;
+                // The return call changes the bracket's lifetime, even
+                // though the return need not have filled when the stop trades.
+                if (transact && std::abs(row.projection_remaining_qty - cohort_exposure_for(row.from_entry))
+                        > internal::kQtyEpsilon) return;
+                const double units = transact ? row.projection_remaining_qty : 0.0;
+                rows.push_back({live.handle(), entry_point_rank(buy, true, false), live.priority(),
+                                buy ? units : -units, row.command_ordinal});
+                continue;
+            }
+            return;
+        }
+        const bool called_close = called_market_close(row)
+            && (std::holds_alternative<native_order::Reduce>(request.intent)
+                || std::holds_alternative<native_order::Transact>(request.intent));
+        const bool opening = row.opening && (row.family == PineOrderFamily::Entry || row.family == PineOrderFamily::Order);
+        const bool grouped_market = opening && std::holds_alternative<native_order::Member>(request.group)
+            && std::holds_alternative<native_order::ImmediateRemaining>(request.capacity)
+            && std::holds_alternative<native_order::Independent>(request.owner)
+            && std::holds_alternative<native_order::Absolute>(request.anchor);
+        if ((!called_close && !opening)
+            || row.projection_created_bar != projection_bar_index(context) - 1
+            || row.birth.from_fill() || row.immediately || row.paired_reversal_parent.incarnation
+            || !(grouped_market || native_order::has_market_defaults(request))
+            || used
+            || price_present(row.exit_levels.limit) || price_present(row.exit_levels.stop)
+            || ((live.sizing_price || live.sizing_units || live.sizing_scope)
+                && !(std::holds_alternative<native_order::Sized>(request.intent)
+                     && !row.sizing.at_fill && finite_positive(row.sizing.frozen_units))))
+            return;
+        const bool buy = called_close
+            ? row.projection_position_side == static_cast<int>(PositionSide::SHORT) : row.is_long;
+        auto call_slot = row.command_ordinal;
+        if (opening && live.definition->root) {
+            const auto first = std::as_const(placement_).find(live.definition->root->incarnation);
+            if (first != std::as_const(placement_).end() && first->second.family == row.family
+                && first->second.source_id == row.source_id
+                && first->second.placement_script_open_ms == row.placement_script_open_ms)
+                call_slot = first->second.command_ordinal;
+        }
+        rows.push_back({live.handle(), entry_point_rank(buy, false, false), live.priority(), 0.0,
+                        call_slot});
+    }
+    if (rows.size() < 2) return;
+    order_point_ranks(rows, [&](const PointRank& member) {
+        const auto& handle = member.handle;
+        const auto* live = core.find_live(handle);
+        if (!live) return false;
+        native_order::ReplaceOptions keep;
+        keep.keep_handle = true;
+        native_order::Request request = live->request();
+        const bool reached_stop = std::holds_alternative<native_order::Stop>(request.trigger);
+        if (reached_stop) {
+            keep.retain_trigger_state = member.transaction_units == 0.0;
+            keep.keep_binding = member.transaction_units == 0.0;
+            if (member.transaction_units != 0.0) {
+                // The opening quote has reached the source stop. Its side and
+                // units now belong to this open, even if the turn spends its lot.
+                request.trigger = native_order::Market{};
+                request.owner = native_order::Independent{};
+            }
+        } else if (std::holds_alternative<native_order::Sized>(request.intent)) {
+            // Its placement has the original units. Repricing must not measure
+            // the declaration against the opening quote a second time.
+            const auto& row = std::as_const(placement_).at(handle.incarnation);
+            request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
+                row.is_long ? native_order::Side::Long : native_order::Side::Short};
+        }
+        if (member.transaction_units != 0.0)
+            request.intent = native_order::Transact{member.transaction_units};
+        if (engine.replace(handle, request, keep).status != native_order::ReplaceStatus::Replaced)
+            return false;
+        if (member.transaction_units != 0.0 && reached_stop) {
+            auto& row = placement_.at(handle.incarnation);
+            row.crosses_zero = true;
+            row.forced_execution_price = kNaN;
+        }
+        requeue_live(handle);
+        return true;
+    });
+}
+
+void PineExecutionAdapter::release_turn_before_close(const NativeDecisionContext& context) {
+    // A market turn called before its own full close spends that close at the next open unless a held-side return needs it.
+    const auto bar = context.coordinate.interval_index;
+    if (context.sub_index != 0 || bar < 0 || pending_entries_.empty())
+        return;
+    auto& entries = pending_write(pending_entries_);
+    std::vector<std::size_t> due;
+    for (std::size_t index = 0; index < entries.size(); ++index) {
+        if (entries[index].turn_open == bar) due.push_back(index);
+    }
+    if (due.empty()) return;
+    auto& engine = require_host();
+    const auto& core = detail::run_consumer(engine).request_core();
+
+    // Originals stay in the queue during every submit. Compact only the due
+    // suffix, including on unwind, and only after a confirmed transfer.
+    constexpr std::int64_t transferred = -2;
+    const auto compact = [&] {
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+            [&](const auto& call) { return call.turn_open == transferred; }), entries.end());
+    };
+    const auto publish = [&](const auto& call) {
+        auto request = call.request;
+        auto row = call.snapshot;
+        row.paired_reversal_parent = {};
+        row.market_admission = {};
+        request.owner = native_order::Independent{};
+        if (finite_positive(call.turn_units)) {
+            row.projection_after_close = row.close_first_entry = row.reverse_to = false;
+            request.intent = entry_transaction(row, call.turn_units);
+        }
+        return submit_or_replace(std::move(request), std::move(row), true, call.replacement_key);
+    };
+    try {
+        for (std::size_t i = 0; i < due.size();) {
+            const auto begin = i;
+            const auto parent = entries[due[i]].snapshot.paired_reversal_parent;
+            do { entries[due[i++]].turn_open = -1; }
+            while (i < due.size()
+                   && entries[due[i]].snapshot.paired_reversal_parent == parent);
+
+            const auto* live = core.find_live(parent);
+            const auto at = std::as_const(placement_).find(parent.incarnation);
+            if (!live || live->birth().decision_time_lower_bound > context.sub_bar_open_ms
+                || at == std::as_const(placement_).end() || at->second.placement_cycle != current_position_cycle_
+                || config_.process_orders_on_close || config_.calc_on_order_fills
+                || config_.close_entries_rule_any || cap.active()) continue;
+            const auto close_slot = at->second.command_ordinal;
+            std::vector<std::pair<std::size_t, native_order::RequestHandle>> turns;
+            turns.reserve(i - begin);
+            const auto withdraw = [&] {
+                for (const auto& turn : turns) {
+                    if (engine.cancel(turn.second).status != native_order::CancelStatus::Cancelled)
+                        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {}, "Cannot withdraw provisional turn");
+                    retire(turn.second);
+                }
+            };
+            bool spent = false;
+            try {
+                bool admitted = true;
+                for (auto j = begin; j < i; ++j) {
+                    const auto& call = entries[due[j]];
+                    if (!finite_positive(call.turn_units) || call.snapshot.command_ordinal >= close_slot) continue;
+                    // A provisional submit must not replace another live request.
+                    if (!call.replacement_key.empty() && live_by_source_key_.count(checked_live_key(call.replacement_key))) {
+                        admitted = false;
+                        break;
+                    }
+                    const auto handle = publish(call);
+                    if (!handle) { admitted = false; break; }
+                    turns.emplace_back(due[j], *handle);
+                }
+                spent = admitted && !turns.empty() && engine.cancel(parent).status == native_order::CancelStatus::Cancelled;
+            } catch (...) {
+                withdraw();
+                throw;
+            }
+            if (!spent) { withdraw(); continue; }
+            for (const auto& turn : turns) entries[turn.first].turn_open = transferred;
+            // The parent is now spent. Even if a sibling's submit throws,
+            // the remaining originals can be published without that parent.
+            for (auto j = begin; j < i; ++j)
+                entries[due[j]].snapshot.paired_reversal_parent = {};
+            retire(parent);
+            for (auto j = begin; j < i; ++j) {
+                auto& call = entries[due[j]];
+                if (call.turn_open == transferred) continue;
+                call.snapshot.market_admission = {};
+                call.request.owner = native_order::Independent{};
+                if (finite_positive(call.turn_units)) {
+                    call.snapshot.projection_after_close = call.snapshot.close_first_entry = call.snapshot.reverse_to = false;
+                    call.request.intent = entry_transaction(call.snapshot, call.turn_units);
+                }
+                if (submit_or_replace(call.request, call.snapshot, true, call.replacement_key))
+                    call.turn_open = transferred;
+            }
+        }
+    } catch (...) {
+        compact();
+        throw;
+    }
+    compact();
 }
 
 void PineExecutionAdapter::order_open_marketable_limit_entries(
@@ -26614,6 +27660,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     if (!skip_quiet(QuietHook::DelayedRelease, delayed_market_orders_.empty()))
         release_delayed_orders(/*explicit_brackets_only=*/true, bar.open);
     activate_short_seed_plan_at_open(context);
+    release_turn_before_close(context);
     // Quiet: OrderPriority::select ranks only a pair of live candidates, and
     // only for an attached retained-parent rule on a close-order run outside
     // fill recalculation; otherwise it answers nothing and the book keeps
@@ -26660,6 +27707,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
             }))) {
         reaccept_gapped_bracket_behind_same_id_add(bar, context);
     }
+    order_open_markets(bar, context);
     order_open_marketable_limit_entries(bar, context);
     pending_write(source_shadow_pending_).clear();
     coof_script_bar_ = bar;
@@ -29208,6 +30256,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         const auto closed_side = static_cast<PositionSide>(
             placement_snapshot->projection_position_side);
         detail::ExitScratchRows<std::uint64_t> after_close(*this);
+        std::map<std::uint64_t, EntryCallBook::Token> released_cuts;
         auto& versions = detail::exit_scratch_versions(after_close.context());
         std::size_t remaining = 0;
         for (std::size_t index = 0; index < pending_entries_.size(); ++index) {
@@ -29242,9 +30291,11 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     }
                 }
                 if (entry.snapshot.paired_reversal_parent == event.handle()) {
-                    after_close.push_back(versions.pending(after_close.scope(), std::as_const(entry.request),
-                                                           std::as_const(entry.snapshot),
-                                                           std::as_const(entry.replacement_key)));
+                    const auto version = versions.pending(after_close.scope(), std::as_const(entry.request),
+                                                          std::as_const(entry.snapshot),
+                                                          std::as_const(entry.replacement_key));
+                    if (entry.entry_cut) released_cuts.emplace(version, entry.entry_cut);
+                    after_close.push_back(version);
                     continue;
                 }
             }
@@ -29256,6 +30307,13 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         for (const auto version : after_close) {
             PendingEntry entry;
             std::as_const(versions).pending(version, entry.request, entry.snapshot, entry.replacement_key);
+            auto cut = released_cuts.extract(version);
+            if (!cut.empty()) {
+                auto token = std::move(cut.mapped());
+                if (entry.snapshot.command_sequence != 0
+                    && entry.snapshot.command_sequence == *token)
+                    entry.entry_cut = std::move(token);
+            }
             entry.snapshot.paired_reversal_parent = {};
             entry.snapshot.market_admission = {};
             entry.request.owner = native_order::Independent{};
@@ -29439,6 +30497,25 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         }
     };
     if (next_sign == 0 || flipped_position) expire_fill_facts();
+    if (placement_snapshot && captured_held_market(*placement_snapshot) && event.closed_units > 0.0
+        && (has_live_family(PineOrderFamily::ExitStop) || has_live_family(PineOrderFamily::ExitLimit))) {
+        // Closing the seed lot need not spend the named position. Read the
+        // lots after settlement, including any buy already made at this open.
+        std::vector<native_order::RequestHandle> spent;
+        for (const auto& handle : live_handles_) {
+            const auto leg = std::as_const(placement_).find(handle.incarnation);
+            if (leg == std::as_const(placement_).end() || !named_flip_leg(leg->second)
+                || leg->second.projection_position_side != placement_snapshot->projection_position_side)
+                continue;
+            const bool same_side = next_sign != 0 && (next_sign > 0)
+                == (leg->second.projection_position_side == static_cast<int>(PositionSide::LONG));
+            if (!(same_side && open_lot_of(leg->second.from_entry)) && !bracket_follows_return(leg->second))
+                spent.push_back(handle);
+        }
+        for (const auto& handle : spent) {
+            if (require_host().cancel(handle).status == native_order::CancelStatus::Cancelled) retire(handle);
+        }
+    }
     if (flipped_position && event.closed_units > 0.0) {
         for (auto it = opening_exit_facts_.begin(); it != opening_exit_facts_.end();) {
             if (!it->second.shadowed) it = opening_exit_facts_.erase(it);
@@ -29650,6 +30727,15 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             ? "__close__" + placement_snapshot->source_id : placement_snapshot->source_id;
         credit_close_ledger(lot, std::abs(event.opened_units));
         credit_pyramiding_record(lot, event.handle().incarnation, std::abs(event.opened_units));
+    }
+    if (placement_snapshot && event.opened_units != 0.0
+        && ((placement_snapshot->family == PineOrderFamily::ExitStop && placement_snapshot->crosses_zero)
+            || called_market_close(*placement_snapshot))) {
+        const auto& id = placement_snapshot->source_id;
+        const double units = std::abs(event.opened_units);
+        credit_close_ledger(id, units);
+        credit_pyramiding_record(id, event.handle().incarnation, units);
+        record_opening_fee(*placement_snapshot, event);
     }
     if (placement_snapshot && placement_snapshot->opening
         && std::abs(event.opened_units) > 0.0) {
@@ -32832,7 +33918,7 @@ double PineExecutionAdapter::pending_opposite_market_units(
     bool unsized = false;
     const auto add = [&](const PlacementSnapshot& row, double own) {
         if (!row.opening || row.family != PineOrderFamily::Entry || row.is_long == is_long
-            || !current_evaluation(row)
+            || !current_evaluation(row) || entry_cut(row)
             || row.placement_script_open_ms != script_open_ms || row.source_id == id
             || finite_positive(row.exit_levels.limit)
             || finite_positive(row.exit_levels.stop)
@@ -33064,11 +34150,7 @@ void PineExecutionAdapter::order_same_point_entries() {
     if (!point || !finite_positive(point->price)) return;
     const int bar = projection_bar_index(point->decision);
     const double signal = point->price;
-    struct Candidate {
-        native_order::RequestHandle handle;
-        int rank = 0;
-        std::uint64_t queue = 0;
-    };
+    using Candidate = PointRank;
     std::vector<Candidate> candidates;
     bool pure_stops = true;
     for (const auto& handle : live_handles_) {
@@ -33094,9 +34176,7 @@ void PineExecutionAdapter::order_same_point_entries() {
             continue;
         }
         pure_stops = pure_stops && stop;
-        candidates.push_back({handle, limit ? (row.is_long ? 4 : 5)
-                                            : (stop ? (row.is_long ? 1 : 3)
-                                                    : (row.is_long ? 0 : 2)), 0});
+        candidates.push_back({handle, entry_point_rank(row.is_long, stop, limit), 0});
     }
     if (candidates.size() < 2 || pure_stops) return;
     // Under pyramiding above 1 the rank covers the books lane W6B-ENG-PAIRS
@@ -33140,33 +34220,20 @@ void PineExecutionAdapter::order_same_point_entries() {
         if (!live) return;
         candidate.queue = live->priority != 0 ? live->priority : live->handle.incarnation;
     }
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const Candidate& left, const Candidate& right) {
-                         if (left.rank != right.rank) return left.rank < right.rank;
-                         return left.queue < right.queue;
-                     });
-    std::size_t first = candidates.size();
-    std::uint64_t highest = 0;
-    for (std::size_t index = 0; index < candidates.size(); ++index) {
-        if (candidates[index].queue < highest) {
-            first = index;
-            break;
-        }
-        highest = candidates[index].queue;
-    }
     native_order::ReplaceOptions in_place;
     in_place.keep_handle = true;
-    for (std::size_t index = first; index < candidates.size(); ++index) {
-        const auto& handle = candidates[index].handle;
+    order_point_ranks(candidates, [&](const PointRank& member) {
+        const auto& handle = member.handle;
         const auto* live = definition(handle);
-        if (!live) return;
+        if (!live) return false;
         const native_order::Request request = live->request;
         const auto result = host.replace(handle, request, in_place);
-        if (result.status != native_order::ReplaceStatus::Replaced) return;
+        if (result.status != native_order::ReplaceStatus::Replaced) return false;
         // This changes order only, through the same live bookkeeping.
         // Preserve the existing survivor order and append the moved handle.
         requeue_live(handle);
-    }
+        return true;
+    });
 }
 
 // Engine #1146: restrict the long-before-short same-cycle opposite market-entry
@@ -33178,9 +34245,21 @@ bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
         [[maybe_unused]] std::int64_t cycle_open_ms,
         [[maybe_unused]] bool candidates_unit_qty,
         [[maybe_unused]] const std::vector<NativeWorkingRequest>& live_requests,
-        [[maybe_unused]] std::size_t long_count,
-        [[maybe_unused]] std::size_t short_count,
-        [[maybe_unused]] bool turn_called_before_reopen) const {
+        [[maybe_unused]] std::size_t long_count, [[maybe_unused]] std::size_t short_count,
+        [[maybe_unused]] bool turn_called_before_reopen, bool reopen_before_buy) const {
+    // A buy turning a short at the shared open includes every earlier admitted reopen, whatever the entry cap.
+    const bool next_open = !config_.process_orders_on_close;
+    if (next_open && !reopen_before_buy) return false;
+    if (!next_open) {
+        const bool reopen_before_turn = base_pos.signed_units < 0.0 && base_pos.lot_count == 1
+            && candidates_unit_qty && !turn_called_before_reopen && live_requests.size() == 2
+            && long_count == 1 && short_count == 1;
+        if (config_.pyramiding != 1 && config_.pyramiding != 3
+            && !(config_.pyramiding == 2 && reopen_before_turn)) return false;
+        if (base_pos.lot_count > 1U) return false;
+        if (base_pos.lot_count == 1U && std::abs(base_pos.signed_units) != 1.0 && std::abs(base_pos.signed_units) != 6.0) return false;
+        if (long_count > 1U || short_count > 1U) return false;
+    }
     [[maybe_unused]] const auto has_live_oca = [&]() {
         for (const auto& lh : live_handles_) {
             const auto entry_it = placement_.find(lh.incarnation);
@@ -33298,25 +34377,20 @@ bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
         return finite_positive(opened_qty)
             && std::abs(base_pos.signed_units) + internal::kQtyEpsilon < opened_qty;
     };
-    if (!config_.process_orders_on_close) return false;
     if (bar_magnifier_) return false;
-    if (config_.pyramiding != 1 && config_.pyramiding != 3) return false;
     if (config_.slippage != 0) return false;
     if (has_live_family(PineOrderFamily::ExitLimit) || has_live_family(PineOrderFamily::ExitStop) || has_live_family(PineOrderFamily::ExitTrail)) return false;
     if (has_live_oca()) return false;
     if (has_non_read_bar_request()) return false;
-    if (base_pos.lot_count > 1U) return false;
-    if (base_pos.lot_count == 1U && std::abs(base_pos.signed_units) != 1.0 && std::abs(base_pos.signed_units) != 6.0) return false;
     if (config_.margin_long != 100.0 || config_.margin_short != 100.0) return false;
     if (config_.default_qty_type != static_cast<int>(QtyType::FIXED)) return false;
-    if (std::abs(base_pos.signed_units) == 1.0 && !has_same_bar_close() && turn_called_before_reopen) return false;
+    if (!next_open && std::abs(base_pos.signed_units) == 1.0 && !has_same_bar_close() && turn_called_before_reopen) return false;
     if (!pending_relative_exits_.empty() || !anchored_relative_legs_.empty()) return false;
     if (close_all_pending_script_bar_ == cycle_open_ms) return false;
     if (has_partial_same_bar_close()) return false;
     if (has_other_id_same_bar_close()) return false;
     if (base_lot_from_order()) return false;
     if (base_lot_partially_exited()) return false;
-    if (long_count > 1U || short_count > 1U) return false;
     return true;
 }
 
@@ -33380,9 +34454,9 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
     };
     std::vector<Candidate> candidates;
     std::uint64_t min_queue = std::numeric_limits<std::uint64_t>::max();
-    std::size_t long_count = 0;
-    std::size_t short_count = 0;
-    bool candidates_unit_qty = true;
+    bool saw_buy = false, saw_sell = false, candidates_unit_qty = true;
+    std::size_t long_count = 0, short_count = 0;
+    std::uint64_t first_short = std::numeric_limits<std::uint64_t>::max(), last_buy = 0;
     bool have_first_candidate = false;
     std::uint64_t first_cand_cmd_seq = 0;
     std::uint64_t first_cand_src_seq = 0;
@@ -33427,12 +34501,19 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
             return;
         }
         if (!finite_positive(own_units)) return;
-        if (own_units != 1.0) candidates_unit_qty = false;
         const std::uint64_t queue = live->priority != 0
             ? live->priority : live->handle.incarnation;
         min_queue = std::min(min_queue, queue);
+        bool& seen = row.is_long ? saw_buy : saw_sell;
+        seen = true;
+        if (own_units != 1.0) candidates_unit_qty = false;
         if (row.is_long) ++long_count;
         else ++short_count;
+        if (row.is_long) {
+            last_buy = std::max(last_buy, row.command_sequence);
+        } else {
+            first_short = std::min(first_short, row.command_sequence);
+        }
         const bool earlier_call = !have_first_candidate
             || row.command_sequence < first_cand_cmd_seq
             || (row.command_sequence == first_cand_cmd_seq
@@ -33449,12 +34530,13 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         candidates.push_back({handle, queue, row.command_sequence, row.source_sequence,
                               row.is_long, own_units, 0.0, 0U, 0.0, 0.0});
     }
-    if (long_count == 0 || short_count == 0) return;
+    if (!saw_buy || !saw_sell) return;
     const bool turn_called_before_reopen = book_start != 0.0
         && ((book_start > 0.0) != first_cand_is_long);
     if (!same_cycle_opposite_market_read_shape(
             physical_start, bar, script_open_ms, candidates_unit_qty, working,
-            long_count, short_count, turn_called_before_reopen)) return;
+            long_count, short_count, turn_called_before_reopen,
+            book_start < 0 && first_short < last_buy)) return;
 
     struct PrecedingClose {
         std::uint64_t queue = 0;
@@ -34295,8 +35377,17 @@ void PineExecutionAdapter::remember_live(const native_order::RequestHandle& hand
     if (already_live) count_live(previous->second, false);
     if (previous != placement_.end() || snapshot.projection_predecessor != 0)
         retired_row_scratch_.roster_pass_due = true;
-    const auto inserted = placement_.try_emplace(handle.incarnation, std::move(snapshot));
-    if (!inserted.second) placement_.replace(handle.incarnation, std::move(snapshot));
+    auto cut = entry_cut(snapshot);
+    const bool added_cut = cut && entry_calls_->placed.try_emplace(handle.incarnation, cut).second;
+    try {
+        const auto inserted = placement_.try_emplace(handle.incarnation, std::move(snapshot));
+        if (!inserted.second) placement_.replace(handle.incarnation, std::move(snapshot));
+    } catch (...) {
+        if (added_cut) entry_calls_->placed.erase(handle.incarnation);
+        throw;
+    }
+    if (cut) entry_calls_->placed.at(handle.incarnation) = std::move(cut);
+    else if (entry_calls_) entry_calls_->placed.erase(handle.incarnation);
     if (!already_live) pending_write(live_handles_).push_back(handle);
     count_live(placement_.at(handle.incarnation), true);
     assert_live_counts();
@@ -34337,7 +35428,13 @@ void PineExecutionAdapter::erase_placement(std::uint64_t incarnation) {
     // references, owners, opened lots and kernel membership can all change.
     retired_row_scratch_.origin_fronts_pinned = false;
     invalidate_retirement();
-    if (placement_.erase(incarnation)) ++retirement_work_.rows_erased;
+    if (placement_.erase(incarnation)) {
+        if (entry_calls_) {
+            entry_calls_->placed.erase(incarnation);
+            entry_calls_->percent_closes.erase(incarnation);
+        }
+        ++retirement_work_.rows_erased;
+    }
 }
 
 void PineExecutionAdapter::count_live(const PlacementSnapshot& row, bool adding) noexcept {

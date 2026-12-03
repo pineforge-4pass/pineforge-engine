@@ -369,6 +369,7 @@ void hash_native_request(BrokerStateHashSink& f, const native_order::Request& re
 void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(kSourceAdapterDomain);
     hash_exit_scratch(f, exit_scratch_.get());
+    if (entry_calls_) hash_entry_calls(f, hash_native_handle);
     f.u(source_sequence_); f.u(command_ordinal_); f.u(broker_open_epoch_);
     f.i(last_broker_open_ms_); f.u(source_command_sequence_); f.b(host_ != nullptr);
     if (config_.calc_on_every_history_tick) {
@@ -479,6 +480,9 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         hash_native_request(f, leg.request); hash_placement(f, leg.snapshot);
         f.s(leg.replacement_key); f.u(leg.family_key);
     }
+    const auto hash_entry_cut = [&f](const auto& cut) {
+        if (cut) { f.s("entry-cut/v1"); f.u(*cut); }
+    };
     f.u(pending_entries_.size());
     for (const auto& entry : pending_entries_) {
         hash_native_request(f, entry.request); hash_placement(f, entry.snapshot);
@@ -487,6 +491,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         if (entry.follows_pooc_flatten) f.b(entry.follows_pooc_flatten);
         // Folded only when set, so an entry without an intervening close keeps its digest.
         if (entry.intervening_close) f.b(entry.intervening_close);
+        hash_entry_cut(entry.entry_cut);
+        if (entry.turn_open != -1 || entry.turn_units != 0.0) {
+            f.s("entry-turn/v1"); f.i(entry.turn_open); f.d(entry.turn_units);
+        }
     }
     f.u(delayed_market_orders_.size());
     for (const auto& order : delayed_market_orders_) {
@@ -520,6 +528,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         // Folded only when set, so a batch without an R1 reissue keeps its digest.
         if (command.staged_reversal) {
             f.b(command.staged_reversal); f.d(command.staged_reversal_held_units);
+        }
+        hash_entry_cut(command.entry_cut);
+        if (command.size_at_call || command.empty_return_at_close != 0) {
+            f.s("same-bar-call/v1"); f.b(command.size_at_call); f.u(command.empty_return_at_close);
         }
     }
     f.u(source_shadow_pending_.size());
@@ -594,10 +606,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         }
     }
     f.u(pending_coof_requests_.size());
-    for (const auto& pending : pending_coof_requests_) {
-        hash_native_request(f, pending.request); hash_placement(f, pending.snapshot);
-        f.s(pending.replacement_key); f.b(pending.opening); f.u(pending.family_key);
-        f.b(pending.next_open);
+    for (const auto& call : pending_coof_requests_) {
+        hash_native_request(f, call.request); hash_placement(f, call.snapshot);
+        f.s(call.replacement_key); f.b(call.opening); f.u(call.family_key);
+        f.b(call.next_open); hash_entry_cut(call.entry_cut);
     }
     f.u(pending_margin_revivals_.size());
     for (const auto& pending : pending_margin_revivals_) {
