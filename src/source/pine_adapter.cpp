@@ -18466,7 +18466,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             double fire = facts.trigger_level ? *facts.trigger_level : facts.raw_price;
             if (facts.is_buy) fire = nearest_tick(fire, staged_.syminfo.mintick);
             if (finite_positive(fire))
-                result.resolved_price = source_margin_fill_price(fire, facts.is_buy);
+                result.resolved_price = kernel_margin_fill_price(fire, facts);
         }
         return result;
     }
@@ -22021,6 +22021,14 @@ bool PineExecutionAdapter::submit_margin_call_slice(
     const double units = source_margin_units(money, opening_checkpoint,
                                              !resolved_execution_price.has_value());
     if (!(units > 0.0)) return false;
+
+    if (!opening_checkpoint && !resolved_execution_price && config_.slippage == 0
+        && context.coordinate.path_phase == NativePathPhase::Open) {
+        // The opening tick decided the units above. Price this reduction
+        // against the unrounded level without resizing or reordering it.
+        resolved_execution_price = partial_short_margin_price(position, units,
+                                                               context.script_bar_open_ms);
+    }
 
     // ab9714be pine_fills.cpp:1712-1726 books the checkpoint's residual
     // against bar_fill_price(fire) and only then applies the EXIT side's own
@@ -36128,6 +36136,55 @@ bool PineExecutionAdapter::cap_first_bar_adverse(
         && event.cursor.t < 1.0 && finite_positive(adverse)
         && (long_side ? adverse < event.raw_price : adverse > event.raw_price)
         && submit_intraday_loss_close(adverse, context, false, false);
+}
+
+double PineExecutionAdapter::kernel_margin_fill_price(
+        double fire, const NativeExecutionTermsFacts& facts) const {
+    if (const auto* units = std::get_if<native_order::RemainingUnits>(&facts.remaining);
+        units && facts.is_buy && config_.slippage == 0 && facts.trigger_level
+        && *facts.trigger_level == policy_script_bar_.high) {
+        if (const auto price = partial_short_margin_price(facts.position, units->q,
+                                                          facts.cursor.point.open_ms))
+            return *price;
+    }
+    return source_margin_fill_price(fire, facts.is_buy);
+}
+
+// An exact tie keeps its usual fill, as does a gap through the level with
+// slippage. An explicit entry quantity can override an equity percentage.
+std::optional<double> PineExecutionAdapter::partial_short_margin_price(
+        const NativePhysicalPosition& position, double units, std::int64_t bar_open_ms) const {
+    if (!(units > 0.0 && units < -position.signed_units) || config_.commission_value != 0.0
+        || !policy_script_bar_valid_ || policy_script_bar_.timestamp != bar_open_ms
+        || !finite_positive(policy_script_bar_.open) || !modeled_input() || bar_magnifier_
+        || !staged_.account_fx_effective_from_ms.empty()
+        || (position_open_script_bar_ == bar_open_ms && position_open_phase_ != NativePathPhase::Open))
+        return std::nullopt;
+    bool has_entry = false;
+    for (const auto& cohort : cohorts_by_id_.held_rows()) {
+        for (const auto& [origin, held] : cohort.second.live_units_by_origin) {
+            if (!(held > 0.0)) continue;
+            const auto entry = placement_.find(origin);
+            if (entry == placement_.end() || entry->second.family != PineOrderFamily::Entry)
+                return std::nullopt;
+            const auto& row = entry->second;
+            const bool uses_default = !std::isfinite(row.requested_qty);
+            if ((uses_default ? config_.default_qty_type : row.qty_type)
+                    != static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+                || (uses_default ? config_.default_qty_value : row.requested_qty) != 100.0)
+                return std::nullopt;
+            has_entry = true;
+        }
+    }
+    if (!has_entry) return std::nullopt;
+    const auto level = require_host().native_liquidation_price();
+    if (!level) return std::nullopt;
+    const auto& bar = policy_script_bar_;
+    const double opening_mark = nearest_tick(bar.open, staged_.syminfo.mintick);
+    if (opening_mark > *level) return opening_mark;
+    if (opening_mark < *level && finite_positive(bar.high))
+        return source_margin_fill_price(nearest_tick(bar.high, staged_.syminfo.mintick), true);
+    return std::nullopt;
 }
 
 } // namespace pineforge::source

@@ -2466,6 +2466,9 @@ private:
     bool leveraged_entry_bar_checked() const noexcept;
     bool preopen_slice_class(const PlacementSnapshot&,
                              const NativeDecisionContext&) const noexcept;
+    double kernel_margin_fill_price(double fire, const NativeExecutionTermsFacts&) const;
+    std::optional<double> partial_short_margin_price(const NativePhysicalPosition&, double units,
+                                                     std::int64_t bar_open_ms) const;
     // For both helpers, resolved_execution_price == nullopt prices at mark_price
     // with exit-side slippage; a value pins that already-resolved price unchanged
     // when the execution price is forced.
