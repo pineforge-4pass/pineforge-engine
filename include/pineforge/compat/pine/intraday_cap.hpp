@@ -39,7 +39,7 @@ struct CapClock {
     // Kept for callers that still supply the chart date.
     int chart_day = 0;
     int chart_month = 0;
-    // Set from the chart memo only when both clocks use UTC.
+    // Retained for compatibility; risk days come from the exchange clock.
     std::optional<std::int64_t> utc_day_key = std::nullopt;
 };
 struct Calculation {
@@ -169,8 +169,7 @@ public:
             return {internal::session_trading_day_index(
                 clock.timestamp, clock.timezone, clock.session)};
         }
-        return {clock.utc_day_key ? *clock.utc_day_key
-                                  : exchange_day_key(clock.timestamp, clock.timezone)};
+        return {exchange_day_key(clock.timestamp, clock.timezone)};
     }
     Placement placement(const CapClock& clock) {
         if (!active()) return Placement::Allow;

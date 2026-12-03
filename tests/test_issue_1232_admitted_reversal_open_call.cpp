@@ -1,0 +1,262 @@
+/*
+ * test_issue_1232_admitted_reversal_open_call.cpp -- an admitted plain
+ * reversal at an adverse open fills first and closes the whole old short,
+ * then one unit of the new long is closed by a margin call at that fill,
+ * on that bar.
+ *
+ * R1m: the point-value-one order.
+ * R1s: the smallest grid deficit.
+ * R2: the close-owed call.
+ * R2b: the rounding residual.
+ * R3: the declined reversal.
+ * R4: the long opened from flat.
+ */
+
+#include <pineforge/bar.hpp>
+#include <pineforge/source/pine_adapter.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace pineforge;
+
+static int tests_passed = 0;
+static int tests_failed = 0;
+
+#define CHECK(expr)                                                            \
+    do {                                                                       \
+        if (!(expr)) {                                                         \
+            std::printf("  FAIL  %s:%d  %s\n", __FILE__, __LINE__, #expr);     \
+            ++tests_failed;                                                    \
+        } else {                                                               \
+            ++tests_passed;                                                    \
+        }                                                                      \
+    } while (0)
+
+namespace {
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+constexpr std::int64_t kEpoch = 946684800000LL;
+constexpr std::int64_t kPeriod = 900000LL;
+
+std::int64_t at(int index) { return kEpoch + index * kPeriod; }
+
+constexpr double kContractStep = 1.0;
+
+class OpeningBook final : public source::PineStrategyHost {
+public:
+    OpeningBook(double capital, double point_value, double tick, double percent, int slip = 0) {
+        attach_pine_execution_adapter();
+        source::PineStrategyConfig config;
+        config.initial_capital = capital;
+        config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+        config.default_qty_value = percent;
+        config.margin_long = config.margin_short = 100.0;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = 0.0;
+        config.slippage = slip;
+        config.pyramiding = 1;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(tick);
+        set_syminfo_pointvalue(point_value);
+        set_syminfo_metadata("qty_step", kContractStep);
+    }
+
+    bool start_short = true;
+    double short_qty = kNaN, long_qty = kNaN, cover_limit = kNaN;
+    double signal_position = kNaN;
+
+    void on_source_bar(const Bar& bar) override {
+        if (bar.timestamp == at(0) && start_short)
+            strategy_entry("Short", false, kNaN, kNaN, short_qty);
+        if (bar.timestamp != at(2)) return;
+        signal_position = signed_position_size();
+        if (std::isfinite(cover_limit)) strategy_exit("Cover", "Short", cover_limit, kNaN);
+        else strategy_entry("Long", true, kNaN, kNaN, long_qty);
+    }
+
+    void feed(double entry, double signal, double open, double tick) {
+        const Bar bars[] = {{entry, entry, entry, entry, 1.0, at(0)},
+                            {entry, entry, entry, entry, 1.0, at(1)},
+                            {signal, signal, signal, signal, 1.0, at(2)},
+                            {open, open + tick, open - 2 * tick, open - tick, 1.0, at(3)}};
+        run(bars, 4, "15", "15");
+        CHECK(last_error().empty());
+    }
+
+    double position() const { return signed_position_size(); }
+
+    void expect_trade(int i, bool is_long, double qty, int entry_bar, double entry_price,
+                      double exit_price, const char* exit_id) const {
+        CHECK(i < trade_count());
+        if (i >= trade_count()) return;
+        const Trade t = get_trade(i);
+        CHECK(t.is_long == is_long);
+        CHECK(t.entry_id == (is_long ? "Long" : "Short"));
+        CHECK(t.qty == qty);
+        CHECK(t.entry_time == at(entry_bar));
+        CHECK(t.entry_price == entry_price);
+        CHECK(t.exit_time == at(3));
+        CHECK(t.exit_price == exit_price);
+        CHECK(t.exit_id == exit_id);
+    }
+};
+
+constexpr double kSignal = 128.0, kTick = 1.0 / 256.0;
+constexpr double kCapitalPerPoint = (1024.0 + 0.75) * kSignal;
+constexpr double kAdmittedOpen = kSignal + 16 * kTick;
+constexpr double kDeclinedOpen = kSignal + 25 * kTick;
+
+void admitted_reversal(double point_value) {
+    const double capital = kCapitalPerPoint * point_value;
+    const double qty = std::floor(capital / (kSignal * point_value));
+    const double open_cost = qty * kAdmittedOpen * point_value;
+    const double open_equity = capital - qty * (kAdmittedOpen - kSignal) * point_value;
+    CHECK(qty * kSignal * point_value < capital);
+    CHECK(open_cost <= capital);
+    CHECK(open_cost > open_equity);
+    CHECK(open_cost - open_equity < kContractStep * kAdmittedOpen * point_value);
+    OpeningBook book(capital, point_value, kTick, 100.0);
+    book.feed(kSignal, kSignal, kAdmittedOpen, kTick);
+    CHECK(book.signal_position == -qty);
+    if (point_value != 1.0) {
+        // R1: the measured cases' reference trade lists (two cases, one per market, point value not 1):
+        // the reversal closes the whole short at the open, then one unit of the new long is closed
+        // by a margin call at that fill, on that bar.
+        CHECK(book.trade_count() == 2);
+        book.expect_trade(0, false, qty, 1, kSignal, kAdmittedOpen, "Long");
+        book.expect_trade(1, true, kContractStep, 3, kAdmittedOpen, kAdmittedOpen, "__margin_call__");
+    } else {
+        // R1m: no measurement covers a point value of 1. The short takes its call first.
+        CHECK(book.trade_count() == 3);
+        book.expect_trade(0, false, kContractStep, 1, kSignal, kAdmittedOpen, "__margin_call__");
+        book.expect_trade(1, false, qty - kContractStep, 1, kSignal, kAdmittedOpen, "Long");
+        book.expect_trade(2, true, kContractStep, 3, kAdmittedOpen, kAdmittedOpen, "__margin_call__");
+    }
+    CHECK(book.position() == qty - kContractStep);
+}
+
+void close_owed_before_cover() {
+    // R2: the short's slipped buy cannot restore it at the close. The cheaper
+    // open restores it even without a call, so only the close can owe this row.
+    const double qty = 64.0, quote = 64.0, tick = 1.0, point_value = 4.0;
+    const double entry = quote - tick, signal = quote + tick, open = quote - tick;
+    const double deficit = signal * point_value / 8.0;
+    const double capital = qty * (2 * signal - entry) * point_value - deficit;
+    CHECK(deficit + qty * tick * point_value >= signal * point_value);
+    CHECK(qty * (2 * open - entry) * point_value < capital);
+    OpeningBook book(capital, point_value, tick, 100.0, 1);
+    book.short_qty = qty;
+    book.cover_limit = open;
+    book.feed(quote, signal, open, tick);
+    CHECK(book.signal_position == -qty);
+    CHECK(book.trade_count() == 2);
+    book.expect_trade(0, false, kContractStep, 1, entry, open + tick, "__margin_call__");
+    book.expect_trade(1, false, qty - kContractStep, 1, entry, open, "Cover");
+    CHECK(book.position() == 0.0);
+}
+
+void rounding_only_at_fill() {
+    // R2b: the long costs exactly 33 tenths per contract. Multiplying its
+    // price by the binary point value prices it one representable step higher.
+    const double point_value = 11.0 / 10.0, open = 3.0, signal = 2.0;
+    const double qty = 0x1p28, seed = 10.0;
+    const double cash_at_fill = qty * (open * 11.0) / 10.0;
+    const double capital = cash_at_fill + seed * (open - signal) * point_value;
+    CHECK(qty * (open * point_value) == std::nextafter(cash_at_fill,
+                                                       std::numeric_limits<double>::infinity()));
+    OpeningBook book(capital, point_value, 0.25, 100.0);
+    book.short_qty = seed;
+    book.long_qty = qty;
+    book.feed(signal, signal, open, 0.25);
+    CHECK(book.signal_position == -seed);
+    CHECK(book.trade_count() == 1);
+    book.expect_trade(0, false, seed, 1, signal, open, "Long");
+    CHECK(book.position() == qty);
+}
+
+void declined_reversal() {
+    // R3: this open exceeds the long's frozen budget. The short keeps the
+    // surviving units, with its first and only call priced at the open.
+    const double point_value = 8.0, capital = kCapitalPerPoint * point_value;
+    const double qty = std::floor(capital / (kSignal * point_value));
+    const double cost = qty * kDeclinedOpen * point_value;
+    const double equity = capital - qty * (kDeclinedOpen - kSignal) * point_value;
+    CHECK(cost > capital);
+    CHECK(cost - equity > 0.0 && cost - equity < kDeclinedOpen * point_value);
+    OpeningBook book(capital, point_value, kTick, 100.0);
+    book.feed(kSignal, kSignal, kDeclinedOpen, kTick);
+    CHECK(book.signal_position == -qty);
+    CHECK(book.trade_count() == 1);
+    book.expect_trade(0, false, kContractStep, 1, kSignal, kDeclinedOpen, "__margin_call__");
+    CHECK(book.position() == -(qty - kContractStep));
+}
+
+void adverse_open_from_flat() {
+    // R4: no measurement covers a long opened from flat. Its admission has
+    // one lot of slack; its full size survives the adverse fill.
+    const double percent = 99.99, point_value = 8.0, capital = kCapitalPerPoint * point_value;
+    const double qty = std::floor(capital * (percent / 100.0) / (kSignal * point_value));
+    const double cost = qty * kDeclinedOpen * point_value;
+    CHECK(cost > capital && cost - capital < kDeclinedOpen * point_value);
+    OpeningBook book(capital, point_value, kTick, percent);
+    book.start_short = false;
+    book.feed(kSignal, kSignal, kDeclinedOpen, kTick);
+    CHECK(book.signal_position == 0.0);
+    CHECK(book.trade_count() == 0);
+    CHECK(book.position() == qty);
+}
+
+void smallest_grid_deficit_reversal() {
+    // R1s: the measured cases' reference trade lists (two cases, one per market, point value not 1):
+    // the reversal closes the whole short at the open, then one unit of the new long is closed
+    // by a margin call at that fill, on that bar. This deficit is the smallest the price grid gives.
+    const double point_value = 8.0;
+    const double qty = std::floor(kCapitalPerPoint / kSignal);
+    const double capital = qty * (2 * kAdmittedOpen - kSignal) * point_value
+        - kContractStep * kTick * point_value;
+    const double open_cost = qty * kAdmittedOpen * point_value;
+    const double open_equity = capital - qty * (kAdmittedOpen - kSignal) * point_value;
+    CHECK(std::floor(capital / (kSignal * point_value)) == qty);
+    CHECK(open_cost - open_equity == kContractStep * kTick * point_value);
+    CHECK(open_cost <= capital);
+    OpeningBook book(capital, point_value, kTick, 100.0);
+    book.feed(kSignal, kSignal, kAdmittedOpen, kTick);
+    CHECK(book.signal_position == -qty);
+    CHECK(book.trade_count() == 2);
+    book.expect_trade(0, false, qty, 1, kSignal, kAdmittedOpen, "Long");
+    book.expect_trade(1, true, kContractStep, 3, kAdmittedOpen, kAdmittedOpen, "__margin_call__");
+    CHECK(book.position() == qty - kContractStep);
+}
+
+}  // namespace
+
+int main() {
+    std::printf("=== admitted plain reversal at an adverse open ===\n");
+    std::printf("R1: admitted reversal closes the old short first\n");
+    admitted_reversal(8.0);
+    std::printf("R1m: point-value-one order\n");
+    admitted_reversal(1.0);
+    std::printf("R1s: smallest grid deficit\n");
+    smallest_grid_deficit_reversal();
+    std::printf("R2: close-owed call\n");
+    close_owed_before_cover();
+    std::printf("R2b: rounding residual\n");
+    rounding_only_at_fill();
+    std::printf("R3: declined reversal\n");
+    declined_reversal();
+    std::printf("R4: long opened from flat\n");
+    adverse_open_from_flat();
+
+    std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
+    return tests_failed ? 1 : 0;
+}

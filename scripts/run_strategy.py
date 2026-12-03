@@ -2465,6 +2465,10 @@ def _add_run_warnings(lib, state, diagnostics):
     if getter is None:
         return
     warnings = _engine_warnings(getter(state))
+    coverage = [item for item in warnings if item["code"] == "history_tick_coverage"]
+    if coverage:
+        diagnostics["history_tick_coverage"] = coverage[0]["args"].get("rows")
+        warnings = [item for item in warnings if item["code"] != "history_tick_coverage"]
     if warnings:
         diagnostics["warnings"] = warnings
 
@@ -4322,7 +4326,7 @@ class SeriesOriginPlan(NamedTuple):
 def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | None,
                         feed_ts: list[int], *,
                         chart_only: bool = False,
-                        same_symbol_daily_feed: bool = False) -> SeriesOriginPlan:
+                        request_feed_uses_origin: bool = False) -> SeriesOriginPlan:
     """The reference series' origin a TV tape run declares to the engine, as
     the run's syminfo metadata in the order Strategy.run applies it.
 
@@ -4348,10 +4352,12 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       ``detail`` says which of the three the run is.
     * The engine's ``series_origin_ms`` also enables the request.security
       range-start warm-up. If the chart feed starts on ``tv_first_bar``, the
-      driver lets the engine derive that warm-up for a chart-only run or a
-      run with just one same-symbol daily request feed. Other declared runs
-      follow the origin with ``security_range_start_na_warmup`` = 0. A
-      probe's explicit ``security_range_start_na_warmup`` always wins.
+      driver lets the engine derive that warm-up for chart-only runs, even
+      when magnified. With native or auxiliary feeds, the chart must be daily
+      or the only feed must be a same-symbol D or 1D request. Either request
+      route also requires no running magnifier and no probe requests.
+      Other declared runs set ``security_range_start_na_warmup`` to 0 after
+      the origin. The probe's explicit value always wins.
     * The probe's own metadata is applied after the origin, so its
       ``chart_ema_na_warmup`` (0 selects the first-value seed on purpose, the
       choice for a feed without the reference's earlier bars) and its
@@ -4373,7 +4379,7 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     probe_sets_security = SECURITY_RANGE_START_KEY in probe
     feed_starts_at_origin = bool(feed_ts) and feed_ts[0] == origin_ms
     security_from_origin = (
-        (chart_only or same_symbol_daily_feed)
+        (chart_only or request_feed_uses_origin)
         and feed_starts_at_origin and not probe_sets_security
     )
     if not probe_sets_security and not security_from_origin:
@@ -5152,6 +5158,22 @@ def _main_run(args, resources) -> int:
     if inputs_path.exists():
         with inputs_path.open(encoding="utf-8") as f:
             params = json.load(f)
+    coverage_path = out_path.with_name(
+        "engine_history_tick_coverage.json" if out_path.name == "engine_trades.csv"
+        else out_path.name + ".history_tick_coverage.json")
+    expects_coverage = "tv_history_tick_reference" in params
+    def write_coverage(rows, reason=None):
+        # Keep the recorded expectation separate from what this input and
+        # these executions supplied. Input coverage comes from the engine.
+        document = {"reference": params.get("tv_history_tick_reference"), "bars": rows}
+        if reason:
+            document["reason"] = reason
+        coverage_path.write_text(json.dumps(document, allow_nan=False) + "\n", encoding="utf-8")
+
+    if expects_coverage or coverage_path.exists():
+        # Invalidate the previous invocation before a refusal can leave its
+        # CSV or coverage looking like this invocation's result.
+        write_coverage(None, "no completed run")
     if _reads_derived_feed(params, strategy_dir, args.ohlcv, args.emit_window_ohlcv):
         _ensure_derived()
     # Per-probe inputs.json metadata (ohlcv_csv / chart_timezone /
@@ -5232,6 +5254,8 @@ def _main_run(args, resources) -> int:
                                    ohlcv_start_ms=run_kwargs.get("ohlcv_start_ms"),
                                    ohlcv_end_ms=run_kwargs.get("ohlcv_end_ms"))
         bar_interval_ms = _infer_bar_interval_ms(ohlcv_path)
+        chart_tf = run_kwargs.get("script_tf") or run_kwargs.get("input_tf")
+        chart_interval_ms = _tf_seconds(chart_tf) * 1000 if chart_tf else bar_interval_ms
         tv_window = _tv_entry_emit_window(
             feed_ts, tv_span[0], tv_span[1], bar_interval_ms,
             None if tv_first_bar is None else tv_first_bar[0])
@@ -5385,26 +5409,24 @@ def _main_run(args, resources) -> int:
         # The reference series' ORIGIN is TradingView's first computed bar when
         # the tape records it: that bar is declared to the engine as
         # series_origin_ms, whatever bar the window above opens on and wherever
-        # the loaded feed starts, and the feed is left as it is. Classify
-        # the request feeds after the magnifier plan: native and auxiliary
-        # feeds belong to the chart symbol, and a daily feed installed for
-        # magnification keeps its existing warm-up rule. The probe's own
-        # metadata wins (_series_origin_plan has the rule). Like the range
-        # end, only with a recorded run in use.
+        # the loaded feed starts. Classify the feeds after the magnifier
+        # plan because a daily magnifier can install a native request feed.
         has_aux_feed = run_kwargs.get("aux_security_ohlcv_csv") is not None
         native_feeds = run_kwargs.get("native_security_feeds") or {}
+        has_request_feed = has_aux_feed or bool(native_feeds)
         has_probe_requests = run_kwargs.get("probe_requests") is not None
         same_symbol_daily_feed = (
-            not has_probe_requests and not magnified_feed
-            and ((has_aux_feed and not native_feeds
-                  and run_kwargs.get("aux_security_input_tf") in ("D", "1D"))
-                 or (not has_aux_feed and len(native_feeds) == 1
-                     and next(iter(native_feeds)) in ("D", "1D")))
+            (has_aux_feed and not native_feeds
+             and run_kwargs.get("aux_security_input_tf") in ("D", "1D"))
+            or (not has_aux_feed and len(native_feeds) == 1
+                and next(iter(native_feeds)) in ("D", "1D"))
         )
         origin_plan = _series_origin_plan(
             run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts,
-            chart_only=not (has_aux_feed or native_feeds or has_probe_requests),
-            same_symbol_daily_feed=same_symbol_daily_feed)
+            chart_only=not (has_request_feed or has_probe_requests),
+            request_feed_uses_origin=(
+                has_request_feed and not magnified_feed and not has_probe_requests
+                and (same_symbol_daily_feed or chart_interval_ms == 86_400_000)))
         run_kwargs["syminfo_metadata"] = origin_plan.metadata
         origin_declared = origin_plan.declared
         print(f"  series-origin: {origin_plan.detail}")
@@ -5412,7 +5434,17 @@ def _main_run(args, resources) -> int:
         print("note: --runner docker does not apply the declared series origin (the image "
               "takes it only with the request.security warm-up); use --runner ctypes",
               file=sys.stderr)
-    report = run_engine(trade_start_ms)
+    def run_with_coverage(start_ms):
+        try:
+            return run_engine(start_ms)
+        except RuntimeError as error:
+            details = json.loads(getattr(error, "run_failure_args", "{}"))
+            if "history_tick_coverage" in details:
+                rows = json.loads(details["history_tick_coverage"])
+                write_coverage(rows, str(error))
+            raise
+
+    report = run_with_coverage(trade_start_ms)
     if (signal_start_ms is not None and trade_start_ms is not None
             and trade_start_ms < signal_start_ms and report_window is not None):
         early = _entered_before_tv(report["trades"], report_window[0])
@@ -5425,7 +5457,7 @@ def _main_run(args, resources) -> int:
                   f"nothing: run again from {_fmt_utc_ms(signal_start_ms)}")
             trade_start_ms = signal_start_ms
             emit_window = (signal_start_ms, emit_window[1])
-            report = run_engine(trade_start_ms)
+            report = run_with_coverage(trade_start_ms)
     if isinstance(report, _SinkReport):
         # The final report only: a discarded rerun's sink is always unlinked.
         # Set before the outputs, so a probe that fails after this point still
@@ -5443,6 +5475,9 @@ def _main_run(args, resources) -> int:
     # the range-end close rows among them.
     range_end_rows = sum(1 for t in trades_to_write if t.get("open_at_end"))
     write_engine_trades_csv(trades_to_write, out_path)
+    diagnostics = report.get("diagnostics", {})
+    if "history_tick_coverage" in diagnostics or expects_coverage or coverage_path.exists():
+        write_coverage(diagnostics.get("history_tick_coverage"))
     run_warnings = report.get("diagnostics", {}).get("warnings")
     if args.trace_json is not None:
         trace_to_write = _filter_trace_to_window(report["trace"], emit_window)

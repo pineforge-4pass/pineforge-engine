@@ -72,13 +72,15 @@ using Scratch = std::remove_reference_t<
 // 90720 -> 90760 and Host 109800 -> 109840, because that member was added.
 static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
 // expectation corrected: 90760 -> 90808, because the merged adapter members grew the measured layout.
-static_assert(sizeof(Adapter) == 90808, "PineExecutionAdapter size changed");
+// expectation corrected: 90808 -> 90864, because the history-tick execution state of #1223 adds 56 bytes to PineExecutionAdapter.
+static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
 // passing ABI gate.
 // expectation corrected: 109840 -> 109936, because SymInfo's price tick table (#1189, 48 bytes) grows both the engine base and the adapter it holds.
-static_assert(sizeof(Host) == 109936, "PineStrategyHost size changed; measure and pin the final layout");
+// expectation corrected: 109936 -> 110024, because the history-tick execution state of #1223 grows PineStrategyHost by 88 bytes, the adapter's 56 included.
+static_assert(sizeof(Host) == 110024, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
@@ -86,8 +88,10 @@ static_assert(sizeof(Host) == 109936, "PineStrategyHost size changed; measure an
 // the merged members moved the engine layout; its pins are measured for 11.
 // expectation corrected: 11 -> 12, because the declarations of
 // WorkingRequestCore::InstanceBinding and FixedGridLeads changed under the engine layout.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 12u,
-              "the merged engine layout requires layout stamp 12");
+// expectation corrected: 12 -> 13, because NativeRunSpec gained
+// exact_waypoint_execution (#1223) under the engine layout.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 13u,
+              "the merged engine layout requires layout stamp 13");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -155,9 +159,9 @@ int main() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
     bool pins_hold = true;
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90808);
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90864);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 109936);
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110024);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
@@ -167,12 +171,14 @@ int main() {
         // the size is unchanged, the bools after it move by one byte.
         using Snap = pineforge::source::PlacementSnapshot;
         const Snap snap{};
-        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2040);
+        // expectation corrected: sizeof 2040 -> 2048 and projection_opposite_market_predecessor 529 -> 531, because
+        // #1223's history-tick state adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
+        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2048);
         pins_hold &= pin("PlacementSnapshot::projection_after_close", member_offset(snap, &Snap::projection_after_close), 524);
         pins_hold &= pin("PlacementSnapshot::pooc_old_exit_cancel_flip", member_offset(snap, &Snap::pooc_old_exit_cancel_flip), 525);
         pins_hold &= pin("PlacementSnapshot::close_first_entry", member_offset(snap, &Snap::close_first_entry), 526);
         pins_hold &= pin("PlacementSnapshot::projection_opposite_market_predecessor",
-                         member_offset(snap, &Snap::projection_opposite_market_predecessor), 529);
+                         member_offset(snap, &Snap::projection_opposite_market_predecessor), 531);
         pins_hold &= pin("PlacementSnapshot::projection_predecessor", member_offset(snap, &Snap::projection_predecessor), 536);
     }
     pins_hold &= pin("RetiredRowScratch::roots",
@@ -233,12 +239,14 @@ int main() {
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::origin_fronts_pinned), 664);
     // expectation corrected: pine_view_ 89112 -> 89160, retired_row_scratch_ 89120 -> 89168, staged_scopes_ 89792 -> 89840
     // and adapter_ 6440 -> 6488 (+48 each), because SymInfo's price tick table (#1189, 48 bytes) sits ahead of them.
+    // expectation corrected: pine_view_ 89160 -> 89216, retired_row_scratch_ 89168 -> 89224, staged_scopes_ 89840 -> 89896
+    // (+56 each), because #1223's history-tick state grows the adapter ahead of them; adapter_ stays at 6488.
     pins_hold &= pin("PineExecutionAdapter::pine_view_",
-                     member_offset(adapter, access(BeforeScratch{})), 89160);
+                     member_offset(adapter, access(BeforeScratch{})), 89216);
     pins_hold &= pin("PineExecutionAdapter::retired_row_scratch_",
-                     member_offset(adapter, access(RetiredScratch{})), 89168);
+                     member_offset(adapter, access(RetiredScratch{})), 89224);
     pins_hold &= pin("PineExecutionAdapter::staged_scopes_",
-                     member_offset(adapter, access(AfterScratch{})), 89840);
+                     member_offset(adapter, access(AfterScratch{})), 89896);
     pins_hold &= pin("PineStrategyHost::adapter_",
                      member_offset(host, access(HostAdapter{})), 6488);
     return pins_hold ? 0 : 1;

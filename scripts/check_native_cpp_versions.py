@@ -1102,8 +1102,8 @@ def check_texts(files):
     require_namespace_functions(
         driver, ("native_bar_structurally_valid", "preflight_native_inputs"),
         "native_driver_v5")
-    if 'kNativeConsumerSemanticVersion = "native-consumer/v9"' not in driver_text:
-        raise ValueError("consumer semantic marker must be native-consumer/v9")
+    if 'kNativeConsumerSemanticVersion = "native-consumer/v10"' not in driver_text:
+        raise ValueError("consumer semantic marker must be native-consumer/v10")
     provenance = body(driver, r'enum\s+class\s+NativePriceProvenance\s*:[^{]+\{', 'price provenance')
     expected_provenance = [('Confirmed', '0'), ('ObservedPrint', '1'), ('ModeledOHLCOpen', '2'),
         ('ModeledOHLCClose', '3'), ('CarriedOpen', '4'), ('AfterCalculationClose', '5'),
@@ -1179,7 +1179,8 @@ def check_texts(files):
                   'bool execution_terms_grid_representable(',
                   'bool path_uses_high_first(',
                   'path_uses_high_first(sub, spec->path_order)',
-                  'const bool intrabar_points_drive_floor = kind == InputContribution::ConfirmedBar',
+                  'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
+                  '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);',
                   'input_callback_context_', 'hash_input_context',
                   'tick_callback_context_', 'hash_tick_context',
                   'invoke_tick_callback(engine, tick_bar, tick_context)',

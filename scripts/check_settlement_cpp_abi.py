@@ -5,8 +5,9 @@ The default mode consumes every historical receipt supplied by CMake and
 links the actual host-fc7aad6 archive in both stale directions, without running
 the callers. It audits the historical relocation manifests and live surface.
 The public order controls additionally reject a copied-header v7 caller, or
-load rebuilt report modules and compare every transcript byte with the exact
-pre-bump Git tree. Neither order control requires private fixtures.
+compare rebuilt reports with the exact pre-bump Git tree. A change in consumer
+identity must change every broker-state hash word and preserve the other words.
+Neither order control requires private fixtures.
 """
 from __future__ import annotations
 
@@ -300,6 +301,80 @@ def require_report_transcript(raw: bytes) -> None:
             raise PairingError("missing exact-word report transcript for " + name)
 
 
+def read_order_consumer_identity(header: Path) -> str:
+    try:
+        source = header.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise PairingError(f"NOT COMPARED: expected a readable identity in {header}: {error}") from error
+    # Ignore comments and string literals outside the declaration.
+    matches = re.finditer(
+        r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'
+        r'\binline\s+constexpr\s+const\s+char\s*\*\s*kNativeConsumerSemanticVersion'
+        r'\s*=\s*"([^"\n]*)"\s*;', source)
+    values = [match[1] for match in matches if match[1] is not None]
+    if len(values) != 1:
+        raise PairingError(f"NOT COMPARED: {header}: expected one kNativeConsumerSemanticVersion "
+                           f"declaration, found {len(values)}")
+    return values[0]
+
+
+class OrderReportBytesChanged(PairingError):
+    def __init__(self, root: Path = Path(".")):
+        super().__init__("rebuilt module changed trade/report bytes; compare "
+                         + str(root / "before.transcript") + " and "
+                         + str(root / "rebuilt.transcript"))
+
+
+def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, rebuilt_id: str) -> str:
+    if before_id == rebuilt_id:
+        if before != rebuilt:
+            raise OrderReportBytesChanged()
+        return f"order rebuild: full compare (identity {before_id})"
+
+    old_lines, new_lines = before.splitlines(), rebuilt.splitlines()
+    if not old_lines or len(old_lines) != len(new_lines):
+        line = min(len(old_lines), len(new_lines)) + 1
+        raise PairingError(f"NOT COMPARED: order rebuild line {line}: expected equal, nonempty "
+                           f"line counts; before={len(old_lines)}, rebuilt={len(new_lines)}")
+    hashed = 0
+    for line, (old, new) in enumerate(zip(old_lines, new_lines), 1):
+        left, right = old.split(), new.split()
+        at = f"order rebuild line {line}:"
+        if not left or not right or left[0] != right[0]:
+            raise PairingError(f"NOT COMPARED: {at} row name missing or different; "
+                               f"before={left[:1]!r}, rebuilt={right[:1]!r}")
+        if len(left) != len(right):
+            raise PairingError(f"NOT COMPARED: {at} word count differs; "
+                               f"before={len(left)}, rebuilt={len(right)}")
+
+        # Only a length that describes its own suffix on both sides can mark the hashes.
+        candidates = [
+            {k for k, word in enumerate(reversed(words[1:-1]), 1)
+             if re.fullmatch(rb"[0-9a-fA-F]+", word) and int(word, 16) == k}
+            for words in (left, right)
+        ]
+        length = min(candidates[0] & candidates[1], default=None)
+        if length is None:
+            # A line without a common broker-state hash suffix carries no hash words: it must not change.
+            if old != new:
+                raise PairingError(f"{at} no common broker-state hash length and the line differs; "
+                                   f"before={sorted(candidates[0])}, rebuilt={sorted(candidates[1])}")
+            continue
+        hashed += 1
+        first_hash = len(left) - length
+        for index, (a, b) in enumerate(zip(left, right)):
+            if index < first_hash:
+                if a != b:
+                    raise PairingError(f"{at} non-hash word {index} differs: {a!r} != {b!r}")
+            elif a == b:
+                raise PairingError(f"{at} broker-state hash word {index} is equal: {a!r}")
+    if not hashed:
+        raise PairingError("NOT COMPARED: order rebuild: no line carries a broker-state hash suffix")
+    return (f"order rebuild: identity {before_id} -> {rebuilt_id}: {len(old_lines)} lines, "
+            "non-hash words equal, broker-state hash words differ on every line that carries them "
+            f"({hashed} of {len(old_lines)})")
+
+
 def verify_order_rebuild(args: argparse.Namespace, root: Path) -> dict:
     module_source = order_module_source()
     flags = list(args.extra_flag)
@@ -354,14 +429,20 @@ int main(int argc, char** argv) {
         (root / (name + ".transcript")).write_bytes(raw)
         require_report_transcript(raw)
         transcripts[name] = raw
-    if transcripts["before"] != transcripts["rebuilt"]:
-        raise PairingError("rebuilt module changed trade/report bytes; compare "
-                           + str(root / "before.transcript") + " and "
-                           + str(root / "rebuilt.transcript"))
+    header = Path("include/pineforge/market_driver.hpp")
+    before_id = read_order_consumer_identity(frozen_source / header)
+    rebuilt_id = read_order_consumer_identity(ROOT / header)
+    try:
+        comparison = compare_order_transcripts(transcripts["before"], transcripts["rebuilt"],
+                                               before_id, rebuilt_id)
+    except OrderReportBytesChanged:
+        raise OrderReportBytesChanged(root) from None
+    print(comparison)
     return {"baseline": baseline,
             "compiles": [current_compile, frozen_compile, loader_compile],
             "transcript": identity(root / "before.transcript"),
-            "comparison": "all exact-word trade/report transcript bytes identical",
+            "comparison": ("all exact-word trade/report transcript bytes identical"
+                           if before_id == rebuilt_id else comparison),
             "executedBinaries": len(transcripts)}
 
 

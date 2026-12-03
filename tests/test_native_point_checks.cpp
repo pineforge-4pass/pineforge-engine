@@ -372,104 +372,201 @@ struct AbortPin {
 //   ticks/quiet/on_native_tick#3: outcome 10915210028839708168ULL -> 9104465125362721709ULL
 // K-IDX (Option A) re-pins the v19 continuation witnesses once: the
 // script-space coordinate and named input coordinate are now folded.
+// expectation corrected (#1223, 96 values), because the consumer identity stepped to native-consumer/v10 and each outcome folds native_continuation_hash() -- with that one read masked, the 96 outcomes of this change and of its base are equal:
+//   batch/error/on_native_input#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
+//   batch/error/on_native_input#3: outcome 3242237994065292507ULL -> 18223872024832851546ULL
+//   batch/error/on_native_bar_open#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
+//   batch/error/on_native_bar_open#3: outcome 3242237994065292507ULL -> 18223872024832851546ULL
+//   batch/error/on_native_bar#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
+//   batch/error/on_native_bar#3: outcome 7128076562107178007ULL -> 13484935229784564686ULL
+//   batch/error/on_native_recalculate#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
+//   batch/error/on_native_recalculate#3: outcome 7128076562107178007ULL -> 13484935229784564686ULL
+//   batch/error/on_native_applied#1: outcome 5962112538319194182ULL -> 12733307219515988535ULL
+//   batch/error/on_native_applied#3: outcome 16761785072693880059ULL -> 4273899574993911506ULL
+//   batch/error/on_native_tick#1: outcome 1064083451052185069ULL -> 12092032109202844509ULL
+//   batch/error/on_native_tick#3: outcome 1064083451052185069ULL -> 12092032109202844509ULL
+//   batch/quiet/on_native_input#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
+//   batch/quiet/on_native_input#3: outcome 18330722405539334964ULL -> 6937967597449959219ULL
+//   batch/quiet/on_native_bar_open#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
+//   batch/quiet/on_native_bar_open#3: outcome 18330722405539334964ULL -> 6937967597449959219ULL
+//   batch/quiet/on_native_bar#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
+//   batch/quiet/on_native_bar#3: outcome 15522275516133939991ULL -> 15251866293946542890ULL
+//   batch/quiet/on_native_recalculate#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
+//   batch/quiet/on_native_recalculate#3: outcome 15522275516133939991ULL -> 15251866293946542890ULL
+//   batch/quiet/on_native_applied#1: outcome 6325881143001360144ULL -> 8803518492462469211ULL
+//   batch/quiet/on_native_applied#3: outcome 927968700415268790ULL -> 3307321598423640018ULL
+//   batch/quiet/on_native_tick#1: outcome 12893583462929514494ULL -> 6049519621971328621ULL
+//   batch/quiet/on_native_tick#3: outcome 12893583462929514494ULL -> 6049519621971328621ULL
+//   fills/error/on_native_input#1: outcome 9374070082406354326ULL -> 2442663989778278687ULL
+//   fills/error/on_native_input#3: outcome 16134613282448265837ULL -> 14457350106685828891ULL
+//   fills/error/on_native_bar_open#1: outcome 9374070082406354326ULL -> 2442663989778278687ULL
+//   fills/error/on_native_bar_open#3: outcome 16134613282448265837ULL -> 14457350106685828891ULL
+//   fills/error/on_native_bar#1: outcome 9660291061496025695ULL -> 5961617200345023300ULL
+//   fills/error/on_native_bar#3: outcome 3200898139300934636ULL -> 3416475028463275359ULL
+//   fills/error/on_native_recalculate#1: outcome 9660291061496025695ULL -> 5961617200345023300ULL
+//   fills/error/on_native_recalculate#3: outcome 3200898139300934636ULL -> 3416475028463275359ULL
+//   fills/error/on_native_applied#1: outcome 1873181469488193620ULL -> 9543784261228651758ULL
+//   fills/error/on_native_applied#3: outcome 18364593085729179025ULL -> 14053464347794754557ULL
+//   fills/error/on_native_tick#1: outcome 11599053408032152495ULL -> 17058539389797522101ULL
+//   fills/error/on_native_tick#3: outcome 11599053408032152495ULL -> 17058539389797522101ULL
+//   fills/quiet/on_native_input#1: outcome 512806339783699407ULL -> 10386771595755177127ULL
+//   fills/quiet/on_native_input#3: outcome 14585734011108505323ULL -> 7947393180873953431ULL
+//   fills/quiet/on_native_bar_open#1: outcome 512806339783699407ULL -> 10386771595755177127ULL
+//   fills/quiet/on_native_bar_open#3: outcome 14585734011108505323ULL -> 7947393180873953431ULL
+//   fills/quiet/on_native_bar#1: outcome 15746413390901049547ULL -> 16104176023277966687ULL
+//   fills/quiet/on_native_bar#3: outcome 10179067546779602528ULL -> 3193840847384830392ULL
+//   fills/quiet/on_native_recalculate#1: outcome 15746413390901049547ULL -> 16104176023277966687ULL
+//   fills/quiet/on_native_recalculate#3: outcome 10179067546779602528ULL -> 3193840847384830392ULL
+//   fills/quiet/on_native_applied#1: outcome 9247821118085001503ULL -> 6800417079421518322ULL
+//   fills/quiet/on_native_applied#3: outcome 2125704302211299148ULL -> 4650669060787532233ULL
+//   fills/quiet/on_native_tick#1: outcome 3967827899961809128ULL -> 18041276704482949244ULL
+//   fills/quiet/on_native_tick#3: outcome 3967827899961809128ULL -> 18041276704482949244ULL
+//   stream/error/on_native_input#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
+//   stream/error/on_native_input#3: outcome 3242237994065292507ULL -> 18223872024832851546ULL
+//   stream/error/on_native_bar_open#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
+//   stream/error/on_native_bar_open#3: outcome 3242237994065292507ULL -> 18223872024832851546ULL
+//   stream/error/on_native_bar#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
+//   stream/error/on_native_bar#3: outcome 7128076562107178007ULL -> 13484935229784564686ULL
+//   stream/error/on_native_recalculate#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
+//   stream/error/on_native_recalculate#3: outcome 7128076562107178007ULL -> 13484935229784564686ULL
+//   stream/error/on_native_applied#1: outcome 5962112538319194182ULL -> 12733307219515988535ULL
+//   stream/error/on_native_applied#3: outcome 18140500761115835465ULL -> 15381665113845259744ULL
+//   stream/error/on_native_tick#1: outcome 5948355266559318192ULL -> 2329874892889466450ULL
+//   stream/error/on_native_tick#3: outcome 5948355266559318192ULL -> 2329874892889466450ULL
+//   stream/quiet/on_native_input#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
+//   stream/quiet/on_native_input#3: outcome 18330722405539334964ULL -> 6937967597449959219ULL
+//   stream/quiet/on_native_bar_open#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
+//   stream/quiet/on_native_bar_open#3: outcome 18330722405539334964ULL -> 6937967597449959219ULL
+//   stream/quiet/on_native_bar#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
+//   stream/quiet/on_native_bar#3: outcome 15522275516133939991ULL -> 15251866293946542890ULL
+//   stream/quiet/on_native_recalculate#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
+//   stream/quiet/on_native_recalculate#3: outcome 15522275516133939991ULL -> 15251866293946542890ULL
+//   stream/quiet/on_native_applied#1: outcome 6325881143001360144ULL -> 8803518492462469211ULL
+//   stream/quiet/on_native_applied#3: outcome 12530950112278122443ULL -> 2602048074716530655ULL
+//   stream/quiet/on_native_tick#1: outcome 9176002025615057620ULL -> 1151434079957547493ULL
+//   stream/quiet/on_native_tick#3: outcome 9176002025615057620ULL -> 1151434079957547493ULL
+//   ticks/error/on_native_input#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
+//   ticks/error/on_native_input#3: outcome 15687464029531470305ULL -> 18408084444698160470ULL
+//   ticks/error/on_native_bar_open#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
+//   ticks/error/on_native_bar_open#3: outcome 5108157892528261551ULL -> 818208158445968154ULL
+//   ticks/error/on_native_bar#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
+//   ticks/error/on_native_bar#3: outcome 6361503886016708341ULL -> 4747610183727109236ULL
+//   ticks/error/on_native_recalculate#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
+//   ticks/error/on_native_recalculate#3: outcome 6361503886016708341ULL -> 4747610183727109236ULL
+//   ticks/error/on_native_applied#1: outcome 5962112538319194182ULL -> 12733307219515988535ULL
+//   ticks/error/on_native_applied#3: outcome 3149056426174221995ULL -> 3476321593672500712ULL
+//   ticks/error/on_native_tick#1: outcome 4628335762932789707ULL -> 8365359441752637708ULL
+//   ticks/error/on_native_tick#3: outcome 10406301246512927860ULL -> 11391282413026036481ULL
+//   ticks/quiet/on_native_input#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
+//   ticks/quiet/on_native_input#3: outcome 9151933444660716830ULL -> 1155456334165635553ULL
+//   ticks/quiet/on_native_bar_open#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
+//   ticks/quiet/on_native_bar_open#3: outcome 14963993053955339346ULL -> 17360644908878230984ULL
+//   ticks/quiet/on_native_bar#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
+//   ticks/quiet/on_native_bar#3: outcome 1720213511754958597ULL -> 2606540465569526823ULL
+//   ticks/quiet/on_native_recalculate#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
+//   ticks/quiet/on_native_recalculate#3: outcome 1720213511754958597ULL -> 2606540465569526823ULL
+//   ticks/quiet/on_native_applied#1: outcome 6325881143001360144ULL -> 8803518492462469211ULL
+//   ticks/quiet/on_native_applied#3: outcome 5526391268637285087ULL -> 16865061349276239521ULL
+//   ticks/quiet/on_native_tick#1: outcome 15282445465359080177ULL -> 17863824643880360133ULL
+//   ticks/quiet/on_native_tick#3: outcome 11810021588016248208ULL -> 7672470915619981150ULL
 constexpr AbortPin kAbortPins[] = {
-        {"batch/error/on_native_input#1", 3560323808188698715ULL},
-        {"batch/error/on_native_input#3", 3242237994065292507ULL},
-        {"batch/error/on_native_bar_open#1", 3560323808188698715ULL},
-        {"batch/error/on_native_bar_open#3", 3242237994065292507ULL},
-        {"batch/error/on_native_bar#1", 18274505253103044355ULL},
-        {"batch/error/on_native_bar#3", 7128076562107178007ULL},
-        {"batch/error/on_native_recalculate#1", 18274505253103044355ULL},
-        {"batch/error/on_native_recalculate#3", 7128076562107178007ULL},
-        {"batch/error/on_native_applied#1", 5962112538319194182ULL},
-        {"batch/error/on_native_applied#3", 16761785072693880059ULL},
-        {"batch/error/on_native_tick#1", 1064083451052185069ULL},
-        {"batch/error/on_native_tick#3", 1064083451052185069ULL},
-        {"batch/quiet/on_native_input#1", 15855411169808214460ULL},
-        {"batch/quiet/on_native_input#3", 18330722405539334964ULL},
-        {"batch/quiet/on_native_bar_open#1", 15855411169808214460ULL},
-        {"batch/quiet/on_native_bar_open#3", 18330722405539334964ULL},
-        {"batch/quiet/on_native_bar#1", 15244034026730534949ULL},
-        {"batch/quiet/on_native_bar#3", 15522275516133939991ULL},
-        {"batch/quiet/on_native_recalculate#1", 15244034026730534949ULL},
-        {"batch/quiet/on_native_recalculate#3", 15522275516133939991ULL},
-        {"batch/quiet/on_native_applied#1", 6325881143001360144ULL},
-        {"batch/quiet/on_native_applied#3", 927968700415268790ULL},
-        {"batch/quiet/on_native_tick#1", 12893583462929514494ULL},
-        {"batch/quiet/on_native_tick#3", 12893583462929514494ULL},
-        {"fills/error/on_native_input#1", 9374070082406354326ULL},
-        {"fills/error/on_native_input#3", 16134613282448265837ULL},
-        {"fills/error/on_native_bar_open#1", 9374070082406354326ULL},
-        {"fills/error/on_native_bar_open#3", 16134613282448265837ULL},
-        {"fills/error/on_native_bar#1", 9660291061496025695ULL},
-        {"fills/error/on_native_bar#3", 3200898139300934636ULL},
-        {"fills/error/on_native_recalculate#1", 9660291061496025695ULL},
-        {"fills/error/on_native_recalculate#3", 3200898139300934636ULL},
-        {"fills/error/on_native_applied#1", 1873181469488193620ULL},
-        {"fills/error/on_native_applied#3", 18364593085729179025ULL},
-        {"fills/error/on_native_tick#1", 11599053408032152495ULL},
-        {"fills/error/on_native_tick#3", 11599053408032152495ULL},
-        {"fills/quiet/on_native_input#1", 512806339783699407ULL},
-        {"fills/quiet/on_native_input#3", 14585734011108505323ULL},
-        {"fills/quiet/on_native_bar_open#1", 512806339783699407ULL},
-        {"fills/quiet/on_native_bar_open#3", 14585734011108505323ULL},
-        {"fills/quiet/on_native_bar#1", 15746413390901049547ULL},
-        {"fills/quiet/on_native_bar#3", 10179067546779602528ULL},
-        {"fills/quiet/on_native_recalculate#1", 15746413390901049547ULL},
-        {"fills/quiet/on_native_recalculate#3", 10179067546779602528ULL},
-        {"fills/quiet/on_native_applied#1", 9247821118085001503ULL},
-        {"fills/quiet/on_native_applied#3", 2125704302211299148ULL},
-        {"fills/quiet/on_native_tick#1", 3967827899961809128ULL},
-        {"fills/quiet/on_native_tick#3", 3967827899961809128ULL},
-        {"stream/error/on_native_input#1", 3560323808188698715ULL},
-        {"stream/error/on_native_input#3", 3242237994065292507ULL},
-        {"stream/error/on_native_bar_open#1", 3560323808188698715ULL},
-        {"stream/error/on_native_bar_open#3", 3242237994065292507ULL},
-        {"stream/error/on_native_bar#1", 18274505253103044355ULL},
-        {"stream/error/on_native_bar#3", 7128076562107178007ULL},
-        {"stream/error/on_native_recalculate#1", 18274505253103044355ULL},
-        {"stream/error/on_native_recalculate#3", 7128076562107178007ULL},
-        {"stream/error/on_native_applied#1", 5962112538319194182ULL},
-        {"stream/error/on_native_applied#3", 18140500761115835465ULL},
-        {"stream/error/on_native_tick#1", 5948355266559318192ULL},
-        {"stream/error/on_native_tick#3", 5948355266559318192ULL},
-        {"stream/quiet/on_native_input#1", 15855411169808214460ULL},
-        {"stream/quiet/on_native_input#3", 18330722405539334964ULL},
-        {"stream/quiet/on_native_bar_open#1", 15855411169808214460ULL},
-        {"stream/quiet/on_native_bar_open#3", 18330722405539334964ULL},
-        {"stream/quiet/on_native_bar#1", 15244034026730534949ULL},
-        {"stream/quiet/on_native_bar#3", 15522275516133939991ULL},
-        {"stream/quiet/on_native_recalculate#1", 15244034026730534949ULL},
-        {"stream/quiet/on_native_recalculate#3", 15522275516133939991ULL},
-        {"stream/quiet/on_native_applied#1", 6325881143001360144ULL},
-        {"stream/quiet/on_native_applied#3", 12530950112278122443ULL},
-        {"stream/quiet/on_native_tick#1", 9176002025615057620ULL},
-        {"stream/quiet/on_native_tick#3", 9176002025615057620ULL},
+        {"batch/error/on_native_input#1", 9473082325040601229ULL},
+        {"batch/error/on_native_input#3", 18223872024832851546ULL},
+        {"batch/error/on_native_bar_open#1", 9473082325040601229ULL},
+        {"batch/error/on_native_bar_open#3", 18223872024832851546ULL},
+        {"batch/error/on_native_bar#1", 4829326471355535304ULL},
+        {"batch/error/on_native_bar#3", 13484935229784564686ULL},
+        {"batch/error/on_native_recalculate#1", 4829326471355535304ULL},
+        {"batch/error/on_native_recalculate#3", 13484935229784564686ULL},
+        {"batch/error/on_native_applied#1", 12733307219515988535ULL},
+        {"batch/error/on_native_applied#3", 4273899574993911506ULL},
+        {"batch/error/on_native_tick#1", 12092032109202844509ULL},
+        {"batch/error/on_native_tick#3", 12092032109202844509ULL},
+        {"batch/quiet/on_native_input#1", 2254716550910021613ULL},
+        {"batch/quiet/on_native_input#3", 6937967597449959219ULL},
+        {"batch/quiet/on_native_bar_open#1", 2254716550910021613ULL},
+        {"batch/quiet/on_native_bar_open#3", 6937967597449959219ULL},
+        {"batch/quiet/on_native_bar#1", 8144777810829762698ULL},
+        {"batch/quiet/on_native_bar#3", 15251866293946542890ULL},
+        {"batch/quiet/on_native_recalculate#1", 8144777810829762698ULL},
+        {"batch/quiet/on_native_recalculate#3", 15251866293946542890ULL},
+        {"batch/quiet/on_native_applied#1", 8803518492462469211ULL},
+        {"batch/quiet/on_native_applied#3", 3307321598423640018ULL},
+        {"batch/quiet/on_native_tick#1", 6049519621971328621ULL},
+        {"batch/quiet/on_native_tick#3", 6049519621971328621ULL},
+        {"fills/error/on_native_input#1", 2442663989778278687ULL},
+        {"fills/error/on_native_input#3", 14457350106685828891ULL},
+        {"fills/error/on_native_bar_open#1", 2442663989778278687ULL},
+        {"fills/error/on_native_bar_open#3", 14457350106685828891ULL},
+        {"fills/error/on_native_bar#1", 5961617200345023300ULL},
+        {"fills/error/on_native_bar#3", 3416475028463275359ULL},
+        {"fills/error/on_native_recalculate#1", 5961617200345023300ULL},
+        {"fills/error/on_native_recalculate#3", 3416475028463275359ULL},
+        {"fills/error/on_native_applied#1", 9543784261228651758ULL},
+        {"fills/error/on_native_applied#3", 14053464347794754557ULL},
+        {"fills/error/on_native_tick#1", 17058539389797522101ULL},
+        {"fills/error/on_native_tick#3", 17058539389797522101ULL},
+        {"fills/quiet/on_native_input#1", 10386771595755177127ULL},
+        {"fills/quiet/on_native_input#3", 7947393180873953431ULL},
+        {"fills/quiet/on_native_bar_open#1", 10386771595755177127ULL},
+        {"fills/quiet/on_native_bar_open#3", 7947393180873953431ULL},
+        {"fills/quiet/on_native_bar#1", 16104176023277966687ULL},
+        {"fills/quiet/on_native_bar#3", 3193840847384830392ULL},
+        {"fills/quiet/on_native_recalculate#1", 16104176023277966687ULL},
+        {"fills/quiet/on_native_recalculate#3", 3193840847384830392ULL},
+        {"fills/quiet/on_native_applied#1", 6800417079421518322ULL},
+        {"fills/quiet/on_native_applied#3", 4650669060787532233ULL},
+        {"fills/quiet/on_native_tick#1", 18041276704482949244ULL},
+        {"fills/quiet/on_native_tick#3", 18041276704482949244ULL},
+        {"stream/error/on_native_input#1", 9473082325040601229ULL},
+        {"stream/error/on_native_input#3", 18223872024832851546ULL},
+        {"stream/error/on_native_bar_open#1", 9473082325040601229ULL},
+        {"stream/error/on_native_bar_open#3", 18223872024832851546ULL},
+        {"stream/error/on_native_bar#1", 4829326471355535304ULL},
+        {"stream/error/on_native_bar#3", 13484935229784564686ULL},
+        {"stream/error/on_native_recalculate#1", 4829326471355535304ULL},
+        {"stream/error/on_native_recalculate#3", 13484935229784564686ULL},
+        {"stream/error/on_native_applied#1", 12733307219515988535ULL},
+        {"stream/error/on_native_applied#3", 15381665113845259744ULL},
+        {"stream/error/on_native_tick#1", 2329874892889466450ULL},
+        {"stream/error/on_native_tick#3", 2329874892889466450ULL},
+        {"stream/quiet/on_native_input#1", 2254716550910021613ULL},
+        {"stream/quiet/on_native_input#3", 6937967597449959219ULL},
+        {"stream/quiet/on_native_bar_open#1", 2254716550910021613ULL},
+        {"stream/quiet/on_native_bar_open#3", 6937967597449959219ULL},
+        {"stream/quiet/on_native_bar#1", 8144777810829762698ULL},
+        {"stream/quiet/on_native_bar#3", 15251866293946542890ULL},
+        {"stream/quiet/on_native_recalculate#1", 8144777810829762698ULL},
+        {"stream/quiet/on_native_recalculate#3", 15251866293946542890ULL},
+        {"stream/quiet/on_native_applied#1", 8803518492462469211ULL},
+        {"stream/quiet/on_native_applied#3", 2602048074716530655ULL},
+        {"stream/quiet/on_native_tick#1", 1151434079957547493ULL},
+        {"stream/quiet/on_native_tick#3", 1151434079957547493ULL},
         // expectation corrected (#1164): deliver_tick invokes deliver_bar_open_checks on each newly opened script bar (src/native_execution_consumer.cpp:12437, 9459), shifting the ticks-mode abort outcomes.
-        {"ticks/error/on_native_input#1", 3560323808188698715ULL},
-        {"ticks/error/on_native_input#3", 15687464029531470305ULL},
-        {"ticks/error/on_native_bar_open#1", 3560323808188698715ULL},
-        {"ticks/error/on_native_bar_open#3", 5108157892528261551ULL},
-        {"ticks/error/on_native_bar#1", 18274505253103044355ULL},
-        {"ticks/error/on_native_bar#3", 6361503886016708341ULL},
-        {"ticks/error/on_native_recalculate#1", 18274505253103044355ULL},
-        {"ticks/error/on_native_recalculate#3", 6361503886016708341ULL},
-        {"ticks/error/on_native_applied#1", 5962112538319194182ULL},
-        {"ticks/error/on_native_applied#3", 3149056426174221995ULL},
-        {"ticks/error/on_native_tick#1", 4628335762932789707ULL},
-        {"ticks/error/on_native_tick#3", 10406301246512927860ULL},
-        {"ticks/quiet/on_native_input#1", 15855411169808214460ULL},
-        {"ticks/quiet/on_native_input#3", 9151933444660716830ULL},
-        {"ticks/quiet/on_native_bar_open#1", 15855411169808214460ULL},
-        {"ticks/quiet/on_native_bar_open#3", 14963993053955339346ULL},
-        {"ticks/quiet/on_native_bar#1", 15244034026730534949ULL},
-        {"ticks/quiet/on_native_bar#3", 1720213511754958597ULL},
-        {"ticks/quiet/on_native_recalculate#1", 15244034026730534949ULL},
-        {"ticks/quiet/on_native_recalculate#3", 1720213511754958597ULL},
-        {"ticks/quiet/on_native_applied#1", 6325881143001360144ULL},
-        {"ticks/quiet/on_native_applied#3", 5526391268637285087ULL},
-        {"ticks/quiet/on_native_tick#1", 15282445465359080177ULL},
-        {"ticks/quiet/on_native_tick#3", 11810021588016248208ULL},
+        {"ticks/error/on_native_input#1", 9473082325040601229ULL},
+        {"ticks/error/on_native_input#3", 18408084444698160470ULL},
+        {"ticks/error/on_native_bar_open#1", 9473082325040601229ULL},
+        {"ticks/error/on_native_bar_open#3", 818208158445968154ULL},
+        {"ticks/error/on_native_bar#1", 4829326471355535304ULL},
+        {"ticks/error/on_native_bar#3", 4747610183727109236ULL},
+        {"ticks/error/on_native_recalculate#1", 4829326471355535304ULL},
+        {"ticks/error/on_native_recalculate#3", 4747610183727109236ULL},
+        {"ticks/error/on_native_applied#1", 12733307219515988535ULL},
+        {"ticks/error/on_native_applied#3", 3476321593672500712ULL},
+        {"ticks/error/on_native_tick#1", 8365359441752637708ULL},
+        {"ticks/error/on_native_tick#3", 11391282413026036481ULL},
+        {"ticks/quiet/on_native_input#1", 2254716550910021613ULL},
+        {"ticks/quiet/on_native_input#3", 1155456334165635553ULL},
+        {"ticks/quiet/on_native_bar_open#1", 2254716550910021613ULL},
+        {"ticks/quiet/on_native_bar_open#3", 17360644908878230984ULL},
+        {"ticks/quiet/on_native_bar#1", 8144777810829762698ULL},
+        {"ticks/quiet/on_native_bar#3", 2606540465569526823ULL},
+        {"ticks/quiet/on_native_recalculate#1", 8144777810829762698ULL},
+        {"ticks/quiet/on_native_recalculate#3", 2606540465569526823ULL},
+        {"ticks/quiet/on_native_applied#1", 8803518492462469211ULL},
+        {"ticks/quiet/on_native_applied#3", 16865061349276239521ULL},
+        {"ticks/quiet/on_native_tick#1", 17863824643880360133ULL},
+        {"ticks/quiet/on_native_tick#3", 7672470915619981150ULL},
 };
 
 void aborts_are_caught_where_they_were() {

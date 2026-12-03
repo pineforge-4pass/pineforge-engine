@@ -78,6 +78,8 @@ void source::PineRuntimeSecurityCursor::hash_request_state(BrokerStateHashSink& 
         f.b(request_selection_enabled);
         f.b(selected_request_available);
     }
+    // Folded only when set: an unmarked cursor keeps the digest it had.
+    if (series_selected_timeframe) f.s("series-selected-timeframe/v1");
     hash_request_delivery(f, last_request_delivery, "runtime-last-request/v1");
     hash_request_delivery(f, selected_request_delivery, "runtime-selected-request/v1");
     // request_owner_ and request_run_ only reject foreign/stale bindings.
@@ -235,6 +237,10 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     // quantity (the folded run configuration decides), so every other run
     // keeps its digest (the cash-sizing fee correction).
     if (!std::isnan(value.sizing.strategy_equity)) f.d(value.sizing.strategy_equity);
+    if (value.sizing.placement_evaluation) {
+        f.s("pine-history-placement/v1"); f.u(value.sizing.placement_evaluation);
+        f.b(value.history_cancel_close); f.b(value.history_whole_lot_close);
+    }
     f.d(value.exit_levels.limit); f.d(value.exit_levels.stop);
     f.d(value.exit_levels.trail_points); f.d(value.exit_levels.trail_offset);
     f.d(value.exit_levels.trail_price); f.d(value.exit_levels.profit_ticks);
@@ -365,7 +371,15 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     hash_exit_scratch(f, exit_scratch_.get());
     f.u(source_sequence_); f.u(command_ordinal_); f.u(broker_open_epoch_);
     f.i(last_broker_open_ms_); f.u(source_command_sequence_); f.b(host_ != nullptr);
-    f.b(config_.process_orders_on_close); f.b(config_.calc_on_order_fills);
+    if (config_.calc_on_every_history_tick) {
+        f.b(history_declared_pooc_); f.b(history_declared_coof_);
+        f.s("pine-history-execution/v1"); f.i(static_cast<int>(config_.varip_storage));
+        f.u(history_evaluation_);
+        // Fold the observed prefix, never the admission scan's future bars.
+        if (!history_coverage_.empty()) f.u(history_observations_digest_);
+    } else {
+        f.b(config_.process_orders_on_close); f.b(config_.calc_on_order_fills);
+    }
     f.d(config_.initial_capital); f.i(config_.default_qty_type); f.d(config_.default_qty_value);
     f.i(config_.pyramiding); f.d(config_.commission_value); f.i(config_.commission_type);
     f.i(config_.slippage); f.d(config_.margin_long); f.d(config_.margin_short);
@@ -515,6 +529,9 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.d(pending_same_bar_close_qty_);
     f.u(pending_relative_exits_.size());
     for (const auto& exit : pending_relative_exits_) {
+        if (exit.placement_evaluation) {
+            f.s("pine-history-relative-exit/v1"); f.u(exit.placement_evaluation);
+        }
         f.s(exit.exit_id); f.s(exit.from_entry); f.d(exit.trail_points); f.d(exit.trail_offset);
         f.d(exit.trail_price); f.d(exit.qty_percent); f.s(exit.comment); f.d(exit.qty);
         f.s(exit.oca_name); f.d(exit.profit_ticks); f.d(exit.loss_ticks);
@@ -1043,6 +1060,11 @@ void source::PineScheduler::hash_state(BrokerStateHashSink& f) const {
     const std::size_t consumed = std::min(
         retained_n_, static_cast<std::size_t>(std::max(source_bar_count_, 0)));
     f.s("pineforge-pine-scheduler/v3");
+    if (history_mode_) {
+        f.s("pine-history-transaction/v1"); f.b(history_checkpoint_valid_);
+        f.i(history_bodies_); f.i(history_sub_index_); f.i(history_sample_);
+        f.u(history_point_ordinal_);
+    }
     f.u(consumed); f.u(consumed_bars_digest_);
     f.s(retained_.input_tf); f.s(retained_.script_tf); f.b(retained_.bar_magnifier);
     f.i(retained_.magnifier_samples); f.i(static_cast<std::int64_t>(retained_.distribution));
@@ -1273,6 +1295,9 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
         hash_scratch_store(f, trade_scratch_);
     }
     f.b(config_.process_orders_on_close); f.b(config_.calc_on_order_fills);
+    if (config_.calc_on_every_history_tick) {
+        f.s("pine-history-declaration/v1"); f.i(static_cast<int>(config_.varip_storage));
+    }
     f.d(config_.initial_capital); f.i(config_.default_qty_type); f.d(config_.default_qty_value);
     f.i(config_.pyramiding); f.d(config_.commission_value); f.i(config_.commission_type);
     f.i(config_.slippage); f.d(config_.margin_long); f.d(config_.margin_short);
@@ -1313,6 +1338,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
                 f.s("historical-lookahead-site/v1");
             }
             if (pine.separate_chart_publication) f.s("security-chart-publication/v1");
+            if (pine.series_selected_timeframe) f.s("series-selected-timeframe/v1");
             if (pine.native_gap_chart_open) {
                 f.s("native-gap-chart/v1");
                 f.b(pine.native_gap_chart_open.has_value());
@@ -1433,6 +1459,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(site.lookahead);
             f.b(site.gaps);
             f.b(site.ignore_invalid);
+            if (site.series_selected_timeframe) f.s("series-selected-timeframe/v1");
             f.s(site.tf);
             f.b(site.invalid);
             f.i(site.subscription);
