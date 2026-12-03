@@ -138,8 +138,7 @@ bool& ema_na_warmup_flag();
 // wins; its offset is the winning call's chart bar minus the current chart bar.
 // When the policies differ, Pine uses the CallWindow answer, as
 // measured on TradingView with owned scripts on 2026-12-03.
-// Range under CallWindow waits for length present calls, as measured on
-// TradingView with owned scripts on 2026-12-03.
+// Range under CallWindow waits for length present calls, as measured on TradingView with owned scripts on 2026-12-03.
 //
 // The following historical notes describe the default BarRing policy.
 // Per-context bar index for bar-addressed window state (thread-local).
