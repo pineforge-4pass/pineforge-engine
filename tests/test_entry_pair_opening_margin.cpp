@@ -1,5 +1,7 @@
 #include "entry_amount_fixture.hpp"
 
+#include <cstdio>
+
 namespace {
 using namespace entry_amount;
 using pineforge::NativePathPhase;
@@ -56,6 +58,23 @@ bool check(Amount a, bool buy) {
     const auto* first = p.only_fill("opening");
     const auto* peer = p.only_fill("unit");
     const int sign = buy ? 1 : -1;
+    if (!fixed && !buy) {
+        // expectation corrected: TradingView declines the buy at its reversal size.
+        // Measured on TradingView with owned scripts (2026-12-02)
+        const auto* call = p.only_fill(source::kMarginCallLabel);
+        if (!done || !p.opening || !p.peer || !first || !call || p.fills.size() != 2) {
+            std::fprintf(stderr, "NOT COMPARED %s: complete %d expected 1, opening/unit placed %d/%d "
+                         "expected 1/1, opening/call present %d/%d expected 1/1, fills %zu expected 2\n",
+                         label, int(done), int(p.opening != 0), int(p.peer != 0), int(first != nullptr),
+                         int(call != nullptr), p.fills.size());
+            return false;
+        }
+        const bool ok = p.at_open && !peer && first->incarnation == p.opening
+            && first->ordinal < call->ordinal && first->opened == -10 && first->closed == 0
+            && first->bar == 1 && first->price == 100 && call->bar == 1 && call->price == 100
+            && call->closed == 1 && call->opened == 0 && p.live_position_size() == -9;
+        return report(ok ? "PASS" : "FAIL", label, a);
+    }
     if (!done || !p.opening || !p.peer || !first || !peer
         || first->incarnation != p.opening || peer->incarnation != p.peer
         || first->ordinal >= peer->ordinal || first->opened != sign * 10 || first->closed != 0
