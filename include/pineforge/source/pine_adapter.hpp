@@ -383,6 +383,8 @@ struct PlacementSnapshot {
     double forced_execution_price = std::numeric_limits<double>::quiet_NaN();
     double forced_waypoint_print = std::numeric_limits<double>::quiet_NaN();
     bool coof_open_stop_next_waypoint = false;
+    // This market entry's place in its cascade if it fills on its birth bar.
+    std::uint8_t market_cascade_depth = 0;
     double projection_tv_carry_qty = 0.0;
     double projection_default_stop_equity = std::numeric_limits<double>::quiet_NaN();
     double projection_default_stop_signal_close = std::numeric_limits<double>::quiet_NaN();
@@ -3108,6 +3110,7 @@ private:
     bool coof_fill_forced_ = false;
     bool non_pooc_close_cancel_pending_ = false;
     OpenBracketFill coof_open_bracket_fill_ = OpenBracketFill::Other;
+    std::uint8_t coof_market_fill_depth_ = 0;
     std::uint64_t coof_market_entry_recalc_incarnation_ = 0;
     std::uint64_t coof_market_entry_recalc_fill_seq_ = 0;
     std::uint64_t coof_current_fill_seq_ = 0;
