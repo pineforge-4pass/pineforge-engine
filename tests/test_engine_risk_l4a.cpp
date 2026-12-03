@@ -1673,6 +1673,61 @@ void test_intraday_loss_block_in_timed_session_with_next_open_orders() {
     }
 }
 
+constexpr double kRiskCloseTick = 0.01;
+
+double intraday_loss_exit_price(bool is_long, double extreme) {
+    constexpr double entry = 100.0;
+    const Bar bars[] = {
+        bar(kStart, entry, entry, entry, entry),
+        bar(kStart + 60'000, entry, is_long ? entry : extreme,
+            is_long ? extreme : entry, entry),
+    };
+    RiskBoundaryStrat strategy(is_long, "24x7", "UTC", true, 0.0, "UTC");
+    strategy.set_syminfo_mintick(kRiskCloseTick);
+    strategy.set_pine_risk_max_intraday_loss(5.0, false);
+    strategy.entries = {{0, -1, "target"}};
+    strategy.run(bars, 2);
+
+    if (!compare_risk_trade_count(strategy, 1)) return kNaN;
+    const Trade trade = strategy.row(0);
+    if (trade.close_cause != execution::CloseCause::RiskLimit || trade.exit_time != bars[1].timestamp) {
+        std::printf("NOT COMPARED: expected cause %d at %lld, got %d at %lld\n",
+                    static_cast<int>(execution::CloseCause::RiskLimit),
+                    static_cast<long long>(bars[1].timestamp),
+                    static_cast<int>(trade.close_cause), static_cast<long long>(trade.exit_time));
+        return kNaN;
+    }
+    return trade.exit_price;
+}
+
+// T1: measured on TradingView with owned scripts (2026-12-03), issue #1238.
+void test_intraday_loss_short_high_rounds_down() {
+    constexpr double lower_tick = 106.0;
+    const double high = lower_tick + 0.3 * kRiskCloseTick;
+    CHECK(intraday_loss_exit_price(false, high) == lower_tick);
+}
+
+// T2: measured on TradingView with owned scripts (2026-12-03), issue #1238.
+void test_intraday_loss_short_high_rounds_up() {
+    constexpr double lower_tick = 106.0;
+    const double high = lower_tick + 0.7 * kRiskCloseTick;
+    CHECK(intraday_loss_exit_price(false, high) == lower_tick + kRiskCloseTick);
+}
+
+// T3: measured on TradingView with owned scripts (2026-12-03), issue #1238.
+void test_intraday_loss_short_keeps_on_grid_high() {
+    const double high = 10'607 * kRiskCloseTick;
+    CHECK(intraday_loss_exit_price(false, high) == high);
+}
+
+// T4: the long side follows the same rule; this off-grid case is not compared
+// with TradingView.
+void test_intraday_loss_long_low_rounds_up() {
+    constexpr double upper_tick = 94.0;
+    const double low = upper_tick - 0.3 * kRiskCloseTick;
+    CHECK(intraday_loss_exit_price(true, low) == upper_tick);
+}
+
 }  // namespace
 
 int main() {
@@ -1703,6 +1758,10 @@ int main() {
     test_nonfinite_result_preserves_loss_streak();
     test_loss_streak_resets_in_empty_regular_sessions();
     test_intraday_loss_block_in_timed_session_with_next_open_orders();
+    test_intraday_loss_short_high_rounds_down();
+    test_intraday_loss_short_high_rounds_up();
+    test_intraday_loss_short_keeps_on_grid_high();
+    test_intraday_loss_long_low_rounds_up();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }
