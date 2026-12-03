@@ -99,7 +99,7 @@ PY="${PYTHON:-python3}"
 # (#1212: the parity run declares the symbol's quantity step); it moved the
 # trade outputs of 27 strategies, re-recorded in corpus_parity_baseline.txt.
 # scripts/verify_corpus.py prints this line verbatim.
-EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=305, strong=7, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
+EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=311, strong=1, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
 
 log()  { printf '\033[1;34m[corpus-parity]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[corpus-parity]\033[0m %s\n' "$*" >&2; }
