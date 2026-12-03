@@ -7,18 +7,17 @@
 // ta.rma, ta.ema, ta.rsi, ta.atr, ta.dmi, ta.macd, ta.kc, ta.hma, ta.tsi,
 // ta.rci and ta.supertrend's atrPeriod refuse it at compile time (CE10123
 // "An argument of series int type was used but a simple int is expected").
-// Pinned with `lab tv` compile probes on 52 calls (K-TA-DYNLEN scratch
-// tv/acc). The generated code reaches this header only for a length the
-// constructor cannot take: a const or input length keeps the fixed-length
-// classes of <pineforge/ta.hpp> and their constructor.
+// Checked fixed-length Pine calls use the wrappers below. For a direct
+// native construction of an extreme or range, the generated code must
+// select ta::ExtremeWindow::CallWindow. The one-argument constructor keeps
+// the native default.
 //
 // * A simple length is fixed for the whole run: TradingView answers exactly
 //   the const-length call (rec-simple: ta.rsi/ema/rma/atr, chart and a
 //   request.security("5") payload, 150/150 bars on BINANCE:BTCUSDT 15 and
 //   NYSE:F 15; win-qual: a sparse ta.lowest / ta.highestbars / ta.sma with a
-//   simple length equals the const one on 46/46 calls, never-written ring
-//   slots reading 0 included). FirstCallBound builds the const-length class
-//   from the arguments of the call site's first execution.
+//   simple length equals the const one on 46/46 calls). FirstCallBound builds
+//   the fixed-length class from the arguments of the site's first execution.
 // * A series length re-windows every call: SeriesHighest, SeriesLowest,
 //   SeriesHighestBars and SeriesLowestBars implement the rule documented at
 //   SeriesWindowExtreme.
@@ -87,10 +86,26 @@ double ta_length_number(T value) {
     return ta_number(value);
 }
 
+// Only this adapter chooses call-ordered history for fixed Pine extremes.
+template <class T>
+inline constexpr bool pine_extreme_window =
+    std::is_same_v<T, ta::Highest> || std::is_same_v<T, ta::Lowest> ||
+    std::is_same_v<T, ta::HighestBars> || std::is_same_v<T, ta::LowestBars> ||
+    std::is_same_v<T, ta::Range> || std::is_same_v<T, ta::Stoch> || std::is_same_v<T, ta::WPR>;
+
+template <class T>
+void emplace_fixed_ta(std::optional<T>& object, int length) {
+    if constexpr (pine_extreme_window<T>)
+        object.emplace(length, ta::ExtremeWindow::CallWindow);
+    else
+        object.emplace(length);
+}
+
 // A fixed-length TA object built on the first execution of its call site
 // from that execution's arguments (a simple length is the same on every
 // bar, so the first execution's value is the run's value). `make` returns
-// the object; later calls reuse it and never evaluate `make` again.
+// the object, or its checked int length for a window extreme. Later calls
+// reuse it and never evaluate `make` again.
 // compute(make, args...) / recompute(make, args...) bind, then forward.
 template <class T>
 class FirstCallBound {
@@ -99,7 +114,21 @@ class FirstCallBound {
 public:
     template <class Make>
     T& bind(Make&& make) {
-        if (!object_) object_.emplace(std::forward<Make>(make)());
+        if (!object_) {
+            if constexpr (!pine_extreme_window<T>) {
+                object_.emplace(std::forward<Make>(make)());
+            } else if constexpr (std::is_same_v<std::invoke_result_t<Make>, int>) {
+                emplace_fixed_ta(object_, std::forward<Make>(make)());
+            } else {
+                // Older factories return a new native object instead of its
+                // length. Select the Pine window before its first sample.
+                T value(std::forward<Make>(make)());
+                if (const auto length = initial_extreme_length(value))
+                    emplace_fixed_ta(object_, *length);
+                else
+                    object_.emplace(std::move(value));
+            }
+        }
         return *object_;
     }
     bool bound() const { return object_.has_value(); }
@@ -310,43 +339,29 @@ private:
     long long count_ = 0;       // bars held
 };
 
-// ta.highest / ta.lowest / ta.highestbars / ta.lowestbars with a series
-// length. Fitted with no mismatch on 5,647 recorded calls of 35 call sites
-// (lab tv, K-TA-DYNLEN scratch tv/val: win-every, win-cond, win-lazy,
-// win-first, win-late on BINANCE:BTCUSDT 15 and NYSE:F 15, win-synth on a
-// synthetic source; the reference model is tv/series_extreme_model.py):
-//
-// * The window is the last `length` BARS of the site's own source history:
-//   a bar the site did not execute holds its last executed source (a call
-//   inside an `if` or on the right of a lazy `and`), a bar before the site's
-//   first execution is na, a bar before the context's first bar does not
-//   exist. The ring of the const-length classes (never-written slots read 0,
-//   stale slots alias) does not apply.
-// * The answer is na (and so is the *Bars offset) while bar_index <
-//   length - 1. After that an na answer carries the offset 0.
-// * The extremum is read through a cached {value, bar}. A call whose length
-//   exceeds the previous call's first walks the slots the longer window adds,
-//   oldest first, into the cache; when the site first executed after the
-//   context's first bar and the length exceeds every earlier length, the
-//   cache is dropped before that walk. Then the source: a strictly better
-//   source takes the cache (ties keep the older member); an invalid cache
-//   answers the source for this call without storing it; an aged cache
-//   (bar - cached bar >= length) rescans the window oldest first. An na
-//   member met by a walk or a rescan resets the running extremum (the answer
-//   is the extremum over the members newer than it); an na source answers na
-//   and invalidates the cache.
-// * A length of 0, a negative length or an na length stops the run
-//   (RE10001, na reported as 0). Lookback is unlimited unless the host sets a
-//   cap. TradingView's 15,000-bar cap raises RE10008 (tv/edge on ta.lowest,
-//   ta.highestbars and ta.sma).
+using ExtremeCallWindow = ::pineforge::detail::ExtremeCallWindow;
+
+template <bool Maximum, bool Offset>
+using PineFixedExtremeCore = ::pineforge::detail::FixedExtremeCore<Maximum, Offset>;
+
+using PineFixedHighestCore = PineFixedExtremeCore<true, false>;
+using PineFixedLowestCore = PineFixedExtremeCore<false, false>;
+using PineFixedHighestBarsCore = PineFixedExtremeCore<true, true>;
+using PineFixedLowestBarsCore = PineFixedExtremeCore<false, true>;
+
+// Each site stores the source value of each call unless it is na.
+// Every call reads the newest `length` stored values (all of them if fewer),
+// even when the source is na or the length exceeds every earlier request.
+// The newest tied value wins; its offset counts chart bars back to that call.
+// Both value and offset are na until the site has one value and chart warmup
+// is over.
 class SeriesWindowExtreme {
 public:
     // TradingView compatibility value, not the default run policy.
     static constexpr long long kMaxBarsBack = 15000;
 
     SeriesWindowExtreme() : SeriesWindowExtreme(window_cache_capacity()) {}
-    explicit SeriesWindowExtreme(WindowCacheCapacity cache)
-        : history_(cache) {}
+    explicit SeriesWindowExtreme(WindowCacheCapacity cache);
     struct Result {
         double value;     // na: warm-up, or no member
         double offset;    // -bars back of the extremum; na during warm-up
@@ -360,26 +375,8 @@ public:
     }
 
 private:
-    struct Cache {
-        bool valid = false;
-        double value = 0.0;
-        long long bar = 0;
-    };
-    struct BarState {
-        Cache cache;
-        long long prev_length = 0;
-        long long max_length = 0;
-        bool started = false;
-    };
-
-    HeldHistory history_;
-    BarState state_;
-    BarState saved_state_;           // the state before the current bar
-    long long current_bar_ = 0;
-    bool has_bar_ = false;
-    long long first_exec_bar_ = 0;
-    long long own_bar_ = -1;         // cadence when no context is installed
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
+    ExtremeCallWindow history_;
 };
 
 class SeriesHighest {
@@ -1152,6 +1149,34 @@ template <>
 struct PineLengthCall<ta::LowestBars> {
     static constexpr const char* function = "lowestbars";
 };
+template <>
+struct PineLengthCall<ta::Range> {
+    static constexpr const char* function = "range";
+};
+template <>
+struct PineLengthCall<ta::Stoch> {
+    static constexpr const char* function = "stoch";
+};
+template <>
+struct PineLengthCall<ta::WPR> {
+    static constexpr const char* function = "wpr";
+};
+template <>
+struct PineLengthCall<PineFixedHighestCore> {
+    static constexpr const char* function = "highest";
+};
+template <>
+struct PineLengthCall<PineFixedLowestCore> {
+    static constexpr const char* function = "lowest";
+};
+template <>
+struct PineLengthCall<PineFixedHighestBarsCore> {
+    static constexpr const char* function = "highestbars";
+};
+template <>
+struct PineLengthCall<PineFixedLowestBarsCore> {
+    static constexpr const char* function = "lowestbars";
+};
 
 // The checked form of a type built from one length, as PineEma is of
 // ta::EMA. The constructor stores the length and never throws, so an invalid
@@ -1172,7 +1197,7 @@ class PineFixedLength {
 
     Object& bound() {
         if (!object_)
-            object_.emplace(fixed_ta_length(length_, PineLengthCall<Object>::function, "length"));
+            emplace_fixed_ta(object_, fixed_ta_length(length_, PineLengthCall<Object>::function, "length"));
         return *object_;
     }
 
@@ -1247,6 +1272,9 @@ using PineFixedHighest = PineFixedLength<ta::Highest>;
 using PineFixedLowest = PineFixedLength<ta::Lowest>;
 using PineFixedHighestBars = PineFixedLength<ta::HighestBars>;
 using PineFixedLowestBars = PineFixedLength<ta::LowestBars>;
+using PineFixedRange = PineFixedLength<ta::Range>;
+using PineFixedStoch = PineFixedLength<ta::Stoch>;
+using PineFixedWpr = PineFixedLength<ta::WPR>;
 using PineFixedDmi = PineFixedDmiLengths<PineDmiReference>;
 
 }  // namespace source

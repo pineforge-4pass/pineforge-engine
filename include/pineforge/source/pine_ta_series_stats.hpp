@@ -30,9 +30,9 @@
 //   calls (for ta.percentrank the current source and the `length` before
 //   it). After a length change the percentile window is replayed in call
 //   order, as SeriesPercentileNearestRank replays its own.
-// * ta.range is SeriesHighest minus SeriesLowest on the same calls (the rule
-//   documented at SeriesWindowExtreme), not a fixed-length object: it equals
-//   ta::Range for a constant length only on a site that runs on every bar.
+// * ta.range is the high minus the low of the last `length` present sources.
+//   It answers na until it has that many, including when the length grows.
+//   A missing source adds no value to either window.
 // * A call whose window needs more inputs than the site holds answers na and
 //   builds nothing, so a very long length allocates nothing.
 //
@@ -464,27 +464,18 @@ private:
     series_stats_detail::ValidSources<ta::Mode> core_;
 };
 
-// ta.range(source, length) with a series length: the series-length highest
-// minus the series-length lowest of the same calls, na where either is.
+// ta.range(source, length) waits for a full window of present sources.
 class SeriesRange {
 public:
     SeriesRange() : SeriesRange(window_cache_capacity()) {}
-    explicit SeriesRange(WindowCacheCapacity cache) : highest_(cache), lowest_(cache) {}
+    explicit SeriesRange(WindowCacheCapacity cache);
     SeriesRange(const SeriesRange&) = default;
     SeriesRange& operator=(const SeriesRange&) = default;
     double compute(double source, double length) {
-        series_stats_detail::checked_length(length, "range", max_lookback_);
-        const double high = highest_.compute(source, length);
-        const double low = lowest_.compute(source, length);
-        if (is_na(high) || is_na(low)) return na<double>();
-        return high - low;
+        return sample(source, length, true);
     }
     double recompute(double source, double length) {
-        series_stats_detail::checked_length(length, "range", max_lookback_);
-        const double high = highest_.recompute(source, length);
-        const double low = lowest_.recompute(source, length);
-        if (is_na(high) || is_na(low)) return na<double>();
-        return high - low;
+        return sample(source, length, false);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         highest_.observe_owned_storage(out);
@@ -492,9 +483,18 @@ public:
     }
 
 private:
+    double sample(double source, double length, bool advance) {
+        const auto requested = series_stats_detail::checked_length(length, "range", max_lookback_);
+        const auto n = requested > static_cast<std::uint64_t>(LLONG_MAX)
+            ? LLONG_MAX : static_cast<long long>(requested);
+        const double high = highest_.sample(source, n, n, advance, true).value;
+        const double low = lowest_.sample(source, n, n, advance, false).value;
+        if (is_na(high) || is_na(low)) return na<double>();
+        return high - low;
+    }
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    SeriesHighest highest_;
-    SeriesLowest lowest_;
+    ExtremeCallWindow highest_;
+    ExtremeCallWindow lowest_;
 };
 
 // ta.percentrank(source, length) with a series length: the current source
