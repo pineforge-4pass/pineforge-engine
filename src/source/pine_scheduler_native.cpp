@@ -842,8 +842,9 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         return;
     }
     const bool coof = host.scheduler_coof_enabled();
-    const bool had_coof_recalc = coof_callback_script_open_
-        == context.script_bar_open_ms;
+    const bool close_from_fill = coof && fill_supplies_close(context.script_bar_open_ms);
+    const bool had_coof_recalc = close_from_fill
+        || coof_callback_script_open_ == context.script_bar_open_ms;
     Bar script_bar = value;
     script_bar.timestamp = context.script_bar_open_ms;
     if (retained_.is_stream && input_is_observed_ticks_
@@ -859,6 +860,11 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     }
     current_script_bar_ = script_bar;
     current_script_bar_valid_ = true;
+    if (close_from_fill) {
+        host.current_bar_ = script_bar;
+        host.bar_index_ = host.source_bar_index_;
+        language_.history_slot_is_new_ = false;
+    }
     const bool completes_awaiting_legacy_script = awaiting_legacy_script_open_ms_
         == context.script_bar_open_ms;
     // This callback runs ahead of the bar's legacy completion when no input
@@ -897,7 +903,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     // A calc_on_order_fills recalculation of this bar before this callback
     // fed its slice already (recalculate).
     if (uses_aux_security_feed_ && !had_coof_recalc) host.scheduler_feed_aux_security(chart_index);
-    if (coof) {
+    if (coof && !close_from_fill) {
         restore_coof_script_state(host);
         language_.is_first_tick_ = true;
         language_.is_last_tick_ = true;
@@ -920,10 +926,12 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     const bool suppress_probe_tail = host.probe_suppress_tail_logic()
         && expected_source_bars_ > 0
         && source_bar_count_ + 1 >= expected_source_bars_;
-    if (suppress_probe_tail) host.scheduler_publish_suppressed_tail(script_bar);
-    else {
+    if (suppress_probe_tail && !close_from_fill) {
+        host.scheduler_publish_suppressed_tail(script_bar);
+    } else {
         if (history_mode_) history_body(script_bar, context, true, host);
-        else host.scheduler_publish_source_bar(script_bar, true, !had_coof_recalc);
+        else if (!close_from_fill)
+            host.scheduler_publish_source_bar(script_bar, true, !had_coof_recalc);
         // The bar a recalculation published early becomes the previous bar
         // of timeframe.change() only now, after its own close (recalculate).
         if (had_coof_recalc) host.prev_bar_timestamp_ = script_bar.timestamp;
@@ -1032,8 +1040,9 @@ void PineScheduler::recalculate(const native_order::ExecutionAppliedEvent& event
     open_point_fills_ = at_open ? open_point_fills_ + 1 : 2;
     const bool first_open = at_open && !saw_open_fill_;
     if (at_open) saw_open_fill_ = true;
-    const bool first_callback = coof_callback_script_open_
+    const bool first_callback = last_published_script_open_ms_
         != context.script_bar_open_ms;
+    const bool keep_fill = keep_fill_at_close(event, context, host);
     const bool callback_advances_source_bar = first_callback
         && !language_.coof_checkpoint_contains_current_bar_;
     // The bar's first recalculation before its close callback feeds the
@@ -1101,8 +1110,9 @@ void PineScheduler::recalculate(const native_order::ExecutionAppliedEvent& event
     }
     host.prev_bar_timestamp_ = previous_bar_timestamp;
     host.adapter_.end_coof_recalc();
-    restore_coof_script_state(host);
-    coof_callback_script_open_ = context.script_bar_open_ms;
+    if (!keep_fill) restore_coof_script_state(host);
+    coof_callback_script_open_ = keep_fill ? std::numeric_limits<std::int64_t>::min()
+                                           : context.script_bar_open_ms;
     last_published_script_open_ms_ = context.script_bar_open_ms;
     if (callback_advances_source_bar) ++source_bar_count_;
     if (!first_open) {
@@ -1132,6 +1142,19 @@ void PineScheduler::recalculate(const native_order::ExecutionAppliedEvent& event
             (void)host.execute_current({handle, NativeCurrentPriceRule::NearestTick});
         }
     }
+}
+
+bool PineScheduler::keep_fill_at_close(const native_order::ExecutionAppliedEvent& event,
+                                       const NativeDecisionContext& context,
+                                       const PineStrategyHost& strategy) const {
+    if (!context.is_terminal_sub_bar || context.coordinate.path_phase != NativePathPhase::Close
+        || language_.coof_checkpoint_contains_current_bar_) return false;
+    // A direct execution has its own zero fraction at the preceding fill.
+    // A match at fraction zero is still at the second extreme.
+    if (event.cursor.point.provenance == NativePriceProvenance::CurrentExecution)
+        return fill_supplies_close(context.script_bar_open_ms);
+    if (!(event.cursor.t > 0.0)) return false;
+    return strategy.adapter_.placement_.contains(event.handle().incarnation);
 }
 
 // What a script-bucket cursor of this scheduler is told follows a retained input.
