@@ -16,7 +16,8 @@ constexpr std::int64_t interval = 15 * 60'000;
 
 class LossStrategy final : public source::PineStrategyHost {
 public:
-    LossStrategy(bool is_long, double limit_price) : is_long_(is_long), limit_price_(limit_price) {
+    LossStrategy(bool is_long, double limit_price, double mintick, double loss_cap)
+        : is_long_(is_long), limit_price_(limit_price) {
         source::PineStrategyConfig config{};
         config.initial_capital = 1000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -28,8 +29,8 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_chart_timezone("UTC");
-        set_syminfo_mintick(0.01);
-        set_pine_risk_max_intraday_loss(1.5, false);
+        set_syminfo_mintick(mintick);
+        set_pine_risk_max_intraday_loss(loss_cap, false);
     }
 
     void on_source_bar(const Bar&) override {
@@ -50,6 +51,8 @@ struct Row {
     int exit_bar;
     double exit_price;
     double prior_day_limit = std::numeric_limits<double>::quiet_NaN();
+    double mintick = 0.01;
+    double loss_cap = 1.5;
 };
 
 bool check_exit(const Row& row) {
@@ -66,7 +69,7 @@ bool check_exit(const Row& row) {
          flat, 1.0, first + interval},
         {flat, flat, flat, flat, 1.0, first + 2 * interval},
     };
-    LossStrategy strategy(row.is_long, row.prior_day_limit);
+    LossStrategy strategy(row.is_long, row.prior_day_limit, row.mintick, row.loss_cap);
     strategy.run(bars, 3, "15", "15");
     if (strategy.last_run_status() != 0 || !strategy.last_error().empty()) {
         std::fprintf(stderr, "NOT COMPARED: %s: status 0 and no error expected, %d '%s' returned\n",
@@ -98,7 +101,17 @@ bool check_exit(const Row& row) {
 int main() {
     const Row rows[] = {
         {"long_keeps_position_at_half_tick", true, 0.985, CloseCause::Script, 2, entry},
-        {"short_keeps_position_at_half_tick", false, 1.015, CloseCause::Script, 2, entry},
+        // control: green at base and at the change. TradingView capture 2026-12-03, measured
+        // half-tick short class (rounds up): when a short's loss level falls exactly half a
+        // tick off the grid, the rule closes the position at the grid price half a tick past
+        // the level (away from the position's favour). Every number is exact in binary64:
+        // 100 units from 1.00 with a 12.5 cap put the level at 1.00 + 12.5 / 100 = 1.125,
+        // which is 1.125 / 0.25 = 4.5 ticks of 0.25. source_bar_fill_tick
+        // (src/source/pine_adapter.cpp:417) rounds with floor(value / tick + 0.5), so the
+        // fill tick is floor(4.5 + 0.5) = 5 ticks = 1.25, which reaches the cap: the exit is
+        // at 1.25.
+        {"short_closes_at_tick_past_half_tick_level", false, 1.125, CloseCause::RiskLimit, 1, 1.25,
+         std::numeric_limits<double>::quiet_NaN(), 0.25, 12.5},
         {"long_closes_at_tick_past_cap", true, 0.98, CloseCause::RiskLimit, 1, 0.98},
         {"short_closes_at_tick_past_cap", false, 1.02, CloseCause::RiskLimit, 1, 1.02},
         {"long_keeps_position_at_tick_before_cap", true, 0.99, CloseCause::Script, 2, entry},
