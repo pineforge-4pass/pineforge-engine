@@ -637,7 +637,7 @@ int main() {
                 {"bs-short", "bs-long", false, 1.0},
             },
         },
-        // BOUNDARY (not read; kept as today): (a) process_orders_on_close off.
+        // Boundary (a): process_orders_on_close off.
         {
             "boundary_a_pooc_off",
             "ba",
@@ -651,7 +651,9 @@ int main() {
             1U,
             {
                 {"ba-base", "ba-turn", false, 1.0},
-                {"ba-reopen", "ba-turn", false, 1.0},
+                // expectation corrected: TradingView fills the buy before the short reopen.
+                // Measured on TradingView with owned scripts (2026-12-02)
+                {"ba-turn", "ba-reopen", true, 1.0},
                 {"ba-turn", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/false,
@@ -676,7 +678,7 @@ int main() {
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/true,
         },
-        // BOUNDARY (not read; kept as today): (c) pyramiding 2.
+        // Boundary (c): pyramiding 2.
         {
             "boundary_c_pyramiding_2",
             "bc",
@@ -690,7 +692,9 @@ int main() {
             1U,
             {
                 {"bc-base", "bc-turn", false, 1.0},
-                {"bc-reopen", "bc-turn", false, 1.0},
+                // expectation corrected: TradingView fills the buy before the short reopen.
+                // Measured on TradingView with owned scripts (2026-12-02)
+                {"bc-turn", "bc-reopen", true, 1.0},
                 {"bc-turn", "__close__", true, 1.0},
             },
         },
