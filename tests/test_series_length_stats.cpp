@@ -5,8 +5,8 @@
 // length taken on each call.
 //
 // For each class, on an invented tape with na bars:
-//   1. a length that stays the same gives the fixed-length class's values,
-//      bit for bit, through compute() and recompute();
+//   1. a constant length agrees with the fixed class except for range
+//      windows with missing inputs, through compute() and recompute();
 //   2. a length that changes on every call gives the function computed
 //      directly over the window the class documents;
 //   3. recompute() gives what compute() gives from the state the call found;
@@ -32,6 +32,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -143,6 +144,13 @@ double mean_of(const std::vector<double>& window) {
     double sum = 0.0;
     for (double value : window) sum += value;
     return sum / static_cast<double>(window.size());
+}
+
+double present_range(const std::vector<Row>& seen, std::size_t length) {
+    const auto window = last_valid(seen, length);
+    if (window.empty()) return missing();
+    const auto ends = std::minmax_element(window.begin(), window.end());
+    return *ends.second - *ends.first;
 }
 
 // math.sum: the last `length` non-na sources; an na bar holds the sum.
@@ -284,25 +292,39 @@ double correlation_model(const std::vector<Row>& seen, std::size_t length) {
 template <class Series, class MakeFixed, class SeriesCall, class FixedCall, class Model>
 void check(const char* subject, MakeFixed make_fixed, SeriesCall series_call,
            FixedCall fixed_call, Model model, bool model_tape_without_na) {
-    // 1. A length that stays the same: the fixed-length class, bit for bit.
+    // 1. Keep the fixed reference wherever the current window has no gap.
     for (int length : {1, 2, 5}) {
         Series series;
         auto fixed = make_fixed(length);
+        std::vector<Row> range_rows;
+        const auto reference = [&](const Row& tick, bool again) {
+            const double native = fixed_call(fixed, tick, again);
+            if constexpr (std::is_same_v<Series, pf::source::SeriesRange>) {
+                // measured on TradingView with owned scripts, 2026-12-03
+                if (again) range_rows.back() = tick;
+                else range_rows.push_back(tick);
+                const auto width = std::min<std::size_t>(length, range_rows.size());
+                if (std::any_of(range_rows.end() - width, range_rows.end(),
+                                [](const Row& r) { return is_missing(r.a); }))
+                    return present_range(range_rows, length);
+            }
+            return native;
+        };
         for (int bar = 0; bar != kBars; ++bar) {
             const Row row = tape(bar);
             if (bar % 4 == 2) {
                 const Row first = provisional(bar);
                 const double series_first = series_call(series, first, length, false);
-                const double fixed_first = fixed_call(fixed, first, false);
+                const double fixed_first = reference(first, false);
                 require_same(subject, "constant length, provisional values", bar, length,
                              series_first, fixed_first);
                 const double series_final = series_call(series, row, length, true);
-                const double fixed_final = fixed_call(fixed, row, true);
+                const double fixed_final = reference(row, true);
                 require_same(subject, "constant length, recomputed", bar, length,
                              series_final, fixed_final);
             } else {
                 const double series_value = series_call(series, row, length, false);
-                const double fixed_value = fixed_call(fixed, row, false);
+                const double fixed_value = reference(row, false);
                 require_same(subject, "constant length", bar, length, series_value,
                              fixed_value);
             }
@@ -630,55 +652,50 @@ void check_forms() {
     }
 }
 
-// ta.range with a length that changes on a source with na bars, against
-// values written by hand. No class computed the three columns below: each was
-// worked out on paper from the rule documented at SeriesWindowExtreme
-// (pine_ta_length.hpp), which ta.range reads its highest and its lowest
-// through. The extremum is kept as a cached {value, bar}:
-//
-//   * a call answers na while fewer than `length` bars exist, and on an na
-//     source, which also drops the cache;
-//   * a call whose length is longer than the call before first reads the
-//     bars the longer window adds, oldest first, into the cache: a strictly
-//     better value takes it, an na drops it, and the next value read starts
-//     it again;
-//   * then the source: without a cache the call answers its own source and
-//     keeps nothing; a strictly better source takes the cache; a cache
-//     `length` or more bars old is replaced by a read of the whole window,
-//     oldest first, in which an na starts the extremum again;
-//   * a call whose length is not longer and that has no cache reads the whole
-//     window the same way.
-//
-//   bar source length  highest lowest  range
-//    0   10.0    2       na      na     na    fewer than two bars
-//    1   12.0    2      12.0    10.0    2.0
-//    2   11.0    3      12.0    10.0    2.0   bar 0 is added: no better value
-//    3    na     2       na      na     na    an na source
-//    4    9.0    1       9.0     9.0    0.0   no cache: the window is bar 4
-//    5    9.5    4       9.5     9.0    0.5   bars 2, 3, 4 are added: 11.0, the
-//                                             na drops it, 9.0 starts again;
-//                                             9.5 is the higher. The 11.0 of
-//                                             bar 2, inside the window, does
-//                                             not outlive the na
-//    6   13.0    2      13.0     9.5    3.5   the lowest's 9.0 is two bars
-//                                             old: bars 5 and 6 are read
-//    7    na     3       na      na     na    an na source
-//    8    8.0    2       8.0     8.0    0.0   no cache: bars 7 and 8, the na
-//                                             first
-//    9    8.5    4       8.5     8.5    0.0   bars 6 and 7 are added: 13.0,
-//                                             then the na drops the cache, so
-//                                             both sides answer the source
-//   10    7.5    4       8.5     7.5    1.0   no cache: bars 7 to 10 are read,
-//                                             the na first
-//   11    9.0    5       9.0     9.0    0.0   bar 7 is added: the na drops
-//                                             the cache, both sides answer
-//                                             the source
-//   12    6.0    5       9.0     6.0    3.0   no cache: bars 8 to 12 are read
-//   13    7.0    3       9.0     6.0    3.0   bar 11's 9.0 and bar 12's 6.0
-//                                             are still inside three bars
-//
-// A window that skipped its na members would answer 0.0, 2.0, 3.5, 5.0 and
-// 1.5 on bars 3, 5, 7, 9 and 11.
+// measured on TradingView with owned scripts, 2026-12-03
+void check_range_warmup() {
+    constexpr int length = 5;
+    const double values[] = {missing(), 10, missing(), 14, 11, missing(), 9, 13, missing()};
+    pf::source::SeriesRange range;
+    std::vector<Row> seen;
+    for (double value : values) {
+        const int bar = static_cast<int>(seen.size());
+        seen.push_back({value, 0, 0});
+        require_same("ta.range", "present-sample warm-up", bar, length,
+                     range.compute(value, length), present_range(seen, length));
+    }
+}
+
+// measured on TradingView with owned scripts, 2026-12-03
+void changing_range_warmup() {
+    struct Call { double source; int length; };
+    const Call calls[] = {{missing(), 1}, {10, 2}, {missing(), 3}, {14, 2}, {missing(), 4},
+                          {11, 3}, {9, 5}, {missing(), 4}, {13, 5}};
+    pf::source::SeriesRange range;
+    std::vector<Row> seen;
+    for (const Call& call : calls) {
+        const int bar = static_cast<int>(seen.size());
+        seen.push_back({call.source, 0, 0});
+        require_same("ta.range", "changing length, present-sample warm-up", bar, call.length,
+                     range.compute(call.source, call.length), present_range(seen, call.length));
+    }
+}
+
+// Pins equality with the kernel on complete sources, including warm-up.
+void range_complete_sources() {
+    for (int length = 1; length <= 12; ++length) {
+        pf::source::SeriesRange series;
+        pf::ta::Range fixed(length);
+        for (int bar = 0; bar < kBars; ++bar) {
+            const double source = (7 * bar + bar / 3) % 11 - 5;
+            require_same("ta.range", "complete source vs kernel", bar, length,
+                         series.compute(source, length), fixed.compute(source));
+        }
+    }
+}
+
+// Each range is the highest minus the lowest of the requested present
+// samples. For example, bar 5 reads 12, 11, 9 and 9.5 across bar 3's gap.
 void check_range_by_hand() {
     struct HandRow {
         double source;
@@ -690,9 +707,18 @@ void check_range_by_hand() {
     const double none = missing();
     const HandRow rows[] = {
         {10.0, 2, none, none, none}, {12.0, 2, 12.0, 10.0, 2.0}, {11.0, 3, 12.0, 10.0, 2.0},
-        {none, 2, none, none, none}, {9.0, 1, 9.0, 9.0, 0.0},    {9.5, 4, 9.5, 9.0, 0.5},
-        {13.0, 2, 13.0, 9.5, 3.5},   {none, 3, none, none, none}, {8.0, 2, 8.0, 8.0, 0.0},
-        {8.5, 4, 8.5, 8.5, 0.0},     {7.5, 4, 8.5, 7.5, 1.0},    {9.0, 5, 9.0, 9.0, 0.0},
+        // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 2 non-na values
+        {none, 2, 12.0, 11.0, 1.0}, {9.0, 1, 9.0, 9.0, 0.0},
+        // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 4 non-na values
+        {9.5, 4, 12.0, 9.0, 3.0},   {13.0, 2, 13.0, 9.5, 3.5},
+        // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 3 non-na values
+        {none, 3, 13.0, 9.0, 4.0},
+        // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 2 non-na values
+        {8.0, 2, 13.0, 8.0, 5.0},
+        // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 4 non-na values
+        {8.5, 4, 13.0, 8.0, 5.0},   {7.5, 4, 13.0, 7.5, 5.5},
+        // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 5 non-na values
+        {9.0, 5, 13.0, 7.5, 5.5},
         {6.0, 5, 9.0, 6.0, 3.0},     {7.0, 3, 9.0, 6.0, 3.0},
     };
     const int count = static_cast<int>(sizeof rows / sizeof rows[0]);
@@ -772,6 +798,9 @@ int main() {
     !defined(PINEFORGE_HAS_PINE_SERIES_CORRELATION) || !defined(PINEFORGE_HAS_PINE_SERIES_MATHSUM)
 #error "pine_ta_series_stats.hpp must define one feature macro per class"
 #endif
+    check_range_warmup();
+    changing_range_warmup();
+    range_complete_sources();
     check_classes();
     check_lengths();
     check_forms();
