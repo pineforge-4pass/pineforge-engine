@@ -12,6 +12,7 @@
 #include <vector>
 
 #define PINEFORGE_HAS_LIMIT_FILL_PENETRATION_V1 1
+#define PINEFORGE_HAS_EXACT_WAYPOINT_EXECUTION_V1 1
 
 namespace pineforge {
 inline namespace native_run_spec_v3 {
@@ -90,9 +91,8 @@ enum class NativeOpenDirections : std::uint32_t {
 /// recalculates at every modeled point of the delivered path (each confirmed
 /// OHLC waypoint, each intrabar sample) and at every observed print.
 ///
-/// This is a generic cadence, not a source-language policy: TradingView's
-/// waypoint-only COOF refill, its two-fills-at-open rule and its script-state
-/// rollback stay in the source layer, which never sets this field.
+/// A source adapter can select this cadence. Its refill rules and script
+/// state rollback remain the adapter's responsibility.
 enum class NativeCalculationTrigger : std::uint32_t {
     BarClose = 0,
     BarCloseAndFills = 1,
@@ -736,6 +736,11 @@ struct NativeRunSpec {
     /// continuation digest is the pre-tolerance one; the value folds only
     /// when present (the representable-quantity refusal change).
     std::optional<double> quantity_tolerance;
+    /// On a confirmed or continuous lower path, offer each literal OHLC
+    /// destination as a matching point. Eligible markets execute there after
+    /// earlier crossings on that leg. Independent of calculation cadence.
+    /// False keeps the ordinary path and contributes nothing to run identity.
+    bool exact_waypoint_execution = false;
 };
 
 /// Which field a validation refused, in deterministic first-error order. It is

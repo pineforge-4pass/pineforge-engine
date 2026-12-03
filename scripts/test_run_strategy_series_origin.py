@@ -17,11 +17,12 @@ What the rows hold apart:
   window opens on, not the loaded feed's first bar, not ``ohlcv_start_ms``;
 * the loaded feed is left as it is: bars loaded before the origin stay loaded,
   and a feed that starts after the origin is not padded;
-* when the loaded chart feed starts at the declared origin, chart-only runs
-  and runs with only one same-symbol daily request feed let the engine
-  derive request.security warm-up from ``series_origin_ms``. Other declared
-  runs write ``security_range_start_na_warmup`` = 0 after the origin unless
-  the probe sets that key itself;
+* unless the probe sets its own security value, the driver omits
+  ``security_range_start_na_warmup`` when the chart starts on the declared
+  origin and runs alone (even if magnified). With request feeds, the chart
+  must be daily or the only feed must be a same-symbol D or 1D request;
+  neither a running magnifier nor probe requests are allowed on this route.
+  The first request bar does not affect the choice; other declared runs get 0;
 * a probe's own ``chart_ema_na_warmup``, ``security_range_start_na_warmup`` or
   ``series_origin_ms`` wins.
 
@@ -481,7 +482,7 @@ class SeriesOriginPlanTests(unittest.TestCase):
 
 
 class ChartOnlySecurityWarmupTests(unittest.TestCase):
-    """D1 and controls for omitting security_range_start_na_warmup on chart-only range runs."""
+    """Which request feeds take their warm-up from the declared chart origin."""
 
     @staticmethod
     def _write_csv(path: Path, stamps: list[int]) -> Path:
@@ -515,6 +516,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                              [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
             self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
 
+    # expectation corrected: absent -> 0, because this finer request needs a daily chart for warm-up.
     def test_control_auxiliary_request_feed_attached(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -529,6 +531,146 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertEqual(list(metadata.items())[:2],
                              [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
             self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+
+    def _auxiliary_plan(self, *, magnifier_status=None, requests=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            end = EXIT + MIN15
+            finer = self._write_csv(d / "aux.csv", list(range(ORIGIN, end, 60_000)))
+            magnifier = magnifier_status is not None
+            feed, out = _probe(d, list(range(ORIGIN, end, MIN15)), inputs={
+                "script_tf": "15", "input_tf": "15",
+                "aux_security_ohlcv_csv": finer.name, "aux_security_input_tf": "1",
+                "runtime_overrides": {"bar_magnifier": magnifier},
+            })
+            with mock.patch.object(run_strategy, "load_probe_requests", return_value=requests), \
+                    mock.patch.object(_FakeStrategy, "declares_bar_magnifier", magnifier), \
+                    mock.patch.dict(run_strategy.os.environ, {
+                        run_strategy.MAGNIFIER_FEED_ENV: str(finer),
+                    }, clear=True):
+                printed = _run_main(d, feed, out)
+            if magnifier:
+                self.assertIn(f"  magnifier: {magnifier_status}:", printed)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            call = _FakeStrategy.calls[0]
+            self.assertEqual(call["bars_csv"], feed.resolve())
+            self.assertEqual(call["script_tf"], "15")
+            self.assertEqual(call["aux_security_ohlcv_csv"], finer.resolve())
+            self.assertEqual(call["aux_security_input_tf"], "1")
+            self.assertFalse(call.get("native_security_feeds"))
+            self.assertIs(call.get("probe_requests"), requests)
+            self.assertEqual(call["bar_magnifier"], magnifier)
+            return _metadata(call), _origin_line(printed)
+
+    def test_intraday_finer_auxiliary_feed_keeps_zero(self) -> None:
+        # expectation corrected: absent -> 0, because even with the magnifier
+        # declined this finer request derives warm-up only on a daily chart.
+        for status in (None, "declared-not-run"):
+            with self.subTest(status=status):
+                metadata, line = self._auxiliary_plan(magnifier_status=status)
+                self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+                self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+
+    def test_magnified_auxiliary_feed_keeps_zero(self) -> None:
+        # The planner declines an attached auxiliary feed. Supply its declared
+        # result here to exercise the origin rule with that feed still attached.
+        def declared(params, chart, kwargs):
+            return run_strategy.MagnifierPlan("declared", "auxiliary feed attached", chart, kwargs)
+
+        with mock.patch.object(run_strategy, "_declared_magnifier_plan", declared):
+            metadata, line = self._auxiliary_plan(magnifier_status="declared")
+        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+
+    def test_auxiliary_feed_with_probe_requests_keeps_zero(self) -> None:
+        requests = {"feeds": [], "recorded": [
+            {"key": "daily", "rows": 1, "open_ms": [ORIGIN], "values": [10.0]}]}
+        metadata, line = self._auxiliary_plan(requests=requests)
+        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+
+    def _native_plan(self, feeds, *, chart_start=ORIGIN, auxiliary=False, inputs=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            files = {tf: self._write_csv(d / f"native_{tf}.csv", stamps).name
+                     for tf, stamps in feeds.items()}
+            options = {"native_security_feeds": files, **(inputs or {})}
+            if auxiliary:
+                options["aux_security_ohlcv_csv"] = self._write_csv(
+                    d / "aux.csv", [ORIGIN, ORIGIN + 60_000]).name
+                options["aux_security_input_tf"] = "1"
+            feed, out = _probe(d, _feed(chart_start), inputs=options)
+            printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            call = _FakeStrategy.calls[0]
+            self.assertEqual(set(call["native_security_feeds"]), set(feeds))
+            if auxiliary:
+                self.assertEqual(call.get("aux_security_ohlcv_csv"), (d / "aux.csv").resolve())
+                self.assertEqual(call.get("aux_security_input_tf"), "1")
+            return _metadata(call), _origin_line(printed)
+
+    def test_native_feeds_start_in_range(self) -> None:
+        for first in (ORIGIN, ORIGIN + DAY):
+            with self.subTest(first=first):
+                metadata, line = self._native_plan({"D": [first]})
+                self.assertEqual(list(metadata.items())[:1], [(ORIGIN_KEY, ORIGIN)])
+                self.assertNotIn(SECURITY_KEY, metadata)
+                self.assertIn("request.security warm-up is the engine's own, from the declared origin",
+                              line)
+
+    def test_midweek_intraday_native_feeds_keep_zero(self) -> None:
+        # expectation corrected: absent -> 0, because multiple native feeds
+        # derive warm-up only on a daily chart.
+        # The chart starts on Tuesday; its weekly bar opened on Monday.
+        metadata, line = self._native_plan({
+            "60": [ORIGIN], "D": [ORIGIN], "W": [ORIGIN - DAY],
+        })
+        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+
+    def test_intraday_native_feed_history_keeps_zero(self) -> None:
+        # expectation corrected: absent -> 0, because only a daily chart
+        # derives warm-up for both requests, however early their history starts.
+        metadata, line = self._native_plan({"60": [ORIGIN], "D": [ORIGIN - DAY, ORIGIN]})
+        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+
+    def test_empty_native_feed_declaration_uses_origin(self) -> None:
+        # Only the declaration is under test; execution refuses an empty native feed.
+        metadata, _ = self._native_plan({"D": []})
+        self.assertEqual(list(metadata.items())[:1], [(ORIGIN_KEY, ORIGIN)])
+        self.assertNotIn(SECURITY_KEY, metadata)
+
+    def test_native_chart_must_start_on_origin(self) -> None:
+        for first in (ORIGIN - MIN15, ORIGIN + MIN15):
+            with self.subTest(first=first):
+                metadata, _ = self._native_plan({"D": [ORIGIN]}, chart_start=first)
+                self.assertEqual(list(metadata.items())[:2],
+                                 [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+
+    def test_intraday_native_and_auxiliary_feeds_keep_zero(self) -> None:
+        # expectation corrected: absent -> 0, because the two request routes
+        # together derive warm-up only on a daily chart.
+        metadata, line = self._native_plan({"D": [ORIGIN]}, auxiliary=True)
+        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+
+    def test_native_and_probe_requests_keep_zero(self) -> None:
+        requests = {"feeds": [], "recorded": [
+            {"key": "daily", "rows": 1, "open_ms": [ORIGIN], "values": [10.0]}]}
+        with mock.patch.object(run_strategy, "load_probe_requests", return_value=requests):
+            metadata, _ = self._native_plan({"D": [ORIGIN]})
+        self.assertIs(_FakeStrategy.calls[0]["probe_requests"], requests)
+        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+
+    def test_native_feed_respects_probe_warmup(self) -> None:
+        for value in (0, ORIGIN + MIN15):
+            with self.subTest(value=value):
+                metadata, line = self._native_plan({"D": [ORIGIN]}, inputs={
+                    "runtime_overrides": {"syminfo_metadata": {SECURITY_KEY: value}}})
+                self.assertEqual(list(metadata.items())[:2],
+                                 [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, value)])
+                self.assertIn("as the probe sets it", line)
 
     def test_same_symbol_daily_request_feed_uses_the_origin(self) -> None:
         for timeframe in ("D", "1D"):
@@ -682,6 +824,74 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertEqual(list(metadata.items())[:2],
                              [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
             self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+
+    def test_control_intraday_chart_only_magnifier(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            end = EXIT + MIN15
+            feed, out = _probe(d, list(range(ORIGIN, end, MIN15)))
+            finer = self._write_csv(d / "finer.csv", list(range(ORIGIN, end, 60_000)))
+            with mock.patch.object(_FakeStrategy, "declares_bar_magnifier", True), \
+                    mock.patch.dict(run_strategy.os.environ, {
+                        run_strategy.MAGNIFIER_FEED_ENV: str(finer),
+                    }, clear=True):
+                printed = _run_main(d, feed, out)
+            self.assertEqual(len(_FakeStrategy.calls), 1)
+            call = _FakeStrategy.calls[0]
+            self.assertTrue(call.get("bar_magnifier"))
+            self.assertEqual(call["script_tf"], "15")
+            self.assertEqual(call["bars_csv"], finer.resolve())
+            self.assertFalse(call.get("native_security_feeds"))
+            self.assertIsNone(call.get("aux_security_ohlcv_csv"))
+            self.assertIsNone(call.get("probe_requests"))
+            metadata = _metadata(call)
+            self.assertEqual(list(metadata.items())[:1], [(ORIGIN_KEY, ORIGIN)])
+            self.assertNotIn(SECURITY_KEY, metadata)
+            self.assertIn("from the declared origin", _origin_line(printed))
+
+    def test_request_warmup_by_chart_timeframe(self) -> None:
+        steps = {"5": 5 * 60_000, "15": MIN15, "60": 4 * MIN15,
+                 "D": DAY, "1D": DAY, "W": 7 * DAY}
+        cases = (
+            ("15", "5", (), False),
+            ("15", None, ("60", "W"), False),
+            ("1D", "5", (), True),
+            ("D", None, ("60", "W"), True),
+            ("15", "1D", (), True),
+        )
+        for chart_tf, aux_tf, native_tfs, derived in cases:
+            with self.subTest(chart=chart_tf, auxiliary=aux_tf, native=native_tfs), \
+                    tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feeds = {
+                    tf: self._write_csv(d / f"request_{tf}.csv", [ORIGIN, ORIGIN + steps[tf]])
+                    for tf in ((aux_tf,) if aux_tf else native_tfs)
+                }
+                inputs = {"input_tf": chart_tf, "script_tf": chart_tf}
+                if aux_tf:
+                    inputs["aux_security_ohlcv_csv"] = feeds[aux_tf].name
+                    inputs["aux_security_input_tf"] = aux_tf
+                else:
+                    inputs["native_security_feeds"] = {tf: feeds[tf].name for tf in native_tfs}
+                bars = [ORIGIN + i * steps[chart_tf] for i in range(4)]
+                entry, exit_ = bars[1:3]
+                feed, out = _probe(d, bars, metrics={**RECORDED, "interval": chart_tf},
+                                   inputs=inputs, entry=entry, exit_=exit_)
+                _run_main(d, feed, out, trades_by_call=[[_trade(entry, exit_)]])
+                self.assertEqual(len(_FakeStrategy.calls), 1)
+                call = _FakeStrategy.calls[0]
+                self.assertEqual(call["script_tf"], chart_tf)
+                self.assertEqual(call.get("aux_security_ohlcv_csv"), feeds.get(aux_tf))
+                self.assertEqual(call.get("aux_security_input_tf"), aux_tf)
+                self.assertEqual(set(call.get("native_security_feeds") or {}), set(native_tfs))
+                self.assertFalse(call["bar_magnifier"])
+                self.assertIsNone(call.get("probe_requests"))
+                metadata = _metadata(call)
+                self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
+                if derived:
+                    self.assertNotIn(SECURITY_KEY, metadata)
+                else:
+                    self.assertEqual(metadata.get(SECURITY_KEY), 0)
 
 
 if __name__ == "__main__":

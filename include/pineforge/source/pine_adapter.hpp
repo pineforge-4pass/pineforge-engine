@@ -11,6 +11,7 @@
 #include <pineforge/compat/pine/order_priority.hpp>
 #include <pineforge/compat/pine/reservation_expansion.hpp>
 #include <pineforge/source/market_admission.hpp>
+#include <pineforge/source/magnifier_intrabars.hpp>
 #include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
 #include <pineforge/detail/adapter_exposure_storage.hpp>
@@ -77,6 +78,8 @@ inline constexpr char kFillCapCommentPrefix[] =
 // execution chain keeps refusing at the same count.
 inline constexpr std::uint32_t kCoofLoopGuard = 1U << 20;
 
+enum class PineVaripStorage : std::uint8_t { Unknown, OutsideStore, StoreBacked };
+
 struct PineStrategyConfig {
     bool process_orders_on_close = false;
     bool calc_on_order_fills = false;
@@ -92,6 +95,8 @@ struct PineStrategyConfig {
     bool close_entries_rule_any = false;
     bool src_series_active = false;
     int backtest_fill_limits_assumption = 0;
+    PineVaripStorage varip_storage = PineVaripStorage::Unknown;
+    bool calc_on_every_history_tick = false;
 };
 
 struct StrategyOverrides {
@@ -188,6 +193,9 @@ struct PineSizingSnapshot {
     // where a percent-of-equity default quantity converts it -- a cash
     // commission (default_sizing_reserves_cash_fee); NaN everywhere else.
     double strategy_equity = std::numeric_limits<double>::quiet_NaN();
+    // Captured with the signal, before any deferred submission. Zero is
+    // the ordinary chart-close schedule.
+    std::uint64_t placement_evaluation = 0;
 };
 
 // Source placement evidence keyed by the native request handle, read by the
@@ -332,6 +340,8 @@ struct PlacementSnapshot {
     // position this entry opposes earlier on the entry's own script bar.
     // Recorded once, at the entry() call; both admission halves read it.
     bool close_first_entry = false;
+    bool history_cancel_close = false;
+    bool history_whole_lot_close = false;
     // A reversal the placement half refused at its signal (rule 5);
     // it stays placed so the script's later close of the held id is an
     // ordinary close, and drops at its fill.
@@ -2029,6 +2039,9 @@ public:
         pending_same_bar_close_qty_ = 0.0;
         source_batch_mutated_ = false;
     }
+    const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
+        return history_coverage_;
+    }
     bool fixture_named_entry_cancel_active(const SourceId& id) const noexcept {
         return named_entry_cancel_tokens_.find(id) != named_entry_cancel_tokens_.end();
     }
@@ -2268,6 +2281,7 @@ private:
         // fill, is sized: it then holds a share and ranks those legs.
         std::uint64_t reservation_sequence = 0;
         bool has_ranked_share(const SourceId& entry) const;
+        std::uint64_t placement_evaluation = 0;
     };
 
     // One relative leg of a queued strategy.exit, spelled as the
@@ -2427,7 +2441,7 @@ private:
         double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
-        bool prearm_rearm = false);
+        bool prearm_rearm = false, std::uint64_t placement_evaluation = 0);
     bool compute_exit_reservation(const SourceId& exit_id,
                                   const SourceId& from_entry,
                                   double requested_qty,
@@ -2582,6 +2596,8 @@ private:
         bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
     double gain_loss_closed_equity() const;
     bool declined_reversal_at_open(const Bar&) const;
+    bool plain_reversal_admitted_at_open(native_order::RequestHandle, const Bar&,
+                                         const NativeDecisionContext&) const;
     bool schedule_margin_call_path(const Bar&, const NativeDecisionContext&);
     bool schedule_priced_opening_margin(const Bar&, const NativeDecisionContext&, double fill);
     bool close_point_margin_scope() const noexcept;
@@ -2934,7 +2950,24 @@ private:
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
     mutable std::shared_ptr<detail::CommandScratchRun> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;
+    // Run-result evidence, not executable state. Only the scheduler advances
+    // an observation row; the matching book never reads its prices or counts.
+    mutable std::vector<HistoryTickCoverage> history_coverage_;
     PineStrategyConfig config_{};
+    bool history_declared_pooc_ = false, history_declared_coof_ = false;
+    std::uint64_t history_evaluation_ = 0;
+    std::uint64_t history_observations_digest_ = 1469598103934665603ULL;
+    bool current_evaluation(const PlacementSnapshot& row) const noexcept {
+        return !config_.calc_on_every_history_tick
+            || (history_evaluation_ && row.sizing.placement_evaluation == history_evaluation_);
+    }
+    bool same_evaluation(const PlacementSnapshot& a, const PlacementSnapshot& b) const noexcept {
+        return !config_.calc_on_every_history_tick
+            || (a.sizing.placement_evaluation != 0
+                && a.sizing.placement_evaluation == b.sizing.placement_evaluation);
+    }
+    void begin_history_evaluation(std::uint64_t ordinal);
+    void end_history_evaluation() noexcept;
     StagedConfiguration staged_{};
     mutable std::uint64_t run_counter_ = 0;
     std::uint64_t source_sequence_ = 0;

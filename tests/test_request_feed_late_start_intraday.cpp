@@ -43,17 +43,15 @@
 //       Expected: six requested bars, one per chart bar, each opening and
 //       closing with its chart bar; ta.ema(close, 3) seeded with the first
 //       close (alpha = 0.5): 64, 80, 56, 68, 58, 85.
-// Rows that state where the rule ends:
+// Other feed shapes and requested timeframes:
 //   C4  R1 with a feed that covers all six chart bars: the same six requested
 //       bars and the same EMA. No chart bar lies before the feed.
 //   C5  R1 with request "5", finer than the chart: nine requested bars, the
 //       nine feed bars, none before the feed's first bar. A chart bar is
 //       never the input of a finer request.
 //   C6  R1's chart with a feed that covers chart bars 1, 2, 4, 5 and 6 and
-//       has no bar for chart bar 3: five requested bars, none for chart bar
-//       3, and ta.ema(close, 3) over the five closes 64, 96, 80, 48, 112:
-//       64, 80, 80, 64, 88. Chart bar 3 has no feed bar, and the feed's first
-//       bar lies before it.
+//       has no bar for chart bar 3. The chart supplies the third close, 32,
+//       so the request has the same six bars and EMA values as R1.
 //   C8  shaped tape, request "60", coarser than the chart, the feed covers
 //       chart bars 5 to 8: one requested bar, the second hour, built from the
 //       feed's bars, and none for the first hour. The rule is the chart's own
@@ -326,13 +324,9 @@ void row_chart_bar_without_feed_bars() {
           "the request feed starts with the first chart bar");
     RequestHost h("15");
     run_request(row, h, chart, feed);
-    std::vector<Bar> fed_chart;
-    for (std::size_t i = 0; i < chart.size(); ++i) {
-        if (i != 2) fed_chart.push_back(chart[i]);
-    }
-    // e1 = 64, then e = (e + close) / 2 over 96, 80, 48, 112.
-    expect_closes(row, h, "one requested bar per chart bar that has feed bars",
-                  opens_of(fed_chart), closes_of(fed_chart), {64.0, 80.0, 80.0, 64.0, 88.0});
+    // expectation corrected: 5 bars -> 6 bars, because the chart supplies the third close.
+    expect_closes(row, h, "one requested bar per chart bar", opens_of(chart), closes_of(chart),
+                  {64.0, 80.0, 56.0, 68.0, 58.0, 85.0});
     finish(row, before);
 }
 

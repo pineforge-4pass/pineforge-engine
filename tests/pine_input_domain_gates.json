@@ -303,9 +303,9 @@
     "class": "T",
     "evidence": "R4; legacy pine_fills 3687-3860 and POOC close 7964-7965; introducing/current blame 73817c1d",
     "predicate": "Modeled open/close arbitration point; not an observed print",
-    "old": "    if (config_.calc_on_order_fills || stream_mode_)",
-    "new": "    if (config_.calc_on_order_fills || !modeled_input())",
-    "window": "}\n\nvoid PineExecutionAdapter::defer_open_marketable_sells(const Bar& bar) {\n    if (config_.calc_on_order_fills || !modeled_input())\n        return;\n    if (detail::run_position(require_host()).signed_units != 0.0) return;\n    const bool high_first = source_path_uses_high_first(bar);"
+    "old": "config_.calc_on_order_fills || stream_mode_)",
+    "new": "config_.calc_on_order_fills || !modeled_input())",
+    "window": "}\n\nvoid PineExecutionAdapter::defer_open_marketable_sells(const Bar& bar) {\n    if (config_.calc_on_every_history_tick || config_.calc_on_order_fills || !modeled_input())\n        return;\n    if (detail::run_position(require_host()).signed_units != 0.0) return;\n    const bool high_first = source_path_uses_high_first(bar);"
   },
   {
     "file": "src/source/pine_adapter.cpp",

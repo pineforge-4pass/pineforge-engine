@@ -64,6 +64,10 @@ void PineScheduler::reset_consumed_digests() noexcept {
 
 void PineScheduler::reset_language() {
     language_.reset_for_run();
+    history_mode_ = history_checkpoint_valid_ = false;
+    history_bodies_ = history_sample_ = 0;
+    history_sub_index_ = -1;
+    history_point_ordinal_ = 0;
     language_.pos_view_freeze_bar_ = -1;
     language_.pos_view_frozen_side_ = PositionSide::FLAT;
     language_.pos_view_frozen_qty_ = 0.0;
@@ -191,7 +195,8 @@ int selected_executed_source_bars(const PineStrategyHost& host, const NativeRunS
 
 void PineScheduler::run_begin(PineStrategyHost& host) {
     reset_language();
-    const bool static_eligible = !retained_.is_stream && !retained_.bar_magnifier
+    history_mode_ = host.config_.calc_on_every_history_tick;
+    const bool static_eligible = !history_mode_ && !retained_.is_stream && !retained_.bar_magnifier
         && retained_.input_tf.empty() && retained_.script_tf.empty();
     const auto state = host.native_state();
     const bool undetected = state.spec && state.spec->timeframe_undetected;
@@ -306,6 +311,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     if (selected_batch)
         expected_source_bars_ =
             selected_executed_source_bars(host, state.spec, selected_window, retained_.bars);
+    if (history_mode_) expected_source_bars_ = static_cast<int>(host.history_tick_coverage().size());
     host.stream_warmup_mode_ = retained_.is_stream;
     host.scheduler_prepare_script_run(retained_.bars, static_eligible,
                                       expected_source_bars_, !needs_aggregation);
@@ -724,6 +730,13 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
 
 void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& context,
                              PineStrategyHost& host) {
+    if (history_mode_ && (!history_checkpoint_valid_ || current_script_open_ms_ != context.script_bar_open_ms)) {
+        snapshot_coof_script_state(host);
+        history_checkpoint_valid_ = true;
+        history_bodies_ = history_sample_ = 0;
+        history_sub_index_ = -1;
+        history_point_ordinal_ = 0;
+    }
     if (context.script_bar_open_ms != current_script_open_ms_) {
         current_script_open_ms_ = context.script_bar_open_ms;
         saw_open_fill_ = false;
@@ -735,6 +748,76 @@ void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& cont
         current_script_bar_ = value;
         current_script_bar_.timestamp = context.script_bar_open_ms;
         current_script_bar_valid_ = true;
+    }
+}
+
+void PineScheduler::history_tick(const NativeDecisionContext& context, PineStrategyHost& host) {
+    if (!history_checkpoint_valid_ || current_script_open_ms_ != context.script_bar_open_ms
+        || context.coordinate.ordinal <= history_point_ordinal_)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "history tick outside its chart transaction");
+    history_point_ordinal_ = context.coordinate.ordinal;
+    if (history_sub_index_ != context.sub_index) {
+        history_sub_index_ = context.sub_index;
+        history_sample_ = 0;
+    }
+    ++history_sample_;
+    const int samples = context.driver_statistics.samples_per_sub_bar;
+    if (samples == 0 ? context.coordinate.path_phase == NativePathPhase::Close
+                     : (context.sub_index + 1 == context.sub_count && history_sample_ == samples))
+        return; // BarClose owns the last body, even for a single boundary print.
+    const auto partial = host.current_partial_bar();
+    if (!partial)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "history tick missing consumed chart prices");
+    Bar working = *partial;
+    working.timestamp = context.script_bar_open_ms;
+    history_body(working, context, false, host);
+}
+
+void PineScheduler::history_body(const Bar& working, const NativeDecisionContext& context,
+                                bool terminal, PineStrategyHost& host) {
+    if (!history_checkpoint_valid_ || history_point_ordinal_ == 0
+        || source_bar_count_ < 0
+        || static_cast<std::size_t>(source_bar_count_) >= host.adapter_.history_coverage_.size())
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "history body has no chart coverage");
+    auto& coverage = host.adapter_.history_coverage_[static_cast<std::size_t>(source_bar_count_)];
+    if (coverage.chart_open_ms != context.script_bar_open_ms)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "history body and input coverage identify different chart bars");
+    const bool first = history_bodies_ == 0;
+    restore_coof_script_state(host);
+    language_.history_slot_is_new_ = true; // restored series ends at the preceding chart bar
+    language_.is_first_tick_ = first;
+    language_.is_last_tick_ = terminal;
+    host.clear_script_position_view();
+    host.release_script_average_price();
+    publish_series(working, host);
+    if (terminal) host.scheduler_finish_native_fixed_security(working);
+    if (first) host.scheduler_update_session_state();
+    host.adapter_.begin_history_evaluation(context.coordinate.ordinal);
+    {
+        struct EndHistoryEvaluation {
+            PineExecutionAdapter& adapter;
+            ~EndHistoryEvaluation() { adapter.end_history_evaluation(); }
+        } end{host.adapter_};
+        host.scheduler_publish_source_bar(working, first, first);
+    }
+    coverage.observations.push_back({history_point_ordinal_, working.close});
+    coverage.bodies = ++history_bodies_;
+    BrokerStateHashSink fold;
+    fold.h = host.adapter_.history_observations_digest_;
+    if (first) {
+        fold.i(context.script_bar_open_ms); fold.i(*coverage.chart_end_ms);
+        fold.s(coverage.required_input_clock); fold.s(coverage.actual_input_clock);
+        fold.s(coverage.path_kind); fold.i(coverage.actual_slots); fold.i(coverage.actual_points);
+    }
+    fold.u(history_point_ordinal_); fold.d(working.close);
+    host.adapter_.history_observations_digest_ = fold.h;
+    if (terminal) {
+        commit_coof_script_state(host);
+        history_checkpoint_valid_ = false;
     }
 }
 
@@ -821,15 +904,17 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         language_.history_slot_is_new_ =
             !language_.coof_checkpoint_contains_current_bar_;
     }
-    publish_series(script_bar, host);
-    host.scheduler_finish_native_fixed_security(script_bar);
+    if (!history_mode_) {
+        publish_series(script_bar, host);
+        host.scheduler_finish_native_fixed_security(script_bar);
+    }
     // The session flags belong to the script bar, not to a callback: a
     // calc_on_order_fills recalculation that already published this bar set
     // them (recalculate below) and its close reads the same answer (lane F1).
     // They are the kernel's session-day facts of the bar (lane F5), which
     // every callback of the bar carries alike.
     if (const NativeRunSpec* spec = detail::run_spec(host); spec
-        && !spec->timeframe_undetected && !had_coof_recalc) {
+        && !spec->timeframe_undetected && !had_coof_recalc && !history_mode_) {
         host.scheduler_update_session_state();
     }
     const bool suppress_probe_tail = host.probe_suppress_tail_logic()
@@ -837,7 +922,8 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         && source_bar_count_ + 1 >= expected_source_bars_;
     if (suppress_probe_tail) host.scheduler_publish_suppressed_tail(script_bar);
     else {
-        host.scheduler_publish_source_bar(script_bar, true, !had_coof_recalc);
+        if (history_mode_) history_body(script_bar, context, true, host);
+        else host.scheduler_publish_source_bar(script_bar, true, !had_coof_recalc);
         // The bar a recalculation published early becomes the previous bar
         // of timeframe.change() only now, after its own close (recalculate).
         if (had_coof_recalc) host.prev_bar_timestamp_ = script_bar.timestamp;
@@ -871,7 +957,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     }
     if (!had_coof_recalc) ++source_bar_count_;
     if (terminal_source_bar()) {
-        if (!suppress_probe_tail) host.scheduler_record_range_end(current_script_bar_);
+        if (!suppress_probe_tail && !history_mode_) host.scheduler_record_range_end(current_script_bar_);
         if (!retained_.is_stream) host.scheduler_finish_security_sequence();
     }
     host.scheduler_record_broker_hash();

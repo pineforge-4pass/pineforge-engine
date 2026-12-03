@@ -175,5 +175,8 @@ int main() {
     // #1234: the smaller opening is covered after its fee.
     check("G1 entry bar covered reversal",
           {14700, -5, true, 10, 24, CommissionType::PERCENT, 3}, {10, true});
+    // not measured on TradingView; both the reversal rule and the contract rule call here
+    check("ovl1 entry bar one contract into long",
+          {1500, -1, true, 1, 24, CommissionType::PERCENT, 10}, {0, true, 1});
     return failures == 0 ? 0 : 1;
 }

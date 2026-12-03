@@ -195,31 +195,46 @@
 //   rebuilt/1: hash=9959768908743741568 -> hash=297462747005351237
 //   rebuilt/2: hash=2519106336441837047 -> hash=13591936383020998806
 //   rebuilt/3: hash=9959768908743741568 -> hash=297462747005351237
+// expectation corrected (#1223): every run's broker-state hash moved once more, because the consumer identity stepped to native-consumer/v10;
+// trades, trade digests, net profits and errors did not move:
+//   batch/A: hash=13591936383020998806 -> hash=11742946048149945297
+//   batch/B: hash=297462747005351237 -> hash=8165938978050877115
+//   stream/A: hash=14256949205794729764 -> hash=14569775984643263375
+//   stream/B: hash=16774285206636018086 -> hash=18430434735685506151
+//   interleaved/A: hash=14256949205794729764 -> hash=14569775984643263375
+//   interleaved/B: hash=16774285206636018086 -> hash=18430434735685506151
+//   round_robin/A1: hash=14256949205794729764 -> hash=14569775984643263375
+//   round_robin/B: hash=16774285206636018086 -> hash=18430434735685506151
+//   round_robin/A2: hash=14256949205794729764 -> hash=14569775984643263375
+//   rebuilt/0: hash=13591936383020998806 -> hash=11742946048149945297
+//   rebuilt/1: hash=297462747005351237 -> hash=8165938978050877115
+//   rebuilt/2: hash=13591936383020998806 -> hash=11742946048149945297
+//   rebuilt/3: hash=297462747005351237 -> hash=8165938978050877115
 constexpr Pinned kPinned[] = {
     {"batch/A",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=13591936383020998806 error=''"},
+     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=5462751313852847489 error=''"},
     {"batch/B",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=297462747005351237 error=''"},
+     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=13449466865230684843 error=''"},
     {"stream/A",
-     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=14256949205794729764 error=''"},
+     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
     {"stream/B",
-     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=16774285206636018086 error=''"},
+     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=11764172990770930647 error=''"},
     {"interleaved/A",
-     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=14256949205794729764 error=''"},
+     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
     {"interleaved/B",
-     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=16774285206636018086 error=''"},
+     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=11764172990770930647 error=''"},
     {"round_robin/A1",
-     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=14256949205794729764 error=''"},
+     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
     {"round_robin/B",
-     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=16774285206636018086 error=''"},
+     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=11764172990770930647 error=''"},
     {"round_robin/A2",
-     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=14256949205794729764 error=''"},
+     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
     {"rebuilt/0",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=13591936383020998806 error=''"},
+     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=5462751313852847489 error=''"},
     {"rebuilt/1",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=297462747005351237 error=''"},
+     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=13449466865230684843 error=''"},
     {"rebuilt/2",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=13591936383020998806 error=''"},
+     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=5462751313852847489 error=''"},
     {"rebuilt/3",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=297462747005351237 error=''"},
+     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=13449466865230684843 error=''"},
 };

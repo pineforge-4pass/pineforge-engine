@@ -5,7 +5,20 @@ README's *Releases* section and on the GitHub releases page. From 1.0.0 the
 version number follows semantic versioning over the surfaces the
 [public contract](docs/pages/public-contract.md) lists.
 
-## Unreleased (1.15.0)
+## Unreleased (1.16.0)
+
+- The live engine layout stamp `PF_STREAM_ENGINE_LAYOUT_VERSION` advances from 12 to 13 for exact waypoint execution (#1223). Rebuild live strategy modules against the matching engine headers.
+
+### State hashes
+- Historical execution at each OHLC point includes the Pine declaration,
+  chart checkpoint and point progress, observed points and placement execution
+  identities in the source state hash. The default schedule adds no fields
+  to that fold. (#1223)
+- Setting `NativeRunSpec::exact_waypoint_execution` to `true` includes it in
+  the native spec digest and continuation hash. Omitting it or setting it to
+  `false` adds no bytes to either hash. (#1223)
+
+## 1.15.0 — 2026-12-02
 
 - **Modules built against ABI 5 must be rebuilt.** `PF_ABI_VERSION` is 6 because `pf_native_run_spec_v1` gains `limit_fill_penetration_ticks` at its end, and the loader refuses libraries stamped 5 (#1161). The live layout stamp `PF_STREAM_ENGINE_LAYOUT_VERSION` is 12. **Known issue (#1041):** no 1.12.x or 1.13.x patch releases are planned; an older `pineforge-live` can misread a strategy library built with other headers under the same layout stamp, so upgrade it and rebuild your modules, which this release's ABI 6 enforces.
 - `request.security_lower_tf` reuses the caller catalog position across consecutive synthesized bars. A one-minute `close` request on a 240-minute chart binds the position once per chart bar and still publishes all 240 closes in order. Scripts with a `request.*` call also do less caller bookkeeping on every chart bar. (#965)

@@ -7,6 +7,8 @@
 #include <vector>
 #include <string>
 #include <optional>
+#include <cstdint>
+#include <type_traits>
 
 namespace pineforge {
 
@@ -704,9 +706,23 @@ class KC {
     KC(int length, double mult, bool use_true_range, const char* function);
     double range_of(double high, double low) const;
 
+    template <class Int>
+    using EnableIntMultiplier = std::enable_if_t<
+        std::is_same_v<Int, int> || std::is_same_v<Int, std::int64_t>, int>;
+
+    template <class Int>
+    static double integer_multiplier(Int mult) {
+        // Recognize the sentinel before conversion makes it a finite double.
+        return mult == na<Int>() ? na<double>() : static_cast<double>(mult);
+    }
+
 public:
-    // Refuses invalid lengths and nonpositive multipliers.
+    // An na multiplier leaves the outer bands na. Refuses invalid lengths
+    // and multipliers at or below zero.
     KC(int length, double mult, bool use_true_range = true);
+    template <class Int, EnableIntMultiplier<Int> = 0>
+    KC(int length, Int mult, bool use_true_range = true)
+        : KC(length, integer_multiplier(mult), use_true_range) {}
     KCResult compute(double src, double high, double low, double close);
     KCResult recompute(double src, double high, double low, double close);
 public:
@@ -1230,6 +1246,9 @@ class KCW {
 public:
     // Uses the same argument checks as KC, with its own function name.
     KCW(int length, double mult, bool use_true_range = true);
+    template <class Int, KC::EnableIntMultiplier<Int> = 0>
+    KCW(int length, Int mult, bool use_true_range = true)
+        : KCW(length, KC::integer_multiplier(mult), use_true_range) {}
     double compute(double src, double high, double low, double close);
     double recompute(double src, double high, double low, double close);
 public:

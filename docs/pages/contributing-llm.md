@@ -19,8 +19,8 @@ a **kernel** that matches triggers, prices fills, books lots and settles, and a
 **Pine adapter** that reproduces TradingView's execution semantics on top of
 it. A separate project transpiles PineScript into C++ that attaches the
 adapter. The engine's value is that its output is *byte-reproducible* and graded
-*trade for trade against TradingView* on a fixed population (<!-- pf:scoreboard.population|int -->8,011<!-- /pf --> probes at
-the current baseline; <!-- pf:scoreboard.excellent|int -->7,937<!-- /pf --> of the <!-- pf:scoreboard.graded|int -->7,993<!-- /pf --> graded are excellent, <!-- pf:scoreboard.strong|int -->41<!-- /pf --> strong), so
+*trade for trade against TradingView* on a fixed population (<!-- pf:scoreboard.population|int -->10,368<!-- /pf --> probes at
+the current baseline; <!-- pf:scoreboard.excellent|int -->9,968<!-- /pf --> of the <!-- pf:scoreboard.graded|int -->10,261<!-- /pf --> graded are excellent, <!-- pf:scoreboard.strong|int -->181<!-- /pf --> strong), so
 almost every rule below exists to keep a change from quietly moving a byte.
 
 ## Repo map

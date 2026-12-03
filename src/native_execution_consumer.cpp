@@ -374,6 +374,7 @@ void hash_spec(F& f, const NativeRunSpec& spec,
         f.u(0x4c494d495450454eULL);  // "LIMITPEN"
         f.u(spec.limit_fill_penetration_ticks);
     }
+    if (spec.exact_waypoint_execution) f.u(0x574159504f494e54ULL);  // "WAYPOINT"
 }
 
 template <class F>
@@ -7186,10 +7187,14 @@ void NativeExecutionConsumer::match_path(
     const auto grid = grid_threshold(*spec);
     const auto& limit_penetration_policy = requests_.instance_->limit_penetration;
     const uint64_t P = point.coordinate.ordinal;
-    requests_.refresh_point_allowances(P, read_position(engine));
+    const bool exact_endpoint = continuous && point.matching && spec->exact_waypoint_execution;
+    // A market close must evaluate against the book at the destination. On
+    // these legs let each request refresh its allowance at its candidate.
+    if (!exact_endpoint) requests_.refresh_point_allowances(P, read_position(engine));
     MatchBookSpillScope retained_candidates(*this, false);
     MatchDormantPoint dormant(*this, engine, point, driver_class, from_price, to_price);
     double t_cursor = 0.0, cursor_price = from_price;
+    std::optional<uint64_t> first_ordinal_at_endpoint;
     native_order::MatchCursor path_cursor = make_cursor(point, t_cursor);
     dormant.start();
     observe_trails(engine, point, path_cursor, continuous,
@@ -7644,12 +7649,23 @@ void NativeExecutionConsumer::match_path(
                     continue;
                 }
             }
+            // #1223: a stop or limit already marketable when placed fills at the
+            // placement quote, the next eligible leg's start, at t=0 on the later
+            // driver (measured on TradingView with owned scripts).
             // A callback-born priced request begins immediately after the
             // birth print. It may cross a later level on this suffix, but
             // it does not inherit an already-consumed/equal crossing from
             // the request that produced the callback.
             const bool include_current = !born_on_remaining_path(*live)
                 && !armed_after_print_here(*live);
+            const bool endpoint_market = exact_endpoint
+                && std::holds_alternative<native_order::MarketReady>(live->trigger_state);
+            if (endpoint_market && first_ordinal_at_endpoint
+                && live->birth().acceptance_ordinal >= *first_ordinal_at_endpoint) {
+                // No suffix remains for a market born at the destination.
+                erase_provenance_for(handle);
+                continue;
+            }
             // The band pre-check (the trigger-band and scratch reuse). A priced trigger whose
             // allowance is already this point's is not an Evaluate row, so
             // the full evaluation below decides it on reach_trigger alone: no
@@ -7695,9 +7711,13 @@ void NativeExecutionConsumer::match_path(
                 erase_provenance_for(handle);
                 continue;
             }
-            const native_matching::GeometricHit start{
-                t_min, t_min == t_cursor ? cursor_price
-                                        : native_matching::price_at(from_price, to_price, t_min)};
+            // Both Evaluate (including a first close binding) and Fill join
+            // the normal priority queue at the endpoint. A priced winner at
+            // an earlier fraction settles and invalidates these candidates.
+            const native_matching::GeometricHit start = endpoint_market
+                ? native_matching::GeometricHit{1.0, to_price}
+                : native_matching::GeometricHit{t_min, t_min == t_cursor ? cursor_price
+                    : native_matching::price_at(from_price, to_price, t_min)};
             Candidate row;
             row.handle = handle;
             row.priority = live->priority();
@@ -7707,7 +7727,7 @@ void NativeExecutionConsumer::match_path(
             }
             if (needs_evaluation(*live, facts)) {
                 erase_provenance_for(handle);
-                row.t = t_min;
+                row.t = start.t;
                 row.price = start.price;
                 row.kind = Kind::Evaluate;
             } else {
@@ -7730,7 +7750,7 @@ void NativeExecutionConsumer::match_path(
                         continue;
                     }
                     if (std::holds_alternative<native_order::MarketReady>(live->trigger_state)
-                        && continuous) {
+                        && continuous && !endpoint_market) {
                         continue;
                     }
                     hit = start;
@@ -7820,6 +7840,8 @@ void NativeExecutionConsumer::match_path(
             continue;
         }
         if (!dormant.before_winner(winner->priority, winner->t)) return;
+        if (exact_endpoint && t_cursor < 1.0 && winner->t == 1.0)
+            first_ordinal_at_endpoint = next_timeline_ordinal_;
         const bool cursor_unmoved = native_matching::double_bits(winner->t) == native_matching::double_bits(t_cursor);
         if (continuous && winner->t > t_cursor) {
             apply_excursion(engine, winner->price);
@@ -9561,7 +9583,7 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
         point.coordinate.provenance = NativePriceProvenance::Confirmed;
         point.coordinate.path_phase = phase;
         point.raw_price = to;
-        point.matching = false;
+        point.matching = spec && spec->exact_waypoint_execution;
         point.excursion = true;
         record_driver(point);
         match_segment(engine, point, from);
@@ -9718,6 +9740,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
     const bool direct_sub_bar_corners = lower && sub_bars.size() > 1;
     const bool distribution_samples = synthesized || lower->sample_eligibility
         == IntrabarPath::SampleEligibility::DistributionSamples;
+    const bool exact_corners = !distribution_samples && spec->exact_waypoint_execution;
 
     NativeDriverPoint sub_last_point{};
     for (std::size_t sub_index = 0; sub_index < sub_bars.size(); ++sub_index) {
@@ -9757,7 +9780,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
             if (lower && sub.volume == 0.0 && sub.high == sub.open && sub.low == sub.open
                 && sub.close == sub.open) {
                 samples.assign(1, sub.open);
-            } else if (internal::sample_endpoints4(sub, high_first, corners)) {
+            } else if (!exact_corners && internal::sample_endpoints4(sub, high_first, corners)) {
                 internal::sample_price_path_ordered(sub, high_first, 4,
                                                     MagnifierDistribution::ENDPOINTS, samples);
             } else {
@@ -9803,10 +9826,20 @@ void NativeExecutionConsumer::deliver_intrabar_script(
                 point.coordinate.path_phase = NativePathPhase::Open;
                 point.coordinate.provenance = NativePriceProvenance::ModeledOHLCOpen;
             } else {
-                point.coordinate.path_phase = sample_index == 0 ? NativePathPhase::Open
-                    : (sample_index + 1 == samples.size() ? NativePathPhase::Close
-                       : (price == sub.high ? NativePathPhase::High
-                          : (price == sub.low ? NativePathPhase::Low : NativePathPhase::None)));
+                if (exact_corners) {
+                    // One boundary print or four literal corners, including
+                    // repeated prices. The slot in the walk names the leg.
+                    const NativePathPhase phases[]{NativePathPhase::Open,
+                        high_first ? NativePathPhase::High : NativePathPhase::Low,
+                        high_first ? NativePathPhase::Low : NativePathPhase::High,
+                        NativePathPhase::Close};
+                    point.coordinate.path_phase = phases[sample_index];
+                } else {
+                    point.coordinate.path_phase = sample_index == 0 ? NativePathPhase::Open
+                        : (sample_index + 1 == samples.size() ? NativePathPhase::Close
+                           : (price == sub.high ? NativePathPhase::High
+                              : (price == sub.low ? NativePathPhase::Low : NativePathPhase::None)));
+                }
                 point.coordinate.provenance = sample_index == 0
                     ? NativePriceProvenance::ModeledOHLCOpen
                     : (sample_index + 1 == samples.size()
@@ -9814,7 +9847,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
                         : NativePriceProvenance::Confirmed);
             }
             point.raw_price = price;
-            point.matching = distribution_samples || sample_index == 0;
+            point.matching = distribution_samples || sample_index == 0 || exact_corners;
             point.excursion = sample_index != 0;
             record_driver(point);
             // Same rule as the confirmed path: a discrete sample is its own
@@ -10270,13 +10303,12 @@ bool NativeExecutionConsumer::contribute_input(
     observed_input_cursor_ = interval.open_ms;
     last_accepted_input_ = interval;
     const auto* spec = spec_ptr();
-    // A modeled intrabar path supplies its own decision points during seal.
-    // Raising to the input/script completion here would fence requests born
-    // at an earlier sub-bar out of its remaining points. No-path and stream
-    // aggregation retain the historical script-bar floor exactly.
-    const bool intrabar_points_drive_floor = kind == InputContribution::ConfirmedBar
-        && spec && !spec->intrabar.is_none();
-    if (!intrabar_points_drive_floor) {
+    // These paths advance the decision floor as they deliver each point.
+    // Advancing to input completion first would put a waypoint's birth
+    // after later destinations that share its time.
+    const bool path_drives_floor = kind == InputContribution::ConfirmedBar
+        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);
+    if (!path_drives_floor) {
         raise_floor(native_canonical_input_completion(interval));
     }
     const bool exhausted =

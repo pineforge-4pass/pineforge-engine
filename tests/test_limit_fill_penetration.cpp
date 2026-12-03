@@ -780,7 +780,7 @@ void test_boundary_unread_limit_paths() {
             }
         }
     }
-    // expectation corrected: TradingView applies the setting to the open (TradingView reading, 2026-12-02)
+    // expectation corrected: at N = 3 the fill 2357.27 -> 2357.29, because the setting applies to the open; the fill count is a TradingView reading (2026-12-02), the price after the intrabar reach is derived
     std::printf("Open two ticks beyond with three required\n");
     {
         // Buy: at N = 3 the low qualifies, so the fill moves from 2357.27 to 2357.29.
@@ -1322,7 +1322,7 @@ public:
 
 void test_d6_ignore_penetration_round_trip() {
     std::printf("test_d6_ignore_penetration_round_trip (D6)\n");
-    // expectation corrected: TradingView applies the setting to the relative strategy.exit profit limit (TradingView reading, 2026-12-02)
+    // expectation corrected: at N = 1 the profit leg fills -> stays open, because the setting applies to the relative strategy.exit profit leg (derived: the TradingView reading of 2026-12-02 covers absolute limit= exits only)
     // 1a. N = 1, pyramiding 2: long E1 + global strategy.exit(profit=100, loss=200)
     // + later buy-stop add E2; bar 2 touches 101.00 (k = 0 < N = 1).
     // Only N = 0 fills the profit leg on bar 2 at 101.00.
@@ -1348,7 +1348,7 @@ void test_d6_ignore_penetration_round_trip() {
         CHECK(near(main_n0.live_position_size(), 0.0));
         CHECK(near(fix_n1.live_position_size(), 1.0));
     }
-    // expectation corrected: TradingView applies the setting to the relative strategy.exit profit limit (TradingView reading, 2026-12-02)
+    // expectation corrected: at N = 1 the profit leg of E1 fills -> stays open, because the setting applies to the relative strategy.exit profit leg (derived: the TradingView reading of 2026-12-02 covers absolute limit= exits only)
     // 1b. N = 1, pyramiding 3: two open longs (E1 @ 100.00, E2 @ 100.50) + global
     // strategy.exit(profit=100, loss=200) creating per-entry legs + later buy-stop
     // add E3; bar 3 touches E1's profit leg 101.00 (k = 0 < N = 1).
