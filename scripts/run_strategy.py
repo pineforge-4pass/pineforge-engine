@@ -4356,8 +4356,11 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       when magnified. With native or auxiliary feeds, the chart must be daily
       or the only feed must be a same-symbol D or 1D request. Either request
       route also requires no running magnifier and no probe requests.
-      Other declared runs set ``security_range_start_na_warmup`` to 0 after
-      the origin. The probe's explicit value always wins.
+      Other declared runs set ``security_range_start_na_warmup`` to the origin
+      explicitly. In both cases a request for the chart's own symbol warms up
+      from the origin: its ta.ema is na for length - 1 requested bars, then
+      takes the simple average of the first length values. The probe's
+      explicit warm-up value always wins.
     * The probe's own metadata is applied after the origin, so its
       ``chart_ema_na_warmup`` (0 selects the first-value seed on purpose, the
       choice for a feed without the reference's earlier bars) and its
@@ -4378,12 +4381,12 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     declared: dict = {SERIES_ORIGIN_KEY: int(origin_ms)}
     probe_sets_security = SECURITY_RANGE_START_KEY in probe
     feed_starts_at_origin = bool(feed_ts) and feed_ts[0] == origin_ms
-    security_from_origin = (
+    engine_derives_warmup = (
         (chart_only or request_feed_uses_origin)
         and feed_starts_at_origin and not probe_sets_security
     )
-    if not probe_sets_security and not security_from_origin:
-        declared[SECURITY_RANGE_START_KEY] = 0
+    if not probe_sets_security and not engine_derives_warmup:
+        declared[SECURITY_RANGE_START_KEY] = int(origin_ms)
     declared.update(probe)
     detail = f"declared {_fmt_utc_ms(origin_ms)} = TV's first computed bar ({source})"
     if not feed_ts:
@@ -4406,10 +4409,11 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     if probe_sets_security:
         detail += ("; request.security warm-up as the probe sets it "
                    f"({SECURITY_RANGE_START_KEY}={probe[SECURITY_RANGE_START_KEY]})")
-    elif security_from_origin:
+    elif engine_derives_warmup:
         detail += "; request.security warm-up is the engine's own, from the declared origin"
     else:
-        detail += f"; request.security warm-up left off ({SECURITY_RANGE_START_KEY}=0)"
+        detail += ("; request.security warm-up declared at the same instant "
+                   f"({SECURITY_RANGE_START_KEY}={int(origin_ms)})")
     return SeriesOriginPlan(True, detail, declared)
 
 
