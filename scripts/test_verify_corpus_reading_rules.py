@@ -79,17 +79,20 @@ def history_bar(chart_minutes, input_clock, lower_clock, slots, points, *, minut
                 actual_points=points, bodies=points, available_from_ms=start, available_to_ms=end)
 
 
-def grade_history(bars, *, reference=None):
+def grade_history(bars, *, reference=None, coverage=True):
     meta = {"tv_trades_csv_tz": "utc", "parity_profile": "strict"}
     if reference is not None:
         meta["tv_history_tick_reference"] = reference
     tape = trade_tape(("2025-01-01 00:00", "2025-01-01 00:01", 1, "L", ""))
-    return analyze_strategy(probe({
+    files = {
         "strategy.pine": 'strategy("History", calc_on_every_history_tick = true)',
         "inputs.json": json.dumps(meta),
         "engine_history_tick_coverage.json": json.dumps({"reference": reference, "bars": bars}),
         "tv_trades.csv": tape, "engine_trades.csv": tape,
-    }))
+    }
+    if not coverage:
+        files.pop("engine_history_tick_coverage.json")
+    return analyze_strategy(probe(files))
 
 
 class ReadingRulesTests(unittest.TestCase):
@@ -141,6 +144,15 @@ class ReadingRulesTests(unittest.TestCase):
             with self.subTest(grid=grid):
                 result = grade_history(bars)
                 self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+
+    def test_history_without_reference_or_coverage_grades_by_base_rules(self):
+        result = grade_history(None, coverage=False)
+        self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+
+    def test_history_reference_without_coverage_is_not_compared(self):
+        result = grade_history(None, reference=[history_bar(1, "1m", "none", 0, 4)], coverage=False)
+        self.assertEqual(result.label, "NOT COMPARED")
+        self.assertIn("missing history coverage or reference", result.notes)
 
     def test_history_without_reference_rejects_unmeasured_grids(self):
         for grid in ((2, "10s", "10s", 6, 24), (1, "10s", "5s", 6, 24),
