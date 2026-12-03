@@ -519,12 +519,12 @@ void test_boundary_second_same_level_limit() {
 }
 
 void test_quantized_penetration_and_off_grid_level() {
-    // derived: keep the existing off-grid entry and sub-tick rounding results.
-    std::printf("BOUNDARY [TradingView not read]: off-grid levels kept as today; "
-                "sub-tick extremes follow the adapter's Pine half-tick rounding (D3)\n");
-    // Off-grid limit levels (not read; kept as today: touch fill at every N).
-    // Buy off-grid limit 2357.296 (quantized limit tick 2357.29): raw low
-    // 2357.286 prints 2357.29 (k = 0) -> fills at 2357.29 for N in {0, 1, 3}.
+    // expectation corrected: 1 -> 0 fills at settings 1 and 3, because neither extreme passes its rounded limit.
+    std::puts("measured on TradingView with owned scripts on 2026-12-03: rounded away from the market, then the setting applies as for an on-grid limit");
+    const auto no_fill = [](LimitPenetrationProbe& probe) {
+        return probe.last_run_status() == 0 && probe.trade_count() == 0
+            && near(probe.live_position_size(), 0.0);
+    };
     {
         const std::vector<Bar> buy_bars = {
             away_bar(0, 2359.00),
@@ -535,15 +535,15 @@ void test_quantized_penetration_and_off_grid_level() {
         for (int n_ticks : {0, 1, 3}) {
             LimitPenetrationProbe host(n_ticks, true, 2357.296, kNaN, 2);
             host.run(buy_bars.data(), static_cast<int>(buy_bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
+            CHECK(n_ticks == 0 ? host.trade_count() == 1 : no_fill(host));
+            if (n_ticks == 0 && host.trade_count() == 1) {
                 CHECK(host.get_trade(0).entry_bar_index == 1);
                 CHECK(near(host.get_trade(0).entry_price, 2357.29));
             }
         }
     }
     // Sell off-grid limit 2393.254 (quantized limit tick 2393.26): raw high
-    // 2393.256 prints 2393.26 (k = 0) -> fills at 2393.26 for N in {0, 1, 3}.
+    // 2393.256 prints the rounded sell limit, so only setting 0 fills.
     {
         const std::vector<Bar> sell_bars = {
             away_bar(0, 2391.25),
@@ -554,8 +554,8 @@ void test_quantized_penetration_and_off_grid_level() {
         for (int n_ticks : {0, 1, 3}) {
             LimitPenetrationProbe host(n_ticks, false, 2393.254, kNaN, 2);
             host.run(sell_bars.data(), static_cast<int>(sell_bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
+            CHECK(n_ticks == 0 ? host.trade_count() == 1 : no_fill(host));
+            if (n_ticks == 0 && host.trade_count() == 1) {
                 CHECK(host.get_trade(0).entry_bar_index == 1);
                 CHECK(near(host.get_trade(0).entry_price, 2393.26));
             }
@@ -1587,25 +1587,25 @@ void test_d7_off_grid_entry_limit_warns_once_per_run() {
     const std::string expected =
         "pineforge: warning: backtest_fill_limits_assumption=1 ignored for "
         "off-grid strategy.entry limit (using touch fill)";
-    // Run 1 with two off-grid entry limits at N = 1: emits warning exactly once.
+    // expectation corrected: 1 -> 0 warnings, 2 -> 1 trades, because only the first rounded limit is passed by a tick.
     {
         TwoOffGridEntryLimitsProbe host(1);
         const std::string err = capture_stderr([&] {
             host.run(bars.data(), static_cast<int>(bars.size()));
         });
         CHECK(host.last_run_status() == 0);
-        CHECK(host.trade_count() == 2);
-        CHECK(count_occurrences(err, expected) == 1u);
+        CHECK(host.trade_count() == 1);
+        CHECK(count_occurrences(err, expected) == 0u);
     }
-    // Run 2 on a fresh host: mask resets per run, so warning is emitted once again.
+    // A fresh run of the same two orders also emits no warning.
     {
         TwoOffGridEntryLimitsProbe host(1);
         const std::string err = capture_stderr([&] {
             host.run(bars.data(), static_cast<int>(bars.size()));
         });
         CHECK(host.last_run_status() == 0);
-        CHECK(host.trade_count() == 2);
-        CHECK(count_occurrences(err, expected) == 1u);
+        CHECK(host.trade_count() == 1);
+        CHECK(count_occurrences(err, expected) == 0u);
     }
     // Control at N = 0: no off-grid penetration warning.
     {
