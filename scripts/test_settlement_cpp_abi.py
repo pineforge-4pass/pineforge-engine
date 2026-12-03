@@ -177,6 +177,72 @@ class SettlementAbi(unittest.TestCase):
                     checker.verify(include)
 
 
+class OrderRebuildComparison(unittest.TestCase):
+    @staticmethod
+    def row(name, *words):
+        return (name + "".join(f" {word:016x}" for word in words) + "\n").encode("ascii")
+
+    def test_same_identity_accepts_identical_bytes(self):
+        raw = self.row("entry", 8, 2, 20, 21)
+        self.assertEqual(checker.compare_order_transcripts(raw, raw, "alpha", "alpha"),
+                         "order rebuild: full compare (identity alpha)")
+
+    def test_same_identity_refuses_one_changed_word(self):
+        before = self.row("entry", 8, 2, 20, 21)
+        rebuilt = self.row("entry", 8, 2, 20, 22)
+        with self.assertRaisesRegex(PairingError, "rebuilt module changed trade/report bytes"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "alpha")
+
+    def test_new_identity_accepts_all_hash_words_changing(self):
+        before = self.row("entry", 3, 2, 20, 21) + self.row("exit", 8, 1, 22)
+        rebuilt = self.row("entry", 3, 2, 30, 31) + self.row("exit", 8, 1, 32)
+        self.assertEqual(checker.compare_order_transcripts(before, rebuilt, "alpha", "beta"),
+                         "order rebuild: identity alpha -> beta: 2 lines, non-hash words equal, "
+                         "broker-state hash words differ on every line that carries them (2 of 2)")
+
+    def test_new_identity_refuses_one_equal_hash_word(self):
+        before = self.row("entry", 8, 1, 20) + self.row("exit", 8, 2, 21, 22)
+        rebuilt = self.row("entry", 8, 1, 30) + self.row("exit", 8, 2, 31, 22)
+        with self.assertRaisesRegex(PairingError, "line 2: .*hash word .*equal"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_refuses_changed_non_hash_word(self):
+        before = self.row("entry", 8, 2, 20, 21)
+        rebuilt = self.row("entry", 9, 2, 30, 31)
+        with self.assertRaisesRegex(PairingError, "line 1: .*non-hash word"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_refuses_changed_hash_length(self):
+        before = self.row("entry", 8, 2, 20, 21)
+        rebuilt = self.row("entry", 8, 1, 30, 31)
+        with self.assertRaisesRegex(PairingError, "line 1: .*hash length"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_refuses_different_word_counts(self):
+        before = self.row("entry", 8, 2, 20, 21)
+        rebuilt = self.row("entry", 8, 2, 30)
+        with self.assertRaisesRegex(PairingError, "line 1: .*word count"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_accepts_identical_line_without_hash_suffix(self):
+        before = self.row("entry", 3, 2, 20, 21) + self.row("total", 9, 9)
+        rebuilt = self.row("entry", 3, 2, 30, 31) + self.row("total", 9, 9)
+        self.assertEqual(checker.compare_order_transcripts(before, rebuilt, "alpha", "beta"),
+                         "order rebuild: identity alpha -> beta: 2 lines, non-hash words equal, "
+                         "broker-state hash words differ on every line that carries them (1 of 2)")
+
+    def test_new_identity_refuses_changed_line_without_hash_suffix(self):
+        before = self.row("entry", 3, 2, 20, 21) + self.row("total", 9, 9)
+        rebuilt = self.row("entry", 3, 2, 30, 31) + self.row("total", 9, 8)
+        with self.assertRaisesRegex(PairingError, "line 2: .*line differs"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_refuses_no_hash_bearing_line(self):
+        raw = self.row("total", 9, 9)
+        with self.assertRaisesRegex(PairingError, "no line carries a broker-state hash suffix"):
+            checker.compare_order_transcripts(raw, raw, "alpha", "beta")
+
+
 if __name__ == "__main__":
     absent = [path for path in PRIVATE_FIXTURE_MANIFESTS if not path.exists()]
     if absent:

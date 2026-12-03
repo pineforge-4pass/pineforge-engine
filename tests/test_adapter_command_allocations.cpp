@@ -377,22 +377,22 @@ constexpr Script kScripts[] = {Script::ExitReissue, Script::FarReissue, Script::
 //   0xd0c732e26c7a4a4cull -> 0x92172da841a5fae9ull
 //   15752008919799624616ull -> 15945433941664789223ull
 const Pin kPins[] = {
-    {Script::ExitReissue, false, false, 0x760acbebf90d674aull, 60ull, 31691631327321696ull, 0x584fc4b9ebbba609ull, 4},
-    {Script::ExitReissue, false, true, 0x52876327e34fb166ull, 60ull, 10700804183453295446ull, 0x584fc4b9ebbba609ull, 4},
-    {Script::ExitReissue, true, false, 0xe4e9a9ef9394c768ull, 60ull, 12837865227937817983ull, 0x41e6c3b1e0481c20ull, 4},
-    {Script::ExitReissue, true, true, 0x648085764ee8edd7ull, 60ull, 14489021314852831035ull, 0x41e6c3b1e0481c20ull, 4},
-    {Script::FarReissue, false, false, 0xeb152d90ef00442eull, 60ull, 6017190380868104370ull, 0x7aac154ea6a8629aull, 4},
-    {Script::FarReissue, false, true, 0x3a6299bce1f1d95dull, 60ull, 11051028164257245572ull, 0x7aac154ea6a8629aull, 4},
-    {Script::FarReissue, true, false, 0x87ab82de7ebbb999ull, 60ull, 12352954314137117350ull, 0xfdb435b76f2571b6ull, 4},
-    {Script::FarReissue, true, true, 0x8e04d29e436622bcull, 60ull, 7639965708747233022ull, 0xfdb435b76f2571b6ull, 4},
-    {Script::EntryReissue, false, false, 0x753cc326b650f882ull, 60ull, 285760969414701637ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, false, true, 0x0bbb489d1170996aull, 60ull, 1781398198637380381ull, 0xdc986aa5f5cc536aull, 29},
-    {Script::EntryReissue, true, false, 0x7f0a8be13444c04eull, 60ull, 5378755120729931281ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, true, true, 0x73398a7466d30022ull, 60ull, 7442497784977172288ull, 0xdc986aa5f5cc536aull, 29},
-    {Script::TrailReissue, false, false, 0x9af1bd16cea45497ull, 60ull, 734261575307847371ull, 0xd64b560956c46b33ull, 3},
-    {Script::TrailReissue, false, true, 0x0d7f23be4f54bd91ull, 60ull, 10270226888033878741ull, 0x5241bc8c55a4a4a3ull, 3},
-    {Script::TrailReissue, true, false, 0x72e6b2efe2868bafull, 60ull, 9194136997048738318ull, 0xcdcafa54f49f508aull, 3},
-    {Script::TrailReissue, true, true, 0x92172da841a5fae9ull, 60ull, 15945433941664789223ull, 0x45d4c2aceeb466faull, 3},
+    {Script::ExitReissue, false, false, 0x760490de179786e9ull, 60ull, 10214355304578124276ull, 0x584fc4b9ebbba609ull, 4},
+    {Script::ExitReissue, false, true, 0x4b1361161e20804cull, 60ull, 36932173203113042ull, 0x584fc4b9ebbba609ull, 4},
+    {Script::ExitReissue, true, false, 0x59bc90c3f1ad5388ull, 60ull, 955349582146908835ull, 0x41e6c3b1e0481c20ull, 4},
+    {Script::ExitReissue, true, true, 0x1647b82ea1737ba9ull, 60ull, 4642036128724584055ull, 0x41e6c3b1e0481c20ull, 4},
+    {Script::FarReissue, false, false, 0xd9daa76ce0c37e45ull, 60ull, 12216595228716780070ull, 0x7aac154ea6a8629aull, 4},
+    {Script::FarReissue, false, true, 0xa96f8b9a6e5fb01aull, 60ull, 18083056660629334968ull, 0x7aac154ea6a8629aull, 4},
+    {Script::FarReissue, true, false, 0x823434e00f0d4663ull, 60ull, 13990067108399407074ull, 0xfdb435b76f2571b6ull, 4},
+    {Script::FarReissue, true, true, 0x8c3c1178ffb8d50cull, 60ull, 9345604065935025866ull, 0xfdb435b76f2571b6ull, 4},
+    {Script::EntryReissue, false, false, 0x930660f396ba8627ull, 60ull, 1497683166360784353ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::EntryReissue, false, true, 0x43f822eaabc4250eull, 60ull, 16155217861399162561ull, 0xdc986aa5f5cc536aull, 29},
+    {Script::EntryReissue, true, false, 0x594a1526caad851aull, 60ull, 8410355314949649749ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::EntryReissue, true, true, 0x83cf1f029110487aull, 60ull, 17078348732981974932ull, 0xdc986aa5f5cc536aull, 29},
+    {Script::TrailReissue, false, false, 0xefaaed23dcea5117ull, 60ull, 13593080289984138039ull, 0xd64b560956c46b33ull, 3},
+    {Script::TrailReissue, false, true, 0x1869fd432b6d35c4ull, 60ull, 1734083964973109737ull, 0x5241bc8c55a4a4a3ull, 3},
+    {Script::TrailReissue, true, false, 0x6957fa890fb358caull, 60ull, 5920951860984814634ull, 0xcdcafa54f49f508aull, 3},
+    {Script::TrailReissue, true, true, 0xc98f065fa3daafecull, 60ull, 12689221071569089283ull, 0x45d4c2aceeb466faull, 3},
 };
 
 void the_scripts_produce_the_values_pinned_before_the_lane() {

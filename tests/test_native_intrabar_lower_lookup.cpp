@@ -426,13 +426,18 @@ struct Pinned {
 //   19126489985415469ull -> 11026420420329913868ull
 //   11214347720918037394ull -> 10331922125992720379ull
 //   1957262624383604956ull -> 4486098428384108224ull
+// expectation corrected (#1223): the continuation and broker-state hash of every run moved once more,
+// because the consumer identity stepped to native-consumer/v10; trades, trade digests and driver points did not move:
+//   k24-lower-tiling: continuation 13919656791735621389ull -> 2399848383813782298ull, broker 141878967005553741ull -> 15498009011447845932ull
+//   k24-lower-ragged: continuation 402609933629186166ull -> 15693711423535157205ull, broker 16362418212088187476ull -> 17541304345566228547ull
+//   k24-lower-raw: continuation 3468495986851218144ull -> 3452767166169586140ull, broker 6617510645695267944ull -> 15034104179332359922ull
 const Pinned kPinned[] = {
     {Feed::Tiling, false, "k24-lower-tiling",
-     {39, 0xd2ac6e3a775d5206ull, 4800ull, 13919656791735621389ull, 141878967005553741ull}},
+     {39, 0xd2ac6e3a775d5206ull, 4800ull, 2399848383813782298ull, 15498009011447845932ull}},
     {Feed::Ragged, false, "k24-lower-ragged",
-     {39, 0xd1675820a42f7e8cull, 2520ull, 402609933629186166ull, 16362418212088187476ull}},
+     {39, 0xd1675820a42f7e8cull, 2520ull, 15693711423535157205ull, 17541304345566228547ull}},
     {Feed::Tiling, true, "k24-lower-raw",
-     {39, 0xd1675820a42f7e8cull, 960ull, 3468495986851218144ull, 6617510645695267944ull}},
+     {39, 0xd1675820a42f7e8cull, 960ull, 3452767166169586140ull, 15034104179332359922ull}},
 };
 
 void the_selected_sub_bars_feed_the_same_run() {

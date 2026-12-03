@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import re
 import sys
 from collections import Counter
@@ -1222,6 +1223,199 @@ def percentile(xs: list[float], p: float) -> float:
     return s[f] * (c - k) + s[c] * (k - f)
 
 
+# Grids measured on TradingView with owned scripts. Map (slots, points) to
+# (chart milliseconds, lower seconds, required input seconds) for magnified bars.
+_HISTORY_TICK_GRIDS = {
+    (0, 4): None,
+    (6, 24): (60_000, 10, 10),
+    (7, 29): (900_000, 120, 60),
+    (8, 33): (900_000, 120, 60),
+}
+
+
+def _declares_history_ticks(source):
+    with source.open(encoding="utf-8") as stream:
+        content = stream.read()
+    if "calc_on_every_history_tick" not in content:
+        return False
+    clean = _PINE_NON_CODE_PATTERN.sub(" ", content)
+    for decl in re.finditer(r"(?m)^\s*strategy\s*\(", clean):
+        depth = 1
+        for end in range(decl.end(), len(clean)):
+            depth += (clean[end] == "(") - (clean[end] == ")")
+            if not depth:
+                if re.search(r"\bcalc_on_every_history_tick\s*=\s*true\b", clean[decl.end():end]):
+                    return True
+                break
+    return False
+
+
+def _history_tick_verdict(strategy_dir, meta):
+    """Check the run's own input and execution record before reading either CSV."""
+    has_reference = "tv_history_tick_reference" in meta
+    reference = meta.get("tv_history_tick_reference")
+    declared = False
+    if not has_reference:
+        source = strategy_dir / "strategy.pine"
+        if source.is_file():
+            declared = _declares_history_ticks(source)
+            if not declared:
+                return None
+    path = strategy_dir / "engine_history_tick_coverage.json"
+    has_report = path.exists()
+    # No reference and no run record: the coverage rule does not apply, so base grading proceeds.
+    if not has_reference and not has_report:
+        return None
+    try:
+        if has_report:
+            with path.open(encoding="utf-8") as stream:
+                document = json.load(stream)
+        else:
+            document = {}
+    except (ValueError, OSError) as error:
+        return "NOT COMPARED", f"invalid engine history coverage: required=chart rows; actual={error}"
+    if not isinstance(document, dict):
+        return "NOT COMPARED", f"malformed history coverage; required=run document; actual={document!r}"
+    actual = document.get("bars")
+    if has_report and document.get("reference") != reference:
+        return ("NOT COMPARED", f"reference changed since run; required={reference!r}; "
+                f"actual={document.get('reference')!r}")
+    if actual is None and not declared and not has_reference and not document.get("reason"):
+        return None  # no request for history ticks and no run evidence
+
+    def length(value):
+        return len(value) if isinstance(value, list) else "unavailable"
+    def clock_seconds(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,9}[sm]", value):
+            return 0
+        return int(value[:-1]) * (60 if value[-1] == "m" else 1)
+
+    def field(row, name):
+        value = row.get(name)
+        return value if value is not None else "unavailable"
+
+    def summary(ref, run):
+        bodies = field(run, "bodies") if run.get("bodies") is not None else "not run"
+        return (f"required_input_clock={field(ref, 'required_input_clock')}; "
+                f"actual_input_clock={field(run, 'actual_input_clock')}; "
+                f"lower_slots={field(run, 'actual_slots')}/{field(ref, 'required_slots')}; "
+                f"required_points={field(ref, 'required_points')}; actual_points={field(run, 'actual_points')} "
+                f"({field(run, 'path_kind')}); bodies={bodies}")
+
+    def labels(rows):
+        return [row.get("chart_open_ms") if isinstance(row, dict) else None for row in rows]
+
+    if ((has_reference and (not isinstance(reference, list) or not reference))
+            or not isinstance(actual, list) or not actual):
+        reason = "missing history coverage or reference" if has_reference else "missing history coverage"
+        required_rows = length(reference) if has_reference else "at least 1"
+        notes = [f"{document.get('reason') or reason}; "
+                 f"required_rows={required_rows}; actual_rows={length(actual)}"]
+        if isinstance(actual, list):
+            for row in actual:
+                if isinstance(row, dict):
+                    notes.append(f"bar={field(row, 'chart_open_ms')} NOT COMPARED: "
+                                 f"{row.get('reason') or 'reference unavailable'}; {summary({}, row)}")
+        return "NOT COMPARED", "\n".join(notes)
+
+    actual_labels = labels(actual)
+    expected_labels = labels(reference) if has_reference else None
+    if (any(type(x) is not int for x in actual_labels)
+            or any(a >= b for a, b in zip(actual_labels, actual_labels[1:]))
+            or (has_reference and (expected_labels != actual_labels
+                                   or any(type(x) is not int for x in expected_labels)))):
+        expected = expected_labels if has_reference else "strictly increasing integer chart opens"
+        notes = [f"chart alignment; required={expected}; actual={actual_labels}"]
+        for row in actual:
+            if isinstance(row, dict) and row.get("reason"):
+                notes.append(f"bar={row.get('chart_open_ms')} NOT COMPARED: {row['reason']}; "
+                             + summary({} if has_reference else row, row))
+        return "NOT COMPARED", "\n".join(notes)
+
+    def valid_count(x):
+        return type(x) is int and x >= 0
+
+    def price(x):
+        return ((type(x) is float and isfinite(x))
+                or (type(x) is int and abs(x) <= sys.float_info.max))
+
+    notes = []
+    failed = False
+    for index, run in enumerate(actual):
+        required = reference[index] if has_reference else run
+        label = f"bar={run['chart_open_ms']}"
+        info = summary(required, run)
+        wanted = required.get("required_points")
+        slots = required.get("required_slots")
+        need_clock = clock_seconds(required.get("required_input_clock"))
+        got_clock = clock_seconds(run.get("actual_input_clock"))
+        reason = run.get("reason") or document.get("reason")
+        if not reason and (type(required.get("chart_end_ms")) is not int
+                           or required["chart_end_ms"] <= required["chart_open_ms"]
+                           or not all(isinstance(required.get(k), str) and required[k]
+                                      for k in ("session", "timezone"))):
+            reason = (f"invalid reference interval; required={required}; actual={run}" if has_reference
+                      else f"invalid chart interval; required=end after open, session and timezone; actual={run}")
+        if not reason and has_reference:
+            for key in ("chart_end_ms", "session", "timezone", "required_input_clock",
+                        "required_slots", "required_points"):
+                if required.get(key) is None or required[key] != run.get(key):
+                    reason = f"{key} required={field(required, key)} actual={field(run, key)}"
+                    break
+        shape = (slots, wanted)
+        if not reason and (not valid_count(slots) or not valid_count(wanted) or shape not in _HISTORY_TICK_GRIDS):
+            reason = "unmeasured input shape"
+        if not reason and not has_reference and slots:
+            grid = (run["chart_end_ms"] - run["chart_open_ms"],
+                    clock_seconds(run.get("lower_clock")) or "unavailable", need_clock or "unavailable")
+            if grid != _HISTORY_TICK_GRIDS[shape]:
+                reason = (f"unmeasured input shape (chart ms, lower s, input s); "
+                          f"required={_HISTORY_TICK_GRIDS[shape]}; actual={grid}")
+        if not reason and (not need_clock or not got_clock or need_clock % got_clock
+                           or not valid_count(run.get("actual_slots")) or run["actual_slots"] != slots
+                           or not valid_count(run.get("actual_points")) or run["actual_points"] != wanted
+                           or run.get("path_kind") != ("retained lower" if slots else "chart OHLC only")):
+            reason = "input coverage differs"
+        if not reason and (type(run.get("available_from_ms")) is not int
+                           or type(run.get("available_to_ms")) is not int
+                           or run["available_from_ms"] > required["chart_open_ms"]
+                           or run["available_to_ms"] < required["chart_end_ms"]):
+            reason = (f"required_interval=[{required['chart_open_ms']},{required['chart_end_ms']}); "
+                      f"available_interval=[{field(run, 'available_from_ms')},{field(run, 'available_to_ms')})")
+        missing = ""
+        if run.get("missing_from_ms") is not None or run.get("missing_to_ms") is not None:
+            missing = f"; missing_interval=[{field(run, 'missing_from_ms')},{field(run, 'missing_to_ms')})"
+        if reason or missing or run.get("bodies") is None:
+            notes.append(f"{label} NOT COMPARED: {reason or 'incomplete history execution'}; {info}{missing}")
+            continue
+        if not valid_count(run.get("bodies")) or run["bodies"] != wanted:
+            if has_reference:
+                failed = True
+                notes.append(f"{label} FAIL: execution count; {info}; point prices NOT COMPARED")
+            else:
+                notes.append(f"{label} NOT COMPARED: execution count; {info}")
+            continue
+        if not has_reference or "quotes" not in required:
+            continue
+        quotes, observed = required["quotes"], run.get("observations")
+        if (not isinstance(quotes, list) or not isinstance(observed, list)
+                or len(quotes) != wanted or len(observed) != wanted):
+            notes.append(f"{label} NOT COMPARED: ordered quotes; required={length(quotes)}; "
+                         f"actual={length(observed)}; {info}")
+            continue
+        if (not all(price(q) for q in quotes)
+                or not all(isinstance(p, list) and len(p) == 2 and type(p[0]) is int
+                           and p[0] > 0 and price(p[1]) for p in observed)
+                or any(a[0] >= b[0] for a, b in zip(observed, observed[1:]))):
+            notes.append(f"{label} NOT COMPARED: invalid ordered observations; required={quotes}; actual={observed}")
+            continue
+        for i, (q, (_, value)) in enumerate(zip(quotes, observed), 1):
+            if q != value:
+                failed = True
+                notes.append(f"{label} execution={i} FAIL: required_quote={q}; actual_quote={value}")
+    return (("FAIL" if failed else "NOT COMPARED"), "\n".join(notes)) if notes else None
+
+
 def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     """Analyze one strategy using the canonical parity rubric.
 
@@ -1234,6 +1428,11 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     meta = load_strategy_metadata(strategy_dir)
     tv_path = strategy_dir / str(meta.get("tv_trades_csv", "tv_trades.csv"))
     eng_path = strategy_dir / "engine_trades.csv"
+    history = _history_tick_verdict(strategy_dir, meta)
+    if history:
+        return VerificationResult(strategy_dir=strategy_dir, rel=rel, label=history[0], notes=history[1],
+                                  tv_path=tv_path, eng_path=eng_path, tv_exists=tv_path.exists(),
+                                  eng_exists=eng_path.exists())
     if not tv_path.exists() or not eng_path.exists():
         return VerificationResult(
             strategy_dir=strategy_dir,
@@ -1679,6 +1878,9 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
 
 
 def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> None:
+    if result.label in {"NOT COMPARED", "FAIL"}:
+        print(f"{result.rel} {result.label}: {result.notes}")
+        return
     if result.label == "missing":
         print(
             f"{result.rel}\n"
@@ -1759,6 +1961,8 @@ def verify_one(strategy_dir: Path, *, verbose: bool = True, show_diffs: int = 0)
     result = analyze_strategy(strategy_dir)
     if verbose:
         _print_verification(result, show_diffs=show_diffs)
+    elif result.label in {"NOT COMPARED", "FAIL"}:
+        print(f"{result.rel} {result.label}: {result.notes}")
     return result.label
 
 

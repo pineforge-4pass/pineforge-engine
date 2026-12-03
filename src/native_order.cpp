@@ -4549,9 +4549,8 @@ bool WorkingRequestCore::trigger_permits_driver(const Trigger& trigger,
             if (market) return existing_matching_bit;
             return true;
         case DriverEligibilityClass::ConfirmedOpen:
-            return market ? existing_matching_bit : true;
         case DriverEligibilityClass::ConfirmedExcursion:
-            return !market;
+            return !market || existing_matching_bit;
         case DriverEligibilityClass::ConfirmedAfterCalculationClose:
             return market ? existing_matching_bit : false;
         case DriverEligibilityClass::CurrentExecution:

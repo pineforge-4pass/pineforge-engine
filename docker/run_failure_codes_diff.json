@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "cfcbb696d9512a205bb35e8d0c3116865fc41f027c9a2ae3b33d999dc8f92129"
+    "catalogSha256": "caa53a7815c4e1783cf718bdb780c39d2f59eeee397e62db6cd74ea02c6bd3db"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -16,7 +16,188 @@
   },
   "metadataChanges": [],
   "added": [],
-  "changed": [],
+  "changed": [
+    {
+      "code": "request_unsupported",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.reason.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "lower_tf_lookahead_or_gaps",
+            "nested_heikinashi_request"
+          ],
+          "after": [
+            "lower_tf_lookahead_or_gaps",
+            "nested_heikinashi_request",
+            "unknown_security_id"
+          ]
+        },
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "request.security lower TF emulation only supports lookahead=barmerge.lookahead_off and gaps=barmerge.gaps_off",
+            "request.security: a Heikin-Ashi request inside another request's expression reads that request's Heikin-Ashi bars, which PineForge does not build"
+          ],
+          "after": [
+            "request.security lower TF emulation only supports lookahead=barmerge.lookahead_off and gaps=barmerge.gaps_off",
+            "request.security: a Heikin-Ashi request inside another request's expression reads that request's Heikin-Ashi bars, which PineForge does not build",
+            "request.security: unknown evaluator id"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "run_mode_unsupported",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.chart_interval",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "timeframe",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.feature.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "stream_native_security_feed",
+            "stream_symbol_feeds",
+            "stream_calc_on_order_fills",
+            "stream_probe_overrides",
+            "stream_account_currency_fx",
+            "stream_instrument_feeds",
+            "stream_monthly_input",
+            "stream_fx_curve_input",
+            "fx_series_calc_on_order_fills",
+            "fx_series_bar_magnifier",
+            "stream_report_sink"
+          ],
+          "after": [
+            "stream_native_security_feed",
+            "stream_symbol_feeds",
+            "stream_calc_on_order_fills",
+            "stream_probe_overrides",
+            "stream_account_currency_fx",
+            "stream_instrument_feeds",
+            "stream_monthly_input",
+            "stream_fx_curve_input",
+            "fx_series_calc_on_order_fills",
+            "fx_series_bar_magnifier",
+            "stream_report_sink",
+            "calc_on_every_history_tick"
+          ]
+        },
+        {
+          "path": "args.history_tick_coverage",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
+        }
+      ]
+    },
+    {
+      "code": "run_options_rejected",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.chart_interval",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "timeframe",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.chart_open_ms",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "integer",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.history_tick_coverage",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.lower_clock",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
+        },
+        {
+          "path": "args.option.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "input_timeframe",
+            "script_timeframe",
+            "timeframes",
+            "intrabar_timeframe",
+            "intrabar_samples",
+            "intrabar_distribution",
+            "intrabar_volume_samples",
+            "intrabar_sample_eligibility",
+            "intrabar_path",
+            "magnifier",
+            "path_order"
+          ],
+          "after": [
+            "input_timeframe",
+            "script_timeframe",
+            "timeframes",
+            "intrabar_timeframe",
+            "intrabar_samples",
+            "intrabar_distribution",
+            "intrabar_volume_samples",
+            "intrabar_sample_eligibility",
+            "intrabar_path",
+            "magnifier",
+            "path_order",
+            "calc_on_every_history_tick"
+          ]
+        },
+        {
+          "path": "args.phase",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
+        }
+      ]
+    }
+  ],
   "removed": [],
   "deprecated": []
 }

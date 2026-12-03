@@ -617,6 +617,10 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         }
     }
 
+    if (args.is_stream && config_.calc_on_every_history_tick)
+        throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
+            {{"feature", "calc_on_every_history_tick"}},
+            "close-only stream cannot honour compiled declaration: calc_on_every_history_tick");
     if (args.is_stream && config_.calc_on_order_fills) {
         throw coded<std::runtime_error>(
             RunFailureCode::run_mode_unsupported, {{"feature", "stream_calc_on_order_fills"}},
@@ -636,11 +640,13 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         && currency_code_valid(syminfo_.currency)
         && detail::compiled_account_uses_quote(*this, syminfo_.currency);
     const StagedConfiguration staged = staged_configuration();
-    if (!staged.account_fx_effective_from_ms.empty() && effective.calc_on_order_fills)
+    if (!effective.calc_on_every_history_tick && !staged.account_fx_effective_from_ms.empty()
+        && effective.calc_on_order_fills)
         throw coded<std::logic_error>(
             RunFailureCode::run_mode_unsupported, {{"feature", "fx_series_calc_on_order_fills"}},
             "timestamped account-currency FX does not support calc_on_order_fills");
-    if (!staged.account_fx_effective_from_ms.empty() && args.bar_magnifier)
+    if (!effective.calc_on_every_history_tick && !staged.account_fx_effective_from_ms.empty()
+        && args.bar_magnifier)
         throw coded<std::logic_error>(
             RunFailureCode::run_mode_unsupported, {{"feature", "fx_series_bar_magnifier"}},
             "timestamped account-currency FX is not supported with bar magnifier");
@@ -990,6 +996,13 @@ void source::PineStrategyHost::on_native_bar(
     if (context.is_terminal_sub_bar
         && context.coordinate.interval_index == source_last_bar_index_) {
         scheduler_record_range_end(bar);
+        if (config_.calc_on_every_history_tick) {
+            // One structured run diagnostic, after the terminal observation.
+            // The same rows travel in the coded arguments on an admission refusal.
+            detail::run_consumer(*this).record_live_run_warning(
+                0, "history_tick_coverage", "{\"rows\":" +
+                history_tick_coverage_json(adapter_.history_tick_coverage()) + "}");
+        }
     }
     const bool recording = broker_state_hash_recording_ && !broker_state_hashes_.empty();
     const bool last_batch = context.is_terminal_sub_bar
@@ -1202,9 +1215,14 @@ void source::PineStrategyHost::on_native_recalculate(
         const Bar& bar, const NativeDecisionContext& context,
         NativeCalculationReason reason,
         const native_order::ExecutionAppliedEvent* cause) {
+    if (reason == NativeCalculationReason::Tick && config_.calc_on_every_history_tick) {
+        if (source_prepare_failed_) return;
+        const auto body_caller = request_body_caller(context);
+        PineRequestCallerScope scope(*this, body_caller, body_caller);
+        scheduler_.history_tick(context, *this);
+        return;
+    }
     if (reason != NativeCalculationReason::OrderFill) {
-        // BarClose is the script bar's own calculation; Tick and SubBar are
-        // cadences the Pine spec never selects.
         on_native_bar(bar, context);
         return;
     }
@@ -1868,7 +1886,7 @@ source::PineStrategyHost::source_pending_view() const {
         // same-bar close accumulator until the callback returns; the legacy
         // pending_orders_ observer therefore sees the two entry commands but
         // not that staged close during the source body.
-        if (config_.process_orders_on_close
+        if (adapter_.process_orders_on_close()
             && command.snapshot.family == PineOrderFamily::Close
             && !command.snapshot.birth.at_terminal_fill()) {
             continue;
@@ -1888,7 +1906,7 @@ source::PineStrategyHost::source_pending_view() const {
     for (const auto& handle : adapter_.live_handles_) {
         const auto found = adapter_.placement_.find(handle.incarnation);
         if (found == adapter_.placement_.end()) continue;
-        if (config_.process_orders_on_close
+        if (adapter_.process_orders_on_close()
             && found->second.family == PineOrderFamily::Close
             && found->second.projection_created_bar == source_bar_index_
             && !found->second.birth.at_terminal_fill()) {
@@ -2614,11 +2632,19 @@ std::uint64_t source::PineStrategyHost::runtime_security_frontier() const {
     return service.frontier_before(chart_time_close());
 }
 
+namespace source {
+int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
+        const std::string& requested_tf, int64_t first_chart_ms, int64_t declared_ms);
+}
+
 void source::PineRuntimeSecurityCursor::feed(
         const RuntimeContextEvent& event, const Delivery& deliver,
         const std::function<void()>& begin_chart) {
     PineStrategyHost* const owner = request_owner_
         && request_owner_->request_cursor_is_current(*this) ? request_owner_ : nullptr;
+    const auto range_warmup = [&] {
+        return owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe;
+    };
     // The enclosing body may change while the cursor survives. In particular,
     // nested requested slots and COOF re-entry are not construction metadata.
     const auto parent = owner ? owner->request_runtime_parent(*this)
@@ -2678,8 +2704,7 @@ void source::PineRuntimeSecurityCursor::feed(
         try {
             PineRequestDeliveryScope delivery_scope(*owner, *this, facts, bar.timestamp);
             internal::AmbientEmaSeedingScope warmup(
-                NativeExecutionConsumer::bound(*owner).pump_ambient(),
-                owner->security_range_start_na_warmup_);
+                NativeExecutionConsumer::bound(*owner).pump_ambient(), range_warmup());
             deliver(bar, complete);
         } catch (...) {
             selected_request_available = previous_selected;
@@ -2696,8 +2721,11 @@ void source::PineRuntimeSecurityCursor::feed(
     }
     prior_input = event.bar.timestamp;
     if (no_loaded_bars) return;
-    if (owner && owner->security_range_start_na_warmup_ &&
-        aggregator.bucket_open_ms(event.bar.timestamp) < owner->security_range_start_ms_) return;
+    if (range_warmup()) {
+        const int64_t start = requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
+            timeframe, owner->security_first_chart_bar_ms_, owner->security_range_start_ms_);
+        if (aggregator.bucket_open_ms(event.bar.timestamp) < start) return;
+    }
     if (subdivision) {
         for (const auto& sub_bar : runtime_subdivide(event.bar, *subdivision)) {
             slot_new = true;
@@ -3762,6 +3790,8 @@ void source::PineStrategyHost::update_extended_session_day(const NativeDecisionC
 void source::PineStrategyHost::scheduler_publish_source_bar(
         const Bar& bar, bool, bool advance_source_index) {
     current_bar_ = bar;
+    const bool chart_commit = config_.calc_on_every_history_tick
+        ? scheduler_.is_last_tick() : advance_source_index;
     const bool temporary_index = !advance_source_index
         && (!scheduler_.current_script_bar()
             || scheduler_.current_script_bar()->timestamp != bar.timestamp);
@@ -3811,7 +3841,8 @@ void source::PineStrategyHost::scheduler_publish_source_bar(
     // boundary. Keep the last exit-time block AND its predecessor: sorting
     // and global-child re-cutting both inspect that predecessor.
     auto& consumer = detail::run_consumer(*this);
-    if (consumer.streams_closed_rows(*this) && consumer.begin_closed_row_seal(bar.timestamp)) {
+    if ((!config_.calc_on_every_history_tick || chart_commit)
+        && consumer.streams_closed_rows(*this) && consumer.begin_closed_row_seal(bar.timestamp)) {
         const std::size_t base = trades_.base();
         auto prefix = consumer.closed_trade_prefix();
         if (prefix.base != base)
@@ -3886,7 +3917,7 @@ void source::PineStrategyHost::scheduler_publish_source_bar(
         barstate_islast_ = previous_barstate_islast;
     }
     finish_adapter_evaluation();
-    if (advance_source_index) {
+    if (chart_commit) {
         scheduler_mark_report_point(bar.timestamp);
         prev_bar_timestamp_ = bar.timestamp;
     }
@@ -4596,7 +4627,7 @@ void source::PineStrategyHost::finish_applied_admission(
         const native_order::ExecutionAppliedEvent& event,
         const NativeDecisionContext& context) {
     const bool recalculation_due = scheduler_.coof_recalculation_due(event, context, *this);
-    if (!recalculation_due) record_applied_range_end();
+    if (!recalculation_due && !config_.calc_on_every_history_tick) record_applied_range_end();
     // A process-on-close fill can append admission events after on_native_bar.
     // Retire that completed tail without recapturing the broker-state row:
     // F0a preserves the existing recording and continuation boundaries.

@@ -566,6 +566,7 @@ void consecutive_loss_days_resets_on_zero_result() {
     CHECK(filled_bars(trial, "probe") == std::vector<int>{5});
 }
 
+// Control: this row also passes on main.
 void consecutive_loss_days_keeps_streak_across_days_without_bars() {
     auto s = risk_spec("l9-loss-days-gap");
     NativeRiskLimits limits;

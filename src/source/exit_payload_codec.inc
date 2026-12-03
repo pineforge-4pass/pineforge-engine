@@ -208,7 +208,8 @@ void encode_payload(PayloadWriter& w, const OrderBirth& v) {
     w.member("cursor_price", v.cursor_price()); w.member("first_fill", v.first_fill());
     w.member("last_fill", v.last_fill()); w.member("evaluation_ordinal", v.evaluation_ordinal());
 }
-PAYLOAD_MEMBERS(PineSizingSnapshot, M(equity) M(price) M(fx) M(mark) M(frozen_units) M(at_fill) M(strategy_equity))
+PAYLOAD_MEMBERS(PineSizingSnapshot, M(equity) M(price) M(fx) M(mark) M(frozen_units) M(at_fill)
+    M(strategy_equity) if (v.placement_evaluation) { M(placement_evaluation) })
 PAYLOAD_MEMBERS(PineExitLevels,
     M(limit) M(stop) M(trail_points) M(trail_offset) M(trail_price) M(profit_ticks) M(loss_ticks))
 PAYLOAD_MEMBERS(PineCancellationReceipt,
@@ -295,7 +296,8 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     M(paired_flat_market_transaction_qty) M(signal_close_mc_bar)
     M(signal_close_mc_entry_incarnation) M(signal_close_mc_fill_seq)
     M(signal_close_mc_remaining_qty) M(pooc_global_full_exit_dynamic_qty)
-    M(pooc_global_full_exit_tracks_bound_adds) M(pooc_global_full_exit_bound_add) M(cancellation))
+    M(pooc_global_full_exit_tracks_bound_adds) M(pooc_global_full_exit_bound_add) M(cancellation)
+    if (v.sizing.placement_evaluation) { M(history_cancel_close) M(history_whole_lot_close) })
 #undef M
 #undef PAYLOAD_MEMBERS
 
