@@ -111,11 +111,12 @@ bool same_value(double a, double b) {
 // It keeps every completed requested bar once, with ta.ema(close, 3) on it.
 class RequestHost : public pineforge::source::PineStrategyHost {
 public:
-    explicit RequestHost(const char* requested_tf) : requested_tf_(requested_tf) {}
+    explicit RequestHost(const char* requested_tf, bool lookahead_on = false)
+        : requested_tf_(requested_tf), lookahead_on_(lookahead_on) {}
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, requested_tf_, input_tf_, false, false);
+        register_security_eval(0, requested_tf_, input_tf_, lookahead_on_, false);
     }
     void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
         if (sec_id != 0 || !is_complete) return;
@@ -130,6 +131,7 @@ public:
 
 private:
     std::string requested_tf_;
+    bool lookahead_on_;
     ta::EMA ema_{3};
 };
 
@@ -409,14 +411,18 @@ void expect_buckets(const char* row, const RequestHost& h, const std::vector<Bar
     }
 }
 
-bool row_coarser_full_feed(const char* row, CoarserTape& tape) {
-    const int before = failures;
-    run_request(row, tape.full, tape.chart, five_second_feed(tape.chart, 0), "5S");
+void run_coarser_full_feed(const char* row, RequestHost& full, const CoarserTape& tape) {
+    run_request(row, full, tape.chart, five_second_feed(tape.chart, 0), "5S");
     const double volume = 180.0 * tape.width;
     const auto start = first_bar_ms();
     const auto span = static_cast<std::int64_t>(tape.width) * kChartBar;
-    expect_buckets(row, tape.full, {{100, 112, 91, 108, volume, start},
-                                    {120, 132, 111, 128, volume, start + span}}, {108, 118});
+    expect_buckets(row, full, {{100, 112, 91, 108, volume, start},
+                               {120, 132, 111, 128, volume, start + span}}, {108, 118});
+}
+
+bool row_coarser_full_feed(const char* row, CoarserTape& tape) {
+    const int before = failures;
+    run_coarser_full_feed(row, tape.full, tape);
     finish(row, before);
     return failures == before;
 }
@@ -426,6 +432,23 @@ void row_coarser_late_feed(const char* row, const CoarserTape& tape, std::size_t
     RequestHost late(tape.tf);
     run_request(row, late, tape.chart, five_second_feed(tape.chart, from), "5S");
     expect_buckets(row, late, tape.full.bars, tape.full.emas);
+    finish(row, before);
+}
+
+void row_coarser_lookahead_on(const CoarserTape& hour) {
+    const char* row = "60 lookahead_on starts at second hour";
+    const int before = failures;
+    RequestHost full(hour.tf, true);
+    run_coarser_full_feed(row, full, hour);
+    if (failures == before) {
+        RequestHost late(hour.tf, true);
+        run_request(row, late, hour.chart, five_second_feed(hour.chart, hour.width), "5S");
+        // Only the control's second hour has feed input; its close seeds the late EMA.
+        expect_buckets(row, late, {full.bars[1]}, {full.bars[1].close});
+    } else {
+        std::printf("NOT COMPARED: %s: full-feed control failed (%d checks, expected 0)\n",
+                    row, failures - before);
+    }
     finish(row, before);
 }
 
@@ -450,6 +473,7 @@ int main() {
     row_coarser_late_feed("240 starts at second four hours", four_hours, 16);
     row_coarser_late_feed("D starts inside second day", day, 97);
     row_coarser_late_feed("D starts at second day", day, 96);
+    row_coarser_lookahead_on(hour);
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
