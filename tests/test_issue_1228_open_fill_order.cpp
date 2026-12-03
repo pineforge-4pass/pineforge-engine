@@ -573,11 +573,15 @@ int extra_calls(BookCase kind, const char* name) {
                          name, read.before, read.fills.size(), read.last_error().c_str());
             return 1;
         }
-        // Rule-5 guard: the sell stays before the buy at the closing print.
-        if (read.fills[0].id != "back" || read.fills[1].id != "turn:amended"
-            || read.fills[0].at_open || read.fills[1].at_open) {
-            std::fprintf(stderr, "FAIL %s: order %s,%s expected back,turn at close\n",
-                         name, read.fills[0].id.c_str(), read.fills[1].id.c_str());
+        // At the closing print the amended turn fills first, closing 1 and opening 1, then "back" closes 1 and
+        // opens nothing; measured on TradingView with owned scripts (2026-12-04)
+        if (read.fills[0].id != "turn:amended" || read.fills[1].id != "back"
+            || read.fills[0].at_open || read.fills[1].at_open
+            || read.fills[0].closed != 1 || read.fills[0].opened != 1
+            || read.fills[1].closed != 1 || read.fills[1].opened != 0) {
+            std::fprintf(stderr, "FAIL %s: order %s %g/%g, %s %g/%g expected turn:amended 1/1, back 1/0 at close\n",
+                         name, read.fills[0].id.c_str(), read.fills[0].closed, read.fills[0].opened,
+                         read.fills[1].id.c_str(), read.fills[1].closed, read.fills[1].opened);
             return 1;
         }
         std::fprintf(stderr, "PASS %s\n", name);
@@ -626,6 +630,9 @@ int extra_calls(BookCase kind, const char* name) {
     auto expected = recalled ? std::vector<Fill>{{kind == BookCase::NarrowTurn ? "turn:default recall" : "turn:amended",
                                                   1, kind == BookCase::MirrorTurn ? 1.0 : -1.0, true}}
         : std::vector<Fill>{{"turn", 1, 2, true}, {"back", 1, 0, true}};
+    // The default turn call fills once, closing 1 and opening nothing, so the position ends flat;
+    // measured on TradingView with owned scripts (2026-12-04)
+    if (kind == BookCase::NarrowTurn) expected.front().opened = 0;
     if (kind == BookCase::MoreReopens) {
         expected.front().opened = 3;
         expected.push_back({"another", 1, 0, true});
@@ -734,12 +741,13 @@ int any_reversal(AnyCase kind, const char* name) {
         || kind == AnyCase::OrderOff || kind == AnyCase::OrderOn
         || kind == AnyCase::Mirror || kind == AnyCase::MirrorOn;
     if (any) {
+        const bool order = kind == AnyCase::OrderOff || kind == AnyCase::OrderOn;
+        const double expected = order ? 0
+            : kind == AnyCase::Mirror || kind == AnyCase::MirrorOn ? -1.5 : 1.5;
         if (read.fills.size() != 1 || read.fills[0].id != "turn"
             || read.fills[0].closed != 2
-            || read.fills[0].opened != (kind == AnyCase::Mirror
-                || kind == AnyCase::MirrorOn ? -1.5 : 1.5)
-            || read.after != (kind == AnyCase::Mirror
-                || kind == AnyCase::MirrorOn ? -1.5 : 1.5)) {
+            || read.fills[0].opened != expected
+            || read.after != expected) {
             std::fprintf(stderr, "FAIL %s: fills %zu, id %s, closed/opened %g/%g, after %g\n",
                          name, read.fills.size(), read.fills.empty() ? "missing" : read.fills[0].id.c_str(),
                          read.fills.empty() ? na : read.fills[0].closed,
@@ -1287,28 +1295,30 @@ int main() {
     failures += extra_calls(BookCase::MoreReopens, "two short reopens before the turn");
     // close_entries_rule ANY; calc_on_order_fills off; strategy.entry shorts;
     // A partial close is absorbed by the long reversal, which opens the fixed
-    // entry amount less the partial amount; measured on TradingView with owned scripts (2026-12-03)
+    // entry amount less the partial amount; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, fill calculation off");
     // close_entries_rule ANY; calc_on_order_fills on; strategy.entry shorts;
-    // The same partial-close rule applies through the fill callback path; measured on TradingView with owned scripts (2026-12-03)
+    // The same partial-close rule applies through the fill callback path; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, fill calculation on");
     // close_entries_rule ANY; calc_on_order_fills off; strategy.order shorts;
-    // The order family follows the same partial-close reversal rule; measured on TradingView with owned scripts (2026-12-03)
+    // strategy.order "turn" long 2 against short 2 closes both, opens nothing and leaves the position flat;
+    // the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, fill calculation off");
     // close_entries_rule ANY; calc_on_order_fills on; strategy.order shorts;
-    // The order family follows the same partial-close reversal rule through callbacks; measured on TradingView with owned scripts (2026-12-03)
+    // Through the fill callback path too, strategy.order "turn" long 2 against short 2 closes both, opens nothing and
+    // leaves the position flat; the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, fill calculation on");
     // close_entries_rule FIFO; calc_on_order_fills off; strategy.entry shorts;
-    // FIFO keeps the partial close as its own fill and the reversal keeps its full size; measured on TradingView with owned scripts (2026-12-03)
+    // FIFO keeps the partial close as its own fill and the reversal keeps its full size; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::Fifo, "FIFO partial close control");
     // close_entries_rule ANY; calc_on_order_fills off; long mirror direction;
-    // The partial close is absorbed by the short reversal, which opens the fixed amount less the partial amount; measured on TradingView with owned scripts (2026-12-03)
+    // The partial close is absorbed by the short reversal, which opens the fixed amount less the partial amount; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::Mirror, "ANY mirror direction control");
     // close_entries_rule ANY; calc_on_order_fills on; long mirror direction;
-    // The partial close is absorbed by the short reversal through the fill callback; measured on TradingView with owned scripts (2026-12-03)
+    // The partial close is absorbed by the short reversal through the fill callback; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::MirrorOn, "ANY mirror callback control");
     // close_entries_rule FIFO; calc_on_order_fills off; long mirror direction;
-    // FIFO closes the oldest lot first, then the reversal opens its full amount; measured on TradingView with owned scripts (2026-12-03)
+    // FIFO closes the oldest lot first, then the reversal opens its full amount; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::FifoMirror, "FIFO mirror control");
     // strategy.close qty_percent on an odd step count, step is 0.5; the partial close is floored to the step; measured on TradingView with owned scripts (2026-12-03)
     failures += floor_row(FloorCase::Percent, "percent close floors to step");
