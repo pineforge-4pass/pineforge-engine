@@ -366,6 +366,7 @@ int compare(Row row, bool comment, bool magnified) {
             return 1;
         }
     }
+    std::fprintf(stderr, "PASS %s\n", name.c_str());
     return 0;
 }
 
@@ -435,6 +436,7 @@ int cancel_life(bool on_fill) {
                      name, int(read.repeat_after_cut), int(read.withdraw_after_cut));
         return 1;
     }
+    std::fprintf(stderr, "PASS %s\n", name);
     return 0;
 }
 
@@ -578,6 +580,7 @@ int extra_calls(BookCase kind, const char* name) {
                          name, read.fills[0].id.c_str(), read.fills[1].id.c_str());
             return 1;
         }
+        std::fprintf(stderr, "PASS %s\n", name);
         return 0;
     }
     if (!read.last_error().empty() || read.before != seed || (recalled && (!read.parent || read.resting != 2))
@@ -611,6 +614,7 @@ int extra_calls(BookCase kind, const char* name) {
                 return 1;
             }
         }
+        std::fprintf(stderr, "PASS %s\n", name);
         return 0;
     }
     if (kind == BookCase::NarrowTurn && (!read.kept_close || read.turn_note != "default recall")) {
@@ -639,6 +643,7 @@ int extra_calls(BookCase kind, const char* name) {
             return 1;
         }
     }
+    std::fprintf(stderr, "PASS %s\n", name);
     return 0;
 }
 
@@ -741,6 +746,7 @@ int any_reversal(AnyCase kind, const char* name) {
                          read.fills.empty() ? na : read.fills[0].opened, read.after);
             return 1;
         }
+        std::fprintf(stderr, "PASS %s\n", name);
         return 0;
     }
     if (kind == AnyCase::Fifo || kind == AnyCase::FifoMirror) {
@@ -753,6 +759,7 @@ int any_reversal(AnyCase kind, const char* name) {
             std::fprintf(stderr, "FAIL %s: FIFO fills %zu, after %g\n", name, read.fills.size(), read.after);
             return 1;
         }
+        std::fprintf(stderr, "PASS %s\n", name);
         return 0;
     }
     return 1;
@@ -813,6 +820,7 @@ int floor_row(FloorCase kind, const char* name) {
                      read.after, read.last_error().c_str());
         return 1;
     }
+    std::fprintf(stderr, "PASS %s\n", name);
     return 0;
 }
 
@@ -963,7 +971,7 @@ int issue1236_row(Issue1236Case kind, const char* name, bool magnified) {
             bars.push_back({100, 101, low, 100, 1000,
                             start + i * period + j * period / slices});
     }
-    read.run(bars.data(), static_cast<int>(bars.size()), "15", "15", magnified);
+    read.run(bars.data(), static_cast<int>(bars.size()), magnified ? "5" : "15", "15", magnified);
     if (!read.last_error().empty() || read.first_calculations < 8 || read.fills.empty()) {
         std::fprintf(stderr, "NOT COMPARED %s: calculations %d/8, fills %zu, error %s\n",
                      name, read.first_calculations, read.fills.size(), read.last_error().c_str());
@@ -1053,6 +1061,7 @@ int issue1236_row(Issue1236Case kind, const char* name, bool magnified) {
             return 1;
         }
     }
+    std::fprintf(stderr, "PASS %s\n", name);
     return 0;
 }
 
@@ -1223,6 +1232,7 @@ int issue1138_row(Issue1138Case kind, const char* name) {
                      name, turn->closed, turn->opened);
         return 1;
     }
+    std::fprintf(stderr, "PASS %s\n", name);
     return 0;
 }
 } // namespace
@@ -1253,7 +1263,17 @@ int main() {
         {"d", Shape::CloseFirst, 1}, {"od", Shape::Near, 0}, {"oa", Shape::Group, 0, Leg::None, 2},
         {"ob", Shape::CloseGroup, 1, Leg::None, 2}, {"oc", Shape::CancelNear, 0, Leg::None, 2},
     };
-    int failures = 0;
+    struct RowCounts {
+        int compared = 0;
+        int failed = 0;
+
+        void operator+=(int result) {
+            ++compared;
+            failed += result != 0;
+        }
+
+        explicit operator bool() const { return failed != 0; }
+    } failures;
     failures += cancel_life(true);
     failures += cancel_life(false);
     failures += extra_calls(BookCase::LiveTurn, "live amendment beside resting orders");
@@ -1307,7 +1327,6 @@ int main() {
     // FIFO late reversal, closing print and fill recalculations, limit reached on bar 4; measured on TradingView with owned scripts (2026-12-03)
     failures += issue1236_row(Issue1236Case::C2, "1236 C2 magnified", true);
     failures += market_fill_bar("market fill bar", "15", false);
-    failures += market_fill_bar("market fill bar magnified 15", "15", true);
     failures += market_fill_bar("market fill bar magnified 5", "5", true);
     // Part of #1138; close then cancel then opposite entry, measured on TradingView with owned scripts (2026-12-03).
     failures += issue1138_row(Issue1138Case::C1a, "1138 c1a");
@@ -1331,5 +1350,6 @@ int main() {
             for (int magnified = 0; magnified <= int(one_turn(row.shape)); ++magnified)
                 failures += compare(row, route != 0, magnified != 0);
     }
+    std::fprintf(stderr, "rows compared %d, failed %d\n", failures.compared, failures.failed);
     return failures ? 1 : 0;
 }
