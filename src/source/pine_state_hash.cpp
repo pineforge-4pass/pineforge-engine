@@ -756,6 +756,9 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.b(source_batch_mutated_);
     f.b(coof_recalc_active_); f.b(coof_first_open_);
     if (coof_open_stop_next_waypoint_) f.u(0x6f70656e6e657874ULL);
+    if (coof_open_bracket_fill_ != OpenBracketFill::Other) {
+        f.s("open-bracket-fill/v1"); f.u(static_cast<std::uint8_t>(coof_open_bracket_fill_));
+    }
     f.u(coof_market_entry_recalc_incarnation_);
     f.u(coof_market_entry_recalc_fill_seq_); f.u(coof_current_fill_seq_);
     // Live only inside a fill recalculation (NaN otherwise); folded then so
