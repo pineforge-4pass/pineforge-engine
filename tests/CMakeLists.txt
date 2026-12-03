@@ -8912,6 +8912,17 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane unequal-percent-after-fill end ---
 
+# --- lane security-range-start-driver-warmup begin ---
+# The strategy module the corpus driver's request.security warm-up rows load.
+# It loads into the Python interpreter, so it is not built under the sanitizer
+# or coverage instrumentation.
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    add_library(security_range_start_driver_strategy MODULE security_range_start_driver_strategy.cpp)
+    target_link_libraries(security_range_start_driver_strategy PRIVATE pineforge)
+    target_compile_options(security_range_start_driver_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane security-range-start-driver-warmup end ---
+
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
         message(FATAL_ERROR "PR fast row or executable is missing: ${_pf_fast_test}")
