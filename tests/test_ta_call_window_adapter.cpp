@@ -394,11 +394,17 @@ double synthetic_low(int b) {
 
 void periodic_na(Row& r, bool chart) {
     const int lows[] = {
-        7, 7, 20001, 20001, 20901, 21001, 21901, 22001, 22901, 23001,
-        23901, 24001, 24901, 25001, 25901, 26001, 26901, 27001, 27901, 28001};
+        7, 7, 20601, 20901, 20901, 21901, 21901, 22901, 22901, 23901,
+        23901, 24901, 24901, 25901, 25901, 26901, 26901, 27901, 27901, 28901};
     const int highs[] = {
-        7, 7, 21601, 21901, 22601, 22901, 23601, 23901, 24601, 24901,
-        25601, 25901, 26601, 26901, 27601, 27901, 28601, 28901, 29601, 29901};
+        7, 7, 21601, 22001, 22601, 23001, 23601, 24001, 24601, 25001,
+        25601, 26001, 26601, 27001, 27601, 28001, 28601, 29001, 29601, 30001};
+    const int gap_lows[] = {
+        7, 20601, 20901, 21901, 22901, 23901,
+        24901, 25901, 26901, 27901, 28601};
+    const int gap_highs[] = {
+        7, 21001, 22001, 23001, 24001, 25001,
+        26001, 27001, 28001, 29001, 30001};
     const auto qty = [](int q) { return q == 7 ? na<double>() : (q - 1) / 100.0; };
     PineFixedLowest low(5);
     PineFixedHighest high(5);
@@ -416,8 +422,8 @@ void periodic_na(Row& r, bool chart) {
         }
         if (b == 0) { r.expect(b, v, na<double>()); r.expect(b, h, na<double>()); }
         if (b >= 4 && b % 4 == 0) {
-            r.expect(b, v, b == 4 ? 200.0 : synthetic_low(b - 6));
-            r.expect(b, h, synthetic_low(b - 1));
+            r.expect(b, v, qty(gap_lows[b / 4]), 0.0051);
+            r.expect(b, h, qty(gap_highs[b / 4]), 0.0051);
         }
         if (b % 2 == 1 && b <= 39) {
             if (entry < 20) {
@@ -427,11 +433,11 @@ void periodic_na(Row& r, bool chart) {
             ++entry;
         }
         if (b >= 4 && b % 4 == 1) {
-            r.expect(b, v, b == 5 ? 200.0 : synthetic_low(b - 6));
-            r.expect(b, h, synthetic_low(b));
+            r.expect(b, v, qty(lows[(b - 1) / 2]), 0.0051);
+            r.expect(b, h, qty(highs[(b - 1) / 2]), 0.0051);
         }
         if (b == 9) { r.expect(b, v, 209.0); r.expect(b, h, 226.0); }
-        if (b == 11) { r.expect(b, v, 210.0); r.expect(b, h, 229.0); }
+        if (b == 11) { r.expect(b, v, 219.0); r.expect(b, h, 229.0); }
     }
     r.count(entry, 20);
 }
@@ -470,6 +476,8 @@ void leading_na(Row& r, int s, const double (&expected)[13], double tolerance) {
 }
 
 void missing_rows(Results& results) {
+    // Engine behavior rows walked from C3a/C4a: leading na executions do not
+    // take slots, while chart warmup still follows the call site's bar.
     // E4 tests/test_ta_extremes_ring.cpp:534
     results.run("periodic na without chart", [](Row& r) { periodic_na(r, false); });
     // E4 tests/test_ta_extremes_ring.cpp:538
@@ -499,6 +507,8 @@ void missing_rows(Results& results) {
             if (i >= 1) r.expect(b, v < 0.0, true);
         }
     });
+    // Engine behavior row walked from C3a/C4a; leading na calls take no
+    // slots and the first present value answers after chart warmup.
     // E4 tests/test_ta_extremes_ring.cpp:612
     results.run("one leading na", [](Row& r) {
         leading_na(r, 0, {NAN, 420, 420, 420, 420, 420, 420, 420, 420, 420, 420, 440, 460}, 0.051);
