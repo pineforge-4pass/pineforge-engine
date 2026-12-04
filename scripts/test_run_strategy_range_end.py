@@ -993,5 +993,73 @@ class RangeEndRowSymmetryTests(unittest.TestCase):
             self.assertEqual(printed.count("range-end:"), 1)
 
 
+# --- the chart range TradingView served ---------------------------------
+
+# One trade on a reference tape. Its inputs.json may record the chart
+# range TradingView served: from 12:00 UTC on the feed's first day through
+# TV's last bar.
+SERVED_FROM = _utc_ms(2026, 4, 29, 12, 0)
+SERVED_TAPE = [
+    (1, "Exit long", "2026-04-30 20:00", "X", "2310.5"),
+    (1, "Entry long", "2026-04-30 18:00", "A", "2290.0"),  # 04-30 10:00 UTC
+]
+
+
+class ServedRangeCutTests(unittest.TestCase):
+    """main() writes every engine trade that entered inside the chart range
+    TradingView served (inputs.json ``tv_served_range_ms``, the record the
+    grader reads), so the grader can count one TradingView never had. Without
+    the record the cut stays at TV's entries: from the first entry less one
+    bar interval through the last entry."""
+
+    SERVED = {"tv_served_range_ms": {"from": SERVED_FROM, "to": TV_LAST_BAR}}
+
+    def _reference(self, d: Path, inputs: dict) -> tuple[Path, Path]:
+        _write_eth_feed(d / "feed.csv")
+        _write_tape(d / "tv_trades.csv", SERVED_TAPE)
+        _write_metrics(d / "metrics.json", WS_METRICS_ETH)
+        (d / "inputs.json").write_text(json.dumps({**TZ8, **inputs}), encoding="utf-8")
+        return d / "feed.csv", d / "engine_trades.csv"
+
+    def test_engine_trades_inside_the_served_range_are_written(self) -> None:
+        entries = [
+            SERVED_FROM - FIFTEEN_MIN,     # one bar before the served range
+            _utc_ms(2026, 4, 29, 18, 0),  # inside it, before TV's first entry
+            _utc_ms(2026, 4, 30, 10, 0),  # TV's trade
+            _utc_ms(2026, 4, 30, 16, 0),  # inside it, after TV's last entry
+            TV_LAST_BAR + FIFTEEN_MIN,     # one bar after it
+        ]
+        trades = [_trade(t, t + 4 * FIFTEEN_MIN, 2290.0, 2310.5, 0.1, open_at_end=False)
+                  for t in entries]
+        for inputs, written in (
+            (self.SERVED, ["2026-04-30 16:00", "2026-04-30 10:00", "2026-04-29 18:00"]),
+            ({}, ["2026-04-30 10:00"]),
+        ):
+            with self.subTest(served=bool(inputs)), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feed, out = self._reference(d, inputs)
+                printed = _run_main(d, feed, out, trades)
+                self.assertEqual([r["Date and time"] for r in _csv_trades(out)
+                                  if r["Type"] == "Entry long"], written)
+                # One run: the record moves the cut, not the engine's gate.
+                self.assertEqual(len(_FakeStrategy.calls), 1)
+                if inputs:
+                    self.assertIn("  served-range: entries written from 2026-04-29 12:00 UTC "
+                                  "to 2026-05-01 00:00 UTC", printed)
+                else:
+                    self.assertNotIn("served-range:", printed)
+
+    def test_a_malformed_served_range_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(
+                d, {"tv_served_range_ms": {"from": TV_LAST_BAR, "to": SERVED_FROM}})
+            with self.assertRaises(SystemExit) as refused:
+                _run_main(d, feed, out, [])
+            self.assertIn("tv_served_range_ms", str(refused.exception.code))
+            self.assertEqual(_FakeStrategy.calls, [])
+            self.assertFalse(out.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

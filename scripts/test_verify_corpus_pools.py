@@ -180,6 +180,27 @@ class ServedRangePoolTests(unittest.TestCase):
                 self.assertEqual((r.eng_count, r.eng_gate_count, r.count_abs_delta),
                                  (2 + extras, 2 + extras, extras))
 
+    def assert_missing_counts(self, tv_minute, *, served):
+        span = served_range_ms(*served)
+        before = analyze(self.tv, self.tv, served_range_ms=span)
+        after = analyze([*self.tv, trade(tv_minute)], self.tv, served_range_ms=span)
+        for r, tv_size in ((before, 2), (after, 3)):
+            self.assertEqual((r.tv_raw_count, r.eng_raw_count, r.gating_matched_count),
+                             (tv_size, 2, 2), "NOT COMPARED: expected both tapes and two pairs")
+        self.assertEqual((before.count_abs_delta, after.count_abs_delta), (0, 1))
+        self.assertEqual((before.tv_gate_count - before.gating_matched_count,
+                          after.tv_gate_count - after.gating_matched_count), (0, 1))
+        self.assertEqual((before.count_ok, after.count_ok), (True, False))
+
+    def test_tv_entry_before_the_first_pair_is_missing(self):
+        # TradingView's trade opens five days into the served range, six days
+        # before the first pair; the engine has no trade there.
+        self.assert_missing_counts(-6 * 24 * 60, served=(-11 * 24 * 60, self.last_match + 60))
+
+    def test_tv_entry_after_the_last_pair_hour_is_missing(self):
+        # Two hours after the last pair, inside a served range that runs a day past it.
+        self.assert_missing_counts(self.last_match + 120, served=(-30, self.last_match + 24 * 60))
+
     def test_served_range_preserves_entry_exit_pairs(self):
         # The two leading entries are fifteen minutes apart: no match, even with W.
         tv = [trade(-45), *self.tv]
@@ -205,6 +226,24 @@ class ServedRangePoolTests(unittest.TestCase):
         r = analyze(self.tv, [*self.tv, trade(-30)])
         self.assertEqual(r.report_row().get("eng_common_window_trimmed_count"), 1)
         self.assertEqual(r.eng_common_window_trimmed_count, 1)
+
+    def test_no_served_range_names_the_first_match_start(self):
+        r = analyze(self.tv, [*self.tv, trade(-30)])
+        self.assertEqual(r.report_row().get("common_window_start"), "first_match")
+        self.assertEqual(r.common_window_start, "first_match")
+        # The fallback window itself: the earlier engine entry stays clipped.
+        self.assertEqual((r.eng_raw_count, r.eng_count), (3, 2))
+
+    def test_served_range_names_the_start_it_used(self):
+        # A range recorded after the first pair cannot drop that pair: the
+        # window then starts at the pair, and says so.
+        for first_served, start in ((-30, "served_range"), (30, "first_match")):
+            with self.subTest(first_served=first_served):
+                span = served_range_ms(first_served, self.last_match + 60)
+                r = analyze(self.tv, self.tv, served_range_ms=span)
+                self.assertEqual(r.report_row().get("common_window_start"), start)
+                self.assertEqual(r.common_window_start, start)
+                self.assertEqual(r.matched_count, 2)
 
     def test_served_extra_still_obeys_interior_trim(self):
         tv = [trade(45), trade(60)]
