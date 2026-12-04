@@ -461,14 +461,19 @@ constexpr std::uint64_t k_chart[] = {
 //   18215324751351328049ull -> 6623687348298889941ull
 //   15670353231041224962ull -> 2097276455437347874ull
 //   18215324751351328049ull -> 6623687348298889941ull
+// expectation corrected (#1265 level fill, k_magnifier, 4 of 7 values), because an entry stop or limit that a later bar-magnifier sample of the bar crosses now fills at its level, not at that sample's price (measured on TradingView with owned scripts, 2026-12-05); harvested in this test's own PINEFORGE_P1_HARVEST mode on 9775b931:
+//   value 2: 3553665258955150855ull -> 17988092044102608143ull
+//   value 4: 839183441922870462ull -> 7449913615153041680ull
+//   value 5: 13560786516786672601ull -> 6034696739270313761ull
+//   value 7: 13560786516786672601ull -> 6034696739270313761ull
 constexpr std::uint64_t k_magnifier[] = {
     17622946918331045881ull,
-    3553665258955150855ull,
+    17988092044102608143ull,
     12706284857470467523ull,
-    839183441922870462ull,
-    13560786516786672601ull,
+    7449913615153041680ull,
+    6034696739270313761ull,
     2097276455437347874ull,
-    13560786516786672601ull,
+    6034696739270313761ull,
 };
 // expectation corrected (k_aggregated, 5 of 5 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   15579341700060222430ull -> 7408940017323371281ull

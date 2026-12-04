@@ -251,6 +251,8 @@ int main() {
         {"pb", inside_buy, buy_next, Entry::BuyStop, 235, 2, 17, 1, 1, Exit::CapOnFillBar, inside_buy.close},
         // C1/C2/L: The sale at 295 on L-H first breaches at that leg's H, 2*(304-295) > 13; measured on TradingView with owned scripts (2026-12-04, 2026-12-05).
         {"pbx", inside_sell, sell_next, Entry::SellLimit, 295, 2, 13, 1, 1, Exit::CapOnFillBar, inside_sell.high},
+        // C1/C2/L: The buy at 205 on H-L first breaches at that leg's L, 2*(205-196) = 18 > 13; derived from the measured rule; not measured on TradingView.
+        {"pbl", {214, 222, 196, 218, 1, rollover - minute}, buy_next, Entry::BuyLimit, 205, 2, 13, 1, 1, Exit::CapOnFillBar, 196},
         // C1/C3/C4: F loses at most 28 and F+1 loses 2*(221-208) = 26 < 33 despite a 54 peak-to-trough fall, so k:z gets C; measured on TradingView with owned scripts (2026-12-04).
         {"pbc", inside_buy, buy_next, Entry::BuyStop, 235, 2, 33, 1, 1, Exit::ScriptOnNextBar, buy_next.close},
         // C1/C3/C4/L: F loses at most 18 and F+1 loses 2*(292-282) = 20 < 27 despite a 42 peak-to-trough fall, so k:z gets C; measured on TradingView with owned scripts (2026-12-04, 2026-12-05).
