@@ -1722,8 +1722,12 @@ void PineExecutionAdapter::initialize_l4c_policy(PlacementSnapshot& snapshot,
     request.from_entry = snapshot.from_entry;
     request.oca_name = snapshot.oca_name;
     request.quantity = activation_quantity;
+    // A stop armed for a particular waypoint has its eligibility in the
+    // trigger already. The placement quote must not hold it a second time.
+    const double activation_stop = snapshot.family == PineOrderFamily::ExitStop
+        && finite_positive(snapshot.forced_waypoint_print) ? kNaN : snapshot.exit_levels.stop;
     snapshot.exit_activation = compat::pine::select_exit_activation(
-        request, snapshot.exit_levels.stop, snapshot.exit_levels.limit, context);
+        request, activation_stop, snapshot.exit_levels.limit, context);
     if (snapshot.exit_activation.evidence()) {
         snapshot.leg_activation.bind(snapshot.exit_activation.resolve(
             current_position_cycle_, position_open_bar_index_));
@@ -8488,6 +8492,47 @@ PineExecutionAdapter::OpenBracketFill PineExecutionAdapter::open_bracket_fill(
     return sold ? Step::ThroughLimit : Step::Reentry;
 }
 
+void PineExecutionAdapter::observe_stop_reentry(
+        const native_order::ExecutionAppliedEvent& fill, const NativeDecisionContext& context,
+        const PlacementSnapshot* row) {
+    auto* cycle = trade_scratch_run_ ? &trade_scratch_run_->stop_reentry : nullptr;
+    if (row && row->family == PineOrderFamily::ExitStop && std::isfinite(row->exit_levels.stop)
+        && fill.cycle_before != 0 && fill.cycle_after == 0) {
+        const auto trade = require_host().closed_trade(fill.first_trade_index);
+        const auto opening = std::as_const(placement_).find(trade.entry_incarnation);
+        const bool same_owner = cycle && cycle->owner == fill.cycle_before;
+        if (same_owner || (opening != std::as_const(placement_).end() && source_market_entry(opening->second)
+                           && !opening->second.birth.from_fill())) {
+            // The filled leg supplies the protective level across the flat.
+            if (!cycle) {
+                trade_scratch_run_ = std::make_shared<detail::CommandScratchRun>();
+                cycle = &trade_scratch_run_->stop_reentry;
+            }
+            if (!same_owner || cycle->bar != context.script_bar_open_ms) cycle->cycles = 0;
+            cycle->bar = context.script_bar_open_ms;
+            cycle->stop_fill = fill.ordinal;
+            cycle->reentry_fill = 0;
+            cycle->owner = 0;
+            cycle->level = row->exit_levels.stop;
+            cycle->exit_id = row->source_id;
+            cycle->from_entry = row->from_entry;
+            cycle->buy = trade.is_long;
+            return;
+        }
+    }
+    if (!cycle || !cycle->stop_fill) return;
+    if (fill.cycle_before == 0 && fill.cycle_after != 0 && row && source_market_entry(*row)
+        && row->birth.from_fill() && row->birth.last_fill() == cycle->stop_fill
+        && row->is_long == cycle->buy) {
+        cycle->cycles = cycle->bar == context.script_bar_open_ms ? cycle->cycles + 1 : 0;
+        cycle->bar = context.script_bar_open_ms;
+        cycle->owner = fill.cycle_after;
+        cycle->reentry_fill = cycle->cycles ? fill.ordinal : 0;
+    } else if (cycle->owner != fill.cycle_after || !cycle->owner) {
+        *cycle = {};
+    }
+}
+
 void PineExecutionAdapter::begin_coof_recalc(
         const native_order::ExecutionAppliedEvent& event,
         const NativeDecisionContext& context, bool first_open,
@@ -8499,6 +8544,7 @@ void PineExecutionAdapter::begin_coof_recalc(
     coof_market_entry_recalc_fill_seq_ = source_fill_sequence;
     coof_market_entry_recalc_incarnation_ = 0;
     const auto placement = placement_.find(event.handle().incarnation);
+    observe_stop_reentry(event, context, placement == placement_.end() ? nullptr : &placement->second);
     coof_market_fill_depth_ = event.opened_units != 0.0 && placement != placement_.end()
             && placement->second.birth.bar() == context.coordinate.interval_index
         ? placement->second.market_cascade_depth : 0;
@@ -8517,6 +8563,10 @@ void PineExecutionAdapter::begin_coof_recalc(
             || same_double_bits(forced_price, source_bar_fill_tick(target, tick) - slippage);
         if (paired) coof_fill_target_print_ = target;
     }
+    if (placement != placement_.end() && placement->second.family == PineOrderFamily::ExitStop
+        && placement->second.placement_script_open_ms == context.script_bar_open_ms
+        && finite_positive(placement->second.forced_waypoint_print))
+        coof_fill_target_print_ = placement->second.forced_waypoint_print;
     coof_open_stop_next_waypoint_ = placement != placement_.end()
         && placement->second.coof_open_stop_next_waypoint;
     if (event.opened_units != 0.0
@@ -8551,6 +8601,19 @@ void PineExecutionAdapter::begin_coof_recalc(
 }
 
 void PineExecutionAdapter::end_coof_recalc() noexcept {
+    if (trade_scratch_run_) {
+        auto& cycle = trade_scratch_run_->stop_reentry;
+        if (cycle.stop_fill && !cycle.owner) {
+            const auto from_stop = [&](const PlacementSnapshot& row) {
+                return source_market_entry(row) && row.is_long == cycle.buy
+                    && row.birth.from_fill() && row.birth.last_fill() == cycle.stop_fill;
+            };
+            const bool accepted = any_live_row(live_handles_, placement_, from_stop);
+            if (!accepted && std::none_of(pending_coof_requests_.begin(), pending_coof_requests_.end(),
+                    [&](const auto& item) { return from_stop(item.snapshot); }))
+                cycle = {};
+        }
+    }
     coof_recalc_active_ = false;
     coof_first_open_ = false;
     coof_open_stop_next_waypoint_ = false;
@@ -9843,6 +9906,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const auto coof_native_state = detail::run_state(require_host());
     const bool coof_lower_path = coof_native_state.spec
         && coof_native_state.spec->intrabar.lower();
+    const auto* stopped = trade_scratch_run_ ? &trade_scratch_run_->stop_reentry : nullptr;
+    const bool second_refill = coof_recalc_active_ && !priced && stopped && !stopped->owner
+        && stopped->stop_fill == last_applied_ordinal_ && stopped->cycles == 1
+        && stopped->buy == is_long && stopped->bar == coof_context_.script_bar_open_ms;
     // Count only the market entries that led to this add. Two fills at the
     // same quote can occupy different places in the chain.
     constexpr int kMarketFillsPerBar = 4;
@@ -9866,6 +9933,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // -- the order-schedule correction). A fill the adapter forced there still advances
     // (coof_fill_at_second_extreme; the recalculation fill-order correction).
     bool coof_market_next_open = parent_depth >= kMarketFillsPerBar;
+    if (second_refill) {
+        int next_index = -1;
+        const double next = coof_next_waypoint(&next_index);
+        coof_market_next_open = !finite_positive(next) || next_index == 3;
+    }
     bool coof_market_at_second_extreme = false;
     double coof_second_extreme = kNaN;
     if (coof_recalc_active_ && !coof_first_open_ && !coof_lower_path && !priced
@@ -13627,6 +13699,16 @@ void PineExecutionAdapter::exit_with_leg_comments(
         const std::string& comment, double qty, const std::string& oca_name, double profit_ticks,
         double loss_ticks, const std::optional<std::string>& comment_profit,
         const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
+    // Only these fill callbacks reuse the previous close's protective level.
+    // An ordinary close supplies its own stop, even on the cycle bar.
+    if (coof_recalc_active_ && std::isfinite(stop_price) && trade_scratch_run_) {
+        const auto& cycle = trade_scratch_run_->stop_reentry;
+        if (cycle.stop_fill && cycle.bar == coof_context_.script_bar_open_ms
+            && cycle.exit_id == exit_id && cycle.from_entry == from_entry
+            && (last_applied_ordinal_ == cycle.stop_fill || last_applied_ordinal_ == cycle.reentry_fill)) {
+            stop_price = cycle.level;
+        }
+    }
     PineExitCommentDefinition exit_comments;
     if (comment_profit || comment_loss || comment_trailing)
         exit_comments = std::make_shared<const PineExitComments>(
@@ -13769,6 +13851,15 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         point && cap_placement_denied(point->decision)) {
         return;
     }
+    const auto* cycle = trade_scratch_run_ ? &trade_scratch_run_->stop_reentry : nullptr;
+    const bool matching_stop = cycle && cycle->owner != 0 && cycle->owner == require_host().position_cycle_seq()
+        && cycle->exit_id == exit_id && cycle->from_entry == from_entry && std::isfinite(stop_price);
+    const auto* cycle_point = matching_stop ? detail::callback_point(require_host()) : nullptr;
+    const bool same_cycle_bar = cycle_point && cycle->bar == cycle_point->decision.script_bar_open_ms;
+    const bool after_second_entry = same_cycle_bar && cycle->cycles >= 2;
+    const bool stop_through = same_cycle_bar && coof_recalc_active_ && cycle->cycles == 1
+        && coof_context_.coordinate.path_phase == NativePathPhase::Open
+        && (cycle->buy ? cycle_point->price <= stop_price : cycle_point->price >= stop_price);
     const bool cohort_candidate = !from_entry.empty()
         && (!std::isnan(limit_price) || !std::isnan(stop_price)
             || !std::isnan(profit_ticks) || !std::isnan(loss_ticks)
@@ -14923,6 +15014,9 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         bool coof_limit_waypoint_qualified = false;
         double coof_limit_waypoint_price = kNaN;
         double coof_stop_waypoint_price = kNaN;
+        double stop_print = kNaN;
+        const bool next_point_stop = family == PineOrderFamily::ExitStop && stop_through;
+        const bool carry_stop = family == PineOrderFamily::ExitStop && after_second_entry;
         const auto opening_parent = placement_.find(coof_market_entry_recalc_incarnation_);
         const bool refill_limit = coof_open_bracket_fill_ == OpenBracketFill::Reentry
             && family == PineOrderFamily::ExitLimit && !only_opening && !prearm_rearm && !materializing_relative_
@@ -14935,7 +15029,24 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             && opening_parent != placement_.end()
             && (from_entry.empty() || from_entry == opening_parent->second.source_id)
             && !unchanged_dynamic_leg(family, limit_price);
-        if (refill_limit) {
+        bool next_bar_stop = carry_stop;
+        if (next_point_stop) {
+            // Re-entry at the open does not give its new stop another open fill.
+            // The next print decides the execution on either side of the book.
+            int index = -1;
+            const double target = coof_next_waypoint(&index);
+            next_bar_stop = index == 3 || !finite_positive(target);
+            if (!next_bar_stop) {
+                stop_print = target;
+                const bool sell = cycle->buy;
+                const bool falls = target < cycle_point->price;
+                trigger = falls == sell ? native_order::Trigger{native_order::Stop{target}}
+                    : native_order::Trigger{native_order::Limit{target, true}};
+                coof_stop_waypoint_price = source_bar_fill_price(target, staged_.syminfo.mintick,
+                                                                  config_.slippage, !sell);
+                coof_stop_at_leg_end = true;
+            }
+        } else if (refill_limit) {
             trigger = native_order::Market{};
             coof_limit_waypoint_price = coof_script_bar_.open;
             coof_stop_at_leg_end = true;
@@ -15109,7 +15220,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             && source_decimal_tick(coof_script_bar_.open, staged_.syminfo.mintick)
                 == source_decimal_tick(coof_script_bar_.high, staged_.syminfo.mintick);
         const bool opening_market_short = opening_market_short_scope(family);
-        if (coof_recalc_active_ && (coof_first_open_ || opening_market_short)
+        if (!next_point_stop && coof_recalc_active_ && (coof_first_open_ || opening_market_short)
             && family == PineOrderFamily::ExitStop
             && finite_positive(stop_price) && physical.signed_units != 0.0) {
             const auto native = detail::run_state(require_host());
@@ -15235,6 +15346,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                     source_point->decision.script_bar_open_ms;
                 snapshot.placement_sub_open_ms = source_point->decision.sub_bar_open_ms;
             }
+            snapshot.forced_waypoint_print = stop_print;
             initialize_l4c_policy(snapshot, {});
             if (finite_positive(coof_limit_waypoint_price))
                 snapshot.forced_execution_price = coof_limit_waypoint_price;
@@ -15359,6 +15471,22 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 snapshot.per_entry_units = snapshot.projection_remaining_qty = share;
                 snapshot.fixed_exit_reservation = true;
                 snapshot.chain_origin_sequence = reservation_sequence;
+            }
+            if (next_bar_stop) {
+                // A close reissue replaces both the trigger and the stored
+                // level; the stop still becomes eligible at the next open.
+                request.trigger = trigger_for(kNaN, source_trigger_threshold(
+                    stop_price, staged_.syminfo.mintick, !cycle->buy, false));
+                snapshot.forced_execution_price = snapshot.forced_waypoint_print = kNaN;
+                auto& queue = pending_write(pending_coof_requests_);
+                const auto prior = std::find_if(queue.begin(), queue.end(), [&](const auto& item) {
+                    return item.replacement_key == replacement_key;
+                });
+                PendingCoofRequest next{std::move(request), std::move(snapshot),
+                                        replacement_key, false, family_key, true};
+                if (prior == queue.end()) queue.push_back(std::move(next));
+                else *prior = std::move(next);
+                return;
             }
             if (defer_marketable_coof_stop) {
                 if (broker_open_epoch_ == std::numeric_limits<std::uint64_t>::max())
@@ -15623,7 +15751,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                     ++stale;
             }
             const std::uint64_t placement_high_water = placement_.high_water();
-            const bool opening_stop_now = family == PineOrderFamily::ExitStop
+            const bool opening_stop_now = !next_point_stop && family == PineOrderFamily::ExitStop
                 && opening_market_short && coof_stop_at_leg_end
                 && opening_point && opening_point->decision.coordinate.path_phase == NativePathPhase::Open && std::holds_alternative<native_order::Market>(request.trigger);
             snapshot.coof_open_stop_next_waypoint = opening_stop_now && !coof_first_open_

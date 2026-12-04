@@ -2152,7 +2152,8 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1692 -> 1702, because #1258 adds ten
         # unreviewed groups (U2005-U2010, U2013-U2015, and U2021 for the rows
         # reclaim_exit_comments keeps).
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10
+        # expectation corrected: 1702 -> 1705, because the three stop re-entry groups remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 3
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

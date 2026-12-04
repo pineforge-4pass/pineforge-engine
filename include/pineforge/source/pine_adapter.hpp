@@ -2740,6 +2740,8 @@ private:
     bool coof_fill_at_path_point(double waypoint) const noexcept;
     bool coof_waits_for_next_sub_bar() const noexcept;
     bool coof_current_fill_was_forced_waypoint() const noexcept;
+    void observe_stop_reentry(const native_order::ExecutionAppliedEvent&,
+                              const NativeDecisionContext&, const PlacementSnapshot*);
     enum class OpenBracketFill : std::uint8_t { Other, Reentry, ThroughLimit };
     OpenBracketFill open_bracket_fill(const native_order::ExecutionAppliedEvent&,
                                       const NativeDecisionContext&, const PlacementSnapshot&) const;

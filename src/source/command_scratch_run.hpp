@@ -33,8 +33,22 @@ struct ExitCommentBook {
     const PineExitCommentDefinition* next_submission = nullptr;
 };
 
+// A full stop from a market opening can start a new position in its fill
+// callback. Keep its price and the identity of the fill that can start it.
+struct StopReentry {
+    SourceId exit_id, from_entry;
+    bool buy = false;
+    double level = 0;
+    std::int64_t bar = 0;
+    std::uint64_t stop_fill = 0;
+    std::uint64_t reentry_fill = 0;
+    std::int64_t owner = 0;
+    int cycles = 0;
+};
+
 struct CommandScratchRun {
     ExitCommentBook exit_comments;
+    StopReentry stop_reentry;
 };
 
 } // namespace pineforge::source::detail
