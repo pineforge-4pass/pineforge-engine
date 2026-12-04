@@ -27531,8 +27531,10 @@ void PineExecutionAdapter::order_closing_market_entries(const NativeDecisionCont
     struct Slot {
         native_order::RequestHandle handle;
         std::uint64_t priority;
+        std::uint64_t command = 0;
         bool entry;
         bool buy;
+        double transaction = 0.0;
     };
     std::vector<Slot> slots;
     std::vector<Slot> entries;
@@ -27562,7 +27564,7 @@ void PineExecutionAdapter::order_closing_market_entries(const NativeDecisionCont
         } else if (row.family != PineOrderFamily::Close && row.family != PineOrderFamily::CloseAll
                    && !(row.family == PineOrderFamily::Order && !price_present(row.exit_levels.limit)
                         && !price_present(row.exit_levels.stop))) return;
-        const Slot slot{live.handle(), live.priority(), member, row.is_long};
+        const Slot slot{live.handle(), live.priority(), row.command_sequence, member, row.is_long};
         slots.push_back(slot);
         if (member) {
             entries.push_back(slot);
@@ -27574,6 +27576,25 @@ void PineExecutionAdapter::order_closing_market_entries(const NativeDecisionCont
     for (const auto& parent : wait_parents) {
         if (std::none_of(entries.begin(), entries.end(),
                 [&](const Slot& slot) { return slot.handle == parent; })) return;
+    }
+    std::sort(entries.begin(), entries.end(), [](const Slot& left, const Slot& right) {
+        return left.command < right.command;
+    });
+    double projected = position.signed_units;
+    for (auto& entry : entries) {
+        const auto& row = placements.at(entry.handle.incarnation);
+        const double own = market_call_units(row, pine_view_of(&engine), [&] {
+            return typed_entry_units(row, row.sizing.price, row.sizing.fx, {}).value_or(kNaN);
+        });
+        if (!finite_positive(own)) return;
+        const bool opposite = projected != 0.0
+            && ((projected > 0.0) != entry.buy);
+        const double held = opposite ? std::abs(projected) : 0.0;
+        entry.transaction = own + held;
+        if (!finite_positive(entry.transaction)) return;
+        projected = opposite
+            ? (entry.buy ? own : -own)
+            : projected + (entry.buy ? own : -own);
     }
     // measured on TradingView with owned scripts (2026-12-05)
     std::stable_partition(entries.begin(), entries.end(), [](const Slot& slot) { return slot.buy; });
@@ -27597,10 +27618,16 @@ void PineExecutionAdapter::order_closing_market_entries(const NativeDecisionCont
         }
         move_suffix = move_suffix || desired.priority < previous;
         previous = desired.priority;
-        if (!move_suffix) continue;
         const auto* live = core.find_live(desired.handle);
         if (!live) return;
         auto request = live->request();
+        const auto signed_transaction = desired.buy ? desired.transaction : -desired.transaction;
+        const auto* existing_transaction = std::get_if<native_order::Transact>(&request.intent);
+        const bool transaction_changed = !existing_transaction
+            || std::abs(existing_transaction->signed_units - signed_transaction)
+                > internal::kQtyEpsilon;
+        if (!move_suffix && !transaction_changed) continue;
+        if (slot.entry) request.intent = native_order::Transact{signed_transaction};
         if (std::holds_alternative<native_order::Sized>(request.intent) && live->sizing_units) {
             request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
                 desired.buy ? native_order::Side::Long : native_order::Side::Short};
