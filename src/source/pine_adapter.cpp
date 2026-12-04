@@ -823,10 +823,13 @@ bool source_limit_marketable(bool is_long, double limit, double close) noexcept 
 }
 
 // The quantity a default percent-of-equity pure LIMIT entry keeps from its
-// call (engine issue 1270): the frozen close-priced quantity when the limit
-// was marketable there, else the percentage of the call's equity over the
-// limit, which `units_at` converts. The fill and the fill-quantity query both
-// ask here, so the two cannot differ.
+// call (engine issue 1270):
+//  - marketable at its call: the frozen close-priced quantity;
+//  - resting: the percentage of the call's equity over the limit, which
+//    `units_at` converts.
+// The fill price is not read: a resting order keeps this quantity at its
+// limit on a touch and at an open better than its limit alike. The fill and
+// the fill-quantity query both ask here, so the two cannot differ.
 template <typename UnitsAt>
 double source_placed_limit_units(const PineSizingSnapshot& sizing, double limit, bool is_long,
                                  UnitsAt&& units_at) {
@@ -10885,8 +10888,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // check the fixed quantity gets just above; only the quantity differs. A
     // rejected call leaves no order of that id: a single call is gone, and a
     // call repeated on a later bar is checked again at that bar's close. An
-    // accepted order keeps this quantity to its fill (resolve_terms). The
-    // check reads no direction; the short side has no measurement.
+    // accepted order keeps this quantity when it fills, at its limit or at
+    // an open better than it (resolve_terms). The check reads no direction;
+    // the short side has no measurement.
     if (default_sized
         && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && current == 0.0 && finite_positive(limit_price) && std::isnan(stop_price)
@@ -20029,14 +20033,15 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         result.units = default_sizing_units(sizing);
         // Engine issue 1270, rules 1 and 3 (measured long, at full margin): an
         // accepted default percent-of-equity LIMIT entry keeps the quantity
-        // its call sized: on the rounded close when the limit was marketable
-        // there, else the percentage of the equity at the call over the
-        // limit price. The fill does not size it again, whether it fills at
-        // the limit on a touch or at an open better than the limit. The
-        // quantity is rebuilt from what the call recorded (its equity, its
-        // rate, its mark, its frozen quantity and the limit), so nothing new
-        // is stored; the fill-quantity query asks the same helper under the
-        // same conditions. The short side has no measurement.
+        // its call sized. One that was marketable at its call keeps the
+        // quantity sized on the rounded close, at any fill. One that rested
+        // keeps the percentage of the equity at the call over the limit
+        // price, whether it fills at its limit on a touch or at an open
+        // better than its limit. The quantity is rebuilt from what the call
+        // recorded (its equity, its rate, its mark, its frozen quantity and
+        // the limit), so nothing new is stored; the fill-quantity query asks
+        // the same helper under the same conditions. The short side has no
+        // measurement.
         if (source.sizing.at_fill && source.family == PineOrderFamily::Entry
             && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
             && finite_positive(source.exit_levels.limit)
@@ -32494,9 +32499,11 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
         sized = true;
     }
     // Engine issue 1270: a default percent-of-equity LIMIT entry keeps the
-    // quantity its call sized, at the limit on a touch and at a better open
-    // alike. This answer and the fill (resolve_terms, its at-fill branch) ask
-    // the same helper under the same conditions, so they cannot differ.
+    // quantity its call sized: the close-priced one when it was marketable at
+    // the call, else the one sized on its limit, whatever price it is asked
+    // at (its limit, or an open better than it). This answer and the fill
+    // (resolve_terms, its at-fill branch) ask the same helper under the same
+    // conditions, so they cannot differ.
     if (!sized && snapshot.sizing.at_fill && snapshot.family == PineOrderFamily::Entry
         && !snapshot.terms_priced_reverse && !finite_positive(snapshot.requested_qty)
         && owner_->config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
