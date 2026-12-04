@@ -24,6 +24,7 @@ struct EntryCallBook {
     std::map<std::uint64_t, native_order::RequestHandle> percent_closes;
     // Units already claimed by a named close when this reversal was accepted.
     std::map<std::uint64_t, double> entry_close_units;
+    std::map<std::uint64_t, std::uint64_t> closing_reversal_parents;
 
     Token lookup(std::uint64_t sequence) const {
         if (sequence == 0) return {};

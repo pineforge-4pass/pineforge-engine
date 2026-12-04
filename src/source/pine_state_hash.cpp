@@ -373,7 +373,7 @@ void source::PineExecutionAdapter::hash_entry_calls(
         void (*hash_handle)(BrokerStateHashSink&, const native_order::RequestHandle&)) const {
     const auto& book = trade_scratch_run_->entry_calls;
     if (book.cuts.empty() && book.placed.empty() && book.percent_closes.empty()
-        && book.entry_close_units.empty()) return;
+        && book.entry_close_units.empty() && book.closing_reversal_parents.empty()) return;
 
     f.s("entry-call-book/v1");
     f.u(book.cuts.size());
@@ -395,6 +395,12 @@ void source::PineExecutionAdapter::hash_entry_calls(
         for (const auto& [incarnation, units] : book.entry_close_units) {
             f.u(incarnation);
             f.d(units);
+        }
+    }
+    if (!book.closing_reversal_parents.empty()) {
+        f.s("closing-reversal-parents"); f.u(book.closing_reversal_parents.size());
+        for (const auto& [turn, close] : book.closing_reversal_parents) {
+            f.u(turn); f.u(close);
         }
     }
 }

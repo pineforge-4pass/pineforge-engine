@@ -2873,6 +2873,7 @@ private:
                                      const PlacementSnapshot& right) noexcept;
     void apply_open_market_admission(const NativeDecisionContext&);
     void order_open_markets(const Bar&, const NativeDecisionContext&);
+    void order_closing_market_entries(const NativeDecisionContext&);
     void release_turn_before_close(const NativeDecisionContext&);
     bool named_flip_leg(const PlacementSnapshot&) const;
     const PlacementSnapshot* return_market_for(const SourceId&, std::int32_t side) const;
