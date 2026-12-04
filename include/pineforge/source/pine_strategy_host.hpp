@@ -521,6 +521,18 @@ public:
                        const std::string& oca_name = {},
                        double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
                        double loss_ticks = std::numeric_limits<double>::quiet_NaN());
+    void strategy_exit_with_leg_comments(
+        const std::string& id, const std::string& from_entry, double limit_price, double stop_price,
+        double trail_points = std::numeric_limits<double>::quiet_NaN(),
+        double trail_offset = std::numeric_limits<double>::quiet_NaN(),
+        double trail_price = std::numeric_limits<double>::quiet_NaN(),
+        double qty_percent = 100.0, const std::string& comment = {},
+        double qty = std::numeric_limits<double>::quiet_NaN(), const std::string& oca_name = {},
+        double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
+        double loss_ticks = std::numeric_limits<double>::quiet_NaN(),
+        const std::optional<std::string>& comment_profit = std::nullopt,
+        const std::optional<std::string>& comment_loss = std::nullopt,
+        const std::optional<std::string>& comment_trailing = std::nullopt);
     void strategy_exit_cancel_bracket(const std::string& exit_id,
                                       const std::string& from_entry,
                                       const std::string& comment = {});

@@ -104,7 +104,10 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          double limit_price, double,
                          double, double trail_offset, double trail_price,
                          double, const std::string& comment, double,
-                         const std::string& oca_name, double profit_ticks, double loss_ticks) {
+                         const std::string& oca_name, double profit_ticks, double loss_ticks,
+                         const std::optional<std::string>& comment_profit,
+                         const std::optional<std::string>& comment_loss,
+                         const std::optional<std::string>& comment_trailing) {
     admit_text(id, value_field::exit_id);
     admit_text(from_entry, value_field::exit_from_entry);
     admit_level(limit_price, value_field::exit_limit_price);
@@ -113,6 +116,12 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
     admit_level(trail_offset, value_field::exit_trail_offset);
     admit_level(trail_price, value_field::exit_trail_price);
     admit_comment(comment, value_field::exit_comment);
+    for (const auto* note : {&comment_profit, &comment_loss, &comment_trailing}) {
+        if (note->has_value()) {
+            const std::string& comment = note->value();
+            admit_comment(comment, value_field::exit_comment);
+        }
+    }
     admit_text(oca_name, value_field::exit_oca_name);
     admit_level(profit_ticks, value_field::exit_profit_ticks);
     admit_level(loss_ticks, value_field::exit_loss_ticks);
