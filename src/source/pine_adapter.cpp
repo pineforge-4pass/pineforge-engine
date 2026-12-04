@@ -20669,12 +20669,12 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
             for (const auto& lot : require_host().native_open_lots(kNaN)) {
                 const auto found = placement_.find(lot.entry_incarnation);
                 if (found == placement_.end()) continue;
-                const auto& market = found->second;
-                if (source_market_entry(market) && market.is_long == source.is_long
-                    && market.projection_position_side == source.projection_position_side
-                    && market.placement_script_open_ms == source.placement_script_open_ms
-                    && same_evaluation(market, source)
-                    && market.command_sequence < source.command_sequence)
+                const auto& earlier = found->second;
+                if (source_market_entry(earlier) && earlier.is_long == source.is_long
+                    && earlier.projection_position_side == source.projection_position_side
+                    && earlier.placement_script_open_ms == source.placement_script_open_ms
+                    && same_evaluation(earlier, source)
+                    && earlier.command_sequence < source.command_sequence)
                     return true;
             }
             return false;
