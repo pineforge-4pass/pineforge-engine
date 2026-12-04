@@ -564,6 +564,12 @@ for 11 only in their stamp row.
 the three `selected_epoch_` members move by 8 bytes. No `BacktestEngine`
 size or offset moves.
 
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 14 for the distribution sample the
+intraday loss walk records at each bar point in #1262. `NativeCoordinate`
+gains `distribution_point`, which changes its declaration. The stamp rises
+for this declaration although no measured size or offset moves: the pins
+for 14 differ from those for 13 only in their stamp row.
+
 | Matrix role | Internal identity |
 | --- | --- |
 | Live engine/host library | `engine_script_run_v20` |

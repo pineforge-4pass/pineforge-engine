@@ -224,9 +224,7 @@ int run_issue_1253_rows() {
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    // With the argument i1253, run the issue #1253 rows alone.
-    if (argc > 1 && std::string(argv[1]) == "i1253") return run_issue_1253_rows() == 0 ? 0 : 1;
+int main() {
     const Bar up{214, 238, 209, 227, 1, rollover - minute};
     const Bar down{286, 291, 262, 273, 1, rollover - minute};
     const Bar up_next{227, 232, 209, 224, 1, rollover};
