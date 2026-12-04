@@ -1157,36 +1157,56 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         state_ = before_;
     }
 
-    // Only present inputs advance the call history.
-    const bool present = !is_na(src);
-    if (present) {
-        store(state_.count, src, bar);
-        ++state_.count;
-    }
-    // There is no candidate until a present input has been stored.
-    if (state_.count == 0) return missing;
-    const auto first = std::max(0LL, state_.count - length);
-    const auto cached_at = state_.value_at;
-    const auto consider = [&](long long i, double v) {
-        if (state_.value_at < 0 || (want_max ? v > state_.value : v < state_.value)
-            || (v == state_.value && i > state_.value_at)) {
-            state_.value_at = i;
-            state_.value = v;
+    // ExtremeRing::update's rules on another clock: `call`, the number of
+    // executions this site made before this one, addresses the slot and ages
+    // the cache where the ring uses the chart bar. Every call of one chart bar
+    // is the same execution and rewrites its slot. A site that runs on every
+    // bar has one execution per bar, so it gives the ring's answers.
+    const long long call = state_.count;
+    store(call, src, bar);   // An na input is written, as the ring writes it.
+    ++state_.count;
+
+    const auto rescan = [&]() {
+        // Oldest execution first with a strict comparison: the oldest equal
+        // value keeps the place. A written na resets the running extreme, so
+        // the answer covers the executions newer than the newest na. The
+        // rescan runs once the cached execution is `length` executions old,
+        // so every slot it reads was written by this site.
+        double best = na<double>();
+        long long best_at = call;
+        for (long long i = call - length + 1; i <= call; ++i) {
+            const double v = values_.read(slot(i));
+            if (is_na(v)) {
+                best = na<double>();
+                best_at = i;
+                continue;
+            }
+            if (is_na(best) || (want_max ? v > best : v < best)) {
+                best = v;
+                best_at = i;
+            }
         }
+        state_.value = best;
+        state_.value_at = best_at;
+        state_.bar = bars_.read(slot(best_at));
     };
-    if (state_.value_at < first) {
-        state_.value_at = -1;
-        for (auto i = first; i < state_.count; ++i) consider(i, values_.read(slot(i)));
-    } else {
-        for (auto i = first; i < state_.first; ++i) consider(i, values_.read(slot(i)));
-        // A present input competes with the retained values after a gap.
-        if (present) consider(state_.count - 1, src);
+    if (state_.value_at < 0 || is_na(src)) {
+        // The first execution caches its input. An na input does the same on
+        // every execution: the answer is na and the next present input
+        // restarts from itself, whatever the cache held.
+        state_.value = src;
+        state_.value_at = call;
+        state_.bar = bar;
+    } else if (is_na(state_.value) || (want_max ? src > state_.value : src < state_.value)) {
+        // A strictly better input takes the cache; an equal one never does.
+        state_.value = src;
+        state_.value_at = call;
+        state_.bar = bar;
+    } else if (call - state_.value_at >= length) {
+        // The cached extreme has aged out by executions, not by chart bars.
+        rescan();
     }
-    state_.first = first;
-    if (state_.value_at != cached_at) {
-        state_.bar = present && state_.value_at == state_.count - 1
-            ? bar : bars_.read(slot(state_.value_at));
-    }
+    // Warmup follows the chart, as in the ring. `minimum` counts executions.
     if (bar - origin < length - 1 || state_.count < minimum) return missing;
     return {state_.value, bar - state_.bar};
 }

@@ -13,13 +13,13 @@
 // and observe_owned_storage. The inputs are the ones the fixed-length class
 // takes, in the same order; the length is always the last argument.
 //
-// The length passed to each call determines how far it looks back.
-// On complete inputs, a constant length at a site that runs on every bar
-// gives the corresponding fixed-length values. The rules below describe
-// what each class keeps across gaps and length changes. In particular,
-// Stoch uses the last present source with the current high and low even
-// when a fixed-length kernel call would answer na. A new length changes
-// the extrema without changing which source was last present.
+// The rule of every class: a call answers what the fixed-length call answers
+// for the length of that call, on the inputs the site has received so far.
+// A length that stays constant therefore gives the fixed-length class's
+// values on every bar, bit for bit, na bars included, for a site that
+// executes on every bar. The values TradingView gives after the length
+// changes are not recorded for these ten functions: the rule above is the
+// definition of each function applied to the last `length` bars.
 //
 // The fixed-length call is the Pine call's. For ta.mfi and ta.cci that is
 // the source layer's own type, PineMfi (pine_ta_length.hpp) and PineCci
@@ -27,8 +27,8 @@
 // from ta::MFI and ta::CCI, and SeriesMfi and SeriesCci answer that case as
 // the two types do (their bullets below).
 //
-// Which inputs a class keeps and what an na input does follow the
-// fixed-length class of the same function except where noted:
+// Which inputs a class keeps, and what an na input does, follow the
+// fixed-length class of the same function:
 //
 // * SeriesMom, SeriesRoc: one position per call, na included. The answer
 //   reads the position `length` calls back and is na when that position or
@@ -55,12 +55,12 @@
 //   counts as zero, as in the two classes. SeriesMfi has one value before
 //   that, PineMfi's first value: the call that completes the site's first
 //   `length` calls counts the first call's flow on both sides.
-// * SeriesStoch, SeriesWpr: after chart warm-up, SeriesWindowExtreme reads
-//   up to `length` present highs and present lows from the site's calls.
-//   Stoch carries its source separately: a missing source uses the last
-//   present one, even if the high, low or length changed on this bar.
-//   Before the first present source there is no numerator.
-//   A replacement tick reads the source held before its bar.
+// * SeriesStoch, SeriesWpr: the highest high and the lowest low of the last
+//   `length` bars come from SeriesWindowExtreme, the series-length rule of
+//   ta.highest and ta.lowest, where ta::Stoch and ta::WPR read ta::Highest
+//   and ta::Lowest. For a site that executes on every bar the two rules give
+//   the same extremes for a constant length. A site inside an `if` follows
+//   SeriesWindowExtreme's held history, not the fixed classes' ring.
 //
 // The length is checked before anything is recorded, as SeriesSma checks it:
 // an na or non-finite length stops the run ("... It must not be na"), a
@@ -282,8 +282,8 @@ inline bool present_window(History& history, double source, std::uint64_t count,
 
 // ta.stoch(source, high, low, length) with a series length:
 // 100 * (source - lowest(low, length)) / (highest(high, length) - lowest(low, length)),
-// the multiplication first, using the last present source. A missing
-// extreme, no present source or a zero range gives na.
+// the multiplication first, na when either extreme or the source is na and
+// na on a zero range, as ta::Stoch answers.
 class SeriesStoch {
 public:
     SeriesStoch() : SeriesStoch(window_cache_capacity()) {}
@@ -305,17 +305,6 @@ private:
         (void)series_osc_detail::checked_length(length, "stoch", max_lookback_);
         const double hi = highest_.update_series(high, length, advance, true, "stoch").value;
         const double lo = lowest_.update_series(low, length, advance, false, "stoch").value;
-        // Replacing a tick starts from the source the bar found, even after a present tick.
-        const auto& chart = ta::bar_context();
-        const long long bar = chart.installed ? chart.bar_index
-                                              : source_bar_ + (advance || !has_source_bar_);
-        if (!has_source_bar_ || bar != source_bar_) {
-            source_before_bar_ = last_source_;
-            source_bar_ = bar;
-            has_source_bar_ = true;
-        }
-        if (is_na(source)) source = source_before_bar_;
-        last_source_ = source;
         if (is_na(hi) || is_na(lo) || is_na(source)) return na<double>();
         const double range = hi - lo;
         if (range == 0.0) return na<double>();
@@ -325,10 +314,6 @@ private:
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
     SeriesWindowExtreme highest_;
     SeriesWindowExtreme lowest_;
-    double last_source_ = na<double>();
-    double source_before_bar_ = na<double>();
-    long long source_bar_ = -1;
-    bool has_source_bar_ = false;
 };
 
 // ta.wpr(length) with a series length:

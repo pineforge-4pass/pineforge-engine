@@ -20,7 +20,7 @@ enum class ExtremeWindow { BarRing, CallWindow };
 
 namespace detail {
 
-// Store present samples in call order and remember the chart bar of each one.
+// Store every sample in call order and remember the chart bar of each one.
 class ExtremeCallWindow {
 public:
     struct Result {
@@ -36,11 +36,10 @@ public:
 
 private:
     struct State {
-        long long count = 0;
-        long long first = 0;
-        long long value_at = -1;
-        double value = 0.0;
-        long long bar = 0;
+        long long count = 0;       // executions of the call site so far
+        long long value_at = -1;   // execution that holds the cached extreme
+        double value = 0.0;        // the cached extreme; na after an na input
+        long long bar = 0;         // chart bar of that execution
     };
     std::size_t keep_;
     WindowValues<double> values_;
@@ -132,13 +131,13 @@ enum class EmaSeeding : unsigned char {
 // recursion, byte-identical to the behaviour before the option existed.
 bool& ema_na_warmup_flag();
 
-// CallWindow keeps the last length present values; an na input adds nothing.
-// It answers na while bar_index - origin < length - 1 or the window is empty.
-// Otherwise even a partial window answers its extreme. The newest equal value
-// wins; its offset is the winning call's chart bar minus the current chart bar.
-// When the policies differ, Pine uses the CallWindow answer, as
-// measured on TradingView with owned scripts on 2026-12-03.
-// Range under CallWindow waits for length present calls, as measured on TradingView with owned scripts on 2026-12-03.
+// CallWindow keeps ExtremeRing's rules (documented below) on another clock:
+// the slot address and the cache ageing count the executions of the call
+// site, not chart bars. An na input is written and drops the older values;
+// a tie keeps the oldest equal value. The answer is na while bar_index -
+// origin < length - 1; an offset is the winning call's chart bar minus the
+// current chart bar. A site that runs on every bar gives BarRing's answers.
+// Range under CallWindow also waits for length executions of its site.
 //
 // The following historical notes describe the default BarRing policy.
 // Per-context bar index for bar-addressed window state (thread-local).

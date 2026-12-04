@@ -218,15 +218,107 @@ double HeldHistory::at(long long bar) const {
 
 // --- SeriesWindowExtreme ---
 
-SeriesWindowExtreme::SeriesWindowExtreme(WindowCacheCapacity cache)
-    : history_(history_limit(max_lookback_), cache) {}
-
 SeriesWindowExtreme::Result SeriesWindowExtreme::update(double src, long long length,
                                                         bool advance, bool want_max,
                                                         const char* function) {
     check_lookback(length, function, max_lookback_);
-    const auto result = history_.sample(src, length, 1, advance, want_max);
-    return {result.value, is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back)};
+    long long bar;
+    long long origin;
+    const ta::BarContext& ctx = ta::bar_context();
+    if (ctx.installed) {
+        bar = ctx.bar_index;
+        origin = ctx.origin;
+    } else {
+        // No context: every compute() is its own bar and recompute() rewrites
+        // the current one, as ta::ExtremeRing counts.
+        if (advance || !has_bar_) ++own_bar_;
+        bar = own_bar_;
+        origin = 0;
+    }
+
+    // Every call of one bar re-applies from the state the bar found.
+    if (!has_bar_ || bar != current_bar_) {
+        saved_state_ = state_;
+        current_bar_ = bar;
+        has_bar_ = true;
+    } else {
+        state_ = saved_state_;
+    }
+    BarState& s = state_;
+    if (!s.started) first_exec_bar_ = bar;
+    history_.write(bar, src, history_limit(max_lookback_));
+
+    const auto better = [want_max](double a, double b) { return want_max ? a > b : a < b; };
+    // Walks window offsets [from, to] oldest first into `running`.
+    const auto walk = [&](long long from_k, long long to_k, Cache& running) {
+        // Before origin there are no bars. Unrecorded bars from origin to
+        // the first retained value all act as one na reset.
+        from_k = std::min(from_k, bar - origin);
+        const long long available = bar - std::max(first_exec_bar_, history_.first_bar());
+        if (from_k >= to_k && from_k > available) {
+            running.valid = false;
+            from_k = available;
+        }
+        for (long long k = from_k; k >= to_k; --k) {
+            const double v = history_.at(bar - k);
+            if (is_na(v)) {
+                running.valid = false;
+                continue;
+            }
+            if (!running.valid || better(v, running.value)) {
+                running.valid = true;
+                running.value = v;
+                running.bar = bar - k;
+            }
+        }
+    };
+    const auto rescan = [&]() {
+        Cache fresh;
+        walk(length - 1, 0, fresh);
+        return fresh;
+    };
+
+    Cache answer;              // an answer this call gives without caching it
+    bool na_source = false;
+    if (is_na(src)) {
+        s.cache.valid = false;
+        s.started = true;
+        na_source = true;
+    } else if (!s.started) {
+        s.cache = rescan();
+        s.started = true;
+    } else if (length > s.prev_length) {
+        if (first_exec_bar_ > origin && length > s.max_length) s.cache.valid = false;
+        if (!s.cache.valid || bar - s.cache.bar < length) {
+            walk(length - 1, s.prev_length, s.cache);
+        }
+        if (!s.cache.valid) {
+            answer.valid = true;
+            answer.value = src;
+            answer.bar = bar;
+        } else if (better(src, s.cache.value)) {
+            s.cache.value = src;
+            s.cache.bar = bar;
+        } else if (bar - s.cache.bar >= length) {
+            s.cache = rescan();
+        }
+    } else {
+        if (!s.cache.valid) {
+            s.cache = rescan();
+        } else if (better(src, s.cache.value)) {
+            s.cache.value = src;
+            s.cache.bar = bar;
+        } else if (bar - s.cache.bar >= length) {
+            s.cache = rescan();
+        }
+    }
+    s.prev_length = length;
+    s.max_length = std::max(s.max_length, length);
+
+    if (bar - origin < length - 1) return Result{na<double>(), na<double>()};
+    const Cache& result = answer.valid ? answer : s.cache;
+    if (na_source || !result.valid) return Result{na<double>(), 0.0};
+    return Result{result.value, -static_cast<double>(bar - result.bar)};
 }
 
 namespace {
@@ -730,9 +822,6 @@ int fixed_ta_length(double value, const char* function, const char* argument) {
             "' argument (" + shown + ") in the " + tv.caller + "'" + tv.function +
             "' function. It must be " + tv.relation + " 0.");
 }
-
-SeriesRange::SeriesRange(WindowCacheCapacity cache)
-    : highest_(history_limit(max_lookback_), cache), lowest_(history_limit(max_lookback_), cache) {}
 
 }  // namespace source
 }  // namespace pineforge
