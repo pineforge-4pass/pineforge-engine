@@ -10759,11 +10759,25 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 in_place.keep_handle = true;
                 in_place.retain_trigger_state = true;
                 in_place.keep_binding = detail::carry_reissue_bindings();
+                // All or nothing. A request can only be sent to the back, a
+                // refused replace leaves its target where it stood, and the
+                // host has no dry run, so a move cannot be taken back once a
+                // later one is refused. The first replace is therefore the
+                // check: refused, nothing has moved and the queue is as it was.
+                // A refusal after a move, of a request the kernel holds as
+                // accepted, is a broken invariant: the run fails rather than
+                // go on with the order half changed.
+                bool any_moved = false;
                 for (const auto& moved : later) {
                     const auto result = native_host.replace(
                         moved.handle, moved.request, in_place);
-                    if (result.status != native_order::ReplaceStatus::Replaced) break;
+                    if (result.status != native_order::ReplaceStatus::Replaced) {
+                        if (!any_moved) break;
+                        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                            "Pine entry re-order refused after its first move");
+                    }
                     requeue_live(moved.handle);
+                    any_moved = true;
                 }
                 return;
             }
@@ -18521,9 +18535,17 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     }
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), true, id);
     for (auto& deferred : deferred_closes) {
-        (void)submit_or_replace(std::move(deferred.request),
-                                std::move(deferred.snapshot), false,
-                                deferred.replacement_key);
+        // A close the kernel does not take back is kept the way close() keeps
+        // its own refused close: the source row stays observable, never a
+        // second executable request.
+        const PlacementSnapshot deferred_row = deferred.snapshot;
+        const auto resubmitted = submit_or_replace(std::move(deferred.request),
+                                                   std::move(deferred.snapshot), false,
+                                                   deferred.replacement_key);
+        if (!resubmitted) {
+            pending_write(source_shadow_pending_).push_back(
+                {deferred_row, "__close__" + deferred_row.source_id});
+        }
     }
     if (!accepted) return;
     const auto entry = placement_.find(accepted->incarnation);
