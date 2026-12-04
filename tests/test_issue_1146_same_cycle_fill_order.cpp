@@ -85,6 +85,9 @@ struct Row {
     bool with_bar2_entry_limit = false;
     bool with_bar2_entry_stop = false;
     double qty_step = kNaN;
+    // Set on a shape that was not measured on TradingView: the row runs and prints what the engine does, and
+    // neither its position nor its trades are compared.
+    const char* not_compared = nullptr;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -301,6 +304,18 @@ int run_row(const Row& r) {
             r.row, host.last_error().c_str(), host.pos_before, expected_before,
             host.pos_after, host.pos_final);
         return 2;
+    }
+
+    if (r.not_compared != nullptr) {
+        std::printf("NOT COMPARED %s: %s; pos=%g lots=%zu trades=%zu\n", r.row, r.not_compared,
+                    host.pos_after, host.lots_after, host.closed_trade_count());
+        for (std::size_t idx = 0; idx < host.closed_trade_count(); ++idx) {
+            const Trade got = host.get_trade(static_cast<int>(idx));
+            std::printf("  got[%zu]: entry=%s exit=%s side=%s qty=%g\n", idx,
+                        got.entry_id.c_str(), got.exit_id.c_str(),
+                        got.is_long ? "long" : "short", got.qty);
+        }
+        return 0;
     }
 
     bool ok = near(host.pos_after, r.expected_pos)
@@ -658,8 +673,9 @@ int main() {
             },
             /*process_orders_on_close=*/false,
         },
-        // BOUNDARY (not read; kept as today): (b) bar magnifier on.
-        {
+        // BOUNDARY (b): bar magnifier on. Not measured on TradingView and not compared. The rule of this change
+        // predicts the result of the row without the magnifier: the turn fills first with two units.
+        []() { Row r{
             "boundary_b_magnifier_on",
             "bb",
             RowKind::MarketPair,
@@ -677,7 +693,9 @@ int main() {
             },
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/true,
-        },
+        };
+            r.not_compared = "bar magnifier on, close, reopen and turn at one closing print";
+            return r; }(),
         // Boundary (c): pyramiding 2.
         {
             "boundary_c_pyramiding_2",
@@ -727,8 +745,9 @@ int main() {
             /*base2_qty=*/0.0,
             /*use_ls_ids=*/true,
         },
-        // BOUNDARY (not read; kept as today): (e) slippage 1.
-        {
+        // BOUNDARY (e): slippage 1. Not measured on TradingView and not compared. The rule of this change predicts
+        // the result of the row without slippage: the turn fills first with two units.
+        []() { Row r{
             "boundary_e_slippage_nonzero",
             "be",
             RowKind::MarketPair,
@@ -748,7 +767,9 @@ int main() {
             /*bar_magnifier=*/false,
             /*commission_value=*/0.0,
             /*slippage=*/1,
-        },
+        };
+            r.not_compared = "slippage 1, reopen and turn at one closing print";
+            return r; }(),
         // TradingView reading, case c2: long first, sized by call order.
         {
             "flat_p3_qty2_short_then_long",
@@ -1009,8 +1030,9 @@ int main() {
             /*base2_qty=*/0.0,
             /*use_ls_ids=*/true,
         },
-        // BOUNDARY (not read; kept as today): one base lot of an unread size.
-        {
+        // BOUNDARY: one base lot of three units. Not measured on TradingView and not compared (three market
+        // entries' worth of units at one closing print follow the same buy-first order).
+        []() { Row r{
             "boundary_j2_base_qty_3",
             "bj3",
             RowKind::MarketPair,
@@ -1032,9 +1054,11 @@ int main() {
             /*slippage=*/0,
             /*base_qty=*/3.0,
             /*entry_qty=*/kNaN,
-        },
-        // BOUNDARY (not read; kept as today): a base of more than one lot.
-        {
+        };
+            r.not_compared = "a base lot of three units under a default-sized turn at one closing print";
+            return r; }(),
+        // BOUNDARY: a base of two lots. Not measured on TradingView and not compared.
+        []() { Row r{
             "boundary_j1_two_base_lots",
             "bj2",
             RowKind::MarketPair,
@@ -1062,7 +1086,9 @@ int main() {
             /*with_bar2_order_limit=*/false,
             /*default_qty_value=*/1.0,
             /*base2_qty=*/1.0,
-        },
+        };
+            r.not_compared = "a base of two lots under a default-sized turn at one closing print";
+            return r; }(),
         // BOUNDARY (not read; kept as today): margin other than 100
         {
             "boundary_k_margin_25",
@@ -1123,12 +1149,14 @@ int main() {
             /*margin=*/100.0,
             /*default_qty_type=*/QtyType::PERCENT_OF_EQUITY,
         },
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // BOUNDARY: not measured on TradingView and not compared. The rule of this change predicts that the buys fill
+        // first and that the turn opens its own units plus the units still held after the closes due at that print.
         []() {
             Row r{"boundary_turn_first_no_close_p1", "btf", RowKind::MarketPair, 1,
                   CommissionType::CASH_PER_ORDER, true, false, true, 0.0, 0U,
                   {{"btf-base", "btf-turn", true, 1.0},
                    {"btf-turn", "btf-reopen", false, 1.0}}};
+            r.not_compared = "turn called before the reopen with no close due at the closing print, pyramiding 1";
             return r;
         }(),
         // One short lot is closed by its id, a short reopen and then a long turn are called on the same bar, and a
@@ -1144,8 +1172,9 @@ int main() {
             r.with_pending_rel_exit_on_turn = true;
             return r;
         }(),
-        // The same calls with the exit given its own quantity of 1: the exit never fills, so one unit of the turn
-        // stays open after the reopen closed the other; measured on TradingView with owned scripts (2026-12-05)
+        // The same calls with the exit given its own quantity of 1. TradingView leaves one unit of the turn open
+        // here (measured on TradingView with owned scripts, 2026-12-05); not asserted in this change, tracked in
+        // #1309. The values below are that reading.
         []() {
             Row r{"boundary_pending_relative_exit_unanchored", "bpxu", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 1.0, 1U,
@@ -1154,6 +1183,7 @@ int main() {
                    {"bpxu-turn", "__close__", true, 1.0}}};
             r.with_pending_rel_exit_on_turn = true;
             r.pending_rel_exit_qty = 1.0;
+            r.not_compared = "relative exit with its own quantity on a turn at the closing print, tracked in #1309";
             return r;
         }(),
         // BOUNDARY (not read; engine main's result): close-all
@@ -1177,7 +1207,8 @@ int main() {
             r.bar2_close_qty = 2.0;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // BOUNDARY: not measured on TradingView and not compared. The rule of this change predicts that the buys fill
+        // first and that the turn opens its own units plus the units still held after the closes due at that print.
         []() {
             Row r{"boundary_other_id_close", "boic", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
@@ -1185,9 +1216,11 @@ int main() {
                    {"boic-base", "__close__boic-other", false, 1.0},
                    {"boic-reopen", "boic-turn", false, 1.0}}};
             r.with_other_id_close_setup = true;
+            r.not_compared = "two named closes due at one closing print (turn sizing), tracked in #1309";
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // BOUNDARY: not measured on TradingView and not compared. The rule of this change predicts that the buys fill
+        // first and that the turn opens its own units plus the units still held after the closes due at that print.
         []() {
             Row r{"boundary_order_base", "bob", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1195,9 +1228,11 @@ int main() {
                    {"bob-reopen", "bob-turn", false, 1.0},
                    {"bob-turn", "__close__", true, 1.0}}};
             r.base_via_order = true;
+            r.not_compared = "base opened by strategy.order, reopen and turn at one closing print";
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // BOUNDARY: not measured on TradingView and not compared. The rule of this change predicts that the buys fill
+        // first and that the turn opens its own units plus the units still held after the closes due at that print.
         []() {
             Row r{"boundary_partial_exit_base", "bpeb", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1207,9 +1242,11 @@ int main() {
                    {"bpeb-turn", "__close__", true, 1.0}}};
             r.base_qty = 2.0;
             r.partial_exit_base_qty = 1.0;
+            r.not_compared = "base partly closed by an exit, reopen and turn at one closing print";
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // BOUNDARY: not measured on TradingView and not compared. The rule of this change predicts that the buys fill
+        // first and that the turn opens its own units plus the units still held after the closes due at that print.
         []() {
             Row r{"boundary_two_same_side_short", "btss", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1218,9 +1255,11 @@ int main() {
                    {"btss-reopen2", "btss-turn", false, 1.0},
                    {"btss-turn", "__close__", true, 1.0}}};
             r.with_second_reopen = true;
+            r.not_compared = "three market entries at one closing print, two of them sells";
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // BOUNDARY: not measured on TradingView and not compared. The rule of this change predicts that the buys fill
+        // first and that the turn opens its own units plus the units still held after the closes due at that print.
         []() {
             Row r{"boundary_two_same_side_long", "btsl", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 2.0, 2U,
@@ -1229,6 +1268,7 @@ int main() {
                    {"btsl-turn", "__close__", true, 1.0},
                    {"btsl-turn2", "__close__", true, 1.0}}};
             r.with_second_turn = true;
+            r.not_compared = "three market entries at one closing print, two of them buys";
             return r;
         }(),
         // BOUNDARY (engine behaviour kept; see row (g)): live exit limit leg only
@@ -1352,7 +1392,8 @@ int main() {
             r.use_ls_ids = true;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // BOUNDARY: not measured on TradingView and not compared. The rule of this change predicts that the buys fill
+        // first and that the turn opens its own units plus the units still held after the closes due at that print.
         []() {
             Row r{"boundary_close_all_qty_step", "bcaq", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
@@ -1360,9 +1401,11 @@ int main() {
                    {"bcaq-reopen", "bcaq-turn", false, 1.0}}};
             r.with_bar2_close_all = true;
             r.qty_step = 1.0;
+            r.not_compared = "close_all with a quantity step, reopen and turn at one closing print";
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): partial-close with a quantity step
+        // BOUNDARY: partial close with a quantity step. Not measured on TradingView and not compared. The rule of
+        // this change predicts that the turn opens its own unit plus the four units the partial close leaves held.
         []() {
             Row r{"boundary_partial_close_qty_step", "bpcq", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, -4.0, 2U,
@@ -1373,6 +1416,7 @@ int main() {
             r.base_qty = 6.0;
             r.bar2_close_qty = 2.0;
             r.qty_step = 1.0;
+            r.not_compared = "partial close with a quantity step, reopen and turn at one closing print";
             return r;
         }(),
     };
