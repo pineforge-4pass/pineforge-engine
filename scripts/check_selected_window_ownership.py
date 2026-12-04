@@ -815,7 +815,8 @@ def discover_descriptors(cpp_files):
             put("native_order." + name, provider, name, provider.fields(name))
     for name, _, _, args in doors.calls():
         if name.startswith("admit_strategy_"):
-            put(name, doors, name, [arg[-1] for arg in args])
+            heads = (arg[:arg.index("=")] if "=" in arg else arg for arg in args)
+            put(name, doors, name, [head[-1] for head in heads])
     put("source_command_doors", host, "strategy_entry",
         [f"{name}/{len(args)}" for name, _, _, args in host.calls() if name.startswith("strategy_")])
     risk = {name for name, _, _, _ in host.calls() if name.startswith("set_pine_risk_")}
