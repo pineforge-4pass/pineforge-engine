@@ -151,8 +151,9 @@ public:
             position_before_turn = live_position_size();
             strategy_entry("Turn", !spec_.held_long, kNaN, kNaN, kNaN, "old");
             strategy_close_all();
-            strategy_order("Below", spec_.held_long, 1.0, 99.0);
-            strategy_order("Above", !spec_.held_long, 1.0, 101.0);
+            // Both limits rest; measured on TradingView with owned scripts (2026-12-04).
+            strategy_order("Below", spec_.held_long, 1.0, spec_.held_long ? 99.0 : 101.0);
+            strategy_order("Above", !spec_.held_long, 1.0, spec_.held_long ? 101.0 : 99.0);
             strategy_entry("Turn", !spec_.held_long, kNaN, kNaN, kNaN, "new");
             turned_ = true;
         }
