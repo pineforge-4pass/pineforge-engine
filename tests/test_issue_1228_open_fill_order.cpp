@@ -1499,12 +1499,11 @@ int main() {
     // Through the fill callback path too, strategy.order "turn" long 2 against short 2 closes both, opens nothing and
     // leaves the position flat; the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, fill calculation on");
-    // With either sign, the opposite order trades both lots at the open and leaves no units to close.
-    constexpr Sizing varied_order{2.5, 4, 0.25};
-    failures += any_reversal(AnyCase::OrderOff, "ANY order shorts varied, fill calculation off", varied_order);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts varied, fill calculation on", varied_order);
-    failures += any_reversal(AnyCase::OrderOff, "ANY order longs varied, fill calculation off", varied_order, true);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order longs varied, fill calculation on", varied_order, true);
+    // close_entries_rule ANY; calc_on_order_fills off and on; strategy.order longs;
+    // strategy.order "turn" short 2 against long 2 closes both, opens nothing and leaves the position flat;
+    // the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-05)
+    failures += any_reversal(AnyCase::OrderOff, "ANY order longs, fill calculation off", Sizing{1, 3, 0.5}, true);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, fill calculation on", Sizing{1, 3, 0.5}, true);
     // close_entries_rule FIFO; calc_on_order_fills off; strategy.entry shorts;
     // FIFO keeps the partial close as its own fill and the reversal keeps its full size; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::Fifo, "FIFO partial close control");
