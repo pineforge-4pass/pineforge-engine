@@ -214,7 +214,7 @@ kernel and own these quirks, each at its site:
   `resolve_execution_terms` (`pine_strategy_host.cpp:1240`) for TV sizing and fill spelling;
   `validate_execution_precommit` (`pine_strategy_host.cpp:1265`), whose
   `validate_precommit` (`pine_adapter.cpp:21195`) returns `AdmitWithHostMargin`
-  (`pine_adapter.cpp:20660`) to own the opening margin decision; `on_native_tick`
+  (`pine_adapter.cpp:21583`) to own the opening margin decision; `on_native_tick`
   (`pine_strategy_host.cpp:934`) / `on_native_applied` (`pine_strategy_host.cpp:1022`) for
   `calc_on_order_fills` re-entry. It does not own lot excursions: since the adapter state consolidation it keeps
   the kernel's `owns_lot_excursions()` default, so the kernel's sampler books every Pine lot's
