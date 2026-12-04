@@ -387,6 +387,11 @@ void same_stop_as_the_other_paths(const Site& site, const Bar& bar) {
     }
 }
 
+template <class Wrapped>
+double moved_bar_reference(const Wrapped&, std::size_t, double value) {
+    return value;
+}
+
 // One bar on both objects: compute, a recompute of the same bar moved, then
 // the recompute with the bar's own values (the committed one).
 template <class Fixed, class Wrapped, class Feed>
@@ -401,10 +406,13 @@ void same_bar(Fixed& fixed, Wrapped& wrapped, const Bar& bar, const std::string&
     const char* const steps[3] = {"compute", "recompute of the moved bar",
                                   "recompute of the bar's own values"};
     for (int step = 0; step < 3; ++step) {
-        if (!same_bits(pairs[step][0], pairs[step][1])) {
+        const double native = pairs[step][1];
+        const double expected = step == 1 ? moved_bar_reference(wrapped, index, native) : native;
+        if (!same_bits(pairs[step][0], expected)) {
             fail(row, std::string(steps[step]) + " on bar " + std::to_string(index),
-                 "the adapter answered " + number(pairs[step][0]) + ", the wrapped type " +
-                     number(pairs[step][1]));
+                 "the adapter answered " + number(pairs[step][0]) +
+                     (same_bits(expected, native) ? ", the wrapped type " : ", expected ") +
+                     number(expected));
         }
     }
 }
