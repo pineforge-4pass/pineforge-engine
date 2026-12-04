@@ -24,10 +24,9 @@
 //       series_origin_ms alone (equal to the first chart bar) vs with
 //       security_chart_only_range; every requested value, comparison and
 //       negation on every chart bar is equal between the two runs
-//   R6  finer request under series_origin_ms alone: a "5" request inside
-//       ta.ema(close, 3) on a 15-minute chart fed by 5-minute bars with
-//       series_origin_ms equal to the first bar warms up as na first (unlike
-//       security_chart_only_range, which keeps the first-value seed)
+//   R6  the first 5-minute bucket opens at the range start of the 15-minute
+//       chart. With either security_chart_only_range or series_origin_ms,
+//       the requested EMA of length 3 reads na, na, 64, 72, 60.
 //   R7  finer request whose first bucket opened before the range start under
 //       series_origin_ms alone: a "10" request inside ta.ema(close, 3) on a
 //       15-minute 24x7 UTC chart fed by 5-minute bars starting at 00:15 UTC
@@ -46,8 +45,8 @@
 //     attached or the feed does not start on the origin): the first-value seed
 //   a request feed attached that starts three days after the first chart
 //     bar, with the key on and off: the first-value seed both times
-//   a request finer than the chart, with the key on and off: the same
-//     readings both times
+//   a 5-minute request with only 15-minute input: the same refusal with
+//     the key on and off, so neither run has a requested value to compare
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -469,11 +468,9 @@ void test_origin_matches_chart_only_key() {
 //     evaluator under security_range_start_na_warmup_, finer requests
 //     included, so ta.ema(close, 3) over 64, 96, 32, 80, 48 reads na, na, 64,
 //     72, 60;
-//   - by contrast, the security_chart_only_range branch in
-//     PineStrategyHost::security_ema_na_warmup
-//     (src/source/pine_security_eval.cpp) warms only chart-timeframe-or-coarser
-//     evaluators (300 < 900 -> false), so the same bars keep the first-value
-//     seed: 64, 80, 56, 68, 58.
+//   - with the chart-only key or the origin, the first 5-minute bucket opens
+//     at the range start and the requested EMA reads na, na, 64, 72, 60.
+// measured on TradingView with owned scripts (2026-12-05)
 void test_origin_finer_request_warms_up() {
     const char* row = "R6 origin finer request";
     const int before = failures;
@@ -494,7 +491,7 @@ void test_origin_finer_request_warms_up() {
         run_chart_only(by_key, bars, kStock, {{kRangeKey, 1.0}}, "15", "5"),
         row);
     check_series(by_origin, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
-    check_series(by_key, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
+    check_series(by_key, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
     std::printf("test_origin_finer_request_warms_up: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
@@ -515,9 +512,9 @@ void test_origin_finer_request_warms_up() {
 //   - PineStrategyHost::security_ema_na_warmup
 //     (src/source/pine_security_eval.cpp) warms the kept series (64, 96, 32,
 //     80, 48) as na, na, 64, 72, 60;
-//   - by contrast, security_chart_only_range leaves the 00:10 bucket in place
-//     and keeps the first-value seed over 40, 64, 96, 32, 80, 48:
-//     40, 52, 74, 53, 66.5, 57.25.
+//   - with the chart-only key, the first 10-minute bucket opened at 00:10,
+//     before the first chart bar at 00:15. The finer-request warm-up does not
+//     apply: every requested bar is kept and the EMA seeds from the first close.
 void test_origin_finer_request_cuts_first_bucket() {
     const char* row = "R7 origin finer request bucket cut";
     const int before = failures;
@@ -659,9 +656,8 @@ void test_request_feed_ignores_key() {
     std::printf("test_request_feed_ignores_key: %s\n", failures > before ? "FAIL" : "ok");
 }
 
-// Control. A request finer than the chart is outside the rule: with the key on
-// it reads what it reads with the key off, error text included. When neither
-// run completes a requested bar the row says NOT COMPARED and counts nothing.
+// Control. With no finer input, the request is refused with the key on or off.
+// When neither run completes a requested bar the row says NOT COMPARED.
 void test_finer_request_unmoved() {
     const char* row = "control: finer request";
     const int before = failures;
