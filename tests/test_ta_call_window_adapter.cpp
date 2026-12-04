@@ -434,12 +434,12 @@ void periodic_na(Row& r, bool chart) {
             }
             ++entry;
         }
-        if (b >= 4 && b % 4 == 1) {
+        if (b >= 4 && b % 4 == 1 && b <= 39) {   // bar 41 has no signal row
             r.expect(b, v, qty(lows[(b - 1) / 2]), 0.0051);
             r.expect(b, h, qty(highs[(b - 1) / 2]), 0.0051);
         }
-        if (b == 9) { r.expect(b, v, 209.0); r.expect(b, h, 226.0); }
-        if (b == 11) { r.expect(b, v, 219.0); r.expect(b, h, 229.0); }
+        if (b == 9) { r.expect(b, v, 209.0); r.expect(b, h, 226.0); }    // {209,216,210,219,226}
+        if (b == 11) { r.expect(b, v, 210.0); r.expect(b, h, 229.0); }   // {210,219,226,220,229}
     }
     r.count(entry, 20);
 }

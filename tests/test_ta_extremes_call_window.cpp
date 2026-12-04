@@ -490,7 +490,7 @@ static void test_everybar_extremes_skip_na() {
                 }
                 ++entry;
             }
-            if (b >= 4 && b % 4 == 1) {
+            if (b >= 4 && b % 4 == 1 && b <= 39) {   // bar 41 has no signal row
                 // The new high joins the window; the low remains at bar 2
                 // on bar 5, then six bars back on later calls of this phase.
                 CHECK(matches_qty(v, kSyntheticV[(b - 1) / 2]));
