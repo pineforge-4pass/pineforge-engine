@@ -36471,8 +36471,8 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( affordability_scope && finite_positive ( snapshot . sizing . mark ) ) #1",
-    "else if ( ! reverses && margin > 0 . 0 && ( ! std :: isfinite ( required ) || ! std :: isfinite ( snapshot . sizing . equity ) || required > snapshot . sizing . equity + epsilon ) ) #1",
+    "if ( snapshot . affordability_policy_active && finite_positive ( snapshot . sizing . mark ) && ( ! market_after_close || finite_positive ( entry_margin ) ) ) #1",
+    "else if ( ! retains_close && margin > 0 . 0 && ( ! std :: isfinite ( required ) || ! std :: isfinite ( funds ) || required > funds + epsilon ) ) #1",
     "if ( pure_stop_entry ) #1",
     "if ( prior_handle ) #1"
    ],
