@@ -28,6 +28,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -81,6 +82,9 @@ struct IntentExit {
     std::string oca_name;
     double profit_ticks;
     double loss_ticks;
+    std::optional<std::string> comment_profit{};
+    std::optional<std::string> comment_loss{};
+    std::optional<std::string> comment_trailing{};
 };
 struct IntentExitCancelBracket {
     std::string exit_id;
