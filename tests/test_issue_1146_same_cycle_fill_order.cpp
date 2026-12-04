@@ -778,7 +778,9 @@ int main() {
             /*base2_qty=*/0.0,
             /*use_ls_ids=*/true,
         },
-        // BOUNDARY (not read; kept as today): (g) live strategy.exit leg on the base.
+        // BOUNDARY: (g) live strategy.exit leg on the base. Engine behaviour kept: with an exit of the held lot
+        // live at the same close TradingView still fills the buy first (measured on TradingView with owned
+        // scripts (2026-12-05)); this row pins what the engine does today, not that reading.
         {
             "boundary_g_live_exit_leg",
             "bg",
@@ -856,7 +858,9 @@ int main() {
             /*with_oca_order=*/false,
             /*with_bar2_order_limit=*/true,
         },
-        // TradingView reading, case a2: long first, sized by call order.
+        // TradingView reading, case a2: long first, sized by call order. From a flat book a short entry and
+        // then a long entry are called at one close: the long fills first with two units, the short closes one of
+        // them and opens nothing; measured on TradingView with owned scripts (2026-12-05)
         {
             "flat_p3_qty1_short_then_long",
             "a2",
@@ -871,6 +875,37 @@ int main() {
             {
                 {"a2-L", "a2-S", true, 1.0},
                 {"a2-L", "__close__", true, 1.0},
+            },
+            /*process_orders_on_close=*/true,
+            /*bar_magnifier=*/false,
+            /*commission_value=*/0.0,
+            /*slippage=*/0,
+            /*base_qty=*/0.0,
+            /*entry_qty=*/kNaN,
+            /*with_exit_on_base=*/false,
+            /*with_oca_order=*/false,
+            /*with_bar2_order_limit=*/false,
+            /*default_qty_value=*/1.0,
+            /*base2_qty=*/0.0,
+            /*use_ls_ids=*/true,
+        },
+        // The same pair called the other way round, long entry and then short entry: the long still fills
+        // first, with one unit; the short closes it and opens one unit, so the bar ends short;
+        // measured on TradingView with owned scripts (2026-12-05)
+        {
+            "flat_p3_qty1_long_then_short",
+            "a3",
+            RowKind::MarketPair,
+            3,
+            CommissionType::CASH_PER_ORDER,
+            true,
+            false,
+            false,
+            -1.0,
+            1U,
+            {
+                {"a3-L", "a3-S", true, 1.0},
+                {"a3-S", "__close__", false, 1.0},
             },
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/false,
@@ -1196,7 +1231,7 @@ int main() {
             r.with_second_turn = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): live exit limit leg only
+        // BOUNDARY (engine behaviour kept; see row (g)): live exit limit leg only
         []() {
             Row r{"boundary_g_exit_limit_only", "bgl", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1206,7 +1241,7 @@ int main() {
             r.with_exit_limit_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): live exit stop leg only
+        // BOUNDARY (engine behaviour kept; see row (g)): live exit stop leg only
         []() {
             Row r{"boundary_g_exit_stop_only", "bgs", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1216,7 +1251,7 @@ int main() {
             r.with_exit_stop_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): live exit trail leg only
+        // BOUNDARY (engine behaviour kept; see row (g)): live exit trail leg only
         []() {
             Row r{"boundary_g_exit_trail_only", "bgt", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
