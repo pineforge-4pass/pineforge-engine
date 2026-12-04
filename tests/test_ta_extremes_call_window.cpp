@@ -1,12 +1,13 @@
 /*
- * Window extremes at every-bar and sparse call sites, as
- * measured on TradingView with owned scripts on 2026-12-03.
+ * Window extremes at every-bar and sparse call sites, per the September pins
+ * (include/pineforge/ta.hpp :193-199) on a clock of the site's executions.
  *
- * A site keeps the last length present values it received. A missing input
- * adds nothing. The answer is na during chart warmup (bar_index - origin
- * < length - 1) or when the window is empty. Otherwise even a partial window
- * answers its extreme. The newest equal value wins; the offset is its chart
- * bar minus the current chart bar, including bars where the site did not run.
+ * A site writes every input, na included, and reads its last length
+ * executions. An na input answers na and drops every older value. The answer
+ * is na during chart warmup (bar_index - origin < length - 1). The compare is
+ * strict, so the oldest equal value wins; the offset is its chart bar minus
+ * the current chart bar, including bars where the site did not run. A site
+ * that runs on every bar gives the bar ring's answers.
  */
 
 #include <cmath>
@@ -73,18 +74,21 @@ static double synthetic_high(int b) {
 static const int kNumHighs = 90;
 
 // Expected sizes encode round(extremum * 100), with 1 for warmup na.
-// Re-measured on TradingView with owned scripts on 2026-12-03: at a 9-bar call cadence, ta.highest(high, 5) and ta.lowest(low, 5) return the extreme of the last 5 calls on every call where that differs from the earlier slot-ring reading (NYSE:F and BTCUSDT daily); this supersedes the 2026-09-03 reading.
+// Derived from the September pins (include/pineforge/ta.hpp :193-199) on the site's executions: at a 9-bar call cadence, ta.highest(high, 5) answers the extreme of the site's last 5 executions.
 // Bar 48: max(115, 145, 165, 125, 150) = 165 at bar 30; size 16500.
 // Bar 84: max(150, 175, 210, 200, 185) = 210 at bar 66; size 21000.
-static const int kTvSizesCadence9[10] = {1, 12000, 14500, 16500, 16500, 16500,
+static const int kSizesCadence9[10] = {1, 12000, 14500, 16500, 16500, 16500,
                                        17500, 21000, 21000, 21000};
 
-static int tv_size(double v) {
+static int encoded_size(double v) {
     return is_na(v) ? 1 : static_cast<int>(std::llround(v * 100.0));
 }
 
-// Every-bar reference: count chart bars for warmup and retain only present
-// values. A replacement tick starts with the window from before its bar.
+// Every-bar reference, per the September pins (include/pineforge/ta.hpp
+// :193-199, pin-lowest-na-everybar 20/20): every input takes a place, na
+// included; the answer is na until `length` bars, na on an na input, and
+// otherwise the extreme of the inputs newer than the newest na among the last
+// `length`. A replacement tick starts with the window from before its bar.
 template <bool Maximum>
 class RefExtreme {
     int length_;
@@ -92,13 +96,15 @@ class RefExtreme {
     std::deque<double> values_, before_bar_;
 
     double sample(double src) {
-        if (!is_na(src)) {
-            values_.push_back(src);
-            if (static_cast<int>(values_.size()) > length_) values_.pop_front();
-        }
+        values_.push_back(src);
+        if (static_cast<int>(values_.size()) > length_) values_.pop_front();
         if (bars_seen_ < length_) return na<double>();
         double best = na<double>();
         for (double v : values_) {
+            if (is_na(v)) {
+                best = na<double>();   // an na input drops every older value
+                continue;
+            }
             if (is_na(best) || (Maximum ? v > best : v < best)) best = v;
         }
         return best;
@@ -156,10 +162,11 @@ static void test_highest_warmup_evict_na() {
     CHECK(near(hi.compute(1.0), 2.0));  // window {2,1,1} -> 9 evicted, max 2
     CHECK(near(hi.compute(1.0), 1.0));  // window {1,1,1} -> all evicted, max 1
 
-    // A missing input leaves the present values in the window, as
-    // measured on TradingView with owned scripts on 2026-12-03.
-    CHECK(near(hi.compute(na<double>()), 1.0));  // {1, 1, 1}: max 1
-    CHECK(near(hi.compute(0.5), 1.0));           // {1, 1, 0.5}: max 1
+    // Changed expectation, per the September pins (include/pineforge/ta.hpp
+    // :193-199, pin-lowest-na-everybar 20/20): an na input answers na and
+    // drops every older value, so the next input is the only member.
+    CHECK(is_na(hi.compute(na<double>())));
+    CHECK(near(hi.compute(0.5), 0.5));
 }
 
 // --- Lowest: warmup na, full-window value, eviction, na-input ---
@@ -179,8 +186,11 @@ static void test_lowest_warmup_evict_na() {
     CHECK(near(lo.compute(7.0), 7.0));   // {9,8,7} -> 1 evicted, min 7
     CHECK(near(lo.compute(6.0), 6.0));   // {8,7,6} -> min 6
 
-    CHECK(near(lo.compute(na<double>()), 6.0));  // {8, 7, 6}: min 6
-    CHECK(near(lo.compute(10.0), 6.0));          // {7, 6, 10}: min 6
+    // Changed expectation, per the September pins (include/pineforge/ta.hpp
+    // :193-199, pin-lowest-na-everybar 20/20): an na input answers na and
+    // drops every older value, so the next input is the only member.
+    CHECK(is_na(lo.compute(na<double>())));
+    CHECK(near(lo.compute(10.0), 10.0));
 }
 
 // --- HighestBars: warmup na, offset semantics, eviction ---
@@ -207,7 +217,9 @@ static void test_highest_bars_offset_and_evict() {
     // offset = 2 - 3 = -1. If eviction did not occur, max would still be 7.
     CHECK(near(hb.compute(3.0), -1.0));
 
-    CHECK(near(hb.compute(na<double>()), -2.0));  // {4, 5, 6, 3}: max 6 at bar 6; 6 - 8 = -2
+    // Changed expectation, per the September pins (include/pineforge/ta.hpp
+    // :193-199, pin-lowest-na-everybar 20/20): an na input answers na.
+    CHECK(is_na(hb.compute(na<double>())));
 }
 
 // --- LowestBars: warmup na, offset semantics, eviction ---
@@ -230,7 +242,9 @@ static void test_lowest_bars_offset_and_evict() {
     // Window {5,6,4,3}: the 1 is EVICTED. New min 3 at index 3, offset = 0.
     CHECK(near(lb.compute(3.0), 0.0));
 
-    CHECK(near(lb.compute(na<double>()), -1.0));  // {5, 6, 4, 3}: min 3 at bar 7; 7 - 8 = -1
+    // Changed expectation, per the September pins (include/pineforge/ta.hpp
+    // :193-199, pin-lowest-na-everybar 20/20): an na input answers na.
+    CHECK(is_na(lb.compute(na<double>())));
 }
 
 static void test_cadence9_pin() {
@@ -242,7 +256,7 @@ static void test_cadence9_pin() {
         if (b % 9 != 3) continue;
         double v = hi.compute(synthetic_high(b));
         CHECK(call < 10);
-        if (call < 10) CHECK(tv_size(v) == kTvSizesCadence9[call]);
+        if (call < 10) CHECK(encoded_size(v) == kSizesCadence9[call]);
         // At bar 48 the five calls run from bar 12 to bar 48; bar 30 still holds the high.
         if (call == 5) CHECK(near(v, 165.0));
         ++call;
@@ -290,8 +304,9 @@ static void test_extreme_offsets_use_chart_bars() {
     }
     CHECK(call == 10);
 
-    // The newest equal extreme wins, as measured on TradingView with owned scripts on 2026-12-03.
-    // Both the high of 9 and the low of 1 occur at bars 1 and 2; at bar 3 their offset is 2 - 3.
+    // Changed expectation, per the September pins (include/pineforge/ta.hpp
+    // :193-199): the compare is strict, so the oldest equal extreme wins.
+    // Both the high of 9 and the low of 1 occur at bars 1 and 2; at bar 3 their offset is 1 - 3.
     {
         ta::HighestBars t(4, ta::ExtremeWindow::CallWindow);
         ta::LowestBars u(4, ta::ExtremeWindow::CallWindow);
@@ -303,15 +318,16 @@ static void test_extreme_offsets_use_chart_bars() {
             v = t.compute(xs[b]);
             w = u.compute(ys[b]);
         }
-        CHECK(near(v, -1.0));
-        CHECK(near(w, -1.0));
+        CHECK(near(v, -2.0));
+        CHECK(near(w, -2.0));
         ta::HighestBars t2(4, ta::ExtremeWindow::CallWindow);
         for (int b = 0; b < 4; ++b) v = t2.compute(xs[b]);
-        CHECK(near(v, -1.0));
+        CHECK(near(v, -2.0));
     }
 
-    // At bar 1 only 9 is present and the chart is still warming up.
-    // The missing input takes no place in the window but its chart bar counts.
+    // At bar 1 the chart is still warming up. Changed expectation, per the
+    // September pins (include/pineforge/ta.hpp :193-199, pin-lowest-na-everybar
+    // 20/20): the na on bar 1 drops bar 0's 9, so bar 2's 7 is the high at bar 3.
     {
         ta::HighestBars t(3, ta::ExtremeWindow::CallWindow);
         double v = na<double>();
@@ -321,7 +337,7 @@ static void test_extreme_offsets_use_chart_bars() {
             v = t.compute(xs[b]);
             if (b == 1) CHECK(is_na(v));
         }
-        CHECK(near(v, -3.0));   // {9, 7, 2}: max 9 at bar 0; 0 - 3 = -3
+        CHECK(near(v, -1.0));   // {7, 2} after the na: max 7 at bar 2; 2 - 3 = -1
     }
 }
 
@@ -357,9 +373,10 @@ static void test_every_bar_identity() {
     std::printf("test_every_bar_identity\n");
     for (int length : {1, 2, 3, 5, 8, 13, 50}) {
         for (int mode = 0; mode < 3; ++mode) {
-            // At length 5 the gap on bar 6 keeps bars 1..5; Highest takes their max.
+            // Per the September pins (include/pineforge/ta.hpp :193-199) the gap on
+            // bar 6 answers na and drops the older bars; Highest restarts on bar 7.
             every_bar_identity<ta::Highest, RefHighest>(length, mode, 7, 17u + length);
-            // Lowest takes the min of those kept bars, including the replacement ticks.
+            // Lowest restarts the same way, including on the replacement ticks.
             every_bar_identity<ta::Lowest, RefLowest>(length, mode, 7, 29u + length);
         }
     }
@@ -392,7 +409,7 @@ static void test_sparse_low_reads_last_ten_calls() {
     }
 }
 
-// Re-measured on TradingView with owned scripts on 2026-12-03: after a 17-bar run and a 50-bar gap, ta.lowest(low, 10) takes the minimum of the last nine calls and the new run's first call; this supersedes the earlier reading.
+// Derived from the September pins (include/pineforge/ta.hpp :193-199) on the site's executions: after a 17-bar run and a 50-bar gap, ta.lowest(low, 10) takes the minimum of the run's last nine executions and the new run's first.
 static void run_eth88_geometry(double run_start_low, double expected) {
     ta::Lowest lo(10, ta::ExtremeWindow::CallWindow);
     for (int b = 0; b <= 87; ++b) {
@@ -418,26 +435,30 @@ static void test_run_start_low_keeps_previous_calls() {
 }
 
 // Each four-bar block supplies na, base+6, base and base+9, with base=200+10*(b/4).
-// Warmup follows the chart. Afterward a gap leaves the last five present calls in place.
+// Warmup follows the chart. Afterward each na drops the older values (the
+// September pins, include/pineforge/ta.hpp :193-199).
 static double synthetic_low(int b) {
     static const double kWithinBlock[4] = {0.0, 6.0, 0.0, 9.0};
     return 200.0 + (b / 4) * 10.0 + kWithinBlock[b % 4];
 }
 // Odd-bar signals: qty = 1 + 100 * extremum, na -> 7.
-// After warmup, the high is the current odd bar's value. Both initial lows
-// come from bar 2; from bar 9 the five present calls give the low at b-6
-// for b = 4g+1 and at b-5 for b = 4g+3.
+// After warmup, the high is the current odd bar's value. The low is the
+// bar's own value for b = 4g+1 and the value of b-1 for b = 4g+3.
+// Changed expectations, per the September pins (include/pineforge/ta.hpp
+// :193-199, pin-lowest-na-everybar 20/20): the na on every fourth bar drops
+// the older values, so bar 4g+1 holds only its own base+6 and bar 4g+3 holds
+// base+6, base and base+9, whose low is base (base = 200 + 10g).
 static const int kSyntheticV[20] = {
     7, 7,            // Bars 1 and 3: chart warmup.
-    20001, 20001,    // Bars 5 and 7: bar 2 supplies 200 to both.
-    20901, 21001,    // Bars 9 and 11: bars 3 and 6 supply 209 and 210.
-    21901, 22001,    // Bars 13 and 15: bars 7 and 10 supply 219 and 220.
-    22901, 23001,    // Bars 17 and 19: bars 11 and 14 supply 229 and 230.
-    23901, 24001,    // Bars 21 and 23: bars 15 and 18 supply 239 and 240.
-    24901, 25001,    // Bars 25 and 27: bars 19 and 22 supply 249 and 250.
-    25901, 26001,    // Bars 29 and 31: bars 23 and 26 supply 259 and 260.
-    26901, 27001,    // Bars 33 and 35: bars 27 and 30 supply 269 and 270.
-    27901, 28001};   // Bars 37 and 39: bars 31 and 34 supply 279 and 280.
+    21601, 21001,    // Bars 5 and 7: 216 alone, then the low 210 of bar 6.
+    22601, 22001,    // Bars 9 and 11: 226 alone, then 220 of bar 10.
+    23601, 23001,    // Bars 13 and 15: 236 alone, then 230 of bar 14.
+    24601, 24001,    // Bars 17 and 19: 246 alone, then 240 of bar 18.
+    25601, 25001,    // Bars 21 and 23: 256 alone, then 250 of bar 22.
+    26601, 26001,    // Bars 25 and 27: 266 alone, then 260 of bar 26.
+    27601, 27001,    // Bars 29 and 31: 276 alone, then 270 of bar 30.
+    28601, 28001,    // Bars 33 and 35: 286 alone, then 280 of bar 34.
+    29601, 29001};   // Bars 37 and 39: 296 alone, then 290 of bar 38.
 static const int kSyntheticH[20] = {
     7, 7, 21601, 21901, 22601, 22901, 23601, 23901, 24601, 24901,
     25601, 25901, 26601, 26901, 27601, 27901, 28601, 28901, 29601, 29901};
@@ -466,11 +487,10 @@ static void test_everybar_extremes_skip_na() {
                 h = hi.compute(x);
             }
             if (b % 4 == 0) {
-                // Bar 0 has no values. Bar 4 keeps bars 1..3; later gaps keep
-                // b-6, b-5, b-3, b-2, b-1. The low is at b-6 and the high at b-1.
-                const int low_bar = b == 4 ? 2 : b - 6;
-                CHECK(b == 0 ? is_na(v) : near(v, synthetic_low(low_bar)));
-                CHECK(b == 0 ? is_na(h) : near(h, synthetic_low(b - 1)));
+                // Changed expectation, per the September pins (include/pineforge/ta.hpp
+                // :193-199, pin-lowest-na-everybar 20/20): an na input answers na.
+                CHECK(is_na(v));
+                CHECK(is_na(h));
             }
             if (b % 2 == 1 && b <= 39) {   // bar 41's signal has no next bar to fill on
                 CHECK(entry < 20);
@@ -481,11 +501,13 @@ static void test_everybar_extremes_skip_na() {
                 ++entry;
             }
             if (b >= 4 && b % 4 == 1) {
-                // The new value is the high. Bar 5 keeps bar 2's low; later windows start at b-6.
-                CHECK(near(v, synthetic_low(b == 5 ? 2 : b - 6)) && near(h, x));
+                // Changed expectation, same source: on the bar after an na bar
+                // the input is the only member, so the low equals the high.
+                CHECK(near(v, x) && near(h, x));
             }
-            if (b == 9) { CHECK(near(v, 209.0)); CHECK(near(h, 226.0)); }   // {209,216,210,219,226}
-            if (b == 11) { CHECK(near(v, 210.0)); CHECK(near(h, 229.0)); }  // {210,219,226,220,229}
+            // Changed expectations, same source: the members since the na bar 8.
+            if (b == 9) { CHECK(near(v, 226.0)); CHECK(near(h, 226.0)); }   // {226}
+            if (b == 11) { CHECK(near(v, 220.0)); CHECK(near(h, 229.0)); }  // {226,220,229}
         }
         CHECK(entry == 20);
     }
@@ -522,7 +544,7 @@ static void test_cadence13_minimum_of_present_calls() {
     }
 }
 
-// Designed values follow the rule measured on TradingView with owned scripts on 2026-12-03.
+// The values are derived from the September pins (include/pineforge/ta.hpp :193-199) on the site's executions.
 // Each site starts empty. Present inputs begin on calls 1, 2, 5, 2 and 4 respectively.
 static double synthetic_na_first_source(int s, int i) {
     static const int kLeadingNa[5] = {1, 2, 5, 2, 4};
@@ -584,8 +606,8 @@ static void test_lowest_skips_leading_na() {
     }
 }
 
-// Designed values follow the rule measured on TradingView with owned scripts on 2026-12-03.
-// Both sites skip their initial na inputs. The low moves from 6 to 4 to 3,
+// The values are derived from the September pins (include/pineforge/ta.hpp :193-199) on the site's executions.
+// Both sites answer na on their leading na inputs. The low moves from 6 to 4 to 3,
 // then to 1 and -8. The high starts at 8 and reaches 20 at bar 195.
 // At bar 240 the highs {8, 5, 2, 20, 6, 7, 2} still fit the window.
 // Bar 273 adds -4. All eight values fit, so bar 195 still holds the high.
@@ -625,8 +647,8 @@ static void test_market_logic_replica_pin() {
 // The offset is the winning value's chart bar minus the current chart bar.
 static void test_extreme_offsets_and_range_skip_na() {
     std::printf("test_extreme_offsets_and_range_skip_na\n");
-    // At bar 5 the five present values are {9, 8, 7, 2, 1}. The high is
-    // on bar 0 (offset -5); the low is on bar 5 (offset 0).
+    // The inputs have an na on bar 2. At bar 5 the low is on bar 5 (offset 0);
+    // the high is derived below.
     {
         ta::HighestBars hb(5, ta::ExtremeWindow::CallWindow);
         ta::LowestBars lb(5, ta::ExtremeWindow::CallWindow);
@@ -638,10 +660,13 @@ static void test_extreme_offsets_and_range_skip_na() {
             l = lb.compute(xs[b]);
             if (b == 2) { CHECK(is_na(h)); CHECK(is_na(l)); }
         }
-        CHECK(near(h, -5.0));
+        // Changed expectation, per the September pins (include/pineforge/ta.hpp
+        // :193-199, pin-lowest-na-everybar 20/20): the na on bar 2 drops 9 and
+        // 8, so the members at bar 5 are {7, 2, 1}: the high is on bar 3.
+        CHECK(near(h, -2.0));
         CHECK(near(l, 0.0));
     }
-    // At bar 5 Range has the same five present values: high 9 minus low 1.
+    // Changed expectation, same source: at bar 5 Range is high 7 minus low 1.
     {
         ta::Range r(5, ta::ExtremeWindow::CallWindow);
         const double xs[6] = {9.0, 8.0, na<double>(), 7.0, 2.0, 1.0};
@@ -651,9 +676,9 @@ static void test_extreme_offsets_and_range_skip_na() {
             v = r.compute(xs[b]);
             if (b == 2) CHECK(is_na(v));
         }
-        CHECK(near(v, 8.0));
+        CHECK(near(v, 6.0));
     }
-    // Leading na calls add nothing. The first present value sets both
+    // Leading na calls answer na. The first present value sets both
     // extremes to 50; the next value of 60 gives a nonzero range.
     {
         ta::Stoch st(3, ta::ExtremeWindow::CallWindow);
@@ -665,9 +690,10 @@ static void test_extreme_offsets_and_range_skip_na() {
     }
 }
 
-// Present calls are 13 chart bars apart, starting on bar 5. A missing call
-// between them leaves the same ten most recent present values (or fewer).
-// Rising values put the low on the oldest kept bar; falling values put it on the newest.
+// Present calls are 13 chart bars apart, starting on bar 5. From bar 110 an na
+// call follows each of them: it answers na and drops the older values, so the
+// next present call answers its own input (the September pins,
+// include/pineforge/ta.hpp :193-199).
 static void test_sparse_low_skips_na_source() {
     std::printf("test_sparse_low_skips_na_source\n");
     for (int falling = 0; falling < 2; ++falling) {
@@ -679,16 +705,17 @@ static void test_sparse_low_skips_na_source() {
             const bool na_call = b >= 100 && b % 13 == 6;
             if (!valid_call && !na_call) continue;
             if (na_call) {
-                const int newest = b - 1;  // The preceding chart bar supplied the last present value.
-                const int oldest = newest < 5 + 9 * 13 ? 5 : newest - 9 * 13;
-                CHECK(near(lo.compute(na<double>()), falling ? 3000.0 - newest : 3000.0 + oldest));
+                // Changed expectation, per the September pins (include/pineforge/ta.hpp
+                // :193-199, pin-lowest-na-everybar 20/20): an na input answers na.
+                CHECK(is_na(lo.compute(na<double>())));
                 continue;
             }
             const double src = falling ? 3000.0 - b : 3000.0 + b;
             const double v = lo.compute(src);
             if (b >= 122) {
-                // Falling values reach their low at b; rising values at b - 9*13, the oldest call.
-                CHECK(near(v, falling ? src : 3000.0 + (b - 9 * 13)));
+                // Changed expectation, same source: each of these calls follows an
+                // na call, which dropped every older value, so the low is this input.
+                CHECK(near(v, src));
                 ++checked;
             }
         }
@@ -697,8 +724,8 @@ static void test_sparse_low_skips_na_source() {
     CHECK(!ta::bar_context().installed);
 }
 
-// Range under CallWindow waits for length present calls, as measured on
-// TradingView with owned scripts on 2026-12-03.
+// Range under CallWindow waits for length executions of its site; derived
+// from the September pins (include/pineforge/ta.hpp :193-199).
 static void test_range_waits_for_length_calls() {
     std::printf("test_range_waits_for_length_calls\n");
     ta::Range range(5, ta::ExtremeWindow::CallWindow);
@@ -712,25 +739,36 @@ static void test_range_waits_for_length_calls() {
         CHECK(is_na(range.compute(3.0)));    // Chart warmup is over, but only {9, 3} are present.
         CHECK(is_na(range.recompute(5.0)));  // Replacing 3 leaves two values: {9, 5}.
     }
-    CHECK(is_na(compute_at(11, na<double>())));  // The gap adds nothing to {9, 5}.
-    CHECK(is_na(compute_at(13, 7.0)));           // Three present values: {9, 5, 7}.
-    CHECK(is_na(compute_at(17, 6.0)));           // Four present values: {9, 5, 7, 6}.
-    CHECK(near(compute_at(22, 8.0), 4.0));       // Five values: max 9 minus min 5.
-    CHECK(near(compute_at(24, na<double>()), 4.0));  // The gap keeps the same five values.
+    CHECK(is_na(compute_at(11, na<double>())));  // Third execution; the na is written.
+    CHECK(is_na(compute_at(13, 7.0)));           // Fourth execution: fewer than five.
+    // Changed expectations, per the September pins (include/pineforge/ta.hpp
+    // :193-199, pin-lowest-na-everybar 20/20): the wait counts executions, and
+    // the na on bar 11 dropped 9 and 5, so the members are {7, 6}, then {7, 6, 8}.
+    CHECK(near(compute_at(17, 6.0), 1.0));       // Fifth execution: 7 - 6.
+    CHECK(near(compute_at(22, 8.0), 2.0));       // 8 - 6.
+    CHECK(is_na(compute_at(24, na<double>())));  // An na input answers na.
 }
 
 static void test_sparse_range_length_forms() {
     const double missing = na<double>();
     struct Call {
         int bar;
-        double value, range, high, low;
+        double value, range, high, low, series;
     };
+    // Changed expectation for the series column: main's series behaviour
+    // (SeriesWindowExtreme::update, "Fitted with no mismatch on 5,647 recorded
+    // calls of 35 call sites"). Its window is the last five BARS, and a bar the
+    // site skipped holds the last executed source:
+    //   bar 9:  bars 5-8 hold 4, bar 9 holds -3: 4 - (-3) = 7.
+    //   bar 18: bars 14-17 hold -3, bar 18 holds 8: 8 - (-3) = 11.
+    //   bar 27: bars 23-26 hold 8, bar 27 holds -6: 8 - (-6) = 14.
+    //   bar 36: bars 32-35 hold -6, bar 36 holds 2: 2 - (-6) = 8.
     const Call calls[] = {
-        {0,   4, missing, missing, missing}, // One value; all are na during chart warmup.
-        {9,  -3, missing, 4, -3},            // 2 < 5; chart warmup is over, and -3 is below 4.
-        {18,  8, missing, 8, -3},            // 3 < 5; 8 is the new high, -3 is still the low.
-        {27, -6, missing, 8, -6},            // 4 < 5; -6 is the new low, 8 is still the high.
-        {36,  2, 14,      8, -6},            // Five values; 2 is between the extremes, so Range is 8 - (-6).
+        {0,   4, missing, missing, missing, missing}, // One value; all are na during chart warmup.
+        {9,  -3, missing, 4, -3, 7},         // 2 < 5; chart warmup is over, and -3 is below 4.
+        {18,  8, missing, 8, -3, 11},        // 3 < 5; 8 is the new high, -3 is still the low.
+        {27, -6, missing, 8, -6, 14},        // 4 < 5; -6 is the new low, 8 is still the high.
+        {36,  2, 14,      8, -6, 8},         // Five executions; Range is 8 - (-6).
     };
     ta::Range direct(5, ta::ExtremeWindow::CallWindow);
     source::FirstCallBound<ta::Range> bound;
@@ -741,7 +779,7 @@ static void test_sparse_range_length_forms() {
         ta::BarContextScope chart(call.bar, 0);
         CHECK(same(direct.compute(call.value), call.range));
         CHECK(same(bound.compute([] { return 5; }, call.value), call.range));
-        CHECK(same(series.compute(call.value, 5), call.range));
+        CHECK(same(series.compute(call.value, 5), call.series));
         CHECK(same(high.compute(call.value), call.high));
         CHECK(same(low.compute(call.value), call.low));
     }
@@ -800,7 +838,7 @@ static void test_nested_requested_window() {
     ta::Highest chart_high(5, ta::ExtremeWindow::CallWindow);
     ta::Highest requested_high(3, ta::ExtremeWindow::CallWindow);
     ta::Highest even_high(3, ta::ExtremeWindow::CallWindow);
-    RefHighest chart_ref(5), requested_ref(3), even_ref(3);
+    RefHighest chart_ref(5), requested_ref(3);
     double bucket_high = gap;
     for (int b = 0; b < static_cast<int>(sizeof(inputs) / sizeof(inputs[0])); ++b) {
         ta::BarContextScope chart(b, 0);
@@ -812,18 +850,21 @@ static void test_nested_requested_window() {
             ta::BarContextScope feed(requested_bar, 0);
             CHECK(ta::bar_context().installed && ta::bar_context().bar_index == requested_bar);
             // Partial ticks replace the current requested high. The first completed
-            // highs are 20, 8, 4, na: bar 0's 20 still wins on requested bars 2 and 3.
+            // highs are 20, 8, 4, na: bar 0's 20 still wins on requested bar 2, and
+            // requested bar 3 answers na (the September pins, include/pineforge/ta.hpp :193-199).
             const double actual = tick == 0 ? requested_high.compute(bucket_high)
                                             : requested_high.recompute(bucket_high);
             const double expected = tick == 0 ? requested_ref.compute(bucket_high)
                                               : requested_ref.recompute(bucket_high);
             CHECK(same(actual, expected));
-            if (tick == ratio - 1) {
-                // The reference sees every requested bar for warmup, but only
-                // even bars contribute values to this conditional site.
-                const bool called = requested_bar % 2 == 0;
-                const double expected_even = even_ref.compute(called ? bucket_high : gap);
-                if (called) CHECK(same(even_high.recompute(bucket_high), expected_even));
+            if (tick == ratio - 1 && requested_bar % 2 == 0) {
+                // This conditional site runs on requested bars 0, 2, 4 and 6 with
+                // the completed highs 20, 4, 9 and 5. Per the September pins
+                // (include/pineforge/ta.hpp :193-199) on the site's executions:
+                // na in warmup, then 20 twice (the cached first execution), then
+                // a rescan of the last three executions {4, 9, 5} gives 9.
+                static const double kEvenHigh[4] = {NAN, 20.0, 20.0, 9.0};
+                CHECK(same(even_high.recompute(bucket_high), kEvenHigh[requested_bar / 2]));
             }
         }
         CHECK(ta::bar_context().installed && ta::bar_context().bar_index == b);
@@ -832,10 +873,9 @@ static void test_nested_requested_window() {
     CHECK(!ta::bar_context().installed);
 }
 
-// Re-measured on TradingView with owned scripts on 2026-12-03: at a 13-bar call cadence, ta.lowest(low, 10), ta.highest(-close, 10) and ta.highest(high, 10) return the extreme of the last 10 calls, with no zero for an unwritten slot (BTCUSDT daily); this supersedes the 2026-09-04 reading.
+// Derived from the September pins (include/pineforge/ta.hpp :193-199) on the site's executions: at a 13-bar call cadence, ta.lowest(low, 10), ta.highest(-close, 10) and ta.highest(high, 10) answer the extreme of the site's last 10 executions; every slot the window reads was written by the site.
 static void test_cadence13_reads_last_ten_calls() {
     std::printf("test_cadence13_reads_last_ten_calls\n");
-    // Designed values follow the rule measured on TradingView with owned scripts on 2026-12-03.
     constexpr int length = 10;
     ta::Lowest low(length, ta::ExtremeWindow::CallWindow);
     ta::Highest neg_high(length, ta::ExtremeWindow::CallWindow);
@@ -866,7 +906,105 @@ static void test_cadence13_reads_last_ten_calls() {
     CHECK(calls == 16);
 }
 
+// --- A const-length call made on every bar keeps the ring's answers ---
+//
+// Rule: an every-bar call writes every input, na included; it answers na
+// until `length` bars and on an na input, an na input drops every older
+// value, and the strict compare lets the oldest equal value win. Source: per
+// the September pins, include/pineforge/ta.hpp :193-199.
+struct EveryBarRow {
+    int length;
+    double input[10];
+    double extreme[10];   // ta.highest(input); ta.lowest(-input) is its negation
+    double offset[10];    // ta.highestbars(input) and ta.lowestbars(-input)
+};
+
+// Length 4. The cached high is {value, bar}; a rescan reads the last four
+// bars oldest first.
+//   bar 0: 5 is cached {5, 0}; na, fewer than four bars.
+//   bar 1: 9 > 5, cached {9, 1}; na.
+//   bar 2: 9 is not above 9, the cache stays {9, 1}; na.
+//   bar 3: 2 is below; four bars: high 9 from bar 1, offset 1 - 3 = -2.
+//   bar 4: na is written: na, and the cache drops the older values.
+//   bar 5: 3 restarts the cache {3, 5}: high 3, offset 0.
+//   bars 6-8: 1 is below and bar 5 is under four bars old: 3, offsets -1, -2, -3.
+//   bar 9: bar 5 is four bars old; bars 6-9 hold 1, 1, 1, 1 and the oldest
+//          equal value wins: high 1 from bar 6, offset 6 - 9 = -3.
+static const EveryBarRow kEveryBarRow = {
+    4,
+    {5, 9, 9, 2, NAN, 3, 1, 1, 1, 1},
+    {NAN, NAN, NAN, 9, NAN, 3, 3, 3, 3, 1},
+    {NAN, NAN, NAN, -2, NAN, 0, -1, -2, -3, -3},
+};
+
+// Variant: length 3 and the na input on bar 5.
+//   bar 0: 4 is cached {4, 0}; na, fewer than three bars.
+//   bar 1: 7 > 4, cached {7, 1}; na.
+//   bar 2: 7 is not above 7: high 7 from bar 1, offset 1 - 2 = -1.
+//   bar 3: the same cache: high 7, offset 1 - 3 = -2.
+//   bar 4: bar 1 is three bars old; bars 2-4 hold 7, 7, 6 and the oldest
+//          equal value wins: high 7 from bar 2, offset 2 - 4 = -2.
+//   bar 5: na is written: na, and the cache drops the older values.
+//   bar 6: 2 restarts the cache {2, 6}: high 2, offset 0.
+//   bars 7-8: 2 is not above 2: high 2, offsets -1, -2.
+//   bar 9: bar 6 is three bars old; bars 7-9 hold 2, 2, 2: high 2 from
+//          bar 7, offset 7 - 9 = -2.
+static const EveryBarRow kEveryBarVariant = {
+    3,
+    {4, 7, 7, 7, 6, NAN, 2, 2, 2, 2},
+    {NAN, NAN, 7, 7, 7, NAN, 2, 2, 2, 2},
+    {NAN, NAN, -1, -2, -2, NAN, 0, -1, -2, -2},
+};
+
+// One call per bar, origin 0. The mirror feeds the negated inputs to the
+// lowest forms: the values are negated and the offsets are the same.
+static void run_every_bar_row(const EveryBarRow& row) {
+    const int length = row.length;
+    const auto make = [length] { return length; };
+    ta::Highest direct_high(length, ta::ExtremeWindow::CallWindow);
+    ta::Lowest direct_low(length, ta::ExtremeWindow::CallWindow);
+    ta::HighestBars direct_high_bars(length, ta::ExtremeWindow::CallWindow);
+    ta::LowestBars direct_low_bars(length, ta::ExtremeWindow::CallWindow);
+    source::FirstCallBound<ta::Highest> bound_high;
+    source::FirstCallBound<ta::Lowest> bound_low;
+    source::FirstCallBound<ta::HighestBars> bound_high_bars;
+    source::FirstCallBound<ta::LowestBars> bound_low_bars;
+    ta::Highest ring_high(length);
+    ta::Lowest ring_low(length);
+    ta::HighestBars ring_high_bars(length);
+    ta::LowestBars ring_low_bars(length);
+    for (int b = 0; b < 10; ++b) {
+        ta::BarContextScope chart(b, 0);
+        const double x = row.input[b];
+        const double extreme = row.extreme[b];
+        const double offset = row.offset[b];
+        // The call window built directly.
+        CHECK(same(direct_high.compute(x), extreme));
+        CHECK(same(direct_high_bars.compute(x), offset));
+        CHECK(same(direct_low.compute(-x), -extreme));
+        CHECK(same(direct_low_bars.compute(-x), offset));
+        // The call window FirstCallBound builds for a fixed-length call.
+        CHECK(same(bound_high.compute(make, x), extreme));
+        CHECK(same(bound_high_bars.compute(make, x), offset));
+        CHECK(same(bound_low.compute(make, -x), -extreme));
+        CHECK(same(bound_low_bars.compute(make, -x), offset));
+        // The bar ring gives the same hand-derived answers on every bar.
+        CHECK(same(ring_high.compute(x), extreme));
+        CHECK(same(ring_high_bars.compute(x), offset));
+        CHECK(same(ring_low.compute(-x), -extreme));
+        CHECK(same(ring_low_bars.compute(-x), offset));
+    }
+}
+
+static void test_every_bar_rows_follow_the_ring() {
+    std::printf("test_every_bar_rows_follow_the_ring\n");
+    run_every_bar_row(kEveryBarRow);
+    run_every_bar_row(kEveryBarVariant);
+    CHECK(!ta::bar_context().installed);
+}
+
 int main() {
+    test_every_bar_rows_follow_the_ring();
     test_range_waits_for_length_calls();
     test_sparse_range_length_forms();
     test_warmup_from_feed_origin();

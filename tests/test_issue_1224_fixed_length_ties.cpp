@@ -20,7 +20,9 @@ bool compare(const char* call, const char* type, int bar, double got, int expect
     return false;
 }
 
-// measured on TradingView with owned scripts, 2026-12-03
+// Changed expectation, per the September pins (include/pineforge/ta.hpp
+// :193-199): the compare is strict, so the oldest equal value of the last
+// `length` calls wins and the offset is that call's chart bar.
 bool check_call(const char* call, bool sparse) {
     constexpr int length = 5;
     constexpr int bars = 24;
@@ -42,8 +44,8 @@ bool check_call(const char* call, bool sparse) {
         Sample lowest = window.front();
         Sample highest = window.front();
         for (const Sample& s : window) {
-            if (s.value <= lowest.value) lowest = s;
-            if (s.value >= highest.value) highest = s;
+            if (s.value < lowest.value) lowest = s;
+            if (s.value > highest.value) highest = s;
         }
         if (!compare(call, "PineFixedLowestBars", bar, got_low, lowest.bar - bar)) ok = false;
         if (!compare(call, "PineFixedHighestBars", bar, got_high, highest.bar - bar)) ok = false;
