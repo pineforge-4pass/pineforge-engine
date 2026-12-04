@@ -2954,7 +2954,7 @@ CloseClaim partial_close_claim(
         claim.units += part;
     }
     // An entry needs a positive reversal target after the deduction. A raw order
-    // for the whole position keeps its transaction size regardless of the shares.
+    // that covers the whole position keeps its transaction size regardless of the shares.
     if (call.family == PineOrderFamily::Entry
         && (!finite_positive(claim.units) || !finite_positive(std::abs(position) - claim.units)
             || !finite_positive(market_units - claim.units)))
@@ -19274,10 +19274,11 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
         const auto* transact = std::get_if<native_order::Transact>(&request.intent);
         const double order_units = transact ? std::abs(transact->signed_units)
             : explicit_entry_quantity_floor(std::abs(qty), staged_.quantity_grid);
-        // At the next open TradingView fills an ANY market order for the whole
-        // opposite position in full. The earlier named partial close does not
+        // At the next open TradingView fills an ANY market order that covers the
+        // whole opposite position in full: it closes the position and opens its
+        // units less the position. The earlier named partial close does not
         // trade, whether or not a fill triggers another calculation.
-        if (point && order_units == std::abs(current)) {
+        if (point && order_units >= std::abs(current)) {
             order_claim = partial_close_claim(
                 snapshot, point, current, config_, trade_scratch_run_->entry_calls,
                 placement_, require_host(), current_position_cycle_,
