@@ -175,11 +175,16 @@ int main() {
     // from the desired level: capital = units * (2 * level - entry).
     constexpr double above_bar_level = above - 0x1p-35;
     constexpr double below_bar_level = below + 0x1p-35;
+    // TradingView decides a partial short margin call at the open on the
+    // margin requirement rounded to ten significant digits. Measured on
+    // TradingView with owned scripts (2026-12-04) for one bar pair and one
+    // forex symbol, with process_orders_on_close on, margin 100, no
+    // pyramiding and no commission.
     check_first_margin_call("open just above level", 20 * (2 * above_bar_level - fine.entry),
-                            above, 0, above_bar_level, above, fine);
+                            above, 0, above_bar_level, fine.high, fine);
     check_first_margin_call("high with one tick of slippage", 1025, 48, 1, 50.125, 56);
     check_first_margin_call("open just below level", 20 * (2 * below_bar_level - fine.entry),
-                            below, 0, below_bar_level, fine.high, fine);
+                            below, 0, below_bar_level, below, fine);
     std::printf("test_margin_call_short_script_close: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }
