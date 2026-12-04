@@ -338,8 +338,7 @@ struct Time240Row {
 };
 
 template <typename Rows, typename CheckOpen>
-static int check_time_240_samples(const Rows& rows, CheckOpen check_open) {
-    constexpr int64_t step_ms = 600000;
+static int check_time_240_samples(const Rows& rows, int64_t step_ms, CheckOpen check_open) {
     int samples = 0;
     for (const Time240Row& row : rows) {
         int visited = 0;
@@ -402,9 +401,9 @@ static void test_time_240_session_1700_steps_across_clock_changes() {
     const auto check_open = [](int64_t t, int64_t open_ms) {
         CHECK(pine_time(t, "240", "1700-1700", "America/New_York", "1") == open_ms);
     };
-    CHECK(check_time_240_samples(march, check_open) == 168);
-    CHECK(check_time_240_samples(november, check_open) == 168);
-    CHECK(check_time_240_samples(march_control, check_open) == 168);
+    CHECK(check_time_240_samples(march, 600000, check_open) == 168);
+    CHECK(check_time_240_samples(november, 600000, check_open) == 168);
+    CHECK(check_time_240_samples(march_control, 600000, check_open) == 168);
 }
 
 static void test_time_240_midnight_24x7_steps_across_clock_changes() {
@@ -462,8 +461,34 @@ static void test_time_240_midnight_24x7_steps_across_clock_changes() {
     const auto check_open = [](int64_t t, int64_t open_ms) {
         CHECK(pine_time(t, "240", "0000-0000:1234567", "America/New_York", "1") == open_ms);
     };
-    CHECK(check_time_240_samples(march, check_open) == 432);
-    CHECK(check_time_240_samples(november, check_open) == 432);
+    CHECK(check_time_240_samples(march, 600000, check_open) == 432);
+    CHECK(check_time_240_samples(november, 600000, check_open) == 432);
+}
+
+static void test_time_240_session_1700_switch_day_afternoons() {
+    std::printf("test_time_240_session_1700_switch_day_afternoons\n");
+    // measured on TradingView with owned scripts (2026-12-05)
+    static constexpr Time240Row afternoons[] = {
+        {1741435200000LL, 1741441500000LL, 1741428000000LL},  // 2025-03-08T12:00Z .. 2025-03-08T13:45Z (8 bars) -> 2025-03-08T10:00Z
+        {1741442400000LL, 1741455900000LL, 1741442400000LL},  // 2025-03-08T14:00Z .. 2025-03-08T17:45Z (16 bars) -> 2025-03-08T14:00Z
+        {1741456800000LL, 1741470300000LL, 1741456800000LL},  // 2025-03-08T18:00Z .. 2025-03-08T21:45Z (16 bars) -> 2025-03-08T18:00Z
+        {1741521600000LL, 1741527900000LL, 1741514400000LL},  // 2025-03-09T12:00Z .. 2025-03-09T13:45Z (8 bars) -> 2025-03-09T10:00Z
+        {1741528800000LL, 1741542300000LL, 1741528800000LL},  // 2025-03-09T14:00Z .. 2025-03-09T17:45Z (16 bars) -> 2025-03-09T14:00Z
+        {1741543200000LL, 1741553100000LL, 1741543200000LL},  // 2025-03-09T18:00Z .. 2025-03-09T20:45Z (12 bars) -> 2025-03-09T18:00Z
+        {1741554000000LL, 1741556700000LL, 1741554000000LL},  // 2025-03-09T21:00Z .. 2025-03-09T21:45Z (4 bars) -> 2025-03-09T21:00Z
+        {1761998400000LL, 1762001100000LL, 1761987600000LL},  // 2025-11-01T12:00Z .. 2025-11-01T12:45Z (4 bars) -> 2025-11-01T09:00Z
+        {1762002000000LL, 1762015500000LL, 1762002000000LL},  // 2025-11-01T13:00Z .. 2025-11-01T16:45Z (16 bars) -> 2025-11-01T13:00Z
+        {1762016400000LL, 1762029900000LL, 1762016400000LL},  // 2025-11-01T17:00Z .. 2025-11-01T20:45Z (16 bars) -> 2025-11-01T17:00Z
+        {1762030800000LL, 1762033500000LL, 1762030800000LL},  // 2025-11-01T21:00Z .. 2025-11-01T21:45Z (4 bars) -> 2025-11-01T21:00Z
+        {1762084800000LL, 1762087500000LL, 1762074000000LL},  // 2025-11-02T12:00Z .. 2025-11-02T12:45Z (4 bars) -> 2025-11-02T09:00Z
+        {1762088400000LL, 1762101900000LL, 1762088400000LL},  // 2025-11-02T13:00Z .. 2025-11-02T16:45Z (16 bars) -> 2025-11-02T13:00Z
+        {1762102800000LL, 1762116300000LL, 1762102800000LL},  // 2025-11-02T17:00Z .. 2025-11-02T20:45Z (16 bars) -> 2025-11-02T17:00Z
+        {1762117200000LL, 1762119900000LL, 1762117200000LL},  // 2025-11-02T21:00Z .. 2025-11-02T21:45Z (4 bars) -> 2025-11-02T21:00Z
+    };
+    const auto check_open = [](int64_t t, int64_t open_ms) {
+        CHECK(pine_time(t, "240", "1700-1700", "America/New_York", "15") == open_ms);
+    };
+    CHECK(check_time_240_samples(afternoons, 900000, check_open) == 160);
 }
 
 int main() {
@@ -485,6 +510,7 @@ int main() {
     test_named_zone_dst_day_open();
     test_time_240_session_1700_steps_across_clock_changes();
     test_time_240_midnight_24x7_steps_across_clock_changes();
+    test_time_240_session_1700_switch_day_afternoons();
 #if defined(__linux__)
     test_calendar_boundary_mktime_failure_is_coded();
 #endif
