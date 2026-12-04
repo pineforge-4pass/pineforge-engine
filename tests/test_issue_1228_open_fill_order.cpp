@@ -672,8 +672,8 @@ enum class AnyCase {
 
 class AnyReversalRead final : public source::PineStrategyHost {
 public:
-    AnyReversalRead(AnyCase kind, Sizing sizing, bool mirror_order, double turn_units)
-        : kind(kind), unit(sizing.unit),
+    AnyReversalRead(AnyCase kind, Sizing sizing, bool mirror_order, double turn_units, bool close_first_lot)
+        : kind(kind), unit(sizing.unit), close_first_lot(close_first_lot),
           long_seed(mirror_order || kind == AnyCase::Mirror || kind == AnyCase::MirrorOn
                     || kind == AnyCase::FifoMirror),
           turn_units(turn_units) {
@@ -706,7 +706,7 @@ public:
         }
         if (pine_bar_index() == 2) {
             before = live_position_size();
-            strategy_close("b", {}, na, 50);
+            strategy_close(close_first_lot ? "a" : "b", {}, na, 50);
             const bool turn_long = !long_seed;
             if (kind == AnyCase::OrderOff || kind == AnyCase::OrderOn)
                 strategy_order("turn", turn_long, turn_units * unit);
@@ -729,6 +729,7 @@ public:
     }
     AnyCase kind;
     double unit;
+    bool close_first_lot;
     bool long_seed;
     double turn_units;
     double before = na, after = na;
@@ -737,8 +738,8 @@ public:
 };
 
 int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bool mirror_order = false,
-                 double turn_units = 2) {
-    AnyReversalRead read(kind, sizing, mirror_order, turn_units);
+                 double turn_units = 2, bool close_first_lot = false) {
+    AnyReversalRead read(kind, sizing, mirror_order, turn_units, close_first_lot);
     const Bar bars[] = {{100, 101, 99, 100, 10, start},
                         {100, 101, 99, 100, 10, start + period},
                         {100, 101, 99, 100, 10, start + 2 * period},
@@ -759,10 +760,18 @@ int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bo
         const bool order = kind == AnyCase::OrderOff || kind == AnyCase::OrderOn;
         // An entry closes the position and opens its units less the named close's share. A raw order of at least
         // the position does the same less the position. A smaller raw order opens nothing and closes its own units.
-        // The smaller order takes lot "a" first; the named close then fills its 0.5 less what the order took of "b".
+        // The smaller order takes lot "a" first. A close that names "b" then fills its 0.5 less what the order took
+        // of "b"; a close that names "a" fills what the order left of "a", at most 0.5.
         const bool smaller_order = order && turn_units < 2;
+        if (close_first_lot && !smaller_order) {
+            std::fprintf(stderr, "NOT COMPARED %s: a close of the first lot is read only under a smaller raw order\n", name);
+            return 1;
+        }
         const double reach = smaller_order && turn_units > 1 ? turn_units - 1 : 0;
-        const double named_units = smaller_order && reach < 0.5 ? (0.5 - reach) * sizing.unit : 0;
+        const double first_left = turn_units < 1 ? 1 - turn_units : 0;
+        const double named_units = !smaller_order ? 0
+            : close_first_lot ? (first_left < 0.5 ? first_left : 0.5) * sizing.unit
+            : reach < 0.5 ? (0.5 - reach) * sizing.unit : 0;
         const double turn_closed = (smaller_order ? turn_units : 2) * sizing.unit;
         const double opened_units = smaller_order ? 0 : (order ? turn_units - 2 : turn_units - 0.5) * sizing.unit;
         const double opened = opened_units == 0 ? 0 : before < 0 ? opened_units : -opened_units;
@@ -773,7 +782,7 @@ int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bo
         const Fill* named = nullptr;
         for (const auto& fill : read.fills) {
             if (fill.id == "turn") turn = &fill;
-            if (fill.id == "__close__b") named = &fill;
+            if (fill.id == (close_first_lot ? "__close__a" : "__close__b")) named = &fill;
         }
         if (read.fills.size() != expected_fills || !turn || (named_units > 0) != (named != nullptr)) {
             std::fprintf(stderr, "FAIL %s: fills %zu expected %zu, after %g expected %g; NOT COMPARED: row counts differ\n",
@@ -1568,6 +1577,21 @@ int main() {
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 0.75, fill calculation off", Sizing{1, 3, 0.25}, true, 0.75);
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 1.25, fill calculation off", Sizing{1, 3, 0.25}, true, 1.25);
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 1.75, fill calculation off", Sizing{1, 3, 0.25}, true, 1.75);
+    // The same three turns with fill calculation on fill alike; measured on TradingView with owned scripts (2026-12-05)
+    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 0.75, fill calculation on", Sizing{1, 3, 0.25}, false, 0.75);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 1.25, fill calculation on", Sizing{1, 3, 0.25}, false, 1.25);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 1.75, fill calculation on", Sizing{1, 3, 0.25}, false, 1.75);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 0.75, fill calculation on", Sizing{1, 3, 0.25}, true, 0.75);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 1.25, fill calculation on", Sizing{1, 3, 0.25}, true, 1.25);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 1.75, fill calculation on", Sizing{1, 3, 0.25}, true, 1.75);
+    // The 50% close names the first lot "a" instead: the turn still takes "a" first, and the close fills what is
+    // left of "a", at most 0.5 (0.25, nothing, nothing); measured on TradingView with owned scripts (2026-12-05)
+    failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, first lot closed, turn 0.75, fill calculation off", Sizing{1, 3, 0.25}, false, 0.75, true);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, first lot closed, turn 1.25, fill calculation off", Sizing{1, 3, 0.25}, false, 1.25, true);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, first lot closed, turn 1.75, fill calculation off", Sizing{1, 3, 0.25}, false, 1.75, true);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order longs, first lot closed, turn 0.75, fill calculation off", Sizing{1, 3, 0.25}, true, 0.75, true);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order longs, first lot closed, turn 1.25, fill calculation off", Sizing{1, 3, 0.25}, true, 1.25, true);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order longs, first lot closed, turn 1.75, fill calculation off", Sizing{1, 3, 0.25}, true, 1.75, true);
     // close_entries_rule FIFO; calc_on_order_fills off; strategy.entry shorts;
     // FIFO keeps the partial close as its own fill and the reversal keeps its full size; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::Fifo, "FIFO partial close control");
