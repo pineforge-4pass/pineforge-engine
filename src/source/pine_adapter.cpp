@@ -2927,10 +2927,11 @@ CloseClaim partial_close_claim(
         Exposure cohort_exposure_for, Quantize quantize_close_units,
         double market_units) {
     CloseClaim claim;
-    // An ANY reversal at the next open can absorb earlier named partial closes.
+    // Under ANY a market entry reversal or a market order that flattens the book
+    // at the next open absorbs earlier named partial closes.
     if (!point || !config.close_entries_rule_any || config.process_orders_on_close
         || !finite_positive(std::abs(position)) || call.is_long == (position > 0.0)
-        || call.family != PineOrderFamily::Entry
+        || (call.family != PineOrderFamily::Entry && call.family != PineOrderFamily::Order)
         || price_present(call.exit_levels.limit) || price_present(call.exit_levels.stop)
         || call.direction_gate || call.signal_price_refused || call.affordability_close_only
         || call.replaced_opening) return claim;
@@ -2952,8 +2953,11 @@ CloseClaim partial_close_claim(
         claim.closes.emplace_back(handle, part);
         claim.units += part;
     }
-    if (!finite_positive(claim.units) || !finite_positive(std::abs(position) - claim.units)
-        || !finite_positive(market_units - claim.units))
+    // An entry needs a positive reversal target after the deduction. A raw order
+    // for the whole position keeps its transaction size regardless of the shares.
+    if (call.family == PineOrderFamily::Entry
+        && (!finite_positive(claim.units) || !finite_positive(std::abs(position) - claim.units)
+            || !finite_positive(market_units - claim.units)))
         return {};
     return claim;
 }
@@ -19254,22 +19258,41 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
                                           broker_open_epoch_ + 1U});
         return;
     }
+    CloseClaim order_claim;
     if (config_.close_entries_rule_any && !config_.process_orders_on_close
-        && !config_.calc_on_order_fills
+        && trade_scratch_run_ && !trade_scratch_run_->entry_calls.percent_closes.empty()
         && current != 0.0 && is_long != (current > 0.0) && std::isfinite(qty)
         && finite_positive(normalized_qty) && std::holds_alternative<native_order::Market>(request.trigger)) {
         const auto point = detail::callback_point(require_host());
-        const double partial_units = point
-            ? cancel_any_percent_closes(point->decision.script_bar_open_ms, normalized_qty) : 0.0;
-        if (finite_positive(partial_units)) {
-            const double transaction = normalized_qty - partial_units;
-            if (finite_positive(transaction))
-                request.intent = native_order::Transact{
-                    is_long ? transaction : -transaction};
+        const auto* transact = std::get_if<native_order::Transact>(&request.intent);
+        const double order_units = transact ? std::abs(transact->signed_units)
+            : explicit_entry_quantity_floor(std::abs(qty), staged_.quantity_grid);
+        // At the next open TradingView fills an ANY market order for the whole
+        // opposite position in full. The earlier named partial close does not
+        // trade, whether or not a fill triggers another calculation.
+        if (point && order_units == std::abs(current)) {
+            order_claim = partial_close_claim(
+                snapshot, point, current, config_, trade_scratch_run_->entry_calls,
+                placement_, require_host(), current_position_cycle_,
+                [this](const PlacementSnapshot& row) { return current_evaluation(row); },
+                [this](const SourceId& key) { return cohort_exposure_for(key); },
+                [this](double basis, double percent) { return quantize_close_units(basis, percent); },
+                order_units);
+        } else if (point && !config_.calc_on_order_fills) {
+            const double partial_units = cancel_any_percent_closes(
+                point->decision.script_bar_open_ms, normalized_qty);
+            if (finite_positive(partial_units)) {
+                const double transaction = normalized_qty - partial_units;
+                if (finite_positive(transaction))
+                    request.intent = native_order::Transact{is_long ? transaction : -transaction};
+            }
         }
     }
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), true, id);
     if (!accepted) return;
+    if (!order_claim.closes.empty())
+        cancel_claim(order_claim, require_host(),
+                     [this](native_order::RequestHandle handle) { retire(handle); });
     const auto entry = placement_.find(accepted->incarnation);
     if (entry == placement_.end()) return;
     const std::uint64_t entry_sequence = entry->second.command_sequence;
