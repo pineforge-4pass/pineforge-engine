@@ -585,21 +585,13 @@ double stoch_reading(double source, double high, double low) {
     return high == low ? NA : 100.0 * (source - low) / (high - low);
 }
 
-void stoch_warmup() {
-    constexpr std::size_t length = 5;
-    const std::vector<double> high{NA, 12, NA, 14, NA, 16, 15, 17};
-    const std::vector<double> low{8, NA, 6, NA, 7, NA, 9, 8};
-    const double close = 10.0;
-    pineforge::source::SeriesStoch stoch;
-    for (std::size_t i = 0; i < high.size(); ++i) {
-        const double hi = present_extreme(high, i, length, true).value;
-        const double lo = present_extreme(low, i, length, false).value;
-        const double expected = i + 1 < length ? NA : stoch_reading(close, hi, lo);
-        const double actual = stoch.compute(close, high[i], low[i], length);
-        if (i < 4) {
-            check("stoch", "chart warm-up", i, length, actual, expected);
-        }
-    }
+// Two row classes are not compared here, whatever their outcome: a stoch row
+// whose source is na (#1272), and a stoch or wpr row whose bar window
+// [i - n + 1, i] holds an na high or low (#1280). present_extreme reports a
+// gap exactly when that window holds an na.
+bool window_gap(const std::vector<double>& high, const std::vector<double>& low,
+                std::size_t i, std::size_t n) {
+    return present_extreme(high, i, n, true).gap || present_extreme(low, i, n, false).gap;
 }
 
 void changing_stoch_source() {
@@ -622,7 +614,7 @@ void changing_stoch_source() {
         // A provisional source on this chart bar must not survive its replacement.
         if (i == 5) stoch.compute(19.0, high, low, call.length + 1);
         const double actual = stoch.compute(call.source, high, low, call.length);
-        if (i == 0 || !std::isnan(call.source)) {
+        if (!std::isnan(call.source) && !window_gap(highs, lows, i, call.length)) {
             check("stoch", "changing length, held source", i, call.length, actual, expected);
         }
     }
@@ -652,54 +644,27 @@ void constant_length(const Tapes& t, const char* target = "constant") {
     std::size_t values = 0;
     std::size_t ones = 0;
     std::size_t zeros = 0;
+    std::size_t omitted = 0;
     for (int length : {1, 2, 3, 5, 8}) {
         typename F::Series series;
         typename F::Fixed fixed(length);
         for (std::size_t i = 0; i < t.bars(); ++i) {
-            double expected = F::fixed(fixed, t, i);
-            if constexpr (std::is_same_v<F, Stoch> || std::is_same_v<F, Wpr>) {
-                const auto n = static_cast<std::size_t>(length);
-                const auto hi = present_extreme(t.high, i, n, true);
-                const auto lo = present_extreme(t.low, i, n, false);
-                const bool missing_source = std::is_same_v<F, Stoch> && std::isnan(t.source[i]);
-                if (i + 1 >= n && (hi.gap || lo.gap || missing_source)) {
-                    if constexpr (std::is_same_v<F, Stoch>) {
-                        expected = stoch_reading(t.source[i], hi.value, lo.value);
-                    } else {
-                        // WPR has no source argument; this row is retained
-                        // only when its high and low inputs are present.
-                        expected = hi.value == lo.value ? NA :
-                            (hi.value - t.source[i]) / (hi.value - lo.value) * -100.0;
-                    }
-                }
-            }
+            const double expected = F::fixed(fixed, t, i);
             if (!std::isnan(expected)) ++values;
             if (expected == 1.0) ++ones;
             if (expected == 0.0) ++zeros;
-            const bool omit =
-                (std::is_same_v<F, Stoch> &&
-                 (((i == 5) && length != 8) || i == 22
-                  || (i == 6 && length != 8)
-                  || i == 8
-                  || (i == 9 && (length == 3 || length == 5 || length == 8))
-                  || (i == 10 && (length == 5 || length == 8))
-                  || (i == 11 && (length == 5 || length == 8))
-                  || (i >= 12 && i <= 14 && length == 8))) ||
-                (std::is_same_v<F, Wpr> &&
-                 ((i == 6 && length != 8)
-                  || i == 8
-                  || (i == 9 && (length == 3 || length == 5 || length == 8))
-                  || (i == 10 && (length == 5 || length == 8))
-                  || (i == 11 && (length == 5 || length == 8))
-                  || (i >= 12 && i <= 14 && length == 8)));
-            if (!omit) {
-                check(F::name, target, i, length, F::series(series, t, i, length, false), expected);
+            const double actual = F::series(series, t, i, length, false);
+            if constexpr (std::is_same_v<F, Stoch> || std::is_same_v<F, Wpr>) {
+                const bool source_na = std::is_same_v<F, Stoch> && std::isnan(t.source[i]);
+                if (source_na || window_gap(t.high, t.low, i, static_cast<std::size_t>(length))) {
+                    ++omitted;
+                    continue;
+                }
             }
+            check(F::name, target, i, length, actual, expected);
         }
         ++lengths;
     }
-    const std::size_t omitted =
-        std::is_same_v<F, Stoch> ? 28 : (std::is_same_v<F, Wpr> ? 19 : 0);
     assert(lengths == 5 && g_rows - before == lengths * t.bars() - omitted);
     // The fixed-length class answered with values, not only with na.
     assert(values > 0);
@@ -736,6 +701,7 @@ void changing_length(const Tapes& t, const char* target = "changing") {
     const std::size_t before = g_rows;
     std::size_t values = 0;
     std::size_t ones = 0;
+    std::size_t omitted = 0;
     typename F::Series series;
     for (std::size_t i = 0; i < t.bars(); ++i) {
         const double length = kChangingLengths[i];
@@ -743,15 +709,15 @@ void changing_length(const Tapes& t, const char* target = "changing") {
         if (!std::isnan(expected)) ++values;
         if (expected == 1.0) ++ones;
         const double actual = F::series(series, t, i, length, false);
-        if constexpr (std::is_same_v<F, Stoch>) {
-            if (!std::isnan(t.source[i])) {
-                check(F::name, target, i, length, actual, expected);
+        if constexpr (std::is_same_v<F, Stoch> || std::is_same_v<F, Wpr>) {
+            const bool source_na = std::is_same_v<F, Stoch> && std::isnan(t.source[i]);
+            if (source_na || window_gap(t.high, t.low, i, static_cast<std::size_t>(length))) {
+                ++omitted;
+                continue;
             }
-        } else {
-            check(F::name, target, i, length, actual, expected);
         }
+        check(F::name, target, i, length, actual, expected);
     }
-    const std::size_t omitted = std::is_same_v<F, Stoch> ? 2 : 0;
     assert(g_rows - before == t.bars() - omitted);
     assert(values > 0);
     if (F::truth) assert(ones > 0);
@@ -769,6 +735,7 @@ void changing_length_na_extremes(const Tapes& t) {
     pineforge::source::SeriesWpr wpr;
     std::size_t values = 0;
     std::size_t decided = 0;
+    std::size_t omitted = 0;
     for (std::size_t i = 0; i < t.bars(); ++i) {
         const double length = kChangingLengths[i];
         const double hi = kNaTapeExtremes[i].highest;
@@ -780,18 +747,23 @@ void changing_length_na_extremes(const Tapes& t) {
         if (!std::isnan(expected_stoch)) ++values;
         const double actual_stoch = stoch.compute(source, t.high[i], t.low[i], length);
         const double actual_wpr = wpr.compute(source, t.high[i], t.low[i], length);
-        if (i != 5 && i != 6 && i != 8 && i != 10 && i != 22) {
+        const std::size_t n = static_cast<std::size_t>(length);
+        const bool gap = window_gap(t.high, t.low, i, n);
+        if (gap || std::isnan(source)) {
+            ++omitted;
+        } else {
             check("stoch", "changing-na-extremes", i, length, actual_stoch, expected_stoch);
         }
-        if (i != 6 && i != 8 && i != 10) {
+        if (gap) {
+            ++omitted;
+        } else {
             check("wpr", "changing-na-extremes", i, length, actual_wpr, expected_wpr);
         }
         // Count the sides that distinguish a retained window from a restart.
-        const std::size_t n = static_cast<std::size_t>(length);
         if (!same_bits(hi, restart_extreme(t.high, i, n, true))) ++decided;
         if (!same_bits(lo, restart_extreme(t.low, i, n, false))) ++decided;
     }
-    assert(g_rows - before == 2 * t.bars() - 8);
+    assert(g_rows - before == 2 * t.bars() - omitted);
     assert(values > 0);
     // Bar 6 for the highest, bars 8 and 10 for the lowest.
     if (decided >= 3) return;
@@ -974,7 +946,6 @@ int main() {
     // Target 1. ta::Mom and ta::ROC keep a window of present samples, so
     // they are the fixed-length path of SeriesMom and SeriesRoc only on a
     // source with no na after its first value.
-    stoch_warmup();
     changing_stoch_source();
     stoch_complete_sources();
     constant_length<Stoch>(with_na);

@@ -991,8 +991,72 @@ static void test_every_bar_rows_follow_the_ring() {
     CHECK(!ta::bar_context().installed);
 }
 
+// An na call takes no slot and ages nothing: the answer stays the extreme of
+// the last `length` present calls, and its offset counts chart bars. Every
+// expectation is worked out by hand from that rule.
+static void test_na_call_keeps_present_window() {
+    std::printf("test_na_call_keeps_present_window\n");
+    const double n = na<double>();
+    {
+        // Present calls 3 (bar 0), 5 (bar 1); bar 3 adds 6.
+        const double xs[4] = {3.0, 5.0, n, 6.0};
+        ta::Lowest low(2, ta::ExtremeWindow::CallWindow);
+        ta::LowestBars low_bars(2, ta::ExtremeWindow::CallWindow);
+        for (int b = 0; b < 4; ++b) {
+            ta::BarContextScope chart(b, 0);
+            const double v = low.compute(xs[b]);
+            const double o = low_bars.compute(xs[b]);
+            if (b == 2) { CHECK(near(v, 3.0)); CHECK(near(o, -2.0)); }  // {3, 5}: 3 on bar 0.
+            if (b == 3) { CHECK(near(v, 5.0)); CHECK(near(o, -2.0)); }  // {5, 6}: 5 on bar 1.
+        }
+    }
+    {
+        // Present calls 5 (bar 0), 3 (bar 1); bar 3 adds 2.
+        const double xs[4] = {5.0, 3.0, n, 2.0};
+        ta::Highest high(2, ta::ExtremeWindow::CallWindow);
+        ta::HighestBars high_bars(2, ta::ExtremeWindow::CallWindow);
+        for (int b = 0; b < 4; ++b) {
+            ta::BarContextScope chart(b, 0);
+            const double v = high.compute(xs[b]);
+            const double o = high_bars.compute(xs[b]);
+            if (b == 2) { CHECK(near(v, 5.0)); CHECK(near(o, -2.0)); }  // {5, 3}: 5 on bar 0.
+            if (b == 3) { CHECK(near(v, 3.0)); CHECK(near(o, -2.0)); }  // {3, 2}: 3 on bar 1.
+        }
+    }
+    {
+        // Length 1 answers the last present value through an na call.
+        const double xs[3] = {4.0, n, 7.0};
+        ta::Highest high(1, ta::ExtremeWindow::CallWindow);
+        ta::Lowest low(1, ta::ExtremeWindow::CallWindow);
+        ta::HighestBars high_bars(1, ta::ExtremeWindow::CallWindow);
+        for (int b = 0; b < 3; ++b) {
+            ta::BarContextScope chart(b, 0);
+            const double h = high.compute(xs[b]);
+            const double l = low.compute(xs[b]);
+            const double o = high_bars.compute(xs[b]);
+            if (b == 1) { CHECK(near(h, 4.0)); CHECK(near(l, 4.0)); CHECK(near(o, -1.0)); }
+            if (b == 2) { CHECK(near(h, 7.0)); CHECK(near(l, 7.0)); CHECK(near(o, 0.0)); }
+        }
+    }
+    {
+        // Range shares the window: {3, 5} through the na call, then {5, 6}.
+        const double xs[4] = {3.0, 5.0, n, 6.0};
+        ta::Range range(2, ta::ExtremeWindow::CallWindow);
+        ta::Range range1(1, ta::ExtremeWindow::CallWindow);
+        for (int b = 0; b < 4; ++b) {
+            ta::BarContextScope chart(b, 0);
+            const double v = range.compute(xs[b]);
+            const double v1 = range1.compute(xs[b]);
+            if (b == 1) CHECK(near(v, 2.0));
+            if (b == 2) { CHECK(near(v, 2.0)); CHECK(near(v1, 0.0)); }  // Length 1: {5}.
+            if (b == 3) { CHECK(near(v, 1.0)); CHECK(near(v1, 0.0)); }
+        }
+    }
+}
+
 int main() {
     test_every_bar_rows_follow_the_ring();
+    test_na_call_keeps_present_window();
     test_range_waits_for_present_calls();
     test_sparse_range_length_forms();
     test_warmup_from_feed_origin();
