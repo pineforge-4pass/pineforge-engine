@@ -240,7 +240,13 @@ bool check(const char* name, Run r) {
         break;
     }
     }
-    bodies.emplace_back(Phase::None, left, rows.size()); // ordinary close
+    // Measured in TradingView (captures of 2026-12-03): when a bar's last fill is a single-leg
+    // limit exit placed on that bar and filled in the bar's final segment, no close-time
+    // calculation follows it; when the same exit fills at the bar's second extreme, one still
+    // does. Third's last target fills on the return to the close, so no ordinary close follows.
+    // The captures measured the long side only, so the short side keeps its ordinary close.
+    if (r.shape != Shape::Third || !r.buy)
+        bodies.emplace_back(Phase::None, left, rows.size()); // ordinary close
     const auto position = host.physical_position();
     bool ok = host.last_error().empty() && host.fills == fills && host.bodies == bodies
         && host.asked == (r.shape == Shape::Waypoint) && position.lot_count == left

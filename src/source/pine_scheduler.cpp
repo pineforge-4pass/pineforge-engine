@@ -58,19 +58,21 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
     const bool default_projection_on = !historical_security_lookahead_projection_explicit_
         && historical_security_lookahead_projection_
         && !realtime_tail_ && !probe_suppress_tail_logic_;
-    bool any_site_opt_in = false;
-    for (const auto& state : security_eval_states_) {
-        if (pine_security_state(state.sec_id).historical_lookahead_projection) {
-            any_site_opt_in = true;
-            break;
-        }
-    }
 
     const std::int64_t input_ms = static_cast<std::int64_t>(input_seconds) * 1000;
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
-        const bool site_default_projection = default_projection_on && !any_site_opt_in
-            && !pine.historical_lookahead_projection && state.native_feed_index < 0;
+        // The default is decided per site, from this site's own mark, the run
+        // options and its feed: another site's mark never changes its values.
+        // Historical daily bars read their week's final close from the first day,
+        // including when a native feed supplies the calendar week.
+        const bool site_default_projection = default_projection_on
+            && !pine.historical_lookahead_projection
+            && (state.native_feed_index < 0
+                || (script_seconds == kSecPerDay
+                    && calendar_period_for(script_tf_) == CalendarPeriod::DAY
+                    && state.aggregator.calendar_period() == CalendarPeriod::WEEK
+                    && internal::tf_to_clock_seconds(state.tf) == 7 * kSecPerDay));
         if (!explicit_projection_on && !pine.historical_lookahead_projection
             && !site_default_projection)
             continue;
