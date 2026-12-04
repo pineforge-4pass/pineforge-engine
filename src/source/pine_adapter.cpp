@@ -9016,7 +9016,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             [](const PendingSameBarCommand& command) {
                 return command.snapshot.frozen_market_targeted_close;
             });
-    if ((pure_stop_entry || flush_close_only_batch || market_after_close) && preceding_close_qty > 0.0
+    if ((pure_stop_entry || flush_close_only_batch) && preceding_close_qty > 0.0
         && !pending_same_bar_commands_.empty()) {
         // Publish the retained close first so the entry can wait for its fill.
         flush_pending_same_bar_commands();
@@ -10483,11 +10483,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // "The short fits at the order bar's close": cost just the new units
         // against marked equity, including fees already paid on the old book.
         // On refusal the earlier close remains the only order.
+        // The funds judge the admission only; the stored sizing equity is kept.
+        double funds = snapshot.sizing.equity;
         if (market_after_close) {
             if (!finite_positive(signal) || !finite_positive(own_units)) return;
             charged_held = 0.0;
-            snapshot.sizing.equity = opening_funds_at(signal, snapshot.sizing.fx);
-            if (!std::isfinite(snapshot.sizing.equity)) return;
+            funds = opening_funds_at(signal, snapshot.sizing.fx);
+            if (!std::isfinite(funds)) return;
         }
         const double required = (charged_held + std::abs(own_units)) * signal * staged_.syminfo.pointvalue
             * snapshot.sizing.fx * margin / 100.0;
@@ -10500,21 +10502,21 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             && std::isfinite(snapshot.sizing.fx) && std::isfinite(margin);
         if (margin > 0.0
             && ((!std::isfinite(required) && !finite_explicit_rejection)
-                || !std::isfinite(snapshot.sizing.equity))) {
+                || !std::isfinite(funds))) {
             engine_command_value_invalid_or_count("margin.required", EngineValueStage::margin,
                                                  EngineValueReason::nonfinite);
         }
-        const double epsilon = std::max(1e-9, std::abs(snapshot.sizing.equity) * 1e-12);
-        snapshot.projection_affordability_equity = snapshot.sizing.equity;
+        const double epsilon = std::max(1e-9, std::abs(funds) * 1e-12);
+        snapshot.projection_affordability_equity = funds;
         snapshot.projection_affordability_signal_price = signal;
         snapshot.projection_affordability_held_qty = held;
         if (retains_close && margin > 0.0 && std::isfinite(required)
-            && std::isfinite(snapshot.sizing.equity)
-            && required > snapshot.sizing.equity + epsilon) {
+            && std::isfinite(funds)
+            && required > funds + epsilon) {
             snapshot.affordability_close_only = true;
         } else if (!retains_close && margin > 0.0
-                   && (!std::isfinite(required) || !std::isfinite(snapshot.sizing.equity)
-                       || required > snapshot.sizing.equity + epsilon)) {
+                   && (!std::isfinite(required) || !std::isfinite(funds)
+                       || required > funds + epsilon)) {
             // The same placement-time rule drops an unaffordable flat or
             // same-side entry before it reaches the native request core.
             // ab9714be pine_strategy_commands.cpp:148-159, :343-426: a
@@ -10772,7 +10774,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // flat behind that close, with its own size, even if later commands
     // join the batch. A partial close still leaves a reversal to size.
     if (same_bar_market_candidate && !opens_after_flatten
-        && !((market_after_close || named_close_flattens_same_side) && preceding_close_all.incarnation != 0)) {
+        && !(named_close_flattens_same_side && preceding_close_all.incarnation != 0)) {
         // Default percent/cash commands are already frozen at their source
         // call boundary.  The batch's topology must use that physical own
         // size, never the public percentage/cash scalar, just as the fixed
@@ -31033,12 +31035,15 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     * (opening_margin / 100.0);
                 return finite_positive(unit_margin) && units - paid_equity / unit_margin > internal::kQtyEpsilon;
             }();
+            // For a long at full margin with a non-unit point value and no sibling book, the added
+            // contract check belongs to the entry behind a separate close; such a long opened from
+            // flat keeps the earlier gate. Other entries are unchanged.
             const bool opening_check_due = !zero_fee_true_flat_default && !called_at_next_open
                 && !priced_opening_waypoint && !slipped_long_called_at_next_open
                 && !sibling_fill_follows && !add_fill_follows && !pooc_add_book
                 && !flat_dual_stop_member && !prearmed_entry_bar_margin
                 && (!stop_turn || chart_open_fill)
-                && ((new_book_at_open && !contract_entry && contract_deficit) || !non_unit_long
+                && ((market_after_close && !contract_entry && contract_deficit) || !non_unit_long
                     || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
             if (opening_check_due && !short_preempted_by_priced_exit
                 && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
