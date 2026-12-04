@@ -31072,6 +31072,11 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && !priced_opening_waypoint && !slipped_long_called_at_next_open
                 && !sibling_fill_follows && !add_fill_follows && !pooc_add_book
                 && !flat_dual_stop_member && !prearmed_entry_bar_margin
+                // Without the magnifier a stop that turns the position inside
+                // the bar takes no fill-price check on its fill bar
+                // (TradingView, magnifier off, measured 2026-12-04); with the
+                // magnifier the check runs at its fill.
+                && (!stop_turn || chart_open_fill || bar_magnifier_)
                 && ((market_after_close && !contract_entry && contract_deficit) || !non_unit_long
                     || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
             // A stop that turns the position inside the bar keeps the check at
