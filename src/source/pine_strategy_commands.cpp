@@ -95,11 +95,15 @@ void PineStrategyHost::strategy_exit(const std::string& id, const std::string& f
                                      double trail_price, double qty_percent,
                                      const std::string& comment, double qty,
                                      const std::string& oca_name,
-                                     double profit_ticks, double loss_ticks) {
+                                     double profit_ticks, double loss_ticks,
+                                     const std::optional<std::string>& comment_profit,
+                                     const std::optional<std::string>& comment_loss,
+                                     const std::optional<std::string>& comment_trailing) {
     if (detail::capture_pre_roll_command(*this, current_bar_.timestamp, config_, [&] {
             return detail::IntentExit{id, from_entry, limit_price, stop_price, trail_points,
                                       trail_offset, trail_price, qty_percent, comment, qty,
-                                      oca_name, profit_ticks, loss_ticks};
+                                      oca_name, profit_ticks, loss_ticks,
+                                      comment_profit, comment_loss, comment_trailing};
         })) {
         return;
     }
@@ -108,10 +112,10 @@ void PineStrategyHost::strategy_exit(const std::string& id, const std::string& f
     adapter_.set_configuration(config_);
     admit_strategy_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset,
                         trail_price, qty_percent, comment, qty, oca_name, profit_ticks,
-                        loss_ticks);
+                        loss_ticks, comment_profit, comment_loss, comment_trailing);
     adapter_.exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset,
                   trail_price, qty_percent, comment, qty, oca_name, profit_ticks,
-                  loss_ticks);
+                  loss_ticks, comment_profit, comment_loss, comment_trailing);
 }
 
 void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
