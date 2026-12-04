@@ -2855,6 +2855,14 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     // The chart's day partition first: the routing below reads it.
     prepare_chart_day_partition(
         bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
+    const bool dated_nights = !symbol_calendar_.empty() && tf_is_intraday(script_tf_)
+        && internal::night_session_weekdays(syminfo_.session, syminfo_.timezone);
+    if (dated_nights) {
+        // A dated day gives both the night open and the day leg's trading date.
+        internal::build_dated_session_partition(chart_day_partition_, syminfo_.timezone,
+            syminfo_.session, symbol_calendar_, cache_policy_for_run().feed_calendar_pages.capacity_bytes,
+            report_scratch_directory());
+    }
     if (declare_security_sites_to_kernel()) {
         // The kernel registers the declared sites after this callback returns
         // and prepares their feeds itself (begin_timeframe_subscriptions).
@@ -2866,6 +2874,9 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     }
     init_security_eval_states_for_run(security_input_tf_);
     reset_request_delivery_state();
+    const detail::RequestedDayPartitionScope dated_clock(
+        dated_nights ? NativeExecutionConsumer::bound(*this).pump_ambient() : nullptr,
+        chart_day_partition_, dated_nights);
     prepare_native_security_feeds(
         bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
     // An N-day request's bars are TradingView's (make_multi_day_period_source),

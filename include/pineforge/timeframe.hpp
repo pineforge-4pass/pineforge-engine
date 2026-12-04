@@ -5,6 +5,7 @@
 #include <vector>
 #include <memory>
 #include <optional>
+#include <utility>
 #include "bar.hpp"
 #include <pineforge/detail/feed_projection.hpp>
 #include <pineforge/owned_storage.hpp>
@@ -331,6 +332,18 @@ bool build_native_day_partition(NativeDayPartition& out,
                                 const std::vector<int64_t>& stamps,
                                 const Bar* input_bars, int n_input,
                                 std::size_t projection_cache_bytes, const std::string& scratch_directory = {});
+
+namespace internal {
+bool is_dated_session_partition(const NativeDayPartition& partition) noexcept;
+// Weekdays of a recorded night session (bit 1 Sunday through bit 7 Saturday).
+// Zero for other sessions. When requested, return its night open in local minutes too.
+int night_session_weekdays(const std::string& session, const std::string& tz, int* open_minute = nullptr);
+// Each dated session supplies its own first instant and exclusive close.
+void build_dated_session_partition(NativeDayPartition& out, const std::string& tz,
+                                   const std::string& session,
+                                   const std::vector<std::pair<int64_t, int64_t>>& days,
+                                   std::size_t cache_bytes, const std::string& directory);
+}
 
 /// Index of the native period holding `ms` under `p`: -1 before the first
 /// stamp and at / after the last stamp's nominal session-day close.

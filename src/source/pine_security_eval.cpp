@@ -891,6 +891,12 @@ void source::PineStrategyHost::scheduler_finish_native_fixed_security(const Bar&
 void source::PineStrategyHost::pine_feed_security_eval_state(
         SecurityEvalState& state, const Bar& input_bar,
         bool calling_bar_complete) {
+    const bool dated_nights = foreign_context_ == nullptr
+        && state.aggregator.calendar_period() != CalendarPeriod::NONE
+        && internal::is_dated_session_partition(chart_day_partition_);
+    const detail::RequestedDayPartitionScope dated_clock(
+        dated_nights ? NativeExecutionConsumer::bound(*this).pump_ambient() : nullptr,
+        chart_day_partition_, dated_nights);
     // Opt-in HTF warmup parity (security_range_start_na_warmup run flag):
     //   (a) use UTC midnight of the first chart date for a finer request on
     //       a daily chart, and the declared start otherwise. Skip inputs whose
