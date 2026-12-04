@@ -2355,6 +2355,10 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 // bar is no such evidence: the cut keeps every requested bar, and the EMA
 // keeps the seed from its first requested value, as every other evaluator's
 // does.
+// A finer fixed request on an intraday chart counts its own closes from the
+// range start, whether or not the feed holds earlier bars.
+// Without a declared origin, a first requested bucket that opens before the
+// first chart bar follows the existing seeding rules below.
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
     const auto& pine = pine_security_state(state.sec_id);
@@ -2362,6 +2366,15 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     // The cut chooses the first requested bar. A finer daily request still
     // needs a full lookback, counting the bars delivered from UTC midnight.
     if (security_range_start_na_warmup_) return true;
+    // Count the finer closes when their first bucket opens at the range start.
+    const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
+    if (!pine.lower_tf_array_requested && requested_seconds > 0
+        && requested_seconds < script_tf_seconds_ && script_tf_seconds_ < kSecPerDay
+        && internal::aggregate_bucket_open_ms(security_first_chart_bar_ms_, requested_seconds,
+                                              syminfo_.timezone, syminfo_.session)
+               >= security_first_chart_bar_ms_) {
+        return true;
+    }
     // A declared chart-only range window: the run carries the syminfo
     // metadata key security_chart_only_range (a value above 0), and no request
     // feed is attached. The run states it; no feed bar is read to decide it.
@@ -2389,8 +2402,7 @@ bool source::PineStrategyHost::security_ema_na_warmup(
             || script_tf_seconds_ <= 0) {
             return false;
         }
-        const int chart_only_seconds = safe_tf_to_clock_seconds(state.tf);
-        return chart_only_seconds == -1 || chart_only_seconds >= script_tf_seconds_;
+        return requested_seconds == -1 || requested_seconds >= script_tf_seconds_;
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // The same evaluators as the default cut's.
@@ -2399,7 +2411,6 @@ bool source::PineStrategyHost::security_ema_na_warmup(
         || script_tf_seconds_ <= 0) {
         return false;
     }
-    const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
     // The cut asks whether the feed traded since one bucket's nominal open.
     // This asks it of the whole feed: did it trade before the first chart bar?
     return (requested_seconds == -1 || requested_seconds >= script_tf_seconds_)
