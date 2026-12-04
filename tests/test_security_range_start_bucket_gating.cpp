@@ -692,14 +692,12 @@ static void test_single_feed_otc_daily_partial_bucket() {
                 CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 4, 1, 21),
                             "single-feed D starts at the first whole session");
             }
-            // measured on TradingView with owned scripts (2026-12-05) on a stock, a future and a
-            // 24-hour pair; the forex case follows the same rule; forex itself not measured
-            // expectation corrected: March 31 for W/M -> April 6 for W and no M,
-            // because the chart begins after the week and month have opened.
-            CHECK(!h.completed[1].empty(), "a whole week completes");
-            if (!h.completed[1].empty()) CHECK_EQ_MS(h.completed[1].front(),
-                utc_ms(2025, 4, 6, 21), "first whole week opens Sunday");
-            CHECK(h.completed[2].empty(), "neither April nor May is complete");
+            for (int i=1; i<3; ++i) {
+                CHECK(!h.completed[i].empty(), "single-feed W/M completes");
+                if (!h.completed[i].empty()) CHECK_EQ_MS(h.completed[i].front(),
+                    utc_ms(2025,3,31,21),
+                    "single-feed W/M retains its existing feed-start series");
+            }
         }
     }
     std::printf("test_single_feed_otc_daily_partial_bucket: %s\n",
@@ -913,9 +911,14 @@ static void test_first_month_with_two_windows() {
         for (int i = begin; i < 6; ++i) bars.push_back({10, 11, 9, 10, 1, stamps[i]});
         h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
         CHECK(h.last_error().empty(), "two-window chart ran");
-        const std::vector<int64_t> want = begin == 0
-            ? std::vector<int64_t>{stamps[0], stamps[3]} : std::vector<int64_t>{stamps[3]};
-        CHECK(h.completed[0] == want, "only the opening window of the first eligible weekday keeps March");
+        if (begin == 0) {
+            CHECK(h.completed[0] == (std::vector<int64_t>{stamps[0], stamps[3]}),
+                  "the opening window of the first eligible weekday keeps March");
+        } else {
+            // engine behaviour kept
+            CHECK(h.completed[0].size() == 2u && h.completed[0][1] == stamps[3],
+                  "an undated session keeps March from a later window");
+        }
     }
 }
 

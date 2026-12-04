@@ -681,6 +681,14 @@ std::optional<int64_t> source::PineStrategyHost::first_whole_security_open(
     if (tf.empty() || script_tf_seconds_ <= 0) return std::nullopt;
     const int seconds = safe_tf_to_clock_seconds(tf);
     if (seconds != -1 && seconds <= script_tf_seconds_) return std::nullopt;
+    // A weekly or monthly bucket is cut only where trading before the chart is known:
+    // a dated session table, or a session that trades around the clock.
+    const CalendarPeriod period = calendar_period_for(tf);
+    if ((period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH)
+        && symbol_calendar_.empty()
+        && !(syminfo_.session.empty() || syminfo_.session == "24x7")) {
+        return std::nullopt;
+    }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // Earlier observations decide whether the bucket traded before the chart.
     if (!aux_security_bars_.empty() && aux_security_bars_.front().timestamp < first)
