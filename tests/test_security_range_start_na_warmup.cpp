@@ -236,9 +236,11 @@ public:
     bool observe(const std::vector<Bar>& chart, bool magnified,
                  const char* timeframe = "15") {
         run(chart.data(), static_cast<int>(chart.size()), timeframe, timeframe, magnified);
-        if (!last_error().empty() || opens.size() != chart.size()) {
+        const std::size_t in_range = static_cast<std::size_t>(chart_days)
+            * (timeframe == std::string("1D") ? 1 : 96);
+        if (!last_error().empty() || opens.size() != in_range) {
             std::printf("NOT COMPARED: expected %zu chart bars and no error, got %zu and '%s'\n",
-                        chart.size(), opens.size(), last_error().c_str());
+                        in_range, opens.size(), last_error().c_str());
             ++failures;
             return false;
         }
