@@ -1,0 +1,244 @@
+#include <pineforge/selected_window.h>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+constexpr double na_price = std::numeric_limits<double>::quiet_NaN();
+constexpr double entry_price = 100.0;
+constexpr std::int64_t minute = 60000;
+constexpr std::int64_t chart_time(int index) { return 1704067200000LL + index * 3 * minute; }
+constexpr char entry_id[] = "Entry";
+constexpr char exit_id[] = "Bracket";
+
+enum class Leg { Limit, Stop, Trail };
+enum class Mode { Chart, Magnifier, Stream, Replay, ReplayMagnifier };
+
+struct Exit {
+    std::string common;
+    std::optional<std::string> profit, loss, trailing;
+    double limit = na_price, stop = na_price, offset = na_price, activation = na_price;
+};
+
+// At T the dependent call with three additional arguments is not viable.
+// Both spellings place the same bracket through the public strategy host;
+// neither chooses the comment of a leg on the engine's behalf.
+template<class Host, class... Comments>
+auto place(Host& h, const Exit& x, const Comments&... comments)
+    -> decltype(h.strategy_exit(exit_id, entry_id, x.limit, x.stop, na_price,
+                                x.offset, x.activation, 100., x.common, na_price,
+                                "", na_price, na_price, comments...)) {
+    h.strategy_exit(exit_id, entry_id, x.limit, x.stop, na_price, x.offset, x.activation,
+                    100., x.common, na_price, "", na_price, na_price, comments...);
+}
+
+template<class Host>
+auto place_leg_comments(Host& h, const Exit& x, int)
+    -> decltype(place(h, x, x.profit, x.loss, x.trailing)) {
+    place(h, x, x.profit, x.loss, x.trailing);
+}
+
+template<class Host>
+void place_leg_comments(Host& h, const Exit& x, long) { place(h, x); }
+
+class Strategy final : public source::PineStrategyHost {
+    bool buy_, replay_;
+    Exit exit_;
+public:
+    const double units;
+    int exit_calls = 0;
+    std::int64_t exit_called_at = -1;
+
+    Strategy(bool buy, bool variant, bool replay, const Exit& exit)
+        : buy_(buy), replay_(replay), exit_(exit), units(variant ? 3.5 : 2.) {
+        attach_pine_execution_adapter();
+        source::PineStrategyConfig config;
+        config.pyramiding = variant ? 3 : 1;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1.);
+        set_syminfo_metadata("qty_step", variant ? 0.5 : 1.);
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        if (bar.timestamp == chart_time(1))
+            strategy_entry(entry_id, buy_, na_price, na_price, units);
+        if (bar.timestamp != chart_time(replay_ ? 1 : 2)) return;
+        ++exit_calls;
+        exit_called_at = bar.timestamp;
+        if (exit_.profit || exit_.loss || exit_.trailing)
+            place_leg_comments(*this, exit_, 0);
+        else
+            place(*this, exit_); // The common-comment control uses the old call surface.
+    }
+};
+
+std::vector<Bar> prices(Leg leg, bool buy, double distance, bool variant) {
+    // Three one-minute inputs per chart bar. The original reaches the exit
+    // at an open; the variant crosses the price during a sub-bar. The trail
+    // has a full chart bar to arm before any pullback.
+    const double side = buy ? 1. : -1.;
+    std::vector<Bar> bars;
+    for (int chart = 0; chart < 6; ++chart) {
+        double p = entry_price;
+        if (chart >= 3)
+            p += (leg == Leg::Stop ? -side : side) * distance;
+        if (leg == Leg::Trail && chart >= 4)
+            p -= side * distance / 4.;
+        for (int sub = 0; sub < 3; ++sub) {
+            double open = p, close = p;
+            if (variant && leg != Leg::Trail && chart == 3) {
+                if (sub <= 1) open = entry_price;
+                if (sub == 0) close = entry_price;
+            }
+            bars.push_back({open, std::max(open, close), std::min(open, close), close,
+                            1., chart_time(chart) + sub * minute});
+        }
+    }
+    return bars;
+}
+
+struct NotCompared {};
+
+template<class Actual, class Expected>
+void require_equal(const std::string& row, const char* field, const Actual& actual,
+                   const Expected& expected) {
+    if (actual == expected) return;
+    std::cout << "NOT COMPARED " << row << ": " << field << " actual=[" << actual
+              << "] expected=[" << expected << "]\n";
+    throw NotCompared{};
+}
+
+void require_in_interval(const std::string& row, const char* field, std::int64_t stamp,
+                         std::int64_t begin, std::int64_t end) {
+    if (begin <= stamp && stamp < end) return;
+    std::cout << "NOT COMPARED " << row << ": " << field << " actual=" << stamp
+              << " expected in [" << begin << ", " << end << ")\n";
+    throw NotCompared{};
+}
+
+const char* mode_name(Mode m) {
+    switch (m) {
+    case Mode::Chart: return "chart";
+    case Mode::Magnifier: return "magnifier";
+    case Mode::Stream: return "stream";
+    case Mode::Replay: return "replay";
+    case Mode::ReplayMagnifier: return "replay-magnifier";
+    }
+    return "";
+}
+
+bool run_row(const char* rule, Leg leg, bool buy, bool variant, Mode mode, Exit exit,
+             const std::string& expected) {
+    const bool replay = mode == Mode::Replay || mode == Mode::ReplayMagnifier;
+    const double distance = variant ? 12. : 8.;
+    const double side = buy ? 1. : -1.;
+    const double favorable = entry_price + side * distance;
+    const double adverse = entry_price - side * distance;
+    exit.limit = leg == Leg::Trail ? na_price : favorable;
+    exit.stop = adverse;
+    exit.activation = leg == Leg::Trail ? favorable : na_price;
+    exit.offset = leg == Leg::Trail ? distance / 4. : na_price;
+    const double expected_fill = leg == Leg::Trail ? favorable - side * distance / 4.
+                               : leg == Leg::Limit ? favorable : adverse;
+    const int fill_bar = leg == Leg::Trail ? 4 : 3;
+    const std::string row = std::string(rule) + (buy ? "/long/" : "/short/")
+        + (leg == Leg::Limit ? "limit/" : leg == Leg::Stop ? "stop/" : "trail/")
+        + (variant ? "variant/" : "original/") + mode_name(mode);
+    const auto bars = prices(leg, buy, distance, variant);
+    Strategy host(buy, variant, replay, exit);
+    auto* handle = static_cast<BacktestEngine*>(&host);
+    const pf_selected_window_config_v1 window{sizeof window, 1, chart_time(2), chart_time(6)};
+    if (replay)
+        require_equal(row, "set window", strategy_set_selected_window_v1(handle, &window), 0);
+
+    if (mode == Mode::Stream) {
+        // Only the first chart bar is warmup. All commands and fills are live.
+        require_equal(row, "stream_begin", host.stream_begin(bars.data(), 3, "1", "3"), true);
+        for (std::size_t i = 3; i < bars.size(); ++i)
+            require_equal(row, "stream_push_bar", host.stream_push_bar(bars[i]), true);
+        require_equal(row, "stream_end", host.stream_end(), true);
+    } else {
+        const bool magnify = mode == Mode::Magnifier || mode == Mode::ReplayMagnifier;
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "3", magnify);
+    }
+    require_equal(row, "run error", host.last_error(), "");
+    require_equal(row, "exit calls", host.exit_calls, 1);
+    require_equal(row, "exit called at", host.exit_called_at, chart_time(replay ? 1 : 2));
+    require_equal(row, "closed trades", host.closed_trade_count(), 1U);
+    const Trade t = host.closed_trade(0);
+    if (replay) {
+        // The setter only makes selection pending. This getter succeeds only
+        // for an admitted, completed selected generation. The exit was issued
+        // before start_ms and never reissued on or after it.
+        pf_selected_window_counts_v1 counts{};
+        counts.struct_size = sizeof counts;
+        counts.version = 1;
+        require_equal(row, "selected counts status", strategy_selected_window_counts_v1(handle, &counts), 0);
+        require_equal(row, "pre-roll script bars", counts.preroll_script_bars, 2U);
+        require_equal(row, "window script bars", counts.window_script_bars, 4U);
+        require_in_interval(row, "selected fill time", t.exit_time, window.start_ms, window.end_ms);
+        std::cout << "PASS " << row << "/admitted pre-roll=" << counts.preroll_script_bars
+                  << " window=" << counts.window_script_bars << " start=" << window.start_ms
+                  << " fill=" << t.exit_time << '\n';
+    }
+    require_equal(row, "direction", t.is_long, buy);
+    require_equal(row, "entry id", t.entry_id, entry_id);
+    require_equal(row, "exit id", t.exit_id, exit_id);
+    require_equal(row, "bracket fill", t.exit_from_bracket, true);
+    require_equal(row, "entry price", t.entry_price, entry_price);
+    require_in_interval(row, "entry bar", t.entry_time, chart_time(2), chart_time(3));
+    require_equal(row, "exit price", t.exit_price, expected_fill);
+    require_in_interval(row, "exit bar", t.exit_time, chart_time(fill_bar), chart_time(fill_bar + 1));
+    require_equal(row, "quantity", t.qty, host.units);
+    if (t.exit_comment != expected) {
+        std::cout << "FAIL " << row << " exit_comment actual=" << std::quoted(t.exit_comment)
+                  << " expected=" << std::quoted(expected) << '\n';
+        return false;
+    }
+    std::cout << "PASS " << row << " exit_comment=" << std::quoted(t.exit_comment) << '\n';
+    return true;
+}
+
+} // namespace
+
+int main() try {
+    int failed = 0;
+    for (bool variant : {false, true}) {
+        for (bool buy : {true, false}) {
+            for (Mode mode : {Mode::Chart, Mode::Magnifier, Mode::Stream, Mode::Replay, Mode::ReplayMagnifier}) {
+                const auto check = [&](const char* rule, Leg leg, const std::string& common,
+                                       std::optional<std::string> profit, std::optional<std::string> loss,
+                                       std::optional<std::string> trailing, const char* expected) {
+                    failed += !run_row(rule, leg, buy, variant, mode, {common, profit, loss, trailing}, expected);
+                };
+                for (Leg leg : {Leg::Limit, Leg::Stop}) {
+                    const char* text = leg == Leg::Limit ? "TP" : "SL";
+                    // The filled limit or stop prints its own comment; measured on TradingView with owned scripts (2026-12-04).
+                    check("per-leg", leg, "", "TP", "SL", std::nullopt, text);
+                    // The filled leg's comment takes precedence over the common one; measured on TradingView with owned scripts (2026-12-04).
+                    check("precedence", leg, "X", "TP", "SL", std::nullopt, text);
+                    // The same precedence with a supplied empty operand: it is still given.
+                    check("precedence-empty", leg, "X", leg == Leg::Limit ? "" : "TP",
+                          leg == Leg::Stop ? "" : "SL", std::nullopt, "");
+                    // With only a common comment, either leg prints it; measured on TradingView with owned scripts (2026-12-04).
+                    check("common", leg, "X", std::nullopt, std::nullopt, std::nullopt, "X");
+                }
+                // With only a profit comment, the stop prints the exit id; measured on TradingView with owned scripts (2026-12-04).
+                check("profit-only", Leg::Stop, "", "TP", std::nullopt, std::nullopt, exit_id);
+                // The trailing leg prints its own comment when it fills; measured on TradingView with owned scripts (2026-12-04).
+                check("trailing", Leg::Trail, "", std::nullopt, "SL", "TR", "TR");
+            }
+        }
+    }
+    return failed == 0 ? 0 : 1;
+} catch (const NotCompared&) {
+    return 2;
+}
