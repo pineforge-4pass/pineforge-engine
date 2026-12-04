@@ -1829,7 +1829,13 @@ void source::PineStrategyHost::run_foreign_site_bar(
     // and named columns use feed positions, while the expression starts at zero.
     ++site.delivered;
     const bool range_warmup = security_range_start_na_warmup_ && !site.series_selected_timeframe;
-    if (range_warmup && bar.timestamp < security_range_start_ms_) return;
+    const int requested_seconds = safe_tf_to_clock_seconds(site.tf);
+    const bool coarser_intraday_request = script_tf_seconds_ > 0
+        && script_tf_seconds_ < kSecPerDay
+        && requested_seconds > script_tf_seconds_;
+    // The range-start skip is for a request coarser than an intraday chart.
+    if (range_warmup && coarser_intraday_request
+        && bar.timestamp < security_range_start_ms_) return;
     const std::int64_t index = site.eval.ta_bar_index + 1;
     site.close_ms = close_ms;
     site.last_input = foreign_input_index_;
@@ -2366,26 +2372,28 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     // The cut chooses the first requested bar. A finer daily request still
     // needs a full lookback, counting the bars delivered from UTC midnight.
     if (security_range_start_na_warmup_) return true;
-    // Count the finer closes when their first bucket opens at the range start.
+    // Count the finer closes when their first bucket opens at the range start
+    // and the run declares the chart-only key or attaches an auxiliary feed.
     const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
     if (!pine.lower_tf_array_requested && requested_seconds > 0
         && requested_seconds < script_tf_seconds_ && script_tf_seconds_ < kSecPerDay
+        && (security_chart_only_range_ || scheduler_uses_aux_security_feed())
         && internal::aggregate_bucket_open_ms(security_first_chart_bar_ms_, requested_seconds,
                                               syminfo_.timezone, syminfo_.session)
                >= security_first_chart_bar_ms_) {
         return true;
     }
     // A declared chart-only range window: the run carries the syminfo
-    // metadata key security_chart_only_range (a value above 0), and no request
-    // feed is attached. The run states it; no feed bar is read to decide it.
-    // A run with a request feed keeps the rule below, whatever the key says.
+    // metadata key security_chart_only_range (a value above 0), and no
+    // auxiliary request feed is attached. A native higher-timeframe feed does
+    // not change this chart-only rule; an auxiliary request feed does.
     // A run that declares nothing about the request's seeding is such a
     // window too (#1192): its requested series is built from the chart feed
     // alone. "Nothing declared" is read from the metadata store, which tells
     // a key nobody injected (na) from a declared 0: neither
     // security_chart_only_range nor security_range_start_na_warmup was
     // written. A declared 0 for either keeps the first-value seed.
-    bool chart_only_range = chart_is_only_request_source();
+    bool chart_only_range = !scheduler_uses_aux_security_feed();
     if (chart_only_range && !security_chart_only_range_) {
         // The store is asked last, and only on a run without a request feed.
         static const std::string chart_only_key = "security_chart_only_range";
