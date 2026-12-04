@@ -23,6 +23,7 @@ struct Order {
     double prior_price = signal_price;
     bool close_seed = false;
     double stop = missing;
+    double pointvalue = 50.0;
 };
 
 struct Outcome {
@@ -79,10 +80,10 @@ private:
 
 int failures = 0;
 
-SymInfo futures_symbol() {
+SymInfo futures_symbol(double pointvalue = 50.0) {
     SymInfo symbol{};
     symbol.type = "futures";
-    symbol.pointvalue = 50.0;
+    symbol.pointvalue = pointvalue;
     symbol.mintick = 1.0;
     symbol.qty_step = 1.0;
     return symbol;
@@ -161,11 +162,15 @@ Prints point_prints(double price) {
 
 enum class Observation { SeparateClose, Fill, Refusal, Call, NoCall };
 
+// off_call >= 0 gives the run without the magnifier its own first-call size.
+// clear_fill_bar also requires, with the magnifier, no margin call anywhere on the fill bar.
 void short_row(const char* row, const Order& order, Observation observation,
-               double call_size = 0.0, const Prints* fill_path = nullptr) {
+               double call_size = 0.0, const Prints* fill_path = nullptr,
+               double off_call = -1.0, bool clear_fill_bar = false) {
     const int before = failures;
     const auto path = fill_path ? *fill_path : point_prints(order.next_open);
-    const double fill = std::isfinite(order.stop) ? std::min(order.stop, path.front()) : path.front();
+    const double fill = !std::isfinite(order.stop) ? path.front()
+        : order.buy ? std::max(order.stop, path.front()) : std::min(order.stop, path.front());
     for (const bool magnified : {false, true}) {
         const char* mode = magnified ? "10S magnifier" : "OHLC";
         EntrySequence strategy(order);
@@ -183,7 +188,7 @@ void short_row(const char* row, const Order& order, Observation observation,
             }
         }
         strategy.run(bars.data(), static_cast<int>(bars.size()), magnified ? "10S" : "1",
-                     "1", {}, futures_symbol(), nullptr, magnified);
+                     "1", {}, futures_symbol(order.pointvalue), nullptr, magnified);
         const auto* spec = strategy.native_state().spec;
         const bool lower_path = spec && spec->intrabar.lower();
         if (!strategy.last_error().empty() || strategy.positions.size() != 5 || lower_path != magnified) {
@@ -213,21 +218,23 @@ void short_row(const char* row, const Order& order, Observation observation,
             continue;
         }
         // A missing stop fill cannot establish that no call occurred at its price.
-        if (strategy.entry_fills != 1 || strategy.entry_opened != -order.quantity ||
+        const double opened = order.buy ? order.quantity : -order.quantity;
+        if (strategy.entry_fills != 1 || strategy.entry_opened != opened ||
             strategy.entry_bar_time != 240'000 || strategy.entry_price != fill) {
-            std::fprintf(stderr, "%s (%s): FAIL short fill: %d expected 1, units %.17g expected %.17g,"
+            std::fprintf(stderr, "%s (%s): FAIL entry fill: %d expected 1, units %.17g expected %.17g,"
                          " bar %lld expected 240000, price %.17g expected %.17g%s\n", row, mode,
-                         strategy.entry_fills, strategy.entry_opened, -order.quantity,
+                         strategy.entry_fills, strategy.entry_opened, opened,
                          static_cast<long long>(strategy.entry_bar_time), strategy.entry_price, fill,
                          observation == Observation::Fill ? "" : "; fill-price call NOT COMPARED");
             ++failures;
             continue;
         }
-        const double closed_separately = order.close_seed ? order.prior : 0.0;
-        if (strategy.seed_closed != closed_separately || strategy.entry_closed != order.prior - closed_separately) {
+        const double seed = std::abs(order.prior);
+        const double closed_separately = order.close_seed ? seed : 0.0;
+        if (strategy.seed_closed != closed_separately || strategy.entry_closed != seed - closed_separately) {
             std::fprintf(stderr, "%s (%s): NOT COMPARED: seed closed by close %.17g expected %.17g,"
                          " by entry %.17g expected %.17g\n", row, mode, strategy.seed_closed, closed_separately,
-                         strategy.entry_closed, order.prior - closed_separately);
+                         strategy.entry_closed, seed - closed_separately);
             ++failures;
             continue;
         }
@@ -235,18 +242,33 @@ void short_row(const char* row, const Order& order, Observation observation,
         double first_call = 0.0;
         for (int i = 0; i < strategy.trade_count(); ++i) {
             const auto trade = strategy.get_trade(i);
-            if (!trade.is_long && trade.entry_id == "Entry" && trade.exit_comment == "Margin call" &&
+            if (trade.is_long == order.buy && trade.entry_id == "Entry" && trade.exit_comment == "Margin call" &&
                 trade.entry_bar_index == 3 && trade.exit_bar_index == 3 &&
                 trade.entry_price == fill && trade.exit_price == fill) {
                 first_call = trade.qty;
                 break;
             }
         }
-        const double want = observation == Observation::NoCall ? 0.0 : call_size;
+        const double want = !magnified && off_call >= 0.0 ? off_call
+            : observation == Observation::NoCall ? 0.0 : call_size;
         if (first_call != want) {
             std::fprintf(stderr, "%s (%s): FAIL first call at %.17g on entry bar: %.17g expected %.17g\n",
                          row, mode, fill, first_call, want);
             ++failures;
+        }
+        if (magnified && clear_fill_bar) {
+            double bar_calls = 0.0;
+            for (int i = 0; i < strategy.trade_count(); ++i) {
+                const auto trade = strategy.get_trade(i);
+                if (trade.is_long == order.buy && trade.entry_id == "Entry" &&
+                    trade.exit_comment == "Margin call" && trade.exit_bar_index == 3)
+                    bar_calls += trade.qty;
+            }
+            if (bar_calls != 0.0) {
+                std::fprintf(stderr, "%s (%s): FAIL margin calls on the fill bar: %.17g expected 0\n",
+                             row, mode, bar_calls);
+                ++failures;
+            }
         }
     }
     std::fprintf(stderr, "%s: %s\n", row, failures == before ? "PASS" : "FAIL");
@@ -318,6 +340,33 @@ int main() {
     const Prints gap{18, 17, 18, 19, 20, 17};  // Low first; the open is already through the stop.
     // At 18 the long loses 100100. sf=900000-(capital-100100-3002)=50+delta < m=900.
     short_row("T4 stop reversal gaps at open", stop, Observation::Call, 1, &gap);
+
+    // A 10-short turned by a 10-long stop at 20 inside the bar, pv=1. The one cash order
+    // fee of 20 is split 10 / 10 over the closed and opened units. Funds before the turn's
+    // fee are capital-20. The bar runs on to 21, so a later check is not at the fill price.
+    // With the magnifier (TradingView class measured 2026-12-05; numbers synthetic) the long
+    // pays its own share only, not the short's exit share, on its fill bar:
+    // 205-10=195 < 200, one contract is called at the fill.
+    // Without the magnifier (TradingView class measured 2026-12-04; numbers synthetic) an
+    // inside-bar stop turn takes no call at the fill price on its fill bar.
+    const Prints rise{19, 19, 20, 21, 21, 21};
+    short_row("Q1 stop turn short by its own fee",
+              {225, -10, true, 10, 19, CommissionType::CASH_PER_ORDER, 20, 20, false, 20, 1},
+              Observation::Call, 1, &rise, 0);
+    // 215-10=205 >= 200: no call at the fill, and with the magnifier none on the fill bar
+    // (at 21, 215 >= 210). Counting the short's exit share too would give 195 and 205.
+    short_row("Q2 stop turn short only by the exit fee",
+              {235, -10, true, 10, 19, CommissionType::CASH_PER_ORDER, 20, 20, false, 20, 1},
+              Observation::NoCall, 0, &rise, -1, true);
+    // The exit-fee class at pv=50 (fee 1000 split 500 / 500, required 10000, m=1000).
+    short_row("V-pv50 Q2 stop turn short only by the exit fee",
+              {11750, -10, true, 10, 19, CommissionType::CASH_PER_ORDER, 1000, 20, false, 20},
+              Observation::NoCall, 0, &rise, -1, true);
+    // And mirrored: a 10-long turned by a 10-short stop at 20 inside the bar.
+    const Prints fall{21, 21, 20, 19, 19, 19};
+    short_row("V-short Q2 stop turn short only by the exit fee",
+              {11750, 10, false, 10, 21, CommissionType::CASH_PER_ORDER, 1000, 20, false, 20},
+              Observation::NoCall, 0, &fall, -1, true);
 
     // Market turn at 20. After the seed fee and the whole turning ticket,
     // sf=10000-(10100-20-220)=140; at Q=11, sf=11000-(11100-20-240)=160. Both < m=1000.
