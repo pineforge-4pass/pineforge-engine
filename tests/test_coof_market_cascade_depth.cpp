@@ -81,5 +81,10 @@ int main() {
     const Bar open_at_high{102, 102, 98, 100, 10, 1800000};
     check_cascade("five entries with the open at the high", 5, 4, 1, open_at_high);
     check_cascade("eight entries with the open at the high", 8, 4, 4, open_at_high);
+
+    // TradingView fills four cascade entries on the bar and the remaining two on the next bar; measured on TradingView with owned scripts (2026-12-04).
+    check_cascade("six entries", 6, 4, 2);
+    check_cascade("six entries with the open between extremes", 6, 4, 2, inside_open);
+    check_cascade("six entries with the open at the high", 6, 4, 2, open_at_high);
     return l5_fixture::failures == 0 ? 0 : 1;
 }
