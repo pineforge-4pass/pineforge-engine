@@ -29841,9 +29841,18 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         // ab9714be pine_fills.cpp:7652-7672 (finding-347): a leg re-issued for
         // a carried, already opened origin draws on the live position; it is
         // not this parent's pre-armed bracket and never waits for it.
-        const auto carried_origin_leg = [&](const PlacementSnapshot& row) {
-            return row.bracket_origin.incarnation != 0
-                && row.bracket_origin != event.handle();
+        const auto keep_existing_arm = [&](const PlacementSnapshot& row,
+                                           const native_order::RequestHandle& handle) {
+            if (row.bracket_origin != event.handle()) return row.bracket_origin.incarnation != 0;
+            if (!ordinary_open || event.closed_units == 0.0) return false;
+            // A bracket waiting on this market turn was armed by settlement
+            // at this very print. Parking or reissuing it would move its birth.
+            const auto* live = detail::run_consumer(require_host()).request_core().find_live(handle);
+            const auto* arm = live ? std::get_if<native_order::WaitForApplied>(&live->request().owner)
+                                   : nullptr;
+            return arm && arm->parent == event.handle() && arm->scope == native_order::NativeArmScope::Book
+                && arm->visibility == native_order::NativeArmVisibility::Working
+                && arm->first_match == native_order::NativeArmFirstMatch::AtArmPrint;
         };
         std::optional<std::uint64_t> partial_command;
         bool only_new_partials = filled_at_signal_close && !materialized.empty();
@@ -29852,7 +29861,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             if (pending == placement_.end()) continue;
             const auto& row = pending->second;
             if ((row.family != PineOrderFamily::ExitStop && row.family != PineOrderFamily::ExitLimit)
-                || row.from_entry != placement_snapshot->source_id || carried_origin_leg(row)
+                || row.from_entry != placement_snapshot->source_id || keep_existing_arm(row, handle)
                 || row.projection_created_bar != placement_snapshot->projection_created_bar
                 || !std::isfinite(row.requested_qty)
                 || !(row.requested_qty < std::abs(event.opened_units))) continue;
@@ -29929,7 +29938,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     && matches_parent && row.per_entry_origin == 0
                     && row.projection_created_bar
                         == placement_snapshot->projection_created_bar
-                    && !carried_origin_leg(row)
+                    && !keep_existing_arm(row, handle)
                     && (partial_prearmed_parent || marketable_at_fill(row))) {
                     // A present nonpositive level has separate trigger rules.
                     const bool resting_at_open = keep_resting_partial
@@ -29998,7 +30007,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     || !matches_parent || row.per_entry_origin != 0
                     || row.projection_created_bar
                         != placement_snapshot->projection_created_bar
-                    || carried_origin_leg(row)) {
+                    || keep_existing_arm(row, handle)) {
                     continue;
                 }
                 // A from_entry "" exit placed while the position this fill
@@ -33114,6 +33123,95 @@ bool PineExecutionAdapter::same_point_two_leg_book(
     return !foreign && others == 1;
 }
 
+// All entries of the calculation now have handles, including the entries
+// that were still queued when their script placed the stop and limit.
+bool PineExecutionAdapter::bind_bracket_to_market_turn() {
+    if (config_.process_orders_on_close || config_.calc_on_order_fills
+        || config_.calc_on_every_history_tick || bar_magnifier_ || stream_mode_
+        || config_.close_entries_rule_any || !has_live_family(PineOrderFamily::ExitStop)
+        || !has_live_family(PineOrderFamily::ExitLimit)) return false;
+    auto& host = require_host();
+    const auto point = detail::callback_point(host);
+    if (!point) return false;
+    const auto& placements = std::as_const(placement_);
+    const auto working = host.native_working_requests();
+    const native_order::RequestDefinition* first = nullptr;
+    const native_order::RequestDefinition* parent = nullptr;
+    for (const auto& order : working) {
+        const auto& def = *order.definition;
+        const auto row = placements.find(def.handle.incarnation);
+        if (row == placements.end()) continue;
+        const auto& entry = row->second;
+        if (entry.family == PineOrderFamily::ExitStop || entry.family == PineOrderFamily::ExitLimit)
+            continue;
+        if (!entry.opening || !source_market_entry(entry) || entry.birth.from_fill()
+            || entry.placement_script_open_ms != point->decision.script_bar_open_ms
+            || !std::holds_alternative<native_order::Market>(def.request.trigger)) return false;
+        if (parent) {
+            const auto& other = placements.at(parent->handle.incarnation);
+            if (first || other.is_long == entry.is_long || other.source_id == entry.source_id)
+                return false;
+            if (entry.command_sequence < other.command_sequence) {
+                first = &def;
+                continue;
+            }
+        }
+        first = parent;
+        parent = &def;
+    }
+    if (!parent) return false;
+    const auto& entry = placements.at(parent->handle.incarnation);
+    const auto held = detail::run_position(host).signed_units;
+    // From flat it takes two successive opposite openings. From a held
+    // position it takes one market opening in the other direction.
+    if ((held == 0.0 && !first) || (held != 0.0 && (first || (held > 0.0) == entry.is_long)))
+        return false;
+
+    native_order::ReplaceOptions keep;
+    keep.keep_handle = true;
+    bool bound = false;
+    for (const auto& order : working) {
+        const auto& def = *order.definition;
+        if (!std::holds_alternative<native_order::BindCohort>(def.request.owner)) continue;
+        const auto row = placements.find(def.handle.incarnation);
+        if (row == placements.end()) continue;
+        const auto& leg = row->second;
+        if ((leg.family != PineOrderFamily::ExitLimit && leg.family != PineOrderFamily::ExitStop)
+            || leg.void_issue || leg.from_entry.empty() || leg.from_entry != entry.source_id
+            || leg.command_sequence <= entry.command_sequence
+            || leg.placement_script_open_ms != entry.placement_script_open_ms
+            || (leg.bracket_origin.incarnation && leg.bracket_origin != parent->handle)
+            || !price_present(leg.exit_levels.stop) || !price_present(leg.exit_levels.limit)
+            || price_present(leg.exit_levels.profit_ticks) || price_present(leg.exit_levels.loss_ticks)
+            || price_present(leg.exit_levels.trail_price) || price_present(leg.exit_levels.trail_points)
+            || price_present(leg.exit_levels.trail_offset))
+            continue;
+        // Keep the original levels, reservation and sibling group. The
+        // parent's fill binds the close to the side and cycle it opens.
+        auto request = def.request;
+        request.owner = native_order::WaitForApplied{parent->handle,
+            native_order::NativeArmVisibility::Working, native_order::NativeArmFirstMatch::AtArmPrint,
+            native_order::NativeArmScope::Book};
+        if (host.replace(def.handle, request, keep).status != native_order::ReplaceStatus::Replaced)
+            continue;
+        placement_.at(def.handle.incarnation).bracket_origin = parent->handle;
+        invalidate_retirement();
+        requeue_live(def.handle);
+        bound = true;
+    }
+    if (bound && first) {
+        // The later call's transaction reverses the first. The batch may
+        // have queued its buy first; keep both sizes and restore call order.
+        const auto rank = [](const native_order::RequestDefinition& def) {
+            return def.priority ? def.priority : def.handle.incarnation;
+        };
+        if (rank(*parent) < rank(*first)
+            && host.replace(parent->handle, parent->request, keep).status == native_order::ReplaceStatus::Replaced)
+            requeue_live(parent->handle);
+    }
+    return bound;
+}
+
 // The entry/reversal fill ordering, family F10. TradingView fills the entries that
 // reach one fill point in a fixed order of side and kind -- buy market, buy
 // stop, sell market, sell stop, buy limit, sell limit -- and entries of one
@@ -33133,6 +33231,7 @@ void PineExecutionAdapter::order_same_point_entries() {
     if (!config_.calc_on_order_fills) whole_lot_qty_close_side_ = 0;
     non_pooc_close_cancel_pending_ = false;
     if (!has_live_family(PineOrderFamily::Entry) || !host_ || live_handles_.size() < 2) return;
+    if (bind_bracket_to_market_turn()) return;
     auto& host = require_host();
     if (!same_point_pair_scope() || detail::run_position(host).signed_units != 0.0) {
         order_same_cycle_opposite_market_entries();
