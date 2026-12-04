@@ -72,15 +72,15 @@ using Scratch = std::remove_reference_t<
 // 90720 -> 90760 and Host 109800 -> 109840, because that member was added.
 static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
 // expectation corrected: 90760 -> 90808, because the merged adapter members grew the measured layout.
-// expectation corrected: 90808 -> 90864, because the history-tick execution state of #1223 adds 56 bytes to PineExecutionAdapter. Expectation corrected: 90864 -> 90880, because the entry-call book of the next-open fill order adds one shared pointer (16 bytes) as the adapter's last member.
-static_assert(sizeof(Adapter) == 90880, "PineExecutionAdapter size changed");
+// expectation corrected: 90808 -> 90864, because the history-tick execution state of #1223 adds 56 bytes to PineExecutionAdapter.
+static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
 // passing ABI gate.
 // expectation corrected: 109840 -> 109936, because SymInfo's price tick table (#1189, 48 bytes) grows both the engine base and the adapter it holds.
-// expectation corrected: 109936 -> 110024, because the history-tick execution state of #1223 grows PineStrategyHost by 88 bytes, the adapter's 56 included. Expectation corrected: 110024 -> 110040, because the adapter it holds grows by the same 16 bytes.
-static_assert(sizeof(Host) == 110040, "PineStrategyHost size changed; measure and pin the final layout");
+// expectation corrected: 109936 -> 110024, because the history-tick execution state of #1223 grows PineStrategyHost by 88 bytes, the adapter's 56 included.
+static_assert(sizeof(Host) == 110024, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).

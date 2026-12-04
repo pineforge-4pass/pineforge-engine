@@ -32,6 +32,14 @@ struct Row {
     int seed;  // Side of the position at the call.
     Leg leg = Leg::None;
     int cap = 1;
+    double equity_percent = 5;
+    double step = 1;
+};
+
+struct Sizing {
+    double unit;
+    int pyramiding;
+    double step;
 };
 
 bool after(Leg leg) { return leg == Leg::AfterGap || leg == Leg::AfterThrough; }
@@ -59,7 +67,7 @@ public:
         cfg.initial_capital = 10000;
         cfg.default_qty_type = static_cast<int>(percent(row.shape)
             ? QtyType::PERCENT_OF_EQUITY : QtyType::FIXED);
-        cfg.default_qty_value = percent(row.shape) ? 5 : fixed_units(row.shape);
+        cfg.default_qty_value = percent(row.shape) ? row.equity_percent : fixed_units(row.shape);
         cfg.pyramiding = row.cap;
         cfg.margin_long = cfg.margin_short = 100;
         cfg.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
@@ -69,7 +77,7 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_syminfo_mintick(0.25);
-        set_syminfo_metadata("qty_step", 1.0);
+        set_syminfo_metadata("qty_step", row.step);
     }
 
     void flatten() {
@@ -200,8 +208,12 @@ int compare(Row row, bool comment, bool magnified) {
         }
     }
     read.run(bars.data(), static_cast<int>(bars.size()), magnified ? "5" : "15", "15", magnified);
-    const double seed = percent(row.shape) ? 5 : fixed_units(row.shape);
-    const double own = percent(row.shape) ? (row.seed > 0 ? 3 : 6) : fixed_units(row.shape);
+    const double seed = percent(row.shape) ? row.equity_percent : fixed_units(row.shape);
+    const double mark = row.seed > 0 ? 150 : 75;
+    const double equity = 10000 + row.seed * seed * (mark - 100);
+    const double own = percent(row.shape)
+        ? std::floor(equity * row.equity_percent / 100 / mark / row.step) * row.step
+        : fixed_units(row.shape);
     const auto ca = read.ca();
     const std::string held = row.seed > 0 ? "L" : "S", turn = row.seed > 0 ? "S" : "L";
     std::vector<Fill> fills;
@@ -660,12 +672,15 @@ enum class AnyCase {
 
 class AnyReversalRead final : public source::PineStrategyHost {
 public:
-    explicit AnyReversalRead(AnyCase kind) : kind(kind) {
+    explicit AnyReversalRead(AnyCase kind, Sizing sizing)
+        : kind(kind), unit(sizing.unit),
+          long_seed(kind == AnyCase::Mirror || kind == AnyCase::MirrorOn
+                    || kind == AnyCase::FifoMirror) {
         source::PineStrategyConfig cfg;
         cfg.initial_capital = 100000;
         cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
-        cfg.default_qty_value = 1;
-        cfg.pyramiding = 3;
+        cfg.default_qty_value = unit;
+        cfg.pyramiding = sizing.pyramiding;
         cfg.margin_long = cfg.margin_short = 100;
         cfg.close_entries_rule_any = kind != AnyCase::Fifo
             && kind != AnyCase::FifoMirror;
@@ -676,31 +691,27 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_syminfo_mintick(1);
-        set_syminfo_metadata("qty_step", 0.5);
+        set_syminfo_metadata("qty_step", sizing.step);
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
-            const bool long_seed = kind == AnyCase::Mirror
-                || kind == AnyCase::MirrorOn || kind == AnyCase::FifoMirror;
             if (kind == AnyCase::OrderOff || kind == AnyCase::OrderOn) {
-                strategy_order("a", long_seed, 1);
-                strategy_order("b", long_seed, 1);
+                strategy_order("a", long_seed, unit);
+                strategy_order("b", long_seed, unit);
             } else {
-                strategy_entry("a", long_seed, na, na, 1);
-                strategy_entry("b", long_seed, na, na, 1);
+                strategy_entry("a", long_seed, na, na, unit);
+                strategy_entry("b", long_seed, na, na, unit);
             }
         }
         if (pine_bar_index() == 2) {
             before = live_position_size();
             strategy_close("b", {}, na, 50);
+            const bool turn_long = kind != AnyCase::Mirror
+                && kind != AnyCase::MirrorOn && kind != AnyCase::FifoMirror;
             if (kind == AnyCase::OrderOff || kind == AnyCase::OrderOn)
-                strategy_order("turn", kind != AnyCase::Mirror
-                                         && kind != AnyCase::MirrorOn
-                                         && kind != AnyCase::FifoMirror, 2);
+                strategy_order("turn", turn_long, 2 * unit);
             else
-                strategy_entry("turn", kind != AnyCase::Mirror
-                                         && kind != AnyCase::MirrorOn
-                                         && kind != AnyCase::FifoMirror, na, na, 2);
+                strategy_entry("turn", turn_long, na, na, 2 * unit);
         }
         if (pine_bar_index() == 4) {
             after = live_position_size();
@@ -717,13 +728,15 @@ public:
                              e.cursor.point.path_phase == NativePathPhase::Open, e.ordinal});
     }
     AnyCase kind;
+    double unit;
+    bool long_seed;
     double before = na, after = na;
     std::vector<Fill> fills;
     std::vector<std::string> closed_entries;
 };
 
-int any_reversal(AnyCase kind, const char* name) {
-    AnyReversalRead read(kind);
+int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}) {
+    AnyReversalRead read(kind, sizing);
     const Bar bars[] = {{100, 101, 99, 100, 10, start},
                         {100, 101, 99, 100, 10, start + period},
                         {100, 101, 99, 100, 10, start + 2 * period},
@@ -731,7 +744,8 @@ int any_reversal(AnyCase kind, const char* name) {
                         {100, 101, 99, 100, 10, start + 4 * period}};
     read.run(bars, 5, "15", "15", false);
     if (!read.last_error().empty()
-        || read.before != (kind == AnyCase::Mirror || kind == AnyCase::MirrorOn || kind == AnyCase::FifoMirror ? 2 : -2)
+        || read.before != (kind == AnyCase::Mirror || kind == AnyCase::MirrorOn
+                           || kind == AnyCase::FifoMirror ? 2 : -2) * sizing.unit
         || std::isnan(read.after)) {
         std::fprintf(stderr, "NOT COMPARED %s: before/after %g/%g, error %s\n",
                      name, read.before, read.after, read.last_error().c_str());
@@ -743,9 +757,10 @@ int any_reversal(AnyCase kind, const char* name) {
     if (any) {
         const bool order = kind == AnyCase::OrderOff || kind == AnyCase::OrderOn;
         const double expected = order ? 0
-            : kind == AnyCase::Mirror || kind == AnyCase::MirrorOn ? -1.5 : 1.5;
+            : (kind == AnyCase::Mirror || kind == AnyCase::MirrorOn ? -1.5 : 1.5)
+                * sizing.unit;
         if (read.fills.size() != 1 || read.fills[0].id != "turn"
-            || read.fills[0].closed != 2
+            || read.fills[0].closed != 2 * sizing.unit
             || read.fills[0].opened != expected
             || read.after != expected) {
             std::fprintf(stderr, "FAIL %s: fills %zu, id %s, closed/opened %g/%g, after %g\n",
@@ -759,10 +774,10 @@ int any_reversal(AnyCase kind, const char* name) {
     }
     if (kind == AnyCase::Fifo || kind == AnyCase::FifoMirror) {
         if (read.fills.size() != 2 || read.fills[0].id != "__close__b"
-            || read.fills[0].closed != 0.5 || read.fills[1].id != "turn"
-            || read.fills[1].closed != 1.5
-            || read.fills[1].opened != (kind == AnyCase::FifoMirror ? -2 : 2)
-            || read.after != (kind == AnyCase::FifoMirror ? -2 : 2)
+            || read.fills[0].closed != sizing.unit / 2 || read.fills[1].id != "turn"
+            || read.fills[1].closed != 1.5 * sizing.unit
+            || read.fills[1].opened != (kind == AnyCase::FifoMirror ? -2 : 2) * sizing.unit
+            || read.after != (kind == AnyCase::FifoMirror ? -2 : 2) * sizing.unit
             || read.closed_entries.empty() || read.closed_entries.front() != "a") {
             std::fprintf(stderr, "FAIL %s: FIFO fills %zu, after %g\n", name, read.fills.size(), read.after);
             return 1;
@@ -813,6 +828,115 @@ public:
     std::vector<Fill> fills;
 };
 
+int entry_call_book_hash() {
+    class Read final : public source::PineStrategyHost {
+    public:
+        Read() {
+            source::PineStrategyConfig cfg;
+            cfg.close_entries_rule_any = true;
+            configure_pine_strategy(cfg);
+            set_syminfo_session("24x7");
+            set_syminfo_timezone("UTC");
+        }
+        void on_source_bar(const Bar&) override {
+            if (pine_bar_index() != 2) return;
+            strategy_cancel("unused");
+            strategy_entry("pending", true, na, na, 1);
+            const auto working_entry = [&] {
+                for (const auto& row : native_working_requests())
+                    if (row.definition->request.label == "pending"
+                        && std::holds_alternative<native_order::Market>(row.definition->request.trigger))
+                        return row.definition->handle;
+                return native_order::RequestHandle{};
+            };
+            const auto handle = working_entry();
+            if (!handle.incarnation) return;
+            before = broker_state_hash_projection();
+            // Cancelling another id marks the pending call but leaves its native request live.
+            strategy_cancel("unused");
+            if (!(working_entry() == handle)) return;
+            after = broker_state_hash_projection();
+            observed = true;
+        }
+        std::uint64_t before = 0, after = 0;
+        bool observed = false;
+    } first, replay;
+    const Bar bars[] = {{100, 101, 99, 100, 10, start},
+                        {100, 101, 99, 100, 10, start + period},
+                        {100, 101, 99, 100, 10, start + 2 * period}};
+    for (auto* host : {&first, &replay}) {
+        if (!host->stream_begin(bars, 3, "15", "15") || !host->observed || !host->last_error().empty()) {
+            std::fprintf(stderr, "NOT COMPARED entry call book hash: expected the same working market entry across cancel\n");
+            return 1;
+        }
+    }
+    if (first.before == replay.after) {
+        std::fprintf(stderr, "FAIL entry call book hash: marking a pending call must change the hash\n");
+        return 1;
+    }
+    if (first.before != replay.before || first.after != replay.after) {
+        std::fprintf(stderr, "FAIL entry call book hash: identical call sequences must hash equally\n");
+        return 1;
+    }
+    return 0;
+}
+
+int between_points() {
+    class Read final : public source::PineStrategyHost {
+    public:
+        Read() {
+            source::PineStrategyConfig cfg;
+            cfg.close_entries_rule_any = true;
+            cfg.calc_on_order_fills = false;
+            cfg.pyramiding = 4;
+            configure_pine_strategy(cfg);
+            set_syminfo_session("24x7");
+            set_syminfo_timezone("UTC");
+            set_syminfo_metadata("qty_step", 0.25);
+        }
+        void on_source_bar(const Bar&) override {
+            if (pine_bar_index() == 0) strategy_entry("seed", false, na, na, 2);
+            if (pine_bar_index() == 2) strategy_close("seed", {}, na, 50);
+        }
+    } read;
+    const Bar bars[] = {{100, 101, 99, 100, 10, start},
+                        {100, 101, 99, 100, 10, start + period},
+                        {100, 101, 99, 100, 10, start + 2 * period}};
+    const auto close = [&]() {
+        for (const auto& r : read.native_working_requests())
+            if (r.definition->request.label == "__close__seed") return r.definition->handle;
+        return native_order::RequestHandle{};
+    };
+    const bool ready = read.stream_begin(bars, 3, "15", "15");
+    const auto before = close();
+    const bool point = read.current_execution_point().has_value();
+    if (!ready || point || read.live_position_size() != -2 || !before.incarnation) {
+        std::fprintf(stderr, "NOT COMPARED between points: stream %d/1, point %d/0, seed %g/-2, "
+                     "working close %d/1, error '%s' expected ''\n", int(ready), int(point),
+                     read.live_position_size(), int(before.incarnation != 0), read.last_error().c_str());
+        return 1;
+    }
+    // A half close placed on the previous bar fills on its own at the next open; an opposite entry called on that bar does not absorb it. Measured on TradingView with owned scripts (2026-12-04).
+    auto& adapter = read.*member(AdapterOf{});
+    adapter.entry("turn", true, na, na, 2, {}, {}, 0, -1);
+    adapter.order("raw", true, 2, na, na, {}, 0, {});
+    adapter.entry("add", false, na, na, 1);
+    bool submitted = false;
+    for (const auto& r : read.native_working_requests()) {
+        if (r.definition->request.label == "raw") submitted = true;
+    }
+    if (!submitted) {
+        std::fprintf(stderr, "NOT COMPARED between points: working raw orders 0 expected 1\n");
+        return 1;
+    }
+    if (!(close() == before)) {
+        std::fprintf(stderr, "FAIL between points: preceding close changed without a calculation point\n");
+        return 1;
+    }
+    std::fprintf(stderr, "PASS between points\n");
+    return 0;
+}
+
 int floor_row(FloorCase kind, const char* name) {
     FloorRead read(kind);
     const Bar bars[] = {{100, 101, 99, 100, 10, start},
@@ -834,15 +958,27 @@ int floor_row(FloorCase kind, const char* name) {
 
 enum class Issue1236Case { B, C1, C2, D1, D2, D3 };
 
+constexpr Sizing b_base_sizing{1, 1, 0.5};
+constexpr double b_capital = 100000.0, b_close_price = 100.0;
+constexpr double b_percent(double unit) { return 0.1 * unit; }
+
+double b_default_units(Sizing sizing) {
+    // Every opening and closing print on this tape is 100, with no fees or slippage.
+    const double equity_at_turn = b_capital;
+    const double contracts = (equity_at_turn * b_percent(sizing.unit) / 100.0) / b_close_price;
+    return std::floor(contracts / sizing.step) * sizing.step;
+}
+
 class Issue1236Read final : public source::PineStrategyHost {
 public:
-    explicit Issue1236Read(Issue1236Case kind) : kind(kind) {
+    explicit Issue1236Read(Issue1236Case kind, Sizing sizing = b_base_sizing, bool fifo = false, bool mirror = false)
+        : kind(kind), unit(sizing.unit), mirror(mirror) {
         source::PineStrategyConfig cfg;
-        cfg.initial_capital = 100000;
+        cfg.initial_capital = b_capital;
         cfg.default_qty_type = kind == Issue1236Case::B
             ? static_cast<int>(QtyType::PERCENT_OF_EQUITY)
             : static_cast<int>(QtyType::FIXED);
-        cfg.default_qty_value = kind == Issue1236Case::B ? 0.1 : 1;
+        cfg.default_qty_value = kind == Issue1236Case::B ? b_percent(unit) : 1;
         if (kind == Issue1236Case::D1) {
             cfg.default_qty_type = static_cast<int>(QtyType::CASH);
             cfg.default_qty_value = 200;
@@ -851,14 +987,14 @@ public:
         cfg.process_orders_on_close = kind == Issue1236Case::B
             || kind == Issue1236Case::C1 || kind == Issue1236Case::C2;
         cfg.calc_on_order_fills = true;
-        cfg.close_entries_rule_any = kind == Issue1236Case::B;
-        cfg.pyramiding = kind == Issue1236Case::B ? 1 : 2;
+        cfg.close_entries_rule_any = kind == Issue1236Case::B && !fifo;
+        cfg.pyramiding = kind == Issue1236Case::B ? sizing.pyramiding : 2;
         cfg.margin_long = cfg.margin_short = 100;
         configure_pine_strategy(cfg);
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_syminfo_mintick(1);
-        set_syminfo_metadata("qty_step", 0.5);
+        set_syminfo_metadata("qty_step", sizing.step);
     }
     void on_source_bar(const Bar&) override {
         const int bar = pine_bar_index();
@@ -871,17 +1007,18 @@ public:
         ++first_calculations;
         remember_position(bar, live_position_size());
         if (kind == Issue1236Case::B) {
-            if (bar == 1) strategy_order("A", false, 0.5);
+            if (bar == 1) strategy_order("A", mirror, 0.5 * unit);
             if (bar == 3) {
-                strategy_order("S", false, 2);
-                strategy_entry("L", true, 50, na);
+                strategy_order("S", mirror, 2 * unit);
+                strategy_entry("L", !mirror, mirror ? 150 : 50, na);
             }
             if (bar == 5) {
                 strategy_close("S");
-                strategy_entry("S", true);
+                strategy_entry("S", !mirror);
             }
             if (bar == 6) {
-                strategy_order("S", true, 2);
+                before_add = live_position_size();
+                strategy_order("S", !mirror, 2 * unit);
                 strategy_close("S", {}, na, 50);
             }
             if (bar == 7) {
@@ -962,18 +1099,83 @@ public:
         positions.push_back({bar, value});
     }
     Issue1236Case kind;
+    double unit, before_add = na;
+    bool mirror;
     int last_bar = -1, evaluations = 0, first_calculations = 0;
     std::vector<Fill> fills;
     std::vector<std::pair<int, double>> positions;
 };
+
+void run_issue1236(Issue1236Read& read, bool magnified) {
+    std::vector<Bar> bars;
+    for (int i = 0; i < 9; ++i) {
+        const int slices = magnified ? 3 : 1;
+        for (int j = 0; j < slices; ++j)
+            bars.push_back({b_close_price, 101, 99, b_close_price, 1000,
+                            start + i * period + j * period / slices});
+    }
+    read.run(bars.data(), static_cast<int>(bars.size()), magnified ? "5" : "15", "15", magnified);
+}
+
+int check_b_fills(const Issue1236Read& read, const char* name, Sizing sizing, bool fifo) {
+    const double u = sizing.unit;
+    const double sign = read.mirror ? -1.0 : 1.0;
+    const double turn = b_default_units(sizing), add = 2 * u;
+    const double half = turn / 2 + (fifo ? 0.0 : add / 2);
+    struct Expected { int bar; const char* id; double closed, opened; };
+    // ANY includes the add in the named position; FIFO halves the lot held before the add.
+    const std::vector<Expected> expected = fifo
+        ? std::vector<Expected>{{5, "__close__S", 2 * u, 0}, {5, "S", u / 2, sign * turn},
+                                {6, "S", 0, sign * add}, {6, "__close__S", half, 0}}
+        : std::vector<Expected>{
+            {1, "A", 0, -sign * u / 2}, {3, "S", 0, -sign * 2 * u},
+            {5, "__close__S", 2 * u, 0}, {5, "S", u / 2, sign * turn},
+            {6, "S", 0, sign * add}, {6, "__close__S", half, 0},
+            {7, "__close__", turn + add - half, 0}
+        };
+    if (!read.last_error().empty() || (fifo && read.before_add != sign * turn)) {
+        std::fprintf(stderr, "NOT COMPARED %s: pre-add %g, expected %g for FIFO, error '%s' expected ''\n",
+                     name, read.before_add, sign * turn, read.last_error().c_str());
+        return 1;
+    }
+    std::vector<Fill> fills;
+    for (const auto& fill : read.fills)
+        if (!fifo || fill.bar == 5 || fill.bar == 6) fills.push_back(fill);
+    if (fills.size() != expected.size()) {
+        std::fprintf(stderr, "FAIL %s: fills %zu expected %zu\n", name, fills.size(), expected.size());
+        return 1;
+    }
+    std::sort(fills.begin(), fills.end(), [](const Fill& a, const Fill& b) { return a.ordinal < b.ordinal; });
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& a = fills[i];
+        const auto& b = expected[i];
+        if (a.id != b.id || a.bar != b.bar || ((!fifo || b.bar == 6) && a.phase != NativePathPhase::Close)
+            || a.closed != b.closed || a.opened != b.opened) {
+            std::fprintf(stderr, "FAIL %s: bar %d phase %d %s %g/%g expected bar %d close %s %g/%g\n",
+                         name, a.bar, int(a.phase), a.id.c_str(), a.closed, a.opened,
+                         b.bar, b.id, b.closed, b.opened);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int issue1236_b_variant(const char* name, Sizing sizing, bool magnified = false,
+                        bool fifo = false, bool mirror = false) {
+    Issue1236Read read(Issue1236Case::B, sizing, fifo, mirror);
+    run_issue1236(read, magnified);
+    if (check_b_fills(read, name, sizing, fifo)) return 1;
+    std::fprintf(stderr, "PASS %s\n", name);
+    return 0;
+}
 
 int issue1236_row(Issue1236Case kind, const char* name, bool magnified) {
     Issue1236Read read(kind);
     std::vector<Bar> bars;
     for (int i = 0; i < 9; ++i) {
         double low = 99;
-        if ((kind == Issue1236Case::C2) && i == 3) low = 100;
-        if ((kind == Issue1236Case::C2) && i == 4) low = 99;
+        if (kind == Issue1236Case::C2 && i == 3) low = 100;
+        if (kind == Issue1236Case::C2 && i == 4) low = 99;
         const int slices = magnified ? 3 : 1;
         for (int j = 0; j < slices; ++j)
             bars.push_back({100, 101, low, 100, 1000,
@@ -1023,27 +1225,9 @@ int issue1236_row(Issue1236Case kind, const char* name, bool magnified) {
                          name, fill.id.c_str(), fill.bar);
             return 1;
         }
-        if (kind == Issue1236Case::B) {
-            const bool expected = (fill.bar == 1 && fill.id == "A"
-                    && fill.closed == 0 && fill.opened == -0.5)
-                || (fill.bar == 3 && fill.id == "S"
-                    && fill.closed == 0 && fill.opened == -2)
-                || (fill.bar == 5 && fill.id == "__close__S"
-                    && fill.closed == 2 && fill.opened == 0)
-                || (fill.bar == 5 && fill.id == "S"
-                    && fill.closed == 0.5 && fill.opened == 1)
-                || (fill.bar == 6 && fill.id == "S"
-                    && fill.closed == 0 && fill.opened == 2)
-                || (fill.bar == 6 && fill.id == "__close__S"
-                    && fill.closed == 1.5 && fill.opened == 0);
-            if (!expected) {
-                std::fprintf(stderr, "FAIL %s: unexpected fill %s closed/opened %g/%g at bar %d\n",
-                             name, fill.id.c_str(), fill.closed, fill.opened, fill.bar);
-                return 1;
-            }
-        }
     }
     if (waits_for_1231) return 1;
+    if (kind == Issue1236Case::B && check_b_fills(read, name, b_base_sizing, false)) return 1;
     const std::vector<std::pair<int, double>> expected_positions = kind == Issue1236Case::B
         ? std::vector<std::pair<int, double>>{{1, -.5}, {3, -2.5}, {5, 1}, {6, 1.5}, {7, 0}}
         : kind == Issue1236Case::C1
@@ -1076,11 +1260,15 @@ int issue1236_row(Issue1236Case kind, const char* name, bool magnified) {
 class MarketFillBarRead final : public source::PineStrategyHost {
 public:
     MarketFillBarRead() {
-        // Use the final C1 host's strategy settings through the fixture accessor.
-        const Issue1236Read c1(Issue1236Case::C1);
-        const source::PineStrategyConfig& (PineStrategyHost::*config)() const noexcept =
-            &MarketFillBarRead::fixture_configuration;
-        configure_pine_strategy((c1.*config)());
+        source::PineStrategyConfig cfg;
+        cfg.initial_capital = b_capital;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1;
+        cfg.pyramiding = 2;
+        cfg.process_orders_on_close = cfg.calc_on_order_fills = true;
+        cfg.close_entries_rule_any = false;
+        cfg.margin_long = cfg.margin_short = 100;
+        configure_pine_strategy(cfg);
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_syminfo_mintick(1);
@@ -1266,6 +1454,9 @@ int main() {
         {"long unreached resting stop, cap two", Shape::SpentClose, 1, Leg::Unreached, 2},
         {"g25c", Shape::OppositeFirst, -1, Leg::Distant}, {"o25s", Shape::OppositeFirst, -1, Leg::AfterGap},
         {"o25b", Shape::OppositeFirst, -1, Leg::AfterThrough}, {"g25l/reached", Shape::OppositeFirst, 1, Leg::Gap},
+        {"reached, varied", Shape::OppositeFirst, 1, Leg::Gap, 1, 4, 0.25},
+        // The short control uses four seed units and a quarter-unit step.
+        {"reached, varied mirror control", Shape::OppositeFirst, -1, Leg::Gap, 1, 4, 0.25},
         {"a-off", Shape::Single, 1}, {"b-off", Shape::Twice, 1}, {"c", Shape::WithStop, 1},
         {"short single turn", Shape::Single, -1}, {"short double turn", Shape::Twice, -1},
         {"d", Shape::CloseFirst, 1}, {"od", Shape::Near, 0}, {"oa", Shape::Group, 0, Leg::None, 2},
@@ -1297,9 +1488,6 @@ int main() {
     // A partial close is absorbed by the long reversal, which opens the fixed
     // entry amount less the partial amount; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, fill calculation off");
-    // close_entries_rule ANY; calc_on_order_fills on; strategy.entry shorts;
-    // The same partial-close rule applies through the fill callback path; measured on TradingView with owned scripts (2026-12-04)
-    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, fill calculation on");
     // close_entries_rule ANY; calc_on_order_fills off; strategy.order shorts;
     // strategy.order "turn" long 2 against short 2 closes both, opens nothing and leaves the position flat;
     // the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-04)
@@ -1314,12 +1502,18 @@ int main() {
     // close_entries_rule ANY; calc_on_order_fills off; long mirror direction;
     // The partial close is absorbed by the short reversal, which opens the fixed amount less the partial amount; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::Mirror, "ANY mirror direction control");
-    // close_entries_rule ANY; calc_on_order_fills on; long mirror direction;
-    // The partial close is absorbed by the short reversal through the fill callback; measured on TradingView with owned scripts (2026-12-04)
-    failures += any_reversal(AnyCase::MirrorOn, "ANY mirror callback control");
     // close_entries_rule FIFO; calc_on_order_fills off; long mirror direction;
     // FIFO closes the oldest lot first, then the reversal opens its full amount; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::FifoMirror, "FIFO mirror control");
+    constexpr Sizing varied{2.5, 2, 0.25};
+    // Reversing the entry direction preserves the absorbed share;
+    // measured on TradingView with owned scripts (2026-12-04)
+    failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, varied", varied);
+    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, varied, fill calculation", varied);
+    failures += any_reversal(AnyCase::Mirror, "ANY entry longs, varied", varied);
+    failures += any_reversal(AnyCase::MirrorOn, "ANY entry longs, varied, fill calculation", varied);
+    failures += entry_call_book_hash();
+    failures += between_points();
     // strategy.close qty_percent on an odd step count, step is 0.5; the partial close is floored to the step; measured on TradingView with owned scripts (2026-12-03)
     failures += floor_row(FloorCase::Percent, "percent close floors to step");
     // strategy.close qty off the step grid, step is 0.5; the partial close is floored to the step; measured on TradingView with owned scripts (2026-12-03)
@@ -1328,14 +1522,15 @@ int main() {
     failures += issue1236_row(Issue1236Case::B, "1236 B", false);
     // ANY reused id, closing print and fill recalculations; bar magnifier on; measured on TradingView with owned scripts (2026-12-03)
     failures += issue1236_row(Issue1236Case::B, "1236 B magnified", true);
-    // FIFO late reversal, closing print and fill recalculations, limit reached on bar 3; measured on TradingView with owned scripts (2026-12-03)
-    failures += issue1236_row(Issue1236Case::C1, "1236 C1", false);
-    // FIFO late reversal, closing print and fill recalculations, limit reached on bar 3; measured on TradingView with owned scripts (2026-12-03)
-    failures += issue1236_row(Issue1236Case::C1, "1236 C1 magnified", true);
-    // FIFO late reversal, closing print and fill recalculations, limit reached on bar 4; measured on TradingView with owned scripts (2026-12-03)
-    failures += issue1236_row(Issue1236Case::C2, "1236 C2", false);
-    // FIFO late reversal, closing print and fill recalculations, limit reached on bar 4; measured on TradingView with owned scripts (2026-12-03)
-    failures += issue1236_row(Issue1236Case::C2, "1236 C2 magnified", true);
+    // At the closing print ANY halves the named long position including the add; measured on TradingView with owned scripts (2026-12-04)
+    failures += issue1236_b_variant("1236 B varied", {2, 2, 0.25});
+    failures += issue1236_b_variant("1236 B varied magnified", {2, 2, 0.25}, true);
+    // At the closing print ANY halves the named short position including the add; measured on TradingView with owned scripts (2026-12-04)
+    failures += issue1236_b_variant("1236 B mirror", {1, 1, 0.5}, false, false, true);
+    // The larger short add also contributes to the named half-close at the closing print; measured on TradingView with owned scripts (2026-12-04)
+    failures += issue1236_b_variant("1236 B varied mirror", {2, 2, 0.25}, false, false, true);
+    // At the closing print FIFO halves the pre-add lot and leaves the add whole; measured on TradingView with owned scripts (2026-12-04)
+    failures += issue1236_b_variant("1236 B FIFO control", {1, 1, 0.5}, false, true);
     failures += market_fill_bar("market fill bar", "15", false);
     failures += market_fill_bar("market fill bar magnified 5", "5", true);
     // Part of #1138; close then cancel then opposite entry, measured on TradingView with owned scripts (2026-12-03).

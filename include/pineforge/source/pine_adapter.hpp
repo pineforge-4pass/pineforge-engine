@@ -2970,7 +2970,8 @@ private:
     // @source-state begin
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
-    // Retired ownership slots, kept for layout.
+    // trade_scratch_run_ holds the entry-call book; its slot type remains only
+    // for generated host layout, while dependency_scratch_run_ stays empty here.
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
     mutable std::shared_ptr<detail::CommandScratchRun> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;
@@ -3657,7 +3658,6 @@ private:
 #ifndef NDEBUG
     std::array<std::uint64_t, 3> retirement_validation_state() const;
 #endif
-    std::shared_ptr<EntryCallBook> entry_calls_;
 };
 
 namespace detail {

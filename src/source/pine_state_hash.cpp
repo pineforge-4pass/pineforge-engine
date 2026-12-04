@@ -3,6 +3,7 @@
 
 #include "../broker_state_hash_internal.hpp"
 #include "../native_execution_consumer.hpp"
+#include "command_scratch_run.hpp"
 #include "pine_intent_state.hpp"
 
 #include <algorithm>
@@ -366,10 +367,41 @@ void hash_native_request(BrokerStateHashSink& f, const native_order::Request& re
 }
 } // namespace
 
+void source::PineExecutionAdapter::hash_entry_calls(
+        BrokerStateHashSink& f,
+        void (*hash_handle)(BrokerStateHashSink&, const native_order::RequestHandle&)) const {
+    const auto& book = trade_scratch_run_->entry_calls;
+    if (book.cuts.empty() && book.placed.empty() && book.percent_closes.empty()
+        && book.entry_close_units.empty()) return;
+
+    f.s("entry-call-book/v1");
+    f.u(book.cuts.size());
+    // Each key is the marked sequence; its last owner removes the key.
+    for (const auto& cut : book.cuts) f.u(cut.first);
+    f.u(book.placed.size());
+    for (const auto& [incarnation, cut] : book.placed) {
+        f.u(incarnation);
+        f.u(*cut);
+    }
+    f.u(book.percent_closes.size());
+    for (const auto& [incarnation, handle] : book.percent_closes) {
+        f.u(incarnation);
+        hash_handle(f, handle);
+    }
+    if (!book.entry_close_units.empty()) {
+        f.s("absorbed-close-units");
+        f.u(book.entry_close_units.size());
+        for (const auto& [incarnation, units] : book.entry_close_units) {
+            f.u(incarnation);
+            f.d(units);
+        }
+    }
+}
+
 void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(kSourceAdapterDomain);
     hash_exit_scratch(f, exit_scratch_.get());
-    if (entry_calls_) hash_entry_calls(f, hash_native_handle);
+    if (trade_scratch_run_) hash_entry_calls(f, hash_native_handle);
     f.u(source_sequence_); f.u(command_ordinal_); f.u(broker_open_epoch_);
     f.i(last_broker_open_ms_); f.u(source_command_sequence_); f.b(host_ != nullptr);
     if (config_.calc_on_every_history_tick) {
