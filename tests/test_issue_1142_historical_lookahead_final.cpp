@@ -497,7 +497,7 @@ void test_boundary_another_symbol_tv_not_read() {
 }
 
 // TradingView not read for this case; this change leaves it as it was.
-// gaps_on is excluded by the eligibility gate at src/source/pine_scheduler.cpp:65
+// gaps_on is excluded by the eligibility gate at src/source/pine_scheduler.cpp:83
 // (!pine.gaps_on), so the site stays progressive.
 void test_boundary_gaps_on_tv_not_read() {
     const char* case_name = "boundary_gaps_on_tv_not_read";
@@ -940,7 +940,7 @@ void test_default_lookahead_off_kernel_routes() {
 
 // Explicit-on vs default-on on a non-read-shape site (gaps_on) must produce
 // different broker state hashes even when both runs read identical progressive
-// bars (gaps_on skips projection at src/source/pine_scheduler.cpp:81).
+// bars (gaps_on skips projection at src/source/pine_scheduler.cpp:83).
 void test_explicit_vs_default_gaps_on_broker_state_hash() {
     const char* case_name = "explicit_vs_default_gaps_on_broker_state_hash";
     const auto bars = make_hourly_feed();
