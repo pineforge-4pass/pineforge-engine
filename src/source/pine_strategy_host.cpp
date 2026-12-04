@@ -4045,10 +4045,12 @@ void replay_intent(source::PineExecutionAdapter& adapter,
     source::admit_strategy_exit(row.id, row.from_entry, row.limit_price, row.stop_price,
                                 row.trail_points, row.trail_offset, row.trail_price,
                                 row.qty_percent, row.comment, row.qty, row.oca_name,
-                                row.profit_ticks, row.loss_ticks);
-    adapter.exit(row.id, row.from_entry, row.limit_price, row.stop_price, row.trail_points,
-                 row.trail_offset, row.trail_price, row.qty_percent, row.comment, row.qty,
-                 row.oca_name, row.profit_ticks, row.loss_ticks);
+                                row.profit_ticks, row.loss_ticks,
+                                row.comment_profit, row.comment_loss, row.comment_trailing);
+    adapter.exit_with_leg_comments(row.id, row.from_entry, row.limit_price, row.stop_price,
+                                   row.trail_points, row.trail_offset, row.trail_price, row.qty_percent,
+                                   row.comment, row.qty, row.oca_name, row.profit_ticks, row.loss_ticks,
+                                   row.comment_profit, row.comment_loss, row.comment_trailing);
 }
 void replay_intent(source::PineExecutionAdapter& adapter,
                    const source::detail::IntentExitCancelBracket& row) {
