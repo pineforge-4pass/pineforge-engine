@@ -1399,6 +1399,12 @@ static std::optional<int64_t> known_timestamp(int64_t ms) {
 std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         FixedPeriodClock& clock, int64_t horizon_ms,
         int64_t input_ms, int64_t next_input) const {
+    return next_fixed_completion(clock, horizon_ms, input_ms, next_input, std::nullopt);
+}
+
+std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
+        FixedPeriodClock& clock, int64_t horizon_ms, int64_t input_ms, int64_t next_input,
+        std::optional<bool> close_early) const {
     const auto next_input_ms = known_timestamp(next_input);
     if (!supports_fixed_completion() || !clock.cursor_ms) return std::nullopt;
     while (*clock.cursor_ms < horizon_ms) {
@@ -1432,7 +1438,7 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         auto close = bucket.end_ms;
         if (target_seconds_ < kSecPerDay && has_trading_session(anchor_session_))
             close = std::min(close, session_window_close_ms(cursor, anchor_tz_, anchor_session_,
-                                                           close, next_input_ms));
+                                                           close, close_early ? std::nullopt : next_input_ms));
         if (close <= cursor) return std::nullopt;
         if (close > horizon_ms) {
             // Exchange early close: feed_ratio_mode's rule for a merged bucket
@@ -1445,14 +1451,16 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
             // (set_early_close_completes(false)), an unknown successor, a
             // successor of the same session-day (a hole is not a close), and a
             // bucket that input was not observed into.
-            const bool session_final = clock.observed_count > 0
-                && early_close_completes_ && target_seconds_ < kSecPerDay
-                && has_trading_session(anchor_session_)
-                && input_ms < horizon_ms && next_input_ms && *next_input_ms > input_ms
+            const bool eligible = close_early ? *close_early
+                : early_close_completes_ && target_seconds_ < kSecPerDay
+                    && has_trading_session(anchor_session_)
+                    && next_input_ms && *next_input_ms > input_ms;
+            const bool session_final = eligible && clock.observed_count > 0 && input_ms < horizon_ms
                 && !(intraday_bucket(input_ms, target_seconds_, anchor_tz_, anchor_session_,
                                      &native_late_opens_, prefix).key != bucket.key)
-                && crosses_session_clock(input_ms, *next_input_ms, CalendarPeriod::DAY,
-                                         anchor_tz_, anchor_session_);
+                && (close_early
+                    || crosses_session_clock(input_ms, *next_input_ms, CalendarPeriod::DAY,
+                                             anchor_tz_, anchor_session_));
             if (!session_final) return std::nullopt;
         }
         AggregatedBar completed{clock.observed, true, clock.observed_count};
@@ -1509,7 +1517,18 @@ struct FeedState {
     // RATIO: the late day opens the intraday grid starts from
     // (TimeframeAggregator::set_native_day_opens); null: none.
     const std::vector<int64_t>* late_opens = nullptr;
+    std::optional<bool> close_here{};
 };
+
+AggregatedBar requested_completion(FeedState s) {
+    const bool complete = *s.close_here && !s.current_emitted_complete;
+    if (complete) {
+        s.last_completed_bar = s.current_bar;
+        s.has_completed = true;
+        s.current_emitted_complete = true;
+    }
+    return {s.current_bar, complete, s.sub_bar_count};
+}
 
 void feed_reset_current(FeedState s, const Bar& bar) {
     s.current_bar = bar;
@@ -1570,6 +1589,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         if (boundary) {
             if (s.current_emitted_complete) {
                 feed_reset_current(s, input_bar);
+                if (s.close_here) return requested_completion(s);
                 // The incoming bar can be both the first child of a fresh HTF
                 // bucket and the final chart bar of a declared session.  The
                 // normal session-close check below is reached only after a
@@ -1631,6 +1651,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         }
 
         feed_merge_into_current(s, input_bar);
+        if (s.close_here) return requested_completion(s);
         // A bucket finalizes exactly once. The count rule is the gap-free
         // fast path; the two rules below catch buckets the count never
         // reaches. Guarding all of them on !current_emitted_complete keeps a
@@ -1753,6 +1774,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         feed_merge_into_current(s, input_bar);
     }
 
+    if (s.close_here) return requested_completion(s);
     bool complete = (s.sub_bar_count >= ratio);
     if (complete) {
         s.last_completed_bar = s.current_bar;
@@ -1802,6 +1824,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     if (s.sub_bar_count == 0) {
         // Very first bar
         feed_reset_current(s, input_bar);
+        if (s.close_here) return requested_completion(s);
         if (!interval && weeks == 1) {
             result.bar = s.current_bar;
             result.is_complete = false;
@@ -1812,6 +1835,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     } else if (boundary) {
         if (s.current_emitted_complete) {
             feed_reset_current(s, input_bar);
+            if (s.close_here) return requested_completion(s);
             if (!interval && weeks == 1) {
                 result.bar = s.current_bar;
                 result.is_complete = false;
@@ -1842,6 +1866,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     } else {
         feed_merge_into_current(s, input_bar);
     }
+    if (s.close_here) return requested_completion(s);
 
     // After a reset or same-period merge, the aggregated period is
     // complete once we have processed a bar such that the *next* bar of input_tf
@@ -2060,11 +2085,16 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
 AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
                                         int64_t next_input,
                                         int64_t calling_close) {
+    return feed_with_completion(input_bar, next_input, calling_close, std::nullopt);
+}
+
+AggregatedBar TimeframeAggregator::feed_with_completion(const Bar& input_bar,
+        int64_t next_input, int64_t calling_close, std::optional<bool> close_here) {
     const auto next_input_ms = known_timestamp(next_input);
     const auto calling_close_ms = known_timestamp(calling_close);
     FeedState s{current_bar_, observed_first_ms_, sub_bar_count_, current_emitted_complete_,
                 last_completed_bar_, has_completed_,
-                &anchor_tz_, &anchor_session_, this, &native_late_opens_};
+                &anchor_tz_, &anchor_session_, this, &native_late_opens_, close_here};
     switch (mode_) {
         case Mode::PASSTHROUGH:
             return feed_passthrough_mode(input_bar, s);
@@ -2088,29 +2118,34 @@ namespace native_calendar { inline namespace native_calendar_v2 { const SessionC
 AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, int64_t next_input_ms,
                                         int64_t calling_close_ms, const std::string& input_tf,
                                         const std::string& target_tf) {
+    return feed(input_bar, next_input_ms, calling_close_ms, input_tf, target_tf, std::nullopt);
+}
+AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, int64_t next_input_ms,
+                                        int64_t calling_close_ms, const std::string& input_tf,
+                                        const std::string& target_tf, std::optional<bool> close_here) {
     if (mode_ != Mode::CALENDAR || has_native_periods()) {
-        return feed(input_bar, next_input_ms, calling_close_ms);
+        return feed_with_completion(input_bar, next_input_ms, calling_close_ms, close_here);
     }
     const auto input = native_calendar::parse_timeframe(input_tf);
     const auto target = native_calendar::parse_timeframe(target_tf);
     // One period from fixed-duration bars keeps the existing path and its last-traded-bar close.
     if (!input || !target || !target->is_calendar()
         || (input_seconds_ > 0 && target->count() == 1)) {
-        return feed(input_bar, next_input_ms, calling_close_ms);
+        return feed_with_completion(input_bar, next_input_ms, calling_close_ms, close_here);
     }
     const auto* calendar = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
-    if (!calendar) return feed(input_bar, next_input_ms, calling_close_ms);
+    if (!calendar) return feed_with_completion(input_bar, next_input_ms, calling_close_ms, close_here);
     const int64_t instant = session_covered_instant_ms(
         input_bar.timestamp, anchor_tz_, anchor_session_);
     const auto input_interval = native_calendar::interval_containing(*calendar, *input, instant);
     const auto target_interval = native_calendar::interval_containing(
         *calendar, *target, *input, instant);
     if (!input_interval || !target_interval) {
-        return feed(input_bar, next_input_ms, calling_close_ms);
+        return feed_with_completion(input_bar, next_input_ms, calling_close_ms, close_here);
     }
     FeedState s{current_bar_, observed_first_ms_, sub_bar_count_, current_emitted_complete_,
                 last_completed_bar_, has_completed_,
-                &anchor_tz_, &anchor_session_, this, &native_late_opens_};
+                &anchor_tz_, &anchor_session_, this, &native_late_opens_, close_here};
     return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_,
                               known_timestamp(next_input_ms), known_timestamp(calling_close_ms),
                               &*target_interval, input_interval->last_traded_close_ms);
@@ -2484,6 +2519,12 @@ static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const st
 int64_t internal::aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                            const std::string& session) {
     return intraday_bucket_open_ms(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms);
+}
+
+std::pair<int64_t, int64_t> internal::aggregate_bucket_bounds_ms(
+        int64_t ms, int64_t bucket_sec, const std::string& tz, const std::string& session) {
+    const auto cell = intraday_bucket(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms);
+    return {cell.open_ms, cell.end_ms};
 }
 
 int tf_to_seconds(const std::string& tf) {

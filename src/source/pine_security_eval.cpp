@@ -17,6 +17,7 @@
 #include "pine_host_reads.hpp"
 #include "pine_run_failure.hpp"
 
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
 
@@ -675,10 +676,56 @@ int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
 
 }  // namespace source
 
+std::optional<int64_t> source::PineStrategyHost::first_whole_security_open(
+        const std::string& tf, int64_t first) const {
+    if (tf.empty() || script_tf_seconds_ <= 0) return std::nullopt;
+    const int seconds = safe_tf_to_clock_seconds(tf);
+    if (seconds != -1 && seconds <= script_tf_seconds_) return std::nullopt;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    // Earlier observations decide whether the bucket traded before the chart.
+    if (!aux_security_bars_.empty() && aux_security_bars_.front().timestamp < first)
+        return std::nullopt;
+#endif
+    const auto& tz = syminfo_.timezone;
+    const auto& session = syminfo_.session;
+    const auto requested = native_calendar::parse_timeframe(tf);
+    const auto chart = native_calendar::parse_timeframe(script_tf_);
+    if (!requested || !chart) return std::nullopt;
+    std::optional<native_calendar::PeriodBounds> bounds;
+    if (requested->is_fixed()) {
+        const auto cell = internal::aggregate_bucket_bounds_ms(first, seconds, tz, session);
+        if (cell.first >= first || cell.second <= first) return std::nullopt;
+        bounds = native_calendar::PeriodBounds{cell.first, cell.second};
+    }
+    const auto calendar = native_calendar::parse_session(session, tz);
+    if (!calendar) return std::nullopt;
+    const auto bucket = bounds
+        ? native_calendar::interval_containing(*calendar, *requested, *chart, first, *bounds)
+        : native_calendar::interval_containing(*calendar, *requested, *chart, first);
+    if (!bucket || bucket->open_ms >= first) return std::nullopt;
+
+    // A later window of the same trading day is not its opening.
+    const auto at_day_open = [&] {
+        if (const auto* dated = symbol_calendar_day(first)) return dated->first == first;
+        const auto day = native_calendar::session_day_at(*calendar, first);
+        return day && !day->spans.empty() && day->spans.front().first == first;
+    };
+    if (!at_day_open()) return bucket->next_period_open_ms;
+
+    // An opening on a later day removes the bucket only if a dated session traded in
+    // [bucket open, first chart bar). Session closes are ordered and exclusive.
+    const auto earlier = std::upper_bound(symbol_calendar_.begin(), symbol_calendar_.end(),
+        bucket->open_ms, [](int64_t open, const auto& entry) { return open < entry.second; });
+    if (earlier != symbol_calendar_.end() && earlier->first < first)
+        return bucket->next_period_open_ms;
+    return std::nullopt;
+}
+
 bool source::PineStrategyHost::security_input_precedes_range_start(
         const SecurityEvalState& state, int64_t input_ts) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     if (pine.series_selected_timeframe) return false;
+    if (pine.first_whole_open && input_ts < *pine.first_whole_open) return true;
     if (security_range_start_na_warmup_) {
         // TradingView's deep-backtest request.security series are built from the
         // HTF bars whose OPEN lies inside the loaded chart range: a bucket that
@@ -737,27 +784,6 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         return state.aggregator.bucket_open_ms(input_ts) < start;
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // R19 OTC daily pins: a historical intraday chart beginning mid-session
-    // has no partial first D bar in request.security, even when this run has
-    // only the chart feed. XAUUSD from Apr1 00:00Z reads D time/close as na
-    // that day and ATR14[1] first becomes numeric Apr23; counting the partial
-    // Mar31 session seeds ATR a day early. Restrict the no-aux inference to
-    // the pinned daily OTC clock. W/M need trading-history evidence to retain
-    // a holiday-open period, and native/aux feeds keep their existing rules.
-    if (!aux_security_feed_enabled() && native_security_feeds_.empty()
-        && security_first_chart_bar_ms_ > 0
-        && script_tf_seconds_ > 0 && script_tf_seconds_ < 86400
-        && (state.tf == "D" || state.tf == "1D")
-        && !pine.lower_tf_requested && !pine.lower_tf_array_requested
-        && (syminfo_.type == "forex" || syminfo_.type == "cfd")) {
-        const int64_t stamp = session_period_open_ms(
-            input_ts, syminfo_.timezone, syminfo_.session, CalendarPeriod::DAY);
-        // Metals stamp the D bar at 17:00 ET but first trade at 18:00.
-        // Starting at that actual open keeps the complete first session.
-        const int64_t trading_open = session_covered_instant_ms(
-            stamp, syminfo_.timezone, syminfo_.session);
-        return trading_open < security_first_chart_bar_ms_;
-    }
     // Default cut (round 8, family P), split-feed runs only: a coarser-than-
     // chart or chart-timeframe series starts at the first bucket that OPENS at
     // or after the run's first chart bar -- the deep-backtest range start --
@@ -773,8 +799,7 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     // bars (the lanes' finer feeds begin in 2021), so the bucket whose
     // nominal open precedes the first chart bar is dropped iff the feed
     // traded between that open and the first chart bar. A finer-than-chart
-    // evaluator is never cut (its slice begins at the first chart bar), and
-    // a single-feed run has no evidence and keeps its feed-start series.
+    // evaluator is never cut (its slice begins at the first chart bar).
     if (security_first_chart_bar_ms_ <= 0 || !aux_security_feed_enabled()
         || pine.lower_tf_requested || pine.lower_tf_array_requested
         || script_tf_seconds_ <= 0) {
@@ -830,6 +855,67 @@ bool source::PineStrategyHost::pine_native_fixed_security_clock(
     return requested > script_tf_seconds_ && requested % script_tf_seconds_ != 0;
 }
 
+std::optional<bool> source::PineStrategyHost::security_chart_slot_completion(
+        const TimeframeAggregator& aggregator, const std::string& tf, int chart_seconds,
+        int64_t chart_ms, bool chart_complete, std::optional<std::pair<int64_t, int64_t>>& final_slot) const {
+    if (chart_seconds <= 0 || !aggregator.is_active()) return std::nullopt;
+    const int seconds = internal::tf_to_clock_seconds(tf);
+    if (seconds != -1 && seconds <= chart_seconds) return std::nullopt;
+    const auto* day = symbol_calendar_day(chart_ms);
+    if (!day) return std::nullopt;
+    const auto step = static_cast<int64_t>(chart_seconds) * 1000;
+    if (!final_slot || final_slot->first != day->first) {
+        // The dated close clips the final trading window, including on a
+        // shortened day. Count whole chart slots from that window's open.
+        int64_t open = day->first;
+        const int64_t end = day->second;
+        const auto calendar = native_calendar::parse_session(syminfo_.session, syminfo_.timezone);
+        if (calendar) {
+            const auto windows = native_calendar::session_day_at(*calendar, end - 1);
+            if (windows) {
+                for (auto it = windows->spans.rbegin(); it != windows->spans.rend(); ++it) {
+                    if (it->second <= open || it->first >= end) continue;
+                    open = std::max(open, it->first);
+                    break;
+                }
+            }
+        }
+        const auto length = static_cast<uint64_t>(end) - static_cast<uint64_t>(open);
+        const auto width = static_cast<uint64_t>(step);
+        final_slot = std::make_pair(day->first,
+            length >= width ? end - static_cast<int64_t>(length % width) - step : day->second);
+    }
+    const int64_t slot = final_slot->second;
+    const auto period = aggregator.calendar_period();
+    if (period == CalendarPeriod::NONE) {
+        if (chart_ms == slot) return chart_complete;
+        // Interior fixed buckets close on their own clock. Only the one
+        // holding the last chart slot can close at the dated session end.
+        const auto end = internal::aggregate_bucket_bounds_ms(chart_ms, seconds,
+            syminfo_.timezone, syminfo_.session).second;
+        if (end <= slot)
+            return chart_complete && end > chart_ms && end - chart_ms <= step;
+        return false;
+    }
+    if (chart_ms != slot || !chart_complete) return false;
+
+    // A later calendar entry in this period still has trading to do. A
+    // calendar ending mid-period cannot by itself certify an early week or
+    // month end, so use its scheduled final day in that case.
+    const auto next = std::next(day);
+    const bool next_known = next != symbol_calendar_.data() + symbol_calendar_.size();
+    if (next_known && aggregator.has_native_periods())
+        return aggregator.period_changes(chart_ms, next->first);
+    const auto requested = native_calendar::parse_timeframe(tf);
+    const auto calendar = native_calendar::parse_session(syminfo_.session, syminfo_.timezone);
+    if (!requested || !calendar) return false;
+    const auto bucket = native_calendar::interval_containing(*calendar, *requested, chart_ms);
+    if (!bucket) return false;
+    if (next_known) return next->first >= bucket->next_period_open_ms;
+    const auto last_day = native_calendar::session_day_ordinal(*calendar, bucket->last_traded_close_ms - 1);
+    return last_day && last_day == native_calendar::session_day_ordinal(*calendar, chart_ms);
+}
+
 void source::PineStrategyHost::pine_begin_native_fixed_chart(
         SecurityEvalState& state, std::int64_t chart_open) {
     auto& pine = pine_security_state(state.sec_id);
@@ -840,12 +926,12 @@ void source::PineStrategyHost::pine_begin_native_fixed_chart(
 
 void source::PineStrategyHost::pine_drain_native_fixed_security(
         SecurityEvalState& state, std::int64_t horizon_ms,
-        std::int64_t input_ms, std::int64_t next_input_ms) {
+        std::int64_t input_ms, std::int64_t next_input_ms, std::optional<bool> close_early) {
     auto& pine = pine_security_state(state.sec_id);
     internal::AmbientEmaSeedingScope warmup(
         NativeExecutionConsumer::bound(*this).pump_ambient(), security_ema_na_warmup(state));
     while (auto completed = next_native_fixed_security_bar(
-               state, horizon_ms, input_ms, next_input_ms)) {
+               state, horizon_ms, input_ms, next_input_ms, close_early)) {
         Bar bar = completed->bar;
         if (pine.heikinashi) {
             const double close = (bar.open + bar.high + bar.low + bar.close) / 4.0;
@@ -1135,6 +1221,26 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         return;
     }
 
+    std::optional<bool> close_here;
+    int64_t chart_ms = input_bar.timestamp;
+    if (!symbol_calendar_.empty() && !pine.lookahead_on
+        && calendar_period_for(script_tf_) == CalendarPeriod::NONE) {
+        bool chart_complete = true;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        if (aux_security_feed_enabled() && scheduler_.current_script_bar()) {
+            chart_ms = scheduler_.current_script_bar()->timestamp;
+            chart_complete = calling_bar_complete;
+        } else
+#endif
+        if (input_tf_ != script_tf_) {
+            chart_ms = internal::aggregate_bucket_open_ms(input_bar.timestamp, script_tf_seconds_,
+                syminfo_.timezone, syminfo_.session);
+            chart_complete = calling_bar_complete;
+        }
+        close_here = security_chart_slot_completion(state.aggregator, state.tf, script_tf_seconds_,
+            chart_ms, chart_complete, pine.final_chart_slot);
+    }
+
     const auto projection_at_input = [&]() -> const HistoricalSecurityProjection* {
         if (!historical_security_lookahead_projection_active_
             || pine.historical_projections.empty()) return nullptr;
@@ -1335,8 +1441,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         ++state.feed_count;
         // This input and its accepted successor say whether it was its
         // session-day's last: the early-close context of the bucket it leaves open.
-        pine_drain_native_fixed_security(
-            state, horizon, seat.timestamp, security_next_input_ms_);
+        const auto close_early = close_here
+            ? std::optional<bool>{*close_here && chart_ms == pine.final_chart_slot->second}
+            : std::nullopt;
+        pine_drain_native_fixed_security(state, horizon, seat.timestamp, security_next_input_ms_, close_early);
         return;
     }
 
@@ -1398,13 +1506,13 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // close reaches the period's -- see security_calling_close_ms_.
     AggregatedBar ab = state.aggregator.feed(
         input_bar, security_next_input_ms_, security_calling_close_ms_,
-        security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf);
+        security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf, close_here);
     // timeframe.cpp excludes target_seconds >= kSecPerDay from its sub-day
     // session-close rule. A minute-spelled day closes at the day's close,
     // deliberately not at an intermediate session window's close.
     const bool minute_day = calendar_period_for(state.tf) == CalendarPeriod::NONE
         && internal::tf_to_clock_seconds(state.tf) == 86400;
-    if (!ab.is_complete && minute_day && !pine.lookahead_on
+    if (!close_here && !ab.is_complete && minute_day && !pine.lookahead_on
         && state.aggregator.has_pending_partial()) {
         const int input_seconds = internal::tf_to_clock_seconds(security_input_tf_);
         const auto session_open = session_period_open_ms(
