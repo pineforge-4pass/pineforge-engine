@@ -757,25 +757,47 @@ int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bo
         || kind == AnyCase::Mirror || kind == AnyCase::MirrorOn;
     if (any) {
         const bool order = kind == AnyCase::OrderOff || kind == AnyCase::OrderOn;
-        // A raw order opens its units less the position; an entry opens its units less the pending close's share.
-        const double opened_units = (order ? turn_units - 2 : turn_units - 0.5) * sizing.unit;
-        const double expected = opened_units == 0 ? 0 : before < 0 ? opened_units : -opened_units;
-        if (read.fills.size() != 1) {
-            std::fprintf(stderr, "FAIL %s: fills %zu expected 1, after %g expected %g; NOT COMPARED: row counts differ\n",
-                         name, read.fills.size(), read.after, expected);
+        // An entry closes the position and opens its units less the named close's share. A raw order of at least
+        // the position does the same less the position. A smaller raw order opens nothing: it closes its own
+        // units, and the named close fills as well only when the order leaves that lot whole.
+        const bool smaller_order = order && turn_units < 2;
+        if (smaller_order && turn_units != 1 && turn_units != 1.5) {
+            std::fprintf(stderr, "NOT COMPARED %s: a raw order of %g units is not a measured size\n", name, turn_units);
+            return 1;
+        }
+        const double named_units = smaller_order && turn_units == 1 ? 0.5 * sizing.unit : 0;
+        const double turn_closed = (smaller_order ? turn_units : 2) * sizing.unit;
+        const double opened_units = smaller_order ? 0 : (order ? turn_units - 2 : turn_units - 0.5) * sizing.unit;
+        const double opened = opened_units == 0 ? 0 : before < 0 ? opened_units : -opened_units;
+        const double rest = smaller_order ? 0.5 * sizing.unit : 0;
+        const double expected = opened != 0 ? opened : before < 0 ? -rest : rest;
+        const std::size_t expected_fills = named_units > 0 ? 2 : 1;
+        const Fill* turn = nullptr;
+        const Fill* named = nullptr;
+        for (const auto& fill : read.fills) {
+            if (fill.id == "turn") turn = &fill;
+            if (fill.id == "__close__b") named = &fill;
+        }
+        if (read.fills.size() != expected_fills || !turn || (named_units > 0) != (named != nullptr)) {
+            std::fprintf(stderr, "FAIL %s: fills %zu expected %zu, after %g expected %g; NOT COMPARED: row counts differ\n",
+                         name, read.fills.size(), expected_fills, read.after, expected);
             for (const auto& fill : read.fills)
                 std::fprintf(stderr, "  %s: id %s, closed/opened %g/%g, at open %d\n",
                              name, fill.id.c_str(), fill.closed, fill.opened, int(fill.at_open));
             return 1;
         }
-        if (read.fills[0].id != "turn" || (order && !read.fills[0].at_open)
-            || read.fills[0].closed != 2 * sizing.unit
-            || read.fills[0].opened != expected
+        if (named && (named->closed != named_units || named->opened != 0)) {
+            std::fprintf(stderr, "FAIL %s: named close closed/opened %g/%g expected %g/0\n",
+                         name, named->closed, named->opened, named_units);
+            return 1;
+        }
+        if ((order && !turn->at_open)
+            || turn->closed != turn_closed
+            || turn->opened != opened
             || read.after != expected) {
-            const auto& fill = read.fills[0];
             std::fprintf(stderr, "FAIL %s: id %s, at open %d, closed/opened %g/%g, after %g; expected turn %g/%g, after %g\n",
-                         name, fill.id.c_str(), int(fill.at_open), fill.closed, fill.opened,
-                         read.after, 2 * sizing.unit, expected, expected);
+                         name, turn->id.c_str(), int(turn->at_open), turn->closed, turn->opened,
+                         read.after, turn_closed, opened, expected);
             return 1;
         }
         std::fprintf(stderr, "PASS %s\n", name);
@@ -1520,6 +1542,26 @@ int main() {
     failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, turn 3, fill calculation on", Sizing{1, 3, 0.5}, false, 3);
     failures += any_reversal(AnyCase::EntryOff, "ANY entry longs, turn 3, fill calculation off", Sizing{1, 3, 0.5}, true, 3);
     failures += any_reversal(AnyCase::EntryOn, "ANY entry longs, turn 3, fill calculation on", Sizing{1, 3, 0.5}, true, 3);
+    // A smaller turn, same script: strategy.entry "turn" of 1 or 1.5 still closes both lots and opens its units less
+    // the named close's 0.5; strategy.order "turn" of 1.5 closes 1.5, the 50% close of "b" never fills, 0.5 stays;
+    // strategy.order "turn" of 1 closes 1 and the 50% close of "b" fills too, 0.5 stays;
+    // measured on TradingView with owned scripts (2026-12-05)
+    failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, turn 1, fill calculation off", Sizing{1, 3, 0.5}, false, 1);
+    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, turn 1, fill calculation on", Sizing{1, 3, 0.5}, false, 1);
+    failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, turn 1.5, fill calculation off", Sizing{1, 3, 0.5}, false, 1.5);
+    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, false, 1.5);
+    failures += any_reversal(AnyCase::EntryOff, "ANY entry longs, turn 1, fill calculation off", Sizing{1, 3, 0.5}, true, 1);
+    failures += any_reversal(AnyCase::EntryOn, "ANY entry longs, turn 1, fill calculation on", Sizing{1, 3, 0.5}, true, 1);
+    failures += any_reversal(AnyCase::EntryOff, "ANY entry longs, turn 1.5, fill calculation off", Sizing{1, 3, 0.5}, true, 1.5);
+    failures += any_reversal(AnyCase::EntryOn, "ANY entry longs, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, true, 1.5);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, turn 1, fill calculation off", Sizing{1, 3, 0.5}, false, 1);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 1, fill calculation on", Sizing{1, 3, 0.5}, false, 1);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, turn 1.5, fill calculation off", Sizing{1, 3, 0.5}, false, 1.5);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, false, 1.5);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 1, fill calculation off", Sizing{1, 3, 0.5}, true, 1);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 1, fill calculation on", Sizing{1, 3, 0.5}, true, 1);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 1.5, fill calculation off", Sizing{1, 3, 0.5}, true, 1.5);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, true, 1.5);
     // close_entries_rule FIFO; calc_on_order_fills off; strategy.entry shorts;
     // FIFO keeps the partial close as its own fill and the reversal keeps its full size; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::Fifo, "FIFO partial close control");
