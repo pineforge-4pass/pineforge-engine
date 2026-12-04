@@ -213,7 +213,10 @@ class ServedRangePoolTests(unittest.TestCase):
                 r = analyze(tv, engine, served_range_ms=span)
                 self.assertEqual([(t.entry_time, t.exit_time, e.entry_time, e.exit_time)
                                   for t, e in r.matched], expected)
-                self.assertEqual(r.tv_gate_count, 2)
+                # expectation corrected: 2 -> 3 with the served range, because the
+                # comparison now starts at the served range's start (#1075): TV's
+                # unmatched leading entry inside it is a missing trade.
+                self.assertEqual(r.tv_gate_count, 2 if span is None else 3)
 
     def test_no_served_range_keeps_clipped_counts(self):
         r = analyze(self.tv, [*self.tv, trade(-30)])
