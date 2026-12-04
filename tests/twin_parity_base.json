@@ -2419,7 +2419,7 @@
           "text": "CHECK(ta::ema_na_warmup_flag(), \"exception: disabled scope restores ambient true\")"
         }
       ],
-      "sourceSha256": "4271d4545975c9943d488bb89af8441e6dbc88efa2bc17ecbbe428ee73a53fa8"
+      "sourceSha256": "44a8c47b5841fe89ac24ad85c2090f67882390b76517292ad4be3f2f6e66e123"
     },
     "test_close_all_coqueued_entry": {
       "assertions": [
@@ -2568,7 +2568,7 @@
           "text": "CHECK(near(p.pos_size(), -1.0))"
         }
       ],
-      "sourceSha256": "91cda678dceabcf1f262c38ac2c95df66070906eccc0259c86a8f96f52a2b0b7"
+      "sourceSha256": "0b51d84a559ce86d82096331e906ef8dc56744620594ce8b593e38484e9e5c31"
     },
     "test_close_id_retires_ledger": {
       "assertions": [
@@ -2773,7 +2773,7 @@
           "text": "CHECK(!p.ledger_has(\"A\"))"
         }
       ],
-      "sourceSha256": "8f286e571440f6342dfd0685e01ac6d201a89bfb5bb732e7b5efc92049b5bd8e"
+      "sourceSha256": "c481da0e7964b538c85113212754756d6c35f2f83169f6262800b3b3a4809ac9"
     },
     "test_coof_chart_tick_touch": {
       "assertions": [
@@ -2818,27 +2818,27 @@
           "text": "CHECK(near(t.pnl,direction*(exit-entry)*qty-(entry+exit)*qty*.0001))"
         },
         {
-          "line": 145,
+          "line": 151,
           "text": "CHECK(e.observed_after_exit==2)"
-        },
-        {
-          "line": 146,
-          "text": "CHECK(e.exit_seen_bar==2)"
-        },
-        {
-          "line": 147,
-          "text": "CHECK(near(e.last_seen_raw_high,10.255))"
-        },
-        {
-          "line": 148,
-          "text": "CHECK(near(e.last_seen_raw_low,10.185))"
         },
         {
           "line": 152,
+          "text": "CHECK(e.exit_seen_bar==2)"
+        },
+        {
+          "line": 153,
+          "text": "CHECK(near(e.last_seen_raw_high,10.255))"
+        },
+        {
+          "line": 154,
+          "text": "CHECK(near(e.last_seen_raw_low,10.185))"
+        },
+        {
+          "line": 158,
           "text": "CHECK(e.observed_after_exit==2)"
         }
       ],
-      "sourceSha256": "eaca33d3bcdb753cb3bff2f9271badc13be0a3e38a5a19d6ce2ec18bf45761bb"
+      "sourceSha256": "ba301952fbe3194d9b1f2047bd375c81375508ab6a6a74df586c35c6fbb75e99"
     },
     "test_coof_market_limit_recross": {
       "assertions": [
@@ -6265,7 +6265,7 @@
           "text": "CHECK(near(e, 105.0) || near(e, 110.0))"
         }
       ],
-      "sourceSha256": "d1f9c701d8a9f64827fcae884761b4ac27c86ff376e192de4b5a22d4e8bd9dda"
+      "sourceSha256": "a4a13527ab811e66e41978198084442c1057f865a047d830dec3d52c89e39c93"
     },
     "test_exit_leg_activation": {
       "assertions": [
@@ -6495,7 +6495,7 @@
           "text": "CHECK(row.exit_id==\"__margin_call__\"||row.exit_id==\"A\")"
         }
       ],
-      "sourceSha256": "4dbfb9193b7a4113682ca646ca75731a7ab435f77333dc2f70a18bd7f4d8a158"
+      "sourceSha256": "26c358010f7c2ae1e370a1639c980e1cce915afaa1b3d713d9bf83c71925e6ce"
     },
     "test_exit_lifecycle_availability": {
       "assertions": [
@@ -6600,7 +6600,7 @@
           "text": "CHECK(trades_[0].qty==1&&trades_[0].exit_id==\"X\")"
         }
       ],
-      "sourceSha256": "d0fb40b2fbc71a186516232034add90586ef257565ba70b52081a1bd9062ebec"
+      "sourceSha256": "22e2c054c459667d3776aefcf4b2727dfaf9762f450f610681e28135ba78554f"
     },
     "test_exit_lifecycle_clock": {
       "assertions": [
@@ -6777,7 +6777,7 @@
           "text": "CHECK(receipt.cause.bar == completion.completed.bar)"
         }
       ],
-      "sourceSha256": "04ad71bee2aaeaaca2efddabbacbad5be218edb02cbe7ea7be5a4206e4ef6bcc"
+      "sourceSha256": "5ef958053f3fa51323af013b5ae27e0d061c9dad6d73139925ce0057aa3fff1f"
     },
     "test_exit_lifecycle_reflection": {
       "assertions": [
@@ -6955,7 +6955,7 @@
           "text": "CHECK(eng.trade_count() == 0)"
         }
       ],
-      "sourceSha256": "bf6459ca62e37128d6b4f121afba4255a0a184ca4ae3fcd9d847166beed961c5"
+      "sourceSha256": "188e7561d2e96e4a9d86f3a34bd5f138d1c1b3cf32fa6a04748eeb29119e0b49"
     },
     "test_famae_declined_reversal_trail_gap": {
       "assertions": [
@@ -7101,7 +7101,7 @@
           "text": "CHECK(gap.margin_rows > 0)"
         }
       ],
-      "sourceSha256": "c8fbe758ae98ddec4eb2d7a6a7075e1bc00c6c7cd61d9e756aada991f35b17c3"
+      "sourceSha256": "19757a9e7411b95b6eaf9c6c19cb0b6e5e4ce965cd31091919fef848f5834e41"
     },
     "test_famag_close_survives": {
       "assertions": [
@@ -7295,7 +7295,7 @@
           "text": "CHECK(near(next_total, 882084.40))"
         }
       ],
-      "sourceSha256": "5bf5b925d65228e1c1f955799b42b1874dd4fe8510e03b8f426ee785409917e3"
+      "sourceSha256": "89c6c75cde853d1ecf64e7cbf87e2360b7798162e97652a0b1c7d11f7f719a75"
     },
     "test_famx_declined_reversal_trail_leg": {
       "assertions": [
@@ -7990,7 +7990,7 @@
           "text": "CHECK(eng.trade_count() == 0)"
         }
       ],
-      "sourceSha256": "c871fe737f363465215fcfa9082a5ab733908d55cbd8cf526da318926b625918"
+      "sourceSha256": "b58964493ad8ab18122bbd17ec0943e89ec721e5062ccac2faa0d02fdf9ed3b6"
     },
     "test_frozen_market_instruction": {
       "assertions": [
@@ -8377,27 +8377,27 @@
     "test_high_value_fractional_money_margin": {
       "assertions": [
         {
-          "line": 58,
+          "line": 59,
           "text": "CHECK(p.margin_count()==expected)"
         },
         {
-          "line": 58,
+          "line": 59,
           "text": "CHECK(near(p.final_position(),0))"
         },
         {
-          "line": 60,
+          "line": 61,
           "text": "CHECK(near(p.margin()->qty,1))"
         },
         {
-          "line": 60,
+          "line": 61,
           "text": "CHECK(near(p.margin()->exit_price,price))"
         },
         {
-          "line": 61,
+          "line": 62,
           "text": "CHECK(p.margin()->exit_time==2000)"
         }
       ],
-      "sourceSha256": "736216ddc31c8b16a91572c051b6663f7a6574ec4f12debbb5d901bdd4575d70"
+      "sourceSha256": "5d151d8620d56fa4bfe732d2ad7879836dbb681cb74bc01b48ee55ab72cbb65b"
     },
     "test_high_value_price_admission": {
       "assertions": [
@@ -8478,7 +8478,7 @@
           "text": "CHECK(engine.rows().size() == (funded ? 1u : 0u))"
         }
       ],
-      "sourceSha256": "9977ad5070ff9f0b88c1b9dfa7b70aee6da86e7bd1758f6c88e536dc017fae58"
+      "sourceSha256": "4ab0bd96bfcf73479f909a1bc1af7a0b9a72a0df7a4dcae5a613cd26be3d1a1e"
     },
     "test_high_value_signal_cost": {
       "assertions": [
@@ -9388,7 +9388,7 @@
           "text": "CHECK(near(naked.quantity(), 88.0))"
         }
       ],
-      "sourceSha256": "b2a37acd277120911b82ef175ed0459b65b568de53ac23c734ca1d0226a0240b"
+      "sourceSha256": "248ceb5b181bcb70f57087e45b0a86c72b488019d313e7f0dd7003dab19413ba"
     },
     "test_integration": {
       "assertions": [
@@ -12559,7 +12559,7 @@
           "text": "CHECK(budget.charged_slots() == 1)"
         }
       ],
-      "sourceSha256": "023512aa6187b385f62396fc60986417405e91b5b7f5571f1abb33d062412f90"
+      "sourceSha256": "6e077afc83bba456ab54258d39ead8f64c5fb224bcd5f7d275c339c3801e845c"
     },
     "test_level_grid_snap": {
       "assertions": [
@@ -13863,7 +13863,7 @@
           "text": "CHECK(near(probe.signed_position_after_fill, -10.0))"
         }
       ],
-      "sourceSha256": "0edbd79f9292267790a1113197258269a736c184ee9ea09b36d8a7348875180d"
+      "sourceSha256": "4e78829226ff48ec862a393075d21069be25039178180679c0cbcbee48124a06"
     },
     "test_live_probe_suppress_tail": {
       "assertions": [
@@ -14054,7 +14054,7 @@
           "text": "CHECK(a.broker_state_hash() != 0)"
         }
       ],
-      "sourceSha256": "e2e9895db2f40e3acc8ae0d276cd7ea9f5c2f6f09983a2b94d9edd4cd5d93340"
+      "sourceSha256": "9b54f4630dd2f3531914b16d49150decffe5249bf06bd9478391d7e55677277c"
     },
     "test_live_state_hash_recording": {
       "assertions": [
@@ -15135,7 +15135,7 @@
           "text": "CHECK_NEAR(eng.all_trades()[0].exit_price, 99.0, 1e-9)"
         }
       ],
-      "sourceSha256": "91a328d4fa4c3ddb0c4b65dc1db9bbb8ec39423c31d70947c0e00b9ae529fff6"
+      "sourceSha256": "599660eb2e56abc2d199606acf8d7e4981b3c3899767c5cc9d052fb217c47b4d"
     },
     "test_margin_call": {
       "assertions": [
@@ -17581,7 +17581,7 @@
           "text": "CHECK_NEAR(eng.position_entry_price_, 100.0, 1e-9)"
         }
       ],
-      "sourceSha256": "ace1658e00c4704bf754c3cebfa660061f0b87f0bae9d49fb8d62f5d27069ac1"
+      "sourceSha256": "065d2d672b91d2586e93adc02d5e115e74cccef3a534cfb29b619fab4dad3761"
     },
     "test_market_admission_commission": {
       "assertions": [
@@ -18509,60 +18509,60 @@
           "text": "CHECK_NEAR(eng.position_size(), 1.0, 1e-9)"
         }
       ],
-      "sourceSha256": "dc15271e2cdf583de1dd9aee9470459b3c6503f2c5c9a90d9cefff2bf37797d8"
+      "sourceSha256": "b31e896e90170020cfd56f8257c2a5ac9f4aea2473a26a945eb6ba35a47b814f"
     },
     "test_market_structure_fills": {
       "assertions": [
         {
-          "line": 64,
+          "line": 69,
           "text": "CHECK(near(p.dsnap(100.006, /*long=*/true), 100.01))"
         },
         {
-          "line": 65,
+          "line": 70,
           "text": "CHECK(near(p.dsnap(99.994, /*long=*/false), 99.99))"
         },
         {
-          "line": 69,
+          "line": 74,
           "text": "CHECK(near(p.dsnap(100.30, true), 100.50))"
         },
         {
-          "line": 70,
+          "line": 75,
           "text": "CHECK(near(p.dsnap(100.30, false), 100.25))"
         },
         {
-          "line": 74,
+          "line": 79,
           "text": "CHECK(near(p.dsnap(1635.04, true), 1635.10))"
         },
         {
-          "line": 75,
+          "line": 80,
           "text": "CHECK(near(p.dsnap(1635.04, false), 1635.00))"
         },
         {
-          "line": 79,
+          "line": 84,
           "text": "CHECK(near(p.dsnap(1.234566, true), 1.23457))"
         },
         {
-          "line": 80,
+          "line": 85,
           "text": "CHECK(near(p.dsnap(1.234566, false), 1.23456))"
         },
         {
-          "line": 93,
+          "line": 98,
           "text": "CHECK(near(p.dsnap(v, /*long=*/true), line + m))"
         },
         {
-          "line": 94,
+          "line": 99,
           "text": "CHECK(near(p.dsnap(v, /*long=*/false), line))"
         },
         {
-          "line": 130,
+          "line": 135,
           "text": "CHECK(p.trade_count() == 1)"
         },
         {
-          "line": 132,
+          "line": 137,
           "text": "CHECK(near(p.get_trade(0).entry_price, 99.99))"
         }
       ],
-      "sourceSha256": "3ac4fae893770a56cd15b715666685c7891225302f9f3c55d2e7313c9968421a"
+      "sourceSha256": "cf4b64755c23ae028da8debce69c0c78b6db142415be11e0797aea193b7bc5cf"
     },
     "test_metrics": {
       "assertions": [
@@ -20000,7 +20000,7 @@
           "text": "CHECK(near(p.position(), BoundaryProbe::qty))"
         }
       ],
-      "sourceSha256": "bb77487f3ff0e02951e9858840555da7eb25a6eaf7ac4cdee02d47cff929ed24"
+      "sourceSha256": "aa183ec1ddc79b9fbd6e79a16ddadb3a9ee75793b906e23da0070c9a0cb162f4"
     },
     "test_order_birth_provenance": {
       "assertions": [
@@ -20807,7 +20807,7 @@
           "text": "REQUIRE(pyramid_entries_.size() == 1 && pyramid_entries_[0].entry_incarnation == fresh)"
         }
       ],
-      "sourceSha256": "0b86e24172b0cc5af1a63d1b7a4a9091986a8d5409bd35db00415bda8bc274d7"
+      "sourceSha256": "fd61d837911cb2cc56a6a8228d7861eb42464cff7615f90f78cf989722660a60"
     },
     "test_pending_order_mirror_no_alloc": {
       "assertions": [],
@@ -21551,7 +21551,7 @@
           "text": "CHECK(eng.trades_with_entry_id(\"S\") == 0)"
         }
       ],
-      "sourceSha256": "9e20d757897d83f604dc27d985867996866f15bcea8a623b4313f3f79e2dc3b5"
+      "sourceSha256": "fbe967f98c6a604d7cbaf0cc899553f4d37c70d3dc686126180b44d70c7d7e12"
     },
     "test_percent_equity_open_entry_fee": {
       "assertions": [
@@ -21648,7 +21648,7 @@
           "text": "CHECK(near(margin.remaining_qty(), 4.7317, 1e-9))"
         }
       ],
-      "sourceSha256": "ec62b7944ae8189aa284800ede2a0d4f5256656a8108eaabed2d9e332d07da72"
+      "sourceSha256": "e155c0de5a83afb477a58c382e4ee75783761297fd2138dc08c0778ccc10819d"
     },
     "test_pine_cap_boundary": {
       "assertions": [
@@ -22314,7 +22314,7 @@
           "text": "CHECK(lot.entry_id != \"__close__seed\")"
         }
       ],
-      "sourceSha256": "45fb189a95aee1a5882326c3d3294a4497ae9280ccb6f757e43cf160829458de"
+      "sourceSha256": "441e9350e131b6ef7bd234c6fe87fc2ba579a6ff58ed98ec132379842f2423c6"
     },
     "test_placement_facts": {
       "assertions": [
@@ -22488,7 +22488,7 @@
           "text": "CHECK(t.exit_comment != \"Margin call\")"
         }
       ],
-      "sourceSha256": "2cbe718cc352840f309549e9eaecefd3cc9b73a1ce8c75c4d0acd353fb67fe98"
+      "sourceSha256": "e67d152780a347efa3e24a514134b97dc7e6788c19d98cee349a3d90aeb156f1"
     },
     "test_pooc_coof_reversal_gross_admission": {
       "assertions": [
@@ -23060,11 +23060,11 @@
           "text": "CHECK(near(first.exit_price, 1.15227))"
         }
       ],
-      "sourceSha256": "1094c07c0fb8c92d87d0b989e8d4d08232e6f28c0896ba2886633c6c26b6302f"
+      "sourceSha256": "eaf4072bbff152a1a975ec2eff8360748ea849824132f6ee2904f7dfee0e7339"
     },
     "test_pooc_money_admission": {
       "assertions": [],
-      "sourceSha256": "ef67c6efbf719747fa41495a0b97bcefcbdfb3411e4a047429407dcddaa9bb22"
+      "sourceSha256": "937c3aa9daacca446309e004f259de4492da65ecf6d74ca8885e4efa50876062"
     },
     "test_pooc_open_money_event": {
       "assertions": [
@@ -24382,7 +24382,7 @@
           "text": "CHECK(near(probe.live_qty(), 2.0))"
         }
       ],
-      "sourceSha256": "996cd3030d41346941e366522a55b6fa46275efda86d11a45a682b1b8a38edb3"
+      "sourceSha256": "257d2e792595ec34e27ae63fc458b86eceb96783bd46fc856be80c04a97b9624"
     },
     "test_pyramiding_count_partial_drain": {
       "assertions": [
@@ -24681,523 +24681,523 @@
     "test_range_end_close": {
       "assertions": [
         {
-          "line": 167,
-          "text": "CHECK(eng.trade_count() == 0)"
-        },
-        {
           "line": 168,
-          "text": "CHECK(eng.position_side_ == PositionSide::LONG)"
+          "text": "CHECK(eng.trade_count() == 0)"
         },
         {
           "line": 169,
-          "text": "CHECK_NEAR(eng.position_qty_, 1.0, 1e-12)"
-        },
-        {
-          "line": 170,
-          "text": "CHECK(eng.range_end_rows().size() == 1)"
-        },
-        {
-          "line": 173,
-          "text": "CHECK(t.open_at_end)"
-        },
-        {
-          "line": 174,
-          "text": "CHECK(t.is_long)"
-        },
-        {
-          "line": 175,
-          "text": "CHECK_NEAR(t.entry_price, 252.00, 1e-9)"
-        },
-        {
-          "line": 176,
-          "text": "CHECK(t.entry_bar_index == 1)"
-        },
-        {
-          "line": 177,
-          "text": "CHECK_NEAR(t.exit_price, 258.50, 1e-9)"
-        },
-        {
-          "line": 178,
-          "text": "CHECK(t.exit_bar_index == 3)"
-        },
-        {
-          "line": 179,
-          "text": "CHECK(t.exit_time == 4 * kDay)"
-        },
-        {
-          "line": 180,
-          "text": "CHECK_NEAR(t.pnl, 258.50 - 252.00, 1e-9)"
-        },
-        {
-          "line": 181,
-          "text": "CHECK_NEAR(t.qty, 1.0, 1e-12)"
-        },
-        {
-          "line": 182,
-          "text": "CHECK(t.exit_id.empty())"
-        },
-        {
-          "line": 183,
-          "text": "CHECK(t.exit_comment.empty())"
-        },
-        {
-          "line": 188,
-          "text": "CHECK(rep.total_trades == 1)"
-        },
-        {
-          "line": 189,
-          "text": "CHECK(rep.trades_len == 1)"
-        },
-        {
-          "line": 191,
-          "text": "CHECK(rep.trades[0].open_at_end == 1)"
-        },
-        {
-          "line": 192,
-          "text": "CHECK(rep.trades[0].is_long == 1)"
-        },
-        {
-          "line": 193,
-          "text": "CHECK_NEAR(rep.trades[0].exit_price, 258.50, 1e-9)"
-        },
-        {
-          "line": 194,
-          "text": "CHECK(rep.trades[0].exit_bar_index == 3)"
-        },
-        {
-          "line": 195,
-          "text": "CHECK(rep.trades[0].exit_time == 4 * kDay)"
-        },
-        {
-          "line": 197,
-          "text": "CHECK_NEAR(rep.net_profit, 258.50 - 252.00, 1e-9)"
-        },
-        {
-          "line": 198,
-          "text": "CHECK(rep.metrics.all.num_trades == 1)"
-        },
-        {
-          "line": 199,
-          "text": "CHECK(rep.metrics.longs.num_trades == 1)"
-        },
-        {
-          "line": 201,
-          "text": "CHECK_NEAR(rep.metrics.equity.open_pl, 0.0, 1e-12)"
-        },
-        {
-          "line": 202,
-          "text": "CHECK_NEAR(eng.curve().back().equity, 100000.0 + (258.50 - 252.00), 1e-9)"
-        },
-        {
-          "line": 213,
-          "text": "CHECK(eng.trade_count() == 1)"
-        },
-        {
-          "line": 214,
-          "text": "CHECK(eng.range_end_rows().empty())"
-        },
-        {
-          "line": 215,
-          "text": "CHECK(eng.position_side_ == PositionSide::FLAT)"
-        },
-        {
-          "line": 218,
-          "text": "CHECK(!t.open_at_end)"
-        },
-        {
-          "line": 219,
-          "text": "CHECK_NEAR(t.exit_price, 252.00, 1e-9)"
-        },
-        {
-          "line": 220,
-          "text": "CHECK(t.exit_bar_index == 3)"
-        },
-        {
-          "line": 224,
-          "text": "CHECK(rep.total_trades == 1)"
-        },
-        {
-          "line": 225,
-          "text": "CHECK(rep.trades[0].open_at_end == 0)"
-        },
-        {
-          "line": 227,
-          "text": "CHECK_NEAR(last.open_profit, 0.0, 1e-12)"
-        },
-        {
-          "line": 228,
-          "text": "CHECK_NEAR(last.equity, 100000.0 + rep.net_profit, 1e-9)"
-        },
-        {
-          "line": 239,
-          "text": "CHECK(eng.trade_count() == 0)"
-        },
-        {
-          "line": 240,
-          "text": "CHECK(eng.position_side_ == PositionSide::SHORT)"
-        },
-        {
-          "line": 241,
-          "text": "CHECK(eng.range_end_rows().size() == 1)"
-        },
-        {
-          "line": 244,
-          "text": "CHECK(t.open_at_end)"
-        },
-        {
-          "line": 245,
-          "text": "CHECK(!t.is_long)"
-        },
-        {
-          "line": 246,
-          "text": "CHECK_NEAR(t.entry_price, 252.00, 1e-9)"
-        },
-        {
-          "line": 247,
-          "text": "CHECK_NEAR(t.exit_price, 258.50, 1e-9)"
-        },
-        {
-          "line": 248,
-          "text": "CHECK_NEAR(t.pnl, -6.50, 1e-9)"
-        },
-        {
-          "line": 249,
-          "text": "CHECK_NEAR(t.pnl_pct, -6.50 / 252.00 * 100.0, 1e-9)"
-        },
-        {
-          "line": 250,
-          "text": "CHECK(t.exit_bar_index == 3)"
-        },
-        {
-          "line": 261,
-          "text": "CHECK(eng.range_end_rows().size() == 1)"
-        },
-        {
-          "line": 266,
-          "text": "CHECK_NEAR(t.commission, expect_comm, 1e-12)"
-        },
-        {
-          "line": 267,
-          "text": "CHECK_NEAR(t.pnl, (258.50 - 252.00) - expect_comm, 1e-12)"
-        },
-        {
-          "line": 268,
-          "text": "CHECK(t.open_at_end)"
-        },
-        {
-          "line": 275,
-          "text": "CHECK_NEAR(last.open_profit, 0.0, 1e-12)"
-        },
-        {
-          "line": 276,
-          "text": "CHECK_NEAR(last.equity, 100000.0 + rep.net_profit, 1e-9)"
-        },
-        {
-          "line": 278,
-          "text": "CHECK_NEAR(last.equity, 100000.0 + (258.50 - 252.00) - (252.00 * 0.001 + 258.50 * 0.001), 1e-9)"
-        },
-        {
-          "line": 279,
-          "text": "CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001 + 258.50 * 0.001, 1e-12)"
-        },
-        {
-          "line": 290,
-          "text": "CHECK(eng.range_end_rows().size() == 1)"
-        },
-        {
-          "line": 293,
-          "text": "CHECK_NEAR(t.exit_price, 258.50, 1e-9)"
-        },
-        {
-          "line": 295,
-          "text": "CHECK_NEAR(t.entry_price, 252.02, 1e-9)"
-        },
-        {
-          "line": 296,
-          "text": "CHECK_NEAR(t.pnl, 258.50 - 252.02, 1e-9)"
-        },
-        {
-          "line": 313,
-          "text": "CHECK(full.curve().size() == 6)"
-        },
-        {
-          "line": 314,
-          "text": "CHECK(shorter.curve().size() == 5)"
-        },
-        {
-          "line": 317,
-          "text": "CHECK(full.curve()[i].time_ms == shorter.curve()[i].time_ms)"
-        },
-        {
-          "line": 318,
-          "text": "CHECK_NEAR(full.curve()[i].equity, shorter.curve()[i].equity, 1e-12)"
-        },
-        {
-          "line": 319,
-          "text": "CHECK_NEAR(full.curve()[i].open_profit, shorter.curve()[i].open_profit, 1e-12)"
-        },
-        {
-          "line": 325,
-          "text": "CHECK_NEAR(full.curve()[4].open_profit, 256.00 - 252.00, 1e-9)"
-        },
-        {
-          "line": 326,
-          "text": "CHECK_NEAR(full.curve()[4].equity, 100000.0 + (256.00 - 252.00), 1e-9)"
-        },
-        {
-          "line": 331,
-          "text": "CHECK_NEAR(shorter.curve()[4].open_profit, 0.0, 1e-12)"
-        },
-        {
-          "line": 332,
-          "text": "CHECK_NEAR(shorter.curve()[4].equity, 100000.0 + (256.00 - 252.00) - comm4, 1e-9)"
-        },
-        {
-          "line": 337,
-          "text": "CHECK_NEAR(last.open_profit, 0.0, 1e-12)"
-        },
-        {
-          "line": 338,
-          "text": "CHECK_NEAR(last.equity, 100000.0 + rep.net_profit + last.open_profit, 1e-9)"
-        },
-        {
-          "line": 340,
-          "text": "CHECK_NEAR(rep.net_profit, (262.00 - 252.00) - (252.00 * 0.001 + 262.00 * 0.001), 1e-9)"
-        },
-        {
-          "line": 342,
-          "text": "CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, full.max_dd(), 1e-9)"
-        },
-        {
-          "line": 343,
-          "text": "CHECK_NEAR(rep.metrics.equity.max_equity_runup, full.max_ru(), 1e-9)"
-        },
-        {
-          "line": 344,
-          "text": "CHECK(rep.total_trades == 1)"
-        },
-        {
-          "line": 345,
-          "text": "CHECK(rep.metrics.all.num_trades == 1)"
-        },
-        {
-          "line": 346,
-          "text": "CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001 + 262.00 * 0.001, 1e-12)"
-        },
-        {
-          "line": 349,
-          "text": "CHECK_NEAR(rep.metrics.equity.time_in_market_pct, 5.0 / 6.0 * 100.0, 1e-9)"
-        },
-        {
-          "line": 361,
-          "text": "CHECK(eng.trade_count() == 0)"
-        },
-        {
-          "line": 362,
           "text": "CHECK(eng.position_side_ == PositionSide::LONG)"
         },
         {
-          "line": 363,
-          "text": "CHECK(eng.range_end_rows().size() == 2)"
+          "line": 170,
+          "text": "CHECK_NEAR(eng.position_qty_, 1.0, 1e-12)"
         },
         {
-          "line": 367,
-          "text": "CHECK(a.open_at_end && b.open_at_end)"
-        },
-        {
-          "line": 368,
-          "text": "CHECK_NEAR(a.entry_price, 252.00, 1e-9)"
-        },
-        {
-          "line": 369,
-          "text": "CHECK_NEAR(b.entry_price, 254.50, 1e-9)"
-        },
-        {
-          "line": 370,
-          "text": "CHECK_NEAR(a.exit_price, 258.50, 1e-9)"
-        },
-        {
-          "line": 371,
-          "text": "CHECK_NEAR(b.exit_price, 258.50, 1e-9)"
-        },
-        {
-          "line": 372,
-          "text": "CHECK(a.exit_bar_index == 4 && b.exit_bar_index == 4)"
-        },
-        {
-          "line": 374,
-          "text": "CHECK_NEAR(a.pnl + b.pnl, (258.50 - 252.00) + (258.50 - 254.50), 1e-9)"
-        },
-        {
-          "line": 378,
-          "text": "CHECK(rep.total_trades == 2)"
-        },
-        {
-          "line": 379,
-          "text": "CHECK_NEAR(rep.net_profit, (258.50 - 252.00) + (258.50 - 254.50), 1e-9)"
-        },
-        {
-          "line": 392,
-          "text": "CHECK(eng.trade_count() == 1)"
-        },
-        {
-          "line": 393,
+          "line": 171,
           "text": "CHECK(eng.range_end_rows().size() == 1)"
         },
         {
-          "line": 396,
-          "text": "CHECK(rep.total_trades == 2)"
-        },
-        {
-          "line": 398,
-          "text": "CHECK(rep.trades[0].open_at_end == 0)"
-        },
-        {
-          "line": 399,
-          "text": "CHECK(rep.trades[0].exit_bar_index == 3)"
-        },
-        {
-          "line": 400,
-          "text": "CHECK(rep.trades[1].open_at_end == 1)"
-        },
-        {
-          "line": 401,
-          "text": "CHECK(rep.trades[1].entry_bar_index == 5)"
-        },
-        {
-          "line": 402,
-          "text": "CHECK(rep.trades[1].exit_bar_index == 7)"
-        },
-        {
-          "line": 403,
-          "text": "CHECK_NEAR(rep.net_profit, rep.trades[0].pnl + rep.trades[1].pnl, 1e-12)"
-        },
-        {
-          "line": 416,
-          "text": "CHECK(eng.trade_count() == 1)"
-        },
-        {
-          "line": 417,
-          "text": "CHECK(eng.range_end_rows().size() == 1)"
-        },
-        {
-          "line": 418,
-          "text": "CHECK(eng.report_trade_count() == 2)"
-        },
-        {
-          "line": 421,
-          "text": "CHECK(rep.total_trades == 2)"
-        },
-        {
-          "line": 426,
-          "text": "CHECK(closed_inc != 0)"
-        },
-        {
-          "line": 427,
-          "text": "CHECK(range_end_inc != 0)"
-        },
-        {
-          "line": 429,
-          "text": "CHECK(closed_inc == eng.all_trades()[0].entry_incarnation)"
-        },
-        {
-          "line": 430,
-          "text": "CHECK(range_end_inc == eng.range_end_rows()[0].entry_incarnation)"
-        },
-        {
-          "line": 433,
-          "text": "CHECK(range_end_inc > closed_inc)"
-        },
-        {
-          "line": 436,
-          "text": "CHECK(strategy_closed_trade_entry_incarnation(h, 2) == 0)"
-        },
-        {
-          "line": 437,
-          "text": "CHECK(strategy_closed_trade_entry_incarnation(h, -1) == 0)"
-        },
-        {
-          "line": 457,
-          "text": "CHECK(eng.last_error().empty())"
-        },
-        {
-          "line": 458,
-          "text": "CHECK(eng.curve().size() == 3)"
-        },
-        {
-          "line": 459,
-          "text": "CHECK(eng.range_end_rows().size() == 1)"
-        },
-        {
-          "line": 462,
+          "line": 174,
           "text": "CHECK(t.open_at_end)"
         },
         {
-          "line": 463,
-          "text": "CHECK(t.exit_bar_index == 2)"
+          "line": 175,
+          "text": "CHECK(t.is_long)"
         },
         {
-          "line": 464,
-          "text": "CHECK(t.exit_time == eng.curve()[2].time_ms)"
+          "line": 176,
+          "text": "CHECK_NEAR(t.entry_price, 252.00, 1e-9)"
         },
         {
-          "line": 465,
-          "text": "CHECK(t.exit_time == base + 10 * 60'000)"
+          "line": 177,
+          "text": "CHECK(t.entry_bar_index == 1)"
         },
         {
-          "line": 466,
+          "line": 178,
           "text": "CHECK_NEAR(t.exit_price, 258.50, 1e-9)"
         },
         {
-          "line": 478,
-          "text": "CHECK(eng.range_end_rows().size() == 1)"
+          "line": 179,
+          "text": "CHECK(t.exit_bar_index == 3)"
         },
         {
-          "line": 481,
-          "text": "CHECK(eng.range_end_rows().empty())"
+          "line": 180,
+          "text": "CHECK(t.exit_time == 4 * kDay)"
         },
         {
-          "line": 482,
+          "line": 181,
+          "text": "CHECK_NEAR(t.pnl, 258.50 - 252.00, 1e-9)"
+        },
+        {
+          "line": 182,
+          "text": "CHECK_NEAR(t.qty, 1.0, 1e-12)"
+        },
+        {
+          "line": 183,
+          "text": "CHECK(t.exit_id.empty())"
+        },
+        {
+          "line": 184,
+          "text": "CHECK(t.exit_comment.empty())"
+        },
+        {
+          "line": 189,
+          "text": "CHECK(rep.total_trades == 1)"
+        },
+        {
+          "line": 190,
+          "text": "CHECK(rep.trades_len == 1)"
+        },
+        {
+          "line": 192,
+          "text": "CHECK(rep.trades[0].open_at_end == 1)"
+        },
+        {
+          "line": 193,
+          "text": "CHECK(rep.trades[0].is_long == 1)"
+        },
+        {
+          "line": 194,
+          "text": "CHECK_NEAR(rep.trades[0].exit_price, 258.50, 1e-9)"
+        },
+        {
+          "line": 195,
+          "text": "CHECK(rep.trades[0].exit_bar_index == 3)"
+        },
+        {
+          "line": 196,
+          "text": "CHECK(rep.trades[0].exit_time == 4 * kDay)"
+        },
+        {
+          "line": 198,
+          "text": "CHECK_NEAR(rep.net_profit, 258.50 - 252.00, 1e-9)"
+        },
+        {
+          "line": 199,
+          "text": "CHECK(rep.metrics.all.num_trades == 1)"
+        },
+        {
+          "line": 200,
+          "text": "CHECK(rep.metrics.longs.num_trades == 1)"
+        },
+        {
+          "line": 202,
+          "text": "CHECK_NEAR(rep.metrics.equity.open_pl, 0.0, 1e-12)"
+        },
+        {
+          "line": 203,
+          "text": "CHECK_NEAR(eng.curve().back().equity, 100000.0 + (258.50 - 252.00), 1e-9)"
+        },
+        {
+          "line": 214,
           "text": "CHECK(eng.trade_count() == 1)"
         },
         {
-          "line": 501,
+          "line": 215,
+          "text": "CHECK(eng.range_end_rows().empty())"
+        },
+        {
+          "line": 216,
+          "text": "CHECK(eng.position_side_ == PositionSide::FLAT)"
+        },
+        {
+          "line": 219,
+          "text": "CHECK(!t.open_at_end)"
+        },
+        {
+          "line": 220,
+          "text": "CHECK_NEAR(t.exit_price, 252.00, 1e-9)"
+        },
+        {
+          "line": 221,
+          "text": "CHECK(t.exit_bar_index == 3)"
+        },
+        {
+          "line": 225,
+          "text": "CHECK(rep.total_trades == 1)"
+        },
+        {
+          "line": 226,
+          "text": "CHECK(rep.trades[0].open_at_end == 0)"
+        },
+        {
+          "line": 228,
+          "text": "CHECK_NEAR(last.open_profit, 0.0, 1e-12)"
+        },
+        {
+          "line": 229,
+          "text": "CHECK_NEAR(last.equity, 100000.0 + rep.net_profit, 1e-9)"
+        },
+        {
+          "line": 240,
+          "text": "CHECK(eng.trade_count() == 0)"
+        },
+        {
+          "line": 241,
+          "text": "CHECK(eng.position_side_ == PositionSide::SHORT)"
+        },
+        {
+          "line": 242,
           "text": "CHECK(eng.range_end_rows().size() == 1)"
         },
         {
-          "line": 504,
-          "text": "CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, eng.max_dd(), 1e-9)"
+          "line": 245,
+          "text": "CHECK(t.open_at_end)"
+        },
+        {
+          "line": 246,
+          "text": "CHECK(!t.is_long)"
+        },
+        {
+          "line": 247,
+          "text": "CHECK_NEAR(t.entry_price, 252.00, 1e-9)"
+        },
+        {
+          "line": 248,
+          "text": "CHECK_NEAR(t.exit_price, 258.50, 1e-9)"
+        },
+        {
+          "line": 249,
+          "text": "CHECK_NEAR(t.pnl, -6.50, 1e-9)"
+        },
+        {
+          "line": 250,
+          "text": "CHECK_NEAR(t.pnl_pct, -6.50 / 252.00 * 100.0, 1e-9)"
+        },
+        {
+          "line": 251,
+          "text": "CHECK(t.exit_bar_index == 3)"
+        },
+        {
+          "line": 262,
+          "text": "CHECK(eng.range_end_rows().size() == 1)"
+        },
+        {
+          "line": 267,
+          "text": "CHECK_NEAR(t.commission, expect_comm, 1e-12)"
+        },
+        {
+          "line": 268,
+          "text": "CHECK_NEAR(t.pnl, (258.50 - 252.00) - expect_comm, 1e-12)"
+        },
+        {
+          "line": 269,
+          "text": "CHECK(t.open_at_end)"
+        },
+        {
+          "line": 276,
+          "text": "CHECK_NEAR(last.open_profit, 0.0, 1e-12)"
+        },
+        {
+          "line": 277,
+          "text": "CHECK_NEAR(last.equity, 100000.0 + rep.net_profit, 1e-9)"
+        },
+        {
+          "line": 279,
+          "text": "CHECK_NEAR(last.equity, 100000.0 + (258.50 - 252.00) - (252.00 * 0.001 + 258.50 * 0.001), 1e-9)"
+        },
+        {
+          "line": 280,
+          "text": "CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001 + 258.50 * 0.001, 1e-12)"
+        },
+        {
+          "line": 291,
+          "text": "CHECK(eng.range_end_rows().size() == 1)"
+        },
+        {
+          "line": 294,
+          "text": "CHECK_NEAR(t.exit_price, 258.50, 1e-9)"
+        },
+        {
+          "line": 296,
+          "text": "CHECK_NEAR(t.entry_price, 252.02, 1e-9)"
+        },
+        {
+          "line": 297,
+          "text": "CHECK_NEAR(t.pnl, 258.50 - 252.02, 1e-9)"
+        },
+        {
+          "line": 314,
+          "text": "CHECK(full.curve().size() == 6)"
+        },
+        {
+          "line": 315,
+          "text": "CHECK(shorter.curve().size() == 5)"
+        },
+        {
+          "line": 318,
+          "text": "CHECK(full.curve()[i].time_ms == shorter.curve()[i].time_ms)"
+        },
+        {
+          "line": 319,
+          "text": "CHECK_NEAR(full.curve()[i].equity, shorter.curve()[i].equity, 1e-12)"
+        },
+        {
+          "line": 320,
+          "text": "CHECK_NEAR(full.curve()[i].open_profit, shorter.curve()[i].open_profit, 1e-12)"
+        },
+        {
+          "line": 326,
+          "text": "CHECK_NEAR(full.curve()[4].open_profit, 256.00 - 252.00, 1e-9)"
+        },
+        {
+          "line": 327,
+          "text": "CHECK_NEAR(full.curve()[4].equity, 100000.0 + (256.00 - 252.00), 1e-9)"
+        },
+        {
+          "line": 332,
+          "text": "CHECK_NEAR(shorter.curve()[4].open_profit, 0.0, 1e-12)"
+        },
+        {
+          "line": 333,
+          "text": "CHECK_NEAR(shorter.curve()[4].equity, 100000.0 + (256.00 - 252.00) - comm4, 1e-9)"
+        },
+        {
+          "line": 338,
+          "text": "CHECK_NEAR(last.open_profit, 0.0, 1e-12)"
+        },
+        {
+          "line": 339,
+          "text": "CHECK_NEAR(last.equity, 100000.0 + rep.net_profit + last.open_profit, 1e-9)"
+        },
+        {
+          "line": 341,
+          "text": "CHECK_NEAR(rep.net_profit, (262.00 - 252.00) - (252.00 * 0.001 + 262.00 * 0.001), 1e-9)"
+        },
+        {
+          "line": 343,
+          "text": "CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, full.max_dd(), 1e-9)"
+        },
+        {
+          "line": 344,
+          "text": "CHECK_NEAR(rep.metrics.equity.max_equity_runup, full.max_ru(), 1e-9)"
+        },
+        {
+          "line": 345,
+          "text": "CHECK(rep.total_trades == 1)"
+        },
+        {
+          "line": 346,
+          "text": "CHECK(rep.metrics.all.num_trades == 1)"
+        },
+        {
+          "line": 347,
+          "text": "CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001 + 262.00 * 0.001, 1e-12)"
+        },
+        {
+          "line": 350,
+          "text": "CHECK_NEAR(rep.metrics.equity.time_in_market_pct, 5.0 / 6.0 * 100.0, 1e-9)"
+        },
+        {
+          "line": 362,
+          "text": "CHECK(eng.trade_count() == 0)"
+        },
+        {
+          "line": 363,
+          "text": "CHECK(eng.position_side_ == PositionSide::LONG)"
+        },
+        {
+          "line": 364,
+          "text": "CHECK(eng.range_end_rows().size() == 2)"
+        },
+        {
+          "line": 368,
+          "text": "CHECK(a.open_at_end && b.open_at_end)"
+        },
+        {
+          "line": 369,
+          "text": "CHECK_NEAR(a.entry_price, 252.00, 1e-9)"
+        },
+        {
+          "line": 370,
+          "text": "CHECK_NEAR(b.entry_price, 254.50, 1e-9)"
+        },
+        {
+          "line": 371,
+          "text": "CHECK_NEAR(a.exit_price, 258.50, 1e-9)"
+        },
+        {
+          "line": 372,
+          "text": "CHECK_NEAR(b.exit_price, 258.50, 1e-9)"
+        },
+        {
+          "line": 373,
+          "text": "CHECK(a.exit_bar_index == 4 && b.exit_bar_index == 4)"
+        },
+        {
+          "line": 375,
+          "text": "CHECK_NEAR(a.pnl + b.pnl, (258.50 - 252.00) + (258.50 - 254.50), 1e-9)"
+        },
+        {
+          "line": 379,
+          "text": "CHECK(rep.total_trades == 2)"
+        },
+        {
+          "line": 380,
+          "text": "CHECK_NEAR(rep.net_profit, (258.50 - 252.00) + (258.50 - 254.50), 1e-9)"
+        },
+        {
+          "line": 393,
+          "text": "CHECK(eng.trade_count() == 1)"
+        },
+        {
+          "line": 394,
+          "text": "CHECK(eng.range_end_rows().size() == 1)"
+        },
+        {
+          "line": 397,
+          "text": "CHECK(rep.total_trades == 2)"
+        },
+        {
+          "line": 399,
+          "text": "CHECK(rep.trades[0].open_at_end == 0)"
+        },
+        {
+          "line": 400,
+          "text": "CHECK(rep.trades[0].exit_bar_index == 3)"
+        },
+        {
+          "line": 401,
+          "text": "CHECK(rep.trades[1].open_at_end == 1)"
+        },
+        {
+          "line": 402,
+          "text": "CHECK(rep.trades[1].entry_bar_index == 5)"
+        },
+        {
+          "line": 403,
+          "text": "CHECK(rep.trades[1].exit_bar_index == 7)"
+        },
+        {
+          "line": 404,
+          "text": "CHECK_NEAR(rep.net_profit, rep.trades[0].pnl + rep.trades[1].pnl, 1e-12)"
+        },
+        {
+          "line": 417,
+          "text": "CHECK(eng.trade_count() == 1)"
+        },
+        {
+          "line": 418,
+          "text": "CHECK(eng.range_end_rows().size() == 1)"
+        },
+        {
+          "line": 419,
+          "text": "CHECK(eng.report_trade_count() == 2)"
+        },
+        {
+          "line": 422,
+          "text": "CHECK(rep.total_trades == 2)"
+        },
+        {
+          "line": 427,
+          "text": "CHECK(closed_inc != 0)"
+        },
+        {
+          "line": 428,
+          "text": "CHECK(range_end_inc != 0)"
+        },
+        {
+          "line": 430,
+          "text": "CHECK(closed_inc == eng.all_trades()[0].entry_incarnation)"
+        },
+        {
+          "line": 431,
+          "text": "CHECK(range_end_inc == eng.range_end_rows()[0].entry_incarnation)"
+        },
+        {
+          "line": 434,
+          "text": "CHECK(range_end_inc > closed_inc)"
+        },
+        {
+          "line": 437,
+          "text": "CHECK(strategy_closed_trade_entry_incarnation(h, 2) == 0)"
+        },
+        {
+          "line": 438,
+          "text": "CHECK(strategy_closed_trade_entry_incarnation(h, -1) == 0)"
+        },
+        {
+          "line": 458,
+          "text": "CHECK(eng.last_error().empty())"
+        },
+        {
+          "line": 459,
+          "text": "CHECK(eng.curve().size() == 3)"
+        },
+        {
+          "line": 460,
+          "text": "CHECK(eng.range_end_rows().size() == 1)"
+        },
+        {
+          "line": 463,
+          "text": "CHECK(t.open_at_end)"
+        },
+        {
+          "line": 464,
+          "text": "CHECK(t.exit_bar_index == 2)"
+        },
+        {
+          "line": 465,
+          "text": "CHECK(t.exit_time == eng.curve()[2].time_ms)"
+        },
+        {
+          "line": 466,
+          "text": "CHECK(t.exit_time == base + 10 * 60'000)"
+        },
+        {
+          "line": 467,
+          "text": "CHECK_NEAR(t.exit_price, 258.50, 1e-9)"
+        },
+        {
+          "line": 479,
+          "text": "CHECK(eng.range_end_rows().size() == 1)"
+        },
+        {
+          "line": 482,
+          "text": "CHECK(eng.range_end_rows().empty())"
+        },
+        {
+          "line": 483,
+          "text": "CHECK(eng.trade_count() == 1)"
+        },
+        {
+          "line": 502,
+          "text": "CHECK(eng.range_end_rows().size() == 1)"
         },
         {
           "line": 505,
-          "text": "CHECK_NEAR(rep.metrics.equity.max_equity_runup, eng.max_ru(), 1e-9)"
-        },
-        {
-          "line": 510,
-          "text": "CHECK_NEAR(eng.max_dd(), (266.00 - 236.00) + (252.00 * 0.001 + 236.00 * 0.001), 1e-9)"
-        },
-        {
-          "line": 526,
-          "text": "CHECK(eng.range_end_rows().size() == 1)"
-        },
-        {
-          "line": 529,
           "text": "CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, eng.max_dd(), 1e-9)"
         },
         {
-          "line": 530,
+          "line": 506,
           "text": "CHECK_NEAR(rep.metrics.equity.max_equity_runup, eng.max_ru(), 1e-9)"
         },
         {
-          "line": 534,
+          "line": 511,
+          "text": "CHECK_NEAR(eng.max_dd(), (266.00 - 236.00) + (252.00 * 0.001 + 236.00 * 0.001), 1e-9)"
+        },
+        {
+          "line": 527,
+          "text": "CHECK(eng.range_end_rows().size() == 1)"
+        },
+        {
+          "line": 530,
+          "text": "CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, eng.max_dd(), 1e-9)"
+        },
+        {
+          "line": 531,
+          "text": "CHECK_NEAR(rep.metrics.equity.max_equity_runup, eng.max_ru(), 1e-9)"
+        },
+        {
+          "line": 535,
           "text": "CHECK_NEAR(eng.max_ru(), (262.00 - 244.00) - (252.00 * 0.001 + 262.00 * 0.001), 1e-9)"
         }
       ],
-      "sourceSha256": "26c92f45ca4e9cada3a5eb592dc067387937439f0a3732c5ae0fc6ece9030bce"
+      "sourceSha256": "af2f7bb866640f11bb4e5b045329dc98b019b10db5d104240f028d70c825a65d"
     },
     "test_request_security": {
       "assertions": [],
-      "sourceSha256": "e8ea7028dcb60a025b24c16e874d06ed3cf44ee109503bbb931cc45a4dcece8c"
+      "sourceSha256": "37febd0c67701006c930598cf11d28ec6c56e25aa33336d9c846a64f133bb59d"
     },
     "test_reservation_expansion": {
       "assertions": [
@@ -26570,7 +26570,7 @@
           "text": "CHECK(rep.script_tf_seconds == 86400)"
         }
       ],
-      "sourceSha256": "43f8a960b195e3c5be393783545d0a028cc3d9f7899741a231a92635b7d53301"
+      "sourceSha256": "ec8afe99282778eb87627149f0037a15410705b84c2c0a1c2a9970c173a8999a"
     },
     "test_same_bar_add_exit_coverage": {
       "assertions": [
@@ -26695,7 +26695,7 @@
           "text": "CHECK(p.last_is_dur0())"
         }
       ],
-      "sourceSha256": "6c2aec85c9fb850769342e7631368cf9ffc7f1356208728be05a19c814f7dc9e"
+      "sourceSha256": "73097c5417998b53b71f8ae01c0ebef783d4563bb659a9985c48d19a50c457b5"
     },
     "test_script_run_prepare": {
       "assertions": [
@@ -27169,7 +27169,7 @@
           "text": "CHECK(pine_session_ismarket(kRthSession, kNyTz, kTue_1900_ET, \"15\") == false)"
         }
       ],
-      "sourceSha256": "72015ed9b3d782681a74cf2840917bd614c94a3ee8dcfa8f3fe8b162e0b882b0"
+      "sourceSha256": "232784bbf817d2974b3d3ae54769e0f2c822d5a7823059b1d7e294f43d40474f"
     },
     "test_settlement_observation_boundary": {
       "assertions": [
@@ -27434,7 +27434,7 @@
           "text": "CHECK(legacy.rows().back().exit_time == point.utc_ms)"
         }
       ],
-      "sourceSha256": "48395980d71d970ee774184d71a8ebb409f28a785e15876b0b79c8098f9515b1"
+      "sourceSha256": "7d260ddd8d0fef42c4770c942e0de204640ef26c84a9caab37deee96a07859cb"
     },
     "test_short_margin_script_state": {
       "assertions": [
@@ -27727,7 +27727,7 @@
           "text": "CHECK(other.pending_count() == orders_before)"
         }
       ],
-      "sourceSha256": "338a258bdf963e7773032843886952d10205c4eb920e71bc1a3de1de026a662c"
+      "sourceSha256": "776857ee8ccfe64c5a813d3f80c06552dd3b6a6e0b1a9c64fe41c536e88ae569"
     },
     "test_short_seed_close_collision": {
       "assertions": [
@@ -28594,7 +28594,7 @@
           "text": "CHECK(closed.back().exit_comment == \"survivor\")"
         }
       ],
-      "sourceSha256": "2b60ffdada889538cc771c9d72b2c19005be5291571cdfddaf787400d65383fb"
+      "sourceSha256": "8fd5d98881b26ff60ddf375b755053625e2f0393fba1cb32cc17cd151c79ff06"
     },
     "test_sparse_atr_prev_close": {
       "assertions": [
@@ -29781,7 +29781,7 @@
           "text": "CHECK_NEAR(p.get_trade(0).qty, 5.2, 1e-9)"
         }
       ],
-      "sourceSha256": "4a478f9726fdf45c4f84969aeea69f561f234c62983c68b23359c106100c2279"
+      "sourceSha256": "011d7dc88f1dd15323ce6645da47782471136a8373a398846210020f8ae16aee"
     },
     "test_stop_entry_placement_open_qty": {
       "assertions": [
@@ -30106,7 +30106,7 @@
           "text": "CHECK(std::isnan( stop_limit.pending()->default_stop_placement_qty))"
         }
       ],
-      "sourceSha256": "dedbeca8d0e6e39fdb65219c5380545315db643d70a3ffb39b8d4faafe0e9100"
+      "sourceSha256": "1e7e1ff0b40eeb2f6359f732e7406df899728c4973808deb1828552078112c39"
     },
     "test_stop_open_margin_script_state": {
       "assertions": [
@@ -30359,7 +30359,7 @@
           "text": "CHECK(other.pending() == count)"
         }
       ],
-      "sourceSha256": "b9b6af774c7cf705d10eacc6ba0be447ecfa9148736aa8fe4d4b0a15349c8763"
+      "sourceSha256": "c46a09fd55707c5ca4ffa81a24320589e536a0511fe26abcf5971ce3b6909581"
     },
     "test_stop_tick_rounding": {
       "assertions": [
@@ -31790,7 +31790,7 @@
           "text": "CHECK(near(p.position(),mode==-1?-1.0:0.0))"
         }
       ],
-      "sourceSha256": "9d44a02a5ef2ce00dc3187c4e36b8311950282bca9595ccd6a4f362b246a58da"
+      "sourceSha256": "9e0dc6c336ad5172209a8182daf5338fb0ce4da74d06109d214899c9d1938487"
     },
     "test_taro_price_gap_admission": {
       "assertions": [
@@ -31987,7 +31987,7 @@
           "text": "CHECK(near(flat.rows()[0].qty,548.5884))"
         }
       ],
-      "sourceSha256": "72ee32f5684093170a9d8d046ef8a38b68562b708b07c24ecfcfbfdefe7ca771"
+      "sourceSha256": "4075e4b7ac17b0a3153d5ee2f6124311fda4c9ec3c7933b845e71fb8c369b01f"
     },
     "test_trail_activation_tick_bar": {
       "assertions": [
@@ -33267,7 +33267,7 @@
           "text": "CHECK(near(omitted.position, 0.0))"
         }
       ],
-      "sourceSha256": "95cfedf052261dc77f2766785ece7634a2ac5f015eecacf8d2d7186bbe1e6ff9"
+      "sourceSha256": "3a5a8770663ef542146bc99735da778c82489c86d643bd763d72fb1adaac81fc"
     },
     "test_trail_ref_entry_bar_extreme": {
       "assertions": [

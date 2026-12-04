@@ -29,7 +29,7 @@ LEDGER = ROOT / "tests/twin_parity_ledger.md"
 # Patched to the generated fixture bytes by the landing. Keeping these pins in
 # executable code means a ledger/inventory rewrite cannot silently redefine
 # what the guard proves.
-BASE_MANIFEST_SHA256 = "09782aaa98b74892b1bfcc304f3f815c9390f65e1b4a920929d2c1c005714994"
+BASE_MANIFEST_SHA256 = "050847e653e1655ef6ff8812eec42be33a326a257b3966ddfc4fcbb7ad969d6d"
 INVENTORY_SHA256 = "61f0cf85ed72db2ca5a5e55b89c30d0b5033a1a297efe4fdf4f5b540a67effb3"
 LEDGER_SHA256 = "5bcf1ec3e6fc2ec516f866051ed02e24007f6de63d0ebe87a6dc00fa5960ddaf"
 
