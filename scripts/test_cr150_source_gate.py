@@ -2290,9 +2290,9 @@ class RealTree(unittest.TestCase):
             index = next(i for i, l in enumerate(lines) if l.startswith('  - {id: "U0439",'))
             # The note names FirstCallBound and cites the line of its one
             # emplace. Line 1 of that header holds neither.
-            self.assertEqual(lines[index].count('in an optional at :102.'), 1)
-            lines[index] = lines[index].replace('in an optional at :102.',
-                                                'in an optional at :1.')
+            self.assertEqual(lines[index].count('directly at :119 '), 1)
+            lines[index] = lines[index].replace('directly at :119 ',
+                                                'directly at :1 ')
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -2301,7 +2301,8 @@ class RealTree(unittest.TestCase):
                              r'entry U0439: note cites :1: '
                              r'include/pineforge/source/pine_ta_length\.hpp:1 holds ".*": '
                              r"not a site of the entry \('object_'\) and none of the constructs "
-                             r'the note names in that sentence \(FirstCallBound\)')
+                             r'the note names in that sentence '
+                             r'\(FirstCallBound, emplace_fixed_ta\)')
             self.assertEqual(counts(proc).get('cited_fails'), 1, proc.stdout)
             self.assertEqual(counts(proc)['cited_holds'], counts(control)['cited_holds'] - 1)
 
