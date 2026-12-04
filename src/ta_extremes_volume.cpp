@@ -1198,8 +1198,11 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         state_.value = src;
         state_.value_at = call;
         state_.bar = bar;
-    } else if (call - state_.value_at >= length) {
-        // The cached extreme has aged out by executions, not by chart bars.
+    } else if (!is_na(src) && call - state_.value_at >= length) {
+        // The cached extreme has aged out by present executions, not by chart
+        // bars. An na call writes no slot, so the window stays the last
+        // `length` present executions [call - length, call - 1]; every present
+        // call leaves call - value_at < length, so the cache is still valid.
         rescan();
     }
     // Warmup follows the chart, as in the ring. `minimum` counts present
