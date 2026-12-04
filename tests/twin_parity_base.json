@@ -26213,79 +26213,79 @@
           "text": "CHECK(near(engine.after_action_view, 897130.84))"
         },
         {
-          "line": 129,
-          "text": "CHECK(near(engine.first_view, -891902.61))"
+          "line": 135,
+          "text": "CHECK(near(engine.first_view, -888216.89))"
         },
         {
-          "line": 130,
-          "text": "CHECK(near(engine.boundary_view, -888216.89))"
-        },
-        {
-          "line": 131,
-          "text": "CHECK(engine.boundary_closed == 1)"
-        },
-        {
-          "line": 132,
-          "text": "CHECK(engine.rows().size() == 3)"
+          "line": 136,
+          "text": "CHECK(near(engine.boundary_view, -884473.25))"
         },
         {
           "line": 137,
-          "text": "CHECK(near(competing.boundary_view, -888216.89))"
+          "text": "CHECK(engine.boundary_closed == 2)"
         },
         {
           "line": 138,
-          "text": "CHECK(competing.boundary_closed == 1)"
+          "text": "CHECK(engine.rows().size() == 3)"
         },
         {
-          "line": 175,
-          "text": "CHECK(engine.rows().size() == 2)"
+          "line": 143,
+          "text": "CHECK(near(competing.boundary_view, -884473.25))"
         },
         {
-          "line": 178,
-          "text": "CHECK(margin.exit_id == \"__margin_call__\")"
-        },
-        {
-          "line": 179,
-          "text": "CHECK(margin.exit_time == 2000)"
-        },
-        {
-          "line": 180,
-          "text": "CHECK(near(margin.qty, 8.34992))"
+          "line": 144,
+          "text": "CHECK(competing.boundary_closed == 2)"
         },
         {
           "line": 181,
+          "text": "CHECK(engine.rows().size() == 2)"
+        },
+        {
+          "line": 184,
+          "text": "CHECK(margin.exit_id == \"__margin_call__\")"
+        },
+        {
+          "line": 185,
+          "text": "CHECK(margin.exit_time == 2000)"
+        },
+        {
+          "line": 186,
+          "text": "CHECK(near(margin.qty, 8.34992))"
+        },
+        {
+          "line": 187,
           "text": "CHECK(near(margin.exit_price, 71777.0))"
         },
         {
-          "line": 182,
+          "line": 188,
           "text": "CHECK(near(margin.max_runup, 8.34992 * 40.75))"
         },
         {
-          "line": 183,
+          "line": 189,
           "text": "CHECK(near(engine.rows()[1].max_runup, 14.04777 * 40.75))"
         },
         {
-          "line": 194,
+          "line": 200,
           "text": "CHECK(later_low.rows().size() == 2)"
         },
         {
-          "line": 196,
+          "line": 202,
           "text": "CHECK(later_low.rows()[0].exit_id == \"__margin_call__\")"
         },
         {
-          "line": 197,
+          "line": 203,
           "text": "CHECK(near(later_low.rows()[0].exit_price, 69000.0))"
         },
         {
-          "line": 198,
+          "line": 204,
           "text": "CHECK(near(later_low.rows()[0].max_runup, 0.0))"
         },
         {
-          "line": 199,
+          "line": 205,
           "text": "CHECK(later_low.rows()[1].max_runup > 0.0)"
         }
       ],
-      "sourceSha256": "56a4b00c6b0181b30044da2c2f2abe877e7704cfcdeb8ce7e3bfa055df39b81d"
+      "sourceSha256": "151422c594641b7ba72a38a5586a03d2bc830dfd44a18a0364289d70556970c9"
     },
     "test_run_inputs_overrides": {
       "assertions": [
