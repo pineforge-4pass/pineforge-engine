@@ -966,6 +966,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     if (!had_coof_recalc) ++source_bar_count_;
     if (terminal_source_bar()) {
         if (!suppress_probe_tail && !history_mode_) host.scheduler_record_range_end(current_script_bar_);
+        if (uses_aux_security_feed_) host.report_request_source_coverage();
         if (!retained_.is_stream) host.scheduler_finish_security_sequence();
     }
     host.scheduler_record_broker_hash();

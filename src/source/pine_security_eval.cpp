@@ -419,8 +419,10 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
     // the chart's.
     const bool intrabar_bars_supplied = input_seconds > 0
         && (script_seconds == -1 || input_seconds < script_seconds);
+    const bool has_auxiliary = scheduler_uses_aux_security_feed();
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
+        pine.missing_source_chart_bars.reset();
         pine.lower_tf_requested = false;
         pine.lower_tf_emulation = false;
         pine.lower_tf_ratio = 0;
@@ -456,6 +458,8 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         // predicate can parse their timeframe.
         const int requested_seconds =
             request_timeframe_seconds(state.tf, pine.lower_tf_array_requested);
+        if (has_auxiliary && requested_seconds > 0 && requested_seconds < script_seconds)
+            pine.missing_source_chart_bars = 0;
         const bool is_calendar_month = requested_seconds == -1;
         int lower_ratio = 0;
         int lower_seconds = 0;
@@ -2365,10 +2369,7 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     // a key nobody injected (na) from a declared 0: neither
     // security_chart_only_range nor security_range_start_na_warmup was
     // written. A declared 0 for either keeps the first-value seed.
-    bool chart_only_range = true;
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    chart_only_range = !aux_security_feed_enabled();
-#endif
+    bool chart_only_range = chart_is_only_request_source();
     if (chart_only_range && !security_chart_only_range_) {
         // The store is asked last, and only on a run without a request feed.
         static const std::string chart_only_key = "security_chart_only_range";

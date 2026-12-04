@@ -417,6 +417,8 @@ struct PineSecurityEvalState {
     bool selected_request_available = false;
     PineRequestDelivery last_request_delivery{};
     PineRequestDelivery selected_request_delivery{};
+    // Diagnostic only. Engaged for a finer request served by the auxiliary feed.
+    std::optional<std::int64_t> missing_source_chart_bars;
 };
 
 class PineStrategyHost : public NativeStrategyHost, public BrokerStateHashProvider {
@@ -1287,6 +1289,10 @@ private:
                                       bool script_bar_geometry);
     void scheduler_configure_security_evaluators();
     bool scheduler_uses_aux_security_feed() const noexcept;
+    bool chart_is_only_request_source() const noexcept {
+        return !native_security_feed_enabled() && !scheduler_uses_aux_security_feed();
+    }
+    void report_request_source_coverage() noexcept;
     void scheduler_prepare_security_sequence(PineScheduler::InputView);
     // The source/kernel separation: the plain request.security sites of a batch run whose
     // input and script timeframes coincide are declared to the kernel as
