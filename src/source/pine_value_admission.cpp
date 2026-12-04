@@ -117,7 +117,10 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
     admit_level(trail_price, value_field::exit_trail_price);
     admit_comment(comment, value_field::exit_comment);
     for (const auto* note : {&comment_profit, &comment_loss, &comment_trailing}) {
-        if (note->has_value()) admit_comment(note->value(), value_field::exit_comment);
+        if (note->has_value()) {
+            const std::string& comment = note->value();
+            admit_comment(comment, value_field::exit_comment);
+        }
     }
     admit_text(oca_name, value_field::exit_oca_name);
     admit_level(profit_ticks, value_field::exit_profit_ticks);
