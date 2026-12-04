@@ -1856,6 +1856,18 @@ public:
               const std::string& oca_name = {},
               double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
               double loss_ticks = std::numeric_limits<double>::quiet_NaN());
+    void exit_with_leg_comments(
+        const SourceId& exit_id, const SourceId& from_entry, double limit_price, double stop_price,
+        double trail_points = std::numeric_limits<double>::quiet_NaN(),
+        double trail_offset = std::numeric_limits<double>::quiet_NaN(),
+        double trail_price = std::numeric_limits<double>::quiet_NaN(),
+        double qty_percent = 100.0, const std::string& comment = {},
+        double qty = std::numeric_limits<double>::quiet_NaN(), const std::string& oca_name = {},
+        double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
+        double loss_ticks = std::numeric_limits<double>::quiet_NaN(),
+        const std::optional<std::string>& comment_profit = std::nullopt,
+        const std::optional<std::string>& comment_loss = std::nullopt,
+        const std::optional<std::string>& comment_trailing = std::nullopt);
     void exit_cancel_bracket(const SourceId& exit_id, const SourceId& from_entry,
                              const std::string& comment = {});
     void cancel(const SourceId& id);
@@ -2977,8 +2989,9 @@ private:
     // @source-state begin
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
-    // trade_scratch_run_ holds the entry-call book; its slot type remains only
-    // for generated host layout, while dependency_scratch_run_ stays empty here.
+    // trade_scratch_run_ holds the entry-call book and the holder for pending
+    // exit-leg comments; its slot type remains only for generated host layout.
+    // dependency_scratch_run_ stays retired and empty.
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
     mutable std::shared_ptr<detail::CommandScratchRun> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;
