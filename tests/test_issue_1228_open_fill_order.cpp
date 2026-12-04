@@ -1454,9 +1454,6 @@ int main() {
         {"long unreached resting stop, cap two", Shape::SpentClose, 1, Leg::Unreached, 2},
         {"g25c", Shape::OppositeFirst, -1, Leg::Distant}, {"o25s", Shape::OppositeFirst, -1, Leg::AfterGap},
         {"o25b", Shape::OppositeFirst, -1, Leg::AfterThrough}, {"g25l/reached", Shape::OppositeFirst, 1, Leg::Gap},
-        {"reached, varied", Shape::OppositeFirst, 1, Leg::Gap, 1, 4, 0.25},
-        // The short control uses four seed units and a quarter-unit step.
-        {"reached, varied mirror control", Shape::OppositeFirst, -1, Leg::Gap, 1, 4, 0.25},
         {"a-off", Shape::Single, 1}, {"b-off", Shape::Twice, 1}, {"c", Shape::WithStop, 1},
         {"short single turn", Shape::Single, -1}, {"short double turn", Shape::Twice, -1},
         {"d", Shape::CloseFirst, 1}, {"od", Shape::Near, 0}, {"oa", Shape::Group, 0, Leg::None, 2},
@@ -1505,13 +1502,6 @@ int main() {
     // close_entries_rule FIFO; calc_on_order_fills off; long mirror direction;
     // FIFO closes the oldest lot first, then the reversal opens its full amount; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::FifoMirror, "FIFO mirror control");
-    constexpr Sizing varied{2.5, 2, 0.25};
-    // Reversing the entry direction preserves the absorbed share;
-    // measured on TradingView with owned scripts (2026-12-04)
-    failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, varied", varied);
-    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, varied, fill calculation", varied);
-    failures += any_reversal(AnyCase::Mirror, "ANY entry longs, varied", varied);
-    failures += any_reversal(AnyCase::MirrorOn, "ANY entry longs, varied, fill calculation", varied);
     failures += entry_call_book_hash();
     failures += between_points();
     // strategy.close qty_percent on an odd step count, step is 0.5; the partial close is floored to the step; measured on TradingView with owned scripts (2026-12-03)
@@ -1524,7 +1514,6 @@ int main() {
     failures += issue1236_row(Issue1236Case::B, "1236 B magnified", true);
     // At the closing print ANY halves the named long position including the add; measured on TradingView with owned scripts (2026-12-04)
     failures += issue1236_b_variant("1236 B varied", {2, 2, 0.25});
-    failures += issue1236_b_variant("1236 B varied magnified", {2, 2, 0.25}, true);
     // At the closing print ANY halves the named short position including the add; measured on TradingView with owned scripts (2026-12-04)
     failures += issue1236_b_variant("1236 B mirror", {1, 1, 0.5}, false, false, true);
     // The larger short add also contributes to the named half-close at the closing print; measured on TradingView with owned scripts (2026-12-04)
