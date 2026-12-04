@@ -672,10 +672,11 @@ enum class AnyCase {
 
 class AnyReversalRead final : public source::PineStrategyHost {
 public:
-    AnyReversalRead(AnyCase kind, Sizing sizing, bool mirror_order)
+    AnyReversalRead(AnyCase kind, Sizing sizing, bool mirror_order, double turn_units)
         : kind(kind), unit(sizing.unit),
           long_seed(mirror_order || kind == AnyCase::Mirror || kind == AnyCase::MirrorOn
-                    || kind == AnyCase::FifoMirror) {
+                    || kind == AnyCase::FifoMirror),
+          turn_units(turn_units) {
         source::PineStrategyConfig cfg;
         cfg.initial_capital = 100000;
         cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -708,9 +709,9 @@ public:
             strategy_close("b", {}, na, 50);
             const bool turn_long = !long_seed;
             if (kind == AnyCase::OrderOff || kind == AnyCase::OrderOn)
-                strategy_order("turn", turn_long, 2 * unit);
+                strategy_order("turn", turn_long, turn_units * unit);
             else
-                strategy_entry("turn", turn_long, na, na, 2 * unit);
+                strategy_entry("turn", turn_long, na, na, turn_units * unit);
         }
         if (pine_bar_index() == 4) {
             after = live_position_size();
@@ -729,13 +730,15 @@ public:
     AnyCase kind;
     double unit;
     bool long_seed;
+    double turn_units;
     double before = na, after = na;
     std::vector<Fill> fills;
     std::vector<std::string> closed_entries;
 };
 
-int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bool mirror_order = false) {
-    AnyReversalRead read(kind, sizing, mirror_order);
+int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bool mirror_order = false,
+                 double turn_units = 2) {
+    AnyReversalRead read(kind, sizing, mirror_order, turn_units);
     const Bar bars[] = {{100, 101, 99, 100, 10, start},
                         {100, 101, 99, 100, 10, start + period},
                         {100, 101, 99, 100, 10, start + 2 * period},
@@ -754,9 +757,9 @@ int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bo
         || kind == AnyCase::Mirror || kind == AnyCase::MirrorOn;
     if (any) {
         const bool order = kind == AnyCase::OrderOff || kind == AnyCase::OrderOn;
-        const double expected = order ? 0
-            : (kind == AnyCase::Mirror || kind == AnyCase::MirrorOn ? -1.5 : 1.5)
-                * sizing.unit;
+        // A raw order opens its units less the position; an entry opens its units less the pending close's share.
+        const double opened_units = (order ? turn_units - 2 : turn_units - 0.5) * sizing.unit;
+        const double expected = opened_units == 0 ? 0 : before < 0 ? opened_units : -opened_units;
         if (read.fills.size() != 1) {
             std::fprintf(stderr, "FAIL %s: fills %zu expected 1, after %g expected %g; NOT COMPARED: row counts differ\n",
                          name, read.fills.size(), read.after, expected);
@@ -1505,6 +1508,18 @@ int main() {
     // the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-05)
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, fill calculation off", Sizing{1, 3, 0.5}, true);
     failures += any_reversal(AnyCase::OrderOn, "ANY order longs, fill calculation on", Sizing{1, 3, 0.5}, true);
+    // close_entries_rule ANY; calc_on_order_fills off and on; a turn of 3 against a position of 2, both sides;
+    // strategy.order "turn" closes 2 and opens its 3 less the position, 1; strategy.entry "turn" closes 2 and opens
+    // its 3 less the pending close's 0.5, 2.5; the 50% close of "b" never fills;
+    // measured on TradingView with owned scripts (2026-12-05)
+    failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, turn 3, fill calculation off", Sizing{1, 3, 0.5}, false, 3);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 3, fill calculation on", Sizing{1, 3, 0.5}, false, 3);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 3, fill calculation off", Sizing{1, 3, 0.5}, true, 3);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 3, fill calculation on", Sizing{1, 3, 0.5}, true, 3);
+    failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, turn 3, fill calculation off", Sizing{1, 3, 0.5}, false, 3);
+    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, turn 3, fill calculation on", Sizing{1, 3, 0.5}, false, 3);
+    failures += any_reversal(AnyCase::EntryOff, "ANY entry longs, turn 3, fill calculation off", Sizing{1, 3, 0.5}, true, 3);
+    failures += any_reversal(AnyCase::EntryOn, "ANY entry longs, turn 3, fill calculation on", Sizing{1, 3, 0.5}, true, 3);
     // close_entries_rule FIFO; calc_on_order_fills off; strategy.entry shorts;
     // FIFO keeps the partial close as its own fill and the reversal keeps its full size; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::Fifo, "FIFO partial close control");
