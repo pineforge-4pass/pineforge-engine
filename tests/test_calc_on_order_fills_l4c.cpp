@@ -1677,6 +1677,110 @@ void test_strategy_override_can_enable_and_disable_coof() {
     }
 }
 
+struct StopCycle {
+    const char* name;
+    bool buy, loss_limit;
+    double units, tick, open, extreme, close, distance;
+    bool use_entry_for_last = false;
+};
+
+class StopCycleBook final : public CoofBase {
+public:
+    explicit StopCycleBook(StopCycle row) : row(row) {
+        set_syminfo_mintick(row.tick);
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+    }
+
+    void on_source_bar(const Bar& b) override {
+        if (row.loss_limit) set_pine_risk_max_intraday_loss(9000.0, false);
+        const int i = pine_bar_index();
+        const double side = row.buy ? 1 : -1;
+        if (i == 0) {
+            strategy_entry("held", row.buy, kNaN, kNaN, row.units);
+        } else if (i == 1 && !coof_fill_recalc_active_) {
+            initial = live_position_size();
+            strategy_exit("stop0", "held", kNaN, b.close - side * row.distance);
+        } else if (i == 2 && coof_fill_recalc_active_) {
+            reads.push_back({b, variable++});
+            const auto n = closed_trade_count();
+            if (live_position_size() == 0.0 && n != 0) {
+                const auto last = get_trade(static_cast<int>(n - 1));
+                if (last.exit_id == "stop0") strategy_entry("again", row.buy, kNaN, kNaN, row.units);
+                if (last.exit_id == "stop1") {
+                    if (row.use_entry_for_last) strategy_entry("last", row.buy, kNaN, kNaN, row.units);
+                    else strategy_order("last", row.buy, row.units);
+                }
+            } else if (n == 1) {
+                level = b.close - side * row.distance;
+                strategy_exit("stop1", "again", kNaN, level);
+            }
+        } else if (i == 3 && !coof_fill_recalc_active_) {
+            strategy_close("last");
+        }
+    }
+
+    void snapshot_script_state() override { saved = variable; }
+    void restore_script_state() override { variable = saved; }
+    void commit_script_state() override { saved = variable; }
+
+    StopCycle row;
+    int variable = 0, saved = 0;
+    double initial = kNaN, level = kNaN;
+    std::vector<std::pair<Bar, int>> reads;
+};
+
+void check_stop_cycle(StopCycle row) {
+    const int before = tests_failed;
+    const double side = row.buy ? 1 : -1;
+    const double seed = row.open + side * 2 * row.distance;
+    const Bar bars[] = {
+        {seed, seed, seed, seed, 100, 900000},
+        {seed, seed, seed, seed, 100, 1800000},
+        {row.open, row.buy ? row.open : row.extreme, row.buy ? row.extreme : row.open,
+         row.close, 100, 2700000},
+        {seed, seed, seed, seed, 100, 3600000},
+        {seed, seed, seed, seed, 100, 4500000},
+    };
+    StopCycleBook book(row);
+    book.run(bars, 5, "15", "15", false);
+    if (!book.last_error().empty() || book.initial != side * row.units) {
+        std::printf("NOT COMPARED %s: expected initial %g and normal completion; got %g, '%s'\n",
+                    row.name, side * row.units, book.initial, book.last_error().c_str());
+        ++tests_failed;
+        return;
+    }
+    const auto n = book.closed_trade_count();
+    if (n != 3) {
+        std::printf("FAIL %s: expected 3 closed trades, got %zu; NOT COMPARED trade fields\n", row.name, n);
+        ++tests_failed;
+        return;
+    }
+    const auto held = book.get_trade(0), again = book.get_trade(1), last = book.get_trade(2);
+    std::printf("%s: stop %g at level %g, re-entry %g\n",
+                row.name, again.exit_price, row.extreme, last.entry_price);
+    CHECK(held.entry_id == "held" && held.exit_id == "stop0" && held.exit_bar_index == 2);
+    CHECK(held.entry_price == seed && held.exit_price == row.open && held.entry_bar_index == 1);
+    CHECK(again.entry_id == "again" && again.exit_id == "stop1" && again.entry_bar_index == 2);
+    CHECK(again.entry_price == row.open && again.exit_bar_index == 2);
+    // On a bar with two cycles, a short's second stop fills at the next intrabar path point after it is placed,
+    // and the second re-entry at the next path point after that stop (measured on TradingView with owned
+    // scripts, 2026-12-05); these rows do not assert those prices.
+    CHECK(book.level == row.extreme && (!row.buy || again.exit_price == row.extreme));
+    CHECK(last.entry_id == "last" && last.entry_bar_index == 2);
+    CHECK(last.exit_id == "__close__last" && last.exit_bar_index == 4 && last.exit_price == seed);
+    for (const auto* t : {&held, &again, &last}) {
+        CHECK(t->is_long == row.buy && t->qty == row.units);
+    }
+    CHECK(book.reads.size() == 4);
+    for (const auto& read : book.reads) {
+        CHECK(read.first.open == bars[2].open && read.first.high == bars[2].high
+              && read.first.low == bars[2].low && read.first.close == bars[2].close);
+        std::printf("NOT COMPARED %s: recalc counter %d\n", row.name, read.second);
+    }
+    std::printf("%s %s\n", tests_failed == before ? "PASS" : "FAIL", row.name);
+}
+
 }  // namespace
 
 int main() {
@@ -1713,6 +1817,18 @@ int main() {
     test_intrabar_direct_fill_from_last_recalc_respects_event_budget();
     test_false_flag_path_is_legacy_identical_and_never_calls_hooks();
     test_strategy_override_can_enable_and_disable_coof();
+
+    const StopCycle cycles[] = {
+        // derived from the measured rule; not measured on TradingView
+        {"D1", true, false, 2, 0.25, 100, 90, 94, 4},
+        // derived from the measured rule; not measured on TradingView
+        {"D2", true, false, 7, 0.125, 41.25, 37.5, 40.75, 3.25, true},
+        // derived from the measured rule; not measured on TradingView
+        {"D3", true, true, 2, 0.25, 100, 90, 94, 4},
+        // derived from the measured rule; not measured on TradingView
+        {"D1m", false, false, 2, 0.25, 100, 110, 106, 4},
+    };
+    for (const auto& row : cycles) check_stop_cycle(row);
 
     if (tests_failed == 0) {
         std::printf("test_calc_on_order_fills PASSED (%d checks)\n", tests_passed);
