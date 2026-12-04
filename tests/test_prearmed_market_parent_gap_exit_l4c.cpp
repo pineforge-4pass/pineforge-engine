@@ -514,6 +514,58 @@ static void check_multiple_market_parents_do_not_share_scratch() {
     CHECK(near(probe.live_qty(), 2.0));
 }
 
+struct FillBarBracket {
+    const char* name;
+    bool buy;
+    double units, qty, tick, open, high, low, limit, stop, expected_price, expected_qty;
+};
+
+class RestingBracket final : public source::PineStrategyHost {
+public:
+    explicit RestingBracket(const FillBarBracket& row) : row(row) {
+        configure_pine_strategy({});
+        set_syminfo_mintick(row.tick);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() != 0) return;
+        strategy_entry("entry", row.buy, kNaN, kNaN, row.units);
+        if (std::isnan(row.qty)) strategy_exit("exit", "entry", row.limit, row.stop);
+        else strategy_exit("exit", "entry", row.limit, row.stop, kNaN, kNaN, kNaN, 100.0, {}, row.qty);
+    }
+
+private:
+    const FillBarBracket& row;
+};
+
+static void check_resting_bracket(const FillBarBracket& row) {
+    RestingBracket book(row);
+    const int before = tests_failed;
+    const Bar bars[] = {
+        bar(1704067200000LL, row.open, row.open, row.open, row.open),
+        bar(1704068100000LL, row.open, row.high, row.low, row.open),
+    };
+    book.run(bars, 2, "15", "15", false);
+    if (!book.last_error().empty()) {
+        std::printf("NOT COMPARED %s: expected normal completion, got %s\n", row.name, book.last_error().c_str());
+        ++tests_failed;
+        return;
+    }
+    const auto n = book.closed_trade_count();
+    CHECK(n == 1);
+    if (n != 1) {
+        std::printf("NOT COMPARED %s trade fields: expected 1 closed trade, got %zu\n", row.name, n);
+        return;
+    }
+    const auto trade = book.get_trade(0);
+    CHECK(trade.entry_bar_index == 1 && trade.exit_bar_index == 1);
+    CHECK(trade.entry_id == "entry" && trade.exit_id == "exit" && trade.is_long == row.buy);
+    CHECK(near(trade.entry_price, row.open) && near(trade.exit_price, row.expected_price));
+    CHECK(near(trade.qty, row.expected_qty));
+    CHECK(near(book.live_position_size(), (row.buy ? 1 : -1) * (row.units - row.expected_qty)));
+    std::printf("%s %s\n", tests_failed == before ? "PASS" : "FAIL", row.name);
+}
+
 int main() {
     std::printf("prearmed MARKET-parent bracket gap exits\n");
 
@@ -540,6 +592,18 @@ int main() {
     check_reversal_dual_marketable_scratches_at_open();
     check_ongoing_position_reissue_keeps_entry();
     check_partial_limit_does_not_scratch_parent_open();
+
+    const FillBarBracket rows[] = {
+        // measured on TradingView with owned scripts (2026-12-05)
+        {"B1", true, 5, 2, 0.25, 100, 104, 99, 103, 97, 103, 2},
+        // measured on TradingView with owned scripts (2026-12-05)
+        {"B2", true, 9, 4, 0.125, 72, 72.5, 70, 73, 70.875, 70.875, 4},
+        // derived from the measured rule; not measured on TradingView
+        {"B1m", false, 5, 2, 0.25, 100, 101, 96, 97, 103, 97, 2},
+        // engine behaviour kept
+        {"K1", true, 5, kNaN, 0.25, 100, 104, 99, 103, 97, 103, 5},
+    };
+    for (const auto& row : rows) check_resting_bracket(row);
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
