@@ -36,9 +36,9 @@ public:
 
 private:
     struct State {
-        long long count = 0;       // executions of the call site so far
+        long long count = 0;       // present executions of the call site so far
         long long value_at = -1;   // execution that holds the cached extreme
-        double value = 0.0;        // the cached extreme; na after an na input
+        double value = na<double>(); // the cached extreme; na before a present input
         long long bar = 0;         // chart bar of that execution
     };
     std::size_t keep_;
@@ -132,12 +132,14 @@ enum class EmaSeeding : unsigned char {
 bool& ema_na_warmup_flag();
 
 // CallWindow keeps ExtremeRing's rules (documented below) on another clock:
-// the slot address and the cache ageing count the executions of the call
-// site, not chart bars. An na input is written and drops the older values;
-// a tie keeps the oldest equal value. The answer is na while bar_index -
-// origin < length - 1; an offset is the winning call's chart bar minus the
-// current chart bar. A site that runs on every bar gives BarRing's answers.
-// Range under CallWindow also waits for length executions of its site.
+// the slot address and cache ageing count the present executions of the call
+// site, not chart bars. An na input takes no slot and leaves the existing
+// history and cached extreme unchanged; an equal present value selects the
+// newest holder. The answer is na while bar_index - origin < length - 1 or
+// while no present value is available; an offset is the winning call's chart
+// bar minus the current chart bar. A site that runs on every bar gives the
+// same answers when its inputs are present. Range under CallWindow also waits
+// for length present executions of its site.
 //
 // The following historical notes describe the default BarRing policy.
 // Per-context bar index for bar-addressed window state (thread-local).

@@ -1158,30 +1158,25 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
     }
 
     // ExtremeRing::update's rules on another clock: `call`, the number of
-    // executions this site made before this one, addresses the slot and ages
-    // the cache where the ring uses the chart bar. Every call of one chart bar
-    // is the same execution and rewrites its slot. A site that runs on every
-    // bar has one execution per bar, so it gives the ring's answers.
+    // present executions this site made before this one, addresses the slot
+    // and ages the cache where the ring uses the chart bar. An na execution
+    // does not advance this clock or rewrite a slot.
     const long long call = state_.count;
-    store(call, src, bar);   // An na input is written, as the ring writes it.
-    ++state_.count;
+    if (!is_na(src)) {
+        store(call, src, bar);
+        ++state_.count;
+    }
 
     const auto rescan = [&]() {
-        // Oldest execution first with a strict comparison: the oldest equal
-        // value keeps the place. A written na resets the running extreme, so
-        // the answer covers the executions newer than the newest na. The
-        // rescan runs once the cached execution is `length` executions old,
-        // so every slot it reads was written by this site.
+        // Oldest execution first with an inclusive comparison: the newest
+        // equal value takes the place. The rescan runs once the cached
+        // present execution is `length` executions old, so every slot it reads
+        // was written by this site.
         double best = na<double>();
         long long best_at = call;
         for (long long i = call - length + 1; i <= call; ++i) {
             const double v = values_.read(slot(i));
-            if (is_na(v)) {
-                best = na<double>();
-                best_at = i;
-                continue;
-            }
-            if (is_na(best) || (want_max ? v > best : v < best)) {
+            if (is_na(best) || (want_max ? v >= best : v <= best)) {
                 best = v;
                 best_at = i;
             }
@@ -1190,15 +1185,16 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         state_.value_at = best_at;
         state_.bar = bars_.read(slot(best_at));
     };
-    if (state_.value_at < 0 || is_na(src)) {
-        // The first execution caches its input. An na input does the same on
-        // every execution: the answer is na and the next present input
-        // restarts from itself, whatever the cache held.
+    if (!is_na(src) && state_.value_at < 0) {
+        // The first present execution caches its input.
         state_.value = src;
         state_.value_at = call;
         state_.bar = bar;
-    } else if (is_na(state_.value) || (want_max ? src > state_.value : src < state_.value)) {
-        // A strictly better input takes the cache; an equal one never does.
+    } else if (!is_na(src)
+               && (is_na(state_.value)
+                   || (want_max ? src >= state_.value : src <= state_.value))) {
+        // A better or equal present input takes the cache; equal values go to
+        // the newest holder.
         state_.value = src;
         state_.value_at = call;
         state_.bar = bar;
@@ -1206,8 +1202,11 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         // The cached extreme has aged out by executions, not by chart bars.
         rescan();
     }
-    // Warmup follows the chart, as in the ring. `minimum` counts executions.
-    if (bar - origin < length - 1 || state_.count < minimum) return missing;
+    // Warmup follows the chart, as in the ring. `minimum` counts present
+    // executions. With no present value, the result remains na after chart
+    // warmup as well.
+    if (bar - origin < length - 1 || state_.count < minimum || state_.value_at < 0)
+        return missing;
     return {state_.value, bar - state_.bar};
 }
 
