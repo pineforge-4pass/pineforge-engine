@@ -1039,6 +1039,17 @@ void test_intraday_loss_block_follows_timed_session() {
     check_intraday_loss_boundary("1700-1700", "UTC", 22, 25, 46);
 }
 
+void test_intraday_loss_block_follows_session_across_exchange_midnight() {
+    std::printf("test_intraday_loss_block_follows_session_across_exchange_midnight\n");
+    // After the cap itself closes the position, an entry after midnight in the exchange's time zone, inside the
+    // same session, is refused, and the next session's first entry trades; measured on TradingView with owned
+    // scripts (2026-12-01).
+    // Hours from March 31 UTC; New York is UTC-4. The loss at 23:00 and the April 1 05:00 attempt (01:00 New
+    // York, after its midnight) share the 1700-1700 New York session; April 1 22:00 is after the 17:00 roll.
+    check_intraday_loss_boundary("1700-1700", "UTC", 22, 29, 46);
+    check_intraday_loss_boundary("1700-1700", "America/New_York", 22, 29, 46);
+}
+
 void test_intraday_loss_capped_entry_follows_timed_session() {
     std::printf("test_intraday_loss_capped_entry_follows_timed_session\n");
     // setup corrected (the first version let the cap close first, scenario B);
@@ -1891,6 +1902,7 @@ int main() {
     test_pine_max_cons_loss_days_empty_sessions_reset_streak();
     test_pine_max_cons_loss_days_missing_days_keep_streak();
     test_intraday_loss_block_follows_timed_session();
+    test_intraday_loss_block_follows_session_across_exchange_midnight();
     test_intraday_loss_capped_entry_follows_timed_session();
     test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
     test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session();
