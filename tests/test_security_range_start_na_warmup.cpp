@@ -233,16 +233,19 @@ public:
         for (auto& site : requests) site.reads.push_back(site.latest);
     }
 
-    bool observe(const std::vector<Bar>& chart, bool magnified) {
-        run(chart.data(), static_cast<int>(chart.size()), "15", "15", magnified);
-        if (!last_error().empty() || opens.size() != 96 * chart_days) {
-            std::printf("NOT COMPARED: expected %d chart bars and no error, got %zu and '%s'\n",
-                        96 * chart_days, opens.size(), last_error().c_str());
+    bool observe(const std::vector<Bar>& chart, bool magnified,
+                 const char* timeframe = "15") {
+        run(chart.data(), static_cast<int>(chart.size()), timeframe, timeframe, magnified);
+        if (!last_error().empty() || opens.size() != chart.size()) {
+            std::printf("NOT COMPARED: expected %zu chart bars and no error, got %zu and '%s'\n",
+                        chart.size(), opens.size(), last_error().c_str());
             ++failures;
             return false;
         }
         for (std::size_t i = 0; i < opens.size(); ++i) {
-            const auto expected = start + static_cast<std::int64_t>(i) * quarter;
+            const auto expected = start
+                + static_cast<std::int64_t>(i)
+                    * (timeframe == std::string("1D") ? day : quarter);
             if (opens[i] == expected) continue;
             std::printf("NOT COMPARED: chart bar %zu opens at %lld, expected %lld\n", i,
                         static_cast<long long>(opens[i]), static_cast<long long>(expected));
@@ -304,6 +307,31 @@ void other_symbol_daily_presence() {
     std::printf("other_symbol_daily_presence: %s\n", failures == before ? "ok" : "FAIL");
 }
 
+// keeps the behaviour before the range-start rule: a chart-timeframe request
+// on a daily chart evaluates the complete installed feed, including its
+// earlier bars, so both fields are present on the first chart bar.
+void other_symbol_chart_timeframe_keeps_pre_range_context() {
+    const int before = failures;
+    const auto chart = request_bars(day, 0, 100);
+    const auto daily = request_bars(day, history_days, 200);
+    std::vector<std::int64_t> closes;
+    for (const auto& bar : daily) closes.push_back(bar.timestamp + day);
+    for (bool magnified : {false, true}) {
+        RangeRequests run{{"D", true}};
+        if (!run.set_symbol_feed(other_symbol, "1D", daily.data(), closes.data(),
+                                 static_cast<int>(daily.size()))) {
+            std::printf("NOT COMPARED: expected %zu daily bars, feed refused: %s\n",
+                        daily.size(), run.last_error().c_str());
+            ++failures;
+            return;
+        }
+        if (!run.observe(chart, magnified, "1D")) return;
+        check_presence(run.requests[0], 0, 0);
+    }
+    std::printf("other_symbol_chart_timeframe_keeps_pre_range_context: %s\n",
+                failures == before ? "ok" : "FAIL");
+}
+
 // measured on TradingView with owned scripts (2026-12-05)
 void chart_symbol_requests_warm_independently() {
     const int before = failures;
@@ -328,6 +356,7 @@ int main() {
     test_flag_on_na_warm_and_trim();
     test_flag_off_byte_identical_srcseed();
     other_symbol_daily_presence();
+    other_symbol_chart_timeframe_keeps_pre_range_context();
     chart_symbol_requests_warm_independently();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);

@@ -755,6 +755,39 @@ void check_native_daily_pair(const char* row, int length, int earlier_days) {
     std::printf("%s: %s\n", row, failures > before ? "FAIL" : "ok");
 }
 
+// keeps the behaviour before the request-source rule: a chart-only key with
+// a native daily feed still uses the chart-only requested EMA warm-up.
+void test_chart_only_key_with_native_daily_feed() {
+    const char* row = "chart-only key with native daily feed";
+    const int before = failures;
+    const auto chart = daily_shape_chart();
+    const int day[5] = {2, 3, 4, 5, 6};
+    std::vector<Bar> daily;
+    for (int i = 0; i < 5; ++i) {
+        const auto stamp = utc_ms(2025, 6, day[i], 13, 30);
+        const double px = kDailyClose[i];
+        daily.push_back({px, px, px, px, 1.0, stamp});
+    }
+    RequestHost h("D", 3);
+    const auto s = static_cast<pf_strategy_t>(&h);
+    strategy_set_syminfo_timezone(s, kStock.timezone);
+    strategy_set_syminfo_session(s, kStock.session);
+    strategy_set_syminfo_type(s, kStock.type);
+    h.set_syminfo_metadata(kRangeKey, 1.0);
+    if (!h.set_native_security_feed("D", daily.data(), static_cast<int>(daily.size()))) {
+        std::printf("NOT COMPARED: %s: daily feed refused: %s\n",
+                    row, h.last_error().c_str());
+        ++failures;
+        return;
+    }
+    h.run(chart.data(), static_cast<int>(chart.size()), "15", "15", false, 4,
+          MagnifierDistribution::ENDPOINTS);
+    expect_success(h.last_error(), row);
+    check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
+    std::printf("test_chart_only_key_with_native_daily_feed: %s\n",
+                failures > before ? "FAIL" : "ok");
+}
+
 }  // namespace
 
 int main() {
@@ -772,6 +805,7 @@ int main() {
     check_native_daily_pair("native daily feed, weekly EMA", 3, 14);
     // same run without the key
     check_native_daily_pair("native daily feed, longer weekly EMA", 5, 35);
+    test_chart_only_key_with_native_daily_feed();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
