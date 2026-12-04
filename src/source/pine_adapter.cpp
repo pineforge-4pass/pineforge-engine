@@ -26895,10 +26895,13 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
             }
         }
         day_ledger_.intraday_loss_day = day_ledger_.current_day;
-        // Count the overnight move from the previous close for either side.
-        const double start_mark = prior_policy_bar_valid && std::isfinite(prior_policy_bar.close)
+        // An intraday loss rule counts the overnight move from the previous
+        // close for either side. Without one the base stays at the bar open.
+        const bool loss_rule = risk_.max_intraday_loss > 0.0;
+        const double start_mark = loss_rule && prior_policy_bar_valid && std::isfinite(prior_policy_bar.close)
             ? prior_policy_bar.close : bar.open;
-        day_ledger_.intraday_start_equity = strategy_equity_at(start_mark, std::nullopt);
+        day_ledger_.intraday_start_equity = loss_rule ? strategy_equity_at(start_mark, std::nullopt)
+            : require_host().native_marked_equity(bar.open);
         day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
         day_ledger_.intraday_realized = 0.0;
     }
