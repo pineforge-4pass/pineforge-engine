@@ -233,7 +233,9 @@ int main() {
     const Bar inside_sell{286, 304, 278, 282, 1, rollover - minute};
     const Bar buy_next{230, 235, 208, 222, 1, rollover};
     const Bar sell_next{275, 292, 271, 285, 1, rollover};
-    const Bar gap{217, 230, 212, 224, 1, rollover};
+    const Bar gap_only_next{205, 209, 200, 204, 1, rollover};
+    const Bar open_walk_next{240, 242, 210, 215, 1, rollover};
+    const Bar close_only_next{215, 217, 205, 210, 1, rollover};
     const Row rows[] = {
         // C1/C2: After the buy at H only C loses cash, 2*(238-227) > 17; measured on TradingView with owned scripts (2026-12-04).
         {"pa", up, up_next, Entry::BuyStop, up.high, 2, 17, 1, 1, Exit::CapOnFillBar, up.close},
@@ -251,12 +253,18 @@ int main() {
         {"pb", inside_buy, buy_next, Entry::BuyStop, 235, 2, 17, 1, 1, Exit::CapOnFillBar, inside_buy.close},
         // C1/C2/L: The sale at 295 on L-H first breaches at that leg's H, 2*(304-295) > 13; measured on TradingView with owned scripts (2026-12-04, 2026-12-05).
         {"pbx", inside_sell, sell_next, Entry::SellLimit, 295, 2, 13, 1, 1, Exit::CapOnFillBar, inside_sell.high},
-        // C1/C3/C4: F loses at most 28 and F+1 loses 2*(221-208) = 26 < 33 despite a 54 peak-to-trough fall, so k:z gets C; measured on TradingView with owned scripts (2026-12-04).
-        {"pbc", inside_buy, buy_next, Entry::BuyStop, 235, 2, 33, 1, 1, Exit::ScriptOnNextBar, buy_next.close},
-        // C1/C3/C4/L: F loses at most 18 and F+1 loses 2*(292-282) = 20 < 27 despite a 42 peak-to-trough fall, so k:z gets C; measured on TradingView with owned scripts (2026-12-04, 2026-12-05).
-        {"pbxc", inside_sell, sell_next, Entry::SellLimit, 295, 2, 27, 1, 1, Exit::ScriptOnNextBar, sell_next.close},
-        // C1/C2/C4: F loses 22 < 26 and F+1 loses 20 at O then 30 at L from F's close of 227, so the cap gets L; measured on TradingView with owned scripts (2026-12-04).
-        {"pbr", up, gap, Entry::BuyStop, up.high, 2, 26, 1, 1, Exit::CapOnNextBar, gap.low},
+        // A long carried over F's close: F+1's day loss counts from F+1's first-bar open, not from F's close.
+        // The base (the day's first-bar open) is measured on TradingView with owned scripts (2026-12-05); these
+        // bars are a constructed instance of the measured classes. The buy at 238 loses 22 < 40 on F.
+        // Gap alone: from F's close the open is 2*(227-205) = 44 >= 40 down, but from the open the loss is at
+        // most 2*(205-200) = 10 < 40, so no cap and k:z gets C.
+        {"pdg", up, gap_only_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::ScriptOnNextBar, gap_only_next.close},
+        // Walk from the open: the path O 240, H 242, L 210 reaches 2*(240-210) = 60 >= 40 at L (only 34 from
+        // F's close), so the cap closes at L, the first checked path point past it, as in rows pa to pbx.
+        {"pdw", up, open_walk_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::CapOnNextBar, open_walk_next.low},
+        // Previous close only: at L the loss from F's close is 2*(227-205) = 44 >= 40, but from the open it is
+        // at most 2*(215-205) = 20 < 40, so no cap and k:z gets C.
+        {"pdc", up, close_only_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::ScriptOnNextBar, close_only_next.close},
     };
     int failures = run_issue_1253_rows();
     for (const auto& row : rows)
