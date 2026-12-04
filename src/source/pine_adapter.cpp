@@ -19286,14 +19286,30 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
                 [this](const SourceId& key) { return cohort_exposure_for(key); },
                 [this](double basis, double percent) { return quantize_close_units(basis, percent); },
                 order_units);
-        } else if (point && !config_.calc_on_order_fills) {
-            const double partial_units = cancel_any_percent_closes(
-                point->decision.script_bar_open_ms, normalized_qty);
-            if (finite_positive(partial_units)) {
-                const double transaction = normalized_qty - partial_units;
-                if (finite_positive(transaction))
-                    request.intent = native_order::Transact{is_long ? transaction : -transaction};
+        } else if (point) {
+            // A smaller ANY market order always fills its own units. The earlier
+            // named partial close trades as well only while the two together
+            // stay below the position; otherwise it does not trade. The same
+            // holds whether or not a fill triggers another calculation.
+            double named_units = 0.0;
+            for (const auto& item : trade_scratch_run_->entry_calls.percent_closes) {
+                const auto found = placement_.find(item.first);
+                if (found == placement_.end()
+                    || found->second.family != PineOrderFamily::Close
+                    || found->second.placement_script_open_ms != point->decision.script_bar_open_ms
+                    || !std::isfinite(found->second.qty_percent)
+                    || found->second.qty_percent >= 100.0 - 1e-9) {
+                    continue;
+                }
+                const SourceId& from_entry = found->second.from_entry.empty()
+                    ? found->second.source_id : found->second.from_entry;
+                const double share = quantize_close_units(
+                    cohort_exposure_for(from_entry), found->second.qty_percent);
+                if (finite_positive(share)) named_units += share;
             }
+            if (finite_positive(named_units) && !(order_units + named_units < std::abs(current)))
+                cancel_any_percent_closes(point->decision.script_bar_open_ms,
+                                          std::numeric_limits<double>::infinity());
         }
     }
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), true, id);
