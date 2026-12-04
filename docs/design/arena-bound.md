@@ -348,7 +348,7 @@ indexPeak(k) = 24 * slots(k)                       # k > 32
 | Consumed partial-cycle index | indexPeak(Q) | `include/pineforge/detail/id_pair_store.hpp:642` |
 | Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `include/pineforge/detail/id_pair_ordered_fold.hpp:161`, `:165`, `:172`, size assertion for `Leaf`, `Branch` and `Snapshot` at `:183` |
 | Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8669`, size assertion for `Row` at `:8670`, 64-row tail bound `kTailRows` at `:8675` |
-| Frozen external openings | **0 in this certified profile** | Stock source builds owned `BindOpenings` vectors at `src/source/pine_adapter.cpp:8176`, `:8183`, `:11250-11263`; generic external owners are excluded below |
+| Frozen external openings | **0 in this certified profile** | Stock source builds owned `BindOpenings` vectors at `src/source/pine_adapter.cpp:8176`, `:8183`, `:11362-11375`; generic external owners are excluded below |
 
 The AVL node is seven uint64 words = 56 bytes, then its value and exact key
 bytes. CohortFacts::Record is handle, cycle, origin_count, origin_digest and
@@ -381,7 +381,7 @@ root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
 row per affected lot: `src/engine_execution.cpp:1241`. Bracket definitions
 have limit, stop and trailing families; each child is submitted by
-`submit_per_entry_child` at `src/source/pine_adapter.cpp:27840`. A closed-trade count cannot bound
+`submit_per_entry_child` at `src/source/pine_adapter.cpp:28003`. A closed-trade count cannot bound
 unfilled placement history or the replacement-root history.
 
 The ordered fold retains distinct-ever keys, including erased keys.
