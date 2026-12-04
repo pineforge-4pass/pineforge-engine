@@ -812,6 +812,17 @@ double source_order_bar_close(double print, double mark, double tick) noexcept {
     return std::floor(quotient + 0.5 + slack) * tick;
 }
 
+// A resting LIMIT entry's level on the tick in the order's own direction: a
+// buy limit down, a sell limit up. A level already on the tick comes back
+// bit for bit, so only a level between two ticks moves. It is the tick the
+// fill check (source_trigger_threshold) and the touch fill (directional_tick)
+// already use, so the size, the fill check and the fill price read one limit.
+double source_entry_limit_on_tick(double level, double tick, bool is_long) {
+    if (!finite_positive(level) || !finite_positive(tick)) return level;
+    if (source_bar_fill_tick(level, tick) == level) return level;
+    return directional_tick(level, tick, !is_long);
+}
+
 // Whether a LIMIT entry's level is at or through the order bar's close on the
 // tick: a buy limit at or above it, a sell limit at or below it. Such an
 // order is marketable when its call places it and is sized like a market
@@ -830,12 +841,15 @@ bool source_limit_marketable(bool is_long, double limit, double close) noexcept 
 // The fill price is not read: a resting order keeps this quantity at its
 // limit on a touch and at an open better than its limit alike. The fill and
 // the fill-quantity query both ask here, so the two cannot differ.
+// A resting limit between two ticks is sized on the tick in its own
+// direction, a buy limit down and a sell limit up (`tick` is the symbol's):
+// measured on TradingView with owned scripts (2026-12-05).
 template <typename UnitsAt>
-double source_placed_limit_units(const PineSizingSnapshot& sizing, double limit, bool is_long,
-                                 UnitsAt&& units_at) {
+double source_placed_limit_units(const PineSizingSnapshot& sizing, double limit, double tick,
+                                 bool is_long, UnitsAt&& units_at) {
     if (source_limit_marketable(is_long, limit, sizing.mark)) return sizing.frozen_units;
     PineSizingSnapshot placed = sizing;
-    placed.price = limit;
+    placed.price = source_entry_limit_on_tick(limit, tick, is_long);
     return units_at(placed);
 }
 
@@ -10909,7 +10923,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         const bool marketable = source_limit_marketable(is_long, limit_price,
                                                         snapshot.sizing.mark);
         PineSizingSnapshot at_call = snapshot.sizing;
-        at_call.price = marketable ? signal : limit_price;
+        // A resting limit between two ticks is sized on the tick in its own
+        // direction, a buy limit down and a sell limit up:
+        // measured on TradingView with owned scripts (2026-12-05).
+        at_call.price = marketable ? signal
+            : source_entry_limit_on_tick(limit_price, staged_.syminfo.mintick, is_long);
         const double placed_units = default_sizing_units(at_call);
         if (marketable && finite_positive(placed_units))
             snapshot.sizing.frozen_units = placed_units;
@@ -20047,7 +20065,8 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             && finite_positive(source.exit_levels.limit)
             && !finite_positive(source.exit_levels.stop)) {
             const double placed_units = source_placed_limit_units(
-                source.sizing, source.exit_levels.limit, source.is_long,
+                source.sizing, source.exit_levels.limit, staged_.syminfo.mintick,
+                source.is_long,
                 [this](const PineSizingSnapshot& placed) {
                     return default_sizing_units(placed);
                 });
@@ -32511,7 +32530,8 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
         && !finite_positive(snapshot.exit_levels.stop)) {
         const auto* owner = owner_;
         const double placed_units = source_placed_limit_units(
-            snapshot.sizing, snapshot.exit_levels.limit, snapshot.is_long,
+            snapshot.sizing, snapshot.exit_levels.limit, owner->staged_.syminfo.mintick,
+            snapshot.is_long,
             [owner](const PineSizingSnapshot& placed) {
                 return owner->default_sizing_units(placed);
             });
