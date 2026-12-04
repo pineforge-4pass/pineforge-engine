@@ -3149,6 +3149,11 @@
 //   0x5432d4eafd5d081aull -> 0xf78047d4ca0b9569ull
 //   0xba3909018a94fe9aull -> 0xaeb3c8bb38c92e21ull
 //   0x5432d4eafd5d081aull -> 0xf78047d4ca0b9569ull
+// expectation corrected (#1248: market cascade depth of a working placement and market fill depth of the execution
+// adapter, each folded into the broker-state hash only when non-zero; 2 rows, in 1 scenario without the magnifier):
+// Random40 keeps its trades, final hash and counts. Harvested on 3ce2df70:
+//   Random40/0/0: boundary 0xd485b81375cd20a9ull -> 0x22be893a0f1a4823ull
+//   Random40/0/1: boundary 0xd485b81375cd20a9ull -> 0x22be893a0f1a4823ull; rows 0x556ded2e861a9c1dull -> 0x578b21d31b4e557bull
 constexpr Pinned kPinned[] = {
     {"Quiet", 0, 1, 0x6486974c8aa22a4dull, 0x75fef146c22067f9ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 40, 0},
     {"Quiet", 0, 0, 0x6486974c8aa22a4dull, 0x14650fb0739d0383ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 0, 0},
@@ -3390,8 +3395,8 @@ constexpr Pinned kPinned[] = {
     {"Random39", 0, 0, 0x6c549d523776d365ull, 0x14650fb0739d0383ull, 0xc193386eb35a8e65ull, 0xdd0bbbec6bd7758full, 44, 0, 19},
     {"Random39", 1, 1, 0x9ea0cce2dba85c05ull, 0x518228cee780597full, 0xeea051f0749b0428ull, 0xfe62f4616d9ffc7cull, 44, 44, 19},
     {"Random39", 1, 0, 0x9ea0cce2dba85c05ull, 0x14650fb0739d0383ull, 0xeea051f0749b0428ull, 0xfe62f4616d9ffc7cull, 44, 0, 19},
-    {"Random40", 0, 1, 0xd485b81375cd20a9ull, 0x556ded2e861a9c1dull, 0x4e6e4b20553deff4ull, 0x5e7027c0f8731ac9ull, 78, 53, 18},
-    {"Random40", 0, 0, 0xd485b81375cd20a9ull, 0x14650fb0739d0383ull, 0x4e6e4b20553deff4ull, 0x5e7027c0f8731ac9ull, 78, 0, 18},
+    {"Random40", 0, 1, 0x22be893a0f1a4823ull, 0x578b21d31b4e557bull, 0x4e6e4b20553deff4ull, 0x5e7027c0f8731ac9ull, 78, 53, 18},
+    {"Random40", 0, 0, 0x22be893a0f1a4823ull, 0x14650fb0739d0383ull, 0x4e6e4b20553deff4ull, 0x5e7027c0f8731ac9ull, 78, 0, 18},
     {"Random40", 1, 1, 0x13a32edfa479ad69ull, 0x01549a912890aa8full, 0x0c92b306884a6d08ull, 0xe5c78d5f5265d4d4ull, 79, 53, 19},
     {"Random40", 1, 0, 0x13a32edfa479ad69ull, 0x14650fb0739d0383ull, 0x0c92b306884a6d08ull, 0xe5c78d5f5265d4d4ull, 79, 0, 19},
     {"Random41", 0, 1, 0x26258c0b3f70bd17ull, 0x1eaf22fc5713e825ull, 0x9520c91295193892ull, 0x4dbb505bf10261f5ull, 49, 40, 5},
