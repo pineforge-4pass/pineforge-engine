@@ -48820,13 +48820,10 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
+   "symbol": "request_timeframe_args",
    "scope": [
     "namespace pineforge #1",
-    "namespace #2",
-    "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
-    "try #1",
-    "for ( const auto & state : states ) #1"
+    "namespace #2"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -48838,12 +48835,10 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #2",
-    "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
-    "try #1",
-    "for ( const auto & state : states ) #1"
+    "std :: string request_timeframe_args ( const std :: string & input , const std :: string & requested , int site , std :: optional < std :: int64_t > missing = std :: nullopt ) #1"
    ],
-   "cls": "append",
-   "spelling": "args + = . . .",
+   "cls": "decl",
+   "spelling": "std :: string",
    "ordinal": 1
   },
   {
@@ -48852,27 +48847,11 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #2",
-    "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
-    "try #1",
-    "for ( const auto & state : states ) #1"
+    "std :: string request_timeframe_args ( const std :: string & input , const std :: string & requested , int site , std :: optional < std :: int64_t > missing = std :: nullopt ) #1"
    ],
    "cls": "append",
    "spelling": "args + = . . .",
-   "ordinal": 2
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #2",
-    "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
-    "try #1",
-    "for ( const auto & state : states ) #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 3
+   "ordinal": 1
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
@@ -48880,9 +48859,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #2",
-    "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
-    "try #1",
-    "for ( const auto & state : states ) #1"
+    "std :: string request_timeframe_args ( const std :: string & input , const std :: string & requested , int site , std :: optional < std :: int64_t > missing = std :: nullopt ) #1"
    ],
    "cls": "temp",
    "spelling": "std :: to_string ( . . . )",
@@ -48894,13 +48871,35 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #2",
-    "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
-    "try #1",
-    "for ( const auto & state : states ) #1"
+    "std :: string request_timeframe_args ( const std :: string & input , const std :: string & requested , int site , std :: optional < std :: int64_t > missing = std :: nullopt ) #1"
    ],
-   "cls": "grow",
-   "spelling": "args . push_back ( . . . )",
-   "ordinal": 1
+   "cls": "append",
+   "spelling": "args + = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #2",
+    "std :: string request_timeframe_args ( const std :: string & input , const std :: string & requested , int site , std :: optional < std :: int64_t > missing = std :: nullopt ) #1"
+   ],
+   "cls": "append",
+   "spelling": "args + = . . .",
+   "ordinal": 3
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #2",
+    "std :: string request_timeframe_args ( const std :: string & input , const std :: string & requested , int site , std :: optional < std :: int64_t > missing = std :: nullopt ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 2
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
