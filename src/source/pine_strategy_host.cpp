@@ -3024,6 +3024,10 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             return false;
         }
         if (otc_daily_pins && (state.tf == "D" || state.tf == "1D")) return false;
+        // The native subscription has no chart range cut. Keep the site on
+        // this host when its first input belongs to an absent requested bar.
+        if (security_input_precedes_range_start(state, security_first_chart_bar_ms_))
+            return false;
         // TradingView's N-day bars restart every year and count the symbol's
         // trading dates (make_multi_day_period_source); the kernel's are a
         // fixed grid of calendar days.
