@@ -428,29 +428,29 @@ static double synthetic_low(int b) {
     static const double kWithinBlock[4] = {0.0, 6.0, 0.0, 9.0};
     return 200.0 + (b / 4) * 10.0 + kWithinBlock[b % 4];
 }
-// Odd-bar signals: qty = 1 + 100 * extremum, na -> 7. After chart warmup,
-// each result uses the newest five present values; a missing bar does not
-// reset the window.
+// Odd-bar signals: qty = 1 + 100 * extremum, na -> 7. Walked by hand from the
+// C4a rule (last `length` present values): after chart warmup, each result
+// uses the newest five present values; a missing bar does not reset the window.
 static const int kSyntheticV[20] = {
     7, 7,            // Bars 1 and 3: chart warmup.
-    20601, 20901,    // Bars 5 and 7: the last five present values.
-    20901, 21901,    // Bars 9 and 11: the last five present values.
-    21901, 22901,    // Bars 13 and 15: the last five present values.
-    22901, 23901,    // Bars 17 and 19: the last five present values.
-    23901, 24901,    // Bars 21 and 23: the last five present values.
-    24901, 25901,    // Bars 25 and 27: the last five present values.
-    25901, 26901,    // Bars 29 and 31: the last five present values.
-    26901, 27901,    // Bars 33 and 35: the last five present values.
-    27901, 28901};   // Bars 37 and 39: the last five present values.
+    20001, 20001,    // Bars 5 and 7: {206,200,209,216}, then {200,209,216,210,219}.
+    20901, 21001,    // Bars 9 and 11: the last five present values.
+    21901, 22001,    // Bars 13 and 15: the last five present values.
+    22901, 23001,    // Bars 17 and 19: the last five present values.
+    23901, 24001,    // Bars 21 and 23: the last five present values.
+    24901, 25001,    // Bars 25 and 27: the last five present values.
+    25901, 26001,    // Bars 29 and 31: the last five present values.
+    26901, 27001,    // Bars 33 and 35: the last five present values.
+    27901, 28001};   // Bars 37 and 39: the last five present values.
 static const int kSyntheticH[20] = {
-    7, 7, 21601, 22001, 22601, 23001, 23601, 24001, 24601, 25001,
-    25601, 26001, 26601, 27001, 27601, 28001, 28601, 29001, 29601, 30001};
+    7, 7, 21601, 21901, 22601, 22901, 23601, 23901, 24601, 24901,
+    25601, 25901, 26601, 26901, 27601, 27901, 28601, 28901, 29601, 29901};
 static const int kSyntheticGapV[11] = {
-    7, 20601, 20901, 21901, 22901, 23901,
-    24901, 25901, 26901, 27901, 28601};
+    7, 20001, 20001, 21001, 22001, 23001,
+    24001, 25001, 26001, 27001, 28001};
 static const int kSyntheticGapH[11] = {
-    7, 21001, 22001, 23001, 24001, 25001,
-    26001, 27001, 28001, 29001, 30001};
+    7, 20901, 21901, 22901, 23901, 24901,
+    25901, 26901, 27901, 28901, 29901};
 
 static bool matches_qty(double v, int qty) {
     if (qty == 7) return is_na(v);
@@ -496,8 +496,8 @@ static void test_everybar_extremes_skip_na() {
                 CHECK(matches_qty(v, kSyntheticV[(b - 1) / 2]));
                 CHECK(matches_qty(h, kSyntheticH[(b - 1) / 2]));
             }
-            if (b == 9) { CHECK(near(v, 209.0)); CHECK(near(h, 226.0)); }   // {209,216,220,219,226}
-            if (b == 11) { CHECK(near(v, 219.0)); CHECK(near(h, 229.0)); }  // {220,219,226,230,229}
+            if (b == 9) { CHECK(near(v, 209.0)); CHECK(near(h, 226.0)); }   // {209,216,210,219,226}
+            if (b == 11) { CHECK(near(v, 210.0)); CHECK(near(h, 229.0)); }  // {210,219,226,220,229}
         }
         CHECK(entry == 20);
     }
@@ -534,7 +534,7 @@ static void test_cadence13_minimum_of_present_calls() {
     }
 }
 
-// Engine behavior row walked from C3a/C4a: each site starts empty, and
+// Row walked by hand from the C3a / C4a rules (last `length` present values): each site starts empty, and
 // leading na calls take no slots. Present inputs begin on calls 1, 2, 5, 2
 // and 4 respectively.
 static double synthetic_na_first_source(int s, int i) {
@@ -579,7 +579,7 @@ static void test_lowest_skips_leading_na() {
                 CHECK(!is_na(k));
             }
             if (s == 0) {
-                // Engine behavior row walked from C3a/C4a. Call i is on
+                // Row walked by hand from the C3a / C4a rules (last `length` present values). Call i is on
                 // chart bar 5+13*i; use the chart bar of the kept low.
                 if (i == 1) CHECK(near(k, 0.0));      // Only 420, on bar 18.
                 if (i == 2) CHECK(near(k, -13.0));    // 420: 18 - 31.
@@ -589,7 +589,7 @@ static void test_lowest_skips_leading_na() {
             }
         }
     }
-    // Engine behavior row walked from C3a/C4a: the leading na at bar 5
+    // Row walked by hand from the C3a / C4a rules (last `length` present values): the leading na at bar 5
     // leaves no slot; the next calls leave {420}, then {420, 440}.
     {
         ta::Lowest lo(10, ta::ExtremeWindow::CallWindow);
@@ -599,7 +599,7 @@ static void test_lowest_skips_leading_na() {
     }
 }
 
-// Engine behavior row walked from C3a/C4a: leading na executions take no
+// Row walked by hand from the C3a / C4a rules (last `length` present values): leading na executions take no
 // slots. The low moves from 6 to 4 to 3, then to 1 and -8. The high starts
 // at 8 and reaches 20 at bar 195.
 // At bar 240 the highs {8, 5, 2, 20, 6, 7, 2} still fit the window.

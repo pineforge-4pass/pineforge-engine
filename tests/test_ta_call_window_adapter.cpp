@@ -392,19 +392,21 @@ double synthetic_low(int b) {
     return 200.0 + (b / 4) * 10.0 + within[b % 4];
 }
 
+// Walked by hand from the C4a rule (last `length` present values) on the
+// tape below, after chart warmup: bar 4 holds {206,200,209} (low 200, high 209).
 void periodic_na(Row& r, bool chart) {
     const int lows[] = {
-        7, 7, 20601, 20901, 20901, 21901, 21901, 22901, 22901, 23901,
-        23901, 24901, 24901, 25901, 25901, 26901, 26901, 27901, 27901, 28901};
+        7, 7, 20001, 20001, 20901, 21001, 21901, 22001, 22901, 23001,
+        23901, 24001, 24901, 25001, 25901, 26001, 26901, 27001, 27901, 28001};
     const int highs[] = {
-        7, 7, 21601, 22001, 22601, 23001, 23601, 24001, 24601, 25001,
-        25601, 26001, 26601, 27001, 27601, 28001, 28601, 29001, 29601, 30001};
+        7, 7, 21601, 21901, 22601, 22901, 23601, 23901, 24601, 24901,
+        25601, 25901, 26601, 26901, 27601, 27901, 28601, 28901, 29601, 29901};
     const int gap_lows[] = {
-        7, 20601, 20901, 21901, 22901, 23901,
-        24901, 25901, 26901, 27901, 28601};
+        7, 20001, 20001, 21001, 22001, 23001,
+        24001, 25001, 26001, 27001, 28001};
     const int gap_highs[] = {
-        7, 21001, 22001, 23001, 24001, 25001,
-        26001, 27001, 28001, 29001, 30001};
+        7, 20901, 21901, 22901, 23901, 24901,
+        25901, 26901, 27901, 28901, 29901};
     const auto qty = [](int q) { return q == 7 ? na<double>() : (q - 1) / 100.0; };
     PineFixedLowest low(5);
     PineFixedHighest high(5);
@@ -476,7 +478,7 @@ void leading_na(Row& r, int s, const double (&expected)[13], double tolerance) {
 }
 
 void missing_rows(Results& results) {
-    // Engine behavior rows walked from C3a/C4a: leading na executions do not
+    // Rows walked by hand from the C3a / C4a rules (last `length` present values): leading na executions do not
     // take slots, while chart warmup still follows the call site's bar.
     // E4 tests/test_ta_extremes_ring.cpp:534
     results.run("periodic na without chart", [](Row& r) { periodic_na(r, false); });
@@ -507,7 +509,7 @@ void missing_rows(Results& results) {
             if (i >= 1) r.expect(b, v < 0.0, true);
         }
     });
-    // Engine behavior row walked from C3a/C4a; leading na calls take no
+    // Row walked by hand from the C3a / C4a rules (last `length` present values); leading na calls take no
     // slots and the first present value answers after chart warmup.
     // E4 tests/test_ta_extremes_ring.cpp:612
     results.run("one leading na", [](Row& r) {
