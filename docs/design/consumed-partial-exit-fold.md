@@ -70,7 +70,7 @@ Terminal input updates also call `capture_script_continuation_hash`
 does not call the broker hash; explicit broker/stream hash queries still do.
 Each broker hash reaches `hash_host_extension`
 (`src/engine_state_hash.cpp:165`); the adapter's `hash_state`
-(`src/source/pine_state_hash.cpp:370`) calls exactly one `fold_sorted`
+(`src/source/pine_state_hash.cpp:402`) calls exactly one `fold_sorted`
 (`src/source/pine_state_hash.cpp:704`). A full-table lazy rebuild per dirty
 bar is therefore unsuitable.
 
