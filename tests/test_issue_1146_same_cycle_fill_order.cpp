@@ -1096,21 +1096,27 @@ int main() {
                    {"btf-turn", "btf-reopen", false, 1.0}}};
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // One short lot is closed by its id, a short reopen and then a long turn are called on the same bar, and a
+        // relative exit waits on the turn. At that close the buys fill before the sell: the close takes the held
+        // lot, the turn opens two units, the reopen closes one of them and the exit closes the other;
+        // measured on TradingView with owned scripts (2026-12-05)
         []() {
             Row r{"boundary_pending_relative_exit", "bpx", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
                   {{"bpx-base", "__close__bpx-base", false, 1.0},
-                   {"bpx-reopen", "bpx-turn", false, 1.0}}};
+                   {"bpx-turn", "bpx-reopen", true, 1.0},
+                   {"bpx-turn", "bpx-px", true, 1.0}}};
             r.with_pending_rel_exit_on_turn = true;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // The same calls with the exit given its own quantity of 1: the exit never fills, so one unit of the turn
+        // stays open after the reopen closed the other; measured on TradingView with owned scripts (2026-12-05)
         []() {
             Row r{"boundary_pending_relative_exit_unanchored", "bpxu", RowKind::MarketPair, 3,
-                  CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
+                  CommissionType::CASH_PER_ORDER, false, true, false, 1.0, 1U,
                   {{"bpxu-base", "__close__bpxu-base", false, 1.0},
-                   {"bpxu-reopen", "bpxu-turn", false, 1.0}}};
+                   {"bpxu-turn", "bpxu-reopen", true, 1.0},
+                   {"bpxu-turn", "__close__", true, 1.0}}};
             r.with_pending_rel_exit_on_turn = true;
             r.pending_rel_exit_qty = 1.0;
             return r;
