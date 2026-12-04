@@ -50,6 +50,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -384,12 +385,17 @@ public:
 
 // Session-shaped bars every `step_ms` from `begin` to `end`: `open_at` says
 // whether a local instant trades (wday 0 = Sunday, hour/minute local).
+// utc_offset_minutes, when given, replaces the whole-hour offset (Asia/Kolkata is +05:30).
 template <typename OpenAt>
 static std::vector<Bar> session_bars(int64_t begin, int64_t end, int64_t step_ms,
-                                     int utc_offset_hours, OpenAt open_at) {
+                                     int utc_offset_hours, OpenAt open_at,
+                                     std::optional<int> utc_offset_minutes = std::nullopt) {
     std::vector<Bar> bars;
+    const int64_t offset_ms = utc_offset_minutes
+        ? static_cast<int64_t>(*utc_offset_minutes) * 60'000
+        : static_cast<int64_t>(utc_offset_hours) * 3'600'000;
     for (int64_t t = begin; t < end; t += step_ms) {
-        const int64_t local = t + static_cast<int64_t>(utc_offset_hours) * 3'600'000;
+        const int64_t local = t + offset_ms;
         const int64_t day = local / 86'400'000;
         const int wday = static_cast<int>((day + 4) % 7);
         const int minute_of_day = static_cast<int>((local % 86'400'000) / 60'000);
@@ -525,11 +531,11 @@ static void test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date()
 static void test_default_cut_nse_holiday_monday_keeps_the_week() {
     int before = failures;
     const auto chart = session_bars(utc_ms(2025, 4, 1, 3, 45), utc_ms(2025, 4, 25, 10, 0),
-                                    900'000, 5, nse_open);
+                                    900'000, 5, nse_open, 330);
     {
         // The 1m feed also begins on Tuesday: nothing traded on the holiday.
         const auto aux = session_bars(utc_ms(2025, 4, 1, 3, 45), utc_ms(2025, 4, 25, 10, 0),
-                                      60'000, 5, nse_open);
+                                      60'000, 5, nse_open, 330);
         SplitGateHarness h("W", "D", "60");
         run_split(h, chart, aux, "15", "Asia/Kolkata", "0915-1530", "index");
         CHECK(!h.completed[0].empty(), "W completed (holiday Monday)");
