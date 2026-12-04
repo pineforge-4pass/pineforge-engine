@@ -230,7 +230,9 @@ int main() {
     const Bar up_next{227, 232, 209, 224, 1, rollover};
     const Bar down_next{273, 291, 268, 276, 1, rollover};
     const Bar inside_buy{214, 244, 208, 221, 1, rollover - minute};
+    const Bar inside_sell{286, 304, 278, 282, 1, rollover - minute};
     const Bar buy_next{230, 235, 208, 222, 1, rollover};
+    const Bar sell_next{275, 292, 271, 285, 1, rollover};
     const Bar gap{217, 230, 212, 224, 1, rollover};
     const Row rows[] = {
         // C1/C2: After the buy at H only C loses cash, 2*(238-227) > 17; measured on TradingView with owned scripts (2026-12-04).
@@ -247,8 +249,12 @@ int main() {
         {"paxv", down, down_next, Entry::SellStop, down.low, 3.75, 36, 4, 0.25, Exit::CapOnFillBar, down.close},
         // C1/C2: The buy at 235 on L-H gains at H and first breaches at C, 2*(235-221) > 17; measured on TradingView with owned scripts (2026-12-04).
         {"pb", inside_buy, buy_next, Entry::BuyStop, 235, 2, 17, 1, 1, Exit::CapOnFillBar, inside_buy.close},
+        // C1/C2/L: The sale at 295 on L-H first breaches at that leg's H, 2*(304-295) > 13; measured on TradingView with owned scripts (2026-12-04, 2026-12-05).
+        {"pbx", inside_sell, sell_next, Entry::SellLimit, 295, 2, 13, 1, 1, Exit::CapOnFillBar, inside_sell.high},
         // C1/C3/C4: F loses at most 28 and F+1 loses 2*(221-208) = 26 < 33 despite a 54 peak-to-trough fall, so k:z gets C; measured on TradingView with owned scripts (2026-12-04).
         {"pbc", inside_buy, buy_next, Entry::BuyStop, 235, 2, 33, 1, 1, Exit::ScriptOnNextBar, buy_next.close},
+        // C1/C3/C4/L: F loses at most 18 and F+1 loses 2*(292-282) = 20 < 27 despite a 42 peak-to-trough fall, so k:z gets C; measured on TradingView with owned scripts (2026-12-04, 2026-12-05).
+        {"pbxc", inside_sell, sell_next, Entry::SellLimit, 295, 2, 27, 1, 1, Exit::ScriptOnNextBar, sell_next.close},
         // C1/C2/C4: F loses 22 < 26 and F+1 loses 20 at O then 30 at L from F's close of 227, so the cap gets L; measured on TradingView with owned scripts (2026-12-04).
         {"pbr", up, gap, Entry::BuyStop, up.high, 2, 26, 1, 1, Exit::CapOnNextBar, gap.low},
     };

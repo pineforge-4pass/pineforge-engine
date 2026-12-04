@@ -18772,7 +18772,28 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             ? owner_tick_fill(forced)
             : source_bar_fill_tick(forced, staged_.syminfo.mintick);
     };
-    const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open;
+    // A later distribution quote crosses a resting entry inside the bar.
+    // TradingView books the entry level on that leg; a sub-bar open can gap.
+    const bool has_stop_level = std::isfinite(source.exit_levels.stop);
+    const double entry_level = has_stop_level ? source.exit_levels.stop : source.exit_levels.limit;
+    // With the bar magnifier on a finer feed, a limit entry whose crossing
+    // sample is a sub-bar's own open already past the limit keeps that open,
+    // as before: TradingView books the open on some runs and the limit on
+    // others there (not measured). Synthesized and point-only samples are
+    // path crosses and book the limit; a stop books its level either way.
+    const auto* sample_feed = host_state.spec ? host_state.spec->intrabar.lower() : nullptr;
+    const bool limit_opened_past = bar_magnifier_ && !has_stop_level && sample_feed
+        && sample_feed->sample_eligibility != IntrabarPath::SampleEligibility::DistributionSamples
+        && (facts.is_buy ? facts.raw_price < entry_level : facts.raw_price > entry_level);
+    const bool sampled_entry_cross = facts.cursor.point.distribution_point > 0
+        && source.family == PineOrderFamily::Entry && facts.trigger_level
+        && facts.price_kind != native_order::NativeCandidatePriceKind::CurrentQuote
+        && (has_stop_level != std::isfinite(source.exit_levels.limit))
+        && !limit_opened_past
+        && policy_script_bar_valid_
+        && policy_script_bar_.low < entry_level && entry_level < policy_script_bar_.high;
+    const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open
+        || sampled_entry_cross;
     const bool source_gap_point = !non_open
         || facts.cursor.point.provenance == NativePriceProvenance::ObservedPrint;
     const auto source_stop_fill = [&]() {
