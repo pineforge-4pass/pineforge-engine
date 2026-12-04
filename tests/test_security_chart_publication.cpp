@@ -324,7 +324,8 @@ void controls() {
     row("seventh-true", error, same(sites[1].chart_close, final)
         && same(closes(sites[1]), {3, 5}) && same(sites[1].commits, {3})
         && sites[1].publications.empty());
-    // the value R2 gives; measured on TradingView with owned scripts (2026-12-04)
+    // the value R2 gives; site 2 (six arguments) measured on TradingView with owned
+    // scripts (2026-12-04); site 3 (seventh argument false) follows the same rule, not measured
     row("six-and-seventh-false", error, same(sites[2].chart_close, final)
         && same(sites[3].chart_close, final) && same(closes(sites[2]), {3, 5})
         && same(closes(sites[3]), {3, 5}) && sites[2].publications.empty()
