@@ -18266,6 +18266,12 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     }
     require_cohort_ticket(&id);
     reroute_fixed_entries_before_request();
+    struct DeferredClose {
+        native_order::Request request;
+        PlacementSnapshot snapshot;
+        SourceId replacement_key;
+    };
+    std::vector<DeferredClose> deferred_closes;
     // Under process_orders_on_close with pyramiding=0, flush a queued POOC
     // close whose closed entry's exit was cancelled ahead of a following
     // opposite explicit-qty market strategy.order so both execute in script
@@ -18495,7 +18501,52 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
                                           broker_open_epoch_ + 1U});
         return;
     }
+    // Under close_entries_rule = "ANY", an opposite strategy.order() consumes its own net units before a close of the still-open named lots.
+    if (config_.close_entries_rule_any
+        && std::holds_alternative<native_order::Market>(request.trigger)) {
+        const double position = detail::run_position(require_host()).signed_units;
+        const auto point = detail::callback_point(require_host());
+        if (position != 0.0 && ((position > 0.0) != is_long) && point) {
+            const auto handles = live_handles_;
+            auto& consumer = detail::run_consumer(require_host());
+            for (const auto& handle : handles) {
+                const auto found = placement_.find(handle.incarnation);
+                if (found == placement_.end()) continue;
+                const auto& close = found->second;
+                if (close.family != PineOrderFamily::Close || close.immediately
+                    || close.placement_cycle != current_position_cycle_
+                    || close.placement_script_open_ms
+                        != point->decision.script_bar_open_ms) {
+                    continue;
+                }
+                const auto* live = consumer.request_core().find_live(handle);
+                if (!live) continue;
+                DeferredClose deferred{live->request(), close, {}};
+                if (close.close_callsite_token != 0) {
+                    deferred.replacement_key = close.source_id + "#close#"
+                        + std::to_string(close.close_callsite_token);
+                }
+                const auto cancelled = require_host().cancel(handle);
+                if (cancelled.status != native_order::CancelStatus::Cancelled) continue;
+                retire(handle);
+                deferred_closes.push_back(std::move(deferred));
+            }
+        }
+    }
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), true, id);
+    for (auto& deferred : deferred_closes) {
+        // A close the kernel does not take back is kept the way close() keeps
+        // its own refused close: the source row stays observable, never a
+        // second executable request.
+        const PlacementSnapshot deferred_row = deferred.snapshot;
+        const auto resubmitted = submit_or_replace(std::move(deferred.request),
+                                                   std::move(deferred.snapshot), false,
+                                                   deferred.replacement_key);
+        if (!resubmitted) {
+            pending_write(source_shadow_pending_).push_back(
+                {deferred_row, "__close__" + deferred_row.source_id});
+        }
+    }
     if (!accepted) return;
     const auto entry = placement_.find(accepted->incarnation);
     if (entry == placement_.end()) return;
