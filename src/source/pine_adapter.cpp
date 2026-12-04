@@ -31075,19 +31075,23 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && ((market_after_close && !contract_entry && contract_deficit) || !non_unit_long
                     || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
             // A stop that turns the position inside the bar keeps the check at
-            // its fill, judged on the funds before the turn's own ticket: the
-            // marked equity at the fill with that ticket given back, which is
-            // what its admission was judged on (validate_precommit). A shortfall
-            // that lies inside the ticket is no call; a larger one is called there.
-            // A turn that paid no ticket is judged on the equity read already.
+            // its fill. It is judged on the marked equity at the fill with the
+            // closed side's share of the turn's ticket given back: the new side
+            // pays its own opening commission, not the exit commission of the
+            // side it closes (TradingView class measured 2026-12-05). The share
+            // follows the engine's split of one ticket by units
+            // (quote_execution_commissions). A turn that paid no ticket is
+            // judged on the equity read already.
             std::optional<double> turn_funds;
             if (stop_turn && !chart_open_fill && finite_positive(event.current_ticket)) {
                 const auto fill_money = source_margin_money(
                     event.resolved_price, context.sub_bar_open_ms);
-                const double before_ticket = strategy_equity_at(fill_money.mark, std::nullopt)
-                    + event.current_ticket;
-                if (fill_money.valid && std::isfinite(before_ticket))
-                    turn_funds = before_ticket;
+                const double turned = event.closed_units + std::abs(event.opened_units);
+                const double closing_share = event.current_ticket * event.closed_units / turned;
+                const double before_exit_fee = strategy_equity_at(fill_money.mark, std::nullopt)
+                    + closing_share;
+                if (fill_money.valid && std::isfinite(before_exit_fee))
+                    turn_funds = before_exit_fee;
             }
             if (opening_check_due && !short_preempted_by_priced_exit
                 && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
