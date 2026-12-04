@@ -318,13 +318,14 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         && !aux_security_bars_.empty()
         && (script_tf_seconds_ < kSecPerDay
             || calling_bar->timestamp < aux_security_bars_.front().timestamp);
+    const bool five_second_gap = use_chart_for_empty_slice
+        && internal::tf_to_clock_seconds(aux_security_input_tf_) == 5;
     for (std::size_t state_index = 0; state_index < security_eval_states_.size();
          ++state_index) {
         auto& state = security_eval_states_[state_index];
         bool chart_series = uses_native_chart[state_index];
+        bool chart_bucket_input = false;
         if (use_chart_for_empty_slice && !chart_series) {
-            // The same two exclusions as the gate above, and a requested
-            // timeframe of the chart's own fixed length.
             const auto& site = pine_security_state(state.sec_id);
             if (!state.tf.empty() && !site.heikinashi
                 && !site.lower_tf_array_requested) {
@@ -336,9 +337,14 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 }
                 chart_series = requested_seconds == script_tf_seconds_
                     && calendar_period_for(state.tf) == CalendarPeriod::NONE;
+                if (five_second_gap && requested_seconds > script_tf_seconds_ && !site.lookahead_on) {
+                    const auto period = calendar_period_for(state.tf);
+                    chart_bucket_input = period == CalendarPeriod::NONE
+                        || period == CalendarPeriod::DAY;
+                }
             }
         }
-        if (!chart_series
+        if ((!chart_series && !chart_bucket_input)
             || security_input_precedes_range_start(state, calling_bar->timestamp)) {
             continue;
         }
@@ -346,6 +352,18 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         if (pine.no_loaded_bars
             || (state.eval_complete_count > 0
                 && state.current_bar.timestamp == calling_bar->timestamp)) {
+            continue;
+        }
+        if (chart_bucket_input) {
+            // This candle covers the whole slice. Its end is the next input
+            // boundary for a daily bucket, even when the feed starts days later.
+            const auto next = security_next_input_ms_;
+            const auto close = security_calling_close_ms_;
+            security_calling_close_ms_ = aux_security_calling_close_ms();
+            security_next_input_ms_ = security_calling_close_ms_;
+            pine_feed_security_eval_state(state, *calling_bar, true);
+            security_next_input_ms_ = next;
+            security_calling_close_ms_ = close;
             continue;
         }
         state.current_bar = *calling_bar;
