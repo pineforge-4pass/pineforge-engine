@@ -3,6 +3,7 @@
 
 #include "../broker_state_hash_internal.hpp"
 #include "../native_execution_consumer.hpp"
+#include "command_scratch_run.hpp"
 #include "pine_intent_state.hpp"
 
 #include <algorithm>
@@ -467,7 +468,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
                                 settled_bracket_families_, settled_bracket_digest_);
     f.u(placement_.high_water()); f.u(placement_.erased_rows()); f.u(placement_.erased_digest());
     f.u(placement_.size());
-    const auto* comments = dependency_scratch_run_.get();
+    const auto* comments = trade_scratch_run_.get();
     for (const auto& row : placement_) {
         PINEFORGE_TAIL_WORK("hash_placements", 1);
         f.u(row.first); hash_placement(f, row.second, comments);

@@ -2962,8 +2962,8 @@ private:
     // @source-state begin
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
-    // The first slot is reserved for the trade book; the second owns the
-    // pending exit-leg comment book. Each book belongs to this adapter's run.
+    // trade_scratch_run_ owns the holder for pending exit-leg comments; its type is retained only for layout.
+    // dependency_scratch_run_ stays retired and empty.
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
     mutable std::shared_ptr<detail::CommandScratchRun> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;

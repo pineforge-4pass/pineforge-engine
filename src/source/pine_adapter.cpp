@@ -19,6 +19,7 @@
 #include "pine_reissue_binding.hpp"
 #include "pine_run_failure.hpp"
 #include "pine_checked_arith.hpp"
+#include "command_scratch_run.hpp"
 #include "pine_command_scratch_production.hpp"
 #include "../command_scratch_cache.hpp"
 #include "pine_sequence_cache_observer.hpp"
@@ -76,7 +77,6 @@
 #include <new>
 #include <stdexcept>
 #include <string_view>
-#include <tuple>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -124,22 +124,11 @@ void throw_timeframe_refusal(const NativeRunSpec&, NativeRunSpecValidation);
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 bool source_market_entry(const PlacementSnapshot&) noexcept;
 
-struct PineExitComments;
-using PineExitCommentDefinition = std::shared_ptr<const PineExitComments>;
-struct PineExitComments {
-    std::string common;
-    std::optional<std::string> profit, loss, trailing;
-};
-
-// The three definition books each have one row per (exit id, from_entry).
-// A queued placement additionally names its source call and leg. Submission
-// gives individual placements their ordinal and queue sequence; a copy of a
-// placement, including one read back from scratch, carries those same keys.
-enum class ExitCommentOwner { Placement, Relative, PerEntry, IdBound };
-template<class Text>
-using ExitCommentKey = std::tuple<ExitCommentOwner, Text, Text, PineOrderFamily,
-                                  std::uint64_t, std::uint64_t, std::uint64_t>;
-using CommentLookup = ExitCommentKey<std::string_view>;
+using detail::ExitCommentBook;
+using detail::ExitCommentOwner;
+using detail::PineExitCommentDefinition;
+using detail::PineExitComments;
+using CommentLookup = detail::ExitCommentKey<std::string_view>;
 CommentLookup comment_key(ExitCommentOwner owner, const SourceId& id, const SourceId& entry) {
     return {owner, id, entry, PineOrderFamily::Entry, 0, 0, 0};
 }
@@ -147,11 +136,6 @@ CommentLookup comment_key(const PlacementSnapshot& row) {
     return {ExitCommentOwner::Placement, row.source_id, row.from_entry, row.family,
             row.command_sequence, row.command_ordinal, row.command_ordinal ? row.source_sequence : 0};
 }
-struct ExitCommentBook {
-    std::map<ExitCommentKey<std::string>, PineExitCommentDefinition, std::less<>> rows;
-    PineExitCommentDefinition issuing;
-    const PineExitCommentDefinition* next_submission = nullptr;
-};
 
 bool same_exit_comments(const PineExitCommentDefinition& a, const PineExitCommentDefinition& b) {
     return a == b || (a && b && a->common == b->common && a->profit == b->profit
@@ -1316,21 +1300,15 @@ PineExecutionAdapter::PineExecutionAdapter(NativeStrategyHost& host,
 }
 
 namespace detail {
-// The dependency slot owns only this book. Creating it must not open an
-// additional scratch backing or share the admitted exit store's lifetime.
-struct CommandScratchRun {
-    ExitCommentBook exit_comments;
-};
-
 namespace {
 // Share the production attached-arena/disk selection and per-run I/O policy.
-struct CommandScratchPages {
+struct ExitScratchStorage {
     // Fixed geometry, independent of bars, handles and text widths.
     static constexpr std::size_t page_size = 512;
     std::unique_ptr<pineforge::detail::ScratchBacking> backing;
     CommandScratchStore store;
 
-    CommandScratchPages(ScratchKeyOrder order, CacheCapacity capacity)
+    ExitScratchStorage(ScratchKeyOrder order, CacheCapacity capacity)
         : backing(make_command_scratch_backing(page_size, capacity)),
           store{{2, page_size, 1, 1, order,
                  pineforge::detail::ScratchOpenMode::create_empty}, backing.get()} {
@@ -1339,7 +1317,7 @@ struct CommandScratchPages {
 };
 
 struct ExitScratchRun {
-    CommandScratchPages scratch;
+    ExitScratchStorage scratch;
     ExitScratchContext context;
     ExitScratchVersionsProduction versions{scratch.store};
 
@@ -1470,7 +1448,7 @@ void reclaim_exit_comments(ExitCommentBook& book, const PlacementTable& placemen
     rows.swap(kept);
 }
 
-// No book type or owned string crosses into the hash translation unit.
+// The hash borrows these operands from the book for the duration of its fold.
 using CommentFields = std::array<const std::string*, 4>;
 CommentFields comment_fields(const detail::CommandScratchRun* run, CommentLookup key) {
     const auto notes = saved_comments(run, key);
@@ -3047,7 +3025,7 @@ void PineExecutionAdapter::release_run_results() noexcept {
 }
 
 void PineExecutionAdapter::reset_for_run() {
-    dependency_scratch_run_.reset();
+    trade_scratch_run_.reset();
     history_coverage_.clear();
     history_evaluation_ = 0;
     history_observations_digest_ = 1469598103934665603ULL;
@@ -5516,7 +5494,7 @@ bool opening_percent_limit(const PlacementSnapshot& row) noexcept {
 std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_replace(
         native_order::Request request, PlacementSnapshot snapshot, bool opening,
         const SourceId& replacement_key) {
-    const auto notes = submission_comments(dependency_scratch_run_, snapshot);
+    const auto notes = submission_comments(trade_scratch_run_, snapshot);
     // An ordinary entry rests at the bar threshold for its outward tick,
     // whether the requested limit was on that tick or between two ticks.
     if (config_.backtest_fill_limits_assumption > 0) {
@@ -5945,7 +5923,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
             || !std::isnan(snapshot.requested_qty) || !std::isnan(prior.requested_qty)
             || snapshot.source_id != prior.source_id || snapshot.from_entry != prior.from_entry
             || snapshot.comment != prior.comment || snapshot.oca_name != prior.oca_name
-            || !same_exit_comments(notes, placement_comments(dependency_scratch_run_, prior))
+            || !same_exit_comments(notes, placement_comments(trade_scratch_run_, prior))
             || snapshot.oca_type != prior.oca_type
             || !same_double_bits(snapshot.qty_percent, prior.qty_percent)
             || snapshot.bracket_origin != prior.bracket_origin
@@ -6054,7 +6032,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                     if (live != placement_.end()) {
                         // Keep the trail's running best and binding if a call
                         // supplies or withdraws its leg text on a live order.
-                        if ((notes || placement_comments(dependency_scratch_run_, live->second))
+                        if ((notes || placement_comments(trade_scratch_run_, live->second))
                             && live->second.comment != snapshot.comment) {
                             const auto working = host.native_working_request(*existing_handle);
                             if (!working) return std::nullopt;
@@ -6084,7 +6062,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                         live->second.projection_remaining_qty = snapshot.projection_remaining_qty;
                         live->second.qty_percent = snapshot.qty_percent;
                         live->second.comment = snapshot.comment;
-                        save_comments(dependency_scratch_run_, comment_key(live->second), notes);
+                        save_comments(trade_scratch_run_, comment_key(live->second), notes);
                         live->second.sizing = snapshot.sizing;
                     }
                     refresh_pending_view();
@@ -6299,7 +6277,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
     // accepted request's family and its place in the source command order.
     const PineOrderFamily accepted_family = snapshot.family;
     const std::uint64_t accepted_command_sequence = snapshot.command_sequence;
-    save_comments(dependency_scratch_run_, comment_key(snapshot), notes);
+    save_comments(trade_scratch_run_, comment_key(snapshot), notes);
     remember(*accepted, std::move(snapshot));
     // ab9714be pine_strategy_commands.cpp:445-446 (entry/order) and
     // 1694-1703 (exit): an accepted same-id instruction removes the prior
@@ -13346,9 +13324,9 @@ void PineExecutionAdapter::stash_id_bound_exits(const SourceId& entry_id) {
                                        snapshot.exit_levels, snapshot.qty_percent,
                                        snapshot.requested_qty, snapshot.comment,
                                        snapshot.oca_name});
-            save_comments(dependency_scratch_run_,
+            save_comments(trade_scratch_run_,
                 comment_key(ExitCommentOwner::IdBound, snapshot.source_id, snapshot.from_entry),
-                placement_comments(dependency_scratch_run_, snapshot));
+                placement_comments(trade_scratch_run_, snapshot));
         }
     }
     if (handles.empty()) return;
@@ -13432,8 +13410,8 @@ void PineExecutionAdapter::rearm_id_bound_exits(const SourceId& entry_id) {
     for (auto row = id_bound_exits_.begin(); row != id_bound_exits_.end();) {
         if (row->from_entry == entry_id) {
             const auto key = comment_key(ExitCommentOwner::IdBound, row->exit_id, row->from_entry);
-            auto notes = saved_comments(dependency_scratch_run_.get(), key);
-            save_comments(dependency_scratch_run_, key, {});
+            auto notes = saved_comments(trade_scratch_run_.get(), key);
+            save_comments(trade_scratch_run_, key, {});
             rearm.emplace_back(std::move(*row), std::move(notes));
             row = id_bound_exits_.erase(row);
         } else {
@@ -13441,7 +13419,7 @@ void PineExecutionAdapter::rearm_id_bound_exits(const SourceId& entry_id) {
         }
     }
     for (const auto& [row, notes] : rearm) {
-        ExitCommentCall call(dependency_scratch_run_, notes);
+        ExitCommentCall call(trade_scratch_run_, notes);
         exit_with_reservation_sequence(
             row.exit_id, row.from_entry, row.levels.limit, row.levels.stop,
             row.levels.trail_points, row.levels.trail_offset, row.levels.trail_price,
@@ -13551,7 +13529,7 @@ void PineExecutionAdapter::arm_standing_exits_for_opening(
         known->levels = leg.exit_levels;
         known->qty = leg.requested_qty;
         known->comment = leg.comment;
-        known->exit_comments = placement_comments(dependency_scratch_run_, leg);
+        known->exit_comments = placement_comments(trade_scratch_run_, leg);
         known->oca_name = leg.oca_name;
     }
     if (definitions.empty()) return;
@@ -13619,7 +13597,7 @@ void PineExecutionAdapter::arm_standing_exits_for_opening(
         // The call is for this opening alone (materializing_parent_).
         materializing_parent_ = add;
         try {
-            ExitCommentCall call(dependency_scratch_run_, definition.exit_comments);
+            ExitCommentCall call(trade_scratch_run_, definition.exit_comments);
             exit_with_reservation_sequence(
                 definition.exit_id, opening.source_id, levels.limit, levels.stop, kNaN, kNaN,
                 kNaN, 100.0, definition.comment, definition.qty, definition.oca_name, kNaN,
@@ -13653,7 +13631,7 @@ void PineExecutionAdapter::exit_with_leg_comments(
     if (comment_profit || comment_loss || comment_trailing)
         exit_comments = std::make_shared<const PineExitComments>(
             PineExitComments{comment, comment_profit, comment_loss, comment_trailing});
-    ExitCommentCall call(dependency_scratch_run_, std::move(exit_comments));
+    ExitCommentCall call(trade_scratch_run_, std::move(exit_comments));
     exit_with_reservation_sequence(
         exit_id, from_entry, limit_price, stop_price, trail_points, trail_offset,
         trail_price, qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks, 0);
@@ -13774,7 +13752,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
         bool prearm_rearm, std::uint64_t placement_evaluation) {
     // A whole-bracket rearm may have started from either leg's effective text.
-    const auto exit_comments = issuing_comments(dependency_scratch_run_);
+    const auto exit_comments = issuing_comments(trade_scratch_run_);
     const auto& comment = exit_comments ? exit_comments->common : prior_comment;
     const double requested_qty_percent = qty_percent;
     const double requested_qty = qty;
@@ -14297,14 +14275,14 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 && same(existing->profit_ticks, pending.profit_ticks)
                 && same(existing->loss_ticks, pending.loss_ticks)
                 && existing->comment == pending.comment
-                && same_exit_comments(saved_comments(dependency_scratch_run_.get(), notes_key), exit_comments)
+                && same_exit_comments(saved_comments(trade_scratch_run_.get(), notes_key), exit_comments)
                 && existing->oca_name == pending.oca_name;
             // The anchored child carries the relative operands; the caller's
             // priced sibling is replaced separately by this call.
             if (!unchanged) withdraw_anchored_relative_legs(&exit_id, &from_entry);
             *existing = std::move(pending);
         }
-        save_comments(dependency_scratch_run_, notes_key, exit_comments);
+        save_comments(trade_scratch_run_, notes_key, exit_comments);
     } else if (waiting_market_entry && waiting_price && !unresolved_relative
                && !only_opening && !void_issue && !pending_relative_exits_.empty()) {
         // A later priced call replaces the waiting mixed bracket too. Keep its
@@ -14350,7 +14328,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             shadow.requested_qty = qty;
             shadow.qty_percent = qty_percent;
             shadow.command_sequence = command_sequence;
-            save_comments(dependency_scratch_run_, comment_key(shadow), exit_comments);
+            save_comments(trade_scratch_run_, comment_key(shadow), exit_comments);
             // Each call's projection takes the next source sequence, as the
             // request a resolved call submits does; a reserved slot rides beside it.
             shadow.source_sequence = next_queue_sequence();
@@ -14427,7 +14405,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         if (prior.family != family || !prior.deferred_cohort || !std::isnan(prior.requested_qty)
             || prior.source_id != exit_id || prior.from_entry != from_entry
             || prior.comment != exit_leg_comment(exit_comments, family, exit_id, comment, has_trail_request)
-            || !same_exit_comments(placement_comments(dependency_scratch_run_, prior), exit_comments)
+            || !same_exit_comments(placement_comments(trade_scratch_run_, prior), exit_comments)
             || prior.oca_name != oca_name
             || prior.oca_type != 0
             || !same_dynamic_percent(prior.qty_percent, qty_percent)
@@ -15230,7 +15208,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             snapshot.pending_bound_exit = pending_bound_exit;
             snapshot.is_long = false;
             snapshot.command_sequence = command_sequence;
-            save_comments(dependency_scratch_run_, comment_key(snapshot), exit_comments);
+            save_comments(trade_scratch_run_, comment_key(snapshot), exit_comments);
             snapshot.chain_origin_sequence = reserved_slot;
             snapshot.bracket_origin = std::move(bracket_origin);
             snapshot.fresh_origin_bypass = requires_fresh_origin;
@@ -16062,14 +16040,14 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                         request.intent = native_order::Flatten{};
                         request.label = exit_id;
                         request.comment = exit_leg_comment(exit_comments, selected, exit_id, comment, has_trail_request);
-                        if (exit_comments || placement_comments(dependency_scratch_run_, immediate)) {
+                        if (exit_comments || placement_comments(trade_scratch_run_, immediate)) {
                             immediate.comment = request.comment;
                         }
                         request.trigger = native_order::Market{};
                         immediate.forced_execution_price = close;
                         immediate.projection_predecessor = live->second.incarnation;
                         immediate.projection_predecessor_exit = true;
-                        const auto accepted = submit_with_comments(dependency_scratch_run_, exit_comments, [&] {
+                        const auto accepted = submit_with_comments(trade_scratch_run_, exit_comments, [&] {
                             return submit_or_replace(std::move(request), std::move(immediate), false,
                                 "__pooc_current_exit__" + exit_id + "\x1f" + from_entry);
                         });
@@ -16121,7 +16099,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         snapshot.projection_remaining_qty = reserved_exit_qty;
         snapshot.qty_percent = qty_percent;
         snapshot.command_sequence = command_sequence;
-        save_comments(dependency_scratch_run_, comment_key(snapshot), exit_comments);
+        save_comments(trade_scratch_run_, comment_key(snapshot), exit_comments);
         snapshot.source_sequence = ++source_sequence_;
         snapshot.projection_created_bar = detail::callback_point(require_host())
             ? projection_bar_index(detail::callback_point(require_host())->decision) : -1;
@@ -17495,12 +17473,12 @@ PineExecutionAdapter::materialize_relative_exits(
     // Detach the complete batch before a fill-time call can re-enter and
     // create a new definition under one of the same source ids.
     std::vector<PineExitCommentDefinition> pending_notes;
-    if (dependency_scratch_run_) {
+    if (trade_scratch_run_) {
         pending_notes.reserve(pending.size());
         for (const auto& value : pending) {
             const auto key = comment_key(ExitCommentOwner::Relative, value.exit_id, value.from_entry);
-            pending_notes.push_back(saved_comments(dependency_scratch_run_.get(), key));
-            save_comments(dependency_scratch_run_, key, {});
+            pending_notes.push_back(saved_comments(trade_scratch_run_.get(), key));
+            save_comments(trade_scratch_run_, key, {});
         }
     }
     const double tick = staged_.syminfo.mintick;
@@ -17558,7 +17536,7 @@ PineExecutionAdapter::materialize_relative_exits(
         materializing_relative_ = true;
         materializing_parent_ = event.handle();
         try {
-            ExitCommentCall call(dependency_scratch_run_, pending_notes.empty() ? nullptr : pending_notes[index]);
+            ExitCommentCall call(trade_scratch_run_, pending_notes.empty() ? nullptr : pending_notes[index]);
             exit_with_reservation_sequence(
                 value.exit_id, value.from_entry, limit, stop, value.trail_points, offset,
                 value.trail_price, value.qty_percent, value.comment, resolved_qty, value.oca_name,
@@ -17783,7 +17761,7 @@ void PineExecutionAdapter::anchor_relative_exits() {
         if (!anchorable) continue;
         for (const auto& value : pending_relative_exits_) {
             if (value.from_entry != from_entry) continue;
-            const auto notes = saved_comments(dependency_scratch_run_.get(),
+            const auto notes = saved_comments(trade_scratch_run_.get(),
                 comment_key(ExitCommentOwner::Relative, value.exit_id, from_entry));
             const SourceId group_name = value.oca_name.empty()
                 ? value.exit_id + "\x1f" + value.from_entry : value.oca_name;
@@ -26855,8 +26833,8 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     // per-origin bracket legs cannot close a different cohort member.
     observe_terminal_receipts();
     erase_retired_rows(context);
-    if (dependency_scratch_run_) {
-        reclaim_exit_comments(dependency_scratch_run_->exit_comments, placement_,
+    if (trade_scratch_run_) {
+        reclaim_exit_comments(trade_scratch_run_->exit_comments, placement_,
             pending_relative_exits_, per_entry_exits_, id_bound_exits_, throttled_reopen_rearm_,
             pending_same_bar_commands_, pending_bracket_legs_, pending_entries_, delayed_market_orders_,
             deferred_open_marketable_sells_, source_shadow_pending_, pending_coof_requests_, pending_margin_revivals_);
@@ -27999,7 +27977,7 @@ bool PineExecutionAdapter::per_entry_exit_call(
         double trail_points, double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, std::uint64_t command_sequence) {
-    const auto exit_comments = issuing_comments(dependency_scratch_run_);
+    const auto exit_comments = issuing_comments(trade_scratch_run_);
     const auto notes_key = comment_key(ExitCommentOwner::PerEntry, exit_id, from_entry);
     const auto tracked = [&] {
         return std::find_if(per_entry_exits_.begin(), per_entry_exits_.end(),
@@ -28095,7 +28073,7 @@ bool PineExecutionAdapter::per_entry_exit_call(
         added.profit_ticks = profit_ticks;
         added.loss_ticks = loss_ticks;
         added.set_text(oca_name, comment);
-        save_comments(dependency_scratch_run_, notes_key, exit_comments);
+        save_comments(trade_scratch_run_, notes_key, exit_comments);
         for (const auto& entry : entries) added.children.push_back(entry);
         per_entry_exits_.push_back(std::move(added));
         const PerEntryExit& exit = per_entry_exits_.back();
@@ -28108,7 +28086,7 @@ bool PineExecutionAdapter::per_entry_exit_call(
     // price, units and spent flag even when FIFO booked a different lot. A
     // changed definition reprices the outstanding orders from that basis.
     const bool same_text = record->comment() == comment && record->group() == oca_name
-        && same_exit_comments(saved_comments(dependency_scratch_run_.get(), notes_key), exit_comments);
+        && same_exit_comments(saved_comments(trade_scratch_run_.get(), notes_key), exit_comments);
     const bool same_profit = same(record->profit_ticks, profit_ticks);
     const bool same_loss = same(record->loss_ticks, loss_ticks);
     const bool same_definition = same_profit && same_loss && same_text;
@@ -28116,7 +28094,7 @@ bool PineExecutionAdapter::per_entry_exit_call(
     record->loss_ticks = loss_ticks;
     if (!same_text) {
         record->set_text(oca_name, comment);
-        save_comments(dependency_scratch_run_, notes_key, exit_comments);
+        save_comments(trade_scratch_run_, notes_key, exit_comments);
     }
     if (named) record->last_call = command_sequence;
     const std::size_t existing_children = record->children.size();
@@ -28182,7 +28160,7 @@ void PineExecutionAdapter::submit_per_entry_child(const PerEntryExit& exit,
     const OrderBirth birth = capture_order_birth();
     const PineSizingSnapshot sizing = sizing_snapshot();
     const auto family_key = key_for(exit.exit_id, exit.from_entry);
-    const auto notes = saved_comments(dependency_scratch_run_.get(),
+    const auto notes = saved_comments(trade_scratch_run_.get(),
         comment_key(ExitCommentOwner::PerEntry, exit.exit_id, exit.from_entry));
     const auto submit = [&](PineOrderFamily family, native_order::Trigger trigger) {
         native_order::Request request;
@@ -28222,7 +28200,7 @@ void PineExecutionAdapter::submit_per_entry_child(const PerEntryExit& exit,
         initialize_l4c_policy(snapshot, {});
         const SourceId replacement_key = exit.exit_id + "\x1f" + exit.from_entry + "\x1f"
             + std::to_string(static_cast<int>(family)) + "\x1f" + origin_key;
-        const auto accepted = submit_with_comments(dependency_scratch_run_, notes, [&] {
+        const auto accepted = submit_with_comments(trade_scratch_run_, notes, [&] {
             return submit_or_replace(std::move(request), std::move(snapshot), false, replacement_key);
         });
         if (accepted) {
@@ -28332,7 +28310,7 @@ void PineExecutionAdapter::per_entry_exits_at_entry_fill(
                 || leg.family == PineOrderFamily::ExitStop
                 || leg.family == PineOrderFamily::ExitTrail;
             if (!exit_leg) continue;
-            const auto notes = placement_comments(dependency_scratch_run_, leg);
+            const auto notes = placement_comments(trade_scratch_run_, leg);
             if (!first) { first = &leg; first_notes = notes; }
             uniform = uniform && leg.family != PineOrderFamily::ExitTrail
                 && leg.deferred_cohort && std::isnan(leg.requested_qty)
@@ -28383,7 +28361,7 @@ void PineExecutionAdapter::per_entry_exits_at_entry_fill(
         exit.long_side = long_side;
         exit.profit_ticks = profit_ticks;
         exit.loss_ticks = loss_ticks;
-        save_comments(dependency_scratch_run_,
+        save_comments(trade_scratch_run_,
             comment_key(ExitCommentOwner::PerEntry, exit.exit_id, exit.from_entry), first_notes);
         exit.set_text({}, first_notes ? first_notes->common : first->comment);
         exit.children = {prior, added};
@@ -30319,7 +30297,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     && (long_position ? event.resolved_price >= rearm->exit_levels.limit
                                       : event.resolved_price <= rearm->exit_levels.limit)
                     && event.resolved_price != rearm->exit_levels.limit;
-                ExitCommentCall call(dependency_scratch_run_, placement_comments(dependency_scratch_run_, *rearm));
+                ExitCommentCall call(trade_scratch_run_, placement_comments(trade_scratch_run_, *rearm));
                 exit_with_reservation_sequence(
                     rearm->source_id, rearm->from_entry,
                     limit_wrong_side ? kNaN : rearm->exit_levels.limit,
