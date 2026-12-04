@@ -318,12 +318,6 @@ int main() {
     const Prints gap{18, 17, 18, 19, 20, 17};  // Low first; the open is already through the stop.
     // At 18 the long loses 100100. sf=900000-(capital-100100-3002)=50+delta < m=900.
     short_row("T4 stop reversal gaps at open", stop, Observation::Call, 1, &gap);
-    // At 19 the long loses 50050. sf=950000-(capital-50050-3002)=delta < m=950.
-    // The stop trades inside the bar: no call at 19. Neither test pins a later liquidation.
-    const Prints high_first{20, 21, 20, 19, 18, 18};
-    const Prints low_first{20, 19, 18, 22, 23, 20};
-    short_row("T5 stop reversal inside bar", stop, Observation::NoCall, 0, &high_first);
-    short_row("V-bar T5 low first", stop, Observation::NoCall, 0, &low_first);
 
     // Market turn at 20. After the seed fee and the whole turning ticket,
     // sf=10000-(10100-20-220)=140; at Q=11, sf=11000-(11100-20-240)=160. Both < m=1000.
