@@ -1,14 +1,16 @@
 // Engine issue 1270: a default percent-of-equity order is sized when its call
-// places it. A market order is sized on the order bar's close rounded half up
-// to the tick; a LIMIT entry is sized on its limit, is refused when that size
-// at the rounded close does not fit the equity, and keeps that size to its
-// fill.
+// places it. A market order, or a limit that is marketable at its call, is
+// sized on the order bar's close rounded half up to the tick. A resting LIMIT
+// entry is sized on its limit, is refused when that size at the rounded close
+// does not fit the equity, and keeps that size when it fills, at its limit on
+// a touch or at an open better than its limit.
 //
 // Every bar and price here is invented; no TradingView value is restated.
 // Each expectation follows from the rule its row comment names, never from
 // what either code path prints. A row's declared percentage is test data.
-// All rows are long, from flat, at full margin, without commission: the
-// short side has no measurement and so has no row.
+// All rows are long, from flat, at full margin, without commission. The short side is not
+// measured and has no row. A resting limit filled at an open better than its limit has its
+// rows in test_pending_entry_amount.cpp and test_declared_zero_entry_budget.cpp.
 
 #include <cmath>
 #include <cstddef>
@@ -144,8 +146,8 @@ Shape reissued_variant_shape() {
              bar(5, 30.15, 30.20, 29.90, 30.10), flat(6, 30.10), flat(7, 30.10)}};
 }
 
-// O1 / G1: a buy limit called once at bar 0 (close 10.00). Bar 1 opens below
-// the limit.
+// G1: a buy limit called once at bar 0 (close 10.00). Bar 1 opens below the
+// limit.
 Shape open_below_shape(double limit, double open) {
     return {10'000.0, 0.01, limit, Issue::Once, 0, 2,
             {flat(0, 10.00), bar(1, open, open + 0.10, open - 0.05, open + 0.05),
@@ -190,30 +192,6 @@ int check(const char* row, const Shape& shape, QtyType qty_type, double qty_valu
                 want.qty, strategy.live_position_size());
     return same ? 0 : 1;
 }
-
-// The fill-quantity query of the one order left resting after the call bar,
-// asked at `fill_price`. The run stops at the call bar, so nothing has filled.
-int check_query(const char* row, const Shape& shape, QtyType qty_type, double qty_value,
-                double fill_price, double want_qty) {
-    Entry strategy(shape, qty_type, qty_value);
-    strategy.run(shape.bars.data(), shape.first_call_bar + 1, "1", "1", false);
-    const int resting = strategy.pending_order_count();
-    if (strategy.last_run_status() != 0 || !strategy.last_error().empty() || resting != 1) {
-        std::printf("NOT COMPARED %s: status=%d (expected 0) error='%s' (expected empty); "
-                    "resting orders=%d (expected 1)\n",
-                    row, strategy.last_run_status(), strategy.last_error().c_str(), resting);
-        return 2;
-    }
-    double qty = 0.0;
-    int close_only = -1;
-    int partition = -1;
-    const int answered = strategy.probe_fill_qty(0, fill_price, &qty, &close_only, &partition);
-    const bool same = answered >= 0 && qty == want_qty;
-    std::printf("%s %s: query at %.17g answered %d (expected 0 or more) qty=%.17g "
-                "(expected %.17g) partition=%d\n",
-                same ? "PASS" : "FAIL", row, fill_price, answered, qty, want_qty, partition);
-    return same ? 0 : 1;
-}
 } // namespace
 
 int main() {
@@ -224,86 +202,81 @@ int main() {
         if (verdict > status) status = verdict;
     };
 
-    // S1, rule 1 (MEASURED; a control, green before the change by reading):
-    // the size is floor(10010 / 20.00) = 500 at the call and is kept at the
-    // bar-1 open 19.50, where a size taken at the fill would be
+    // S1, rule 1: measured on TradingView with owned scripts (2026-12-04);
+    // engine behaviour kept (green before the change). The size is
+    // floor(10010 / 20.00) = 500 at the call and is kept at the bar-1 open
+    // 19.50, where a size taken at the fill would be
     // floor(10010 / 19.50) = 513.
     run(check("S1", market_gap_shape(), percent, 100.0, {true, 1, 19.50, 500.0}));
-    // S1v, rule 1 (the half-up rounding is DERIVED): the close 9.575 rounds
-    // half up to 9.58, so the size is floor(25000 / 9.58) = 2609, kept at the
-    // bar-1 open 9.40. The lower tick 9.57 would give 2612, the raw close
-    // 2610, the fill 2659.
+    // S1v, rule 1: measured on TradingView with owned scripts (2026-12-04).
+    // The close 9.575 rounds half up to 9.58, so the size is
+    // floor(25000 / 9.58) = 2609, kept at the bar-1 open 9.40. The lower tick
+    // 9.57 would give 2612, the raw close 2610, the fill 2659.
     run(check("S1v", market_half_tick_shape(), percent, 100.0, {true, 1, 9.40, 2609.0}));
-    // M1, rule 1 (MEASURED as market or marketable): a buy limit of 20.50 is
-    // above the bar-0 close 20.00, so it is marketable at its call and is
-    // sized on that close, floor(10010 / 20.00) = 500, which costs 10000 and
-    // fits. It fills at the bar-1 open 19.50 and keeps 500. A size taken on
-    // the limit would be floor(10010 / 20.50) = 488, one taken at the fill
-    // floor(10010 / 19.50) = 513.
+    // M1, rule 1: measured on TradingView with owned scripts (2026-12-04). A
+    // buy limit of 20.50 is above the bar-0 close 20.00, so it is marketable
+    // at its call and is sized on that close, floor(10010 / 20.00) = 500,
+    // which costs 10000 and fits. It fills at the bar-1 open 19.50 and keeps
+    // 500. A size taken on the limit would be floor(10010 / 20.50) = 488, one
+    // taken at the fill floor(10010 / 19.50) = 513.
     run(check("M1", market_gap_shape(20.50), percent, 100.0, {true, 1, 19.50, 500.0}));
 
-    // A1, rules 2 and 3 (MEASURED at 97 %; a control, green before the change
-    // by reading): the size at the call is floor(9700 / 9.75) = 994 and costs
+    // A1, rules 2 and 3: measured on TradingView with owned scripts
+    // (2026-12-04); engine behaviour kept (green before the change). At 97 %
+    // the size at the call is floor(9700 / 9.75) = 994 and costs
     // 994 x 10.00 = 9940 at the rounded close, which fits 10000. The order is
     // accepted and fills at the limit on the touch inside bar 1.
     run(check("A1", one_shot_shape(9.75), percent, 97.0, {true, 1, 9.75, 994.0}));
 
-    // L1, rule 2 (MEASURED at 100 %): the size at the call is
-    // floor(10000 / 9.60) = 1041 and costs 1041 x 10.00 = 10410, which does
-    // not fit 10000. The call is refused; the touch inside bar 1 makes no
-    // trade.
+    // L1, rule 2: measured on TradingView with owned scripts (2026-12-04). At
+    // 100 % the size at the call is floor(10000 / 9.60) = 1041 and costs
+    // 1041 x 10.00 = 10410, which does not fit 10000. The call is refused;
+    // the touch inside bar 1 makes no trade.
     run(check("L1", one_shot_shape(9.60), percent, 100.0, {false, 0, 0.0, 0.0}));
-    // L1v, rule 2 (MEASURED at 97.58 %; these numbers DERIVED): the size at
-    // the call is floor(48790 / 19.50) = 2502. At the rounded close 20.00 it
-    // costs 50040, which does not fit 50000: refused, no trade. At the raw
-    // close 19.975 it would cost 49977.45 and fit, so this row also tells the
-    // rounded close from the raw one.
+    // L1v, rule 2: derived from the measured rule; not measured on
+    // TradingView. At 97.58 % the size at the call is
+    // floor(48790 / 19.50) = 2502. At the rounded close 20.00 it costs 50040,
+    // which does not fit 50000: refused, no trade. At the raw close 19.975 it
+    // would cost 49977.45 and fit, so this row also tells the rounded close
+    // from the raw one.
     run(check("L1v", one_shot_variant_shape(), percent, 97.58, {false, 0, 0.0, 0.0}));
 
-    // L2, rules 2 and 3 (MEASURED at 99 %): the size at each call is
+    // L2, rules 2 and 3: measured on TradingView with owned scripts
+    // (2026-12-04). At 99 % the size at each call is
     // floor(9900 / 9.60) = 1031. At the closes 10.00 and 9.90 it costs 10310
     // and 10206.90: refused, so the touch inside bar 1 makes no trade. At the
     // bar-2 close 9.65 it costs 9949.15 and fits: accepted. It fills at the
     // limit on the touch inside bar 3, with that size.
     run(check("L2", reissued_shape(), percent, 99.0, {true, 3, 9.60, 1031.0}));
-    // L2v, rules 2 and 3 (MEASURED at 99 %; these numbers DERIVED): the size
-    // at each call is floor(39600 / 30.05) = 1317. At the closes 31.00, 31.00
-    // and 30.60 it costs 40827, 40827 and 40300.20: refused, so the touch
-    // inside bar 2 makes no trade. At the closes 30.25 and 30.20 it costs
-    // 39839.25 and 39773.40 and fits: accepted both times. It fills at the
-    // limit on the touch inside bar 5.
+    // L2v, rules 2 and 3: derived from the measured rule; not measured on
+    // TradingView. At 99 % the size at each call is
+    // floor(39600 / 30.05) = 1317. At the closes 31.00, 31.00 and 30.60 it
+    // costs 40827, 40827 and 40300.20: refused, so the touch inside bar 2
+    // makes no trade. At the closes 30.25 and 30.20 it costs 39839.25 and
+    // 39773.40 and fits: accepted both times. It fills at the limit on the
+    // touch inside bar 5.
     run(check("L2v", reissued_variant_shape(), percent, 99.0, {true, 5, 30.05, 1317.0}));
 
-    // O1, rule 3 (MEASURED): the A1 order, accepted with 994, meets a bar-1
-    // open of 9.50, better than its limit 9.75. It fills at that open and
-    // keeps 994, where a size taken at the fill would be
-    // floor(9700 / 9.50) = 1021.
-    run(check("O1", open_below_shape(9.75, 9.50), percent, 97.0, {true, 1, 9.50, 994.0}));
-    // P1, rule 3 (MEASURED for the fill; the query must agree with it): after
-    // the O1 call, the fill-quantity query asked at the bar-1 open 9.50
-    // answers the size the call took, 994, not floor(9700 / 9.50) = 1021.
-    run(check_query("P1", open_below_shape(9.75, 9.50), percent, 97.0, 9.50, 994.0));
-
-    // G1, rule 2 (DERIVED from the measured placement rule): the L1 order is
-    // refused at its call, so the bar-1 open of 9.40 below its limit fills
-    // nothing.
+    // G1, rule 2: derived from the measured rule; not measured on
+    // TradingView. The L1 order is refused at its call, so the bar-1 open of
+    // 9.40 below its limit fills nothing.
     run(check("G1", open_below_shape(9.60, 9.40), percent, 100.0, {false, 0, 0.0, 0.0}));
 
-    // K1, rule 4 (controls, green before and after): a fixed size of 100
-    // keeps its behaviour under the S1, L1 and L2 shapes: it fills at the
-    // next open as a market order, and at the limit on the first touch.
+    // K1, rule 4: engine behaviour kept. A fixed size of 100 keeps its
+    // behaviour under the S1, L1 and L2 shapes: it fills at the next open as
+    // a market order, and at the limit on the first touch.
     run(check("K1-S1", market_gap_shape(), fixed, 100.0, {true, 1, 19.50, 100.0}));
     run(check("K1-L1", one_shot_shape(9.60), fixed, 100.0, {true, 1, 9.60, 100.0}));
     run(check("K1-L2", reissued_shape(), fixed, 100.0, {true, 1, 9.60, 100.0}));
 
-    // K2, rule 1 (a control, green before and after by reading): the close is
-    // on the tick, so rule 1 leaves the 50 % market size as it was,
-    // floor(5005 / 20.00) = 250, kept at the bar-1 open 19.50.
+    // K2, rule 1: engine behaviour kept. The close is on the tick, so rule 1
+    // leaves the 50 % market size as it was, floor(5005 / 20.00) = 250, kept
+    // at the bar-1 open 19.50.
     run(check("K2", market_gap_shape(), percent, 50.0, {true, 1, 19.50, 250.0}));
 
-    // K3, rules 2 and 3 (a control, green before and after): at 50 % the size
-    // at the call is floor(5000 / 9.60) = 520 and costs 520 x 10.00 = 5200,
-    // which fits. It fills at the limit on the touch inside bar 1, with 520.
+    // K3, rules 2 and 3: engine behaviour kept. At 50 % the size at the call
+    // is floor(5000 / 9.60) = 520 and costs 520 x 10.00 = 5200, which fits.
+    // It fills at the limit on the touch inside bar 1, with 520.
     run(check("K3", one_shot_shape(9.60), percent, 50.0, {true, 1, 9.60, 520.0}));
     return status;
 }
