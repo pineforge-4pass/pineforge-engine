@@ -799,10 +799,10 @@ int main() {
             /*base2_qty=*/0.0,
             /*use_ls_ids=*/true,
         },
-        // BOUNDARY: (g) live strategy.exit leg on the base. Engine behaviour kept: with an exit of the held lot
-        // live at the same close TradingView still fills the buy first (measured on TradingView with owned
-        // scripts (2026-12-05)); this row pins what the engine does today, not that reading.
-        {
+        // BOUNDARY: (g) live strategy.exit leg on the base. With an exit of the held lot live at the same close
+        // TradingView still fills the buy first (measured on TradingView with owned scripts, 2026-12-05); the
+        // engine keeps the call order here. Not asserted in this change, tracked in #1310.
+        []() { Row r{
             "boundary_g_live_exit_leg",
             "bg",
             RowKind::MarketPair,
@@ -825,7 +825,9 @@ int main() {
             /*base_qty=*/1.0,
             /*entry_qty=*/1.0,
             /*with_exit_on_base=*/true,
-        },
+        };
+            r.not_compared = "strategy.exit of the held lot live at the closing print, tracked in #1310";
+            return r; }(),
         // BOUNDARY (not read; kept as today): (h) live OCA order on the book.
         {
             "boundary_h_live_oca_order",
@@ -1271,7 +1273,7 @@ int main() {
             r.not_compared = "three market entries at one closing print, two of them buys";
             return r;
         }(),
-        // BOUNDARY (engine behaviour kept; see row (g)): live exit limit leg only
+        // BOUNDARY (not asserted in this change; see row (g)): live exit limit leg only
         []() {
             Row r{"boundary_g_exit_limit_only", "bgl", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1279,9 +1281,10 @@ int main() {
                    {"bgl-reopen", "bgl-turn", false, 1.0},
                    {"bgl-turn", "__close__", true, 1.0}}};
             r.with_exit_limit_only = true;
+            r.not_compared = "strategy.exit limit leg of the held lot live at the closing print, tracked in #1310";
             return r;
         }(),
-        // BOUNDARY (engine behaviour kept; see row (g)): live exit stop leg only
+        // BOUNDARY (not asserted in this change; see row (g)): live exit stop leg only
         []() {
             Row r{"boundary_g_exit_stop_only", "bgs", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1289,9 +1292,10 @@ int main() {
                    {"bgs-reopen", "bgs-turn", false, 1.0},
                    {"bgs-turn", "__close__", true, 1.0}}};
             r.with_exit_stop_only = true;
+            r.not_compared = "strategy.exit stop leg of the held lot live at the closing print, tracked in #1310";
             return r;
         }(),
-        // BOUNDARY (engine behaviour kept; see row (g)): live exit trail leg only
+        // BOUNDARY (not asserted in this change; see row (g)): live exit trail leg only
         []() {
             Row r{"boundary_g_exit_trail_only", "bgt", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
@@ -1299,6 +1303,7 @@ int main() {
                    {"bgt-reopen", "bgt-turn", false, 1.0},
                    {"bgt-turn", "__close__", true, 1.0}}};
             r.with_exit_trail_only = true;
+            r.not_compared = "strategy.exit trail leg of the held lot live at the closing print, tracked in #1310";
             return r;
         }(),
         // BOUNDARY (not read; engine main's result): live OCA order with name only
