@@ -1,5 +1,7 @@
 #include "l8d_twin_support.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -19,6 +21,8 @@ struct Order {
     CommissionType fee_type = CommissionType::PERCENT;
     double fee = 0.0;
     double prior_price = signal_price;
+    bool close_seed = false;
+    double stop = missing;
 };
 
 struct Outcome {
@@ -44,20 +48,30 @@ public:
         positions.push_back(live_position_size());
         if (pine_bar_index() == 0 && order_.prior != 0.0)
             strategy_entry("First", order_.prior > 0.0, missing, missing, std::abs(order_.prior));
-        if (pine_bar_index() == 2)
-            strategy_entry("Entry", order_.buy, missing, missing, order_.quantity);
+        if (pine_bar_index() == 2) {
+            if (order_.close_seed) strategy_close("First", "close seed");
+            strategy_entry("Entry", order_.buy, missing, order_.stop, order_.quantity);
+        }
     }
 
     std::vector<double> positions;
     int entry_fills = 0;
     double entry_opened = 0.0;
+    double entry_closed = 0.0;
+    double entry_price = missing;
+    std::int64_t entry_bar_time = -1;
+    double seed_closed = 0.0;
 
 private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
-                                 const NativeDecisionContext&) override {
+                                 const NativeDecisionContext& context) override {
+        if (event.request().comment == "close seed") seed_closed += event.closed_units;
         if (event.request().label == "Entry") {
             ++entry_fills;
-            entry_opened = std::abs(event.opened_units);
+            entry_opened = event.opened_units;
+            entry_closed = event.closed_units;
+            entry_price = event.resolved_price;
+            entry_bar_time = context.script_bar_open_ms;
         }
     }
     const Order& order_;
@@ -65,14 +79,18 @@ private:
 
 int failures = 0;
 
-void check(const char* row, const Order& order, const Outcome& want) {
-    const int before = failures;
-    EntrySequence strategy(order);
+SymInfo futures_symbol() {
     SymInfo symbol{};
     symbol.type = "futures";
     symbol.pointvalue = 50.0;
     symbol.mintick = 1.0;
     symbol.qty_step = 1.0;
+    return symbol;
+}
+
+void check(const char* row, const Order& order, const Outcome& want) {
+    const int before = failures;
+    EntrySequence strategy(order);
     const Bar bars[] = {
         l8d_test::point(order.prior_price, 60'000),
         l8d_test::point(order.prior_price, 120'000),
@@ -80,7 +98,7 @@ void check(const char* row, const Order& order, const Outcome& want) {
         l8d_test::point(order.next_open, 240'000),
         l8d_test::point(order.next_open, 300'000),
     };
-    strategy.run(bars, 5, "1", "1", {}, symbol);
+    strategy.run(bars, 5, "1", "1", {}, futures_symbol());
     if (!strategy.last_error().empty() || strategy.positions.size() != 5) {
         std::fprintf(stderr, "%s: NOT COMPARED: bars %zu expected 5, error '%s' expected ''\n",
                      row, strategy.positions.size(), strategy.last_error().c_str());
@@ -101,7 +119,7 @@ void check(const char* row, const Order& order, const Outcome& want) {
     const double opened = want.prior_exit || order.prior == 0.0
         ? std::abs(want.position) + want.called : 0.0;
     expect("entry fills", strategy.entry_fills, want.prior_exit || opened > 0.0);
-    expect("whole opening", strategy.entry_opened, opened);
+    expect("whole opening", std::abs(strategy.entry_opened), opened);
 
     const int trades = static_cast<int>(want.prior_exit) + static_cast<int>(want.called > 0.0);
     if (strategy.trade_count() != trades) {
@@ -133,6 +151,105 @@ void check(const char* row, const Order& order, const Outcome& want) {
         expect("call price", call.exit_price, order.next_open);
     }
     if (failures == before) std::printf("%s: PASS\n", row);
+}
+
+using Prints = std::array<double, 6>;  // Six 10-second prints per chart minute.
+
+Prints point_prints(double price) {
+    return {price, price, price, price, price, price};
+}
+
+enum class Observation { SeparateClose, Fill, Refusal, Call, NoCall };
+
+void short_row(const char* row, const Order& order, Observation observation,
+               double call_size = 0.0, const Prints* fill_path = nullptr) {
+    const int before = failures;
+    const auto path = fill_path ? *fill_path : point_prints(order.next_open);
+    const double fill = std::isfinite(order.stop) ? std::min(order.stop, path.front()) : path.front();
+    for (const bool magnified : {false, true}) {
+        const char* mode = magnified ? "10S magnifier" : "OHLC";
+        EntrySequence strategy(order);
+        std::vector<Bar> bars;
+        for (int i = 0; i < 5; ++i) {
+            const auto time = (i + 1) * 60'000;
+            const auto prints = i == 3 ? path : point_prints(
+                i < 2 ? order.prior_price : i == 2 ? signal_price : path.back());
+            if (magnified) {
+                for (int j = 0; j < 6; ++j)
+                    bars.push_back({prints[j], prints[j], prints[j], prints[j], 0.0, time + j * 10'000});
+            } else {
+                const auto extrema = std::minmax_element(prints.begin(), prints.end());
+                bars.push_back({prints.front(), *extrema.second, *extrema.first, prints.back(), 0.0, time});
+            }
+        }
+        strategy.run(bars.data(), static_cast<int>(bars.size()), magnified ? "10S" : "1",
+                     "1", {}, futures_symbol(), nullptr, magnified);
+        const auto* spec = strategy.native_state().spec;
+        const bool lower_path = spec && spec->intrabar.lower();
+        if (!strategy.last_error().empty() || strategy.positions.size() != 5 || lower_path != magnified) {
+            std::fprintf(stderr, "%s (%s): NOT COMPARED: bars %zu expected 5, lower path %d expected %d,"
+                         " error '%s' expected ''\n", row, mode, strategy.positions.size(), lower_path,
+                         magnified, strategy.last_error().c_str());
+            ++failures;
+            continue;
+        }
+        if (strategy.positions[2] != order.prior) {
+            std::fprintf(stderr, "%s (%s): NOT COMPARED: order-bar position %.17g expected %.17g\n",
+                         row, mode, strategy.positions[2], order.prior);
+            ++failures;
+            continue;
+        }
+        if (observation == Observation::SeparateClose || observation == Observation::Refusal) {
+            if (strategy.entry_fills != 0) {
+                std::fprintf(stderr, "%s (%s): FAIL entry fills %d expected 0\n", row, mode, strategy.entry_fills);
+                ++failures;
+            }
+            if (observation == Observation::SeparateClose &&
+                (strategy.seed_closed != order.prior || strategy.positions[3] != 0.0)) {
+                std::fprintf(stderr, "%s (%s): FAIL separate close %.17g expected %.17g, position %.17g expected 0\n",
+                             row, mode, strategy.seed_closed, order.prior, strategy.positions[3]);
+                ++failures;
+            }
+            continue;
+        }
+        // A missing stop fill cannot establish that no call occurred at its price.
+        if (strategy.entry_fills != 1 || strategy.entry_opened != -order.quantity ||
+            strategy.entry_bar_time != 240'000 || strategy.entry_price != fill) {
+            std::fprintf(stderr, "%s (%s): FAIL short fill: %d expected 1, units %.17g expected %.17g,"
+                         " bar %lld expected 240000, price %.17g expected %.17g%s\n", row, mode,
+                         strategy.entry_fills, strategy.entry_opened, -order.quantity,
+                         static_cast<long long>(strategy.entry_bar_time), strategy.entry_price, fill,
+                         observation == Observation::Fill ? "" : "; fill-price call NOT COMPARED");
+            ++failures;
+            continue;
+        }
+        const double closed_separately = order.close_seed ? order.prior : 0.0;
+        if (strategy.seed_closed != closed_separately || strategy.entry_closed != order.prior - closed_separately) {
+            std::fprintf(stderr, "%s (%s): NOT COMPARED: seed closed by close %.17g expected %.17g,"
+                         " by entry %.17g expected %.17g\n", row, mode, strategy.seed_closed, closed_separately,
+                         strategy.entry_closed, order.prior - closed_separately);
+            ++failures;
+            continue;
+        }
+        if (observation == Observation::Fill) continue;
+        double first_call = 0.0;
+        for (int i = 0; i < strategy.trade_count(); ++i) {
+            const auto trade = strategy.get_trade(i);
+            if (!trade.is_long && trade.entry_id == "Entry" && trade.exit_comment == "Margin call" &&
+                trade.entry_bar_index == 3 && trade.exit_bar_index == 3 &&
+                trade.entry_price == fill && trade.exit_price == fill) {
+                first_call = trade.qty;
+                break;
+            }
+        }
+        const double want = observation == Observation::NoCall ? 0.0 : call_size;
+        if (first_call != want) {
+            std::fprintf(stderr, "%s (%s): FAIL first call at %.17g on entry bar: %.17g expected %.17g\n",
+                         row, mode, fill, first_call, want);
+            ++failures;
+        }
+    }
+    std::fprintf(stderr, "%s: %s\n", row, failures == before ? "PASS" : "FAIL");
 }
 }  // namespace
 
@@ -178,5 +295,54 @@ int main() {
     // not measured on TradingView; both the reversal rule and the contract rule call here
     check("ovl1 entry bar one contract into long",
           {1500, -1, true, 1, 24, CommissionType::PERCENT, 10}, {0, true, 1});
+
+    // Owned TradingView measurements, 2026-12-04. pv=50; each cash order pays 100.
+    // Released funds at 20 = 10050-100 = 9950; 10000 is short by 50. At 19, 9500 fits.
+    short_row("T1 separate close rejects short at signal",
+              {10050, 1, false, 10, 19, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::SeparateClose);
+    // Q=floor(12100/1000)-1=11: 11000 fits the close, 12650 does not fit the open.
+    short_row("T2 separate close admits short at signal",
+              {12200, 1, false, 11, 23, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Fill);
+    // Q=floor(11100/1000)-1. After three tickets and the long's gain, sf=11500-(11200-300+150)=450 < m=1150.
+    short_row("T3 separate close entry-bar call",
+              {11200, 1, false, 10, 23, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 1);
+    // Q=floor(13165/1000)-1. sf=14400-(13265-300+200)=1235, in [1200,1500): four.
+    short_row("V-qty T3 twelve contracts",
+              {13265, 1, false, 12, 24, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 4);
+
+    // The same 1001-long -> 1000-short stop at 19. Fees: 1001 on the seed, 2001 on the turn.
+    // Use an exactly representable deficit at 19 so admission and the intrabar check can be seen separately.
+    constexpr double delta = 0x1p-21;
+    const Order stop{1'003'052 - delta, 1001, false, 1000, 18,
+                     CommissionType::CASH_PER_CONTRACT, 1, 20, false, 19};
+    const Prints gap{18, 17, 18, 19, 20, 17};  // Low first; the open is already through the stop.
+    // At 18 the long loses 100100. sf=900000-(capital-100100-3002)=50+delta < m=900.
+    short_row("T4 stop reversal gaps at open", stop, Observation::Call, 1, &gap);
+    // At 19 the long loses 50050. sf=950000-(capital-50050-3002)=delta < m=950.
+    // The stop trades inside the bar: no call at 19. Neither test pins a later liquidation.
+    const Prints high_first{20, 21, 20, 19, 18, 18};
+    const Prints low_first{20, 19, 18, 22, 23, 20};
+    short_row("T5 stop reversal inside bar", stop, Observation::NoCall, 0, &high_first);
+    short_row("V-bar T5 low first", stop, Observation::NoCall, 0, &low_first);
+
+    // Market turn at 20. After the seed fee and the whole turning ticket,
+    // sf=10000-(10100-20-220)=140; at Q=11, sf=11000-(11100-20-240)=160. Both < m=1000.
+    short_row("T6 market reversal sub-contract call",
+              {10100, 1, false, 10, 20, CommissionType::PERCENT, 2}, Observation::Call, 1);
+    short_row("V-qty T6 eleven contracts",
+              {11100, 1, false, 11, 20, CommissionType::PERCENT, 2}, Observation::Call, 1);
+    // Fixed Q=floor(10100/1000)=10. The fill costs 10500, over by 400 < m=1050.
+    short_row("T7 fixed short over budget from flat",
+              {10100, 0, false, 10, 21, CommissionType::PERCENT, 2}, Observation::Refusal);
+    // From flat the gross cost fits. The paid ticket leaves sf=500 < m=1000,
+    // or sf=1100 in [1000,1250) at Q=8. Both quantities equal floor(F/1000).
+    short_row("T8 short from flat pays entry ticket",
+              {10000, 0, false, 10, 20, CommissionType::CASH_PER_ORDER, 500}, Observation::Call, 1);
+    short_row("V-qty T8 eight contracts",
+              {8000, 0, false, 8, 20, CommissionType::CASH_PER_ORDER, 1100}, Observation::Call, 4);
+    // sf/m=1500/1000=1.5. BASE src/source/pine_adapter.cpp:21737 floors units first;
+    // :21740 multiplies by four. Thus 4*floor(1.5)=4, not floor(4*1.5)=6.
+    short_row("C1 floor shortfall before multiplying",
+              {10000, 0, false, 10, 20, CommissionType::PERCENT, 15}, Observation::Call, 4);
     return failures == 0 ? 0 : 1;
 }
