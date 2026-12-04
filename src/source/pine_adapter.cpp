@@ -25228,12 +25228,35 @@ void PineExecutionAdapter::schedule_intraday_loss_path(
     const double reference = path[current].price;
     if (!finite_positive(reference)) return;
     const bool buy = position.signed_units < 0.0;
+    // The path runs on tick prices: a point on the previous point's tick
+    // raises no check, and the loss is read at the point's tick price.
+    const double tick = staged_.syminfo.mintick;
+    double previous = nearest_tick(reference, tick);
     for (std::size_t index = current + 1; index < path.size(); ++index) {
         const double mark = path[index].price;
-        if (!finite_positive(mark) || mark == reference) continue;
-        if (!intraday_loss_breached(mark)) continue;
+        if (!finite_positive(mark)) continue;
+        const double rounded = nearest_tick(mark, tick);
+        if (rounded == previous) continue;
+        previous = rounded;
+        if (!intraday_loss_breached(rounded)) continue;
         const bool use_stop = buy ? (mark > reference) : (mark < reference);
-        (void)submit_intraday_loss_close(mark, context, false, !use_stop);
+        // The close rests at the raw point, where the path reaches it; the
+        // fill pricing of the cap's close books that point's tick price.
+        native_order::Request request;
+        request.intent = native_order::Flatten{};
+        request.comment = kIntradayLossComment;
+        if (use_stop) request.trigger = native_order::Stop{mark};
+        else request.trigger = native_order::Limit{mark, true};
+        PlacementSnapshot snapshot;
+        snapshot.family = PineOrderFamily::Risk;
+        snapshot.source_id = "__intraday_loss__";
+        snapshot.comment = request.comment;
+        snapshot.sizing = sizing_snapshot();
+        // A resting limit can fill at an earlier sample already through its
+        // level; the forced price books this point's tick price there too.
+        if (!use_stop) snapshot.forced_execution_price = rounded;
+        (void)submit_or_replace(std::move(request), std::move(snapshot), false,
+                                "__intraday_loss_close__");
         return;
     }
 }
