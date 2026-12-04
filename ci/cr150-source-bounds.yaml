@@ -360,7 +360,9 @@ ceilings:
   # U1988-U2003 have no declared fixed bound and remain OPEN.
   # expectation corrected: 1512 -> 1513, because U2004 adds one group: the
   # intraday cap's memo of its last exchange date conversion. It remains OPEN.
-  unreviewed: 1513
+  # 1513 -> 1522: #1258 adds nine unreviewed groups for the run comment book (U2005-U2010, U2013-U2015).
+  # None has a declared fixed bound; U2007's retention is described in its note.
+  unreviewed: 1522
   pending-flat-memory: 179
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
@@ -1207,8 +1209,8 @@ entries:
   - {id: "U0795", file: "src/source/market_admission.cpp", symbol: "result", ops: ["assign", "decl", "grow"], container: "std::vector<Field>", owner: "source-layer", phase: "bar", state: "pending-flat-memory", inventory: "P38", grows_with: ["live-orders"], line: 239}
   - {id: "U0796", file: "src/source/market_admission.cpp", symbol: "std::to_string", ops: ["temp"], container: "unresolved by the index: std::to_string(...)", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 726}
   - {id: "U2005", file: "src/source/command_scratch_run.hpp", symbol: "common", ops: ["decl"], container: "std::string", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "Per-exit common comment text is held by the exit definition for that definition's lifetime.", line: 16}
-  - {id: "U2006", file: "src/source/command_scratch_run.hpp", symbol: "profit", ops: ["decl"], container: "std::optional<std::string>", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "Per-exit profit comment text is held as optional text for the exit definition's lifetime.", line: 17}
-  - {id: "U2007", file: "src/source/command_scratch_run.hpp", symbol: "rows", ops: ["decl"], container: "std::map<ExitCommentKey<std::string>, PineExitCommentDefinition, std::less<>>", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "The run comment book holds a map node and key text for each retained placement or exit definition with comments.", line: 31}
+  - {id: "U2006", file: "src/source/command_scratch_run.hpp", symbol: "profit", ops: ["decl"], container: "std::optional<std::string>", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "Per-exit profit, loss and trailing comment texts (one declaration, three optional members) are held as optional text for the exit definition's lifetime.", line: 17}
+  - {id: "U2007", file: "src/source/command_scratch_run.hpp", symbol: "rows", ops: ["decl"], container: "std::map<ExitCommentKey<std::string>, PineExitCommentDefinition, std::less<>>", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "U2007 rows: retention bounded by reclaim_exit_comments (pine_adapter.cpp :1424, called at :26845 when trade_scratch_run_ is set, inside the adapter's on_bar_open; reached on each script bar of a Pine source run via native_execution_consumer.cpp :9041 → PineStrategyHost::on_native_bar_open (pine_strategy_host.cpp :947; it returns at :949 when the source failed to prepare) → :972): once rows.size() reaches 66 + 2 × live owners (the integer test in reclaim_exit_comments), the map is rebuilt with only the keys a live owner holds (all rows when there are no owners are released). OPEN: no declared fixed input bounds the comment texts. Bound read from the code; no test pins it.", line: 31}
   - {id: "U0797", file: "src/source/pine_adapter.cpp", symbol: "<temp:SourceId>", ops: ["temp"], container: "unresolved by the index: SourceId", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 12489}
   - {id: "U0798", file: "src/source/pine_adapter.cpp", symbol: "<temp:vector>", ops: ["temp"], container: "unresolved by the index: std::vector<std::uint64_t>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 1794}
   - {id: "U0799", file: "src/source/pine_adapter.cpp", symbol: "adds", ops: ["decl", "grow"], container: "std::vector<native_order::RequestHandle>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 31581}
