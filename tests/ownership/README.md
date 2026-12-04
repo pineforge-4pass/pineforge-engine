@@ -277,6 +277,7 @@ verification remain separate acceptance work.
 
 ## Manifest checker controls
 
+The checker has no regeneration command, so we recorded the `strategy_exit` admission route, `admit_strategy_exit` fields, and public `strategy_exit` arity by hand from the declarations as the fixed checker reads them.
 Run the complete source-only manifest controls with Python 3.10+:
 
 ```bash
