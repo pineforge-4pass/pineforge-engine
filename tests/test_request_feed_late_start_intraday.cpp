@@ -55,9 +55,9 @@
 //   C8  shaped tape, request "60", coarser than the chart, the feed covers
 //       chart bars 5 to 8: one requested bar, the second hour, built from the
 //       feed's bars, and none for the first hour. The rule is the chart's own
-//       timeframe and does not feed a coarser request. Whether a coarser
-//       request should read the chart's earlier bars is not settled by this
-//       row: it says only that this rule leaves that request as it was.
+//       timeframe and does not feed a coarser request. On a 5-second feed a
+//       coarser request takes the chart bar into its bucket (the 60, 240 and
+//       D rows below); this row pins that other feed timeframes keep this result.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -111,11 +111,12 @@ bool same_value(double a, double b) {
 // It keeps every completed requested bar once, with ta.ema(close, 3) on it.
 class RequestHost : public pineforge::source::PineStrategyHost {
 public:
-    explicit RequestHost(const char* requested_tf) : requested_tf_(requested_tf) {}
+    explicit RequestHost(const char* requested_tf, bool lookahead_on = false)
+        : requested_tf_(requested_tf), lookahead_on_(lookahead_on) {}
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, requested_tf_, input_tf_, false, false);
+        register_security_eval(0, requested_tf_, input_tf_, lookahead_on_, false);
     }
     void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
         if (sec_id != 0 || !is_complete) return;
@@ -130,6 +131,7 @@ public:
 
 private:
     std::string requested_tf_;
+    bool lookahead_on_;
     ta::EMA ema_{3};
 };
 
@@ -187,15 +189,15 @@ std::vector<Bar> feed_over(const std::vector<Bar>& chart, std::size_t from, std:
 }
 
 void run_request(const char* row, RequestHost& h, const std::vector<Bar>& chart,
-                 const std::vector<Bar>& feed) {
+                 const std::vector<Bar>& feed, const char* feed_tf = "5") {
     strategy_set_syminfo_timezone(static_cast<pf_strategy_t>(&h), "UTC");
     strategy_set_syminfo_session(static_cast<pf_strategy_t>(&h), "24x7");
     strategy_set_syminfo_type(static_cast<pf_strategy_t>(&h), "crypto");
     CHECK(strategy_set_aux_security_feed(
               static_cast<pf_strategy_t>(&h),
               reinterpret_cast<const pf_bar_t*>(feed.data()),
-              static_cast<int>(feed.size()), "5") == 0,
-          row, "the 5-minute request feed is attached");
+              static_cast<int>(feed.size()), feed_tf) == 0,
+          row, "the request feed is attached");
     h.run(chart.data(), static_cast<int>(chart.size()), "15", "15", false, 4,
           MagnifierDistribution::ENDPOINTS);
     CHECK(h.last_error().empty(), row, "the run succeeds");
@@ -350,6 +352,106 @@ void row_coarser_request() {
     finish(row, before);
 }
 
+// TradingView capture 2026-12-03: a coarser request starts with the bucket
+// containing the first chart bar, even when the 5-second feed starts later.
+struct CoarserTape {
+    const char* tf;
+    std::size_t width;  // 15-minute chart bars per requested bucket
+    std::vector<Bar> chart;
+    RequestHost full;
+
+    CoarserTape(const char* requested_tf, std::size_t bucket_width)
+        : tf(requested_tf), width(bucket_width), full(tf) {
+        std::vector<ChartRow> rows;
+        for (double open : {100.0, 120.0}) {
+            rows.push_back({open, open + 12, open - 4, open + 4, 180});
+            for (std::size_t i = 1; i + 1 < width; ++i)
+                rows.push_back({open + 4, open + 6, open - 3, open + 4, 180});
+            rows.push_back({open + 4, open + 8, open - 9, open + 8, 180});
+        }
+        chart = chart_of(rows);
+    }
+};
+
+std::vector<Bar> five_second_feed(const std::vector<Bar>& chart, std::size_t from) {
+    constexpr std::int64_t step = 5'000;
+    constexpr auto count = kChartBar / step;
+    std::vector<Bar> feed;
+    feed.reserve((chart.size() - from) * count);
+    for (std::size_t i = from; i < chart.size(); ++i) {
+        Bar first = chart[i];
+        first.volume /= count;
+        feed.push_back(first);
+        // The remaining bars stay at the close; all 180 volumes add to the chart volume.
+        for (auto dt = step; dt < kChartBar; dt += step)
+            feed.push_back({first.close, first.close, first.close, first.close,
+                            first.volume, first.timestamp + dt});
+    }
+    return feed;
+}
+
+void expect_buckets(const char* row, const RequestHost& h, const std::vector<Bar>& want,
+                    const std::vector<double>& want_ema) {
+    CHECK(h.bars.size() == want.size(), row, "requested bucket count");
+    if (h.bars.size() != want.size()) {
+        std::printf("NOT COMPARED: %s: bucket values: got %zu bars, expected %zu\n",
+                    row, h.bars.size(), want.size());
+        return;
+    }
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const char* bucket = i == 0 ? "first bucket" : "second bucket";
+        if (h.bars[i].timestamp != want[i].timestamp) {
+            std::printf("NOT COMPARED: %s: %s opens at minute %lld, expected %lld\n",
+                        row, bucket, minutes_in(h.bars[i].timestamp), minutes_in(want[i].timestamp));
+            ++failures;
+            continue;
+        }
+        expect_bar(row, bucket, h.bars[i], want[i]);
+        expect_number(row, bucket, "EMA(3)", h.emas[i], want_ema[i]);
+    }
+}
+
+void run_coarser_full_feed(const char* row, RequestHost& full, const CoarserTape& tape) {
+    run_request(row, full, tape.chart, five_second_feed(tape.chart, 0), "5S");
+    const double volume = 180.0 * tape.width;
+    const auto start = first_bar_ms();
+    const auto span = static_cast<std::int64_t>(tape.width) * kChartBar;
+    expect_buckets(row, full, {{100, 112, 91, 108, volume, start},
+                               {120, 132, 111, 128, volume, start + span}}, {108, 118});
+}
+
+bool row_coarser_full_feed(const char* row, CoarserTape& tape) {
+    const int before = failures;
+    run_coarser_full_feed(row, tape.full, tape);
+    finish(row, before);
+    return failures == before;
+}
+
+void row_coarser_late_feed(const char* row, const CoarserTape& tape, std::size_t from) {
+    const int before = failures;
+    RequestHost late(tape.tf);
+    run_request(row, late, tape.chart, five_second_feed(tape.chart, from), "5S");
+    expect_buckets(row, late, tape.full.bars, tape.full.emas);
+    finish(row, before);
+}
+
+void row_coarser_lookahead_on(const CoarserTape& hour) {
+    const char* row = "60 lookahead_on starts at second hour";
+    const int before = failures;
+    RequestHost full(hour.tf, true);
+    run_coarser_full_feed(row, full, hour);
+    if (failures == before) {
+        RequestHost late(hour.tf, true);
+        run_request(row, late, hour.chart, five_second_feed(hour.chart, hour.width), "5S");
+        // Only the control's second hour has feed input; its close seeds the late EMA.
+        expect_buckets(row, late, {full.bars[1]}, {full.bars[1].close});
+    } else {
+        std::printf("NOT COMPARED: %s: full-feed control failed (%d checks, expected 0)\n",
+                    row, failures - before);
+    }
+    finish(row, before);
+}
+
 }  // namespace
 
 int main() {
@@ -358,6 +460,20 @@ int main() {
     row_finer_request();
     row_chart_bar_without_feed_bars();
     row_coarser_request();
+    CoarserTape hour("60", 4), four_hours("240", 16), day("D", 96);
+    if (!row_coarser_full_feed("60 full feed", hour)
+        || !row_coarser_full_feed("240 full feed", four_hours)
+        || !row_coarser_full_feed("D full feed", day)) {
+        std::printf("NOT COMPARED: late-feed rows require green full-feed controls\n");
+        return 1;
+    }
+    row_coarser_late_feed("60 starts inside second hour", hour, 5);
+    row_coarser_late_feed("60 starts at second hour", hour, 4);
+    row_coarser_late_feed("240 starts inside second four hours", four_hours, 17);
+    row_coarser_late_feed("240 starts at second four hours", four_hours, 16);
+    row_coarser_late_feed("D starts inside second day", day, 97);
+    row_coarser_late_feed("D starts at second day", day, 96);
+    row_coarser_lookahead_on(hour);
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
