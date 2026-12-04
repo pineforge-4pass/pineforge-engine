@@ -119,8 +119,8 @@ int main() {
     constexpr Row rows[] = {
         // High: measured on TradingView with owned scripts (2026-12-05).
         {"high", 998, 0.0, 0, false, 1015},
-        // Gap open: measured on TradingView with owned scripts (2026-12-05).
-        {"open", 1006, 0.0, 0, true, 1006},
+        // Gap open and separate exit fee: measured on TradingView with owned scripts (2026-12-05).
+        {"open with commission", 1006, 0.1, 0, true, 1006},
         // High and separate exit fee: measured on TradingView with owned scripts (2026-12-05).
         {"high with commission", 998, 0.1, 0, false, 1015},
         // High plus one tick, no fee: measured on TradingView with owned scripts (2026-12-05).
