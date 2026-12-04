@@ -185,6 +185,108 @@ int run(const Case& c) {
     ok &= check_value(label + "final working requests", book.native_working_requests().size(), 0U);
     return ok ? 0 : 1;
 }
+
+struct MeasuredTurn {
+    const char* name;
+    bool held_long;
+    bool two_calls;
+    double fixed_units = 1.0;
+    const char* opposite_id() const { return held_long ? "S" : "L"; }
+};
+
+class MeasuredBook final : public source::PineStrategyHost {
+public:
+    explicit MeasuredBook(MeasuredTurn row) : row(row) {
+        source::PineStrategyConfig config;
+        config.default_qty_type = static_cast<int>(QtyType::FIXED);
+        config.default_qty_value = row.fixed_units;
+        config.pyramiding = 2;
+        config.process_orders_on_close = false;
+        config.calc_on_order_fills = false;
+        config.margin_long = 100;
+        config.margin_short = 100;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        switch (pine_bar_index()) {
+        case 0: strategy_entry("A", row.held_long); break;
+        case 1: strategy_entry("B", row.held_long); break;
+        case 2:
+            before = native_open_lots(bar.close);
+            strategy_close("A");
+            strategy_entry(row.opposite_id(), !row.held_long);
+            if (row.two_calls) strategy_entry(row.opposite_id(), !row.held_long);
+            break;
+        case 3:
+            after = live_position_size();
+            strategy_close_all();
+            break;
+        }
+    }
+
+    MeasuredTurn row;
+    std::vector<NativeOpenLot> before;
+    double after = omitted;
+};
+
+int run_measured(MeasuredTurn row) {
+    const Bar bars[] = {
+        {100, 101, 99, 100, 1000, start},
+        {101, 102, 100, 101, 1000, start + quarter_hour},
+        {102, 103, 101, 102, 1000, start + 2 * quarter_hour},
+        {103, 104, 102, 103, 1000, start + 3 * quarter_hour},
+        {104, 105, 103, 104, 1000, start + 4 * quarter_hour},
+    };
+    MeasuredBook book(row);
+    book.run(bars, 5, "15", "15", false);
+    const double held_per_lot = row.held_long ? row.fixed_units : -row.fixed_units;
+    if (!book.last_error().empty() || book.before.size() != 2
+        || book.before[0].entry_label != "A" || book.before[0].signed_units != held_per_lot
+        || book.before[1].entry_label != "B" || book.before[1].signed_units != held_per_lot) {
+        std::cerr << "NOT COMPARED " << row.name << ": expected A=" << held_per_lot
+                  << ", B=" << held_per_lot << "; got " << book.before.size() << " lots";
+        for (const auto& lot : book.before) std::cerr << ' ' << lot.entry_label << '=' << lot.signed_units;
+        std::cerr << ", error '" << book.last_error() << "'\n";
+        return 2;
+    }
+    const std::string where = std::string(row.name) + ": ";
+    if (!std::isfinite(book.after)) {
+        std::cerr << "NOT COMPARED " << where << "expected a position on bar 3, got "
+                  << book.after << '\n';
+        return 2;
+    }
+    const double expected_after = row.two_calls ? 0.0 : -held_per_lot;
+    bool ok = check_value(where + "position after tested open", book.after, expected_after);
+    ok &= check_value(where + "position after final close", book.live_position_size(), 0.0);
+    const std::size_t expected_trades = row.two_calls ? 2U : 3U;
+    if (!check_value(where + "closed trades", book.closed_trade_count(), expected_trades)) {
+        std::cerr << "NOT COMPARED " << where << "trade fields; expected " << expected_trades
+                  << " closed trades, got " << book.closed_trade_count() << '\n';
+        return 1;
+    }
+    const auto trade = [&](int i, const char* entry, const char* exit, bool is_long,
+                           int entry_bar, int exit_bar) {
+        const auto t = book.get_trade(i);
+        const auto label = where + "trade " + std::to_string(i + 1) + " ";
+        ok &= check_value(label + "entry ID", t.entry_id, entry);
+        ok &= check_value(label + "exit ID", t.exit_id, exit);
+        ok &= check_value(label + "side", t.is_long, is_long);
+        ok &= check_value(label + "units", t.qty, row.fixed_units);
+        ok &= check_value(label + "entry bar", t.entry_bar_index, entry_bar);
+        ok &= check_value(label + "exit bar", t.exit_bar_index, exit_bar);
+        ok &= check_value(label + "entry price", t.entry_price, bars[entry_bar].open);
+        ok &= check_value(label + "exit price", t.exit_price, bars[exit_bar].open);
+    };
+    trade(0, "A", "__close__A", row.held_long, 1, 3);
+    trade(1, "B", row.opposite_id(), row.held_long, 2, 3);
+    if (!row.two_calls) trade(2, row.opposite_id(), "__close__", !row.held_long, 3, 4);
+    std::cout << (ok ? "PASS " : "FAIL ") << row.name << '\n';
+    return ok ? 0 : 1;
+}
 } // namespace
 
 int main() {
@@ -206,6 +308,22 @@ int main() {
             std::cerr << "NOT COMPARED " << c.name << ": " << e.what() << '\n';
             status = 2;
         }
+    }
+    const MeasuredTurn turns[] = {
+        // measured on TradingView with owned scripts (2026-12-03)
+        {"A1", true, false},
+        // measured on TradingView with owned scripts (2026-12-03)
+        {"A2", true, true},
+        // measured on TradingView with owned scripts (2026-12-03)
+        {"A1m", false, false},
+        // measured on TradingView with owned scripts (2026-12-03)
+        {"A2m", false, true},
+        // derived from the measured rule; not measured on TradingView
+        {"A3", true, false, 3.0},
+    };
+    for (const auto row : turns) {
+        const int result = run_measured(row);
+        if (result > status) status = result;
     }
     return status;
 }
