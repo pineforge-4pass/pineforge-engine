@@ -672,9 +672,9 @@ enum class AnyCase {
 
 class AnyReversalRead final : public source::PineStrategyHost {
 public:
-    explicit AnyReversalRead(AnyCase kind, Sizing sizing)
+    AnyReversalRead(AnyCase kind, Sizing sizing, bool mirror_order)
         : kind(kind), unit(sizing.unit),
-          long_seed(kind == AnyCase::Mirror || kind == AnyCase::MirrorOn
+          long_seed(mirror_order || kind == AnyCase::Mirror || kind == AnyCase::MirrorOn
                     || kind == AnyCase::FifoMirror) {
         source::PineStrategyConfig cfg;
         cfg.initial_capital = 100000;
@@ -706,8 +706,7 @@ public:
         if (pine_bar_index() == 2) {
             before = live_position_size();
             strategy_close("b", {}, na, 50);
-            const bool turn_long = kind != AnyCase::Mirror
-                && kind != AnyCase::MirrorOn && kind != AnyCase::FifoMirror;
+            const bool turn_long = !long_seed;
             if (kind == AnyCase::OrderOff || kind == AnyCase::OrderOn)
                 strategy_order("turn", turn_long, 2 * unit);
             else
@@ -735,20 +734,19 @@ public:
     std::vector<std::string> closed_entries;
 };
 
-int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}) {
-    AnyReversalRead read(kind, sizing);
+int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bool mirror_order = false) {
+    AnyReversalRead read(kind, sizing, mirror_order);
     const Bar bars[] = {{100, 101, 99, 100, 10, start},
                         {100, 101, 99, 100, 10, start + period},
                         {100, 101, 99, 100, 10, start + 2 * period},
                         {100, 101, 99, 100, 10, start + 3 * period},
                         {100, 101, 99, 100, 10, start + 4 * period}};
     read.run(bars, 5, "15", "15", false);
-    if (!read.last_error().empty()
-        || read.before != (kind == AnyCase::Mirror || kind == AnyCase::MirrorOn
-                           || kind == AnyCase::FifoMirror ? 2 : -2) * sizing.unit
-        || std::isnan(read.after)) {
-        std::fprintf(stderr, "NOT COMPARED %s: before/after %g/%g, error %s\n",
-                     name, read.before, read.after, read.last_error().c_str());
+    const double before = (mirror_order || kind == AnyCase::Mirror || kind == AnyCase::MirrorOn
+                           || kind == AnyCase::FifoMirror ? 2 : -2) * sizing.unit;
+    if (!read.last_error().empty() || read.before != before || std::isnan(read.after)) {
+        std::fprintf(stderr, "NOT COMPARED %s: before %g expected %g, after %g expected a position, error '%s' expected ''\n",
+                     name, read.before, before, read.after, read.last_error().c_str());
         return 1;
     }
     const bool any = kind == AnyCase::EntryOff || kind == AnyCase::EntryOn
@@ -759,14 +757,22 @@ int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}) {
         const double expected = order ? 0
             : (kind == AnyCase::Mirror || kind == AnyCase::MirrorOn ? -1.5 : 1.5)
                 * sizing.unit;
-        if (read.fills.size() != 1 || read.fills[0].id != "turn"
+        if (read.fills.size() != 1) {
+            std::fprintf(stderr, "FAIL %s: fills %zu expected 1, after %g expected %g; NOT COMPARED: row counts differ\n",
+                         name, read.fills.size(), read.after, expected);
+            for (const auto& fill : read.fills)
+                std::fprintf(stderr, "  %s: id %s, closed/opened %g/%g, at open %d\n",
+                             name, fill.id.c_str(), fill.closed, fill.opened, int(fill.at_open));
+            return 1;
+        }
+        if (read.fills[0].id != "turn" || (order && !read.fills[0].at_open)
             || read.fills[0].closed != 2 * sizing.unit
             || read.fills[0].opened != expected
             || read.after != expected) {
-            std::fprintf(stderr, "FAIL %s: fills %zu, id %s, closed/opened %g/%g, after %g\n",
-                         name, read.fills.size(), read.fills.empty() ? "missing" : read.fills[0].id.c_str(),
-                         read.fills.empty() ? na : read.fills[0].closed,
-                         read.fills.empty() ? na : read.fills[0].opened, read.after);
+            const auto& fill = read.fills[0];
+            std::fprintf(stderr, "FAIL %s: id %s, at open %d, closed/opened %g/%g, after %g; expected turn %g/%g, after %g\n",
+                         name, fill.id.c_str(), int(fill.at_open), fill.closed, fill.opened,
+                         read.after, 2 * sizing.unit, expected, expected);
             return 1;
         }
         std::fprintf(stderr, "PASS %s\n", name);
@@ -1493,6 +1499,12 @@ int main() {
     // Through the fill callback path too, strategy.order "turn" long 2 against short 2 closes both, opens nothing and
     // leaves the position flat; the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, fill calculation on");
+    // With either sign, the opposite order trades both lots at the open and leaves no units to close.
+    constexpr Sizing varied_order{2.5, 4, 0.25};
+    failures += any_reversal(AnyCase::OrderOff, "ANY order shorts varied, fill calculation off", varied_order);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts varied, fill calculation on", varied_order);
+    failures += any_reversal(AnyCase::OrderOff, "ANY order longs varied, fill calculation off", varied_order, true);
+    failures += any_reversal(AnyCase::OrderOn, "ANY order longs varied, fill calculation on", varied_order, true);
     // close_entries_rule FIFO; calc_on_order_fills off; strategy.entry shorts;
     // FIFO keeps the partial close as its own fill and the reversal keeps its full size; measured on TradingView with owned scripts (2026-12-04)
     failures += any_reversal(AnyCase::Fifo, "FIFO partial close control");
