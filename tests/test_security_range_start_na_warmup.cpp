@@ -25,9 +25,13 @@
 #include <pineforge/ta.hpp>
 #include <pineforge/na.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace pineforge;
@@ -167,9 +171,164 @@ void test_flag_off_byte_identical_srcseed() {
                 (failures > before) ? "FAIL" : "ok");
 }
 
+namespace {
+
+constexpr std::int64_t start = 1'744'243'200'000;  // 2025-04-10 00:00 UTC
+constexpr std::int64_t quarter = 900'000;
+constexpr std::int64_t day = 96 * quarter;
+constexpr int chart_days = 14;
+constexpr int history_days = 12;
+constexpr const char* other_symbol = "TEST:OTHERUSD";
+
+std::vector<Bar> request_bars(std::int64_t step, int history, double base) {
+    std::vector<Bar> bars;
+    for (auto t = start - history * day; t < start + chart_days * day; t += step) {
+        const double price = base + static_cast<double>(bars.size() % 17);
+        bars.push_back({price, price, price, price, 1.0, t});
+    }
+    return bars;
+}
+
+using Presence = std::pair<bool, bool>;  // close, EMA
+
+struct Request {
+    const char* timeframe;
+    bool other = false;
+    ta::EMA average{10};
+    Presence latest{};
+    std::vector<Presence> reads{};
+};
+
+class RangeRequests final : public source::PineStrategyHost {
+public:
+    explicit RangeRequests(std::initializer_list<Request> sites) : requests(sites) {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        set_syminfo_type("crypto");
+        set_syminfo_string("tickerid", "TEST:CHARTUSD");
+        set_syminfo_metadata("series_origin_ms", start);
+        set_syminfo_metadata("security_range_start_na_warmup", start);
+    }
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        for (int i = 0; i < static_cast<int>(requests.size()); ++i) {
+            const auto& site = requests[i];
+            if (site.other)
+                register_security_eval(i, other_symbol, site.timeframe, input_tf_, false, false, false);
+            else
+                register_security_eval(i, site.timeframe, input_tf_, false, false);
+        }
+    }
+
+    void evaluate_security(int id, const Bar& bar, bool complete) override {
+        if (!complete) return;
+        auto& site = requests.at(id);
+        site.latest = {!is_na(bar.close), !is_na(site.average.compute(bar.close))};
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        if (bar.timestamp < start) return;
+        opens.push_back(bar.timestamp);
+        for (auto& site : requests) site.reads.push_back(site.latest);
+    }
+
+    bool observe(const std::vector<Bar>& chart, bool magnified) {
+        run(chart.data(), static_cast<int>(chart.size()), "15", "15", magnified);
+        if (!last_error().empty() || opens.size() != 96 * chart_days) {
+            std::printf("NOT COMPARED: expected %d chart bars and no error, got %zu and '%s'\n",
+                        96 * chart_days, opens.size(), last_error().c_str());
+            ++failures;
+            return false;
+        }
+        for (std::size_t i = 0; i < opens.size(); ++i) {
+            const auto expected = start + static_cast<std::int64_t>(i) * quarter;
+            if (opens[i] == expected) continue;
+            std::printf("NOT COMPARED: chart bar %zu opens at %lld, expected %lld\n", i,
+                        static_cast<long long>(opens[i]), static_cast<long long>(expected));
+            ++failures;
+            return false;
+        }
+        return true;
+    }
+
+    std::vector<Request> requests;
+    std::vector<std::int64_t> opens;
+};
+
+void check_presence(const Request& site, int close_first, int ema_first) {
+    const auto& reads = site.reads;
+    const auto first = [&](bool Presence::*field) {
+        const auto at = std::find_if(reads.begin(), reads.end(),
+                                     [field](const Presence& p) { return p.*field; });
+        return at == reads.end() ? -1 : at - reads.begin();
+    };
+    const auto close = first(&Presence::first);
+    const auto ema = first(&Presence::second);
+    if (close != close_first || ema != ema_first) {
+        std::printf("FAIL: %s first present close/EMA: %td/%td, expected %d/%d\n",
+                    site.timeframe, close, ema, close_first, ema_first);
+        ++failures;
+    }
+    for (int i = 0; i < static_cast<int>(reads.size()); ++i) {
+        const bool day_open = i <= 1248 && i % 96 == 0;
+        if (i > 96 && (i < 958 || i > 960) && !day_open) continue;
+        const Presence expected{i >= close_first, i >= ema_first};
+        if (reads[i] == expected) continue;
+        std::printf("FAIL: %s chart bar %d close/EMA presence %d/%d, expected %d/%d\n",
+                    site.timeframe, i, reads[i].first, reads[i].second, expected.first, expected.second);
+        ++failures;
+        return;
+    }
+}
+
+// measured on TradingView with owned scripts (2026-12-05)
+void other_symbol_daily_presence() {
+    const int before = failures;
+    const auto chart = request_bars(quarter, 0, 100);
+    const auto daily = request_bars(day, history_days, 200);
+    std::vector<std::int64_t> closes;
+    for (const auto& bar : daily) closes.push_back(bar.timestamp + day);
+    for (bool magnified : {false, true}) {
+        RangeRequests run{{"D", true}};
+        if (!run.set_symbol_feed(other_symbol, "1D", daily.data(), closes.data(),
+                                 static_cast<int>(daily.size()))) {
+            std::printf("NOT COMPARED: expected %zu daily bars, feed refused: %s\n",
+                        daily.size(), run.last_error().c_str());
+            ++failures;
+            return;
+        }
+        if (!run.observe(chart, magnified)) return;
+        check_presence(run.requests[0], 95, 959);
+    }
+    std::printf("other_symbol_daily_presence: %s\n", failures == before ? "ok" : "FAIL");
+}
+
+// measured on TradingView with owned scripts (2026-12-05)
+void chart_symbol_requests_warm_independently() {
+    const int before = failures;
+    const auto chart = request_bars(quarter, history_days, 100);
+    for (bool magnified : {false, true}) {
+        RangeRequests both{{"60"}, {"D"}}, hourly{{"60"}}, daily{{"D"}};
+        if (!both.observe(chart, magnified) || !hourly.observe(chart, magnified)
+            || !daily.observe(chart, magnified)) return;
+        check_presence(both.requests[0], 3, 39);
+        check_presence(both.requests[1], 95, 959);
+        check_presence(hourly.requests[0], 3, 39);
+        check_presence(daily.requests[0], 95, 959);
+        CHECK(both.requests[0].reads == hourly.requests[0].reads, "hourly presence together and alone");
+        CHECK(both.requests[1].reads == daily.requests[0].reads, "daily presence together and alone");
+    }
+    std::printf("chart_symbol_requests_warm_independently: %s\n", failures == before ? "ok" : "FAIL");
+}
+
+}  // namespace
+
 int main() {
     test_flag_on_na_warm_and_trim();
     test_flag_off_byte_identical_srcseed();
+    other_symbol_daily_presence();
+    chart_symbol_requests_warm_independently();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
