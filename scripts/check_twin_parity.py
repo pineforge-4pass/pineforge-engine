@@ -30,7 +30,7 @@ LEDGER = ROOT / "tests/twin_parity_ledger.md"
 # executable code means a ledger/inventory rewrite cannot silently redefine
 # what the guard proves.
 BASE_MANIFEST_SHA256 = "09782aaa98b74892b1bfcc304f3f815c9390f65e1b4a920929d2c1c005714994"
-INVENTORY_SHA256 = "61f0cf85ed72db2ca5a5e55b89c30d0b5033a1a297efe4fdf4f5b540a67effb3"
+INVENTORY_SHA256 = "38ba37169aab372d861f79c9a3a95d9d0a9727e4e94ce5fa703bf4531a4300e2"
 LEDGER_SHA256 = "5bcf1ec3e6fc2ec516f866051ed02e24007f6de63d0ebe87a6dc00fa5960ddaf"
 
 APPENDIX_HEADING = "## Appendix 5 — CHECK-parity unobservable literal ledger"
