@@ -28904,6 +28904,7 @@ void PineExecutionAdapter::restore_carried_trail_retunes() {
 
 void PineExecutionAdapter::on_bar_close_before_script(
         const Bar& bar, const NativeDecisionContext& context) {
+    release_market_turn_brackets(context);
     restore_carried_trail_retunes();
     if (long_tick_margin_active_ && long_tick_margin_scope())
         (void)submit_tv_money_long_margin_call(bar, context, nullptr, false);
@@ -29301,6 +29302,15 @@ void PineExecutionAdapter::run_opening_checkpoint(
         }
     }
 }
+
+namespace {
+const native_order::WaitForApplied* market_turn_arm(const native_order::Request& request) {
+    const auto* arm = std::get_if<native_order::WaitForApplied>(&request.owner);
+    return arm && arm->scope == native_order::NativeArmScope::Book
+        && arm->visibility == native_order::NativeArmVisibility::Working
+        && arm->first_match == native_order::NativeArmFirstMatch::AtArmPrint ? arm : nullptr;
+}
+} // namespace
 
 void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent& event,
                                       const NativeDecisionContext& context) {
@@ -29862,7 +29872,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             || placement_snapshot->family == PineOrderFamily::ExitStop
             || placement_snapshot->family == PineOrderFamily::ExitTrail)
         && !placement_snapshot->from_entry.empty()
-        && placement_snapshot->bracket_origin.incarnation != 0) {
+        && (placement_snapshot->bracket_origin.incarnation != 0 || market_turn_arm(event.request()))) {
         delayed_market_orders_.erase(std::remove_if(
             delayed_market_orders_.begin(), delayed_market_orders_.end(),
             [&](const DelayedMarketOrder& order) {
@@ -29871,6 +29881,8 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         || family == PineOrderFamily::ExitStop
                         || family == PineOrderFamily::ExitTrail)
                     && order.snapshot.bracket_origin == placement_snapshot->bracket_origin
+                    && (placement_snapshot->bracket_origin.incarnation != 0
+                        || order.snapshot.command_sequence == placement_snapshot->command_sequence)
                     && order.snapshot.source_id == placement_snapshot->source_id
                     && order.snapshot.from_entry == placement_snapshot->from_entry;
             }), delayed_market_orders_.end());
@@ -30102,18 +30114,15 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         // ab9714be pine_fills.cpp:7652-7672 (finding-347): a leg re-issued for
         // a carried, already opened origin draws on the live position; it is
         // not this parent's pre-armed bracket and never waits for it.
-        const auto keep_existing_arm = [&](const PlacementSnapshot& row,
-                                           const native_order::RequestHandle& handle) {
-            if (row.bracket_origin != event.handle()) return row.bracket_origin.incarnation != 0;
-            if (!ordinary_open || event.closed_units == 0.0) return false;
-            // A bracket waiting on this market turn was armed by settlement
-            // at this very print. Parking or reissuing it would move its birth.
+        const auto matches_opening = [&](const PlacementSnapshot& row) {
+            return !row.bracket_origin.incarnation || row.bracket_origin == event.handle();
+        };
+        const auto keep_fill_bar_leg = [&](const native_order::RequestHandle& handle) {
+            if (!ordinary_open || !flipped_position || position_open_bar_index_ != event.interval_index())
+                return false;
             const auto* live = detail::run_consumer(require_host()).request_core().find_live(handle);
-            const auto* arm = live ? std::get_if<native_order::WaitForApplied>(&live->request().owner)
-                                   : nullptr;
-            return arm && arm->parent == event.handle() && arm->scope == native_order::NativeArmScope::Book
-                && arm->visibility == native_order::NativeArmVisibility::Working
-                && arm->first_match == native_order::NativeArmFirstMatch::AtArmPrint;
+            const auto* arm = live ? market_turn_arm(live->request()) : nullptr;
+            return arm && arm->parent == event.handle();
         };
         std::optional<std::uint64_t> partial_command;
         bool only_new_partials = filled_at_signal_close && !materialized.empty();
@@ -30122,7 +30131,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             if (pending == placement_.end()) continue;
             const auto& row = pending->second;
             if ((row.family != PineOrderFamily::ExitStop && row.family != PineOrderFamily::ExitLimit)
-                || row.from_entry != placement_snapshot->source_id || keep_existing_arm(row, handle)
+                || row.from_entry != placement_snapshot->source_id || !matches_opening(row)
                 || row.projection_created_bar != placement_snapshot->projection_created_bar
                 || !std::isfinite(row.requested_qty)
                 || !(row.requested_qty < std::abs(event.opened_units))) continue;
@@ -30199,7 +30208,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     && matches_parent && row.per_entry_origin == 0
                     && row.projection_created_bar
                         == placement_snapshot->projection_created_bar
-                    && !keep_existing_arm(row, handle)
+                    && matches_opening(row)
                     && (partial_prearmed_parent || marketable_at_fill(row))) {
                     // A present nonpositive level has separate trigger rules.
                     const bool resting_at_open = keep_resting_partial
@@ -30210,6 +30219,8 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         && !marketable_at_fill(row)) {
                         continue;
                     }
+                    // Stage the normal later order even if this leg can still
+                    // fill on the parent's bar. A fill consumes its parked sibling.
                     delayed_legs.push_back(handle);
                 }
             }
@@ -30244,10 +30255,11 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 const std::string replacement_key = row.source_id + "\x1f"
                     + row.from_entry + "\x1f"
                     + std::to_string(static_cast<int>(row.family)) + origin_suffix;
-                const auto cancelled = require_host().cancel(handle);
-                if (cancelled.status != native_order::CancelStatus::Cancelled)
-                    continue;
-                retire(handle);
+                if (!keep_fill_bar_leg(handle)) {
+                    const auto cancelled = require_host().cancel(handle);
+                    if (cancelled.status != native_order::CancelStatus::Cancelled) continue;
+                    retire(handle);
+                }
                 delayed_market_orders_.push_back({
                     std::move(request), row, replacement_key,
                     broker_open_epoch_ + 1U, false});
@@ -30268,7 +30280,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     || !matches_parent || row.per_entry_origin != 0
                     || row.projection_created_bar
                         != placement_snapshot->projection_created_bar
-                    || keep_existing_arm(row, handle)) {
+                    || !matches_opening(row)) {
                     continue;
                 }
                 // A from_entry "" exit placed while the position this fill
@@ -33170,6 +33182,44 @@ double PendingIntentView::trail_best_price() const noexcept {
     return owner_ && owner_->host_ ? owner_->host_->trail_best_price() : kNaN;
 }
 
+void PineExecutionAdapter::release_market_turn_brackets(const NativeDecisionContext& context) {
+    if (!context.is_terminal_sub_bar || position_open_phase_ != NativePathPhase::Open
+        || position_open_script_bar_ != context.script_bar_open_ms
+        || (!has_live_family(PineOrderFamily::ExitLimit) && !has_live_family(PineOrderFamily::ExitStop))) return;
+    auto& host = require_host();
+    const auto& core = detail::run_consumer(host).request_core();
+    native_order::ReplaceOptions keep;
+    keep.keep_handle = keep.retain_trigger_state = true;
+    const auto& placements = std::as_const(placement_);
+    for (const auto& order : host.native_working_requests()) {
+        const auto& definition = *order.definition;
+        const auto* arm = market_turn_arm(definition.request);
+        if (!arm) continue;
+        const auto* live = core.find_live(definition.handle);
+        const auto* book = live ? std::get_if<native_order::BookClose>(&live->authority) : nullptr;
+        if (!book || book->binding_cursor.point.interval_index != position_open_bar_index_) continue;
+        const auto at = placements.find(definition.handle.incarnation);
+        const auto parent = placements.find(arm->parent.incarnation);
+        if (at == placements.end() || parent == placements.end() || !source_market_entry(parent->second)) continue;
+        const auto& leg = at->second;
+        if (leg.from_entry != parent->second.source_id || leg.placement_script_open_ms != parent->second.placement_script_open_ms
+            || (leg.family != PineOrderFamily::ExitLimit && leg.family != PineOrderFamily::ExitStop)) continue;
+        if (std::any_of(delayed_market_orders_.begin(), delayed_market_orders_.end(),
+                [&](const DelayedMarketOrder& later) {
+                    return later.snapshot.command_sequence == leg.command_sequence
+                        && later.snapshot.family == leg.family && later.snapshot.bracket_origin == leg.bracket_origin;
+                })) {
+            if (host.cancel(definition.handle).status == native_order::CancelStatus::Cancelled)
+                retire(definition.handle);
+            continue;
+        }
+        auto request = definition.request;
+        request.owner = native_order::BindCohort{find_cohort_handle(leg.from_entry)};
+        if (host.replace(definition.handle, request, keep).status == native_order::ReplaceStatus::Replaced)
+            requeue_live(definition.handle);
+    }
+}
+
 // The entry/reversal fill ordering, family F10: the own units of the opposite MARKET
 // entries this source bar placed that are still pending (batched or live), or
 // NaN when one of them carries no explicit quantity. TradingView adds them to
@@ -33458,8 +33508,8 @@ bool PineExecutionAdapter::bind_bracket_to_market_turn() {
             native_order::NativeArmScope::Book};
         if (host.replace(def.handle, request, keep).status != native_order::ReplaceStatus::Replaced)
             continue;
-        placement_.at(def.handle.incarnation).bracket_origin = parent->handle;
-        invalidate_retirement();
+        // The native arm names its parent. Preserve the original source
+        // origin (including an unbound one) for reservations and reissues.
         requeue_live(def.handle);
         bound = true;
     }

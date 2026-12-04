@@ -3489,6 +3489,7 @@ private:
     bool pooc_fee_configured_ = false;      // pooc_fee_units()'s
     void refresh_configuration_scopes(const PineStrategyConfig& config) noexcept;
     bool bind_bracket_to_market_turn();
+    void release_market_turn_brackets(const NativeDecisionContext&);
     // After a source evaluation, queue this bar's marketable
     // flat entries in TradingView's order at their shared fill point.
     void order_same_point_entries();
