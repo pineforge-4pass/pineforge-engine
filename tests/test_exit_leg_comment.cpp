@@ -8,6 +8,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -27,27 +28,6 @@ struct Exit {
     std::optional<std::string> profit, loss, trailing;
     double limit = na_price, stop = na_price, offset = na_price, activation = na_price;
 };
-
-// At T the dependent call with three additional arguments is not viable.
-// Both spellings place the same bracket through the public strategy host;
-// neither chooses the comment of a leg on the engine's behalf.
-template<class Host, class... Comments>
-auto place(Host& h, const Exit& x, const Comments&... comments)
-    -> decltype(h.strategy_exit(exit_id, entry_id, x.limit, x.stop, na_price,
-                                x.offset, x.activation, 100., x.common, na_price,
-                                "", na_price, na_price, comments...)) {
-    h.strategy_exit(exit_id, entry_id, x.limit, x.stop, na_price, x.offset, x.activation,
-                    100., x.common, na_price, "", na_price, na_price, comments...);
-}
-
-template<class Host>
-auto place_leg_comments(Host& h, const Exit& x, int)
-    -> decltype(place(h, x, x.profit, x.loss, x.trailing)) {
-    place(h, x, x.profit, x.loss, x.trailing);
-}
-
-template<class Host>
-void place_leg_comments(Host& h, const Exit& x, long) { place(h, x); }
 
 class Strategy final : public source::PineStrategyHost {
     bool buy_, replay_;
@@ -74,9 +54,12 @@ public:
         ++exit_calls;
         exit_called_at = bar.timestamp;
         if (exit_.profit || exit_.loss || exit_.trailing)
-            place_leg_comments(*this, exit_, 0);
+            strategy_exit_with_leg_comments(exit_id, entry_id, exit_.limit, exit_.stop, na_price,
+                exit_.offset, exit_.activation, 100., exit_.common, na_price, "", na_price,
+                na_price, exit_.profit, exit_.loss, exit_.trailing);
         else
-            place(*this, exit_); // The common-comment control uses the old call surface.
+            strategy_exit(exit_id, entry_id, exit_.limit, exit_.stop, na_price,
+                          exit_.offset, exit_.activation, 100., exit_.common);
     }
 };
 
@@ -207,6 +190,50 @@ bool run_row(const char* rule, Leg leg, bool buy, bool variant, Mode mode, Exit 
     return true;
 }
 
+bool pending_leg_comment_hash() {
+    const std::string row = "pending-leg-comment-hash";
+    // Price both legs from the pending market entry's eventual fill. At the
+    // call the projected stop already says SL; the profit text is still only
+    // an operand of the bracket. The later limit fill proves it was pending.
+    struct Host final : source::PineStrategyHost {
+        std::string profit;
+        std::optional<std::uint64_t> before, pending;
+        explicit Host(const char* text) : profit(text) {
+            attach_pine_execution_adapter();
+            configure_pine_strategy(source::PineStrategyConfig{});
+            set_syminfo_mintick(1.);
+        }
+        void on_source_bar(const Bar& bar) override {
+            if (bar.timestamp != chart_time(1)) return;
+            strategy_entry(entry_id, true, na_price, na_price, 2.);
+            before = broker_state_hash();
+            strategy_exit_with_leg_comments(exit_id, entry_id, na_price, na_price, na_price,
+                na_price, na_price, 100., "", na_price, "", 8., 8., profit, "SL", std::nullopt);
+            pending = broker_state_hash();
+        }
+    };
+    const auto bars = prices(Leg::Limit, true, 8., false);
+    const auto observe = [&](const char* text) {
+        Host host(text);
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "3", false);
+        require_equal(row, "run error", host.last_error(), "");
+        require_equal(row, "sampled pending bracket", host.pending.has_value(), true);
+        require_equal(row, "closed trades", host.closed_trade_count(), 1U);
+        const auto fill = host.closed_trade(0);
+        require_equal(row, "exit id", fill.exit_id, exit_id);
+        require_equal(row, "limit fill", fill.exit_price, entry_price + 8.);
+        require_equal(row, "pending profit text at fill", fill.exit_comment, text);
+        return std::make_pair(host.before.value(), host.pending.value());
+    };
+    const auto a = observe("TP-A");
+    const auto b = observe("TP-B");
+    require_equal(row, "hash before exit", a.first, b.first);
+    const bool differs = a.second != b.second;
+    std::cout << (differs ? "PASS " : "FAIL ") << row << " TP-A=" << a.second
+              << " TP-B=" << b.second << '\n';
+    return differs;
+}
+
 } // namespace
 
 int main() try {
@@ -238,6 +265,7 @@ int main() try {
             }
         }
     }
+    failed += !pending_leg_comment_hash();
     return failed == 0 ? 0 : 1;
 } catch (const NotCompared&) {
     return 2;

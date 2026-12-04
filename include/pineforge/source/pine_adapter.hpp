@@ -150,12 +150,6 @@ enum class PineOrderFamily : std::uint8_t {
     Risk = 8,
 };
 
-// A resting leg already owns its effective fill text in `comment`. A copy of
-// the original call's text operands is shared only when it has leg comments:
-// re-arming the whole bracket from one leg needs its siblings' operands too.
-struct PineExitComments;
-using PineExitCommentDefinition = std::shared_ptr<const PineExitComments>;
-
 struct PineExitLevels {
     double limit = std::numeric_limits<double>::quiet_NaN();
     double stop = std::numeric_limits<double>::quiet_NaN();
@@ -442,7 +436,6 @@ struct PlacementSnapshot {
     bool pooc_global_full_exit_tracks_bound_adds = false;
     bool pooc_global_full_exit_bound_add = false;
     PineCancellationReceipt cancellation{};
-    PineExitCommentDefinition exit_comments{};
 };
 
 class PlacementTable;
@@ -1862,10 +1855,19 @@ public:
               double qty = std::numeric_limits<double>::quiet_NaN(),
               const std::string& oca_name = {},
               double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
-              double loss_ticks = std::numeric_limits<double>::quiet_NaN(),
-              const std::optional<std::string>& comment_profit = std::nullopt,
-              const std::optional<std::string>& comment_loss = std::nullopt,
-              const std::optional<std::string>& comment_trailing = std::nullopt);
+              double loss_ticks = std::numeric_limits<double>::quiet_NaN());
+    void exit_with_leg_comments(
+        const SourceId& exit_id, const SourceId& from_entry, double limit_price, double stop_price,
+        double trail_points = std::numeric_limits<double>::quiet_NaN(),
+        double trail_offset = std::numeric_limits<double>::quiet_NaN(),
+        double trail_price = std::numeric_limits<double>::quiet_NaN(),
+        double qty_percent = 100.0, const std::string& comment = {},
+        double qty = std::numeric_limits<double>::quiet_NaN(), const std::string& oca_name = {},
+        double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
+        double loss_ticks = std::numeric_limits<double>::quiet_NaN(),
+        const std::optional<std::string>& comment_profit = std::nullopt,
+        const std::optional<std::string>& comment_loss = std::nullopt,
+        const std::optional<std::string>& comment_trailing = std::nullopt);
     void exit_cancel_bracket(const SourceId& exit_id, const SourceId& from_entry,
                              const std::string& comment = {});
     void cancel(const SourceId& id);
@@ -2294,7 +2296,6 @@ private:
         std::uint64_t reservation_sequence = 0;
         bool has_ranked_share(const SourceId& entry) const;
         std::uint64_t placement_evaluation = 0;
-        PineExitCommentDefinition exit_comments{};
     };
 
     // One relative leg of a queued strategy.exit, spelled as the
@@ -2346,7 +2347,6 @@ private:
         double loss_ticks = std::numeric_limits<double>::quiet_NaN();
         std::string text;  // group followed by comment; neither needs a delimiter
         std::vector<PerEntryExitChild> children;
-        PineExitCommentDefinition exit_comments{};
         PerEntryExit() : long_side(true), group_bytes(0) {}
         std::string_view group() const { return std::string_view(text).substr(0, group_bytes); }
         std::string_view comment() const { return std::string_view(text).substr(group_bytes); }
@@ -2453,9 +2453,8 @@ private:
         const SourceId& exit_id, const SourceId& from_entry,
         double limit_price, double stop_price, double trail_points,
         double trail_offset, double trail_price, double qty_percent,
-        const std::string& prior_comment, double qty, const std::string& oca_name,
+        const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
-        const PineExitCommentDefinition& exit_comments,
         bool prearm_rearm = false, std::uint64_t placement_evaluation = 0);
     bool compute_exit_reservation(const SourceId& exit_id,
                                   const SourceId& from_entry,
@@ -2906,8 +2905,7 @@ private:
                              double stop, double trail_points, double trail_offset,
                              double trail_price, double qty_percent, const std::string& comment,
                              double qty, const std::string& oca_name, double profit_ticks,
-                             double loss_ticks, std::uint64_t command_sequence,
-                             const PineExitCommentDefinition& exit_comments);
+                             double loss_ticks, std::uint64_t command_sequence);
     void submit_per_entry_child(const PerEntryExit& exit, const PerEntryExitChild& child,
                                 std::uint64_t command_sequence,
                                 std::optional<PineOrderFamily> only_leg = std::nullopt);
@@ -2964,8 +2962,8 @@ private:
     // @source-state begin
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
-    // Retired ownership slots, kept empty to preserve generated host layout.
-    // Trade/dependency scratch now belongs to the admitted native run.
+    // The first slot is reserved for the trade book; the second owns the
+    // pending exit-leg comment book. Each book belongs to this adapter's run.
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
     mutable std::shared_ptr<detail::CommandScratchRun> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;
@@ -3076,7 +3074,6 @@ private:
         double qty = std::numeric_limits<double>::quiet_NaN();
         std::string comment;
         std::string oca_name;
-        PineExitCommentDefinition exit_comments{};
     };
     std::vector<IdBoundExit> id_bound_exits_;
     // The close ledger: per id, the units entered under it that no close has
