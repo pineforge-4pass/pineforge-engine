@@ -90,8 +90,11 @@ static_assert(sizeof(Host) == 110024, "PineStrategyHost size changed; measure an
 // WorkingRequestCore::InstanceBinding and FixedGridLeads changed under the engine layout.
 // expectation corrected: 12 -> 13, because NativeRunSpec gained
 // exact_waypoint_execution (#1223) under the engine layout.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 13u,
-              "the merged engine layout requires layout stamp 13");
+// expectation corrected: 13 -> 14, because PineStrategyHost gained security_needs_chart_start_
+// and the security cursor and evaluation state gained first_whole_open and final_chart_slot
+// (#1283, #1285) under the engine layout; no pinned size or offset moved.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 14u,
+              "the merged engine layout requires layout stamp 14");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

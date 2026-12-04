@@ -564,6 +564,13 @@ for 11 only in their stamp row.
 the three `selected_epoch_` members move by 8 bytes. No `BacktestEngine`
 size or offset moves.
 
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 14 for the `request.security` range-start
+cut and dated-close completion in #1283 and #1285. `PineStrategyHost` gains
+`security_needs_chart_start_` in former padding, and the security cursor and
+evaluation state gain `first_whole_open` and `final_chart_slot`. The stamp
+rises for these declarations although no measured size or offset moves:
+the pins for 14 differ from those for 13 only in their stamp row.
+
 | Matrix role | Internal identity |
 | --- | --- |
 | Live engine/host library | `engine_script_run_v20` |
