@@ -8,9 +8,9 @@
 // Every bar and price here is invented; no TradingView value is restated.
 // Each expectation follows from the rule its row comment names, never from
 // what either code path prints. A row's declared percentage is test data.
-// All rows are long, from flat, at full margin, without commission. The short side is not
-// measured and has no row. A resting limit filled at an open better than its limit has its
-// rows in test_pending_entry_amount.cpp and test_declared_zero_entry_budget.cpp.
+// All rows are from flat, at full margin, without commission, and long except H1s. A resting
+// limit filled at an open better than its limit has row H2 here; its other rows are in
+// test_pending_entry_amount.cpp and test_declared_zero_entry_budget.cpp.
 
 #include <cmath>
 #include <cstddef>
@@ -44,6 +44,7 @@ struct Shape {
     int first_call_bar;  // the bar whose close makes the first call
     int close_bar;       // the bar whose close asks to close everything
     std::vector<Bar> bars;
+    bool is_long = true; // false for a sell limit
 };
 
 struct Expected {
@@ -84,7 +85,7 @@ public:
         const bool call = shape_.issue == Issue::Once
             ? index == shape_.first_call_bar
             : index >= shape_.first_call_bar && index < shape_.close_bar && held == 0.0;
-        if (call) strategy_entry("L", true, shape_.limit);
+        if (call) strategy_entry("L", shape_.is_long, shape_.limit);
     }
 
     bool ever_held = false;
@@ -154,6 +155,18 @@ Shape open_below_shape(double limit, double open) {
              flat(2, open + 0.05), flat(3, open + 0.05)}};
 }
 
+// H1 / H2 / H1s: a limit between two ticks, called once at bar 0, whose close
+// 9.575 is half a tick between 9.57 and 9.58. The row gives bar 1; bars 2 and
+// 3 are flat at its close.
+Shape half_tick_limit_shape(bool is_long, double limit, double open, double high, double low,
+                            double close) {
+    Shape shape{40'000.0, 0.01, limit, Issue::Once, 0, 2,
+                {bar(0, 9.57, 9.58, 9.57, 9.575), bar(1, open, high, low, close),
+                 flat(2, close), flat(3, close)}};
+    shape.is_long = is_long;
+    return shape;
+}
+
 int check(const char* row, const Shape& shape, QtyType qty_type, double qty_value,
           const Expected& want) {
     Entry strategy(shape, qty_type, qty_value);
@@ -182,7 +195,7 @@ int check(const char* row, const Shape& shape, QtyType qty_type, double qty_valu
     same = same && count == 1;
     if (count == 1) {
         const Trade trade = strategy.get_trade(0);
-        same = same && trade.is_long && trade.entry_bar_index == want.entry_bar
+        same = same && trade.is_long == shape.is_long && trade.entry_bar_index == want.entry_bar
             && std::abs(trade.entry_price - want.entry_price) < 1e-9
             && trade.qty == want.qty;
     }
@@ -278,5 +291,38 @@ int main() {
     // is floor(5000 / 9.60) = 520 and costs 520 x 10.00 = 5200, which fits.
     // It fills at the limit on the touch inside bar 1, with 520.
     run(check("K3", one_shot_shape(9.60), percent, 50.0, {true, 1, 9.60, 520.0}));
+
+    // A resting limit between two ticks is rounded to the tick before it is
+    // used, a buy limit down and a sell limit up: the size, the fill check
+    // and a fill without a gap all use the rounded limit. Each H row places
+    // its limit at the bar-0 close 9.575, which rounds half up to 9.58, with
+    // 50 % of 40000 = 20000 to spend.
+    //
+    // H1, a buy limit two ticks under the close, filled on a touch:
+    // measured on TradingView with owned scripts (2026-12-05).
+    // The limit 9.555 is rounded down to 9.55, so the size at the call is
+    // floor(20000 / 9.55) = 2094; it costs 2094 x 9.58 = 20060.52 and fits
+    // 40000. Bar 1 opens at 9.58, above the limit, and its low touches 9.55:
+    // the fill is at 9.55 with 2094. The raw limit would give
+    // floor(20000 / 9.555) = 2093.
+    run(check("H1", half_tick_limit_shape(true, 9.555, 9.58, 9.60, 9.55, 9.57), percent, 50.0,
+              {true, 1, 9.55, 2094.0}));
+    // H2, the H1 limit filled at a lower open:
+    // measured on TradingView with owned scripts (2026-12-05).
+    // Bar 1 opens at 9.40, below the rounded limit 9.55: the fill is at that
+    // open and keeps floor(20000 / 9.55) = 2094. The raw limit would give
+    // 2093, a size taken at the fill floor(20000 / 9.40) = 2127.
+    run(check("H2", half_tick_limit_shape(true, 9.555, 9.40, 9.45, 9.35, 9.42), percent, 50.0,
+              {true, 1, 9.40, 2094.0}));
+    // H1s, the short mirror of H1, a sell limit two ticks over the close:
+    // measured on TradingView with owned scripts (2026-12-05).
+    // The limit 9.595 is rounded up to 9.60, so the size at the call is
+    // floor(20000 / 9.60) = 2083; it costs 2083 x 9.58 = 19955.14 and fits
+    // 40000. Bar 1 opens at 9.58, below the limit, and its high touches 9.60:
+    // the fill is at 9.60 with 2083. The raw limit would give
+    // floor(20000 / 9.595) = 2084, the lower tick 9.59
+    // floor(20000 / 9.59) = 2085.
+    run(check("H1s", half_tick_limit_shape(false, 9.595, 9.58, 9.60, 9.56, 9.59), percent, 50.0,
+              {true, 1, 9.60, 2083.0}));
     return status;
 }
