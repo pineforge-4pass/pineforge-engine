@@ -18772,7 +18772,18 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             ? owner_tick_fill(forced)
             : source_bar_fill_tick(forced, staged_.syminfo.mintick);
     };
-    const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open;
+    // A later distribution quote crosses a resting entry inside the bar.
+    // TradingView books the entry level on that leg; a sub-bar open can gap.
+    const bool has_stop_level = std::isfinite(source.exit_levels.stop);
+    const double entry_level = has_stop_level ? source.exit_levels.stop : source.exit_levels.limit;
+    const bool sampled_entry_cross = facts.cursor.point.distribution_point > 0
+        && source.family == PineOrderFamily::Entry && facts.trigger_level
+        && facts.price_kind != native_order::NativeCandidatePriceKind::CurrentQuote
+        && (has_stop_level != std::isfinite(source.exit_levels.limit))
+        && policy_script_bar_valid_
+        && policy_script_bar_.low < entry_level && entry_level < policy_script_bar_.high;
+    const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open
+        || sampled_entry_cross;
     const bool source_gap_point = !non_open
         || facts.cursor.point.provenance == NativePriceProvenance::ObservedPrint;
     const auto source_stop_fill = [&]() {
@@ -25174,31 +25185,41 @@ bool PineExecutionAdapter::submit_intraday_loss_close(
     return true;
 }
 
+namespace {
+struct IntradayWaypoint { NativePathPhase phase; double price; };
+
+std::size_t intraday_fill_point(const NativeDecisionContext& context,
+                               const std::array<IntradayWaypoint, 4>& sample) noexcept {
+    // Only distribution samples need a separate place: every quote matches
+    // as an open. Confirmed paths identify their waypoint by phase.
+    const auto slot = static_cast<std::size_t>(
+        std::abs(static_cast<int>(context.coordinate.distribution_point)));
+    if (slot > 0 && slot <= sample.size()) return slot - 1;
+    for (std::size_t i = 0; i < sample.size(); ++i) {
+        if (sample[i].phase == context.coordinate.path_phase) return i;
+    }
+    return 0;
+}
+} // namespace
+
 void PineExecutionAdapter::schedule_intraday_loss_path(
         const Bar& bar, const NativeDecisionContext& context) {
     const auto position = detail::run_position(require_host());
     if (position.signed_units == 0.0) return;
     const bool high_first = source_path_uses_high_first(bar);
-    struct Waypoint { NativePathPhase phase; double price; };
-    const Waypoint path[] = {
+    const std::array<IntradayWaypoint, 4> path{{
         {NativePathPhase::Open, bar.open},
         {high_first ? NativePathPhase::High : NativePathPhase::Low,
          high_first ? bar.high : bar.low},
         {high_first ? NativePathPhase::Low : NativePathPhase::High,
          high_first ? bar.low : bar.high},
         {NativePathPhase::Close, bar.close},
-    };
-    int current = 0;
-    for (int index = 0; index < 4; ++index) {
-        if (path[index].phase == context.coordinate.path_phase) {
-            current = index;
-            break;
-        }
-    }
+    }};
+    const auto current = intraday_fill_point(context, path);
     const double reference = path[current].price;
     if (!finite_positive(reference)) return;
     const bool buy = position.signed_units < 0.0;
-    for (int index = current + 1; index < 4; ++index) {
+    for (std::size_t index = current + 1; index < path.size(); ++index) {
         const double mark = path[index].price;
         if (!finite_positive(mark) || mark == reference) continue;
         if (!intraday_loss_breached(mark)) continue;
@@ -26853,7 +26874,10 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
             }
         }
         day_ledger_.intraday_loss_day = day_ledger_.current_day;
-        day_ledger_.intraday_start_equity = require_host().native_marked_equity(bar.open);
+        // Count the overnight move from the previous close for either side.
+        const double start_mark = prior_policy_bar_valid && std::isfinite(prior_policy_bar.close)
+            ? prior_policy_bar.close : bar.open;
+        day_ledger_.intraday_start_equity = strategy_equity_at(start_mark, std::nullopt);
         day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
         day_ledger_.intraday_realized = 0.0;
     }
