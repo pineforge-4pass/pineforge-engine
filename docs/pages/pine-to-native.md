@@ -715,7 +715,7 @@ it, so a valid length gives that class's values. The adapters do not touch
 
 ### Series-length SMA source adapter {#pine_to_native_series_sma}
 
-`pineforge::source::SeriesSma` (include/pineforge/source/pine_ta_length.hpp:520)
+`pineforge::source::SeriesSma` (include/pineforge/source/pine_ta_length.hpp:521)
 provides an SMA with a length supplied on every evaluation in the Pine source
 adapter. The paired code generator uses it for series-length `ta.sma`. Both
 length forms carry the same running sum and correction. A series length
@@ -812,7 +812,7 @@ inputs the arithmetic cost is constant for a constant length. A length change
 costs one addition per source removed or brought back, up to the retained
 history size in one bar. Exceptional recovery scans the active window, and
 growing the backing storage copies the retained history. `observe_owned_storage`
-(include/pineforge/source/pine_ta_length.hpp:529) reports owned history through
+(include/pineforge/source/pine_ta_length.hpp:530) reports owned history through
 the existing storage accounting. Allocation, capacity and scratch I/O failures
 propagate. Ring/checkpoint fields are published after required writes
 succeed, including restoration of an evicted oldest value.
