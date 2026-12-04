@@ -9629,7 +9629,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         check_slippage_fill_price(default_stop_sizing_price,
                                   std::isfinite(marketable ? signal : stop_price));
     }
-    if (default_sized || typed_sized || direction_blocked || affordability_reversal_candidate) {
+    // Even a fixed entry needs fill-time sizing under a position cap:
+    // another fill can use the remaining room after this entry is placed.
+    if (default_sized || typed_sized || direction_blocked || affordability_reversal_candidate
+        || (risk_.max_position_size > 0.0 && finite_positive(normalized_qty))) {
         request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
             is_long ? native_order::Side::Long : native_order::Side::Short};
     } else if (fixed_priced_reverse || cash_priced_reverse) {
