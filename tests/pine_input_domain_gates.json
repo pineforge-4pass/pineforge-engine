@@ -430,7 +430,7 @@
   },
   {
     "file": "src/source/pine_adapter.cpp",
-    "line": 19637,
+    "line": 29957,
     "rule": "Once-per-script-bar after-script adverse margin checkpoint",
     "class": "T",
     "evidence": "R4; W5/W13 margin checkpoint and earlier-path-call receipts; introducing/current blame 73817c1d",
