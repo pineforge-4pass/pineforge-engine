@@ -4,6 +4,7 @@
 // ignored quantity/percent/default operands still travel unchanged to the adapter.
 // The L0 throw helper and its closed field vocabulary live in the other header.
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace pineforge::source {
@@ -22,7 +23,10 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          double limit_price, double stop_price,
                          double trail_points, double trail_offset, double trail_price,
                          double qty_percent, const std::string& comment, double qty,
-                         const std::string& oca_name, double profit_ticks, double loss_ticks);
+                         const std::string& oca_name, double profit_ticks, double loss_ticks,
+                         const std::optional<std::string>& comment_profit = std::nullopt,
+                         const std::optional<std::string>& comment_loss = std::nullopt,
+                         const std::optional<std::string>& comment_trailing = std::nullopt);
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,
                                         const std::string& from_entry,
                                         const std::string& comment);
