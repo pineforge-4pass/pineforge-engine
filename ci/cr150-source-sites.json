@@ -50120,6 +50120,17 @@
   },
   {
    "file": "src/str_utils.cpp",
+   "symbol": "pattern_text",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 2
+  },
+  {
+   "file": "src/str_utils.cpp",
    "symbol": "fmt",
    "scope": [
     "namespace pineforge #1",
@@ -50152,6 +50163,42 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "append",
+   "spelling": "result + = . . .",
    "ordinal": 1
   },
   {
@@ -50196,7 +50243,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 ) #1",
+    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 , int significant_digits = std :: numeric_limits < int > :: max ( ) ) #1",
     "if ( std :: isnan ( value ) ) #1"
    ],
    "cls": "grow",
@@ -50209,7 +50256,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 ) #1",
+    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 , int significant_digits = std :: numeric_limits < int > :: max ( ) ) #1",
     "if ( std :: isinf ( value ) ) #1"
    ],
    "cls": "grow",
@@ -50222,7 +50269,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 ) #1"
+    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 , int significant_digits = std :: numeric_limits < int > :: max ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "result . append ( . . . )",
@@ -50234,7 +50281,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 ) #1",
+    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 , int significant_digits = std :: numeric_limits < int > :: max ( ) ) #1",
     "+ + at ) #2"
    ],
    "cls": "grow",
@@ -50247,7 +50294,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 ) #1",
+    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 , int significant_digits = std :: numeric_limits < int > :: max ( ) ) #1",
     "+ + at ) #2"
    ],
    "cls": "grow",
@@ -50260,7 +50307,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 ) #1",
+    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 , int significant_digits = std :: numeric_limits < int > :: max ( ) ) #1",
     "if ( fraction_size ! = 0 ) #1"
    ],
    "cls": "grow",
@@ -50273,7 +50320,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 ) #1",
+    "NumberText script_decimal_text ( double value , int min_fraction , int max_fraction , bool grouping , int decimal_shift = 0 , int significant_digits = std :: numeric_limits < int > :: max ( ) ) #1",
     "if ( fraction_size ! = 0 ) #1"
    ],
    "cls": "grow",
@@ -50325,7 +50372,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_pattern_text ( double value , const ScriptString & pattern ) #1"
+    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
    ],
    "cls": "assign",
    "spelling": "result = . . .",
@@ -50337,7 +50384,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #1",
-    "NumberText script_pattern_text ( double value , const ScriptString & pattern ) #1"
+    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
    ],
    "cls": "grow",
    "spelling": "result . append ( . . . )",
