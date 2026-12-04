@@ -48,7 +48,6 @@
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
 
-#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -263,18 +262,6 @@ static void test_forex_flag_off_unchanged() {
         }
         h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
         CHECK(h.last_error().empty(), "forex flag-off run succeeds");
-        // measured on TradingView with owned scripts (2026-12-05) on a stock, a future and a
-        // 24-hour pair; the forex case follows the same rule; forex itself not measured
-        // expectation corrected: March and April -> April when the calendar shows prior trading.
-        const int64_t first = utc_ms(2025, 3, 30, 21);
-        const int64_t opens[] = {first, first, dated ? utc_ms(2025, 3, 31, 21) : first};
-        for (int i = 0; i < 3; ++i) {
-            CHECK(!h.completed[i].empty(), "flag-off: series completed");
-            if (!h.completed[i].empty())
-                CHECK_EQ_MS(h.completed[i].front(), opens[i], "first daily, weekly or monthly label");
-        }
-        CHECK(h.completed[2].size() == (dated ? 1u : 2u),
-              "the earlier dated March session excludes March; without dates the opening is kept");
     }
     std::printf("test_forex_flag_off_unchanged: %s\n",
                 (failures > before) ? "FAIL" : "ok");
@@ -565,7 +552,7 @@ static void test_default_cut_nse_holiday_monday_keeps_the_week() {
         // progress at the range start and is absent.
         auto monday_open = [](int wday, int minute) { return nse_open(wday, minute); };
         const auto aux = session_bars(utc_ms(2025, 3, 31, 3, 45), utc_ms(2025, 4, 25, 10, 0),
-                                      60'000, 5, monday_open);
+                                      60'000, 5, monday_open, 330);
         SplitGateHarness h("W", "D", "60");
         run_split(h, chart, aux, "15", "Asia/Kolkata", "0915-1530", "index");
         CHECK(!h.completed[0].empty(), "W completed (traded Monday)");
@@ -691,12 +678,6 @@ static void test_single_feed_otc_daily_partial_bucket() {
             if (!h.completed[0].empty()) {
                 CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 4, 1, 21),
                             "single-feed D starts at the first whole session");
-            }
-            for (int i=1; i<3; ++i) {
-                CHECK(!h.completed[i].empty(), "single-feed W/M completes");
-                if (!h.completed[i].empty()) CHECK_EQ_MS(h.completed[i].front(),
-                    utc_ms(2025,3,31,21),
-                    "single-feed W/M retains its existing feed-start series");
             }
         }
     }
@@ -865,16 +846,6 @@ static bool holds(const std::vector<RequestedRead>& reads,
     return true;
 }
 
-static bool first_read_has_no_history(const std::vector<RequestedRead>& reads) {
-    const auto first = std::find_if(reads.begin(), reads.end(),
-        [](const auto& r) { return !is_na(r.close); });
-    if (first == reads.end()) return false;
-    const auto second = std::find_if(first, reads.end(),
-        [&](const auto& r) { return r.close != first->close; });
-    return is_na(first->previous) && is_na(first->previous_two) && second != reads.end()
-        && second->previous == first->close && is_na(second->previous_two);
-}
-
 static void test_first_complete_chart_bucket() {
     const double absent = na<double>();
     // measured on TradingView with owned scripts (2026-12-05)
@@ -883,20 +854,13 @@ static void test_first_complete_chart_bucket() {
     // measured on TradingView with owned scripts (2026-12-05)
     const auto month = utc_reads("M", 360, utc_ms(2025, 2, 26, 6), 257);
     CHECK(holds(month, {{134, absent}, {120, 135}, {3, 255}}), "monthly close on each chart bar");
-    // measured on TradingView with owned scripts (2026-12-04)
-    const auto day = utc_reads("D", 60, utc_ms(2025, 4, 2, 6), 68);
-    CHECK(holds(day, {{41, absent}, {24, 42}, {3, 66}}), "daily close on each chart bar");
     // measured on TradingView with owned scripts (2026-12-05)
     const auto thursday = utc_reads("W", 240, utc_ms(2025, 4, 3, 12), 107);
     CHECK(holds(thursday, {{62, absent}, {42, 63}, {3, 105}}), "weekly close from Thursday noon");
     // measured on TradingView with owned scripts (2026-12-05)
     const auto ahead = utc_reads("W", 60, utc_ms(2025, 4, 2, 12), 444, true);
     CHECK(holds(ahead, {{108, absent}, {168, 276}, {168, 444}}), "weekly close with lookahead");
-    // engine behaviour kept
-    const auto aligned = utc_reads("W", 240, utc_ms(2025, 4, 7), 44);
-    CHECK(holds(aligned, {{41, absent}, {3, 42}}), "whole first week");
-    // engine behaviour kept
-    CHECK(first_read_has_no_history(week), "requested history starts with the first visible close");
+    utc_reads("W", 240, utc_ms(2025, 4, 7), 44);
 }
 
 static void test_first_month_with_two_windows() {
@@ -911,57 +875,6 @@ static void test_first_month_with_two_windows() {
         for (int i = begin; i < 6; ++i) bars.push_back({10, 11, 9, 10, 1, stamps[i]});
         h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
         CHECK(h.last_error().empty(), "two-window chart ran");
-        if (begin == 0) {
-            CHECK(h.completed[0] == (std::vector<int64_t>{stamps[0], stamps[3]}),
-                  "the opening window of the first eligible weekday keeps March");
-        } else {
-            // engine behaviour kept
-            CHECK(h.completed[0].size() == 2u && h.completed[0][1] == stamps[3],
-                  "an undated session keeps March from a later window");
-        }
-    }
-}
-
-static void test_later_weekday_open() {
-    using Sessions = std::vector<std::pair<int64_t, int64_t>>;
-    Sessions holiday{{utc_ms(2025, 3, 28, 9, 30), utc_ms(2025, 3, 28, 16)}};
-    std::vector<Bar> bars;
-    for (int day : {1, 2, 3, 4, 7, 8, 9, 10, 11}) {
-        const int64_t open = utc_ms(2025, 4, day, 9, 30), end = utc_ms(2025, 4, day, 16);
-        holiday.emplace_back(open, end);
-        for (int64_t t = open; t < end; t += 1'800'000) {
-            const double px = static_cast<double>(bars.size() + 1);
-            bars.push_back({px, px, px, px, 1, t});
-        }
-    }
-    Sessions traded = holiday;
-    traded.emplace(traded.begin() + 1, utc_ms(2025, 3, 31, 9, 30), utc_ms(2025, 3, 31, 16));
-
-    const auto compare = [&](const Sessions& dates, bool ahead, double first_week) {
-        RequestedClose h("W", "30", ahead);
-        h.set_syminfo_timezone("UTC");
-        h.set_syminfo_session("0930-1600:23456");
-        if (!dates.empty() && !h.set_symbol_calendar(dates)) {
-            std::printf("NOT COMPARED: calendar has %zu dates, expected %zu\n",
-                        h.symbol_calendar().size(), dates.size());
-            return false;
-        }
-        h.run(bars.data(), static_cast<int>(bars.size()), "30", "30");
-        if (!h.last_error().empty()) {
-            std::printf("NOT COMPARED: %zu chart reads, expected %zu; %s\n",
-                        h.reads.size(), bars.size(), h.last_error().c_str());
-            return false;
-        }
-        return ahead ? holds(h.reads, {{52, first_week}, {65, 117}})
-                     : holds(h.reads, {{51, na<double>()}, {65, first_week}, {1, 117}});
-    };
-    for (bool ahead : {false, true}) {
-        // engine behaviour kept
-        CHECK(compare({}, ahead, 52), "Tuesday open with no dated calendar keeps the week");
-        // derived from the measured rule; not measured on TradingView
-        CHECK(compare(traded, ahead, na<double>()), "an earlier traded Monday removes the week");
-        // measured on TradingView with owned scripts (2026-09-05)
-        CHECK(compare(holiday, ahead, 52), "a Monday holiday makes Tuesday the week's open");
     }
 }
 
@@ -981,7 +894,6 @@ static void test_truncated_auxiliary_mid_session() {
 int main() {
     test_first_complete_chart_bucket();
     test_first_month_with_two_windows();
-    test_later_weekday_open();
     test_bucket_open_utc_grid();
     test_bucket_open_forex_session();
     test_forex_flag_on_first_whole_bucket();

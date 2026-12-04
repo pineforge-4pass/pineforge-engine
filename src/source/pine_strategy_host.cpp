@@ -2645,7 +2645,9 @@ void source::PineRuntimeSecurityCursor::feed(
     if (owner && prior_input == std::numeric_limits<int64_t>::min()) {
         if (owner->security_needs_chart_start_) owner->set_security_chart_start(event.bar.timestamp);
         const int seconds = internal::tf_to_clock_seconds(timeframe);
-        if (!lower_array && !series_selected_timeframe
+        const bool ahead_day =
+            lookahead_on && calendar_period_for(timeframe) == CalendarPeriod::DAY;
+        if (!ahead_day && !lower_array && !series_selected_timeframe
             && (seconds == -1 || seconds > internal::tf_to_clock_seconds(chart_timeframe))) {
             first_whole_open = owner->first_whole_security_open(timeframe, owner->security_first_chart_bar_ms_);
         }
@@ -2869,7 +2871,9 @@ void source::PineStrategyHost::set_security_chart_start(std::optional<int64_t> f
     security_first_chart_bar_ms_ = first.value_or(0);
     for (const auto& state : security_eval_states_) {
         auto& pine = pine_security_state(state.sec_id);
-        pine.first_whole_open = !first || pine.series_selected_timeframe
+        const bool ahead_day =
+            pine.lookahead_on && calendar_period_for(state.tf) == CalendarPeriod::DAY;
+        pine.first_whole_open = !first || ahead_day || pine.series_selected_timeframe
             || pine.lower_tf_requested || pine.lower_tf_array_requested ? std::nullopt
             : first_whole_security_open(state.tf, *first);
     }
@@ -2884,7 +2888,6 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     validate_security_timeframes(security_input_tf_);
     capture_security_timeframe_warnings(
         *this, security_input_tf_, security_eval_states_, pine_security_states_);
-    set_security_chart_start(bars.empty() ? std::nullopt : std::optional<int64_t>{bars.front().timestamp});
     // The chart's day partition first: the routing below reads it.
     prepare_chart_day_partition(
         bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
@@ -2896,6 +2899,8 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
             syminfo_.session, symbol_calendar_, cache_policy_for_run().feed_calendar_pages.capacity_bytes,
             report_scratch_directory());
     }
+    set_security_chart_start(bars.empty() ? std::nullopt
+                                          : std::optional<int64_t>{bars.front().timestamp});
     if (declare_security_sites_to_kernel()) {
         // The kernel registers the declared sites after this callback returns
         // and prepares their feeds itself (begin_timeframe_subscriptions).

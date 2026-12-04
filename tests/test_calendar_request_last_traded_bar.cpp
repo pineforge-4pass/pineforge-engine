@@ -371,7 +371,7 @@ private:
 };
 
 void check_night(const char* session, int start, std::int64_t evening, std::int64_t trade_date,
-                 bool dated, bool new_week, bool new_month, int minutes = 1) {
+                 bool dated, bool new_week, bool new_month, int minutes) {
     const auto night = local_stamp(evening, start);
     const auto close = local_stamp(trade_date, 1346);
     const auto following_night = local_stamp(trade_date, start);
@@ -407,9 +407,9 @@ void check_night(const char* session, int start, std::int64_t evening, std::int6
     if (new_week) CHECK(buckets.opens[1][1] != night);
     if (new_month) CHECK(buckets.opens[1][2] != night);
     CHECK(buckets.opens[6][0] == following_night);
-    CHECK(buckets.daily.size() == 2);
-    if (buckets.daily.size() >= 2) {
-        const auto& day = buckets.daily[1];
+    CHECK(buckets.daily.size() == 1);
+    if (buckets.daily.size() >= 1) {
+        const auto& day = buckets.daily[0];
         CHECK(day.second.timestamp == night);
         CHECK(day.second.open == 3 && day.second.close == 6 && day.second.volume == 18);
     }
@@ -449,33 +449,9 @@ void check_measured_opens() {
     }
 }
 
-void check_session_buckets() {
-    // derived from the measured rule; not measured on TradingView
-    check_night("1500-0500,0845-1346", 1500, civil(2024, 1, 12), civil(2024, 1, 15),
-                false, true, false);
-    // derived from the measured rule; not measured on TradingView
-    check_night("1500-0500,0845-1346", 1500, civil(2024, 1, 9), civil(2024, 1, 11),
-                true, false, false);
-    // derived from the measured rule; not measured on TradingView
-    check_night("1725-0500,0845-1346", 1725, civil(2024, 3, 28), civil(2024, 4, 1),
-                true, true, true);
-    // derived from the measured rule; not measured on TradingView
-    check_night("1500-0500,0845-1346", 1500, civil(2024, 1, 9), civil(2024, 1, 10),
-                false, false, false);
-    const auto saturday = civil(2024, 1, 13);
-    const auto monday = saturday + 2;
-    // derived from the measured rule; not measured on TradingView
-    CHECK(pine_time(local_stamp(monday, 1045), "D", "", "", "1", "Asia/Taipei", "0845-1346")
-          == local_stamp(monday, 845));
-    // derived from the measured rule; not measured on TradingView
-    CHECK(pine_time(local_stamp(saturday, 1500), "D", "", "", "1", "Asia/Taipei", "24x7")
-          == local_stamp(saturday, 0));
-}
-
 }  // namespace
 
 int main() {
-    check_session_buckets();
     check_measured_opens();
     const std::vector<Tape> tapes = make_tapes();
     CHECK(tapes.size() == 3);

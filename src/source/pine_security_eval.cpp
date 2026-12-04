@@ -678,62 +678,107 @@ int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
 
 std::optional<int64_t> source::PineStrategyHost::first_whole_security_open(
         const std::string& tf, int64_t first) const {
-    if (tf.empty() || script_tf_seconds_ <= 0) return std::nullopt;
-    const int seconds = safe_tf_to_clock_seconds(tf);
-    if (seconds != -1 && seconds <= script_tf_seconds_) return std::nullopt;
-    // A weekly or monthly bucket is cut only where trading before the chart is known:
-    // a dated session table, or a session that trades around the clock.
-    const CalendarPeriod period = calendar_period_for(tf);
-    if ((period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH)
-        && symbol_calendar_.empty()
-        && !(syminfo_.session.empty() || syminfo_.session == "24x7")) {
-        return std::nullopt;
-    }
+    if (security_range_start_na_warmup_ || script_tf_seconds_ <= 0
+        || script_tf_seconds_ >= kSecPerDay) return std::nullopt;
+    const auto requested = native_calendar::parse_timeframe(tf);
+    if (!requested || !requested->is_calendar() || requested->count() != 1) return std::nullopt;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // Earlier observations decide whether the bucket traded before the chart.
     if (!aux_security_bars_.empty() && aux_security_bars_.front().timestamp < first)
         return std::nullopt;
 #endif
+    const auto period = calendar_period_for(tf);
     const auto& tz = syminfo_.timezone;
     const auto& session = syminfo_.session;
-    const auto requested = native_calendar::parse_timeframe(tf);
-    const auto chart = native_calendar::parse_timeframe(script_tf_);
-    if (!requested || !chart) return std::nullopt;
-    std::optional<native_calendar::PeriodBounds> bounds;
-    if (requested->is_fixed()) {
-        const auto cell = internal::aggregate_bucket_bounds_ms(first, seconds, tz, session);
-        if (cell.first >= first || cell.second <= first) return std::nullopt;
-        bounds = native_calendar::PeriodBounds{cell.first, cell.second};
+    std::optional<int64_t> next_native;
+    for (const auto& feed : native_security_feeds_) {
+        if (calendar_period_for(feed.tf) != period || tf_multiplier(feed.tf) != 1) continue;
+        const auto next = std::upper_bound(feed.bars.begin(), feed.bars.end(), first,
+            [](int64_t ms, const Bar& bar) { return ms < bar.timestamp; });
+        if (next == feed.bars.begin()) {
+            if (next != feed.bars.end()) next_native = next->timestamp;
+            continue;
+        }
+        const auto stamp = std::prev(next)->timestamp;
+        const auto end = next == feed.bars.end()
+            ? session_period_close_ms(stamp, tz, session, period) : next->timestamp;
+        if (end <= first) continue;
+        if (session_covered_instant_ms(stamp, tz, session) >= first) return std::nullopt;
+        return end;
     }
-    const auto calendar = native_calendar::parse_session(session, tz);
-    if (!calendar) return std::nullopt;
-    const auto bucket = bounds
-        ? native_calendar::interval_containing(*calendar, *requested, *chart, first, *bounds)
-        : native_calendar::interval_containing(*calendar, *requested, *chart, first);
-    if (!bucket || bucket->open_ms >= first) return std::nullopt;
 
-    // A later window of the same trading day is not its opening.
-    const auto at_day_open = [&] {
-        if (const auto* dated = symbol_calendar_day(first)) return dated->first == first;
-        const auto day = native_calendar::session_day_at(*calendar, first);
-        return day && !day->spans.empty() && day->spans.front().first == first;
-    };
-    if (!at_day_open()) return bucket->next_period_open_ms;
-
-    // An opening on a later day removes the bucket only if a dated session traded in
-    // [bucket open, first chart bar). Session closes are ordered and exclusive.
-    const auto earlier = std::upper_bound(symbol_calendar_.begin(), symbol_calendar_.end(),
-        bucket->open_ms, [](int64_t open, const auto& entry) { return open < entry.second; });
-    if (earlier != symbol_calendar_.end() && earlier->first < first)
-        return bucket->next_period_open_ms;
-    return std::nullopt;
+    native_calendar::PeriodBounds bounds;
+    const auto& partition = chart_day_partition_;
+    const int index = native_day_partition_index(partition, first);
+    if (index >= 0) {
+        const auto i = static_cast<std::size_t>(index);
+        const auto period_open = [&](std::size_t n) {
+            if (period == CalendarPeriod::WEEK) return partition.week_open[n];
+            if (period == CalendarPeriod::MONTH) return partition.month_open[n];
+            return partition.stamps[n];
+        };
+        const auto stamp = period_open(i);
+        bounds.open_ms = session_covered_instant_ms(stamp, tz, session);
+        if (bounds.open_ms >= first) return std::nullopt;
+        auto next = i + 1;
+        while (next < partition.stamps.size() && period_open(next) == stamp) ++next;
+        bounds.next_open_ms = next < partition.stamps.size() ? partition.stamps[next]
+            : std::max(partition.last_bound, session_period_close_ms(first, tz, session, period));
+    } else {
+        const auto calendar = native_calendar::parse_session(session, tz);
+        const auto chart = native_calendar::parse_timeframe(script_tf_);
+        if (!calendar || !chart) return std::nullopt;
+        const auto interval = native_calendar::interval_containing(
+            *calendar, *requested, *chart, first);
+        if (!interval) return std::nullopt;
+        bounds = {interval->eligible_open_ms, interval->next_period_open_ms};
+        if (internal::night_session_weekdays(session, tz)) {
+            bounds.open_ms = session_period_open_ms(first, tz, session, period);
+            for (;;) {
+                const auto next = session_period_open_ms(bounds.next_open_ms, tz, session, period);
+                if (next > first) {
+                    bounds.next_open_ms = next;
+                    break;
+                }
+                const auto following = native_calendar::interval_containing(
+                    *calendar, *requested, *chart, bounds.next_open_ms);
+                if (!following || following->next_period_open_ms <= bounds.next_open_ms) break;
+                bounds.next_open_ms = following->next_period_open_ms;
+            }
+        }
+        if (const auto* day = symbol_calendar_day(first)) {
+            if (period == CalendarPeriod::DAY) {
+                bounds = {day->first, day->second};
+            } else {
+                const auto label = session_period_open_ms(day->second - 1, tz, session, period);
+                const auto* begin = symbol_calendar_.data();
+                const auto* end = begin + symbol_calendar_.size();
+                auto prev = day;
+                while (prev != begin
+                    && session_period_open_ms(prev[-1].second - 1, tz, session, period) == label)
+                    --prev;
+                bounds.open_ms = prev->first;
+                auto next = day + 1;
+                while (next != end
+                    && session_period_open_ms(next->second - 1, tz, session, period) == label)
+                    ++next;
+                if (next != end) bounds.next_open_ms = next->first;
+            }
+        }
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        else if (aux_security_feed_enabled() && !calendar->all_day()) {
+            const auto day_open = session_period_open_ms(first, tz, session, CalendarPeriod::DAY);
+            if (session_covered_instant_ms(day_open, tz, session) == first) return std::nullopt;
+        }
+#endif
+    }
+    if (next_native) bounds.next_open_ms = std::min(bounds.next_open_ms, *next_native);
+    return bounds.open_ms < first ? std::optional<int64_t>{bounds.next_open_ms} : std::nullopt;
 }
 
 bool source::PineStrategyHost::security_input_precedes_range_start(
         const SecurityEvalState& state, int64_t input_ts) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     if (pine.series_selected_timeframe) return false;
-    if (pine.first_whole_open && input_ts < *pine.first_whole_open) return true;
     if (security_range_start_na_warmup_) {
         // TradingView's deep-backtest request.security series are built from the
         // HTF bars whose OPEN lies inside the loaded chart range: a bucket that
@@ -791,6 +836,20 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
             state.tf, security_first_chart_bar_ms_, security_range_start_ms_);
         return state.aggregator.bucket_open_ms(input_ts) < start;
     }
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    if (!aux_security_feed_enabled() && native_security_feeds_.empty()
+        && security_first_chart_bar_ms_ > 0
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
+        && (state.tf == "D" || state.tf == "1D")
+        && !pine.lower_tf_requested && !pine.lower_tf_array_requested
+        && (syminfo_.type == "forex" || syminfo_.type == "cfd")) {
+        const auto stamp = session_period_open_ms(
+            input_ts, syminfo_.timezone, syminfo_.session, CalendarPeriod::DAY);
+        return session_covered_instant_ms(stamp, syminfo_.timezone, syminfo_.session)
+            < security_first_chart_bar_ms_;
+    }
+#endif
+    if (pine.first_whole_open) return input_ts < *pine.first_whole_open;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // Default cut (round 8, family P), split-feed runs only: a coarser-than-
     // chart or chart-timeframe series starts at the first bucket that OPENS at
