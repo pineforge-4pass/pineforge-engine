@@ -1434,10 +1434,10 @@ typedef enum pf_fill_qty_partition_e {
  *      (partition 1) if that qty and @p fill_price are finite and positive.
  *      With percent-of-equity default sizing, a `strategy.entry` with a limit
  *      price, no stop and no explicit qty that rests when placed reports its
- *      placement size, sized on its limit, at any @p fill_price: at its
- *      limit on a touch, or at a gapped better open. One that is marketable
- *      when placed reports the size frozen at the signal close at any
- *      @p fill_price.
+ *      placement size, sized on its limit rounded to the tick (buy down, sell
+ *      up), at any @p fill_price: at that limit on a touch, or at a gapped
+ *      better open. One that is marketable when placed reports the size
+ *      frozen at the signal close at any @p fill_price.
  *    - `2` DEFAULT_STOP_PLACEMENT -- reserved for ABI compatibility;
  *      no current route in the native engine writes it.
  *    - `3` AT_FILL -- default sizing at the slipped fill.
