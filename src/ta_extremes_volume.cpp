@@ -1232,6 +1232,103 @@ WindowCacheStats ExtremeCallWindow::cache_stats() const {
     return total;
 }
 
+SeriesCallWindow::SeriesCallWindow(std::size_t keep, WindowCacheCapacity cache)
+    : keep_(keep), values_(cache), bars_(cache) {}
+
+std::size_t SeriesCallWindow::slot(long long position) const {
+    const auto size = static_cast<long long>(values_.size());
+    long long offset = position % size;
+    if (offset < 0) offset += size;
+    return static_cast<std::size_t>(offset);
+}
+
+void SeriesCallWindow::store(long long position, double value, long long bar) {
+    const auto size = values_.size();
+    if (static_cast<std::uint64_t>(position) >= size && (!keep_ || size <= keep_)) {
+        auto grown = size ? 2 * size : decltype(values_)::kChunk;
+        if (keep_ && grown > keep_) grown = keep_ + 1;
+        decltype(values_) values(grown, 0.0, values_.cache_capacity());
+        decltype(bars_) bars(grown, 0, bars_.cache_capacity());
+        for (std::size_t i = 0; i < size; ++i) {
+            values.write(i, values_.read(i));
+            bars.write(i, bars_.read(i));
+        }
+        values_ = std::move(values);
+        bars_ = std::move(bars);
+    }
+    const auto i = slot(position);
+    values_.write(i, value);
+    bars_.write(i, bar);
+}
+
+SeriesCallWindow::Result SeriesCallWindow::sample(double src, long long length, long long minimum,
+                                                  bool advance, bool want_max) {
+    const Result missing{na<double>(), 0};
+    if (length <= 0 || (keep_ && static_cast<std::uint64_t>(length) > keep_)) return missing;
+    const ta::BarContext& ctx = ta::bar_context();
+    const long long bar = ctx.installed ? ctx.bar_index : current_bar_ + (advance || !has_bar_);
+    const long long origin = ctx.installed ? ctx.origin : 0;
+    if (!has_bar_ || bar != current_bar_) {
+        before_ = state_;
+        current_bar_ = bar;
+        has_bar_ = true;
+    } else {
+        state_ = before_;
+    }
+
+    // Only present inputs advance the call history.
+    const bool present = !is_na(src);
+    if (present) {
+        store(state_.count, src, bar);
+        ++state_.count;
+    }
+    // There is no candidate until a present input has been stored.
+    if (state_.count == 0) return missing;
+    const auto first = std::max(0LL, state_.count - length);
+    const auto cached_at = state_.value_at;
+    const auto consider = [&](long long i, double v) {
+        if (state_.value_at < 0 || (want_max ? v > state_.value : v < state_.value)
+            || (v == state_.value && i > state_.value_at)) {
+            state_.value_at = i;
+            state_.value = v;
+        }
+    };
+    if (state_.value_at < first) {
+        state_.value_at = -1;
+        for (auto i = first; i < state_.count; ++i) consider(i, values_.read(slot(i)));
+    } else {
+        for (auto i = first; i < state_.first; ++i) consider(i, values_.read(slot(i)));
+        // A present input competes with the retained values after a gap.
+        if (present) consider(state_.count - 1, src);
+    }
+    state_.first = first;
+    if (state_.value_at != cached_at) {
+        state_.bar = present && state_.value_at == state_.count - 1
+            ? bar : bars_.read(slot(state_.value_at));
+    }
+    if (bar - origin < length - 1 || state_.count < minimum) return missing;
+    return {state_.value, bar - state_.bar};
+}
+
+WindowCacheStats SeriesCallWindow::cache_stats() const {
+    auto total = values_.cache_stats();
+    const auto bars = bars_.cache_stats();
+    total.hits += bars.hits;
+    total.misses += bars.misses;
+    total.evictions += bars.evictions;
+    total.bypass_reads += bars.bypass_reads;
+    total.backing_reads += bars.backing_reads;
+    total.backing_read_bytes += bars.backing_read_bytes;
+    total.backing_read_attempts += bars.backing_read_attempts;
+    total.backing_writes += bars.backing_writes;
+    total.backing_write_bytes += bars.backing_write_bytes;
+    total.backing_write_attempts += bars.backing_write_attempts;
+    total.resident_payload_bytes += bars.resident_payload_bytes;
+    total.resident_metadata_bytes += bars.resident_metadata_bytes;
+    total.workspace_bytes += bars.workspace_bytes;
+    return total;
+}
+
 namespace {
 thread_local std::int64_t current_ta_lookback_limit = 0;
 }

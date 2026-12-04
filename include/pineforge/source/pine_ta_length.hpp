@@ -16,9 +16,8 @@
 //   the const-length call (rec-simple: ta.rsi/ema/rma/atr, chart and a
 //   request.security("5") payload, 150/150 bars on BINANCE:BTCUSDT 15 and
 //   NYSE:F 15; win-qual: a sparse ta.lowest / ta.highestbars / ta.sma with a
-//   simple length equals the const one on 46/46 calls, never-written ring
-//   slots reading 0 included). FirstCallBound builds the const-length class
-//   from the arguments of the call site's first execution.
+//   simple length equals the const one on 46/46 calls). FirstCallBound builds
+//   the fixed-length class from the arguments of the site's first execution.
 // * A series length re-windows every call: SeriesHighest, SeriesLowest,
 //   SeriesHighestBars and SeriesLowestBars implement the rule documented at
 //   SeriesWindowExtreme.
@@ -341,6 +340,7 @@ private:
 };
 
 using ExtremeCallWindow = ::pineforge::detail::ExtremeCallWindow;
+using SeriesCallWindow = ::pineforge::detail::SeriesCallWindow;
 
 template <bool Maximum, bool Offset>
 using PineFixedExtremeCore = ::pineforge::detail::FixedExtremeCore<Maximum, Offset>;
@@ -350,43 +350,19 @@ using PineFixedLowestCore = PineFixedExtremeCore<false, false>;
 using PineFixedHighestBarsCore = PineFixedExtremeCore<true, true>;
 using PineFixedLowestBarsCore = PineFixedExtremeCore<false, true>;
 
-// ta.highest / ta.lowest / ta.highestbars / ta.lowestbars with a series
-// length. Fitted with no mismatch on 5,647 recorded calls of 35 call sites
-// (lab tv, K-TA-DYNLEN scratch tv/val: win-every, win-cond, win-lazy,
-// win-first, win-late on BINANCE:BTCUSDT 15 and NYSE:F 15, win-synth on a
-// synthetic source; the reference model is tv/series_extreme_model.py):
-//
-// * The window is the last `length` BARS of the site's own source history:
-//   a bar the site did not execute holds its last executed source (a call
-//   inside an `if` or on the right of a lazy `and`), a bar before the site's
-//   first execution is na, a bar before the context's first bar does not
-//   exist. The ring of the const-length classes (never-written slots read 0,
-//   stale slots alias) does not apply.
-// * The answer is na (and so is the *Bars offset) while bar_index <
-//   length - 1. After that an na answer carries the offset 0.
-// * The extremum is read through a cached {value, bar}. A call whose length
-//   exceeds the previous call's first walks the slots the longer window adds,
-//   oldest first, into the cache; when the site first executed after the
-//   context's first bar and the length exceeds every earlier length, the
-//   cache is dropped before that walk. Then the source: a strictly better
-//   source takes the cache (ties keep the older member); an invalid cache
-//   answers the source for this call without storing it; an aged cache
-//   (bar - cached bar >= length) rescans the window oldest first. An na
-//   member met by a walk or a rescan resets the running extremum (the answer
-//   is the extremum over the members newer than it); an na source answers na
-//   and invalidates the cache.
-// * A length of 0, a negative length or an na length stops the run
-//   (RE10001, na reported as 0). Lookback is unlimited unless the host sets a
-//   cap. TradingView's 15,000-bar cap raises RE10008 (tv/edge on ta.lowest,
-//   ta.highestbars and ta.sma).
+// Each site stores the source value of each call unless it is na.
+// Every call reads the newest `length` stored values (all of them if fewer),
+// even when the source is na or the length exceeds every earlier request.
+// The newest tied value wins; its offset counts chart bars back to that call.
+// Both value and offset are na until the site has one value and chart warmup
+// is over.
 class SeriesWindowExtreme {
 public:
     // TradingView compatibility value, not the default run policy.
     static constexpr long long kMaxBarsBack = 15000;
 
     SeriesWindowExtreme() : SeriesWindowExtreme(window_cache_capacity()) {}
-    explicit SeriesWindowExtreme(WindowCacheCapacity cache)
-        : history_(cache) {}
+    explicit SeriesWindowExtreme(WindowCacheCapacity cache);
     struct Result {
         double value;     // na: warm-up, or no member
         double offset;    // -bars back of the extremum; na during warm-up
@@ -400,26 +376,8 @@ public:
     }
 
 private:
-    struct Cache {
-        bool valid = false;
-        double value = 0.0;
-        long long bar = 0;
-    };
-    struct BarState {
-        Cache cache;
-        long long prev_length = 0;
-        long long max_length = 0;
-        bool started = false;
-    };
-
-    HeldHistory history_;
-    BarState state_;
-    BarState saved_state_;           // the state before the current bar
-    long long current_bar_ = 0;
-    bool has_bar_ = false;
-    long long first_exec_bar_ = 0;
-    long long own_bar_ = -1;         // cadence when no context is installed
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
+    SeriesCallWindow history_;
 };
 
 class SeriesHighest {

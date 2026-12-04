@@ -755,22 +755,17 @@ static void test_sparse_range_length_forms() {
     const double missing = na<double>();
     struct Call {
         int bar;
-        double value, range, high, low, series;
+        double value, range, high, low;
     };
-    // Changed expectation for the series column: main's series behaviour
-    // (SeriesWindowExtreme::update, "Fitted with no mismatch on 5,647 recorded
-    // calls of 35 call sites"). Its window is the last five BARS, and a bar the
-    // site skipped holds the last executed source:
-    //   bar 9:  bars 5-8 hold 4, bar 9 holds -3: 4 - (-3) = 7.
-    //   bar 18: bars 14-17 hold -3, bar 18 holds 8: 8 - (-3) = 11.
-    //   bar 27: bars 23-26 hold 8, bar 27 holds -6: 8 - (-6) = 14.
-    //   bar 36: bars 32-35 hold -6, bar 36 holds 2: 2 - (-6) = 8.
+    // The series-length Range answers like the direct one: na until five
+    // present values, then the high minus the low of the last five, measured
+    // on TradingView with owned scripts (2026-12-03).
     const Call calls[] = {
-        {0,   4, missing, missing, missing, missing}, // One value; all are na during chart warmup.
-        {9,  -3, missing, 4, -3, 7},         // 2 < 5; chart warmup is over, and -3 is below 4.
-        {18,  8, missing, 8, -3, 11},        // 3 < 5; 8 is the new high, -3 is still the low.
-        {27, -6, missing, 8, -6, 14},        // 4 < 5; -6 is the new low, 8 is still the high.
-        {36,  2, 14,      8, -6, 8},         // Five executions; Range is 8 - (-6).
+        {0,   4, missing, missing, missing}, // One value; all are na during chart warmup.
+        {9,  -3, missing, 4, -3},            // 2 < 5; chart warmup is over, and -3 is below 4.
+        {18,  8, missing, 8, -3},            // 3 < 5; 8 is the new high, -3 is still the low.
+        {27, -6, missing, 8, -6},            // 4 < 5; -6 is the new low, 8 is still the high.
+        {36,  2, 14,      8, -6},            // Five values; 2 is between the extremes, so Range is 8 - (-6).
     };
     ta::Range direct(5, ta::ExtremeWindow::CallWindow);
     source::FirstCallBound<ta::Range> bound;
@@ -781,7 +776,7 @@ static void test_sparse_range_length_forms() {
         ta::BarContextScope chart(call.bar, 0);
         CHECK(same(direct.compute(call.value), call.range));
         CHECK(same(bound.compute([] { return 5; }, call.value), call.range));
-        CHECK(same(series.compute(call.value, 5), call.series));
+        CHECK(same(series.compute(call.value, 5), call.range));
         CHECK(same(high.compute(call.value), call.high));
         CHECK(same(low.compute(call.value), call.low));
     }

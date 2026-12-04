@@ -51,6 +51,44 @@ private:
     std::size_t slot(long long position) const;
 };
 
+// The present-sample store of the series-length windows (source layer): the
+// last `length` present inputs of a call site in call order, each with its
+// chart bar. When the length grows, the values the longer window adds are
+// walked into the cached extreme (`first` marks the previous window's start),
+// so a growing length reads values older than the previous window, as
+// measured on TradingView with owned scripts (2026-12-02 and 2026-12-03).
+// ExtremeCallWindow serves the fixed-length call window and keeps no start.
+class SeriesCallWindow {
+public:
+    struct Result {
+        double value;
+        long long bars_back;
+    };
+    SeriesCallWindow(std::size_t keep, WindowCacheCapacity cache);
+    Result sample(double src, long long length, long long minimum, bool advance, bool want_max);
+    WindowCacheStats cache_stats() const;
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        observe_owned_members(out, values_, bars_);
+    }
+
+private:
+    struct State {
+        long long count = 0;
+        long long first = 0;
+        long long value_at = -1;
+        double value = 0.0;
+        long long bar = 0;
+    };
+    std::size_t keep_;
+    WindowValues<double> values_;
+    WindowValues<std::int64_t> bars_;
+    State state_, before_;
+    long long current_bar_ = -1;
+    bool has_bar_ = false;
+    void store(long long position, double value, long long bar);
+    std::size_t slot(long long position) const;
+};
+
 template <bool Maximum, bool Offset>
 class FixedExtremeCore {
     int length_;

@@ -49317,19 +49317,6 @@
   },
   {
    "file": "src/source/pine_ta_length.cpp",
-   "symbol": "state_",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace source #1",
-    "SeriesWindowExtreme :: Result SeriesWindowExtreme :: update ( double src , long long length , bool advance , bool want_max , const char * function ) #1",
-    "else #2"
-   ],
-   "cls": "assign",
-   "spelling": "state_ = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_ta_length.cpp",
    "symbol": "history_",
    "scope": [
     "namespace pineforge #1",
@@ -50936,6 +50923,42 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "ExtremeCallWindow :: Result ExtremeCallWindow :: sample ( double src , long long length , long long minimum , bool advance , bool want_max ) #1",
+    "else #1"
+   ],
+   "cls": "assign",
+   "spelling": "state_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "values_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "void SeriesCallWindow :: store ( long long position , double value , long long bar ) #1",
+    "if ( static_cast < std :: uint64_t > ( position ) > = size && ( ! keep_ || size < = keep_ ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "values_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "before_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "SeriesCallWindow :: Result SeriesCallWindow :: sample ( double src , long long length , long long minimum , bool advance , bool want_max ) #1",
+    "if ( ! has_bar_ || bar ! = current_bar_ ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "before_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "state_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "SeriesCallWindow :: Result SeriesCallWindow :: sample ( double src , long long length , long long minimum , bool advance , bool want_max ) #1",
     "else #1"
    ],
    "cls": "assign",
