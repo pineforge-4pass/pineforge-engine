@@ -7,7 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
-- The live engine layout stamp `PF_STREAM_ENGINE_LAYOUT_VERSION` advances from 12 to 13 for exact waypoint execution (#1223). Rebuild live strategy modules against the matching engine headers.
+- The live engine layout stamp `PF_STREAM_ENGINE_LAYOUT_VERSION` advances from 12 to 14: to 13 for exact waypoint execution (#1223) and to 14 for the distribution sample the intraday loss walk records at each bar point (#1262). Rebuild live strategy modules against the matching engine headers.
 
 ### State hashes
 - Historical execution at each OHLC point includes the Pine declaration,
