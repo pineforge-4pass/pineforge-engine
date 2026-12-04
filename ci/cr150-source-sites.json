@@ -10663,6 +10663,28 @@
   },
   {
    "file": "include/pineforge/source/pine_adapter.hpp",
+   "symbol": "oca_name",
+   "scope": [
+    "namespace pineforge :: source #2",
+    "class PineExecutionAdapter #1"
+   ],
+   "cls": "assign",
+   "spelling": "oca_name = . . .",
+   "ordinal": 4
+  },
+  {
+   "file": "include/pineforge/source/pine_adapter.hpp",
+   "symbol": "comment",
+   "scope": [
+    "namespace pineforge :: source #2",
+    "class PineExecutionAdapter #1"
+   ],
+   "cls": "assign",
+   "spelling": "comment = . . .",
+   "ordinal": 6
+  },
+  {
+   "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "held",
    "scope": [
     "namespace pineforge :: source #2",
@@ -31575,6 +31597,39 @@
    "ordinal": 1
   },
   {
+   "file": "src/source/command_scratch_run.hpp",
+   "symbol": "common",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "struct PineExitComments #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/command_scratch_run.hpp",
+   "symbol": "profit",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "struct PineExitComments #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/command_scratch_run.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "struct ExitCommentBook #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: map < ExitCommentKey < std :: string > , PineExitCommentDefinition , std :: less < > >",
+   "ordinal": 1
+  },
+  {
    "file": "src/source/exit_scratch_versions_production.cpp",
    "symbol": "value",
    "scope": [
@@ -33184,6 +33239,144 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "rows",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "PineExitCommentDefinition saved_comments ( const detail :: CommandScratchRun * run , CommentLookup key ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "rows",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "void save_comments ( const CommentSlot & slot , CommentLookup key , const PineExitCommentDefinition & notes ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "rows",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "void save_comments ( const CommentSlot & slot , CommentLookup key , const PineExitCommentDefinition & notes ) #1",
+    "else if ( notes ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "slot",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "class ExitCommentCall #1",
+    "public : ExitCommentCall ( CommentSlot & slot , PineExitCommentDefinition notes ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "next",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "template < class Submit > auto submit_with_comments ( CommentSlot slot , const PineExitCommentDefinition & notes , Submit submit ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "next = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "next",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "template < class Submit > auto submit_with_comments ( CommentSlot slot , const PineExitCommentDefinition & notes , Submit submit ) #1",
+    "struct Restore #1",
+    "~ Restore ( ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "next = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "next",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "PineExitCommentDefinition submission_comments ( const CommentSlot & slot , const PlacementSnapshot & row ) #1",
+    "if ( slot ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "next = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "rows",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "template < class Relative , class PerEntry , class Bound , class Commands , class . . . Queues > void reclaim_exit_comments ( ExitCommentBook & book , const PlacementTable & placements , const Relative & relative , const PerEntry & per_entry , const Bound & bound , const std :: vector < PlacementSnapshot > & reopens , const Commands & commands , const Queues & . . . queues ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "owners",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "template < class Relative , class PerEntry , class Bound , class Commands , class . . . Queues > void reclaim_exit_comments ( ExitCommentBook & book , const PlacementTable & placements , const Relative & relative , const PerEntry & per_entry , const Bound & bound , const std :: vector < PlacementSnapshot > & reopens , const Commands & commands , const Queues & . . . queues ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "owners = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "kept",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "template < class Relative , class PerEntry , class Bound , class Commands , class . . . Queues > void reclaim_exit_comments ( ExitCommentBook & book , const PlacementTable & placements , const Relative & relative , const PerEntry & per_entry , const Bound & bound , const std :: vector < PlacementSnapshot > & reopens , const Commands & commands , const Queues & . . . queues ) #1",
+    "const auto keep = [ & ] ( CommentLookup key ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "kept . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "queued",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #6",
+    "template < class Relative , class PerEntry , class Bound , class Commands , class . . . Queues > void reclaim_exit_comments ( ExitCommentBook & book , const PlacementTable & placements , const Relative & relative , const PerEntry & per_entry , const Bound & bound , const std :: vector < PlacementSnapshot > & reopens , const Commands & commands , const Queues & . . . queues ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "queued = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "from_entry",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -33347,7 +33540,7 @@
    "symbol": "cohort_sides",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -33359,7 +33552,7 @@
    "symbol": "unbound",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -33371,7 +33564,7 @@
    "symbol": "legs_by_origin",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -33383,7 +33576,7 @@
    "symbol": "immediate_closes_by_bar",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -33395,7 +33588,7 @@
    "symbol": "legs",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "const std :: vector < std :: uint64_t > * legs_of ( PineOrderFamily family , std :: uint64_t origin ) const noexcept #1"
    ],
@@ -33408,7 +33601,7 @@
    "symbol": "legs_by_origin",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "void fold ( std :: uint64_t incarnation , const PlacementSnapshot & row , const std :: vector < native_order :: RequestHandle > & live ) #1",
     "if ( exit_leg ( row . family ) ) #1",
@@ -33423,7 +33616,7 @@
    "symbol": "unbound",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "void fold ( std :: uint64_t incarnation , const PlacementSnapshot & row , const std :: vector < native_order :: RequestHandle > & live ) #1",
     "if ( exit_leg ( row . family ) ) #1",
@@ -33438,7 +33631,7 @@
    "symbol": "immediate_closes_by_bar",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "void fold ( std :: uint64_t incarnation , const PlacementSnapshot & row , const std :: vector < native_order :: RequestHandle > & live ) #1",
     "else if ( row . family = = PineOrderFamily :: Close && row . immediately ) #1"
@@ -33452,7 +33645,7 @@
    "symbol": "immediate_closes_by_bar",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "void fold ( std :: uint64_t incarnation , const PlacementSnapshot & row , const std :: vector < native_order :: RequestHandle > & live ) #1",
     "else if ( row . family = = PineOrderFamily :: Close && row . immediately ) #1"
@@ -33466,7 +33659,7 @@
    "symbol": "fresh",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "AdapterLookupIndex * adapter_lookup_index ( IExecutionConsumer * consumer , const void * owner , std :: uint64_t run , bool create = true ) noexcept #1",
     "try #1"
    ],
@@ -33479,7 +33672,7 @@
    "symbol": "fresh",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #7",
+    "namespace #8",
     "[ [ gnu :: noinline ] ] AdapterLookupIndex * adopt_lookup_index ( NativeExecutionConsumer & native , const void * owner , std :: uint64_t run ) noexcept #1",
     "try #1"
    ],
@@ -34458,6 +34651,23 @@
    ],
    "cls": "assign",
    "spelling": "key = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "comment",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "std :: optional < native_order :: RequestHandle > PineExecutionAdapter :: submit_or_replace ( native_order :: Request request , PlacementSnapshot snapshot , bool opening , const SourceId & replacement_key ) #1",
+    "if ( key ! = 0 ) #1",
+    "if ( existing_handle ) #1",
+    "if ( predecessor_snapshot && predecessor_snapshot -> family = = PineOrderFamily :: ExitTrail && snapshot . family = = PineOrderFamily :: ExitTrail ) #1",
+    "if ( same_activation ) #1",
+    "if ( live ! = placement_ . end ( ) ) #1",
+    "if ( ( notes || placement_comments ( trade_scratch_run_ , live -> second ) ) && live -> second . comment ! = snapshot . comment ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "comment = . . .",
    "ordinal": 1
   },
   {
@@ -38002,7 +38212,20 @@
     "void PineExecutionAdapter :: rearm_id_bound_exits ( const SourceId & entry_id ) #1"
    ],
    "cls": "decl",
-   "spelling": "std :: vector < IdBoundExit >",
+   "spelling": "std :: vector < std :: pair < IdBoundExit , PineExitCommentDefinition > >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: rearm_id_bound_exits ( const SourceId & entry_id ) #1",
+    ") #1",
+    "if ( row -> from_entry = = entry_id ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "key = . . .",
    "ordinal": 1
   },
   {
@@ -38015,7 +38238,7 @@
     "if ( row -> from_entry = = entry_id ) #1"
    ],
    "cls": "grow",
-   "spelling": "rearm . push_back ( . . . )",
+   "spelling": "rearm . emplace_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -38140,6 +38363,17 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "exit_comments",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: exit_with_leg_comments ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , const std :: optional < std :: string > & comment_profit , const std :: optional < std :: string > & comment_loss , const std :: optional < std :: string > & comment_trailing ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "matches",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -38186,10 +38420,21 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "comment",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "comment = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "partial_exit_key",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
    ],
    "cls": "decl",
    "spelling": "SourceId",
@@ -38200,7 +38445,7 @@
    "symbol": "exit_id",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative && ! void_issue ) #1"
    ],
    "cls": "assign",
@@ -38212,7 +38457,7 @@
    "symbol": "from_entry",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative && ! void_issue ) #1"
    ],
    "cls": "assign",
@@ -38224,7 +38469,7 @@
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative && ! void_issue ) #1"
    ],
    "cls": "assign",
@@ -38236,7 +38481,7 @@
    "symbol": "oca_name",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative && ! void_issue ) #1"
    ],
    "cls": "assign",
@@ -38248,7 +38493,7 @@
    "symbol": "pending_relative_exits_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative && ! void_issue ) #1",
     "if ( existing = = pending_relative_exits_ . end ( ) ) #1"
    ],
@@ -38261,7 +38506,7 @@
    "symbol": "from_entry",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative ) #1",
     "if ( ! rests_below_zero && ! finite_non_negative ( limit_price ) && ! finite_non_negative ( stop_price ) ) #1"
    ],
@@ -38274,7 +38519,7 @@
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative ) #1",
     "if ( ! rests_below_zero && ! finite_non_negative ( limit_price ) && ! finite_non_negative ( stop_price ) ) #1"
    ],
@@ -38287,7 +38532,7 @@
    "symbol": "oca_name",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative ) #1",
     "if ( ! rests_below_zero && ! finite_non_negative ( limit_price ) && ! finite_non_negative ( stop_price ) ) #1"
    ],
@@ -38300,7 +38545,7 @@
    "symbol": "pending_write",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( unresolved_relative ) #1",
     "if ( ! rests_below_zero && ! finite_non_negative ( limit_price ) && ! finite_non_negative ( stop_price ) ) #1"
    ],
@@ -38313,7 +38558,7 @@
    "symbol": "replacement_key",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "const auto unchanged_dynamic_leg = [ & ] ( PineOrderFamily family , double level ) #1"
    ],
    "cls": "decl",
@@ -38325,7 +38570,7 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "const auto unchanged_dynamic_leg = [ & ] ( PineOrderFamily family , double level ) #1"
    ],
    "cls": "temp",
@@ -38337,7 +38582,7 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( plain_dynamic_bracket && ! percentage_target && ( ! finite_positive ( limit_price ) || unchanged_dynamic_leg ( PineOrderFamily :: ExitLimit , limit_price ) ) && ( ! finite_positive ( stop_price ) || unchanged_dynamic_leg ( PineOrderFamily :: ExitStop , stop_price ) ) ) #1",
     ") #1"
    ],
@@ -38350,7 +38595,7 @@
    "symbol": "dynamic_group_name",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
    ],
    "cls": "decl",
    "spelling": "SourceId",
@@ -38361,7 +38606,7 @@
    "symbol": "<temp:SourceId>",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
    ],
    "cls": "temp",
    "spelling": "SourceId",
@@ -38372,7 +38617,7 @@
    "symbol": "dynamic_key_prefix",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
    ],
    "cls": "decl",
    "spelling": "SourceId",
@@ -38383,7 +38628,7 @@
    "symbol": "<temp:SourceId>",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
    ],
    "cls": "temp",
    "spelling": "SourceId",
@@ -38394,7 +38639,7 @@
    "symbol": "shares",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < Share >",
@@ -38405,7 +38650,7 @@
    "symbol": "shares",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     ") #1",
     "if ( percentage_target && owner . incarnation && fixed_qty && finite_positive ( units ) && source_market_entry ( parent ) && parent . is_long = = ( physical . signed_units > 0 . 0 ) && parent . command_sequence < command_sequence && cohort ! = cohorts_by_id_ . end ( ) && std :: find ( cohort -> second . opened . begin ( ) , cohort -> second . opened . end ( ) , owner ) = = cohort -> second . opened . end ( ) ) #1"
    ],
@@ -38418,7 +38663,7 @@
    "symbol": "position_tail_summary_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( std :: isnan ( qty ) && std :: isfinite ( requested_qty_percent ) && requested_qty_percent < 100 . 0 && physical . signed_units ! = 0 . 0 && position_open_script_bar_ ! = std :: numeric_limits < std :: int64_t > :: min ( ) ) #1"
    ],
    "cls": "alloc",
@@ -38430,7 +38675,7 @@
    "symbol": "lot",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( ! split && held ! = cohorts_by_id_ . end ( ) && held -> second . live_units_by_origin . size ( ) = = 1 ) #1"
    ],
    "cls": "assign",
@@ -38442,7 +38687,7 @@
    "symbol": "opening_exit_facts_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( ! split && held ! = cohorts_by_id_ . end ( ) && held -> second . live_units_by_origin . size ( ) = = 1 ) #1"
    ],
    "cls": "subscript",
@@ -38454,7 +38699,7 @@
    "symbol": "pending",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( split ) #1"
    ],
    "cls": "assign",
@@ -38466,7 +38711,7 @@
    "symbol": "opening_exit_facts_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( split ) #1",
     "for ( const auto & origin : held -> second . opened ) #1"
    ],
@@ -38479,7 +38724,7 @@
    "symbol": "shares",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( split ) #1",
     "for ( const auto & origin : held -> second . opened ) #1"
    ],
@@ -38492,7 +38737,7 @@
    "symbol": "shares",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( split ) #1"
    ],
    "cls": "grow",
@@ -38504,7 +38749,7 @@
    "symbol": "unranked",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "const auto rank_queued_explicit_legs = [ & ] #1"
    ],
    "cls": "decl",
@@ -38516,7 +38761,7 @@
    "symbol": "unranked",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "const auto rank_queued_explicit_legs = [ & ] #1",
     "+ + index ) #1",
     "if ( exit_leg ( row ) && row . from_entry = = from_entry && ! row . void_issue && std :: isfinite ( row . requested_qty ) && row . source_sequence = = 0 && row . projection_predecessor = = 0 && row . chain_origin_sequence = = 0 && row . placement_cycle = = current_position_cycle_ && std :: find ( opened . begin ( ) , opened . end ( ) , row . bracket_origin ) ! = opened . end ( ) ) #1"
@@ -38530,8 +38775,8 @@
    "symbol": "marketable",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "else if ( coof_recalc_active_ && ! coof_first_open_ && historical_cascade && coof_script_bar_valid_ ) #1",
     "if ( ordinary_path && point && finite_positive ( point -> price ) ) #1",
     "if ( family = = PineOrderFamily :: ExitLimit && finite_positive ( limit_price ) && finite_positive ( endpoint ) ) #1"
@@ -38545,8 +38790,8 @@
    "symbol": "marketable",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "else if ( coof_recalc_active_ && ! coof_first_open_ && historical_cascade && coof_script_bar_valid_ ) #1",
     "if ( ordinary_path && point && finite_positive ( point -> price ) ) #1",
     "else if ( family = = PineOrderFamily :: ExitStop && finite_positive ( stop_price ) ) #1"
@@ -38560,8 +38805,8 @@
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1"
    ],
    "cls": "assign",
@@ -38573,8 +38818,8 @@
    "symbol": "from_entry",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1"
    ],
    "cls": "assign",
@@ -38586,8 +38831,8 @@
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1"
    ],
    "cls": "assign",
@@ -38599,8 +38844,8 @@
    "symbol": "oca_name",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1"
    ],
    "cls": "assign",
@@ -38612,8 +38857,8 @@
    "symbol": "reserved_by_exit",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "else if ( ! binds_pending_reversal_entry && host_sized && ! std :: isfinite ( snapshot . requested_qty ) && source_position > 0 . 0 ) #1",
     "if ( ! from_entry . empty ( ) ) #1"
@@ -38627,8 +38872,8 @@
    "symbol": "reserved_by_exit",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "else if ( ! binds_pending_reversal_entry && host_sized && ! std :: isfinite ( snapshot . requested_qty ) && source_position > 0 . 0 ) #1",
     "if ( ! from_entry . empty ( ) ) #1",
@@ -38643,8 +38888,8 @@
    "symbol": "delayed_market_orders_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( defer_marketable_coof_stop ) #1"
    ],
@@ -38657,8 +38902,8 @@
    "symbol": "delayed_market_orders_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( coof_recalc_active_ && physical . signed_units ! = 0 . 0 ) #1",
     "if ( ( wrong_stop || ( wrong_limit && ! coof_open_limit_rests ) ) && ! coof_stop_at_leg_end && ( coof_first_open_ || wrong_stop || ! qualified_recross ( ) ) ) #1"
@@ -38672,8 +38917,8 @@
    "symbol": "queued",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( stage_chart_tick_scope ) #1"
    ],
@@ -38686,8 +38931,8 @@
    "symbol": "pending_write",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( stage_chart_tick_scope ) #1"
    ],
@@ -38700,8 +38945,8 @@
    "symbol": "queued",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1"
    ],
    "cls": "assign",
@@ -38713,8 +38958,8 @@
    "symbol": "pending_write",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( defer_coof_tail ( ) && ! finite_positive ( coof_stop_waypoint_price ) ) #1"
    ],
@@ -38727,8 +38972,8 @@
    "symbol": "queued",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( snapshot . reservation_deferred_to_pending_entry && physical . signed_units = = 0 . 0 && ! ( cohort_exposure_for ( snapshot . from_entry ) > 0 . 0 ) ) #1"
    ],
@@ -38741,8 +38986,8 @@
    "symbol": "pending_write",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( snapshot . reservation_deferred_to_pending_entry && physical . signed_units = = 0 . 0 && ! ( cohort_exposure_for ( snapshot . from_entry ) > 0 . 0 ) ) #1"
    ],
@@ -38755,8 +39000,8 @@
    "symbol": "queued",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( defer_for_same_bar_priority || defer_for_live_parent ) #1"
    ],
@@ -38769,8 +39014,8 @@
    "symbol": "pending_write",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( defer_for_same_bar_priority || defer_for_live_parent ) #1"
    ],
@@ -38783,8 +39028,8 @@
    "symbol": "queued",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( defer_new_instance && ! refill_limit && live_by_source_key_ . find ( checked_live_key ( replacement_key ) ) = = live_by_source_key_ . end ( ) ) #1"
    ],
@@ -38797,8 +39042,8 @@
    "symbol": "pending_write",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( defer_new_instance && ! refill_limit && live_by_source_key_ . find ( checked_live_key ( replacement_key ) ) = = live_by_source_key_ . end ( ) ) #1"
    ],
@@ -38811,8 +39056,8 @@
    "symbol": "stale",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1"
    ],
    "cls": "assign",
@@ -38824,8 +39069,8 @@
    "symbol": "stale",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     ") #1"
    ],
@@ -38838,8 +39083,8 @@
    "symbol": "family",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     ", double share = kNaN ) #1",
     "if ( accepted ) #1",
     "if ( accepted -> incarnation > placement_high_water || ! family . holds ( * accepted ) ) #1"
@@ -38853,8 +39098,8 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "if ( dynamic ) #1",
     "if ( split ) #1",
     "for ( const auto & share : shares ) #1"
@@ -38868,8 +39113,8 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "if ( dynamic ) #1",
     "if ( split ) #1",
     "for ( const auto & share : shares ) #1"
@@ -38883,8 +39128,8 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "if ( dynamic ) #1"
    ],
    "cls": "temp",
@@ -38896,8 +39141,8 @@
    "symbol": "group_name",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "if ( from_entry . empty ( ) ) #1"
    ],
    "cls": "assign",
@@ -38909,8 +39154,8 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "if ( from_entry . empty ( ) ) #1"
    ],
    "cls": "temp",
@@ -38922,8 +39167,8 @@
    "symbol": "origins",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1"
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < native_order :: RequestHandle >",
@@ -38934,8 +39179,8 @@
    "symbol": "positions",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "if ( found ! = cohorts_by_id_ . end ( ) ) #1"
    ],
    "cls": "decl",
@@ -38947,8 +39192,8 @@
    "symbol": "positions",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "if ( found ! = cohorts_by_id_ . end ( ) ) #1"
    ],
    "cls": "grow",
@@ -38960,8 +39205,8 @@
    "symbol": "origins",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "if ( found ! = cohorts_by_id_ . end ( ) ) #1"
    ],
    "cls": "grow",
@@ -38973,8 +39218,8 @@
    "symbol": "origins",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1"
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1"
    ],
    "cls": "grow",
    "spelling": "origins . push_back ( . . . )",
@@ -38985,8 +39230,8 @@
    "symbol": "origin_key",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "for ( const auto & origin : origins ) #1"
    ],
    "cls": "decl",
@@ -38998,8 +39243,8 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "for ( const auto & origin : origins ) #1"
    ],
    "cls": "temp",
@@ -39011,8 +39256,8 @@
    "symbol": "replacement_key",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "for ( const auto & origin : origins ) #1"
    ],
    "cls": "assign",
@@ -39024,8 +39269,8 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "for ( const auto & origin : origins ) #1"
    ],
    "cls": "temp",
@@ -39037,8 +39282,8 @@
    "symbol": "group_name",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
-    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
     "for ( const auto & origin : origins ) #1"
    ],
    "cls": "assign",
@@ -39050,7 +39295,7 @@
    "symbol": "withdrawn",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( placed_absolute_leg && ! has_trail_request && ! only_opening ) #1",
     "if ( drop_limit || drop_stop ) #1"
    ],
@@ -39063,7 +39308,7 @@
    "symbol": "withdrawn",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( placed_absolute_leg && ! has_trail_request && ! only_opening ) #1",
     "if ( drop_limit || drop_stop ) #1",
     "for ( const auto & handle : live_handles_ ) #1"
@@ -39077,7 +39322,7 @@
    "symbol": "result",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( placed_absolute_leg && ! has_trail_request && ! only_opening ) #1",
     "if ( drop_limit || drop_stop ) #1",
     "for ( const auto & handle : withdrawn ) #1"
@@ -39091,7 +39336,7 @@
    "symbol": "selected",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( pooc_short_tick_scope && source_point ) #2",
     "if ( ! competing_entry ) #1"
    ],
@@ -39104,7 +39349,7 @@
    "symbol": "replacement_key",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( pooc_short_tick_scope && source_point ) #2",
     "if ( ! competing_entry ) #1",
     "if ( selected ! = PineOrderFamily :: Entry ) #1"
@@ -39118,7 +39363,7 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( pooc_short_tick_scope && source_point ) #2",
     "if ( ! competing_entry ) #1",
     "if ( selected ! = PineOrderFamily :: Entry ) #1"
@@ -39132,7 +39377,7 @@
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( pooc_short_tick_scope && source_point ) #2",
     "if ( ! competing_entry ) #1",
     "if ( selected ! = PineOrderFamily :: Entry ) #1",
@@ -39145,10 +39390,27 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "comment",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "if ( pooc_short_tick_scope && source_point ) #2",
+    "if ( ! competing_entry ) #1",
+    "if ( selected ! = PineOrderFamily :: Entry ) #1",
+    "if ( live ! = live_by_source_key_ . end ( ) ) #1",
+    "if ( found ! = placement_ . end ( ) && found -> second . projection_predecessor ! = 0 && cohort_exposure_for ( from_entry ) > 0 . 0 ) #1",
+    "if ( exit_comments || placement_comments ( trade_scratch_run_ , immediate ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "comment = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "view",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( pooc_short_tick_scope && source_point ) #2",
     "if ( ! competing_entry ) #1",
     "if ( selected ! = PineOrderFamily :: Entry ) #1",
@@ -39165,7 +39427,7 @@
    "symbol": "from_entry",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( ! placed_absolute_leg && ! ( has_trail_request && finite_positive ( trail_price ) ) ) #1"
    ],
    "cls": "assign",
@@ -39177,7 +39439,7 @@
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( ! placed_absolute_leg && ! ( has_trail_request && finite_positive ( trail_price ) ) ) #1"
    ],
    "cls": "assign",
@@ -39189,7 +39451,7 @@
    "symbol": "oca_name",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( ! placed_absolute_leg && ! ( has_trail_request && finite_positive ( trail_price ) ) ) #1"
    ],
    "cls": "assign",
@@ -39201,7 +39463,7 @@
    "symbol": "pending_write",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "if ( ! placed_absolute_leg && ! ( has_trail_request && finite_positive ( trail_price ) ) ) #1"
    ],
    "cls": "grow",
@@ -39841,6 +40103,55 @@
    ],
    "cls": "grow",
    "spelling": "pending . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "pending_notes",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "std :: vector < PineExecutionAdapter :: PendingRelativeExit > PineExecutionAdapter :: materialize_relative_exits ( PlacementSnapshot opening , const native_order :: ExecutionAppliedEvent & event ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < PineExitCommentDefinition >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "pending_notes",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "std :: vector < PineExecutionAdapter :: PendingRelativeExit > PineExecutionAdapter :: materialize_relative_exits ( PlacementSnapshot opening , const native_order :: ExecutionAppliedEvent & event ) #1",
+    "if ( trade_scratch_run_ ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "pending_notes . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "std :: vector < PineExecutionAdapter :: PendingRelativeExit > PineExecutionAdapter :: materialize_relative_exits ( PlacementSnapshot opening , const native_order :: ExecutionAppliedEvent & event ) #1",
+    "if ( trade_scratch_run_ ) #1",
+    "for ( const auto & value : pending ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "key = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "pending_notes",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "std :: vector < PineExecutionAdapter :: PendingRelativeExit > PineExecutionAdapter :: materialize_relative_exits ( PlacementSnapshot opening , const native_order :: ExecutionAppliedEvent & event ) #1",
+    "if ( trade_scratch_run_ ) #1",
+    "for ( const auto & value : pending ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "pending_notes . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -40524,7 +40835,7 @@
    "symbol": "key",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #14",
+    "namespace #15",
     "[ [ gnu :: noinline ] ] std :: int64_t civil_chart_day_key ( AdapterLookupIndex * index , std :: int64_t secs ) noexcept #1"
    ],
    "cls": "assign",
@@ -46244,6 +46555,39 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_intent_state.hpp",
+   "symbol": "comment_profit",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "struct IntentExit #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_intent_state.hpp",
+   "symbol": "comment_loss",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "struct IntentExit #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_intent_state.hpp",
+   "symbol": "comment_trailing",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "struct IntentExit #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
    "ordinal": 1
   },
   {
