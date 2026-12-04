@@ -120,6 +120,7 @@ namespace {
 
 void throw_timeframe_refusal(const NativeRunSpec&, NativeRunSpecValidation);
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+bool source_market_entry(const PlacementSnapshot&) noexcept;
 template<class Visit> void visit_bound_openings(const native_order::BindOpenings&, const Visit&);
 void check_slippage_fill_price(double value, bool has_basis) {
     if (has_basis && !std::isfinite(value)) {
@@ -2953,6 +2954,7 @@ void PineExecutionAdapter::reset_for_run() {
     coof_fill_forced_ = false;
     non_pooc_close_cancel_pending_ = false;
     coof_open_bracket_fill_ = OpenBracketFill::Other;
+    coof_market_fill_depth_ = 0;
     coof_market_entry_recalc_incarnation_ = 0;
     coof_market_entry_recalc_fill_seq_ = 0;
     coof_current_fill_seq_ = 0;
@@ -8325,6 +8327,9 @@ void PineExecutionAdapter::begin_coof_recalc(
     coof_market_entry_recalc_fill_seq_ = source_fill_sequence;
     coof_market_entry_recalc_incarnation_ = 0;
     const auto placement = placement_.find(event.handle().incarnation);
+    coof_market_fill_depth_ = event.opened_units != 0.0 && placement != placement_.end()
+            && placement->second.birth.bar() == context.coordinate.interval_index
+        ? placement->second.market_cascade_depth : 0;
     coof_fill_target_print_ = kNaN;
     if (!bar_magnifier_ && placement != placement_.end()
         && finite_positive(placement->second.forced_execution_price)
@@ -8379,6 +8384,7 @@ void PineExecutionAdapter::end_coof_recalc() noexcept {
     coof_open_stop_next_waypoint_ = false;
     coof_open_bracket_fill_ = OpenBracketFill::Other;
     coof_fill_forced_ = false;
+    coof_market_fill_depth_ = 0;
     coof_market_entry_recalc_incarnation_ = 0;
     coof_market_entry_recalc_fill_seq_ = 0;
     coof_current_fill_seq_ = 0;
@@ -9669,6 +9675,20 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const auto coof_native_state = detail::run_state(require_host());
     const bool coof_lower_path = coof_native_state.spec
         && coof_native_state.spec->intrabar.lower();
+    // Count only the market entries that led to this add. Two fills at the
+    // same quote can occupy different places in the chain.
+    constexpr int kMarketFillsPerBar = 4;
+    std::uint8_t parent_depth = 0;
+    if (coof_recalc_active_ && !priced && current != 0.0 && ((current > 0.0) == is_long)
+        && !bar_magnifier_ && !coof_context_.driver_statistics.intrabar_path_enabled
+        && coof_native_state.phase != NativeRunPhase::Realtime) {
+        parent_depth = coof_market_fill_depth_;
+        if (parent_depth == 0 && coof_context_.coordinate.path_phase == NativePathPhase::Open
+            && coof_market_entry_recalc_incarnation_ != 0) {
+            const auto parent = placement_.find(coof_market_entry_recalc_incarnation_);
+            if (parent != placement_.end() && source_market_entry(parent->second)) parent_depth = 1;
+        }
+    }
     // A matcher fill AT the bar's second extreme: the recalculation's market
     // entry fills there, at that extreme. ab9714be advanced every endpoint
     // fill to the following waypoint, the close, which admits no cascade
@@ -9677,11 +9697,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // / 11.74 at the high, and under process_orders_on_close -v3 / -v7 alike
     // -- the order-schedule correction). A fill the adapter forced there still advances
     // (coof_fill_at_second_extreme; the recalculation fill-order correction).
-    bool coof_market_next_open = false;
+    bool coof_market_next_open = parent_depth >= kMarketFillsPerBar;
     bool coof_market_at_second_extreme = false;
     double coof_second_extreme = kNaN;
     if (coof_recalc_active_ && !coof_first_open_ && !coof_lower_path && !priced
-        && coof_fill_at_second_extreme()) {
+        && !coof_market_next_open && coof_fill_at_second_extreme()) {
         coof_second_extreme = source_path_uses_high_first(coof_script_bar_)
             ? coof_script_bar_.low : coof_script_bar_.high;
         coof_market_next_open = coof_fill_forced_;
@@ -9918,6 +9938,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     snapshot.birth = capture_order_birth();
     snapshot.birth_reach = compat::pine::select_historical_birth_reach(
         snapshot.birth, false);
+    if (parent_depth != 0 && !coof_market_next_open)
+        snapshot.market_cascade_depth = static_cast<std::uint8_t>(parent_depth + 1);
     snapshot.reverse_to = reverses || paired_all_in_reentry;
     snapshot.projection_after_close = close_precedes_entry;
     if (pooc_flushed_close_before_order)
@@ -21652,8 +21674,8 @@ bool PineExecutionAdapter::intraday_loss_breached(double mark_price) const {
         || !std::isfinite(mark_price)) {
         return false;
     }
-    const double equity = require_host().native_marked_equity(mark_price);
-    const double loss = day_ledger_.intraday_start_equity - equity;
+    const auto& broker = require_host();
+    const double equity = broker.native_marked_equity(mark_price);
     const double threshold = risk_.max_intraday_loss_percent
         ? day_ledger_.intraday_start_equity * risk_.max_intraday_loss / 100.0
         : risk_.max_intraday_loss;
@@ -21661,9 +21683,17 @@ bool PineExecutionAdapter::intraday_loss_breached(double mark_price) const {
         engine_command_value_invalid_or_count("risk.threshold",
             EngineValueStage::risk, EngineValueReason::numeric_overflow);
     }
-    if (!(threshold > 0.0) || !(loss > 0.0) || !std::isfinite(loss)) return false;
+    if (!(threshold > 0.0)) return false;
     const double epsilon = 1e-9 * std::max(1.0, std::abs(threshold));
-    return loss + epsilon >= threshold;
+    const auto reaches_cap = [&](double marked_equity) {
+        const double loss = day_ledger_.intraday_start_equity - marked_equity;
+        return loss > 0.0 && std::isfinite(loss) && loss + epsilon >= threshold;
+    };
+    if (!reaches_cap(equity)) return false;
+    // A raw waypoint can reach the cap while its fill tick is still inside it.
+    const double tick_price = source_bar_fill_tick(mark_price, staged_.syminfo.mintick);
+    return tick_price == mark_price
+        || (std::isfinite(tick_price) && reaches_cap(broker.native_marked_equity(tick_price)));
 }
 
 // =========================================================== R5 margin policy
