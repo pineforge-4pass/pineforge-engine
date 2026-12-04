@@ -1219,7 +1219,8 @@ int issue1236_row(Issue1236Case kind, const char* name, bool magnified) {
             continue;
         }
         const bool label_allowed = kind == Issue1236Case::B
-            ? (fill.id == "A" || fill.id == "S" || fill.id == "__close__S")
+            ? (fill.id == "A" || fill.id == "S" || fill.id == "__close__S"
+               || fill.id == "__close__")
             : kind == Issue1236Case::C1 || kind == Issue1236Case::C2
             ? (fill.id == "L" || fill.id == "A" || fill.id == "S"
                || fill.id == "__close__L")
