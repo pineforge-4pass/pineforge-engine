@@ -38560,7 +38560,7 @@
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
-    "if ( coof_recalc_active_ && ! coof_first_open_ && historical_cascade && coof_script_bar_valid_ ) #1",
+    "else if ( coof_recalc_active_ && ! coof_first_open_ && historical_cascade && coof_script_bar_valid_ ) #1",
     "if ( ordinary_path && point && finite_positive ( point -> price ) ) #1",
     "if ( family = = PineOrderFamily :: ExitLimit && finite_positive ( limit_price ) && finite_positive ( endpoint ) ) #1"
    ],
@@ -38575,7 +38575,7 @@
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
-    "if ( coof_recalc_active_ && ! coof_first_open_ && historical_cascade && coof_script_bar_valid_ ) #1",
+    "else if ( coof_recalc_active_ && ! coof_first_open_ && historical_cascade && coof_script_bar_valid_ ) #1",
     "if ( ordinary_path && point && finite_positive ( point -> price ) ) #1",
     "else if ( family = = PineOrderFamily :: ExitStop && finite_positive ( stop_price ) ) #1"
    ],
@@ -38814,7 +38814,7 @@
     "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
     ", double share = kNaN ) #1",
-    "if ( defer_new_instance && live_by_source_key_ . find ( checked_live_key ( replacement_key ) ) = = live_by_source_key_ . end ( ) ) #1"
+    "if ( defer_new_instance && ! refill_limit && live_by_source_key_ . find ( checked_live_key ( replacement_key ) ) = = live_by_source_key_ . end ( ) ) #1"
    ],
    "cls": "assign",
    "spelling": "queued = . . .",
@@ -38828,7 +38828,7 @@
     "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
     "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger ) #1",
     ", double share = kNaN ) #1",
-    "if ( defer_new_instance && live_by_source_key_ . find ( checked_live_key ( replacement_key ) ) = = live_by_source_key_ . end ( ) ) #1"
+    "if ( defer_new_instance && ! refill_limit && live_by_source_key_ . find ( checked_live_key ( replacement_key ) ) = = live_by_source_key_ . end ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "pending_write . push_back ( . . . )",
@@ -43278,7 +43278,7 @@
    "symbol": "<temp:vector>",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context ) #1",
+    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context , std :: optional < double > paid_order_equity ) #1",
     "else if ( ! defer_slipped_pooc_rounding ) #1"
    ],
    "cls": "temp",
@@ -43290,7 +43290,7 @@
    "symbol": "next",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context ) #1",
+    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context , std :: optional < double > paid_order_equity ) #1",
     "else if ( ! defer_slipped_pooc_rounding ) #1"
    ],
    "cls": "assign",
@@ -43302,7 +43302,7 @@
    "symbol": "taken",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context ) #1",
+    "void PineExecutionAdapter :: run_opening_checkpoint ( double fill , bool market , bool sibling_book , bool adds_book_last , const NativeDecisionContext & context , std :: optional < double > paid_order_equity ) #1",
     "else if ( ! defer_slipped_pooc_rounding ) #1",
     "if ( called && adds_book && finite_positive ( next ) ) #1"
    ],

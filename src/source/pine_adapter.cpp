@@ -120,6 +120,7 @@ namespace {
 
 void throw_timeframe_refusal(const NativeRunSpec&, NativeRunSpecValidation);
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+bool source_market_entry(const PlacementSnapshot&) noexcept;
 template<class Visit> void visit_bound_openings(const native_order::BindOpenings&, const Visit&);
 void check_slippage_fill_price(double value, bool has_basis) {
     if (has_basis && !std::isfinite(value)) {
@@ -2952,6 +2953,8 @@ void PineExecutionAdapter::reset_for_run() {
     coof_open_stop_next_waypoint_ = false;
     coof_fill_forced_ = false;
     non_pooc_close_cancel_pending_ = false;
+    coof_open_bracket_fill_ = OpenBracketFill::Other;
+    coof_market_fill_depth_ = 0;
     coof_market_entry_recalc_incarnation_ = 0;
     coof_market_entry_recalc_fill_seq_ = 0;
     coof_current_fill_seq_ = 0;
@@ -5331,34 +5334,28 @@ bool opening_percent_limit(const PlacementSnapshot& row) noexcept {
 std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_replace(
         native_order::Request request, PlacementSnapshot snapshot, bool opening,
         const SourceId& replacement_key) {
-    // Apply penetration to resting limit prices on ordinary historical bars.
-    // Preserve the separate rules for off-grid entries, exits born during
-    // fill recalculation, and internal touch triggers.
+    // An ordinary entry rests at the bar threshold for its outward tick,
+    // whether the requested limit was on that tick or between two ticks.
     if (config_.backtest_fill_limits_assumption > 0) {
         if (auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
-            const bool on_grid_limit = !finite_positive(staged_.syminfo.mintick)
-                || source_bar_fill_tick(snapshot.exit_levels.limit, staged_.syminfo.mintick)
-                       == snapshot.exit_levels.limit;
+            const bool ordinary_limit = !stream_mode_ && !bar_magnifier_
+                && !finite_positive(snapshot.forced_execution_price);
             const bool entry_limit = snapshot.family == PineOrderFamily::Entry
                 && finite_positive(snapshot.exit_levels.limit)
                 && !finite_positive(snapshot.exit_levels.stop)
-                && !finite_positive(snapshot.forced_execution_price)
-                && on_grid_limit;
-            const bool off_grid_entry_limit = snapshot.family == PineOrderFamily::Entry
-                && finite_positive(snapshot.exit_levels.limit)
-                && !finite_positive(snapshot.exit_levels.stop)
-                && !finite_positive(snapshot.forced_execution_price)
-                && !on_grid_limit;
-            const bool ordinary_limit = !stream_mode_ && !bar_magnifier_
                 && !finite_positive(snapshot.forced_execution_price);
+            const bool off_grid_touch_entry = entry_limit && (stream_mode_ || bar_magnifier_)
+                && finite_positive(staged_.syminfo.mintick)
+                && source_bar_fill_tick(snapshot.exit_levels.limit, staged_.syminfo.mintick)
+                       != snapshot.exit_levels.limit;
             const bool order_limit = ordinary_limit && snapshot.family == PineOrderFamily::Order
                 && finite_positive(snapshot.exit_levels.limit)
                 && !finite_positive(snapshot.exit_levels.stop);
             const bool exit_limit = ordinary_limit && snapshot.family == PineOrderFamily::ExitLimit
                 && !snapshot.birth.from_fill();
-            if (!entry_limit && !order_limit && !exit_limit) {
+            if (off_grid_touch_entry || (!entry_limit && !order_limit && !exit_limit)) {
                 limit->ignore_penetration = true;
-                if (off_grid_entry_limit
+                if (off_grid_touch_entry
                     || (!finite_positive(snapshot.forced_execution_price)
                         && snapshot.family != PineOrderFamily::Entry
                         && (snapshot.family != PineOrderFamily::Order
@@ -8246,6 +8243,71 @@ void PineExecutionAdapter::stage_flat_children_before_parent(
     refresh_pending_view();
 }
 
+PineExecutionAdapter::OpenBracketFill PineExecutionAdapter::open_bracket_fill(
+        const native_order::ExecutionAppliedEvent& fill, const NativeDecisionContext& context,
+        const PlacementSnapshot& order) const {
+    using Step = OpenBracketFill;
+    if (coof_first_open_ || !config_.calc_on_order_fills || config_.process_orders_on_close
+        || config_.calc_on_every_history_tick || bar_magnifier_ || context.driver_statistics.intrabar_path_enabled
+        || !coof_script_bar_valid_ || !order.birth.from_fill()
+        || order.placement_script_open_ms != context.script_bar_open_ms
+        || fill.cursor.point.provenance != NativePriceProvenance::CurrentExecution
+        || !std::holds_alternative<native_order::Market>(fill.request().trigger)) return Step::Other;
+
+    const Bar& bar = coof_script_bar_;
+    const double tick = staged_.syminfo.mintick;
+    if (!finite_positive(tick) || !(bar.low < bar.open && bar.open < bar.high)
+        || (bar.low != bar.open - tick / 2 && bar.open != bar.low + tick / 2)
+        || source_bar_fill_tick(bar.low, tick) == bar.low
+        || !source_same_point(fill.raw_price, bar.open, tick)
+        || !source_same_point(fill.resolved_price, bar.open, tick)) return Step::Other;
+
+    const auto through_limit = [&](const PlacementSnapshot& leg) {
+        return leg.family == PineOrderFamily::ExitLimit
+            && leg.projection_position_side == static_cast<std::int32_t>(PositionSide::LONG)
+            && finite_positive(leg.exit_levels.stop) && finite_positive(leg.exit_levels.limit)
+            && leg.exit_levels.limit < bar.open;
+    };
+    const bool sold = through_limit(order) && order.forced_execution_price == bar.open
+        && fill.closed_units > 0 && current_position_sign_ == 0;
+    if (!sold && (order.family != PineOrderFamily::Entry
+        || context.coordinate.path_phase != NativePathPhase::Open)) return Step::Other;
+
+    // Follow the order's birth, even when the script reuses the same names.
+    // Current executions and their causes share one notification drain.
+    using Applied = native_order::ExecutionAppliedEvent;
+    const auto& book = detail::run_consumer(require_host()).request_core();
+    const auto placed_by = [&](const PlacementSnapshot& child) {
+        return std::get_if<Applied>(book.event_at({fill.handle().run, child.birth.last_fill()}));
+    };
+    const auto at_open = [&](const Applied& event) {
+        const auto phase = event.cursor.point.path_phase;
+        return event.interval_index() == fill.interval_index()
+            && (phase == NativePathPhase::Open || (event.cursor.t == 0.0
+                && phase == (source_path_uses_high_first(bar) ? NativePathPhase::High : NativePathPhase::Low)))
+            && source_same_point(event.raw_price, bar.open, tick)
+            && source_same_point(event.resolved_price, bar.open, tick);
+    };
+    const auto* buy = sold ? placed_by(order) : &fill;
+    if (!buy || !at_open(*buy) || buy->opened_units <= 0 || buy->closed_units != 0
+        || !std::holds_alternative<native_order::Market>(buy->request().trigger)) return Step::Other;
+    const auto entry = placement_.find(buy->handle().incarnation);
+    if (entry == placement_.end()) return Step::Other;
+    const auto& parent = entry->second;
+    if (parent.family != PineOrderFamily::Entry || !parent.is_long || !parent.birth.from_fill()
+        || parent.placement_script_open_ms != context.script_bar_open_ms
+        || !std::isnan(parent.exit_levels.limit) || !std::isnan(parent.exit_levels.stop)
+        || parent.projection_position_side != static_cast<std::int32_t>(PositionSide::FLAT))
+        return Step::Other;
+    const auto* sale = placed_by(parent);
+    if (!sale || !at_open(*sale) || sale->closed_units <= 0 || sale->opened_units != 0
+        || sale->cursor.point.provenance == NativePriceProvenance::ObservedPrint) return Step::Other;
+    const auto carried = placement_.find(sale->handle().incarnation);
+    if (carried == placement_.end() || !through_limit(carried->second)
+        || carried->second.placement_script_open_ms >= context.script_bar_open_ms) return Step::Other;
+    return sold ? Step::ThroughLimit : Step::Reentry;
+}
+
 void PineExecutionAdapter::begin_coof_recalc(
         const native_order::ExecutionAppliedEvent& event,
         const NativeDecisionContext& context, bool first_open,
@@ -8257,6 +8319,9 @@ void PineExecutionAdapter::begin_coof_recalc(
     coof_market_entry_recalc_fill_seq_ = source_fill_sequence;
     coof_market_entry_recalc_incarnation_ = 0;
     const auto placement = placement_.find(event.handle().incarnation);
+    coof_market_fill_depth_ = event.opened_units != 0.0 && placement != placement_.end()
+            && placement->second.birth.bar() == context.coordinate.interval_index
+        ? placement->second.market_cascade_depth : 0;
     coof_fill_target_print_ = kNaN;
     if (!bar_magnifier_ && placement != placement_.end()
         && finite_positive(placement->second.forced_execution_price)
@@ -8301,13 +8366,17 @@ void PineExecutionAdapter::begin_coof_recalc(
         && (finite_positive(placement->second.forced_execution_price)
             || armed_limit_gap_fill);
     coof_context_ = context;
+    coof_open_bracket_fill_ = placement == placement_.end() ? OpenBracketFill::Other
+        : open_bracket_fill(event, context, placement->second);
 }
 
 void PineExecutionAdapter::end_coof_recalc() noexcept {
     coof_recalc_active_ = false;
     coof_first_open_ = false;
     coof_open_stop_next_waypoint_ = false;
+    coof_open_bracket_fill_ = OpenBracketFill::Other;
     coof_fill_forced_ = false;
+    coof_market_fill_depth_ = 0;
     coof_market_entry_recalc_incarnation_ = 0;
     coof_market_entry_recalc_fill_seq_ = 0;
     coof_current_fill_seq_ = 0;
@@ -9594,6 +9663,20 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const auto coof_native_state = detail::run_state(require_host());
     const bool coof_lower_path = coof_native_state.spec
         && coof_native_state.spec->intrabar.lower();
+    // Count only the market entries that led to this add. Two fills at the
+    // same quote can occupy different places in the chain.
+    constexpr int kMarketFillsPerBar = 4;
+    std::uint8_t parent_depth = 0;
+    if (coof_recalc_active_ && !priced && current != 0.0 && ((current > 0.0) == is_long)
+        && !bar_magnifier_ && !coof_context_.driver_statistics.intrabar_path_enabled
+        && coof_native_state.phase != NativeRunPhase::Realtime) {
+        parent_depth = coof_market_fill_depth_;
+        if (parent_depth == 0 && coof_context_.coordinate.path_phase == NativePathPhase::Open
+            && coof_market_entry_recalc_incarnation_ != 0) {
+            const auto parent = placement_.find(coof_market_entry_recalc_incarnation_);
+            if (parent != placement_.end() && source_market_entry(parent->second)) parent_depth = 1;
+        }
+    }
     // A matcher fill AT the bar's second extreme: the recalculation's market
     // entry fills there, at that extreme. ab9714be advanced every endpoint
     // fill to the following waypoint, the close, which admits no cascade
@@ -9602,11 +9685,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // / 11.74 at the high, and under process_orders_on_close -v3 / -v7 alike
     // -- the order-schedule correction). A fill the adapter forced there still advances
     // (coof_fill_at_second_extreme; the recalculation fill-order correction).
-    bool coof_market_next_open = false;
+    bool coof_market_next_open = parent_depth >= kMarketFillsPerBar;
     bool coof_market_at_second_extreme = false;
     double coof_second_extreme = kNaN;
     if (coof_recalc_active_ && !coof_first_open_ && !coof_lower_path && !priced
-        && coof_fill_at_second_extreme()) {
+        && !coof_market_next_open && coof_fill_at_second_extreme()) {
         coof_second_extreme = source_path_uses_high_first(coof_script_bar_)
             ? coof_script_bar_.low : coof_script_bar_.high;
         coof_market_next_open = coof_fill_forced_;
@@ -9621,11 +9704,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // entry limit, explicit-qty included, is tested against the
         // tick-quantized bar, so an off-grid level triggers on the half-up
         // rounded print (synthetic NYSE:F limits 25.045 / 26.045 / 27.00).
-        // Keep this adapter-computed half-tick threshold at every N so the
-        // adapter (not the generic kernel) applies Pine's tick convention when
-        // mapping backtest_fill_limits_assumption onto kernel penetration
-        // (checked admission runs at every N; off-grid levels opt out via
-        // ignore_penetration in submit_or_replace).
+        // The lower tick for a buy or upper tick for a sell gives the same
+        // threshold as an entry placed directly at that tick, at every N.
         native_limit = source_trigger_threshold(
             limit_price, staged_.syminfo.mintick, is_long, true, value_field::entry_limit_price);
     } else if (finite_positive(stop_price) && !finite_positive(limit_price)
@@ -9654,9 +9734,18 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // fill advances to the following waypoint -- but the second
         // extreme's own (above).
         int next_extreme_index = -1;
-        const double next_extreme = coof_market_at_second_extreme
-            ? coof_second_extreme : coof_next_waypoint(&next_extreme_index);
-        if (coof_market_at_second_extreme) next_extreme_index = 2;
+        // The market buy after the new bracket sold at the open takes the
+        // high; its half-tick opening dip supplies no separate buy print.
+        double next_extreme;
+        if (coof_open_bracket_fill_ == OpenBracketFill::ThroughLimit && !priced && is_long && current == 0.0) {
+            next_extreme = coof_script_bar_.high;
+            next_extreme_index = source_path_uses_high_first(coof_script_bar_) ? 1 : 2;
+        } else if (coof_market_at_second_extreme) {
+            next_extreme = coof_second_extreme;
+            next_extreme_index = 2;
+        } else {
+            next_extreme = coof_next_waypoint(&next_extreme_index);
+        }
         coof_market_target = next_extreme;
         const auto point = detail::callback_point(require_host());
         const double current_quote = point ? point->price : kNaN;
@@ -9837,6 +9926,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     snapshot.birth = capture_order_birth();
     snapshot.birth_reach = compat::pine::select_historical_birth_reach(
         snapshot.birth, false);
+    if (parent_depth != 0 && !coof_market_next_open)
+        snapshot.market_cascade_depth = static_cast<std::uint8_t>(parent_depth + 1);
     snapshot.reverse_to = reverses || paired_all_in_reentry;
     snapshot.projection_after_close = close_precedes_entry;
     if (pooc_flushed_close_before_order)
@@ -13360,6 +13451,43 @@ bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionCo
 }
 } // namespace
 
+// An entry from flat or one order that turns the whole position at the next
+// open. A separate close can precede the entry, follow it or fill ahead of it.
+bool PineExecutionAdapter::single_contract_entry(
+        const PlacementSnapshot& entry, const NativeCoordinate& point, double closing,
+        std::optional<std::size_t> prior_trades) const {
+    if (!(std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12)
+        || (entry.is_long ? config_.margin_long : config_.margin_short) != 100.0
+        || config_.process_orders_on_close || config_.calc_on_order_fills || bar_magnifier_
+        || config_.slippage != 0 || !staged_.account_fx_effective_from_ms.empty()
+        || point.path_phase != NativePathPhase::Open || !source_market_entry(entry)
+        || entry.birth.bar() != point.interval_index - 1 || entry.replaced_opening
+        || std::isfinite(entry.forced_execution_price)
+        || !entry.oca_name.empty() || entry.oca_type != 0
+        || entry.close_first_entry || entry.projection_after_close
+        || entry.command_ordinal != command_ordinal_ || closing != pooc_open_basis_)
+        return false;
+    const bool default_units = !std::isfinite(entry.requested_qty)
+        && (config_.default_qty_type == static_cast<int>(QtyType::FIXED)
+            || (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+                && config_.default_qty_value == 100.0));
+    if (!has_requested_units(entry) && !default_units)
+        return false;
+    const auto placed = static_cast<PositionSide>(entry.projection_position_side);
+    if (placed != PositionSide::FLAT)
+        return closing > 0.0 && ((placed == PositionSide::LONG) != entry.is_long);
+    if (closing != 0.0) return false;
+    // An immediate close may have made the book flat during the calculation
+    // that placed the entry. An earlier bar's close, or a fill at the signal
+    // bar's open, was already in the account before that calculation.
+    const auto& account = require_host();
+    const auto count = prior_trades.value_or(account.closed_trade_count());
+    if (count == 0) return true;
+    const auto prior = account.closed_trade(count - 1);
+    return prior.exit_time < entry.placement_script_open_ms || is_open_phase_exit(count - 1)
+        || (prior.exit_id.rfind("__close__", 0) != 0 && prior.exit_id != "__pine_close_all");
+}
+
 // Same ancestry and sealed-row fallback as the whole-position percentage
 // basis, restricted to the opening whose target is being placed.
 double PineExecutionAdapter::completed_opening_units(std::uint64_t origin, bool long_side,
@@ -14577,7 +14705,23 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         bool coof_limit_waypoint_qualified = false;
         double coof_limit_waypoint_price = kNaN;
         double coof_stop_waypoint_price = kNaN;
-        if (coof_recalc_active_ && !coof_first_open_ && historical_cascade
+        const auto opening_parent = placement_.find(coof_market_entry_recalc_incarnation_);
+        const bool refill_limit = coof_open_bracket_fill_ == OpenBracketFill::Reentry
+            && family == PineOrderFamily::ExitLimit && !only_opening && !prearm_rearm && !materializing_relative_
+            && !has_trail_request && physical.lot_count == 1 && live_reservation_basis > 0
+            && (std::isfinite(requested_qty) ? qty >= live_reservation_basis
+                : !std::isfinite(requested_qty_percent) || requested_qty_percent >= 100.0)
+            && (!std::isfinite(reserved_exit_qty) || reserved_exit_qty >= live_reservation_basis)
+            && finite_positive(stop_price) && stop_price < coof_script_bar_.open
+            && finite_positive(limit_price) && limit_price < coof_script_bar_.open
+            && opening_parent != placement_.end()
+            && (from_entry.empty() || from_entry == opening_parent->second.source_id)
+            && !unchanged_dynamic_leg(family, limit_price);
+        if (refill_limit) {
+            trigger = native_order::Market{};
+            coof_limit_waypoint_price = coof_script_bar_.open;
+            coof_stop_at_leg_end = true;
+        } else if (coof_recalc_active_ && !coof_first_open_ && historical_cascade
             && coof_script_bar_valid_) {
             const auto native = detail::run_state(require_host());
             const bool ordinary_path = !native.spec || native.spec->intrabar.is_none();
@@ -14739,7 +14883,6 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         // Other sides, slipped fills and magnified paths keep their existing
         // Stop projection; the older first-fill cells stay at their level.
         // Both activation and Market conversion use this same taped scope.
-        const auto opening_parent = placement_.find(coof_market_entry_recalc_incarnation_);
         const auto opening_point = detail::callback_point(require_host());
         const bool carried_opening_parent = opening_point && opening_parent != placement_.end()
             && opening_parent->second.placement_script_open_ms
@@ -14825,6 +14968,11 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 : native_order::OrderIntent{native_order::Reduce{
                     native_order::ExplicitUnits{qty}}};
             request.label = exit_id; request.comment = comment; request.trigger = trigger;
+            if (refill_limit && std::holds_alternative<native_order::BindCohort>(owner)) {
+                const auto cohort = cohorts_by_id_.find_resident(from_entry);
+                if (cohort != cohorts_by_id_.end())
+                    owner = native_order::BindOpenings{cohort->second.opened, cohort->second.cycle};
+            }
             request.owner = std::move(owner);
             request.group = std::move(group);
             PlacementSnapshot snapshot;
@@ -15214,7 +15362,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                     pending_write(*queued) = std::move(staged);
                 return;
             }
-            if (defer_new_instance && live_by_source_key_.find(checked_live_key(replacement_key))
+            if (defer_new_instance && !refill_limit && live_by_source_key_.find(checked_live_key(replacement_key))
                 == live_by_source_key_.end()) {
                 // A new queued leg has no issued queue slot: it carries only a
                 // slot reserved for its own definition (reserved_slot), and
@@ -18931,6 +19079,11 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         && !std::holds_alternative<native_order::HostSized>(facts.definition->request.intent)) {
         if (std::holds_alternative<native_order::Market>(trigger)) {
             result.resolved_price = source_bar_fill();
+        } else if (source.family == PineOrderFamily::Risk && source.comment == kIntradayLossComment) {
+            // Match the raw extreme; shift the stop's existing fill by only the rounding difference.
+            const double rounded = source_bar_fill_tick(facts.raw_price, staged_.syminfo.mintick);
+            result.resolved_price = limit_fill ? rounded
+                : facts.default_resolved_price + (rounded - facts.raw_price);
         } else if (limit_fill) {
             result.resolved_price = source_limit_fill();
         } else if (named_tick_child(source) && source.family == PineOrderFamily::ExitStop
@@ -21915,9 +22068,11 @@ std::optional<double> PineExecutionAdapter::resolve_margin_call_units(
 // every resting liquidation now.
 bool PineExecutionAdapter::submit_margin_call_slice(
         double mark_price, const NativeDecisionContext& context,
-        bool opening_checkpoint, std::optional<double> resolved_execution_price) {
+        bool opening_checkpoint, std::optional<double> resolved_execution_price,
+        std::optional<double> paid_order_equity) {
     const auto position = detail::run_position(require_host());
-    const auto money = source_margin_money(mark_price, context.sub_bar_open_ms);
+    auto money = source_margin_money(mark_price, context.sub_bar_open_ms);
+    if (paid_order_equity) money.equity = *paid_order_equity;
     mark_price = money.mark;
     if (!money.valid) return false;
     if (source_margin_rounded_tie_veto()) return false;
@@ -28790,7 +28945,7 @@ bool PineExecutionAdapter::priced_exit_precedes_opening(
 // on the book they leave.
 void PineExecutionAdapter::run_opening_checkpoint(
         double fill, bool market, bool sibling_book, bool adds_book_last,
-        const NativeDecisionContext& context) {
+        const NativeDecisionContext& context, std::optional<double> paid_order_equity) {
     const auto opened_position = detail::run_position(require_host());
     const double opening_exact_required = std::abs(opened_position.signed_units) * fill
         * staged_.syminfo.pointvalue * active_staged_fx(context.sub_bar_open_ms);
@@ -28861,7 +29016,7 @@ void PineExecutionAdapter::run_opening_checkpoint(
             ? require_host().native_open_lots(print) : std::vector<NativeOpenLot>{};
         const bool called = adds_book && config_.slippage != 0
             ? submit_margin_call_slice(print, context)
-            : submit_margin_call_slice(fill, context, true);
+            : submit_margin_call_slice(fill, context, true, std::nullopt, paid_order_equity);
         const double next = next_source_path_waypoint(
             policy_script_bar_, context.coordinate.path_phase, fill,
             source_path_uses_high_first(policy_script_bar_));
@@ -30757,22 +30912,17 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && !sibling_book && !placed_add
                 && !config_.process_orders_on_close && !config_.calc_on_order_fills
                 && modeled_input() && !bar_magnifier_;
-            // The 10-significant-digit long residual is same-currency,
-            // pointvalue-one policy.  A non-unit point value does not inherit
-            // an exact-money opening slice merely because the generic
-            // floating ledger rounds its fill cost differently.
-            // Margin rule 3: nor at the close fill that opens a
-            // commission-free slipped full-margin long; the next open checks
-            // it (slipped_long_margin_units).
+            // A commission-free slipped full-margin long filled at its bar's
+            // close is checked at the next open (slipped_long_margin_units).
             const bool slipped_long_called_at_next_open = config_.process_orders_on_close
                 && long_full_margin && slipped_long_margin_scope()
                 && context.coordinate.path_phase == NativePathPhase::Close
                 && position_open_script_bar_ == context.script_bar_open_ms
                 && slipped_long_unit_shortfall(nearest_tick(policy_script_bar_.close,
                                                        staged_.syminfo.mintick));
-            const bool non_unit_long = long_full_margin && !sibling_book
-                && std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12;
-            // No measurement covers a long opened from flat; it keeps the earlier exclusion.
+            const bool nonunit = std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12;
+            const bool non_unit_long = long_full_margin && !sibling_book && nonunit;
+            // A long opened from flat is checked by its contract deficit (#1234); other non-unit longs keep the reversal rule.
             const auto reversal_shortfall = [&] {
                 if (!sole_reversing_fill
                     || !std::holds_alternative<native_order::Market>(event.request().trigger)
@@ -30788,18 +30938,32 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     * std::max(money.exact_required, std::abs(money.equity));
                 return money.valid && money.exact_required - money.equity > roundoff;
             };
+            const bool order_fee = config_.commission_value > 0.0
+                && config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER);
+            const bool contract_entry = nonunit && (long_full_margin || order_fee)
+                && opened_position.lot_count == 1 && (event.closed_units == 0.0 || flipped_position)
+                && single_contract_entry(*placement_snapshot, event.cursor.point, event.closed_units,
+                                         event.first_trade_index);
+            const double paid_equity = contract_entry
+                ? strategy_equity_at(event.resolved_price, std::nullopt) : kNaN;
+            // Compare contracts before money rounding can turn an exact tie
+            // into a one-contract call. Use the same dust bound as the slice.
+            const bool contract_deficit = contract_entry
+                && std::abs(event.opened_units) - paid_equity / (event.resolved_price
+                    * staged_.syminfo.pointvalue * placement_snapshot->sizing.fx) > internal::kQtyEpsilon;
             const bool opening_check_due = !zero_fee_true_flat_default && !called_at_next_open
                 && !priced_opening_waypoint && !slipped_long_called_at_next_open
                 && !sibling_fill_follows && !add_fill_follows && !pooc_add_book
                 && !flat_dual_stop_member && !prearmed_entry_bar_margin
-                && (!non_unit_long || reversal_shortfall());
+                && (!non_unit_long || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
             if (opening_check_due && !short_preempted_by_priced_exit
                 && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                  event.resolved_price)) {
                 run_opening_checkpoint(
                     event.resolved_price,
                     std::holds_alternative<native_order::Market>(event.request().trigger),
-                    sibling_book, adds_book_last, context);
+                    sibling_book, adds_book_last, context,
+                    contract_entry && order_fee ? std::optional<double>(paid_equity) : std::nullopt);
             } else if (opening_check_due && exit_first_at_open
                        && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                         event.resolved_price)) {

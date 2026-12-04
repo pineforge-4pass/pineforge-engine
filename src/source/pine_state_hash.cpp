@@ -223,6 +223,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
         f.u(0x7761797074ULL); f.d(value.forced_waypoint_print);
     }
     if (value.coof_open_stop_next_waypoint) f.u(0x6f70656e73746f70ULL);
+    if (value.market_cascade_depth) { f.s("market-cascade-depth"); f.u(value.market_cascade_depth); }
     f.d(value.projection_tv_carry_qty);
     f.d(value.projection_default_stop_equity);
     f.d(value.projection_default_stop_signal_close);
@@ -756,6 +757,9 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.b(source_batch_mutated_);
     f.b(coof_recalc_active_); f.b(coof_first_open_);
     if (coof_open_stop_next_waypoint_) f.u(0x6f70656e6e657874ULL);
+    if (coof_open_bracket_fill_ != OpenBracketFill::Other) {
+        f.s("open-bracket-fill/v1"); f.u(static_cast<std::uint8_t>(coof_open_bracket_fill_));
+    }
     f.u(coof_market_entry_recalc_incarnation_);
     f.u(coof_market_entry_recalc_fill_seq_); f.u(coof_current_fill_seq_);
     // Live only inside a fill recalculation (NaN otherwise); folded then so
@@ -765,6 +769,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.u(0x7761797466ULL); f.d(coof_fill_target_print_);
     }
     if (coof_recalc_active_) f.b(coof_fill_forced_);
+    if (coof_market_fill_depth_) { f.s("market-fill-depth"); f.u(coof_market_fill_depth_); }
     const auto& coof_coord = coof_context_.coordinate;
     f.u(coof_coord.ordinal); f.i(coof_coord.interval_index); f.i(coof_coord.open_ms);
     f.i(coof_coord.eligible_open_ms); f.i(coof_coord.last_traded_close_ms);

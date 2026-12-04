@@ -1161,6 +1161,11 @@
 //   ConfigFlags116: digest 0xf31fe8b40f25b93f -> 0xd8e4bf50b7c337a5, trades 21 -> 18
 //   ConfigFlags116M: digest 0xdb8a787342b9430f -> 0xe54f937e53fb224c, trades 21 -> 18
 // expectation corrected (every digest in the table below, now this tree's own printout); folds, trades and rows unchanged
+// digest-only: #1248 market cascade depth (a working placement) and market fill depth (the
+// execution adapter), each folded only when non-zero, in the folded state; folds, trades and
+// rows unchanged (this test's own printout on 3ce2df70):
+//   Storm18: digest 0xceeb062387779a6d -> 0xbe9f1eed2c9e956c
+//   Storm23: digest 0x53d8e780c5b8ed03 -> 0xd9458ac015a7ded4
 constexpr Pinned kPinned[] = {
     {"Config01", 0x91d0cf9c873a8ca2ull, 144, 44, 144},
     {"ConfigFlags101", 0xf9842c856459fde8ull, 145, 45, 144},
@@ -1270,7 +1275,7 @@ constexpr Pinned kPinned[] = {
     {"Storm16M", 0x26d6303f8017466eull, 58, 17, 58},
     {"Storm17", 0x5cb4bb794076777aull, 83, 21, 54},
     {"Storm17M", 0x421aeafa0fe82855ull, 77, 16, 54},
-    {"Storm18", 0xceeb062387779a6dull, 79, 22, 49},
+    {"Storm18", 0xbe9f1eed2c9e956cull, 79, 22, 49},
     {"Storm18M", 0x9dbec755fca2f210ull, 79, 22, 49},
     {"Storm19", 0x5aaff8cde23bfc6full, 82, 21, 49},
     {"Storm19M", 0xce1253ff5605ef68ull, 83, 22, 49},
@@ -1280,7 +1285,7 @@ constexpr Pinned kPinned[] = {
     {"Storm21M", 0x37c7afe5233436bbull, 47, 14, 47},
     {"Storm22", 0x8ef0d07b693be355ull, 76, 18, 50},
     {"Storm22M", 0x93491793c14eb9caull, 74, 17, 50},
-    {"Storm23", 0x53d8e780c5b8ed03ull, 86, 27, 54},
+    {"Storm23", 0xd9458ac015a7ded4ull, 86, 27, 54},
     {"Storm23M", 0x1d42fd79535023eaull, 86, 27, 54},
     {"Storm24", 0xb2433eafdebc73ceull, 54, 24, 54},
     {"Storm24M", 0x2d2e5b3ab5e71773ull, 54, 24, 54},
