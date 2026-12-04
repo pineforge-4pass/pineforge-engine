@@ -1475,6 +1475,10 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.i(site.subscription);
             f.u(site.feed);
             f.i(site.delivered);
+            if (site.eval.ta_bar_index != site.delivered - 1) {
+                f.s("foreign-request-range/v1");
+                f.i(site.eval.ta_bar_index);
+            }
             f.i(site.close_ms);
             f.i(site.last_input);
             f.i(site.handed);

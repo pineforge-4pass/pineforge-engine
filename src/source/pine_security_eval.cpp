@@ -1566,8 +1566,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
 // run (strategy_set_symbol_feed) and served by the kernel as the site's
 // NativeSeriesSource::InstrumentFeed series: the kernel owns the merge by
 // interval (NativeInstrumentFeed), this host the Pine semantics around it --
-// the barmerge flags mapped onto the series, the payload evaluated on every
-// bar handed over, in the requested context, ignore_invalid_symbol, and on a
+// the barmerge flags mapped onto the series, the payload evaluated on each
+// eligible bar in the requested context, ignore_invalid_symbol, and on a
 // calendar chart TradingView's merge against the chart bar's own time and
 // close (read_ahead_foreign_security_sites).
 
@@ -1825,8 +1825,12 @@ void source::PineStrategyHost::on_native_timeframe_bar(
 void source::PineStrategyHost::run_foreign_site_bar(
         int sec_id, ForeignSecuritySite& site, const Bar& bar,
         std::int64_t close_ms) {
-    const std::int64_t index = site.delivered;
-    site.delivered = index + 1;
+    // Advance the feed cursor even for an excluded bar: the calendar merge
+    // and named columns use feed positions, while the expression starts at zero.
+    ++site.delivered;
+    const bool range_warmup = security_range_start_na_warmup_ && !site.series_selected_timeframe;
+    if (range_warmup && bar.timestamp < security_range_start_ms_) return;
+    const std::int64_t index = site.eval.ta_bar_index + 1;
     site.close_ms = close_ms;
     site.last_input = foreign_input_index_;
     // The requested context answers pine_bar_index(), time_close() and
@@ -1850,8 +1854,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
         }
     } scope(*this, site);
     internal::AmbientEmaSeedingScope warmup(
-        NativeExecutionConsumer::bound(*this).pump_ambient(),
-        security_range_start_na_warmup_ && !site.series_selected_timeframe);
+        NativeExecutionConsumer::bound(*this).pump_ambient(), range_warmup);
     PineRequestCallerScope caller_scope(
         *this, request_foreign_caller(sec_id, index), 0);
     dispatch_pine_request(site.eval, bar, true, index, true);
@@ -1914,7 +1917,7 @@ double source::PineStrategyHost::security_column_value(int sec_id,
     const auto found = foreign_security_sites_.find(sec_id);
     if (found == foreign_security_sites_.end()) return std::numeric_limits<double>::quiet_NaN();
     const ForeignSecuritySite& site = found->second;
-    if (site.subscription < 0 || site.delivered <= 0 || site.feed >= symbol_feeds_.size())
+    if (site.subscription < 0 || site.eval.ta_bar_index < 0 || site.feed >= symbol_feeds_.size())
         return std::numeric_limits<double>::quiet_NaN();
     const NativeInstrumentFeed& feed = installed_symbol_feed(site.feed);
     const auto at = static_cast<std::size_t>(site.delivered - 1);

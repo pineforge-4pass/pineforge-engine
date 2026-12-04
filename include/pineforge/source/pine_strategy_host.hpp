@@ -1005,8 +1005,8 @@ protected:
     // request.security of ANOTHER symbol (lane XSYM-D): `symbol` is the
     // run-time string the script passes. The site reads the feed installed
     // for (symbol, requested_tf) through a kernel InstrumentFeed series: its
-    // expression runs on every bar of that feed, in order -- history offsets
-    // and TA state over the context's own bars, bar_index the context's,
+    // expression runs in feed order, starting with the first eligible open
+    // under a range cut. Offsets, indicators and bar_index use those bars;
     // time_close the bar's own close, syminfo.* the symbol's facts -- and the
     // chart bar reads the last bar the kernel's merge rule makes visible
     // (lookahead_on: open by the chart bar's open; otherwise closed by its
@@ -1255,8 +1255,7 @@ private:
         // Per run: the feed key's timeframe (canonical spelling), whether the
         // symbol is invalid (the site then reads na throughout), the kernel
         // series the site reads (-1 when none), the feed the kernel serves it
-        // from (an index into the installed feeds), the context bars the
-        // payload has run on so far (the next one's bar_index and feed index),
+        // from (an index into the installed feeds), the next feed row,
         // and the close of the bar it ran on last. `eval` carries the
         // requested-context bar index into the payload's TA members; `syminfo`
         // is the context's SymInfo.

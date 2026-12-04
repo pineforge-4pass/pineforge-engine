@@ -1338,7 +1338,7 @@ void source::PineStrategyHost::set_pine_risk_max_position_size(double value) {
 
 int source::PineStrategyHost::pine_bar_index() const {
     // Inside a foreign site's payload, bar_index is the requested context's.
-    if (foreign_context_ != nullptr) return static_cast<int>(foreign_context_->delivered - 1);
+    if (foreign_context_ != nullptr) return static_cast<int>(foreign_context_->eval.ta_bar_index);
     return source_bar_index_ + scheduler_.bar_index_offset();
 }
 
