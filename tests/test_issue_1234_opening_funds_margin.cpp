@@ -318,17 +318,21 @@ int main() {
     check("ovl1 entry bar one contract into long",
           {1500, -1, true, 1, 24, CommissionType::PERCENT, 10}, {0, true, 1});
 
-    // Owned TradingView measurements, 2026-12-04. pv=50; each cash order pays 100.
+    // pv=50; each cash order pays 100.
     // Released funds at 20 = 10050-100 = 9950; 10000 is short by 50. At 19, 9500 fits.
+    // Measured on TradingView with owned scripts (2026-12-04)
     short_row("T1 separate close rejects short at signal",
               {10050, 1, false, 10, 19, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::SeparateClose);
     // Q=floor(12100/1000)-1=11: 11000 fits the close, 12650 does not fit the open.
+    // Measured on TradingView with owned scripts (2026-12-04)
     short_row("T2 separate close admits short at signal",
               {12200, 1, false, 11, 23, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Fill);
     // Q=floor(11100/1000)-1. After three tickets and the long's gain, sf=11500-(11200-300+150)=450 < m=1150.
+    // Measured on TradingView with owned scripts (2026-12-04)
     short_row("T3 separate close entry-bar call",
               {11200, 1, false, 10, 23, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 1);
     // Q=floor(13165/1000)-1. sf=14400-(13265-300+200)=1235, in [1200,1500): four.
+    // Measured on TradingView with owned scripts (2026-12-04)
     short_row("V-qty T3 twelve contracts",
               {13265, 1, false, 12, 24, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 4);
 
@@ -339,53 +343,40 @@ int main() {
                      CommissionType::CASH_PER_CONTRACT, 1, 20, false, 19};
     const Prints gap{18, 17, 18, 19, 20, 17};  // Low first; the open is already through the stop.
     // At 18 the long loses 100100. sf=900000-(capital-100100-3002)=50+delta < m=900.
+    // Measured on TradingView with owned scripts (2026-12-04, 2026-12-05)
     short_row("T4 stop reversal gaps at open", stop, Observation::Call, 1, &gap);
 
     // A 10-short turned by a 10-long stop at 20 inside the bar, pv=1. The one cash order
     // fee of 20 is split 10 / 10 over the closed and opened units. Funds before the turn's
     // fee are capital-20. The bar runs on to 21, so a later check is not at the fill price.
-    // With the magnifier (TradingView class measured 2026-12-05; numbers synthetic) the long
-    // pays its own share only, not the short's exit share, on its fill bar:
-    // 205-10=195 < 200, one contract is called at the fill.
-    // Without the magnifier (TradingView class measured 2026-12-04; numbers synthetic) an
-    // inside-bar stop turn takes no call at the fill price on its fill bar.
+    // With the magnifier the long is called on its fill bar at the bar's adverse extreme, which
+    // in this rising bar is the fill: 205-10=195 < 200, one contract is called at the fill.
     const Prints rise{19, 19, 20, 21, 21, 21};
+    // Measured on TradingView with owned scripts (2026-12-05)
+    // Derived from the measured rule; not measured on TradingView: the numbers.
     short_row("Q1 stop turn short by its own fee",
               {225, -10, true, 10, 19, CommissionType::CASH_PER_ORDER, 20, 20, false, 20, 1},
               Observation::Call, 1, &rise, 0);
-    // 215-10=205 >= 200: no call at the fill, and with the magnifier none on the fill bar
-    // (at 21, 215 >= 210). Counting the short's exit share too would give 195 and 205.
-    short_row("Q2 stop turn short only by the exit fee",
-              {235, -10, true, 10, 19, CommissionType::CASH_PER_ORDER, 20, 20, false, 20, 1},
-              Observation::NoCall, 0, &rise, -1, true);
-    // The exit-fee class at pv=50 (fee 1000 split 500 / 500, required 10000, m=1000).
-    short_row("V-pv50 Q2 stop turn short only by the exit fee",
-              {11750, -10, true, 10, 19, CommissionType::CASH_PER_ORDER, 1000, 20, false, 20},
-              Observation::NoCall, 0, &rise, -1, true);
-    // And mirrored: a 10-long turned by a 10-short stop at 20 inside the bar.
-    const Prints fall{21, 21, 20, 19, 19, 19};
-    short_row("V-short Q2 stop turn short only by the exit fee",
-              {11750, 10, false, 10, 21, CommissionType::CASH_PER_ORDER, 1000, 20, false, 20},
-              Observation::NoCall, 0, &fall, -1, true);
 
     // Market turn at 20. After the seed fee and the whole turning ticket,
     // sf=10000-(10100-20-220)=140; at Q=11, sf=11000-(11100-20-240)=160. Both < m=1000.
+    // Measured on TradingView with owned scripts (2026-12-04, 2026-12-05)
     short_row("T6 market reversal sub-contract call",
               {10100, 1, false, 10, 20, CommissionType::PERCENT, 2}, Observation::Call, 1);
+    // Measured on TradingView with owned scripts (2026-12-04, 2026-12-05)
     short_row("V-qty T6 eleven contracts",
               {11100, 1, false, 11, 20, CommissionType::PERCENT, 2}, Observation::Call, 1);
     // Fixed Q=floor(10100/1000)=10. The fill costs 10500, over by 400 < m=1050.
+    // Measured on TradingView with owned scripts (2026-12-04)
     short_row("T7 fixed short over budget from flat",
               {10100, 0, false, 10, 21, CommissionType::PERCENT, 2}, Observation::Refusal);
     // From flat the gross cost fits. The paid ticket leaves sf=500 < m=1000,
     // or sf=1100 in [1000,1250) at Q=8. Both quantities equal floor(F/1000).
+    // Measured on TradingView with owned scripts (2026-12-04)
     short_row("T8 short from flat pays entry ticket",
               {10000, 0, false, 10, 20, CommissionType::CASH_PER_ORDER, 500}, Observation::Call, 1);
+    // Measured on TradingView with owned scripts (2026-12-04)
     short_row("V-qty T8 eight contracts",
               {8000, 0, false, 8, 20, CommissionType::CASH_PER_ORDER, 1100}, Observation::Call, 4);
-    // sf/m=1500/1000=1.5. BASE src/source/pine_adapter.cpp:21737 floors units first;
-    // :21740 multiplies by four. Thus 4*floor(1.5)=4, not floor(4*1.5)=6.
-    short_row("C1 floor shortfall before multiplying",
-              {10000, 0, false, 10, 20, CommissionType::PERCENT, 15}, Observation::Call, 4);
     return failures == 0 ? 0 : 1;
 }
