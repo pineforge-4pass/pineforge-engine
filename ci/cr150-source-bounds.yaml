@@ -362,7 +362,8 @@ ceilings:
   # intraday cap's memo of its last exchange date conversion. It remains OPEN.
   # 1513 -> 1522: #1258 adds nine unreviewed groups for the run comment book (U2005-U2010, U2013-U2015).
   # None has a declared fixed bound; U2007's retention is described in its note.
-  unreviewed: 1522
+  # U2021 kept_comment_rows grows by one row per comment-book key a live owner holds during the reclaim.
+  unreviewed: 1523
   pending-flat-memory: 179
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
@@ -1288,7 +1289,8 @@ entries:
   - {id: "U0873", file: "src/source/pine_adapter.cpp", symbol: "immediate_closes_by_bar", ops: ["decl", "grow", "subscript"], container: "std::unordered_map<std::int32_t, std::vector<std::uint64_t>>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 2044}
   - {id: "U0874", file: "src/source/pine_adapter.cpp", symbol: "included", ops: ["decl", "grow"], container: "std::unordered_set<std::uint64_t>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 11431}
   - {id: "U0876", file: "src/source/pine_adapter.cpp", symbol: "inheritors", ops: ["decl", "grow"], container: "std::vector<compat::pine::ContinuationCandidate>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 25612}
-  - {id: "U0877", file: "src/source/pine_adapter.cpp", symbol: "kept", ops: ["assign", "decl", "grow"], container: "std::vector<CloseLedgerRecord>", owner: "source-layer", phase: "bar", state: "pending-flat-memory", inventory: "P28", grows_with: ["unproved-bound"], line: 1435}
+  - {id: "U0877", file: "src/source/pine_adapter.cpp", symbol: "kept", ops: ["assign", "decl", "grow"], container: "std::vector<CloseLedgerRecord>", owner: "source-layer", phase: "bar", state: "pending-flat-memory", inventory: "P28", grows_with: ["unproved-bound"], line: 4790}
+  - {id: "U2021", file: "src/source/pine_adapter.cpp", symbol: "kept_comment_rows", ops: ["grow"], container: "unresolved by the index: kept_comment_rows.insert(...)", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "Grow site of kept_comment_rows, which collects the comment-book keys that a live owner still holds during the bar-open reclaim of the run comment book (U2007). OPEN: no declared fixed input bounds the comment texts.", line: 1435}
   - {id: "U0878", file: "src/source/pine_adapter.cpp", symbol: "key", ops: ["assign", "decl"], container: "SourceId", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "The entry groups every `key` in this file: the live key of a replacement's source id, and the C string that names a history-tick refusal's argument.", line: 3623}
   - {id: "U0879", file: "src/source/pine_adapter.cpp", symbol: "legs", ops: ["assign", "decl", "grow"], container: "std::vector<native_order::RequestHandle>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 2090}
   - {id: "U0880", file: "src/source/pine_adapter.cpp", symbol: "legs_by_origin", ops: ["decl", "grow"], container: "std::array<std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>, 3>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 2043}
@@ -1338,7 +1340,7 @@ entries:
   - {id: "U0928", file: "src/source/pine_adapter.cpp", symbol: "ranked_retained_brackets", ops: ["decl", "grow"], container: "std::vector<std::pair<std::string, std::string>>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 16252}
   - {id: "U0929", file: "src/source/pine_adapter.cpp", symbol: "ranks", ops: ["decl", "grow"], container: "std::vector<std::uint32_t>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 8088}
   - {id: "U0930", file: "src/source/pine_adapter.cpp", symbol: "ready", ops: ["assign", "decl", "grow"], container: "std::vector<PendingBracketLeg>", owner: "source-layer", phase: "bar", state: "pending-flat-memory", inventory: "P07", grows_with: ["live-orders"], line: 2975}
-  - {id: "U0931", file: "src/source/pine_adapter.cpp", symbol: "rearm", ops: ["assign", "decl", "grow"], container: "std::vector<IdBoundExit>", owner: "source-layer", phase: "bar", state: "pending-flat-memory", inventory: "P26", grows_with: ["unproved-bound"], line: 13409}
+  - {id: "U0931", file: "src/source/pine_adapter.cpp", symbol: "rearm", ops: ["assign", "decl", "grow"], container: "std::vector<std::pair<IdBoundExit, PineExitCommentDefinition>>", owner: "source-layer", phase: "bar", state: "pending-flat-memory", inventory: "P26", grows_with: ["unproved-bound"], line: 13409}
   - {id: "U0932", file: "src/source/pine_adapter.cpp", symbol: "released", ops: ["grow"], container: "unresolved by the index: released.push_back(...)", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 4795}
   - {id: "U0933", file: "src/source/pine_adapter.cpp", symbol: "remaining", ops: ["assign", "decl", "grow"], container: "std::vector<double>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 724}
   - {id: "U0934", file: "src/source/pine_adapter.cpp", symbol: "replaced_close_all", ops: ["decl", "grow"], container: "std::vector<native_order::RequestHandle>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 18426}

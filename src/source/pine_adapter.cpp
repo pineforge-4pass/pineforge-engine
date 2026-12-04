@@ -1429,10 +1429,10 @@ void reclaim_exit_comments(ExitCommentBook& book, const PlacementTable& placemen
         + reopens.size() + 2 * commands.size() + (queues.size() + ...);
     if (owners == 0) { rows.clear(); return; }
     if (rows.size() <= 64 || (rows.size() - 64) / 2 <= owners) return;
-    decltype(book.rows) kept;
+    decltype(book.rows) kept_comment_rows;
     const auto keep = [&](CommentLookup key) {
         const auto it = rows.find(key);
-        if (it != rows.end()) kept.insert(rows.extract(it));
+        if (it != rows.end()) kept_comment_rows.insert(rows.extract(it));
     };
     for (const auto& row : placements) keep(comment_key(row.second));
     for (const auto& row : relative) keep(comment_key(ExitCommentOwner::Relative, row.exit_id, row.from_entry));
@@ -1445,7 +1445,7 @@ void reclaim_exit_comments(ExitCommentBook& book, const PlacementTable& placemen
     }
     const auto queued = [&](const auto& queue) { for (const auto& row : queue) keep(comment_key(row.snapshot)); };
     (queued(queues), ...);
-    rows.swap(kept);
+    rows.swap(kept_comment_rows);
 }
 
 // The hash borrows these operands from the book for the duration of its fold.

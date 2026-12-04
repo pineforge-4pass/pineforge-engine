@@ -33352,7 +33352,7 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "kept",
+   "symbol": "kept_comment_rows",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "namespace #6",
@@ -33360,7 +33360,7 @@
     "const auto keep = [ & ] ( CommentLookup key ) #1"
    ],
    "cls": "grow",
-   "spelling": "kept . insert ( . . . )",
+   "spelling": "kept_comment_rows . insert ( . . . )",
    "ordinal": 1
   },
   {
