@@ -13728,17 +13728,18 @@ void PineExecutionAdapter::exit_with_leg_comments(
         const std::string& comment, double qty, const std::string& oca_name, double profit_ticks,
         double loss_ticks, const std::optional<std::string>& comment_profit,
         const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
-    // Only these fill callbacks reuse the previous close's protective level.
-    // An ordinary close supplies its own stop, even on the cycle bar.
+    // Only these fill callbacks reuse the previous close's protective level. An ordinary close, and a
+    // re-entry at an open print through that level but short of its own run's stop, keep the script's.
     double stop_before_reentry = kNaN;
     if (coof_recalc_active_ && std::isfinite(stop_price) && trade_scratch_run_) {
         const auto& cycle = trade_scratch_run_->stop_reentry;
-        if (cycle.stop_fill && cycle.bar == coof_context_.script_bar_open_ms
-            && cycle.exit_id == exit_id && cycle.from_entry == from_entry
-            && (last_applied_ordinal_ == cycle.stop_fill || last_applied_ordinal_ == cycle.reentry_fill)) {
-            if (!same_double_bits(stop_price, cycle.level)) stop_before_reentry = stop_price;
-            stop_price = cycle.level;
-        }
+        const auto* point = detail::callback_point(require_host());
+        const bool own = point && coof_context_.coordinate.path_phase == NativePathPhase::Open
+            && last_applied_ordinal_ == cycle.reentry_fill && cycle.own_stop_holds(point->price, stop_price);
+        if (!own && cycle.stop_fill && cycle.bar == coof_context_.script_bar_open_ms
+            && cycle.exit_id == exit_id && cycle.from_entry == from_entry && !same_double_bits(stop_price, cycle.level)
+            && (last_applied_ordinal_ == cycle.stop_fill || last_applied_ordinal_ == cycle.reentry_fill))
+            stop_before_reentry = std::exchange(stop_price, cycle.level);
     }
     PineExitCommentDefinition exit_comments;
     if (comment_profit || comment_loss || comment_trailing)
@@ -13746,9 +13747,8 @@ void PineExecutionAdapter::exit_with_leg_comments(
             PineExitComments{comment, comment_profit, comment_loss, comment_trailing});
     ExitCommentCall call(trade_scratch_run_, std::move(exit_comments));
     if (std::isfinite(stop_before_reentry)) trade_scratch_run_->issuing_activation_stop = stop_before_reentry;
-    exit_with_reservation_sequence(
-        exit_id, from_entry, limit_price, stop_price, trail_points, trail_offset,
-        trail_price, qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks, 0);
+    exit_with_reservation_sequence(exit_id, from_entry, limit_price, stop_price, trail_points, trail_offset,
+                                   trail_price, qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks, 0);
 }
 
 namespace {

@@ -44,6 +44,12 @@ struct StopReentry {
     std::uint64_t reentry_fill = 0;
     std::int64_t owner = 0;
     int cycles = 0;
+
+    // A re-entry at this print is held by its own stop: the print is through
+    // the kept level but has not reached that stop.
+    bool own_stop_holds(double print, double stop) const noexcept {
+        return buy ? stop < print && print <= level : level <= print && print < stop;
+    }
 };
 
 struct CommandScratchRun {
