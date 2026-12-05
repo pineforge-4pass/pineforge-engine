@@ -9779,7 +9779,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             if (!current_evaluation(prior) || !plain_entry_call(prior)
                 || !native_order::has_market_defaults(req)) return;
             double own = prior.frozen_market_own_units;
-            if (std::isfinite(prior.requested_qty) && !has_requested_units(prior)) return;
+            if (std::isfinite(prior.requested_qty) && !has_requested_units(prior)) {
+                // Only a buy trades ahead of an earlier sell at this open.
+                // A fixed sell behind a money-sized buy keeps its own units.
+                if (!flat_market || !is_long || prior.is_long) return;
+                own = typed_entry_units(prior, prior.sizing.price, prior.sizing.fx, {}).value_or(kNaN);
+                if (!finite_positive(own)) return;
+            }
             if (flat_market && !std::isfinite(prior.requested_qty)
                 && (prior.sizing.at_fill || std::isfinite(prior.sizing.frozen_units))) return;
             // A cancel ends the quantity projection. An entry it did not
@@ -18124,8 +18130,44 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
             flat_pair_member[0] = !foreign
                 && (flat_pair_follows ? opposite == 0 : opposite == 1);
         }
-        const bool netted_entries = queued.size() > 2 && std::all_of(queued.begin(), queued.end(),
-            [](const auto& call) { return call.opening && call.size_at_call; });
+        // The first market call from flat already has its own units. When
+        // a later call includes it, both trade those recorded movements.
+        std::uint64_t last_turn[2]{};
+        if (batch_start == 0.0) {
+            for (const auto& call : queued) {
+                if (call.opening && call.size_at_call && plain_entry_call(call.snapshot)) {
+                    auto& last = last_turn[call.snapshot.is_long];
+                    last = std::max(last, call.snapshot.command_sequence);
+                }
+            }
+            for (auto& call : queued) {
+                if (call.opening && plain_entry_call(call.snapshot)
+                    && call.snapshot.command_sequence < last_turn[!call.snapshot.is_long])
+                    call.size_at_call = true;
+            }
+            // Order just these consecutive market calls. Other requests keep
+            // their existing priority relative to the group.
+            const auto member = [](const auto& call) {
+                return call.opening && call.size_at_call && plain_entry_call(call.snapshot);
+            };
+            for (auto it = queued.begin(); it != queued.end();) {
+                it = std::find_if(it, queued.end(), member);
+                auto end = std::find_if_not(it, queued.end(), member);
+                std::stable_partition(it, end, [](const auto& call) { return call.snapshot.is_long; });
+                it = end;
+            }
+        }
+        // A second turn in the same calculation consumes the first turn.
+        // The two movements share a margin check on their own opening units.
+        const auto turns = [](const auto& call) {
+            return call.opening && call.size_at_call
+                && call.snapshot.frozen_market_transaction_units > call.snapshot.frozen_market_own_units;
+        };
+        bool buy_turn = false, sell_turn = false;
+        for (const auto& call : queued) {
+            if (turns(call)) (call.snapshot.is_long ? buy_turn : sell_turn) = true;
+        }
+        const bool netted_entries = buy_turn && sell_turn;
         for (std::size_t i = 0; i < queued.size(); ++i) {
             auto& command = queued[i];
             auto request = std::move(command.request);
@@ -21578,6 +21620,40 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
             [&](const PendingRelativeExit& rel_exit) {
                 return rel_exit.from_entry == source.source_id;
             });
+    // With fill recalculation, a named FIFO close that uses its full share
+    // settles separately. The next market entry opens its requested side
+    // after closing the remaining position, including an intervening add.
+    if (source_close_precedes && source.reverse_to && !replacement_transaction
+        && !config_.close_entries_rule_any && config_.calc_on_order_fills
+        && !config_.process_orders_on_close && source_market_entry(source)
+        && has_requested_units(source) && source.oca_name.empty() && !source.oca_type) {
+        const auto& consumer = detail::run_consumer(require_host());
+        const auto& core = consumer.request_core();
+        const auto* live = core.find_live({core.identity(), target_incarnation});
+        if (live && consumer.visit_commands_after(live->birth().acceptance_ordinal,
+                [&](const native_order::CommandEvent& command) {
+                    const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&command);
+                    if (!fill || !finite_positive(fill->closed_units)) return false;
+                    const auto found = placement_.find(fill->handle().incarnation);
+                    if (found == placement_.end()) return false;
+                    const auto& close = found->second;
+                    if (close.family != PineOrderFamily::Close || close.immediately
+                        || close.source_id.empty() || !same_evaluation(close, source)
+                        || close.command_sequence >= source.command_sequence
+                        || close.placement_cycle != source.placement_cycle
+                        || close.placement_script_open_ms != source.placement_script_open_ms)
+                        return false;
+                    // FIFO may take the older lot of the reused entry, or
+                    // it may leave the add made by this same calculation.
+                    for (std::size_t i = 0; i < fill->closed_trade_count; ++i) {
+                        const auto lot = require_host().closed_trade(fill->first_trade_index + i);
+                        if (lot.entry_id != close.source_id && lot.entry_id == source.source_id)
+                            return true;
+                    }
+                    return open_lot_from_same_bar()
+                        && !open_lot_of(close.source_id);
+                })) return native_order::OpeningShape::ReverseTo;
+    }
     const bool close_first_turn = !(bar_magnifier_ && config_.calc_on_order_fills)
         && (source.close_first_entry || source.history_whole_lot_close
             || (source.command_sequence != 0
@@ -27796,14 +27872,6 @@ void PineExecutionAdapter::order_open_markets(const Bar& bar, const NativeDecisi
             return;
         if (row.is_long) buy_market = true;
         else sell_market = true;
-        auto call_slot = row.command_ordinal;
-        if (live.definition->root) {
-            const auto first = std::as_const(placement_).find(live.definition->root->incarnation);
-            if (first != std::as_const(placement_).end() && first->second.family == row.family
-                && first->second.source_id == row.source_id
-                && first->second.placement_script_open_ms == row.placement_script_open_ms)
-                call_slot = first->second.command_ordinal;
-        }
         // A flat entry published before its opposite call existed still
         // trades its original units when the two meet at the open.
         const bool flat_entry = row.family == PineOrderFamily::Entry && row.reverse_to
@@ -27811,6 +27879,19 @@ void PineExecutionAdapter::order_open_markets(const Bar& bar, const NativeDecisi
             && std::holds_alternative<native_order::HostSized>(request.intent)
             && !row.signal_price_refused && !row.direction_gate && !row.affordability_close_only
             && finite_positive(row.frozen_market_transaction_units);
+        auto call_slot = row.command_ordinal;
+        if (live.definition->root) {
+            const auto& placements = std::as_const(placement_);
+            const auto first = placements.find(live.definition->root->incarnation);
+            if (first == placements.end() || first->second.placement_script_open_ms != row.placement_script_open_ms) {
+                // A fixed-unit replacement of a carried priced entry uses its
+                // older slot and sizes at the fill. Its provisional movement
+                // cannot size this market pair. Same-bar roots are retained.
+                if (flat_entry && has_requested_units(row) && row.replaced_opening
+                    && !row.replacement_predecessor_market) return;
+            } else if (first->second.family == row.family && first->second.source_id == row.source_id)
+                call_slot = first->second.command_ordinal;
+        }
         append({live.handle(), entry_point_rank(row.is_long, false, false), live.priority(),
                 call_slot, flat_entry ? row.frozen_market_transaction_units : 0.0});
     }

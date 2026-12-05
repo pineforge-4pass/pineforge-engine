@@ -2155,7 +2155,10 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1702 -> 1706, because the call window's saved and
         # restored state (U2022, U2023), its value history (U2024) and
         # emplace_fixed_ta's two branches (U2025) add four unreviewed groups. They remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4
+        # expectation corrected: 1706 -> 1726, because the fill-order change adds twenty
+        # unreviewed groups: fourteen in src/source/pine_adapter.cpp and six in
+        # src/source/command_scratch_run.hpp (U2011, U2012, U2016-U2020, U2037-U2049). They remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 20
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

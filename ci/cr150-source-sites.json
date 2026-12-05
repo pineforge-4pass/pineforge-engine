@@ -40715,6 +40715,18 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "turns",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: flush_pending_same_bar_commands ( bool flat_pair_follows , bool invalidate_batch ) #1",
+    "if ( config_ . pyramiding = = 2 && ! p2_explicit_pair && ! potential_short_seed && ! fixed_unmargined_market_batch_scope ( ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "turns = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "pending",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -41514,6 +41526,20 @@
    ],
    "cls": "assign",
    "spelling": "parents = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "lot",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "std :: optional < native_order :: OpeningShape > PineExecutionAdapter :: opposite_opening_shape ( const PlacementSnapshot & source , std :: uint64_t target_incarnation , double signed_units , bool market_trigger , std :: int32_t created_side , bool after_close , int fill_bar ) const #1",
+    "if ( source_close_precedes && source . reverse_to && ! replacement_transaction && ! config_ . close_entries_rule_any && config_ . calc_on_order_fills && ! config_ . process_orders_on_close && source_market_entry ( source ) && has_requested_units ( source ) && source . oca_name . empty ( ) && ! source . oca_type ) #1",
+    "if ( live && consumer . visit_commands_after ( live -> birth ( ) . acceptance_ordinal , [ & ] ( const native_order :: CommandEvent & command ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "lot = . . .",
    "ordinal": 1
   },
   {
