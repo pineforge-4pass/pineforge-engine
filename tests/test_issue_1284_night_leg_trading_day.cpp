@@ -32,8 +32,13 @@
 // Readings: TimeframeAggregator::period_changes for "D", "W" and "M" on every
 // pair of consecutive bars, and the daily bars TimeframeAggregator completes
 // over the feed (feed with the next bar's time, as a historical run feeds).
+// Both readings run under the chart's day partition, installed the way a run
+// installs it: the engine prepares it from the same chart bars
+// (prepare_chart_day_partition, a run without a native daily feed) and
+// NativeDayPartitionScope holds it while the readings run.
 
 #include <pineforge/bar.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/timeframe.hpp>
 
 #include <cstddef>
@@ -125,6 +130,21 @@ Feed make_feed() {
     return feed;
 }
 
+// The chart's day partition, prepared from the chart bars as a run prepares
+// it (no native daily feed).
+class ChartPartition : public pineforge::source::PineStrategyHost {
+public:
+    ChartPartition() {
+        set_syminfo_timezone(kZone);
+        set_syminfo_session(kSession);
+    }
+    void on_source_bar(const Bar&) override {}
+    const pineforge::NativeDayPartition& prepare(const std::vector<Bar>& bars) {
+        prepare_chart_day_partition(bars.data(), static_cast<int>(bars.size()));
+        return chart_day_partition_;
+    }
+};
+
 // The first pair of a case whose expected change differs from the reading,
 // per case name, for one timeframe.
 void read_changes(const Feed& feed, const char* tf, std::vector<std::string>& first_miss,
@@ -158,9 +178,13 @@ int main() {
         "ordinary_weekday_night_leg", "friday_night_leg", "night_leg_before_one_day_holiday",
         "night_leg_before_two_day_holiday", "night_leg_before_month_end_holiday"};
     std::vector<std::string> first_miss(cases.size());
-    read_changes(feed, "D", first_miss, cases);
-    read_changes(feed, "W", first_miss, cases);
-    read_changes(feed, "M", first_miss, cases);
+    {
+        ChartPartition chart;
+        const pineforge::NativeDayPartitionScope partition(&chart.prepare(feed.bars));
+        read_changes(feed, "D", first_miss, cases);
+        read_changes(feed, "W", first_miss, cases);
+        read_changes(feed, "M", first_miss, cases);
+    }
     for (std::size_t c = 0; c < cases.size(); ++c) {
         if (first_miss[c].empty()) {
             std::printf("ROW %s PASS\n", cases[c].c_str());
@@ -176,6 +200,8 @@ int main() {
         std::vector<Bar> bars = feed.bars;
         bars.push_back(Bar{100.0, 100.0, 100.0, 100.0, 1.0,
                            taipei_ms(days_from_civil(2025, 6, 3), 15, 0)});
+        ChartPartition chart;
+        const pineforge::NativeDayPartitionScope partition(&chart.prepare(bars));
         TimeframeAggregator aggregator("D", "15", kZone, kSession);
         std::vector<int> sizes;
         for (std::size_t i = 0; i < bars.size(); ++i) {
