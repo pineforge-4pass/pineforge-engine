@@ -94,6 +94,7 @@ static const std::string FX = "1700-1700";
 // ─── TimeframeAggregator::bucket_open_ms ─────────────────────────────────────
 
 static void test_bucket_open_utc_grid() {
+    int before = failures;
     TimeframeAggregator pass;
     CHECK_EQ_MS(pass.bucket_open_ms(123456789), 123456789,
                 "passthrough returns the input timestamp");
@@ -120,7 +121,7 @@ static void test_bucket_open_utc_grid() {
                 "UTC month opens on the 1st");
     CHECK_EQ_MS(month.bucket_open_ms(utc_ms(2025, 4, 1)), utc_ms(2025, 4, 1),
                 "UTC 1st 00:00 opens its month");
-    std::printf("test_bucket_open_utc_grid: %s\n", failures ? "FAIL" : "ok");
+    std::printf("test_bucket_open_utc_grid: %s\n", (failures > before) ? "FAIL" : "ok");
 }
 
 static void test_bucket_open_forex_session() {
@@ -847,6 +848,7 @@ static bool holds(const std::vector<RequestedRead>& reads,
 }
 
 static void test_first_complete_chart_bucket() {
+    int before = failures;
     const double absent = na<double>();
     // measured on TradingView with owned scripts (2026-12-05)
     const auto week = utc_reads("W", 60, utc_ms(2025, 4, 2, 12), 447);
@@ -861,9 +863,11 @@ static void test_first_complete_chart_bucket() {
     const auto ahead = utc_reads("W", 60, utc_ms(2025, 4, 2, 12), 444, true);
     CHECK(holds(ahead, {{108, absent}, {168, 276}, {168, 444}}), "weekly close with lookahead");
     utc_reads("W", 240, utc_ms(2025, 4, 7), 44);
+    std::printf("test_first_complete_chart_bucket: %s\n", (failures > before) ? "FAIL" : "ok");
 }
 
 static void test_first_month_with_two_windows() {
+    int before = failures;
     const int64_t stamps[] = {utc_ms(2025, 3, 2, 15), utc_ms(2025, 3, 3, 8, 45),
                               utc_ms(2025, 3, 31, 13, 30), utc_ms(2025, 3, 31, 15),
                               utc_ms(2025, 4, 30, 13, 30), utc_ms(2025, 4, 30, 15)};
@@ -876,9 +880,11 @@ static void test_first_month_with_two_windows() {
         h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
         CHECK(h.last_error().empty(), "two-window chart ran");
     }
+    std::printf("test_first_month_with_two_windows: %s\n", (failures > before) ? "FAIL" : "ok");
 }
 
 static void test_month_history_at_session_open() {
+    int before = failures;
     const auto bar = [](int64_t at, double price) {
         return Bar{price, price, price, price, 15, at};
     };
@@ -929,6 +935,7 @@ static void test_month_history_at_session_open() {
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     check(true);
 #endif
+    std::printf("test_month_history_at_session_open: %s\n", (failures > before) ? "FAIL" : "ok");
 }
 
 int main() {
