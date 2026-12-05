@@ -4874,11 +4874,15 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
 
     ``declared-not-run`` otherwise, saying why: the probe turns the
     magnifier off (``runtime_overrides.bar_magnifier`` false), no magnifier
-    feed was named, the run already reads an auxiliary request.security
-    feed, the chart is not coarser than 1m, the chart is coarser than one
-    day -- a weekly, monthly or multi-day chart, whose bars no installed feed
-    dates -- or the finer feed does not rebuild a daily chart's own bars. A
-    not-run plan leaves the run exactly as it was."""
+    feed was named (a corpus parity run, ``PINEFORGE_CORPUS_PARITY`` = 1,
+    whose chart is a 15m feed derived from the committed 1m feed needs no
+    name unless the case pins a ``magnifier_`` sampler setting: it runs on
+    that 1m feed, _corpus_parity_magnifier_feed), the run already reads an
+    auxiliary request.security feed, the chart is not coarser than 1m, the
+    chart is coarser than one day -- a weekly, monthly or multi-day chart,
+    whose bars no installed feed dates -- or the finer feed does not rebuild
+    a daily chart's own bars. A not-run plan leaves the run exactly as it
+    was."""
     env = os.environ if env is None else env
 
     def not_run(why: str) -> MagnifierPlan:
@@ -4887,7 +4891,8 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
     overrides = params.get("runtime_overrides")
     if isinstance(overrides, dict) and overrides.get("bar_magnifier") is False:
         return not_run("runtime_overrides.bar_magnifier is false")
-    feed_value = str(env.get(MAGNIFIER_FEED_ENV) or "").strip()
+    feed_value = (str(env.get(MAGNIFIER_FEED_ENV) or "").strip()
+                  or _corpus_parity_magnifier_feed(chart_ohlcv, overrides, env))
     if not feed_value:
         return not_run(f"no magnifier feed ({MAGNIFIER_FEED_ENV} unset)")
     if run_kwargs.get("aux_security_ohlcv_csv") is not None:
@@ -5269,6 +5274,28 @@ def _declare_corpus_mincontract(ohlcv_path: Path, run_kwargs: dict) -> None:
     minimum = _CORPUS_MINCONTRACTS.get(tickerid)
     if minimum is not None:
         run_kwargs["syminfo_metadata"] = {**metadata, "mincontract": minimum}
+
+
+def _corpus_parity_magnifier_feed(chart_ohlcv: Path, overrides, env) -> str:
+    """The magnifier feed of a corpus parity run (``PINEFORGE_CORPUS_PARITY``
+    = 1) that names none: the committed 1m feed, when the chart is one of the
+    15m feeds derived from it (DERIVED_15M, DERIVED_15M_WINDOW) and the case
+    pins no sampler setting of its own -- no ``runtime_overrides`` key that
+    starts with ``magnifier_`` (inputs_run_kwargs reads magnifier_samples,
+    magnifier_distribution and magnifier_volume_weighted). A pinned case
+    keeps its run, as a named feed does; ``bar_magnifier`` true pins nothing.
+    The corpus driver names no magnifier feed, so this is what runs a
+    declaring case magnified there (_declared_magnifier_plan). "" for any
+    other run."""
+    if env.get("PINEFORGE_CORPUS_PARITY") != "1":
+        return ""
+    if isinstance(overrides, dict) and any(
+            str(key).startswith("magnifier_") for key in overrides):
+        return ""
+    if Path(chart_ohlcv).resolve() not in (DERIVED_15M.resolve(),
+                                           DERIVED_15M_WINDOW.resolve()):
+        return ""
+    return str(_derive_corpus_feeds.SOURCE_1M)
 
 
 def _main_run(args, resources) -> int:
