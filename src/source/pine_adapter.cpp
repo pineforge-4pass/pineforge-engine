@@ -30106,7 +30106,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             return row.bracket_origin.incarnation != 0
                 && row.bracket_origin != event.handle();
         };
-        bool partial_prearmed_parent = false;
+        std::optional<std::uint64_t> partial_command;
         bool only_new_partials = filled_at_signal_close && !materialized.empty();
         for (const auto& handle : live_handles_) {
             const auto pending = placement_.find(handle.incarnation);
@@ -30117,7 +30117,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 || row.projection_created_bar != placement_snapshot->projection_created_bar
                 || !std::isfinite(row.requested_qty)
                 || !(row.requested_qty < std::abs(event.opened_units))) continue;
-            partial_prearmed_parent = true;
+            partial_command = row.command_sequence;
             // Only ranked percentages resolved by this fill acquired their
             // explicit units at the signal close.
             if (!only_new_partials || row.bracket_origin != event.handle()
@@ -30130,6 +30130,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 break;
             }
         }
+        const bool partial_prearmed_parent = partial_command.has_value();
         const bool multiple_prearmed_parents = std::any_of(
             live_handles_.begin(), live_handles_.end(), [&](const auto& handle) {
                 if (handle == event.handle()) return false;
@@ -30158,12 +30159,28 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         // for the next opening; the right-side legs join the entry bar
         // (L9g; delta-3 P0-N4).
         if (partial_prearmed_parent || multiple_prearmed_parents) {
-            // Only a market entry filled at the open, without calc_on_order_fills or
-            // process_orders_on_close, keeps its bound legs that the opening price has not reached.
-            const bool entry_at_open = source_market_entry(*placement_snapshot)
+            const bool partial_at_open = partial_prearmed_parent && !multiple_prearmed_parents
+                && source_market_entry(*placement_snapshot)
                 && std::holds_alternative<native_order::Market>(event.request().trigger)
                 && !config_.process_orders_on_close && !config_.calc_on_order_fills
-                && event.cursor.point.path_phase == NativePathPhase::Open;
+                && event.cursor.point.path_phase == NativePathPhase::Open
+                && live_position == event.opened_units;
+            // From flat, only the legs of one exit command can keep their original reservation.
+            const bool single_flat_bracket = partial_at_open && created_side == PositionSide::FLAT
+                && event.closed_units == 0.0
+                && !any_live_row(live_handles_, placement_, [&](const PlacementSnapshot& row) {
+                    const bool priced = row.family == PineOrderFamily::ExitLimit
+                        || row.family == PineOrderFamily::ExitStop;
+                    const bool matches = row.from_entry.empty()
+                        || row.from_entry == placement_snapshot->source_id;
+                    return matches
+                        && (row.family == PineOrderFamily::ExitTrail
+                            || (priced && row.command_sequence != *partial_command));
+                });
+            const auto old_side = event.opened_units > 0.0
+                ? PositionSide::SHORT : PositionSide::LONG;
+            const bool reversal_at_open = partial_at_open && created_side == old_side
+                && event.closed_units > 0.0;
             const bool keep_at_close = only_new_partials && !multiple_prearmed_parents;
             detail::ExitScratchRows<native_order::RequestHandle> delayed_legs(*this);
             for (const auto& handle : live_handles_) {
@@ -30179,14 +30196,26 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         == placement_snapshot->projection_created_bar
                     && !carried_origin_leg(row)
                     && (partial_prearmed_parent || marketable_at_fill(row))) {
-                    // A bound leg beyond the opening print keeps its place on the remaining path.
+                    const bool issued_with_entry =
+                        row.command_sequence > placement_snapshot->command_sequence
+                        && row.command_sequence <= before_materialization;
+                    const bool flat_bracket = single_flat_bracket && issued_with_entry
+                        && (std::isnan(row.exit_levels.stop)
+                            || finite_positive(row.exit_levels.stop))
+                        && (std::isnan(row.exit_levels.limit)
+                            || finite_positive(row.exit_levels.limit));
+                    // Exits for the incoming side of a reversal use each leg's own level.
                     const bool limit = row.family == PineOrderFamily::ExitLimit;
                     const double level = limit ? row.exit_levels.limit : row.exit_levels.stop;
                     const bool rises_to_level = limit == (event.opened_units > 0.0);
-                    const bool resting_at_open = entry_at_open && finite_positive(level)
+                    const bool resting_at_open = reversal_at_open && issued_with_entry
+                        && row.from_entry == placement_snapshot->source_id
+                        && finite_positive(level)
                         && (rises_to_level ? event.raw_price < level : event.raw_price > level);
+                    const bool keep_bracket = (flat_bracket || keep_at_close)
+                        && !marketable_at_fill(row);
                     if (!row.void_issue && row.bracket_origin == event.handle()
-                        && (resting_at_open || (keep_at_close && !marketable_at_fill(row)))) {
+                        && (resting_at_open || keep_bracket)) {
                         continue;
                     }
                     delayed_legs.push_back(handle);
