@@ -36288,6 +36288,20 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "rows",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: observe_stop_reentry ( const native_order :: ExecutionAppliedEvent & fill , const NativeDecisionContext & context , const PlacementSnapshot * row ) #1",
+    "if ( cycle && cycle -> reentry_fill && row && cycle -> owner = = fill . cycle_before && fill . cycle_after = = 0 && cycle -> bar = = context . script_bar_open_ms ) #1",
+    "if ( row -> family = = PineOrderFamily :: ExitLimit || ( row -> family = = PineOrderFamily :: ExitStop && std :: holds_alternative < native_order :: Limit > ( fill . request ( ) . trigger ) && ( cycle -> buy ? print > = row -> exit_levels . limit : print < = row -> exit_levels . limit ) ) ) #1",
+    "const auto discard = [ & ] ( auto & queue ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "trade_scratch_run_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
