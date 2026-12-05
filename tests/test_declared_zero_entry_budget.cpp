@@ -220,7 +220,10 @@ int main() {
     // sell must spend one of its contracts closing the intervening long.
     const Scenario cases[] = {
         {Route::Market, "market", 1, 2, 100, 4, 4},
-        {Route::Limit, "resting limit", 1, 3, 80, 5, 5},
+        // Rounded to the tick at placement (#1302).
+        // expectation corrected: 5 -> 4.25, because a percent limit now sizes at placement on its limit
+        // 90 (800 / 180 = 4.44, floored to 4.25), not at the open 80 it gaps to; cash still sizes at the fill.
+        {Route::Limit, "resting limit", 1, 3, 80, 5, 4.25},
         {Route::Stop, "resting stop", 1, 3, 120, 3.25, 3.5},
         {Route::AtClose, "bar close", 1, 1, 100, 4, 4},
         {Route::CloseFirst, "close first", 1, 3, 80, -5, -5},
