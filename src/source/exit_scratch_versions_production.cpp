@@ -81,6 +81,7 @@ template<class Archive, class T> void payload_fields(Archive&, T&);
 class PayloadOutput {
 public:
     static constexpr bool reading = false;
+    bool has_closing_loss_field = false;
     explicit PayloadOutput(std::uint64_t offset = 0, ScratchBuffer destination = {}) noexcept
         : skip_(offset), destination_(destination) {}
 
@@ -132,6 +133,7 @@ private:
 class PayloadInput {
 public:
     static constexpr bool reading = true;
+    bool has_closing_loss_field = false;
     PayloadInput(const CommandScratchStore& store, ScratchHandle handle, std::uint64_t size) noexcept
         : store_(store), handle_(handle), size_(size) {}
 
@@ -383,8 +385,12 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         a(v.family, v.source_id, v.from_entry, v.comment, v.oca_name, v.oca_type, v.qty_type,
           v.requested_qty, v.projection_remaining_qty, v.qty_percent, v.is_long,
           v.immediately, v.opening, v.filled_exit, v.deferred_cohort, v.reservation_deferred_to_pending_entry,
-          v.void_issue, v.void_global_issue, v.pending_bound_exit, v.per_entry_origin,
-          v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
+          v.void_issue, v.void_global_issue, v.pending_bound_exit);
+        if (a.has_closing_loss_field) {
+            a(v.closing_loss_reentry);
+            if (!v.closing_loss_reentry) a.invalid();
+        }
+        a(v.per_entry_origin, v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
           v.fixed_exit_reservation, v.frozen_market_instruction, v.frozen_market_own_units,
           v.frozen_market_transaction_units, v.frozen_market_targeted_close,
           v.frozen_market_target_was_long, v.direction_gate, v.affordability_policy_active,
