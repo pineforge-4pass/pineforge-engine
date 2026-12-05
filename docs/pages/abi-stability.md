@@ -204,8 +204,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 131 compiled-strategy `PF_API` declarations
-(111 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 132 compiled-strategy `PF_API` declarations
+(112 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 44 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -324,7 +324,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The remaining 111 runtime implementations, including the
+functions. The remaining 112 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.
@@ -569,6 +569,13 @@ size or offset moves.
 changes their declarations. The stamp rises for these declarations although
 no measured size or offset moves: the pins for 14 differ from those for 13
 only in their stamp row.
+
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 15 for the second auxiliary feed in
+#1339. `BacktestEngine` gains the virtual `set_aux_security_finer_feed`,
+declared beside `set_aux_security_feed`, so its virtual table changes and
+the slots after it move. The stamp rises for this declaration although no
+measured size or offset moves: the pins for 15 differ from those for 14 only
+in their stamp row.
 
 | Matrix role | Internal identity |
 | --- | --- |
