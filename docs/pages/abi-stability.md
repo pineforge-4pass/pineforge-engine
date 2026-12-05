@@ -570,6 +570,13 @@ changes their declarations. The stamp rises for these declarations although
 no measured size or offset moves: the pins for 14 differ from those for 13
 only in their stamp row.
 
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 15 for the first-window tie rule in
+#1329. `ta::ExtremeRing`, the bar ring behind `ta::Highest`, `ta::Lowest`,
+`ta::HighestBars` and `ta::LowestBars`, keeps the first bar of the current run
+of calls, which changes its declaration. The stamp rises for this declaration
+although no measured size or offset moves: the pins for 15 differ from those
+for 14 only in their stamp row.
+
 | Matrix role | Internal identity |
 | --- | --- |
 | Live engine/host library | `engine_script_run_v20` |

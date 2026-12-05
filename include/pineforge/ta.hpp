@@ -295,12 +295,12 @@ public:
     // answers exactly what "live over the non-na members" did.
     // Ties resolve to the OLDEST member (strict comparison, oldest slot first).
     Result update(double src, bool advance, bool want_max);
+    int first_window_bars_back(const Result& r) const;
     WindowCacheStats cache_stats() const { return values_.cache_stats(); }
     std::optional<int> unused_bar_length() const noexcept {
         if (has_written_) return std::nullopt;
         return length_;
     }
-
 private:
     int length_;
     // Unwritten slots read zero; writing na stores that poison explicitly.
@@ -314,7 +314,7 @@ private:
     long long cbar_ = 0;
     // The cache as it stood BEFORE the current bar's first tick, so a
     // recompute() (same bar, advance=false) restores it and re-applies.
-    long long cache_seen_bar_ = -1;
+    long long cache_seen_bar_ = -1, run_first_bar_ = 0;  // run: first bar of consecutive calls
     bool saved_cached_ = false;
     double saved_cval_ = 0.0;
     long long saved_cbar_ = 0;
