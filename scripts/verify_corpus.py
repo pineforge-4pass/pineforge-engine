@@ -1195,15 +1195,16 @@ def _common_window_ms(
     matched: list[tuple[TradePair, TradePair]],
     served_range_ms: tuple[int, int] | None = None,
 ) -> tuple[int, int, str]:
-    """The common comparison window ``[lo, hi]`` in UTC ms, and its start.
+    """The common comparison window bounds in UTC ms, and its start.
 
     Without a recorded served range the window runs from the first pair's
     entry through one hour after the last pair's entry, and its start is
     ``first_match``. A recorded served range (_tv_served_range_ms) is the
-    run TradingView made, so the window covers all of it as well: a trade
-    either side entered inside it is compared even before the first pair or
-    after the last pair's hour. A pair before the recorded start keeps its
-    place; the window then starts at that pair.
+    run TradingView made, so the window covers its start and interior as well:
+    a trade either side entered there is compared even before the first pair
+    or after the last pair's hour. A pair before the recorded start keeps its
+    place; the window then starts at that pair. The served end is excluded by
+    trim_to_common_match_window when it is the requested end edge.
     """
     lo = min(t.entry_time for t, _ in matched) * 1000
     hi = (max(max(t.entry_time, e.entry_time) for t, e in matched)
@@ -1221,12 +1222,22 @@ def trim_to_common_match_window(
     matched: list[tuple[TradePair, TradePair]],
     served_range_ms: tuple[int, int] | None = None,
 ) -> tuple[list[TradePair], list[TradePair]]:
-    """Keep entries inside the common comparison window (_common_window_ms), inclusive."""
+    """Keep entries inside the common comparison window (_common_window_ms).
+
+    A recorded served range ends at the requested window's open bar, so its
+    ``to`` edge is exclusive for entries. Range-end marks have already been
+    removed from both lists before this function and remain paired separately.
+    """
     if not matched:
         return tv, eng
     lo, hi, _ = _common_window_ms(matched, served_range_ms)
-    tv_trim = [t for t in tv if lo <= t.entry_time * 1000 <= hi]
-    eng_trim = [e for e in eng if lo <= e.entry_time * 1000 <= hi]
+    if served_range_ms is None:
+        tv_trim = [t for t in tv if lo <= t.entry_time * 1000 <= hi]
+        eng_trim = [e for e in eng if lo <= e.entry_time * 1000 <= hi]
+    else:
+        served_hi = served_range_ms[1]
+        tv_trim = [t for t in tv if lo <= t.entry_time * 1000 < served_hi]
+        eng_trim = [e for e in eng if lo <= e.entry_time * 1000 < served_hi]
     return tv_trim, eng_trim
 
 
@@ -1515,7 +1526,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # The range TradingView served, when the reference records it, is in the
     # window too (_common_window_ms): an engine trade there that TradingView
     # never had counts as an extra, and a TradingView trade there that the
-    # engine never had counts as missing, before the first pair as well.
+    # engine never had counts as missing, before the first pair as well. The
+    # requested end edge is excluded by trim_to_common_match_window.
     window_pairs = matched + mark_pairs
     served_range = _tv_served_range_ms(meta)
     window_start = (_common_window_ms(window_pairs, served_range)[2]
