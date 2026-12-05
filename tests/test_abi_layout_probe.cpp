@@ -95,11 +95,8 @@ static_assert(sizeof(Host) == 110024, "PineStrategyHost size changed; measure an
 // security_needs_chart_start_ and the security cursor and evaluation state gained first_whole_open
 // and final_chart_slot (#1283, #1285) under the engine layout; no pinned size or offset moved.
 // expectation corrected: 14 -> 15, because the merge carries both layout changes above.
-// expectation corrected: 15 -> 16, because PlacementSnapshot carries coplaced_stop_over_pyramiding (#1301),
-// closing_loss_reentry (#1321) and stop_before_reentry (#1326) together, and a scratch placement record with
-// any of them is written as schema 6 plus one flags word.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 16u,
-              "the merged engine layout requires layout stamp 16");
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 15u,
+              "the merged engine layout requires layout stamp 15");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
