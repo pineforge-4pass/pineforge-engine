@@ -2,15 +2,143 @@
 #include "na.hpp"
 #include "series.hpp"
 #include "window_sum.hpp"
+#include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <cmath>
 #include <vector>
 #include <string>
 #include <optional>
-#include <cstdint>
 #include <type_traits>
+#include <variant>
 
 namespace pineforge {
+
+namespace ta {
+enum class ExtremeWindow { BarRing, CallWindow };
+}
+
+namespace detail {
+
+// Store every sample in call order and remember the chart bar of each one.
+class ExtremeCallWindow {
+public:
+    struct Result {
+        double value;
+        long long bars_back;
+    };
+    ExtremeCallWindow(std::size_t keep, WindowCacheCapacity cache);
+    Result sample(double src, long long length, long long minimum, bool advance, bool want_max);
+    WindowCacheStats cache_stats() const;
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        observe_owned_members(out, values_, bars_);
+    }
+
+private:
+    struct State {
+        long long count = 0;       // present executions of the call site so far
+        long long value_at = -1;   // execution that holds the cached extreme
+        double value = na<double>(); // the cached extreme; na before a present input
+        long long bar = 0;         // chart bar of that execution
+    };
+    std::size_t keep_;
+    WindowValues<double> values_;
+    WindowValues<std::int64_t> bars_;
+    State state_, before_;
+    long long current_bar_ = -1;
+    bool has_bar_ = false;
+    void store(long long position, double value, long long bar);
+    std::size_t slot(long long position) const;
+};
+
+// The present-sample store of the series-length windows (source layer): the
+// last `length` present inputs of a call site in call order, each with its
+// chart bar. When the length grows, the values the longer window adds are
+// walked into the cached extreme (`first` marks the previous window's start),
+// so a growing length reads values older than the previous window, as
+// measured on TradingView with owned scripts (2026-12-02 and 2026-12-03).
+// ExtremeCallWindow serves the fixed-length call window and keeps no start.
+class SeriesCallWindow {
+public:
+    struct Result {
+        double value;
+        long long bars_back;
+    };
+    SeriesCallWindow(std::size_t keep, WindowCacheCapacity cache);
+    Result sample(double src, long long length, long long minimum, bool advance, bool want_max);
+    WindowCacheStats cache_stats() const;
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        observe_owned_members(out, values_, bars_);
+    }
+
+private:
+    struct State {
+        long long count = 0;
+        long long first = 0;
+        long long value_at = -1;
+        double value = 0.0;
+        long long bar = 0;
+    };
+    std::size_t keep_;
+    WindowValues<double> values_;
+    WindowValues<std::int64_t> bars_;
+    State state_, before_;
+    long long current_bar_ = -1;
+    bool has_bar_ = false;
+    void store(long long position, double value, long long bar);
+    std::size_t slot(long long position) const;
+};
+
+template <bool Maximum, bool Offset>
+class FixedExtremeCore {
+    int length_;
+    ExtremeCallWindow history_;
+
+public:
+    explicit FixedExtremeCore(int length, WindowCacheCapacity cache = window_cache_capacity())
+        : length_(length),
+          history_(length > 0 ? static_cast<std::size_t>(length) : 0, cache) {}
+    double compute(double src) {
+        const auto result = history_.sample(src, length_, 1, true, Maximum);
+        return Offset
+            ? (is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back))
+            : result.value;
+    }
+    double recompute(double src) {
+        const auto result = history_.sample(src, length_, 1, false, Maximum);
+        return Offset
+            ? (is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back))
+            : result.value;
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        history_.observe_owned_storage(out);
+    }
+};
+
+// Construct only the selected history; copying the indicator copies that history.
+template <class Bars, class Calls>
+class ExtremeWindowStorage {
+    using State = std::variant<Bars, Calls>;
+    State state_;
+
+public:
+    ExtremeWindowStorage(int length, ta::ExtremeWindow window)
+        : state_(window == ta::ExtremeWindow::CallWindow
+                     ? State(std::in_place_type<Calls>, length)
+                     : State(std::in_place_type<Bars>, length)) {}
+    Calls* calls() { return std::get_if<Calls>(&state_); }
+    Bars& bars() { return std::get<Bars>(state_); }
+    std::optional<int> unused_bar_length() const noexcept {
+        if (const auto* bars = std::get_if<Bars>(&state_)) return bars->unused_bar_length();
+        return std::nullopt;
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        if (const auto* bars = std::get_if<Bars>(&state_)) bars->observe_owned_storage(out);
+        else if (const auto* calls = std::get_if<Calls>(&state_)) calls->observe_owned_storage(out);
+    }
+};
+
+}  // namespace detail
 
 namespace ta {
 
@@ -41,6 +169,17 @@ enum class EmaSeeding : unsigned char {
 // recursion, byte-identical to the behaviour before the option existed.
 bool& ema_na_warmup_flag();
 
+// CallWindow keeps ExtremeRing's rules (documented below) on another clock:
+// the slot address and cache ageing count the present executions of the call
+// site, not chart bars. An na input takes no slot and leaves the existing
+// history and cached extreme unchanged; an equal present value selects the
+// newest holder. The answer is na while bar_index - origin < length - 1 or
+// while no present value is available; an offset is the winning call's chart
+// bar minus the current chart bar. A site that runs on every bar gives the
+// same answers when its inputs are present. Range under CallWindow also waits
+// for length present executions of its site.
+//
+// The following historical notes describe the default BarRing policy.
 // Per-context bar index for bar-addressed window state (thread-local).
 //
 // TradingView keeps the source history of a window call site (``ta.highest``,
@@ -157,6 +296,10 @@ public:
     // Ties resolve to the OLDEST member (strict comparison, oldest slot first).
     Result update(double src, bool advance, bool want_max);
     WindowCacheStats cache_stats() const { return values_.cache_stats(); }
+    std::optional<int> unused_bar_length() const noexcept {
+        if (has_written_) return std::nullopt;
+        return length_;
+    }
 
 private:
     int length_;
@@ -356,30 +499,38 @@ public:
 // --- Highest ---
 
 class Highest {
-    ExtremeRing ring_;
+    ::pineforge::detail::ExtremeWindowStorage<ExtremeRing,
+        ::pineforge::detail::FixedExtremeCore<true, false>> core_;
+    friend std::optional<int> initial_extreme_length(const Highest& value) noexcept {
+        return value.core_.unused_bar_length();
+    }
 
 public:
-    explicit Highest(int length);
+    explicit Highest(int length, ExtremeWindow window = ExtremeWindow::BarRing);
     double compute(double src);
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, ring_);
+        observe_owned_members(out, core_);
     }
 };
 
 // --- Lowest ---
 
 class Lowest {
-    ExtremeRing ring_;
+    ::pineforge::detail::ExtremeWindowStorage<ExtremeRing,
+        ::pineforge::detail::FixedExtremeCore<false, false>> core_;
+    friend std::optional<int> initial_extreme_length(const Lowest& value) noexcept {
+        return value.core_.unused_bar_length();
+    }
 
 public:
-    explicit Lowest(int length);
+    explicit Lowest(int length, ExtremeWindow window = ExtremeWindow::BarRing);
     double compute(double src);
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, ring_);
+        observe_owned_members(out, core_);
     }
 };
 
@@ -418,9 +569,13 @@ public:
 class Stoch {
     Highest highest;
     Lowest lowest;
+    friend std::optional<int> initial_extreme_length(const Stoch& value) noexcept {
+        return initial_extreme_length(value.lowest) ? initial_extreme_length(value.highest) : std::nullopt;
+    }
 
 public:
     explicit Stoch(int length);
+    Stoch(int length, ExtremeWindow window) : highest(length, window), lowest(length, window) {}
     double compute(double src, double high, double low);
     double recompute(double src, double high, double low);
 public:
@@ -1055,30 +1210,38 @@ public:
 // --- HighestBars ---
 
 class HighestBars {
-    ExtremeRing ring_;
+    ::pineforge::detail::ExtremeWindowStorage<ExtremeRing,
+        ::pineforge::detail::FixedExtremeCore<true, true>> core_;
+    friend std::optional<int> initial_extreme_length(const HighestBars& value) noexcept {
+        return value.core_.unused_bar_length();
+    }
 
 public:
-    explicit HighestBars(int length);
+    explicit HighestBars(int length, ExtremeWindow window = ExtremeWindow::BarRing);
     double compute(double src);
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, ring_);
+        observe_owned_members(out, core_);
     }
 };
 
 // --- LowestBars ---
 
 class LowestBars {
-    ExtremeRing ring_;
+    ::pineforge::detail::ExtremeWindowStorage<ExtremeRing,
+        ::pineforge::detail::FixedExtremeCore<false, true>> core_;
+    friend std::optional<int> initial_extreme_length(const LowestBars& value) noexcept {
+        return value.core_.unused_bar_length();
+    }
 
 public:
-    explicit LowestBars(int length);
+    explicit LowestBars(int length, ExtremeWindow window = ExtremeWindow::BarRing);
     double compute(double src);
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, ring_);
+        observe_owned_members(out, core_);
     }
 };
 
@@ -1196,9 +1359,13 @@ public:
 class WPR {
     Highest highest_;
     Lowest lowest_;
+    friend std::optional<int> initial_extreme_length(const WPR& value) noexcept {
+        return initial_extreme_length(value.lowest_) ? initial_extreme_length(value.highest_) : std::nullopt;
+    }
 
 public:
     explicit WPR(int length);
+    WPR(int length, ExtremeWindow window) : highest_(length, window), lowest_(length, window) {}
     double compute(double close, double high, double low);
     double recompute(double close, double high, double low);
 public:
@@ -1717,15 +1884,40 @@ public:
 };
 
 class Range {
-    Highest highest_;
-    Lowest lowest_;
+    struct Bars {
+        Highest highest;
+        Lowest lowest;
+        explicit Bars(int length) : highest(length), lowest(length) {}
+        std::optional<int> unused_bar_length() const noexcept {
+            return initial_extreme_length(lowest) ? initial_extreme_length(highest) : std::nullopt;
+        }
+        void observe_owned_storage(OwnedStorage& out) const noexcept {
+            observe_owned_members(out, highest, lowest);
+        }
+    };
+    struct Calls {
+        int length_;
+        ::pineforge::detail::ExtremeCallWindow highest_, lowest_;
+        explicit Calls(int length)
+            : length_(length > 0 ? length : 0),
+              highest_(static_cast<std::size_t>(length_), window_cache_capacity()),
+              lowest_(static_cast<std::size_t>(length_), window_cache_capacity()) {}
+        double sample(double src, bool advance);
+        void observe_owned_storage(OwnedStorage& out) const noexcept {
+            observe_owned_members(out, highest_, lowest_);
+        }
+    };
+    ::pineforge::detail::ExtremeWindowStorage<Bars, Calls> state_;
+    friend std::optional<int> initial_extreme_length(const Range& value) noexcept {
+        return value.state_.unused_bar_length();
+    }
 public:
-    explicit Range(int length) : highest_(length), lowest_(length) {}
+    explicit Range(int length, ExtremeWindow window = ExtremeWindow::BarRing) : state_(length, window) {}
     double compute(double src);
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, highest_, lowest_);
+        state_.observe_owned_storage(out);
     }
 };
 
