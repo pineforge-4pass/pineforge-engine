@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Generated strategies require this switched source-host surface. There is
@@ -918,6 +919,9 @@ protected:
     // Initial capital plus the closed trades' net profit: current_equity()
     // before the open lots' paid entry fees are charged.
     double closed_trade_equity() const { return BacktestEngine::current_equity(); }
+    // Scripts read the display text for a targeted close. The ledger keeps its raw id.
+    std::string closed_trade_exit_id(int idx) const;
+    bool closed_trade_exit_id_equals(int idx, std::string_view rhs) const;
     double open_entry_fees_paid() const;
     double signed_position_size() const;
     void freeze_script_position_view();
