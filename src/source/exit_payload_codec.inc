@@ -297,7 +297,8 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     M(signal_close_mc_entry_incarnation) M(signal_close_mc_fill_seq)
     M(signal_close_mc_remaining_qty) M(pooc_global_full_exit_dynamic_qty)
     M(pooc_global_full_exit_tracks_bound_adds) M(pooc_global_full_exit_bound_add) M(cancellation)
-    if (v.sizing.placement_evaluation) { M(history_cancel_close) M(history_whole_lot_close) })
+    if (v.sizing.placement_evaluation) { M(history_cancel_close) M(history_whole_lot_close) }
+    if (std::isfinite(v.stop_before_reentry)) { M(stop_before_reentry) })
 #undef M
 #undef PAYLOAD_MEMBERS
 
