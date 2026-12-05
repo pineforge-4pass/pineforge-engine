@@ -166,6 +166,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.d(value.requested_qty); f.d(value.projection_remaining_qty);
     f.d(value.qty_percent); f.b(value.is_long); f.b(value.immediately);
     f.b(value.opening); f.b(value.deferred_cohort);
+    if (value.closing_loss_reentry) f.s("intraday-loss-closing-reentry");
     // Conditional v19/v4 retirement fact: an untouched placement retains
     // its byte spelling. This receipt decides the filled-limit K1 exception.
     if (value.filled_exit) f.u(0x66696c6c6564ULL);
@@ -960,6 +961,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.b(risk_.max_intraday_loss_percent); f.d(risk_.max_position_size); f.b(risk_.halted);
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     f.i(risk_.intraday_block_day); f.b(risk_.intraday_cancel_pending);
+    if (risk_.intraday_reentry_pending) f.b(true);
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
     if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);
@@ -1358,6 +1360,12 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.u(aux_security_bars_.size()); f.s(aux_security_input_tf_);
     f.u(aux_security_chart_begin_.size()); f.u(aux_security_chart_end_.size());
     f.u(aux_security_digest_);
+    // The second feed, only when installed: a run without it keeps its hash.
+    if (aux_security_finer_feed_) {
+        f.s("aux-finer-feed/v1");
+        f.u(aux_security_finer_feed_digest());
+        f.b(aux_security_finer_feeding_);
+    }
 #endif
     // Folded only when explicitly set so runs that never set the option keep
     // their digests.
@@ -1389,6 +1397,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(pine.calling_close_completes_partial);
             // Folded only when set: every other site keeps the digest it had.
             if (pine.no_loaded_bars) f.b(pine.no_loaded_bars);
+            if (pine.finer_feed_served) f.s("security-finer-feed/v1");
             if (pine.chart_tf_resolved) f.s("security-chart-timeframe/v1");
             f.b(pine.heikinashi);
             f.d(pine.ha_prev_open);

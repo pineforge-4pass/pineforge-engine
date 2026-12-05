@@ -109,6 +109,7 @@ set(PINEFORGE_SOURCE_LAYER_SOURCES
     src/source/exit_scratch_versions_production.cpp
     src/source/pine_value_admission.cpp
     src/source/pine_aux_security.cpp
+    src/source/pine_aux_finer_security.cpp
     src/source/pine_security_eval.cpp
     src/source/pine_state_hash.cpp
     src/source/pine_ta_length.cpp)
@@ -122,6 +123,7 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/run_failure.cpp
     src/native_c_host.cpp
     src/engine_aux_security.cpp
+    src/aux_finer_feed.cpp
     src/engine_lower_tf.cpp
     src/engine_metrics.cpp
     src/engine_orders.cpp

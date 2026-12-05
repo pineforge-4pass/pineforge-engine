@@ -2155,8 +2155,32 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1702 -> 1706, because the call window's saved and
         # restored state (U2022, U2023), its value history (U2024) and
         # emplace_fixed_ta's two branches (U2025) add four unreviewed groups. They remain OPEN.
+        # expectation corrected: 1706 -> 1735, because two members' notes and
+        # groups were lost in the train merges and this tree restores the groups.
+        # The gate's log on the merge counts OPEN=1709: 1706 and the three stop
+        # re-entry groups (U2026-U2028). The same log names 26 groups with no
+        # manifest entry, all entered here and OPEN: 19 fill-order groups of #1287
+        # and #1332 (their note was 1706 -> 1726; the trade scratch run allocation
+        # among their twenty is U2028 here), the five dated day partition groups
+        # of #1293 (its note was 1706 -> 1711), and two declarations only the log
+        # names (U2029, U2045). 1709 + 19 + 5 + 2 = 1735.
+        # expectation corrected: 1706 -> 1716 on the branch of #1339, because the
+        # second auxiliary request feed adds ten unreviewed groups (U2055-U2064
+        # here; that branch numbered them U2026-U2035): the finer feed's bars,
+        # timeframe and per-chart-bar ranges, the shared feed its host allocates, and
+        # the two bars_ assignments in src/ta_extremes_volume.cpp. They remain OPEN.
+        # expectation corrected: 1735 -> 1745, because the merge carries both
+        # sets of groups: 1706 + 29 + 10 = 1745.
+        # expectation corrected: 1745 -> 1740, because #1293 leaves merge train 1
+        # and its five dated day partition groups (U2050-U2054) leave the manifest
+        # with it: 1706 + 24 + 10 = 1740.
+        # expectation corrected: 1740 -> 1717, because #1326, #1287 and #1332 leave
+        # merge train 1 and their 23 groups leave the manifest with them: the three
+        # stop re-entry groups (U2026-U2028), the 19 fill-order groups (U2030-U2044,
+        # U2046-U2049) and the fill-order change's site_key declaration (U2045).
+        # U2029 stays: 1706 + 1 + 10 = 1717.
         # expectation corrected: 1706 -> 1709, because the three stop re-entry groups (U2026-U2028) remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 3
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

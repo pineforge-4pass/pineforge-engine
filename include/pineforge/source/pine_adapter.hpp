@@ -246,6 +246,8 @@ struct PlacementSnapshot {
     // and a cancel and re-entry of the id. Cleared when the id fills, which
     // binds the exit to that fill's lot (ExitBindingRuleSwitches).
     bool pending_bound_exit = false;
+    // This entry survived the session's loss block at the closing print.
+    bool closing_loss_reentry = false;
     // The opening that owns this leg and the units it can close. A tick
     // bracket takes its level from that opening; a named percentage target
     // takes its quantity from it. FIFO can book either against an older lot.
@@ -1669,6 +1671,7 @@ struct PineRiskState {
     double fill_peak_equity = std::numeric_limits<double>::quiet_NaN();
     std::int64_t intraday_block_day = std::numeric_limits<std::int64_t>::min();
     bool intraday_cancel_pending = false;
+    bool intraday_reentry_pending = false;
 };
 
 // The source-risk CONFIGURATION alone, for the selected-window replay bracket
@@ -2443,6 +2446,7 @@ private:
     // The kernel's marked equity at `mark` (every open entry fee charged),
     // at `fx` when given: strategy.equity under a cash commission.
     double strategy_equity_at(double mark, std::optional<double> fx) const noexcept;
+    double opening_funds_at(double mark, std::optional<double> fx) const;
     // Records both equities a sizing snapshot carries at `mark`: `equity`
     // (percent_commission_live_equity) and, for a cash-fee percent-of-equity
     // default quantity, `strategy_equity`.
@@ -2635,6 +2639,8 @@ private:
                                                   const NativeDecisionContext&,
                                                   bool margin_scheduled);
     bool intraday_loss_breached(double mark_price) const;
+    void cancel_all_except(std::uint64_t keep_incarnation);
+    void close_intraday_loss_reentry();
     bool submit_intraday_loss_close(double mark_price, const NativeDecisionContext&,
                                     bool execute_current, bool use_limit = false);
     void schedule_intraday_loss_path(const Bar&, const NativeDecisionContext&); bool cap_first_bar_adverse(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&, bool day_start_bar);
@@ -3492,6 +3498,8 @@ private:
     bool ledger_records_configured_ = false;  // the pyramiding records'
     bool pooc_fee_configured_ = false;      // pooc_fee_units()'s
     void refresh_configuration_scopes(const PineStrategyConfig& config) noexcept;
+    bool bind_bracket_to_market_turn();
+    void release_market_turn_brackets(const NativeDecisionContext&);
     // After a source evaluation, queue this bar's marketable
     // flat entries in TradingView's order at their shared fill point.
     void order_same_point_entries();

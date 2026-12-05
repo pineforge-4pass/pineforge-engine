@@ -20,13 +20,13 @@ when the host supplies them — an input finer than the chart
 was given is synthesized on demand by walking the input bar's OHLC path. See @ref magnifier for the same idea applied to fill
 resolution.
 
-**Limit.** A run attaches at most one auxiliary request feed, set through
-`BacktestEngine::set_aux_security_feed` (C export
-`strategy_set_aux_security_feed`). Attaching several feeds in one run — for
-example, a seconds feed alongside a 1-minute feed — is not supported
-([#1111](https://github.com/pineforge-4pass/pineforge-engine/issues/1111)). As
-a result, a request finer than the attached feed has no history before the feed
-starts ([#1108](https://github.com/pineforge-4pass/pineforge-engine/issues/1108)).
+**Limit.** A run attaches at most two auxiliary request feeds: the one set through
+`BacktestEngine::set_aux_security_feed` (C export `strategy_set_aux_security_feed`) and,
+beside it, one strictly finer feed that divides it (C export
+`strategy_set_aux_security_finer_feed`) — a 5-second feed alongside a 1-minute feed. The
+second serves only the lookahead-off requests finer than the first feed and a whole
+multiple of its own timeframe. A request finer than every attached feed has no loaded bars
+([#1111](https://github.com/pineforge-4pass/pineforge-engine/issues/1111), [#1108](https://github.com/pineforge-4pass/pineforge-engine/issues/1108)).
 
 For the upward path and the chart-aggregation rules, see also
 @ref timeframes.
