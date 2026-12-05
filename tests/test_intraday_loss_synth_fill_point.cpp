@@ -259,11 +259,11 @@ int main() {
         // Gap alone: from F's close the open is 2*(227-205) = 44 >= 40 down, but from the open the loss is at
         // most 2*(205-200) = 10 < 40, so no cap and k:z gets C.
         {"pdg", up, gap_only_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::ScriptOnNextBar, gap_only_next.close},
-        // Walk from the open: the path O 240, H 242, L 210 reaches 2*(240-210) = 60 >= 40 at L (only 34 from
+        // C1/C2: Walk from the open: the path O 240, H 242, L 210 reaches 2*(240-210) = 60 >= 40 at L (only 34 from
         // F's close), so the cap closes at L, the first checked path point past it, as in rows pa to pbx.
         {"pdw", up, open_walk_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::CapOnNextBar, open_walk_next.low},
         // Previous close only: at L the loss from F's close is 2*(227-205) = 44 >= 40, but from the open it is
-        // at most 2*(215-205) = 20 < 40, so no cap and k:z gets C.
+        // at most 2*(215-205) = 20 < 40, so no cap and k:z gets C. Without #1253's fix, pdg and pdc fail on the entry bar's fill point, not the day base.
         {"pdc", up, close_only_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::ScriptOnNextBar, close_only_next.close},
     };
     int failures = run_issue_1253_rows();
