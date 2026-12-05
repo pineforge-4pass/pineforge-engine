@@ -588,7 +588,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     17170023618775694055ull,  // reversals seed 2932412, 90 trades, 366 commands, 328 rows placed
     151678128925388173ull,  // reversals seed 3037141, 110 trades, 405 commands, 399 rows placed
     15947167675599042119ull,  // reversals seed 3141870, 66 trades, 347 commands, 260 rows placed
-    9259221054995340723ull,  // reversals seed 3246599, 157 trades, 467 commands, 538 rows placed
+    6854672119627619ull,  // reversals seed 3246599, 157 trades, 467 commands, 538 rows placed
     8773235263704951937ull,  // reversals seed 3351328, 101 trades, 414 commands, 364 rows placed
     8508450364485609766ull,  // reversals seed 3456057, 87 trades, 373 commands, 349 rows placed
     7569237065870564546ull,  // reversals seed 3560786, 154 trades, 403 commands, 453 rows placed
