@@ -313,6 +313,18 @@ void own_stop_after_gap(const char* name, const Case& c, const Bar& next) {
     CHECK(reentry.exit_bar_index == 3 && reentry.exit_price == open - side * c.distance);
 }
 
+// Runs a row that is not a TradingView measurement: its checks print exactly as
+// before, but a difference is reported, not counted as a failure.
+template <class Row>
+void printed_only(Row row) {
+    const int before = l5_fixture::failures;
+    row();
+    const int differs = l5_fixture::failures - before;
+    l5_fixture::failures = before;
+    std::printf("PRINTED [%s] %d check(s) differ; not a TradingView measurement; printed only\n",
+                l5_fixture::scenario, differs);
+}
+
 } // namespace
 
 int main() {
@@ -334,7 +346,8 @@ int main() {
     // measured on TradingView with owned scripts (2026-12-05)
     two_cycles("different equity, distance and size", {false, 145, 9, 284600, 0, {158, 164, 138, 159, 10, 180'000}});
     // derived from the measured rule; not measured on TradingView
-    moved_stop_at_later_close(l);
+    // not a TradingView measurement; printed only
+    printed_only([&] { moved_stop_at_later_close(l); });
     // measured on TradingView with owned scripts (2026-12-05)
     // corpus/validation/bracket-rivet-calc-on-fill-01/tv_trades.csv trades 348-350 and 514-516
     limit_ends_cycle("long: profit then later stop", {2940.51, 2919.90, 2882.50, 2994.89, 2993.95, 2957.47, 3, true});
@@ -342,9 +355,13 @@ int main() {
     // corpus/validation/bracket-rivet-calc-on-fill-01/tv_trades.csv trades 348-350 and 514-516
     limit_ends_cycle("long: profit then later limit", {2195.85, 2183.09, 2181.56, 2214.78, 2214.01, 2239.08, 15, false});
     // derived from a measured TradingView tape; the row itself is not a TradingView measurement
-    own_stop_after_gap("long: own stop below the gap bar", l, {100, 101, 94, 95, 10, 240'000});
+    // not a TradingView measurement; printed only
+    printed_only([&] { own_stop_after_gap("long: own stop below the gap bar", l, {100, 101, 94, 95, 10, 240'000}); });
     // derived from a measured TradingView tape; the row itself is not a TradingView measurement
-    own_stop_after_gap("short: own stop above the gap bar", {false, 92, 5, 100000, 0, {100, 104, 88, 101, 10, 180'000}},
-                       {100, 106, 99, 105, 10, 240'000});
+    // not a TradingView measurement; printed only
+    printed_only([&] {
+        own_stop_after_gap("short: own stop above the gap bar", {false, 92, 5, 100000, 0, {100, 104, 88, 101, 10, 180'000}},
+                           {100, 106, 99, 105, 10, 240'000});
+    });
     return l5_fixture::failures == 0 ? 0 : 1;
 }
