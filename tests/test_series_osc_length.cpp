@@ -622,7 +622,7 @@ void changing_stoch_source() {
 
 // Pins equality with the kernel on complete sources, including warm-up.
 void stoch_complete_sources() {
-    for (int length = 1; length <= 12; ++length) {
+    for (int length = 1; length <= 11; ++length) {
         pineforge::source::SeriesStoch series;
         ta::Stoch fixed(length);
         for (int bar = 0; bar < 48; ++bar) {

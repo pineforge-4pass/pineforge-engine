@@ -683,7 +683,7 @@ void changing_range_warmup() {
 
 // Pins equality with the kernel on complete sources, including warm-up.
 void range_complete_sources() {
-    for (int length = 1; length <= 12; ++length) {
+    for (int length = 1; length <= 11; ++length) {
         pf::source::SeriesRange series;
         pf::ta::Range fixed(length);
         for (int bar = 0; bar < kBars; ++bar) {

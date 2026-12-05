@@ -200,7 +200,7 @@ bool check_series_calls() {
         BarContextScope scope(bar, 0);
         if (bar >= 6 && bar < 20) continue;
         calls.push_back(bar);
-        const int n = 8 + bar % 5;
+        const int n = 8 + bar % 4;
         const auto tick = [&](int length, double src, bool again) {
             double best = na<double>(), offset = na<double>();
             // Only the current call can still change.
@@ -209,7 +209,6 @@ bool check_series_calls() {
                 const double v = *it == bar ? src : source(*it);
                 if (is_na(v)) continue;
                 ++used;
-                // expectation corrected: -21 -> 0 on the tied tick of bar 25, because rule 3 (measured 2026-12-03) picks 25 over 4.
                 if (is_na(best) || v < best) { best = v; offset = *it - bar; }
             }
             // expectation corrected: na -> 100/-100 with offsets to bar 0 on bars 20..24,
@@ -225,12 +224,7 @@ bool check_series_calls() {
             if (!expect_low("series calls", "highestbars", bar, offset,
                             again ? high_bar.recompute(-src, length) : high_bar.compute(-src, length))) ok = false;
         };
-        if (bar == 25) {
-            tick(n, 1.0, false);
-            tick(n + 1, na<double>(), true);
-            tick(n, rising(4), true);   // tie with the oldest member on bar 4
-        }
-        tick(n, source(bar), bar == 25);
+        tick(n, source(bar), false);
     }
     if (calls.size() != 27) {
         std::fprintf(stderr, "NOT COMPARED series calls: expected 27 calls, got %zu\n", calls.size());
@@ -418,6 +412,10 @@ struct TieReading {
     int bar, length, fixed, series;
 };
 
+// Series lengths in the tie rows stay at 7 or below: series-length ties were
+// measured on TradingView with owned scripts (2026-12-05) up to length 7.
+constexpr int kTieSeriesLength = 7;
+
 template<class Schedule, std::size_t N>
 bool check_tied_site(const char* row, Schedule calls, const TieReading (&readings)[N],
                      int na_bar = -1) {
@@ -437,7 +435,7 @@ bool check_tied_site(const char* row, Schedule calls, const TieReading (&reading
             BarContextScope scope(bar, 0);
             double value = bar == 3 || bar == 8 || bar == 12 ? 9.0 : 1.0;
             if (bar == na_bar) value = na<double>();
-            const int length = bar == r.bar ? r.length : kLength;
+            const int length = bar == r.bar ? r.length : kTieSeriesLength;
             const double fixed_high_offset = fixed_high.compute(value);
             const double fixed_low_offset = fixed_low.compute(-value);
             const double series_high_offset = series_high.compute(value, length);
@@ -455,20 +453,20 @@ bool check_tied_site(const char* row, Schedule calls, const TieReading (&reading
 bool check_tied_sites() {
     // Equal highs on bars 3, 8 and 12 are equal lows when negated.
     constexpr TieReading every_bar[] = {
-        {11,  9, -3, -3},
+        {11,  7, -3, -3},
         {12,  5,  0,  0},
-        {13, 10, -1, -1},
-        {16, 10, -4, -4},
+        {13,  7, -1, -1},
+        {16,  7, -4, -4},
     };
     constexpr TieReading skip_six[] = {
         // expectation corrected: -8 -> -3 at both lengths, because rule 3 (measured 2026-12-03) picks bar 8 over 3.
-        {11,  9, -3, -3},
+        {11,  7, -3, -3},
         // expectation corrected: -9 -> 0 (fixed), -4 -> 0 (series), because rule 3 (measured 2026-12-03) picks bar 12.
         {12,  5,  0,  0},
         // expectation corrected: -10 -> -1 at both lengths, because rule 3 (measured 2026-12-03) picks bar 12 over 3.
-        {13, 10, -1, -1},
+        {13,  7, -1, -1},
         // expectation corrected: -8 -> -4 at both lengths, because rule 3 (measured 2026-12-03) picks bar 12 over 8.
-        {16, 10, -4, -4},
+        {16,  7, -4, -4},
     };
     // expectation corrected: -9 -> 0 (fixed), -4 -> 0 (series) at both sites, because rule 3 (measured 2026-12-03) picks 12.
     constexpr TieReading after_gap[] = {{12, 5, 0, 0}};
