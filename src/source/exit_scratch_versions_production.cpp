@@ -3,6 +3,7 @@
 #include <pineforge/source/pine_adapter.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -29,9 +30,9 @@ constexpr std::uint64_t payload_schema = 4;
 // Only placements issued by a history execution carry the suffix. Ordinary
 // requests, placements, sequence counters and their scratch digests stay v4.
 constexpr std::uint64_t history_placement_schema = 5;
-// Only a set co-placement flag adds a field to the positional layout.
-constexpr std::uint64_t coplaced_placement_schema = 6;
-constexpr std::uint64_t coplaced_history_schema = 7;
+// A finite original stop follows any history fields.
+constexpr std::uint64_t reentry_placement_schema = 8;
+constexpr std::uint64_t history_reentry_placement_schema = 9;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -634,6 +635,17 @@ template<class Archive, class T> void history_placement_fields(Archive& a, T& v)
     }
 }
 
+template<class T> bool has_reentry_stop(const T&) noexcept { return false; }
+bool has_reentry_stop(const PlacementSnapshot& v) noexcept {
+    return std::isfinite(v.stop_before_reentry);
+}
+template<class Archive, class T> void reentry_stop_field(Archive& a, T& v) {
+    if constexpr (std::is_same_v<std::remove_const_t<T>, PlacementSnapshot>) {
+        a(v.stop_before_reentry);
+        if (!std::isfinite(v.stop_before_reentry)) a.invalid();
+    }
+}
+
 template<class... T> class PayloadSource final : public ScratchByteSource {
 public:
     explicit PayloadSource(const T&... values) : values_(values...) {
@@ -655,12 +667,14 @@ private:
     void emit(PayloadOutput& output) const noexcept {
         std::apply([&](const auto&... value) {
             const bool history = (has_history_placement(value) || ...);
-            output.has_coplaced_field = (has_coplaced_stop(value) || ...);
-            output(output.has_coplaced_field
-                ? (history ? coplaced_history_schema : coplaced_placement_schema)
-                : (history ? history_placement_schema : payload_schema));
+            const bool reentry = (has_reentry_stop(value) || ...);
+            const auto schema = reentry
+                ? (history ? history_reentry_placement_schema : reentry_placement_schema)
+                : (history ? history_placement_schema : payload_schema);
+            output(schema);
             output(value...);
             if (history) (history_placement_fields(output, value), ...);
+            if (reentry) (reentry_stop_field(output, value), ...);
         }, values_);
     }
     std::tuple<const T&...> values_;
@@ -682,14 +696,15 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     PayloadInput input(store, version, info.value_bytes);
     std::uint64_t schema = 0;
     input(schema);
-    const bool placement = kind == placement_kind || kind == pending_kind;
-    const bool history = placement
-        && (schema == history_placement_schema || schema == coplaced_history_schema);
-    input.has_coplaced_field = placement
-        && (schema == coplaced_placement_schema || schema == coplaced_history_schema);
-    if (schema != payload_schema && !history && !input.has_coplaced_field) input.invalid();
+    const bool placement_record = kind == placement_kind || kind == pending_kind;
+    const bool history = placement_record
+        && (schema == history_placement_schema || schema == history_reentry_placement_schema);
+    const bool reentry = placement_record
+        && (schema == reentry_placement_schema || schema == history_reentry_placement_schema);
+    if (schema != payload_schema && !history && !reentry) input.invalid();
     input(values...);
     if (history) (history_placement_fields(input, values), ...);
+    if (reentry) (reentry_stop_field(input, values), ...);
     if (input.remaining()) input.invalid();
 }
 

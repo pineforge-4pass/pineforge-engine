@@ -2155,12 +2155,8 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1702 -> 1706, because the call window's saved and
         # restored state (U2022, U2023), its value history (U2024) and
         # emplace_fixed_ta's two branches (U2025) add four unreviewed groups. They remain OPEN.
-        # expectation corrected: 1706 -> 1711, because the dated day partition
-        # adds five unreviewed groups in src/timeframe.cpp, U2032-U2036: the
-        # dates, weeks and months columns it appends a row to per day, the dated
-        # day reader it shares, and that reader's copy of the prior partition
-        # kept for completion. All remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 5
+        # expectation corrected: 1706 -> 1709, because the three stop re-entry groups (U2026-U2028) remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
