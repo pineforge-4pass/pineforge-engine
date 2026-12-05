@@ -1248,5 +1248,114 @@ class ServedRangeGateTests(unittest.TestCase):
             self.assertEqual(_FakeStrategy.calls, [])
 
 
+class ServedRangeEndTests(unittest.TestCase):
+    RANGE_START = FEED_START + FIFTEEN_MIN
+    FIRST_ENTRY = FEED_START + 4 * FIFTEEN_MIN
+    LAST_ROW = FEED_START + 8 * FIFTEEN_MIN
+    SERVED_END = FEED_START + 3 * DAY + 3 * FIFTEEN_MIN
+    SERVED_SOURCE = "inputs.json tv_served_range_ms.to (metrics.json carries no range)"
+
+    def _reference(
+        self, directory: Path, *, served: bool = True, metrics_end: int | None = None,
+    ) -> dict:
+        _write_eth_feed(directory / "feed.csv")
+        rows = [
+            (1, kind, datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M"), "", "10")
+            for kind, ts in (("Exit long", self.LAST_ROW), ("Entry long", self.FIRST_ENTRY))
+        ]
+        _write_tape(directory / "tv_trades.csv", rows)
+        metrics = {}
+        if metrics_end is not None:
+            metrics = {"rangeProvenance": {
+                "requestedRange": {"from": self.RANGE_START, "to": metrics_end},
+            }}
+        _write_metrics(directory / "metrics.json", metrics)
+        meta: dict = {"ohlcv_csv": "feed.csv", "tv_trades_csv_tz": "utc"}
+        if served:
+            meta["tv_served_range_ms"] = {"from": self.RANGE_START, "to": self.SERVED_END}
+        (directory / "inputs.json").write_text(json.dumps(meta), encoding="utf-8")
+        return meta
+
+    def test_range_end_reader_prefers_served_end_to_last_trade_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            meta = self._reference(d)
+            without_range = {k: v for k, v in meta.items() if k != "tv_served_range_ms"}
+            fallback = _load_tv_range_end(d, without_range)
+            assert fallback is not None
+            self.assertEqual(fallback[0], self.LAST_ROW)
+            self.assertEqual(_load_tv_range_end(d, meta), (self.SERVED_END, self.SERVED_SOURCE),
+                             "served range end should replace the last trade row bound")
+
+    def test_main_passes_through_and_logs_the_served_end(self) -> None:
+        for served, end in ((True, self.SERVED_END), (False, self.LAST_ROW)):
+            with self.subTest(served=served), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                self._reference(d, served=served)
+                printed = _run_main(d, d / "feed.csv", d / "engine_trades.csv", [])
+                message = ("expected the served end instead of the last trade row" if served
+                           else "expected the last trade row without a served range")
+                self.assertEqual(_FakeStrategy.calls[0]["ohlcv_end_ms"], end,
+                                 message)
+                if served:
+                    line = next(line for line in printed.splitlines()
+                                if line.startswith("  range-end: "))
+                    self.assertIn(f"{run_strategy._fmt_utc_ms(end)} ({self.SERVED_SOURCE})", line)
+
+    def test_explicit_then_metrics_then_served_end_precedence(self) -> None:
+        explicit_end = self.LAST_ROW + FIFTEEN_MIN
+        metrics_end = self.SERVED_END + FIFTEEN_MIN
+        for override, recorded, end, source in (
+            (explicit_end, metrics_end, explicit_end, "explicit"),
+            (None, metrics_end, metrics_end, "metrics.json"),
+            (None, None, self.SERVED_END, "served range"),
+        ):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                meta = self._reference(d, metrics_end=recorded)
+                kwargs = {} if override is None else {"ohlcv_end_ms": override}
+                _apply_range_end_regime(d, meta, kwargs)
+                self.assertEqual(kwargs["ohlcv_end_ms"], end,
+                                 f"expected the {source} end bound ahead of the last trade row")
+
+    def test_invalid_served_range_falls_back_to_last_trade_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            meta = self._reference(d)
+            invalid = {**meta, "tv_served_range_ms": {
+                "from": self.SERVED_END + FIFTEEN_MIN, "to": self.SERVED_END,
+            }}
+            found = _load_tv_range_end(d, invalid)
+            assert found is not None
+            self.assertEqual(found[0], self.LAST_ROW,
+                             "invalid served range should keep the last trade row bound")
+            self.assertEqual(_load_tv_range_end_ms(d, meta), self.SERVED_END,
+                             "correcting the served range should replace the last trade row bound")
+
+    def test_jailed_feed_includes_the_bar_at_the_served_end(self) -> None:
+        import run_parity_jailed
+
+        for served, end in ((True, self.SERVED_END), (False, self.LAST_ROW)):
+            with self.subTest(served=served), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                self._reference(d, served=served)
+                (d / "generated.cpp").touch()
+                (d / "strategy.so").touch()
+                work = d / "run"
+                work.mkdir()
+                case = run_parity_jailed._case_metadata(d)
+                try:
+                    request = run_parity_jailed._prepare(
+                        case, work, SimpleNamespace(run_json=d / "run_json.py"))
+                    chart_arg = request.argv[request.argv.index("--ohlcv") + 1]
+                    self.assertEqual(Path(chart_arg), request.chart)
+                    message = ("jailed feed should end at the served bar, past the last trade row"
+                               if served else "jailed feed should end at the last trade row")
+                    self.assertEqual(request.stamps[-1], end, message)
+                finally:
+                    work.chmod(0o755)
+
+
 if __name__ == "__main__":
     unittest.main()
