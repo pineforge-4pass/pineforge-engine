@@ -28,6 +28,10 @@
 #define PINEFORGE_HAS_SERIES_SELECTED_TIMEFRAME_V1 1
 #define PINEFORGE_HAS_TRADE_SCRATCH_V1 1
 
+namespace pineforge {
+class AuxFinerFeed;
+}  // namespace pineforge
+
 namespace pineforge::source {
 
 class PineStrategyHost;
@@ -319,6 +323,9 @@ struct PineSecurityEvalState {
     // bars (input_tf == script_tf) still refuses a finer request, so its
     // host can supply finer bars. False (the default) means "loaded".
     bool no_loaded_bars = false;
+    // Such a site that the second auxiliary feed serves instead
+    // (pine_aux_finer_security.cpp).
+    bool finer_feed_served = false;
     // Heikin-Ashi same-symbol read: request.security(ticker.heikinashi(
     // syminfo.tickerid), ...). When set, the completed (aggregated) bar's
     // OHLC is replaced by its Heikin-Ashi candle before the security
@@ -622,6 +629,10 @@ public:
     }
     bool set_aux_security_feed(const Bar* bars, int n,
                                const std::string& input_tf) override;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    bool set_aux_security_finer_feed(const Bar* bars, int n,
+                                     const std::string& input_tf) override;
+#endif
     // The request-data doors (pineforge.h strategy_set_symbol_feed and its
     // siblings); see BacktestEngine for the contract (lane XSYM-D).
     bool set_symbol_feed(const std::string& key, const std::string& timeframe,
@@ -1557,6 +1568,20 @@ protected:
     // instead of every auxiliary bar.
     std::uint64_t aux_security_digest_ = 1469598103934665603ULL;
     void refresh_aux_security_digest() noexcept;
+    // The second, finer feed (pine_aux_finer_security.cpp): the feed, and
+    // whether its slice is the one being fed.
+    std::shared_ptr<AuxFinerFeed> aux_security_finer_feed_;
+    bool aux_security_finer_feeding_ = false;
+    bool aux_security_finer_feed_enabled() const noexcept;
+    std::uint64_t aux_security_finer_feed_digest() const noexcept;
+    bool route_site_to_aux_security_finer_feed(PineSecurityEvalState&,
+                                               int requested_seconds) const;
+    const std::string& security_site_input_tf(int sec_id,
+                                              const std::string& run_input_tf) const;
+    void prepare_aux_security_feed_ranges(const Bar*, int, const std::string&);
+    void feed_aux_security_feeds_for_chart_bar(int);
+    void feed_aux_security_finer_for_chart_bar(int);
+    void release_aux_security_feed_ranges();
 #endif
     // Per-sec_id request.security semantics (PineSecurityEvalState), keyed and
     // folded in sec_id order. An entry lives exactly as long as the kernel

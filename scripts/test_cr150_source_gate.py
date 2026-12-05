@@ -2164,7 +2164,14 @@ class RealTree(unittest.TestCase):
         # among their twenty is U2028 here), the five dated day partition groups
         # of #1293 (its note was 1706 -> 1711), and two declarations only the log
         # names (U2029, U2045). 1709 + 19 + 5 + 2 = 1735.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2
+        # expectation corrected: 1706 -> 1716 on the branch of #1339, because the
+        # second auxiliary request feed adds ten unreviewed groups (U2055-U2064
+        # here; that branch numbered them U2026-U2035): the finer feed's bars,
+        # timeframe and per-chart-bar ranges, the shared feed its host allocates, and
+        # the two bars_ assignments in src/ta_extremes_volume.cpp. They remain OPEN.
+        # expectation corrected: 1735 -> 1745, because the merge carries both
+        # sets of groups: 1706 + 29 + 10 = 1745.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

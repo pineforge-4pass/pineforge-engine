@@ -73,6 +73,50 @@
    "ordinal": 1
   },
   {
+   "file": "include/pineforge/aux_finer_feed.hpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge #1",
+    "class AuxFinerFeed #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Bar >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/aux_finer_feed.hpp",
+   "symbol": "timeframe_",
+   "scope": [
+    "namespace pineforge #1",
+    "class AuxFinerFeed #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/aux_finer_feed.hpp",
+   "symbol": "chart_begin_",
+   "scope": [
+    "namespace pineforge #1",
+    "class AuxFinerFeed #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: size_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/aux_finer_feed.hpp",
+   "symbol": "chart_end_",
+   "scope": [
+    "namespace pineforge #1",
+    "class AuxFinerFeed #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: size_t >",
+   "ordinal": 1
+  },
+  {
    "file": "include/pineforge/checked_settings.hpp",
    "symbol": "number",
    "scope": [
@@ -12422,6 +12466,17 @@
   },
   {
    "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "closed_trade_exit_id",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
    "symbol": "text",
    "scope": [
     "namespace pineforge :: source #1",
@@ -14380,6 +14435,72 @@
    "ordinal": 1
   },
   {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge #1",
+    "AuxFinerFeed :: Refusal AuxFinerFeed :: install ( const Bar * bars , int n , const std :: string & timeframe ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "bars_ . assign ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "timeframe_",
+   "scope": [
+    "namespace pineforge #1",
+    "AuxFinerFeed :: Refusal AuxFinerFeed :: install ( const Bar * bars , int n , const std :: string & timeframe ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "timeframe_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "begin",
+   "scope": [
+    "namespace pineforge #1",
+    "AuxFinerFeed :: Refusal AuxFinerFeed :: prepare_ranges ( const Bar * chart_bars , int n_chart , const std :: string & chart_timeframe , const std :: string & coarser_timeframe ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: size_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "end",
+   "scope": [
+    "namespace pineforge #1",
+    "AuxFinerFeed :: Refusal AuxFinerFeed :: prepare_ranges ( const Bar * chart_bars , int n_chart , const std :: string & chart_timeframe , const std :: string & coarser_timeframe ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: size_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "begin",
+   "scope": [
+    "namespace pineforge #1",
+    "bool AuxFinerFeed :: slice ( std :: size_t chart_index , std :: size_t & begin , std :: size_t & end ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "begin = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "end",
+   "scope": [
+    "namespace pineforge #1",
+    "bool AuxFinerFeed :: slice ( std :: size_t chart_index , std :: size_t & begin , std :: size_t & end ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "end = . . .",
+   "ordinal": 1
+  },
+  {
    "file": "src/broker_state_hash_internal.hpp",
    "symbol": "v",
    "scope": [
@@ -14741,6 +14862,42 @@
    "scope": [
     "extern #1",
     "PF_API int strategy_set_aux_security_feed ( pf_strategy_t s , const pf_bar_t * bars , int n , const char * input_tf ) #1",
+    "return pf_cabi_int ( s , [ & ] #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 2
+  },
+  {
+   "file": "src/c_abi.cpp",
+   "symbol": "native",
+   "scope": [
+    "extern #1",
+    "PF_API int strategy_set_aux_security_finer_feed ( pf_strategy_t s , const pf_bar_t * bars , int n , const char * input_tf ) #1",
+    "return pf_cabi_int ( s , [ & ] #1"
+   ],
+   "cls": "assign",
+   "spelling": "native = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/c_abi.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "extern #1",
+    "PF_API int strategy_set_aux_security_finer_feed ( pf_strategy_t s , const pf_bar_t * bars , int n , const char * input_tf ) #1",
+    "return pf_cabi_int ( s , [ & ] #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/c_abi.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "extern #1",
+    "PF_API int strategy_set_aux_security_finer_feed ( pf_strategy_t s , const pf_bar_t * bars , int n , const char * input_tf ) #1",
     "return pf_cabi_int ( s , [ & ] #1"
    ],
    "cls": "temp",
@@ -36342,6 +36499,20 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "rows",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: observe_stop_reentry ( const native_order :: ExecutionAppliedEvent & fill , const NativeDecisionContext & context , const PlacementSnapshot * row ) #1",
+    "if ( cycle && cycle -> reentry_fill && row && cycle -> owner = = fill . cycle_before && fill . cycle_after = = 0 && cycle -> bar = = context . script_bar_open_ms ) #1",
+    "if ( row -> family = = PineOrderFamily :: ExitLimit || ( row -> family = = PineOrderFamily :: ExitStop && std :: holds_alternative < native_order :: Limit > ( fill . request ( ) . trigger ) && ( cycle -> buy ? print > = row -> exit_levels . limit : print < = row -> exit_levels . limit ) ) ) #1",
+    "const auto discard = [ & ] ( auto & queue ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "trade_scratch_run_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -36681,6 +36852,19 @@
    ],
    "cls": "assign",
    "spelling": "market = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "pending",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( ! same_bar_market_candidate && config_ . pyramiding > 0 && current ! = 0 . 0 && ( ( current > 0 . 0 ) = = is_long ) && ! ( priced && config_ . process_orders_on_close && ! coof_recalc_active_ ) ) #1",
+    "if ( PF_RARE ( records . has_value ( ) ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "pending = . . .",
    "ordinal": 1
   },
   {
@@ -37391,6 +37575,29 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "matches",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #13",
+    "template < class Sites > auto named_close_site ( Sites & sites , std :: uint64_t token , const SourceId & id ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "matches = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "bool PineExecutionAdapter :: enqueue_pooc_fifo_close ( const SourceId & id , const std :: string & comment , std :: uint64_t token , std :: uint64_t ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "key = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "close_batch_callsites_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -37482,6 +37689,58 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "sites",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
+    "if ( separate_token_zero_sites ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "sites . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "sites",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
+    "else #1",
+    "for ( const auto & row : close_batch_callsites_ ) #1",
+    "if ( site . token ! = 0 ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "sites . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "calls",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
+    "else #1",
+    "if ( have_zero ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "calls = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "sites",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
+    "else #1",
+    "if ( have_zero ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "sites . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "fifo_lots",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -37555,6 +37814,30 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
+    "for ( const auto & site : sites ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "SourceId",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
+    "for ( const auto & site : sites ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -37614,30 +37897,6 @@
    "cls": "assign",
    "spelling": "comment = . . .",
    "ordinal": 2
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "key",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
-    "for ( const auto & site : sites ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "SourceId",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
-    "for ( const auto & site : sites ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 1
   },
   {
    "file": "src/source/pine_adapter.cpp",
@@ -37763,6 +38022,18 @@
    ],
    "cls": "grow",
    "spelling": "pyramiding_records_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "market",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #14",
+    "template < class Calls , class Match > auto reversal_calls ( Calls & calls , const SourceId & held_id , bool held_long , std :: int64_t bar , Match match ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "market = . . .",
    "ordinal": 1
   },
   {
@@ -38079,6 +38350,74 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "site_key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "SourceId",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "<temp:SourceId>",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "SourceId",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "replacement_key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "SourceId",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "queued",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1",
+    "if ( std :: isnan ( effective_qty ) && ( ! deferred_percentage || immediately || frozen_same_bar_close || pooc_close_basis ) ) #1",
+    "if ( ledger_basis && point && callsite_token ! = 0 && ! config_ . calc_on_order_fills ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "queued = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "from_entry",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -38127,6 +38466,19 @@
    "cls": "assign",
    "spelling": "comment = . . .",
    "ordinal": 2
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "pending_write",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1",
+    "if ( same_bar_market_tx_scope ( ) && ! immediately && id . size ( ) ! = 0 && std :: isnan ( qty ) && std :: isnan ( qty_percent ) && current ! = 0 . 0 && finite_positive ( frozen_qty ) ) #1",
+    "else #1"
+   ],
+   "cls": "grow",
+   "spelling": "pending_write . push_back ( . . . )",
+   "ordinal": 1
   },
   {
    "file": "src/source/pine_adapter.cpp",
@@ -38209,7 +38561,7 @@
    ],
    "cls": "temp",
    "spelling": "SourceId",
-   "ordinal": 1
+   "ordinal": 2
   },
   {
    "file": "src/source/pine_adapter.cpp",
@@ -38233,50 +38585,6 @@
    "cls": "grow",
    "spelling": "pending_write . push_back ( . . . )",
    "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "replacement_key",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "SourceId",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "<temp:SourceId>",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "SourceId",
-   "ordinal": 2
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 2
   },
   {
    "file": "src/source/pine_adapter.cpp",
@@ -41220,6 +41528,53 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "handles",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: cancel_all_except ( std :: uint64_t keep_incarnation ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "handles = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "cancelled",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: cancel_all_except ( std :: uint64_t keep_incarnation ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: pair < std :: uint64_t , std :: uint64_t > >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "result",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: cancel_all_except ( std :: uint64_t keep_incarnation ) #1",
+    "for ( const auto & handle : handles ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "result = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "cancelled",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: cancel_all_except ( std :: uint64_t keep_incarnation ) #1",
+    "for ( const auto & handle : handles ) #1",
+    "if ( result . status = = native_order :: CancelStatus :: Cancelled ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "cancelled . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "replaced_close_all",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -41517,6 +41872,18 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "namespace #19",
+    "[ [ gnu :: noinline ] ] std :: int64_t civil_chart_day_key ( AdapterLookupIndex * index , std :: int64_t secs ) noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "key = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "timezone",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -41525,6 +41892,30 @@
    "cls": "assign",
    "spelling": "timezone = . . .",
    "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "comment",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close_intraday_loss_reentry ( ) #1",
+    "for ( const auto & lot : host . native_open_lots ( kNaN ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "comment = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "comment",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: close_intraday_loss_reentry ( ) #1",
+    "for ( const auto & lot : host . native_open_lots ( kNaN ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "comment = . . .",
+   "ordinal": 2
   },
   {
    "file": "src/source/pine_adapter.cpp",
@@ -42340,17 +42731,6 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "due",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: execute_due_cap_close ( const NativeDecisionContext & context ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "due = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
    "symbol": "comment",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -42372,6 +42752,17 @@
    "cls": "assign",
    "spelling": "comment = . . .",
    "ordinal": 2
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "due",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: execute_due_cap_close ( const NativeDecisionContext & context ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "due = . . .",
+   "ordinal": 1
   },
   {
    "file": "src/source/pine_adapter.cpp",
@@ -44478,6 +44869,31 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "rows",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: fill_pooc_close_exits ( double raw_close , const NativeDecisionContext & context ) #1",
+    "const auto stop_on_remaining_buy = [ & ] ( const PlacementSnapshot & leg , const native_order :: RequestHandle & handle ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "remaining",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: fill_pooc_close_exits ( double raw_close , const NativeDecisionContext & context ) #1",
+    "const auto stop_on_remaining_buy = [ & ] ( const PlacementSnapshot & leg , const native_order :: RequestHandle & handle ) #1",
+    "for ( const auto & lot : host . native_open_lots ( kNaN ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "remaining = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "groups",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -45092,6 +45508,20 @@
    ],
    "cls": "assign",
    "spelling": "pending = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "matches",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: on_applied ( const native_order :: ExecutionAppliedEvent & event , const NativeDecisionContext & context ) #1",
+    "if ( placement_snapshot && placement_snapshot -> opening && std :: abs ( event . opened_units ) > 0 . 0 ) #1",
+    "if ( partial_prearmed_parent || multiple_prearmed_parents ) #1",
+    "const bool single_flat_bracket = partial_at_open && created_side = = PositionSide :: FLAT && event . closed_units = = 0 . 0 && ! any_live_row ( live_handles_ , placement_ , [ & ] ( const PlacementSnapshot & row ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "matches = . . .",
    "ordinal": 1
   },
   {
@@ -47289,6 +47719,17 @@
    "ordinal": 1
   },
   {
+   "file": "src/source/pine_aux_finer_security.cpp",
+   "symbol": "feed",
+   "scope": [
+    "namespace pineforge #1",
+    "bool source :: PineStrategyHost :: set_aux_security_finer_feed ( const Bar * bars , int n , const std :: string & input_tf ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
    "file": "src/source/pine_aux_security.cpp",
    "symbol": "aux_security_bars_",
    "scope": [
@@ -48434,7 +48875,7 @@
     "namespace pineforge #1",
     "void source :: PineStrategyHost :: validate_security_timeframes ( const std :: string & input_tf ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
-    "if ( ! is_calendar_month && requested_seconds < input_seconds ) #1",
+    "if ( ! is_calendar_month && requested_seconds < input_seconds && ! finer_feed_serves ) #1",
     "if ( input_seconds % requested_seconds ! = 0 ) #1"
    ],
    "cls": "temp",
@@ -49999,6 +50440,17 @@
    ],
    "cls": "assign",
    "spelling": "symbol_calendar_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: string source :: PineStrategyHost :: closed_trade_exit_id ( int idx ) const #1"
+   ],
+   "cls": "assign",
+   "spelling": "id = . . .",
    "ordinal": 1
   },
   {
@@ -52412,6 +52864,18 @@
   },
   {
    "file": "src/ta_extremes_volume.cpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "void ExtremeCallWindow :: store ( long long position , double value , long long bar ) #1",
+    "if ( static_cast < std :: uint64_t > ( position ) > = size && ( ! keep_ || size < = keep_ ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "bars_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
    "symbol": "before_",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -52444,6 +52908,18 @@
    ],
    "cls": "assign",
    "spelling": "values_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "void SeriesCallWindow :: store ( long long position , double value , long long bar ) #1",
+    "if ( static_cast < std :: uint64_t > ( position ) > = size && ( ! keep_ || size < = keep_ ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "bars_ = . . .",
    "ordinal": 1
   },
   {
@@ -54180,301 +54656,6 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "rows",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: observe_stop_reentry ( const native_order :: ExecutionAppliedEvent & fill , const NativeDecisionContext & context , const PlacementSnapshot * row ) #1",
-    "if ( cycle && cycle -> reentry_fill && row && cycle -> owner = = fill . cycle_before && fill . cycle_after = = 0 && cycle -> bar = = context . script_bar_open_ms ) #1",
-    "if ( row -> family = = PineOrderFamily :: ExitLimit || ( row -> family = = PineOrderFamily :: ExitStop && std :: holds_alternative < native_order :: Limit > ( fill . request ( ) . trigger ) && ( cycle -> buy ? print > = row -> exit_levels . limit : print < = row -> exit_levels . limit ) ) ) #1",
-    "const auto discard = [ & ] ( auto & queue ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "rows = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "pending",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( ! same_bar_market_candidate && config_ . pyramiding > 0 && current ! = 0 . 0 && ( ( current > 0 . 0 ) = = is_long ) && ! ( priced && config_ . process_orders_on_close && ! coof_recalc_active_ ) ) #1",
-    "if ( PF_RARE ( records . has_value ( ) ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "pending = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "matches",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #13",
-    "template < class Sites > auto named_close_site ( Sites & sites , std :: uint64_t token , const SourceId & id ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "matches = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "key",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "bool PineExecutionAdapter :: enqueue_pooc_fifo_close ( const SourceId & id , const std :: string & comment , std :: uint64_t token , std :: uint64_t ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "key = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "sites",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
-    "if ( separate_token_zero_sites ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "sites . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "sites",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
-    "else #1",
-    "for ( const auto & row : close_batch_callsites_ ) #1",
-    "if ( site . token ! = 0 ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "sites . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "sites",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
-    "else #1",
-    "if ( have_zero ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "sites . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "market",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #14",
-    "template < class Calls , class Match > auto reversal_calls ( Calls & calls , const SourceId & held_id , bool held_long , std :: int64_t bar , Match match ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "market = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "queued",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1",
-    "if ( std :: isnan ( effective_qty ) && ( ! deferred_percentage || immediately || frozen_same_bar_close || pooc_close_basis ) ) #1",
-    "if ( ledger_basis && point && callsite_token ! = 0 && ! config_ . calc_on_order_fills ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "queued = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "pending_write",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1",
-    "if ( same_bar_market_tx_scope ( ) && ! immediately && id . size ( ) ! = 0 && std :: isnan ( qty ) && std :: isnan ( qty_percent ) && current ! = 0 . 0 && finite_positive ( frozen_qty ) ) #1",
-    "else #1"
-   ],
-   "cls": "grow",
-   "spelling": "pending_write . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "handles",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: cancel_all_except ( std :: uint64_t keep_incarnation ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "handles = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "cancelled",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: cancel_all_except ( std :: uint64_t keep_incarnation ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: pair < std :: uint64_t , std :: uint64_t > >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "result",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: cancel_all_except ( std :: uint64_t keep_incarnation ) #1",
-    "for ( const auto & handle : handles ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "result = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "cancelled",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: cancel_all_except ( std :: uint64_t keep_incarnation ) #1",
-    "for ( const auto & handle : handles ) #1",
-    "if ( result . status = = native_order :: CancelStatus :: Cancelled ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "cancelled . emplace_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "key",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #19",
-    "[ [ gnu :: noinline ] ] std :: int64_t civil_chart_day_key ( AdapterLookupIndex * index , std :: int64_t secs ) noexcept #1"
-   ],
-   "cls": "assign",
-   "spelling": "key = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "comment",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close_intraday_loss_reentry ( ) #1",
-    "for ( const auto & lot : host . native_open_lots ( kNaN ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "comment = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "comment",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close_intraday_loss_reentry ( ) #1",
-    "for ( const auto & lot : host . native_open_lots ( kNaN ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "comment = . . .",
-   "ordinal": 2
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "rows",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: fill_pooc_close_exits ( double raw_close , const NativeDecisionContext & context ) #1",
-    "const auto stop_on_remaining_buy = [ & ] ( const PlacementSnapshot & leg , const native_order :: RequestHandle & handle ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "rows = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "remaining",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: fill_pooc_close_exits ( double raw_close , const NativeDecisionContext & context ) #1",
-    "const auto stop_on_remaining_buy = [ & ] ( const PlacementSnapshot & leg , const native_order :: RequestHandle & handle ) #1",
-    "for ( const auto & lot : host . native_open_lots ( kNaN ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "remaining = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "matches",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: on_applied ( const native_order :: ExecutionAppliedEvent & event , const NativeDecisionContext & context ) #1",
-    "if ( placement_snapshot && placement_snapshot -> opening && std :: abs ( event . opened_units ) > 0 . 0 ) #1",
-    "if ( partial_prearmed_parent || multiple_prearmed_parents ) #1",
-    "const bool single_flat_bracket = partial_at_open && created_side = = PositionSide :: FLAT && event . closed_units = = 0 . 0 && ! any_live_row ( live_handles_ , placement_ , [ & ] ( const PlacementSnapshot & row ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "matches = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "id",
-   "scope": [
-    "namespace pineforge #1",
-    "std :: string source :: PineStrategyHost :: closed_trade_exit_id ( int idx ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "id = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_strategy_host.hpp",
-   "symbol": "closed_trade_exit_id",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "calls",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: flush_pending_closes ( ) #1",
-    "else #1",
-    "if ( have_zero ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "calls = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "site_key",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: close ( const SourceId & id , const std :: string & comment , double qty , double qty_percent , bool immediately , std :: uint64_t callsite_token ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "SourceId",
    "ordinal": 1
   }
  ]

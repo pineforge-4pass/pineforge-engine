@@ -2214,6 +2214,10 @@ public:
     // intentionally deferred to run(), where failures reach last_error().
     virtual bool set_aux_security_feed(const Bar* bars, int n,
                                const std::string& input_tf);
+    // Copies a second feed, finer than the one above (aux_finer_feed.hpp),
+    // for subsequent historical runs. n == 0 clears it.
+    virtual bool set_aux_security_finer_feed(const Bar* bars, int n,
+                                             const std::string& input_tf);
 #endif
 
     // Copies the exchange's own bars of one higher timeframe for the

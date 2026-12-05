@@ -12,7 +12,11 @@ void PineStrategyHost::init_security_eval_states_for_run(
     security_next_input_ms_ = 0;
     security_calling_close_ms_ = 0;
     for (auto& state : security_eval_states_) {
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        state.evaluator_input_tf = security_site_input_tf(state.sec_id, effective_input_tf);
+#else
         state.evaluator_input_tf = effective_input_tf;
+#endif
         state.fixed_clock = FixedPeriodClock{};
         state.feed_count = 0;
         state.eval_complete_count = 0;
@@ -35,10 +39,10 @@ void PineStrategyHost::init_security_eval_states_for_run(
         state.native_bars_by_label.clear();
         state.aggregator = TimeframeAggregator();
         if (pine.lower_tf_emulation || pine.lower_tf_use_input) continue;
-        const int ratio = tf_ratio(effective_input_tf, state.tf);
+        const int ratio = tf_ratio(state.evaluator_input_tf, state.tf);
         if (ratio > 1 || ratio == -1) {
             state.aggregator = TimeframeAggregator(
-                state.tf, effective_input_tf, syminfo_.timezone, syminfo_.session);
+                state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
         }
         state.aggregator.set_early_close_completes(session_template_knows_early_close());
     }
