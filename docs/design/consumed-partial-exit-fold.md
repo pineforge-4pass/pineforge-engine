@@ -58,20 +58,20 @@ hash request would put the work on the per-bar path. The scheduler calls
 its quiet carried-callback branch
 (`src/source/pine_scheduler_native.cpp:841`,
 `src/source/pine_scheduler_native.cpp:805`). With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4276`).
+calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4355`).
 `on_native_bar` then refreshes the recorded row after the adapter's close
-(`src/source/pine_strategy_host.cpp:982`); its `recording` guard
-(`src/source/pine_strategy_host.cpp:1007`) enables
+(`src/source/pine_strategy_host.cpp:985`); its `recording` guard
+(`src/source/pine_strategy_host.cpp:1010`) enables
 `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:902`). Thus an ordinary recorded script
+(`src/source/pine_strategy_host.cpp:905`). Thus an ordinary recorded script
 bar folds the table twice. Recorded magnifier sub-bars can refresh it too.
 Terminal input updates also call `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:931`). Without recording, that refresh
+(`src/source/pine_strategy_host.cpp:934`). Without recording, that refresh
 does not call the broker hash; explicit broker/stream hash queries still do.
 Each broker hash reaches `hash_host_extension`
 (`src/engine_state_hash.cpp:165`); the adapter's `hash_state`
-(`src/source/pine_state_hash.cpp:431`) calls exactly one `fold_sorted`
-(`src/source/pine_state_hash.cpp:736`). A full-table lazy rebuild per dirty
+(`src/source/pine_state_hash.cpp:444`) calls exactly one `fold_sorted`
+(`src/source/pine_state_hash.cpp:754`). A full-table lazy rebuild per dirty
 bar is therefore unsuitable.
 
 `IdPairSlabFold` (`include/pineforge/detail/id_pair_slab_fold.hpp:21`)

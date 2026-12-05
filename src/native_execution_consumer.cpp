@@ -39,6 +39,14 @@
 namespace pineforge {
 inline namespace engine_script_run_v20 {
 namespace {
+static_assert(sizeof(NativeCoordinate) == 80
+              && offsetof(NativeCoordinate, completion) == 74
+              && offsetof(NativeCoordinate, distribution_point) == 75);
+static_assert(sizeof(NativeDecisionContext) == 232
+              && offsetof(NativeDecisionContext, coordinate) == 0
+              && offsetof(NativeDecisionContext, decision_floor_ms) == 80
+              && offsetof(NativeDecisionContext, driver_statistics) == 200);
+
 template<class T>
 void reserve_next(std::vector<T>& values) {
     if (values.size() == values.max_size())
@@ -9742,6 +9750,22 @@ void NativeExecutionConsumer::deliver_intrabar_script(
         == IntrabarPath::SampleEligibility::DistributionSamples;
     const bool exact_corners = !distribution_samples && spec->exact_waypoint_execution;
 
+    // A distribution sample matches as an open, even on a later leg. Locate the
+    // script turns in the ordered input so its coordinate can carry its real place.
+    const bool high_first_script = path_uses_high_first(bar, spec->path_order);
+    const std::array<double, 2> turns{high_first_script ? bar.high : bar.low,
+                                      high_first_script ? bar.low : bar.high};
+    std::array<std::size_t, 2> turn_bars{sub_bars.size(), sub_bars.size()};
+    if (distribution_samples) {
+        for (std::size_t i = 0; i < turns.size(); ++i) {
+            const bool high = (i == 0) == high_first_script;
+            const auto at = std::find_if(sub_bars.begin(), sub_bars.end(), [&](const Bar* sub) {
+                return (high ? sub->high : sub->low) == turns[i];
+            });
+            turn_bars[i] = static_cast<std::size_t>(at - sub_bars.begin());
+        }
+    }
+
     NativeDriverPoint sub_last_point{};
     for (std::size_t sub_index = 0; sub_index < sub_bars.size(); ++sub_index) {
         const Bar& sub = *sub_bars[sub_index];
@@ -9805,6 +9829,22 @@ void NativeExecutionConsumer::deliver_intrabar_script(
             static_cast<std::int64_t>(driver_statistics_.sub_bars_processed);
         driver_statistics_.samples_per_sub_bar = static_cast<int>(samples.size());
         callback_context_.driver_statistics = driver_statistics_;
+        // A past sub-bar's turn precedes every sample here; a future one
+        // follows all of them. Within this sub-bar use the actual sample
+        // indices, even when C repeats an extreme or there are extra quotes.
+        std::array<std::size_t, 2> turn_samples{samples.size(), samples.size()};
+        bool turns_known = turn_bars[0] <= turn_bars[1] && turn_bars[1] < sub_bars.size();
+        auto from = samples.begin();
+        for (std::size_t i = 0; turns_known && i < turns.size(); ++i) {
+            if (turn_bars[i] < sub_index) {
+                turn_samples[i] = 0;
+            } else if (turn_bars[i] == sub_index) {
+                const auto at = std::find(from, samples.end(), turns[i]);
+                turns_known = at != samples.end();
+                turn_samples[i] = static_cast<std::size_t>(at - samples.begin());
+                if (turns_known) from = at + 1;
+            }
+        }
         double previous = samples.front();
         for (std::size_t sample_index = 0; sample_index < samples.size(); ++sample_index) {
             const double price = samples[sample_index];
@@ -9817,6 +9857,16 @@ void NativeExecutionConsumer::deliver_intrabar_script(
             point.coordinate.effective_time_ms = sub.timestamp;
             point.coordinate.source_price_time_ms = sub.timestamp;
             if (distribution_samples) {
+                const bool at_open = sub_index == 0 && sample_index == 0;
+                const bool at_close = sub_index + 1 == sub_bars.size()
+                    && sample_index + 1 == samples.size() && price == bar.close;
+                int slot = 5;
+                if (at_open) slot = 1;
+                else if (at_close) slot = 4;
+                else if (turns_known)
+                    slot = 1 + (sample_index >= turn_samples[0]) + (sample_index >= turn_samples[1]);
+                point.coordinate.distribution_point =
+                    static_cast<std::int8_t>(sample_index == 0 ? -slot : slot);
                 // A sampled value is a one-price decision bar, not an
                 // interpolated leg of its containing OHLC bar. Giving every
                 // one its open coordinate makes O=H=L=C=price: a reached

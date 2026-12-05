@@ -92,6 +92,15 @@ void source::PineRuntimeSecurityCursor::hash_request_state(BrokerStateHashSink& 
     }
     // Folded only when set: an unmarked cursor keeps the digest it had.
     if (series_selected_timeframe) f.s("series-selected-timeframe/v1");
+    if (first_whole_open && !series_selected_timeframe) {
+        f.s("first-whole-request/v1");
+        f.i(*first_whole_open);
+    }
+    if (final_chart_slot) {
+        f.s("calendar-last-slot/v1");
+        f.i(final_chart_slot->first);
+        f.i(final_chart_slot->second);
+    }
     hash_request_delivery(f, last_request_delivery, "runtime-last-request/v1");
     hash_request_delivery(f, selected_request_delivery, "runtime-selected-request/v1");
     // request_owner_ and request_run_ only reject foreign/stale bindings.
@@ -166,6 +175,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.d(value.requested_qty); f.d(value.projection_remaining_qty);
     f.d(value.qty_percent); f.b(value.is_long); f.b(value.immediately);
     f.b(value.opening); f.b(value.deferred_cohort);
+    if (value.closing_loss_reentry) f.s("intraday-loss-closing-reentry");
     // Conditional v19/v4 retirement fact: an untouched placement retains
     // its byte spelling. This receipt decides the filled-limit K1 exception.
     if (value.filled_exit) f.u(0x66696c6c6564ULL);
@@ -266,6 +276,9 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
         f.b(value.history_cancel_close); f.b(value.history_whole_lot_close);
     }
     f.d(value.exit_levels.limit); f.d(value.exit_levels.stop);
+    if (std::isfinite(value.stop_before_reentry)) {
+        f.s("stop-before-reentry"); f.d(value.stop_before_reentry);
+    }
     f.d(value.exit_levels.trail_points); f.d(value.exit_levels.trail_offset);
     f.d(value.exit_levels.trail_price); f.d(value.exit_levels.profit_ticks);
     f.d(value.exit_levels.loss_ticks);
@@ -507,6 +520,11 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(placement_.high_water()); f.u(placement_.erased_rows()); f.u(placement_.erased_digest());
     f.u(placement_.size());
     const auto* comments = trade_scratch_run_.get();
+    if (comments && comments->stop_reentry.stop_fill) {
+        const auto& r = comments->stop_reentry;
+        f.s("stop-reentry"); f.s(r.exit_id); f.s(r.from_entry); f.b(r.buy);
+        f.d(r.level); f.i(r.bar); f.u(r.stop_fill); f.u(r.reentry_fill); f.i(r.owner); f.i(r.cycles);
+    }
     for (const auto& row : placement_) {
         PINEFORGE_TAIL_WORK("hash_placements", 1);
         f.u(row.first); hash_placement(f, row.second, comments);
@@ -1001,6 +1019,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.b(risk_.max_intraday_loss_percent); f.d(risk_.max_position_size); f.b(risk_.halted);
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     f.i(risk_.intraday_block_day); f.b(risk_.intraday_cancel_pending);
+    if (risk_.intraday_reentry_pending) f.b(true);
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
     if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);
@@ -1411,6 +1430,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     // request.security keeps the hash it had.
     if (!pine_security_states_.empty()) {
         f.s(kSourceSecurityDomain);
+        if (security_needs_chart_start_) f.s("await-first-chart-bar/v1");
         f.u(pine_security_states_.size());
         for (const auto& [sec_id, pine] : pine_security_states_) {
             f.i(sec_id);
@@ -1421,6 +1441,15 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             }
             if (pine.separate_chart_publication) f.s("security-chart-publication/v1");
             if (pine.series_selected_timeframe) f.s("series-selected-timeframe/v1");
+            if (pine.first_whole_open) {
+                f.s("first-whole-request/v1");
+                f.i(*pine.first_whole_open);
+            }
+            if (pine.final_chart_slot) {
+                f.s("calendar-last-slot/v1");
+                f.i(pine.final_chart_slot->first);
+                f.i(pine.final_chart_slot->second);
+            }
             if (pine.native_gap_chart_open) {
                 f.s("native-gap-chart/v1");
                 f.b(pine.native_gap_chart_open.has_value());

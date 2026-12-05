@@ -169,6 +169,14 @@ BAR_VIEW_READS = {
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
     ),
     'src/source/pine_security_eval.cpp': (
+        # first_whole_security_open: searches the requested timeframe's own
+        # native feed (native_security_feeds_) for the bucket open at the chart's
+        # first bar (src/source/pine_security_eval.cpp:695). Read only; it keeps
+        # no index into the feed.
+        'const auto next = std::upper_bound(feed.bars.begin(), feed.bars.end(), first,',
+        'if (next == feed.bars.begin()) {',
+        'if (next != feed.bars.end()) next_native = next->timestamp;',
+        'const auto end = next == feed.bars.end()',
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
         # set (src/engine_aux_security.cpp:293), at least 0 on this route

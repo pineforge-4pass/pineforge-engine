@@ -1298,3 +1298,4 @@ using PineFixedDmi = PineFixedDmiLengths<PineDmiReference>;
 #define PINEFORGE_HAS_PINE_RCI 1
 // Feature macro: PineFixedLength, PineFixedDmiLengths and their aliases exist.
 #define PINEFORGE_HAS_PINE_FIXED_LENGTH 1
+#define PINEFORGE_HAS_PINE_FIXED_RANGE_STOCH_WPR 1

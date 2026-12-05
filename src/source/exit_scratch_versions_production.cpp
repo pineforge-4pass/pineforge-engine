@@ -3,6 +3,7 @@
 #include <pineforge/source/pine_adapter.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -29,6 +30,30 @@ constexpr std::uint64_t payload_schema = 4;
 // Only placements issued by a history execution carry the suffix. Ordinary
 // requests, placements, sequence counters and their scratch digests stay v4.
 constexpr std::uint64_t history_placement_schema = 5;
+// A placement that carries any later optional field is a flagged record:
+// schema 6, then one flags word with one bit per optional field. No other id
+// is used, so no id has two meanings.
+//
+// Field order of a placement or pending record, fixed:
+//   1. the schema word: 4 with no optional field, 5 with the history suffix
+//      alone (both keep their earlier bytes), 6 for a flagged record;
+//   2. schema 6 only: the flags word;
+//   3. the positional fields. Two optional fields sit inside them, each only
+//      when its bit is set: closing_loss_reentry right after
+//      pending_bound_exit, and coplaced_stop_over_pyramiding right after
+//      projection_opposite_market_predecessor;
+//   4. history_flag or schema 5: placement_evaluation, history_cancel_close,
+//      history_whole_lot_close;
+//   5. reentry_stop_flag: stop_before_reentry.
+// A flagged record sets at least one of the three later bits and no unknown
+// bit, and every field it announces holds a set value, so a record has
+// exactly one byte form.
+constexpr std::uint64_t flagged_placement_schema = 6;
+constexpr std::uint64_t history_flag = 1;        // the history suffix
+constexpr std::uint64_t coplaced_stop_flag = 2;  // coplaced_stop_over_pyramiding
+constexpr std::uint64_t closing_loss_flag = 4;   // closing_loss_reentry
+constexpr std::uint64_t reentry_stop_flag = 8;   // stop_before_reentry
+constexpr std::uint64_t later_flags = coplaced_stop_flag | closing_loss_flag | reentry_stop_flag;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -78,6 +103,7 @@ template<class Archive, class T> void payload_fields(Archive&, T&);
 class PayloadOutput {
 public:
     static constexpr bool reading = false;
+    bool has_closing_loss_field = false;
     explicit PayloadOutput(std::uint64_t offset = 0, ScratchBuffer destination = {}) noexcept
         : skip_(offset), destination_(destination) {}
 
@@ -120,6 +146,7 @@ public:
 
     std::uint64_t size = 0;
     ScratchStatus status = ScratchStatus::ok;
+    bool has_coplaced_field = false;
 private:
     std::uint64_t skip_;
     ScratchBuffer destination_;
@@ -128,6 +155,7 @@ private:
 class PayloadInput {
 public:
     static constexpr bool reading = true;
+    bool has_closing_loss_field = false;
     PayloadInput(const CommandScratchStore& store, ScratchHandle handle, std::uint64_t size) noexcept
         : store_(store), handle_(handle), size_(size) {}
 
@@ -148,6 +176,7 @@ public:
         }
     }
     std::uint64_t remaining() const noexcept { return size_ - offset_; }
+    bool has_coplaced_field = false;
     void bytes(char* destination, std::size_t count) {
         if (count > remaining()) invalid();
         while (count) {
@@ -378,8 +407,12 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         a(v.family, v.source_id, v.from_entry, v.comment, v.oca_name, v.oca_type, v.qty_type,
           v.requested_qty, v.projection_remaining_qty, v.qty_percent, v.is_long,
           v.immediately, v.opening, v.filled_exit, v.deferred_cohort, v.reservation_deferred_to_pending_entry,
-          v.void_issue, v.void_global_issue, v.pending_bound_exit, v.per_entry_origin,
-          v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
+          v.void_issue, v.void_global_issue, v.pending_bound_exit);
+        if (a.has_closing_loss_field) {
+            a(v.closing_loss_reentry);
+            if (!v.closing_loss_reentry) a.invalid();
+        }
+        a(v.per_entry_origin, v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
           v.fixed_exit_reservation, v.frozen_market_instruction, v.frozen_market_own_units,
           v.frozen_market_transaction_units, v.frozen_market_targeted_close,
           v.frozen_market_target_was_long, v.direction_gate, v.affordability_policy_active,
@@ -395,7 +428,12 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.placement_script_open_ms, v.placement_sub_open_ms, v.projection_created_bar,
           v.projection_created_bar_pinned, v.projection_position_side, v.projection_after_close,
           v.pooc_old_exit_cancel_flip, v.close_first_entry, v.signal_price_refused, v.projection_over_pyramiding,
-          v.projection_opposite_market_predecessor, v.projection_predecessor,
+          v.projection_opposite_market_predecessor);
+        if (a.has_coplaced_field) {
+            a(v.coplaced_stop_over_pyramiding);
+            if (!v.coplaced_stop_over_pyramiding) a.invalid();
+        }
+        a(v.projection_predecessor,
           v.chain_origin_sequence, v.recreated_after_named_cancelled_entry_incarnation,
           v.named_cancel_surviving_exit_incarnation, v.retained_parent_topology,
           v.defer_until_post_parent_calculation, v.projection_predecessor_market,
@@ -610,11 +648,37 @@ template<class T> bool has_history_placement(const T&) noexcept { return false; 
 bool has_history_placement(const PlacementSnapshot& v) noexcept {
     return v.sizing.placement_evaluation != 0;
 }
+template<class T> bool has_coplaced_stop(const T&) noexcept { return false; }
+bool has_coplaced_stop(const PlacementSnapshot& v) noexcept {
+    return v.coplaced_stop_over_pyramiding;
+}
 template<class Archive, class T> void history_placement_fields(Archive& a, T& v) {
     if constexpr (std::is_same_v<std::remove_const_t<T>, PlacementSnapshot>) {
         a(v.sizing.placement_evaluation, v.history_cancel_close, v.history_whole_lot_close);
         if (!v.sizing.placement_evaluation) a.invalid();
     }
+}
+
+template<class T> bool has_reentry_stop(const T&) noexcept { return false; }
+bool has_reentry_stop(const PlacementSnapshot& v) noexcept {
+    return std::isfinite(v.stop_before_reentry);
+}
+template<class Archive, class T> void reentry_stop_field(Archive& a, T& v) {
+    if constexpr (std::is_same_v<std::remove_const_t<T>, PlacementSnapshot>) {
+        a(v.stop_before_reentry);
+        if (!std::isfinite(v.stop_before_reentry)) a.invalid();
+    }
+}
+template<class T> bool has_closing_loss_reentry(const T&) noexcept { return false; }
+bool has_closing_loss_reentry(const PlacementSnapshot& v) noexcept {
+    return v.closing_loss_reentry;
+}
+// One bit per optional field the value carries; zero for every other value.
+template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
+    return (has_history_placement(v) ? history_flag : 0)
+        | (has_coplaced_stop(v) ? coplaced_stop_flag : 0)
+        | (has_closing_loss_reentry(v) ? closing_loss_flag : 0)
+        | (has_reentry_stop(v) ? reentry_stop_flag : 0);
 }
 
 template<class... T> class PayloadSource final : public ScratchByteSource {
@@ -637,10 +701,18 @@ public:
 private:
     void emit(PayloadOutput& output) const noexcept {
         std::apply([&](const auto&... value) {
-            const bool history = (has_history_placement(value) || ...);
-            output(history ? history_placement_schema : payload_schema);
+            const std::uint64_t flags = (std::uint64_t{0} | ... | optional_field_flags(value));
+            const bool history = (flags & history_flag) != 0;
+            const bool reentry = (flags & reentry_stop_flag) != 0;
+            output.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
+            output.has_closing_loss_field = (flags & closing_loss_flag) != 0;
+            // Schema 4 and 5 records keep their earlier bytes; only a later
+            // field makes a flagged record.
+            if (flags & later_flags) output(flagged_placement_schema, flags);
+            else output(history ? history_placement_schema : payload_schema);
             output(value...);
             if (history) (history_placement_fields(output, value), ...);
+            if (reentry) (reentry_stop_field(output, value), ...);
         }, values_);
     }
     std::tuple<const T&...> values_;
@@ -662,11 +734,24 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     PayloadInput input(store, version, info.value_bytes);
     std::uint64_t schema = 0;
     input(schema);
-    const bool history = schema == history_placement_schema
-        && (kind == placement_kind || kind == pending_kind);
-    if (schema != payload_schema && !history) input.invalid();
+    const bool placement_record = kind == placement_kind || kind == pending_kind;
+    std::uint64_t flags = 0;
+    if (placement_record && schema == flagged_placement_schema) {
+        input(flags);
+        // The writer's only form: at least one later field, no unknown bit.
+        if (!(flags & later_flags) || (flags & ~(history_flag | later_flags))) input.invalid();
+    } else if (placement_record && schema == history_placement_schema) {
+        flags = history_flag;
+    } else if (schema != payload_schema) {
+        input.invalid();
+    }
+    const bool history = (flags & history_flag) != 0;
+    const bool reentry = (flags & reentry_stop_flag) != 0;
+    input.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
+    input.has_closing_loss_field = (flags & closing_loss_flag) != 0;
     input(values...);
     if (history) (history_placement_fields(input, values), ...);
+    if (reentry) (reentry_stop_field(input, values), ...);
     if (input.remaining()) input.invalid();
 }
 
