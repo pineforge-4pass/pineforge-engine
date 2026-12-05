@@ -430,14 +430,14 @@
   },
   {
     "file": "src/source/pine_adapter.cpp",
-    "line": 30323,
+    "line": 19637,
     "rule": "Once-per-script-bar after-script adverse margin checkpoint",
     "class": "T",
     "evidence": "R4; W5/W13 margin checkpoint and earlier-path-call receipts; introducing/current blame 73817c1d",
     "predicate": "Modeled script close checkpoint; not observed-print input",
     "old": "    if (stream_mode_) return;",
     "new": "    if (!modeled_input()) return;",
-    "window": "    if (!skip_quiet(QuietHook::TerminalExplicitMarket, bound && explicit_entries < 2))\n        apply_terminal_explicit_market_policy(context);\n    if (bound) order_closing_market_entries(context);\n    update_risk_state(bar.close);\n    if (!modeled_input()) return;\n    withdraw_waypoint_margin_calls();\n    waypoint_chain_bar_ = std::numeric_limits<std::int64_t>::min();\n    {"
+    "window": "    if (!skip_quiet(QuietHook::TerminalExplicitMarket, bound && explicit_entries < 2))\n        apply_terminal_explicit_market_policy(context);\n    update_risk_state(bar.close);\n    if (!modeled_input()) return;\n    withdraw_waypoint_margin_calls();\n    waypoint_chain_bar_ = std::numeric_limits<std::int64_t>::min();\n    {"
   },
   {
     "file": "src/source/pine_adapter.cpp",

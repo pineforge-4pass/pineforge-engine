@@ -2,8 +2,12 @@
 // same way whichever side it opens, and a reversal on a reused entry id after
 // it keeps that id's own units in both directions.
 //
-// After the flip, a reversal reuses an entry id. Two percentage exits
-// read that id's units on later bars.
+// tests/test_p0_reversal_reused_id.cpp runs one such reversal: a long is
+// closed by strategy.close_all while an opposite entry and a same-side entry
+// of the same bar wait behind it, so the book goes +32 -> 0 -> -32 -> +32 at
+// one open and the adapter samples the live sign only after all three fills.
+// A reversal on a reused entry id follows, then two percentage exits that
+// read that id's units.
 //
 // When a reversal's fill is applied, the adapter takes the exits of the side
 // it closed off the book and clears the units of the entry ids that opened on
@@ -26,7 +30,8 @@
 // "distinct-ids" reverses "C" with "B", so the id the exits read never opened
 // on the other side. Both must give the same numbers.
 //
-// The second exit is the reader that tells
+// All four runs gave these numbers before the call was made in both
+// directions, and must keep them. The second exit is the reader that tells
 // whether the reversing id kept its units: it is sized from the entry's 32
 // units, not from the 16 the first exit leaves
 // (test_p0_reversal_reused_id.cpp pairs the two exits for that reason).
@@ -64,10 +69,11 @@ constexpr double kSecondPercent = 25.0;  // exit "B25"
 // strategy.entry reverses: it trades the held quantity plus its own
 // (docs/pages/pine-to-native.md, the strategy.entry row).
 //   Bar 1: "L" opens s * 32.
-//   Long seed: T buys first. S sells through L and part of T; the close
-//   sells the rest of T. B or C opens from flat on bar 5.
-//   Short seed: S takes L and opens long. The close buys before T sells
-//   through both long lots. B or C opens from flat on bar 5.
+//   Bar 3: close_all closes L's lot (row 0), "S" opens -s * 32 at the same
+//   open, and "T" reverses it there: T trades 32 + 32, closes S's lot (row 1,
+//   opened and closed on bar 3) and leaves s * 32.
+//   Bar 5: the first "B" (or "C") reverses: row 2 closes T's lot, position
+//   -s * 32.
 //   Bar 7: "B" reverses: row 3 closes that lot, position s * 32. B now holds
 //   one lot of 32 units, opened on bar 7.
 //   Bar 9: "B50" is a limit-only percentage target of entry "B". It is sized
@@ -114,6 +120,8 @@ public:
         const double s = into_long ? 1.0 : -1.0;
         if (i == 0) strategy_entry("L", held);
         if (i == 2) {
+            // S is already live when T is placed, and close_all then closes
+            // the position ahead of both: all three fill at the next open.
             strategy_entry("S", !held);
             strategy_entry("T", held);
             strategy_close_all();
@@ -175,30 +183,13 @@ void verify(const BatchedHost& host, Checks& checks) {
     const double s = host.into_long ? 1.0 : -1.0;
     const double first_exit = kQty * kFirstPercent / 100.0;    // 16
     const double second_exit = kQty * kSecondPercent / 100.0;  // 8
-    std::array<ExpectedRow, 6> rows{{
+    const std::array<ExpectedRow, 6> rows{{
         {"L", held, kQty, 1, 3, "__close__"},
         {"S", !held, kQty, 3, 3, nullptr},
         {"T", held, kQty, 3, 5, nullptr},
         {host.first_reversal_id, !held, kQty, 5, 7, nullptr},
         {"B", held, first_exit, 7, 9, "B50"},
         {"B", held, second_exit, 7, 11, "B25"}}};
-    if (held) {
-        // Measured on TradingView with owned scripts (2026-12-02):
-        // expectation corrected: L to __close__ -> L to S, because S sells the seed.
-        rows[0].exit_id = "S";
-        // expectation corrected: S short -> T long to S, because T buys before S.
-        rows[1] = {"T", true, kQty, 3, 3, "S"};
-        // expectation corrected: T to bar 5 -> T to __close__ on bar 3, because the flip ends flat.
-        rows[2] = {"T", true, kQty, 3, 3, "__close__"};
-    } else {
-        // Measured on TradingView with owned scripts (2026-12-02):
-        // expectation corrected: L to __close__ -> L to S, because S buys back the short first.
-        rows[0].exit_id = "S";
-        // expectation corrected: S exit unspecified -> S to T, because T sells the long opened by S.
-        rows[1].exit_id = "T";
-        // expectation corrected: T short to bar 5 -> __close__ long to T on bar 3, because the close buys before T.
-        rows[2] = {"__close__", true, kQty, 3, 3, "T"};
-    }
 
     checks.count(static_cast<long long>(host.closed_trade_count()),
                  static_cast<long long>(rows.size()), "closed rows after the run");
@@ -242,13 +233,8 @@ void verify(const BatchedHost& host, Checks& checks) {
     // The bars test_p0_reversal_reused_id.cpp reads, with the sign applied.
     position(0, 0.0, 0);
     position(2, s * kQty, 0);
-    // Measured on TradingView with owned scripts (2026-12-02):
-    // expectation corrected: (+32, 2) -> (0, 3), because the flip closes all three portions.
-    // expectation corrected: short with two exits -> flat with three, because T sells both long lots.
-    position(3, 0.0, 3);
-    // expectation corrected: (+32, 2) -> (0, 3), because no T is left before B or C.
-    // expectation corrected: short with two exits -> flat with three, because no T survives the flip.
-    position(4, 0.0, 3);
+    position(3, s * kQty, 2);
+    position(4, s * kQty, 2);
     position(6, -s * kQty, 3);
     position(8, s * kQty, 4);
     position(10, s * (kQty - first_exit), 5);                 // 16

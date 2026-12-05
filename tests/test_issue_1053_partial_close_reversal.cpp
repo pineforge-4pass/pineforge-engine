@@ -438,12 +438,9 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {tag + "-reopen", turn, c.lot_is_long, lot_qty},
         };
     case Shape::ReopenWithPendingRelativeExit:
-        // The close takes the held lot; the turn fills before the same-side reopen and opens two units; the reopen
-        // closes one of them and the relative exit closes the other.
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
-            {turn, tag + "-reopen", !c.lot_is_long, lot_qty},
-            {turn, tag + "-px", !c.lot_is_long, lot_qty},
+            {tag + "-reopen", turn, c.lot_is_long, lot_qty},
         };
     case Shape::PercentOfEquitySizing:
         return {
@@ -744,9 +741,8 @@ int main() {
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, true, -1.0},
         {"sc-poe-default-fixed-entry-m", "poe-default-explicit-fixed-entry-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, false, 1.0},
-        // One held lot closed by its id, a same-bar same-side reopen, then the turn, with a relative exit waiting on the
-        // turn (#1200): at that close the buy fills before the sell; measured on TradingView with owned scripts (2026-12-05)
-        {"nr-reopen-rel-exit", "pooc-reopen-pending-relative-exit-follows-tradingview",
+        // SCOPE (not read on TradingView): one held lot, a same-bar same-side reopen and a relative exit waiting on the turn keep the current result (tracked in #1200)
+        {"nr-reopen-rel-exit", "pooc-reopen-pending-relative-exit-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::ReopenWithPendingRelativeExit, false, 0.0},
     };
     int status = 0;

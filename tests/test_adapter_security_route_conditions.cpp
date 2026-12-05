@@ -359,6 +359,8 @@ void test_site_conditions() {
     forex.type = "forex";
     condition("forex D from 06:00Z", grid_bars(480, 24), Site{"D"}, forex, false, true, {{71, 166}});
     condition("forex D from 00:00Z", grid_bars(480), Site{"D"}, forex, false, true, {});
+    condition("crypto D from 06:00Z (no pins: the kernel's)", grid_bars(480, 24), Site{"D"}, Shape{},
+              true, true, {});
     // A sec_id that is not the site's index (:1567): structural only.
     Site second;
     second.tf = "60";

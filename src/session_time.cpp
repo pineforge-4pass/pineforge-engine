@@ -3,7 +3,6 @@
 #include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/timeframe.hpp>
-#include "session_grid_policy.hpp"
 #include "timezone.hpp"
 #include <algorithm>
 #include <atomic>
@@ -1635,23 +1634,6 @@ bool session_trades_at(const std::string& session, const std::string& tz, int64_
     return local_time_in_session_days(windows, local_tm, days);
 }
 
-int internal::night_session_weekdays(const std::string& session, const std::string& tz,
-                                     int* open_minute) {
-    if (!session_grid_policy::windows_anchor_own_grid(session)) return 0;
-    const auto& parsed = arg_cache(session, tz).parsed;
-    if (open_minute) {
-        for (const auto& window : parsed.windows) {
-            if (window.day_offset < 0) {
-                *open_minute = window.start;
-                break;
-            }
-        }
-    }
-    int weekdays = 0;
-    for (int day : parsed.days) weekdays |= 1 << day;
-    return weekdays;
-}
-
 // ---------------------------------------------------------------------------
 // Session predicate public free functions
 // ---------------------------------------------------------------------------
@@ -2145,7 +2127,7 @@ int64_t timeframe_time(int64_t bar_ms,
             return day_open;
         }
         const int64_t open = session_period_open_ms(bar_ms, sym_tz, sym_session, cp);
-        if (cp != CalendarPeriod::MONTH || internal::night_session_weekdays(sym_session, sym_tz))
+        if (cp != CalendarPeriod::MONTH)
             return open;
         // A bar on a day the list's reading steps over proves the day trades:
         // the month opened by then.
@@ -2202,8 +2184,6 @@ int64_t timeframe_time_close(int64_t bar_ms,
 int64_t session_trading_day_open_ms(int64_t bar_ms,
                              const std::string& session,
                              const std::string& tz) {
-    if (internal::night_session_weekdays(session, tz))
-        return session_period_open_ms(bar_ms, tz, session, CalendarPeriod::DAY);
     // Use UTC midnight for all-day sessions; warn when the session metadata is missing.
     if (is_allday_session(session)) {
         if (session.empty()) {

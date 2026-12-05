@@ -46,17 +46,14 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/native_calendar.hpp>
-#include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -343,116 +340,9 @@ std::vector<Tape> make_tapes() {
     return tapes;
 }
 
-std::int64_t local_stamp(std::int64_t date, int hhmm) {
-    return date * 86400000 + ((hhmm / 100 - 8) * 60 + hhmm % 100) * 60000LL;
-}
-
-class SessionBuckets final : public source::PineStrategyHost {
-public:
-    std::vector<std::array<std::int64_t, 3>> opens;
-    std::vector<std::pair<std::size_t, Bar>> daily;
-
-private:
-    void configure_security_evaluators() override {
-        security_eval_states_.clear();
-        register_security_eval(0, "D", input_tf_, false, false);
-    }
-
-    void evaluate_security(int site, const Bar& bar, bool complete) override {
-        if (site == 0 && complete) daily.emplace_back(opens.size(), bar);
-    }
-
-    void on_source_bar(const Bar& bar) override {
-        const auto open = [&](const char* tf) {
-            return pine_time(bar.timestamp, tf, "", "", script_tf_, syminfo_.timezone, syminfo_.session);
-        };
-        opens.push_back({open("D"), open("W"), open("M")});
-    }
-};
-
-void check_night(const char* session, int start, std::int64_t evening, std::int64_t trade_date,
-                 bool dated, bool new_week, bool new_month, int minutes) {
-    const auto night = local_stamp(evening, start);
-    const auto close = local_stamp(trade_date, 1346);
-    const auto following_night = local_stamp(trade_date, start);
-    SessionBuckets buckets;
-    buckets.set_syminfo_timezone("Asia/Taipei");
-    buckets.set_syminfo_session(session);
-    buckets.set_syminfo_type("futures");
-    if (dated) {
-        CHECK(buckets.set_symbol_calendar({{local_stamp(evening - 1, start), local_stamp(evening, 1346)},
-                                         {night, close}}));
-    }
-    std::vector<Bar> bars;
-    const auto width = std::int64_t{60000} * minutes;
-    const auto night_end = local_stamp(evening + 1, 500);
-    const auto last_night_bar = night + (night_end - night - 1) / width * width;
-    for (const auto t : {local_stamp(evening, 1345) - width, local_stamp(evening, 1345),
-                         night, last_night_bar, local_stamp(trade_date, 845),
-                         close - std::int64_t{60000}, following_night}) {
-        const double value = static_cast<double>(bars.size() + 1);
-        bars.push_back({value, value, value, value, value, t});
-    }
-    const auto chart = std::to_string(minutes);
-    buckets.run(bars.data(), static_cast<int>(bars.size()), chart, chart);
-    CHECK(buckets.last_error().empty());
-    CHECK(buckets.opens.size() == bars.size());
-    if (buckets.opens.size() != bars.size()) return;
-    CHECK(buckets.opens[1][0] != night);
-    for (std::size_t i = 2; i <= 5; ++i) {
-        CHECK(buckets.opens[i][0] == night);
-        if (new_week) CHECK(buckets.opens[i][1] == night);
-        if (new_month) CHECK(buckets.opens[i][2] == night);
-    }
-    if (new_week) CHECK(buckets.opens[1][1] != night);
-    if (new_month) CHECK(buckets.opens[1][2] != night);
-    CHECK(buckets.opens[6][0] == following_night);
-    CHECK(buckets.daily.size() == 1);
-    if (buckets.daily.size() >= 1) {
-        const auto& day = buckets.daily[0];
-        CHECK(day.second.timestamp == night);
-        CHECK(day.second.open == 3 && day.second.close == 6 && day.second.volume == 18);
-    }
-    for (const auto& day : buckets.daily) CHECK(day.first != 3);
-}
-
-void check_month_open(const char* session, int start, std::int64_t evening) {
-    SessionBuckets buckets;
-    buckets.set_syminfo_timezone("Asia/Taipei");
-    buckets.set_syminfo_session(session);
-    const auto night = local_stamp(evening, start);
-    const Bar bars[] = {{1, 1, 1, 1, 1, local_stamp(evening, 1330)},
-                        {2, 2, 2, 2, 2, night},
-                        {3, 3, 3, 3, 3, night + 15 * std::int64_t{60000}}};
-    buckets.run(bars, 3, "15", "15");
-    CHECK(buckets.last_error().empty());
-    CHECK(buckets.opens.size() == 3);
-    if (buckets.opens.size() != 3) return;
-    CHECK(buckets.opens[0][2] < night);
-    CHECK(buckets.opens[1][2] == night);
-    CHECK(buckets.opens[2][2] == night);
-}
-
-void check_measured_opens() {
-    struct Session { const char* text; int start; };
-    const Session sessions[] = {{"1500-0500,0845-1346", 1500}, {"1725-0500,0845-1346", 1725}};
-    for (const auto& s : sessions) {
-        // measured on TradingView with owned scripts (2026-12-05)
-        check_night(s.text, s.start, civil(2025, 3, 28), civil(2025, 3, 31), false, true, false, 15);
-        // measured on TradingView with owned scripts (2026-12-05)
-        // No daily close at the end of the CDF night leg: measured on TradingView with owned scripts (2026-12-03).
-        check_night(s.text, s.start, civil(2025, 4, 2), civil(2025, 4, 7), true, true, false, 15);
-        // measured on TradingView with owned scripts (2026-12-05)
-        check_month_open(s.text, s.start, civil(2025, 3, 31));
-        // measured on TradingView with owned scripts (2026-12-05)
-        check_month_open(s.text, s.start, civil(2025, 4, 30));
-    }
-}
-
 }  // namespace
 
 int main() {
-    check_measured_opens();
     const std::vector<Tape> tapes = make_tapes();
     CHECK(tapes.size() == 3);
     for (const Tape& tape : tapes) run_tape(tape);

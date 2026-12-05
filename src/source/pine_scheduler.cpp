@@ -31,7 +31,6 @@ void PineStrategyHost::init_security_eval_states_for_run(
         pine.slice_open_label = 0;
         pine.last_published_label = 0;
         pine.native_gap_chart_open.reset();
-        pine.final_chart_slot.reset();
         pine.historical_projections.clear();
         pine.historical_projection_cursor = 0;
         pine.historical_projection_dispatched = false;
@@ -115,11 +114,11 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
 #endif
             return input_bars[child].timestamp;
         };
-        // Only a child admitted to the requested history can start a projection.
         int projection_begin = 0;
-        for (; projection_begin < n_input; ++projection_begin) {
-            const auto first_input = child_instant_ms(projection_begin);
-            if (!security_input_precedes_range_start(state, first_input)) break;
+        while (projection_begin < n_input
+               && security_input_precedes_range_start(
+                   state, child_instant_ms(projection_begin))) {
+            ++projection_begin;
         }
         if (projection_begin >= n_input) continue;
         historical_security_lookahead_projection_active_ = true;

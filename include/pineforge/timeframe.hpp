@@ -1,12 +1,10 @@
 #pragma once
 #include <string>
-#include <utility>
 #include <cstdint>
 #include <limits>
 #include <vector>
 #include <memory>
 #include <optional>
-#include <utility>
 #include "bar.hpp"
 #include <pineforge/detail/feed_projection.hpp>
 #include <pineforge/owned_storage.hpp>
@@ -334,18 +332,6 @@ bool build_native_day_partition(NativeDayPartition& out,
                                 const Bar* input_bars, int n_input,
                                 std::size_t projection_cache_bytes, const std::string& scratch_directory = {});
 
-namespace internal {
-bool is_dated_session_partition(const NativeDayPartition& partition) noexcept;
-// Weekdays of a recorded night session (bit 1 Sunday through bit 7 Saturday).
-// Zero for other sessions. When requested, return its night open in local minutes too.
-int night_session_weekdays(const std::string& session, const std::string& tz, int* open_minute = nullptr);
-// Each dated session supplies its own first instant and exclusive close.
-void build_dated_session_partition(NativeDayPartition& out, const std::string& tz,
-                                   const std::string& session,
-                                   const std::vector<std::pair<int64_t, int64_t>>& days,
-                                   std::size_t cache_bytes, const std::string& directory);
-}
-
 /// Index of the native period holding `ms` under `p`: -1 before the first
 /// stamp and at / after the last stamp's nominal session-day close.
 int native_day_partition_index(const NativeDayPartition& p, int64_t ms);
@@ -455,11 +441,6 @@ public:
     AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms,
                        int64_t calling_close_ms, const std::string& input_tf,
                        const std::string& target_tf);
-    // nullopt uses the ordinary clock. False keeps the current bucket open;
-    // true closes it once. A boundary still delivers an unfinished previous bucket.
-    AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms,
-                       int64_t calling_close_ms, const std::string& input_tf,
-                       const std::string& target_tf, std::optional<bool> close_here);
 
     bool supports_fixed_completion() const;
     void observe_fixed(FixedPeriodClock&, const Bar&) const;
@@ -474,9 +455,6 @@ public:
     std::optional<AggregatedBar> next_fixed_completion(
         FixedPeriodClock&, int64_t horizon_ms,
         int64_t input_ms = 0, int64_t next_input_ms = 0) const;
-    std::optional<AggregatedBar> next_fixed_completion(
-        FixedPeriodClock&, int64_t horizon_ms, int64_t input_ms, int64_t next_input_ms,
-        std::optional<bool> close_early) const;
 
     /// Current in-progress bar.
     Bar current() const;
@@ -726,7 +704,6 @@ private:
     bool current_emitted_complete_ = false;
 
     void reset_current(const Bar& bar);
-    AggregatedBar feed_with_completion(const Bar&, int64_t, int64_t, std::optional<bool>);
     void merge_into_current(const Bar& bar);
     // Index of the native period holding `ms` (-1 before the first stamp).
     int native_index(int64_t ms) const;
@@ -747,8 +724,6 @@ bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
 /// bucket it drops or keeps is the bucket the aggregator builds, also on a clock-change date.
 int64_t aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                  const std::string& session);
-std::pair<int64_t, int64_t> aggregate_bucket_bounds_ms(int64_t ms, int64_t bucket_sec,
-    const std::string& tz, const std::string& session);
 } // namespace internal
 
 } // namespace pineforge

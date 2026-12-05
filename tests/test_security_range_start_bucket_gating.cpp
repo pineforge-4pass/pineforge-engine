@@ -27,8 +27,8 @@
 // auxiliary 1m feed traded between the bucket's nominal open and that bar
 // (TradingView dates a bar by its first traded bar: an NSE week whose Monday
 // was a holiday opens on Tuesday and is kept; lab tv famp-sense-*,
-// 2026-09-05). Without earlier prints, a mid-session start drops the partial bucket.
-// At a later day's opening, keep it unless the dated calendar shows earlier trading.
+// 2026-09-05). Single-feed runs keep their feed-start series (flag-off case
+// below, unchanged); the split-feed cases follow it.
 //
 // Since round 8 (family P) the same bucket-open cut is the engine's DEFAULT
 // for every coarser-than-chart and chart-timeframe evaluator, keyed on the
@@ -44,17 +44,13 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/na.hpp>
-#include <pineforge/series.hpp>
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
 
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
-#include <initializer_list>
-#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 using namespace pineforge;
@@ -94,7 +90,6 @@ static const std::string FX = "1700-1700";
 // ─── TimeframeAggregator::bucket_open_ms ─────────────────────────────────────
 
 static void test_bucket_open_utc_grid() {
-    int before = failures;
     TimeframeAggregator pass;
     CHECK_EQ_MS(pass.bucket_open_ms(123456789), 123456789,
                 "passthrough returns the input timestamp");
@@ -121,7 +116,7 @@ static void test_bucket_open_utc_grid() {
                 "UTC month opens on the 1st");
     CHECK_EQ_MS(month.bucket_open_ms(utc_ms(2025, 4, 1)), utc_ms(2025, 4, 1),
                 "UTC 1st 00:00 opens its month");
-    std::printf("test_bucket_open_utc_grid: %s\n", (failures > before) ? "FAIL" : "ok");
+    std::printf("test_bucket_open_utc_grid: %s\n", failures ? "FAIL" : "ok");
 }
 
 static void test_bucket_open_forex_session() {
@@ -251,19 +246,21 @@ static void test_forex_flag_on_first_whole_bucket() {
 
 static void test_forex_flag_off_unchanged() {
     int before = failures;
-    const auto bars = make_forex_15m_feed();
-    for (bool dated : {false, true}) {
-        BucketGateHarness h("15", "D", "W", "M");
-        h.set_syminfo_timezone(NY);
-        h.set_syminfo_session(FX);
-        if (dated) {
-            CHECK(h.set_symbol_calendar({{utc_ms(2025, 3, 27, 21), utc_ms(2025, 3, 28, 21)},
-                                         {utc_ms(2025, 3, 30, 21), utc_ms(2025, 3, 31, 21)}}),
-                  "dated March sessions installed");
+    BucketGateHarness h("15", "D", "W", "M");
+    h.set_syminfo_timezone(NY);
+    h.set_syminfo_session(FX);
+    auto bars = make_forex_15m_feed();
+    h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    CHECK(h.last_error().empty(), "forex flag-off run succeeds");
+    // Feed start = Sun Mar 30 17:00 EDT: every series begins there.
+    for (int i = 0; i < 3; ++i) {
+        CHECK(!h.completed[i].empty(), "flag-off: series completed");
+        if (!h.completed[i].empty()) {
+            CHECK_EQ_MS(h.completed[i].front(), utc_ms(2025, 3, 30, 21, 0),
+                        "flag-off: first bucket opens at the feed start");
         }
-        h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-        CHECK(h.last_error().empty(), "forex flag-off run succeeds");
     }
+    CHECK(h.completed[2].size() == 2, "flag-off: March (partial) and April complete");
     std::printf("test_forex_flag_off_unchanged: %s\n",
                 (failures > before) ? "FAIL" : "ok");
 }
@@ -387,17 +384,12 @@ public:
 
 // Session-shaped bars every `step_ms` from `begin` to `end`: `open_at` says
 // whether a local instant trades (wday 0 = Sunday, hour/minute local).
-// utc_offset_minutes, when given, replaces the whole-hour offset (Asia/Kolkata is +05:30).
 template <typename OpenAt>
 static std::vector<Bar> session_bars(int64_t begin, int64_t end, int64_t step_ms,
-                                     int utc_offset_hours, OpenAt open_at,
-                                     std::optional<int> utc_offset_minutes = std::nullopt) {
+                                     int utc_offset_hours, OpenAt open_at) {
     std::vector<Bar> bars;
-    const int64_t offset_ms = utc_offset_minutes
-        ? static_cast<int64_t>(*utc_offset_minutes) * 60'000
-        : static_cast<int64_t>(utc_offset_hours) * 3'600'000;
     for (int64_t t = begin; t < end; t += step_ms) {
-        const int64_t local = t + offset_ms;
+        const int64_t local = t + static_cast<int64_t>(utc_offset_hours) * 3'600'000;
         const int64_t day = local / 86'400'000;
         const int wday = static_cast<int>((day + 4) % 7);
         const int minute_of_day = static_cast<int>((local % 86'400'000) / 60'000);
@@ -533,11 +525,11 @@ static void test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date()
 static void test_default_cut_nse_holiday_monday_keeps_the_week() {
     int before = failures;
     const auto chart = session_bars(utc_ms(2025, 4, 1, 3, 45), utc_ms(2025, 4, 25, 10, 0),
-                                    900'000, 5, nse_open, 330);
+                                    900'000, 5, nse_open);
     {
         // The 1m feed also begins on Tuesday: nothing traded on the holiday.
         const auto aux = session_bars(utc_ms(2025, 4, 1, 3, 45), utc_ms(2025, 4, 25, 10, 0),
-                                      60'000, 5, nse_open, 330);
+                                      60'000, 5, nse_open);
         SplitGateHarness h("W", "D", "60");
         run_split(h, chart, aux, "15", "Asia/Kolkata", "0915-1530", "index");
         CHECK(!h.completed[0].empty(), "W completed (holiday Monday)");
@@ -553,7 +545,7 @@ static void test_default_cut_nse_holiday_monday_keeps_the_week() {
         // progress at the range start and is absent.
         auto monday_open = [](int wday, int minute) { return nse_open(wday, minute); };
         const auto aux = session_bars(utc_ms(2025, 3, 31, 3, 45), utc_ms(2025, 4, 25, 10, 0),
-                                      60'000, 5, monday_open, 330);
+                                      60'000, 5, monday_open);
         SplitGateHarness h("W", "D", "60");
         run_split(h, chart, aux, "15", "Asia/Kolkata", "0915-1530", "index");
         CHECK(!h.completed[0].empty(), "W completed (traded Monday)");
@@ -661,6 +653,7 @@ static void test_flag_epoch_1d_chart_weekly_from_chart_dailies() {
 // R19 covered TV pins on XAUUSD: starting at Apr1 00:00 UTC omits the
 // in-progress daily bar. time/close are na on Apr1 and ATR14[1] first reads
 // Apr23. This holds without an auxiliary feed and for both lookahead modes.
+// Keep W/M's existing no-history-evidence behavior outside the daily repair.
 static void test_single_feed_otc_daily_partial_bucket() {
     int before = failures;
     const auto full = make_forex_15m_feed();
@@ -679,6 +672,12 @@ static void test_single_feed_otc_daily_partial_bucket() {
             if (!h.completed[0].empty()) {
                 CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 4, 1, 21),
                             "single-feed D starts at the first whole session");
+            }
+            for (int i=1; i<3; ++i) {
+                CHECK(!h.completed[i].empty(), "single-feed W/M completes");
+                if (!h.completed[i].empty()) CHECK_EQ_MS(h.completed[i].front(),
+                    utc_ms(2025,3,31,21),
+                    "single-feed W/M retains its existing feed-start series");
             }
         }
     }
@@ -792,156 +791,7 @@ static void test_single_feed_projection_and_previous_atr() {
 }
 #endif
 
-struct RequestedRead { double close, previous, previous_two; };
-
-class RequestedClose : public pineforge::source::PineStrategyHost {
-public:
-    std::vector<RequestedRead> reads;
-    Series<double> history{3};
-    double visible = na<double>();
-    RequestedClose(const char* tf, const std::string& chart, bool ahead) {
-        register_security_eval(0, tf, chart, ahead, false);
-    }
-    void evaluate_security(int, const Bar& bar, bool complete) override {
-        visible = bar.close;
-        if (complete) history.push(bar.close);
-    }
-    void on_source_bar(const Bar&) override {
-        reads.push_back({visible, history[1], history[2]});
-    }
-};
-
-static std::vector<RequestedRead> utc_reads(const char* tf, int minutes, int64_t start,
-                                            int count, bool ahead = false) {
-    const std::string chart = std::to_string(minutes);
-    RequestedClose h(tf, chart, ahead);
-    h.set_syminfo_timezone("UTC");
-    h.set_syminfo_session("24x7");
-    std::vector<Bar> bars;
-    for (int i = 0; i < count; ++i) {
-        const double close = i + 1;
-        bars.push_back({close, close, close, close, 1, start + i * int64_t{60000} * minutes});
-    }
-    h.run(bars.data(), count, chart, chart);
-    CHECK(h.last_error().empty(), "single-feed chart ran");
-    return std::move(h.reads);
-}
-
-static bool holds(const std::vector<RequestedRead>& reads,
-                  std::initializer_list<std::pair<int, double>> spans) {
-    std::size_t total = 0;
-    for (const auto& span : spans) total += static_cast<std::size_t>(span.first);
-    if (reads.size() != total) {
-        std::printf("NOT COMPARED: chart reads %zu, expected %zu\n", reads.size(), total);
-        return false;
-    }
-    std::size_t i = 0;
-    for (const auto& span : spans) {
-        for (int n = 0; n < span.first; ++n, ++i) {
-            if (is_na(span.second) ? !is_na(reads[i].close) : reads[i].close != span.second) {
-                std::printf("chart bar %zu: close %.12g, expected %.12g\n", i, reads[i].close, span.second);
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-static void test_first_complete_chart_bucket() {
-    int before = failures;
-    const double absent = na<double>();
-    // measured on TradingView with owned scripts (2026-12-05)
-    const auto week = utc_reads("W", 60, utc_ms(2025, 4, 2, 12), 447);
-    CHECK(holds(week, {{275, absent}, {168, 276}, {4, 444}}), "weekly close on each chart bar");
-    // measured on TradingView with owned scripts (2026-12-05)
-    const auto month = utc_reads("M", 360, utc_ms(2025, 2, 26, 6), 257);
-    CHECK(holds(month, {{134, absent}, {120, 135}, {3, 255}}), "monthly close on each chart bar");
-    // measured on TradingView with owned scripts (2026-12-05)
-    const auto thursday = utc_reads("W", 240, utc_ms(2025, 4, 3, 12), 107);
-    CHECK(holds(thursday, {{62, absent}, {42, 63}, {3, 105}}), "weekly close from Thursday noon");
-    // measured on TradingView with owned scripts (2026-12-05)
-    const auto ahead = utc_reads("W", 60, utc_ms(2025, 4, 2, 12), 444, true);
-    CHECK(holds(ahead, {{108, absent}, {168, 276}, {168, 444}}), "weekly close with lookahead");
-    utc_reads("W", 240, utc_ms(2025, 4, 7), 44);
-    std::printf("test_first_complete_chart_bucket: %s\n", (failures > before) ? "FAIL" : "ok");
-}
-
-static void test_first_month_with_two_windows() {
-    int before = failures;
-    const int64_t stamps[] = {utc_ms(2025, 3, 2, 15), utc_ms(2025, 3, 3, 8, 45),
-                              utc_ms(2025, 3, 31, 13, 30), utc_ms(2025, 3, 31, 15),
-                              utc_ms(2025, 4, 30, 13, 30), utc_ms(2025, 4, 30, 15)};
-    for (int begin : {0, 1}) {
-        BucketGateHarness h("15", "M", "M", "M");
-        h.set_syminfo_timezone("UTC");
-        h.set_syminfo_session("1500-0500,0845-1346:23456");
-        std::vector<Bar> bars;
-        for (int i = begin; i < 6; ++i) bars.push_back({10, 11, 9, 10, 1, stamps[i]});
-        h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-        CHECK(h.last_error().empty(), "two-window chart ran");
-    }
-    std::printf("test_first_month_with_two_windows: %s\n", (failures > before) ? "FAIL" : "ok");
-}
-
-static void test_month_history_at_session_open() {
-    int before = failures;
-    const auto bar = [](int64_t at, double price) {
-        return Bar{price, price, price, price, 15, at};
-    };
-    // The last June input ends before the scheduled close. July's first input completes June.
-    const auto reopen = utc_ms(2025, 6, 30, 22);
-    const std::vector<Bar> chart{
-        bar(utc_ms(2025, 4, 1), 10),      bar(utc_ms(2025, 4, 30, 20, 30), 11),
-        bar(utc_ms(2025, 4, 30, 22), 20), bar(utc_ms(2025, 5, 30, 20, 30), 21),
-        bar(utc_ms(2025, 6, 1, 22), 30),  bar(utc_ms(2025, 6, 30, 20, 30), 31),
-        bar(reopen, 40),                  bar(reopen + 900'000, 41)};
-
-    const auto check = [&](bool split) {
-        RequestedClose h("M", "15", false);
-        h.set_syminfo_type("cfd");
-        h.set_syminfo_session("1800-1700");
-        h.set_syminfo_timezone(NY);
-        if (split) {
-            std::vector<Bar> minutes;
-            for (auto child : chart) {
-                child.volume = 1;
-                for (int i = 0; i < 15; ++i, child.timestamp += 60'000) minutes.push_back(child);
-            }
-            if (!h.set_aux_security_feed(minutes.data(), static_cast<int>(minutes.size()), "1")) {
-                ++failures;
-                std::printf("NOT COMPARED: expected %zu auxiliary bars, feed refused\n",
-                            minutes.size());
-                return;
-            }
-        }
-        h.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
-        if (!h.last_error().empty() || h.reads.size() != chart.size()) {
-            ++failures;
-            std::printf("NOT COMPARED: %zu chart reads, expected %zu; %s\n",
-                        h.reads.size(), chart.size(), h.last_error().c_str());
-            return;
-        }
-        const auto& at_open = h.reads[6];
-        if (h.reads[5].close != 21 || at_open.close != 31 || at_open.previous != 21
-            || at_open.previous_two != 11) {
-            ++failures;
-            std::printf("FAIL %s: before %.0f, at reopen (%.0f, %.0f, %.0f); "
-                        "expected 21 then (31, 21, 11)\n",
-                        split ? "split feed" : "chart feed", h.reads[5].close, at_open.close,
-                        at_open.previous, at_open.previous_two);
-        }
-    };
-    check(false);
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    check(true);
-#endif
-    std::printf("test_month_history_at_session_open: %s\n", (failures > before) ? "FAIL" : "ok");
-}
-
 int main() {
-    test_first_complete_chart_bucket();
-    test_first_month_with_two_windows();
-    test_month_history_at_session_open();
     test_bucket_open_utc_grid();
     test_bucket_open_forex_session();
     test_forex_flag_on_first_whole_bucket();

@@ -181,13 +181,10 @@ void run_source_order_chain(bool source_long) {
 
     const std::string held = source_long ? "Long" : "Short";
     const std::string opposite = source_long ? "Short" : "Long";
-    // #1228: engine-internal queue order; not observable on TradingView
-    const std::vector<std::string> expected_ids = source_long
-        ? std::vector<std::string>{held, opposite, "__close__" + held}
-        : std::vector<std::string>{opposite, "__close__" + held, held};
-    const std::vector<OrderType> expected_types = source_long
-        ? std::vector<OrderType>{OrderType::MARKET, OrderType::MARKET, OrderType::EXIT}
-        : std::vector<OrderType>{OrderType::MARKET, OrderType::EXIT, OrderType::MARKET};
+    const std::vector<std::string> expected_ids = {
+        opposite, held, "__close__" + held};
+    const std::vector<OrderType> expected_types = {
+        OrderType::MARKET, OrderType::MARKET, OrderType::EXIT};
     CHECK(probe.queued_ids() == expected_ids);
     CHECK(probe.queued_types() == expected_types);
     if (!source_long) {

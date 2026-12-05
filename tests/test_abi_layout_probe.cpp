@@ -92,10 +92,7 @@ static_assert(sizeof(Host) == 110048, "PineStrategyHost size changed; measure an
 // expectation corrected: 12 -> 13, because NativeRunSpec gained
 // exact_waypoint_execution (#1223) under the engine layout.
 // expectation corrected: 13 -> 14, because the extreme window changes the layout of ta::Highest and ta::Lowest.
-// expectation corrected: 13 -> 14 on the session calendar branch, because PineStrategyHost gained
-// security_needs_chart_start_ and the security cursor and evaluation state gained first_whole_open
-// and final_chart_slot (#1283, #1285) under the engine layout; no pinned size or offset moved.
-// expectation corrected: 14 -> 15, because the merge carries both layout changes above.
+// expectation corrected: 14 -> 15, because NativeCoordinate gained distribution_point (#1262) under the engine layout.
 // expectation corrected: 14 -> 15, because BacktestEngine gains the virtual set_aux_security_finer_feed (#1339).
 // expectation corrected: 15 -> 16, because the merge carries both 15 raises: the virtual
 // set_aux_security_finer_feed (#1339) and NativeCoordinate::distribution_point (#1262).
@@ -182,8 +179,7 @@ int main() {
         const Snap snap{};
         // expectation corrected: sizeof 2040 -> 2048 and projection_opposite_market_predecessor 529 -> 531, because
         // #1223's history-tick state adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
-        // expectation corrected: sizeof 2048 -> 2056, because #1231 adds stop_before_reentry.
-        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2056);
+        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2048);
         pins_hold &= pin("PlacementSnapshot::projection_after_close", member_offset(snap, &Snap::projection_after_close), 524);
         pins_hold &= pin("PlacementSnapshot::pooc_old_exit_cancel_flip", member_offset(snap, &Snap::pooc_old_exit_cancel_flip), 525);
         pins_hold &= pin("PlacementSnapshot::close_first_entry", member_offset(snap, &Snap::close_first_entry), 526);

@@ -3,7 +3,6 @@
 #include <pineforge/source/pine_adapter.hpp>
 
 #include <array>
-#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -43,17 +42,15 @@ constexpr std::uint64_t history_placement_schema = 5;
 //      pending_bound_exit, and coplaced_stop_over_pyramiding right after
 //      projection_opposite_market_predecessor;
 //   4. history_flag or schema 5: placement_evaluation, history_cancel_close,
-//      history_whole_lot_close;
-//   5. reentry_stop_flag: stop_before_reentry.
-// A flagged record sets at least one of the three later bits and no unknown
+//      history_whole_lot_close.
+// A flagged record sets at least one of the two later bits and no unknown
 // bit, and every field it announces holds a set value, so a record has
 // exactly one byte form.
 constexpr std::uint64_t flagged_placement_schema = 6;
 constexpr std::uint64_t history_flag = 1;        // the history suffix
 constexpr std::uint64_t coplaced_stop_flag = 2;  // coplaced_stop_over_pyramiding
 constexpr std::uint64_t closing_loss_flag = 4;   // closing_loss_reentry
-constexpr std::uint64_t reentry_stop_flag = 8;   // stop_before_reentry
-constexpr std::uint64_t later_flags = coplaced_stop_flag | closing_loss_flag | reentry_stop_flag;
+constexpr std::uint64_t later_flags = coplaced_stop_flag | closing_loss_flag;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -659,16 +656,6 @@ template<class Archive, class T> void history_placement_fields(Archive& a, T& v)
     }
 }
 
-template<class T> bool has_reentry_stop(const T&) noexcept { return false; }
-bool has_reentry_stop(const PlacementSnapshot& v) noexcept {
-    return std::isfinite(v.stop_before_reentry);
-}
-template<class Archive, class T> void reentry_stop_field(Archive& a, T& v) {
-    if constexpr (std::is_same_v<std::remove_const_t<T>, PlacementSnapshot>) {
-        a(v.stop_before_reentry);
-        if (!std::isfinite(v.stop_before_reentry)) a.invalid();
-    }
-}
 template<class T> bool has_closing_loss_reentry(const T&) noexcept { return false; }
 bool has_closing_loss_reentry(const PlacementSnapshot& v) noexcept {
     return v.closing_loss_reentry;
@@ -677,8 +664,7 @@ bool has_closing_loss_reentry(const PlacementSnapshot& v) noexcept {
 template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
     return (has_history_placement(v) ? history_flag : 0)
         | (has_coplaced_stop(v) ? coplaced_stop_flag : 0)
-        | (has_closing_loss_reentry(v) ? closing_loss_flag : 0)
-        | (has_reentry_stop(v) ? reentry_stop_flag : 0);
+        | (has_closing_loss_reentry(v) ? closing_loss_flag : 0);
 }
 
 template<class... T> class PayloadSource final : public ScratchByteSource {
@@ -703,7 +689,6 @@ private:
         std::apply([&](const auto&... value) {
             const std::uint64_t flags = (std::uint64_t{0} | ... | optional_field_flags(value));
             const bool history = (flags & history_flag) != 0;
-            const bool reentry = (flags & reentry_stop_flag) != 0;
             output.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
             output.has_closing_loss_field = (flags & closing_loss_flag) != 0;
             // Schema 4 and 5 records keep their earlier bytes; only a later
@@ -712,7 +697,6 @@ private:
             else output(history ? history_placement_schema : payload_schema);
             output(value...);
             if (history) (history_placement_fields(output, value), ...);
-            if (reentry) (reentry_stop_field(output, value), ...);
         }, values_);
     }
     std::tuple<const T&...> values_;
@@ -746,12 +730,10 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
         input.invalid();
     }
     const bool history = (flags & history_flag) != 0;
-    const bool reentry = (flags & reentry_stop_flag) != 0;
     input.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
     input.has_closing_loss_field = (flags & closing_loss_flag) != 0;
     input(values...);
     if (history) (history_placement_fields(input, values), ...);
-    if (reentry) (reentry_stop_field(input, values), ...);
     if (input.remaining()) input.invalid();
 }
 

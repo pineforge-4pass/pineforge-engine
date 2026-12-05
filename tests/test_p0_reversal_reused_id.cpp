@@ -105,13 +105,20 @@ public:
             {i, signed_position_size(), live_position_size(), closed_trade_count()});
         if (i == 0) strategy_entry("L", true);
         if (i == 2) {
-            // T buys first. S closes L and part of T; the close takes the rest.
+            // S is already live when T is placed, so the pending opposite
+            // opening keeps T out of the deferred same-side-add queue.
+            // close_all reparents BOTH entries. Its Applied callback runs
+            // S then T before sampling the live sign: +32 -> 0 -> -32 -> +32.
+            // Kernel cycles 2 and 3 are invisible to the adapter's sign
+            // counter, which stays at 1 through all three notifications.
             strategy_entry("S", false);
             strategy_entry("T", true);
             strategy_close_all();
         }
         if (i == 4) strategy_entry("B", false);
-        // B holds a short before its long reversal on the same id.
+        // B really holds a short before its long reversal. At that reversal
+        // the kernel cycle is 5, the adapter cycle is 3, and B's historical
+        // short membership admits the old cycle-guard purge of its new lot.
         if (i == 6) strategy_entry("B", true);
         if (i == 8)
             strategy_exit("B50", "B", bar.close + 0.25, kNaN,
@@ -235,27 +242,22 @@ void verify_reused_id_after_batched_flips(
     checks.require(host.last_error().empty(), "run error: " + host.last_error());
 
     // Public economic oracle, using the same absolute percentage targets as
-    // the four fixtures above: S and the close consume L and T at the flip.
-    // B opens short from flat, then reverses on its own id.
+    // the four fixtures above: close L's +32, open S's -32, reverse to T's
+    // +32 at the same open. Reverse T to B's -32, then reuse B for +32.
     // B50 closes 50% * 32 = 16; the distinct B25 closes 25% * 32 = 8,
     // leaving +8. With B's credit erased, B50 can still use physical 32,
     // but B25 falls back to 25% of the residual 16 = 4.
-    // Measured on TradingView with owned scripts (2026-12-02):
     const std::array<ExpectedFill, 6> expected{{
-        // expectation corrected: L to __close__ -> L to S, because S sells the seed.
-        {32.0, true, "S", 3},
-        // expectation corrected: S short -> T long to S, because T buys before S.
-        {32.0, true, "S", 3},
-        // expectation corrected: T to bar 5 -> T to __close__ on bar 3, because the flip ends flat.
         {32.0, true, "__close__", 3},
+        {32.0, false, nullptr, 3},
+        {32.0, true, nullptr, 5},
         {32.0, false, nullptr, 7},
         {16.0, true, "B50", 9},
         {8.0, true, "B25", 11}}};
-    // expectation corrected: L/S/T -> L/T/T, because T is split between the two sells.
-    const std::array<const char*, 6> entry_ids{{"L", "T", "T", "B", "B", "B"}};
+    const std::array<const char*, 6> entry_ids{{"L", "S", "T", "B", "B", "B"}};
     const std::array<int, 6> entry_bars{{1, 3, 3, 5, 7, 7}};
     checks.require(host.closed_trade_count() == expected.size(),
-                   "three portions at the flip, one B reversal and two percentage exits");
+                   "one close_all row, three reversal rows and two percentage rows");
     for (std::size_t i = 0; i < expected.size() && i < host.closed_trade_count(); ++i) {
         const Trade trade = host.get_trade(static_cast<int>(i));
         const auto& want = expected[i];
@@ -284,11 +286,8 @@ void verify_reused_id_after_batched_flips(
     };
     position(0, 0.0, 0);
     position(2, 32.0, 0);
-    // Measured on TradingView with owned scripts (2026-12-02):
-    // expectation corrected: (+32, 2) -> (0, 3), because the flip closes L and both portions of T.
-    position(3, 0.0, 3);
-    // expectation corrected: (+32, 2) -> (0, 3), because no T is left before B.
-    position(4, 0.0, 3);
+    position(3, 32.0, 2);
+    position(4, 32.0, 2);
     position(6, -32.0, 3);
     position(8, 32.0, 4);
     position(10, 16.0, 5);

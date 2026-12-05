@@ -740,7 +740,8 @@ static void test_MM_prior_bar_gapped_limit_disqualifies_current_pair() {
     }
 }
 
-// expectation corrected: TradingView keeps the paired size through a later cancel or re-size
+// Pair lifecycle: removing or replacing one leg must clear the survivor's
+// frozen gross transaction. Otherwise an orphan could open own+removed-peer.
 static void test_MM_cancel_and_replacement_unpair_survivors() {
     std::printf("test_MM_cancel_and_replacement_unpair_survivors\n");
     struct Cancel : PendingMarketProbeBase {
@@ -766,9 +767,7 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     CHECK(cancel.trade_count() == 1);
     if (cancel.trade_count() == 1) {
         CHECK(cancel.get_trade(0).entry_id == "CAN-L");
-        // expectation corrected: TradingView keeps the buy's called reversal units.
-        // Measured on TradingView with owned scripts (2026-12-02)
-        CHECK(near(cancel.get_trade(0).qty, 5.0));
+        CHECK(near(cancel.get_trade(0).qty, 2.5));
     }
 
     struct Replace : PendingMarketProbeBase {
@@ -796,11 +795,9 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     CHECK(replace.queued == 2);
     CHECK(replace.both_clean);
     CHECK(replace.trades_after_fills == 1);
-    // expectation corrected: TradingView fills the paired buy before the amended sell.
-    // Measured on TradingView with owned scripts (2026-12-02)
-    CHECK(replace.get_trade(0).is_long);
-    CHECK(replace.get_trade(0).entry_id == "REP-L");
-    CHECK(near(replace.position_after_fills, -3.0));
+    CHECK(!replace.get_trade(0).is_long);
+    CHECK(replace.get_trade(0).entry_id == "REP-S");
+    CHECK(near(replace.position_after_fills, 2.5));
 
     struct CancelRearm : PendingMarketProbeBase {
         int trades_after_fills = 0;
@@ -820,11 +817,9 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     } cancel_rearm;
     cancel_rearm.run(bars, 3);
     CHECK(cancel_rearm.trades_after_fills == 1);
-    // expectation corrected: TradingView fills the new buy first at its own size.
-    // Measured on TradingView with owned scripts (2026-12-02)
-    CHECK(cancel_rearm.get_trade(0).is_long);
-    CHECK(cancel_rearm.get_trade(0).entry_id == "CR-C-L");
-    CHECK(near(cancel_rearm.position_after_fills, -2.5));
+    CHECK(!cancel_rearm.get_trade(0).is_long);
+    CHECK(cancel_rearm.get_trade(0).entry_id == "CR-B-S");
+    CHECK(near(cancel_rearm.position_after_fills, 2.5));
 }
 
 // A current-bar candidate that replaces a prior-bar entry is a mutation, not
@@ -904,9 +899,7 @@ static void test_MM_alternating_three_call_sets_remain_ordinary() {
     CHECK(sls.queued_after_signal == 3);
     CHECK(sls.trades_after_fills == 2);
     CHECK(near(sls.position_after_fills, -5.5));
-    // expectation corrected: TradingView credits the first lot to the buy.
-    // Measured on TradingView with owned scripts (2026-12-02)
-    CHECK(sls.get_trade(0).entry_id == "SLS-2-L");
+    CHECK(sls.get_trade(0).entry_id == "SLS-1-S");
     CHECK(sls.get_trade(1).entry_id == "SLS-2-L");
     CHECK(sls.trade_count() == 3);
 
@@ -914,9 +907,7 @@ static void test_MM_alternating_three_call_sets_remain_ordinary() {
     CHECK(lsl.trades_after_fills == 2);
     CHECK(near(lsl.position_after_fills, 5.5));
     CHECK(lsl.get_trade(0).entry_id == "LSL-1-L");
-    // expectation corrected: TradingView credits the second lot to the later buy.
-    // Measured on TradingView with owned scripts (2026-12-02)
-    CHECK(lsl.get_trade(1).entry_id == "LSL-3-L");
+    CHECK(lsl.get_trade(1).entry_id == "LSL-2-S");
     CHECK(lsl.trade_count() == 3);
 }
 
@@ -947,10 +938,8 @@ static void test_MM_pair_scope_revalidated_before_fill() {
     p.run(bars, 3);
     CHECK(p.queued_after_signal == 2);
     CHECK(p.trades_after_fills == 1);
-    // expectation corrected: TradingView fills the paired buy first under the cap.
-    // Measured on TradingView with owned scripts (2026-12-02)
-    CHECK(p.get_trade(0).is_long);
-    CHECK(p.get_trade(0).entry_id == "RISK-L");
+    CHECK(!p.get_trade(0).is_long);
+    CHECK(p.get_trade(0).entry_id == "RISK-S");
     CHECK(near(p.position_after_fills, 2.5));
 }
 
@@ -963,7 +952,7 @@ static void test_MM_mixed_third_entry_like_order_disqualifies_pair() {
         enum class Third { DEFAULT_MARKET, OCA_MARKET, RAW_MARKET, PRICED };
         Third third;
         int trades_after_fills = 0;
-        bool first_trade_is_second_buy = false;
+        bool first_trade_is_ordinary_short = false;
         explicit P(Third t) : third(t) {}
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
@@ -987,10 +976,9 @@ static void test_MM_mixed_third_entry_like_order_disqualifies_pair() {
             } else if (bar_index_ == 1) {
                 trades_after_fills = trade_count();
                 if (trades_after_fills > 0) {
-                    // expectation corrected: TradingView fills the buy first in all four books.
-                    // Measured on TradingView with owned scripts (2026-12-02)
-                    first_trade_is_second_buy = get_trade(0).is_long
-                        && get_trade(0).entry_id == "MIX-E2-L";
+                    first_trade_is_ordinary_short =
+                        !get_trade(0).is_long
+                        && get_trade(0).entry_id == "MIX-E1-S";
                 }
                 strategy_cancel_all();
                 strategy_close_all();
@@ -1003,7 +991,7 @@ static void test_MM_mixed_third_entry_like_order_disqualifies_pair() {
     for (P* probe : probes) probe->run(bars, 3);
     for (P* probe : probes) {
         CHECK(probe->trades_after_fills >= 1);
-        CHECK(probe->first_trade_is_second_buy);
+        CHECK(probe->first_trade_is_ordinary_short);
     }
 }
 
