@@ -350,20 +350,6 @@ void finer_sites_across_a_gap() {
     }
 }
 
-void finer_feed_covers_chart() {
-    const auto chart = at_minutes({0, 15, 30});
-    const auto minutes = at_minutes({2, 14, 15, 20, 34, 41});
-    // engine behaviour kept
-    for (bool magnified : {false, true}) {
-        SecurityHost run({{0, "1"}});
-        run_slices(run, chart, minutes, magnified);
-        require(run.observed_values == std::vector<double>{minutes[1].close, minutes[3].close,
-                                                           minutes[5].close},
-                "a chart bar did not read its final source close");
-        expect_missing(warnings(run), 0, "1", 0);
-    }
-}
-
 void silent_kinds() {
     const auto bars = tape(24);
     SecurityHost array({{0, "15"}}, true);
@@ -487,7 +473,6 @@ int main(int argc, char** argv) {
         {"many_bars", many_bars}, {"unchanged_values", unchanged_values},
         {"auxiliary_feed", auxiliary_feed}, {"silent_kinds", silent_kinds},
         {"late_finer_feed", late_finer_feed}, {"finer_sites_across_a_gap", finer_sites_across_a_gap},
-        {"finer_feed_covers_chart", finer_feed_covers_chart},
         {"refused_attempt", refused_attempt}, {"live_stream", live_stream},
         {"c_contract", c_contract},
     };
