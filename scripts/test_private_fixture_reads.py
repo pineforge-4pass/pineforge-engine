@@ -831,6 +831,21 @@ class KernelPythonSweepControls(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn('kernel python rows reading an absent private file: 0', result.stdout)
 
+    def test_pytest_basetemp_is_an_argument(self):
+        fragment = self.included_registration()
+        reader = self.cmake.parent / 'read_bars.py'
+        reader.write_text('print("no private reads")\n')
+        for option in ('--basetemp pytest-tmp.py', '--basetemp=pytest-tmp.py'):
+            with self.subTest(option=option):
+                fragment.write_text(
+                    'add_test(NAME test_pytest_basetemp COMMAND ${Python3_EXECUTABLE} '
+                    '-B -m pytest ${PROJECT_SOURCE_DIR}/tests/read_bars.py '
+                    + option + ')\n')
+                result = self.run_sweep()
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn('kernel python rows reading an absent private file: 0',
+                              result.stdout)
+
     def test_unparseable_python_row_exits_2(self):
         fragment = self.included_registration()
         missing = f'{REMOVED_EXAMPLE}/bars.csv'

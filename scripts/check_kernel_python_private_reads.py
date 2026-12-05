@@ -283,6 +283,12 @@ def python_programs(cmake_path, line, name, args, unknown=None):
                     if word in ('-p', '-k', '-m'):
                         if next(operands, None) is None:
                             raise SweepError(f'{where} has no argument for pytest {word}')
+                    elif word == '--basetemp':
+                        if next(operands, None) is None:
+                            raise SweepError(f'{where} has no argument for pytest {word}')
+                    elif word.startswith('--basetemp='):
+                        if not word.partition('=')[2]:
+                            raise SweepError(f'{where} has no argument for pytest --basetemp')
                     elif word.partition('::')[0].endswith('.py'):
                         programs.append(path_for(word.partition('::')[0]))
                     elif not re.fullmatch(r'-(?:[qvs]+|r[A-Za-z]+)', word):
