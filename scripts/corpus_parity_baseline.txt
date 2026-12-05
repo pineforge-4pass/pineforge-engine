@@ -3,7 +3,7 @@
 #   ./scripts/check_corpus_parity.sh && \
 #     python3 scripts/corpus_trades_identity.py --update
 # and carry the evidence in the commit that moves it.
-# corpus 91a2d6904522e6a15863aa091de00d2a9afbd89a
+# corpus cc649503950c8c5508058ec3314723c722185b21
 
 f2aac88a87718a6350dd37216fb95e9b17b0976ce7858d984e80ae58be4ec34f  validation/analyzer-anvil-percent-costs-01/engine_trades.csv
 3b43627e8bd0208dbd5eaef8d9005b531d9ff76615e43940fe0aaba16b67eae7  validation/analyzer-cashflow-cash-costs-01/engine_trades.csv
