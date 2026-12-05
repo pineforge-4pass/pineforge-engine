@@ -282,8 +282,9 @@ inline bool present_window(History& history, double source, std::uint64_t count,
 
 // ta.stoch(source, high, low, length) with a series length:
 // 100 * (source - lowest(low, length)) / (highest(high, length) - lowest(low, length)),
-// the multiplication first, na when either extreme or the source is na and
-// na on a zero range, as ta::Stoch answers.
+// the multiplication first, as ta::Stoch answers: a missing source with both
+// bounds present holds the preceding result (na during warm-up); otherwise a
+// missing extreme or source, or a zero range, gives na.
 class SeriesStoch {
 public:
     SeriesStoch() : SeriesStoch(window_cache_capacity()) {}
@@ -305,15 +306,16 @@ private:
         (void)series_osc_detail::checked_length(length, "stoch", max_lookback_);
         const double hi = highest_.update_series(high, length, advance, true, "stoch").value;
         const double lo = lowest_.update_series(low, length, advance, false, "stoch").value;
-        if (is_na(hi) || is_na(lo) || is_na(source)) return na<double>();
-        const double range = hi - lo;
-        if (range == 0.0) return na<double>();
-        return 100.0 * (source - lo) / range;
+        result_.begin_bar(advance);
+        // An all-na bar's value is not measured; it keeps its na result.
+        const bool hold = is_na(source) && !is_na(high) && !is_na(low);
+        return result_.finish(hold, source, hi, lo);
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
     SeriesWindowExtreme highest_;
     SeriesWindowExtreme lowest_;
+    ta::StochResultHistory result_;
 };
 
 // ta.wpr(length) with a series length:
