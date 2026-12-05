@@ -56,6 +56,13 @@ std::string clock_name(std::int64_t ms) {
                                : std::to_string(ms / kSecondMs) + "s";
 }
 
+// A calendar timeframe's clock: its count and unit, as "1D", "1W" or "1M".
+std::string period_clock(const cal::Timeframe& tf) {
+    const char unit = tf.unit() == cal::TimeframeUnit::Day ? 'D'
+        : tf.unit() == cal::TimeframeUnit::Week ? 'W' : 'M';
+    return std::to_string(tf.count()) + unit;
+}
+
 }  // namespace
 
 std::string tradingview_intrabar_timeframe(std::string_view chart_tf) {
@@ -98,12 +105,21 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const auto source_ms = source ? fixed_ms(*source) : 0;
     const auto chart_ms = chart ? fixed_ms(*chart) : 0;
     const auto lower_ms = lower ? fixed_ms(*lower) : 0;
+    // A daily, weekly or monthly chart walked on its own bars without the
+    // magnifier has no fixed length: each input bar is one calendar interval.
+    const bool calendar_chart = !magnified && chart && source && source->is_calendar()
+        && source->unit() == chart->unit() && source->count() == chart->count();
     const bool quarters = chart_ms == 15 * kMinuteMs;
     const auto required_ms = magnified ? (quarters ? kMinuteMs : lower_ms) : chart_ms;
     prototype.required_input_clock = clock_name(required_ms);
     prototype.actual_input_clock = clock_name(source_ms);
     prototype.lower_clock = magnified ? clock_name(lower_ms) : "none";
-    if (!calendar || !chart || !source || source_ms <= 0 || (magnified && !lower)) {
+    if (calendar_chart) {
+        prototype.required_input_clock = period_clock(*chart);
+        prototype.actual_input_clock = period_clock(*source);
+    }
+    if (!calendar || !chart || !source || (source_ms <= 0 && !calendar_chart)
+        || (magnified && !lower)) {
         prototype.reason = "history tick input or calendar interval unavailable";
         return {prototype};
     }
@@ -156,12 +172,14 @@ std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* next = at(b->next_period_open_ms);
         row.available_from_ms = first->timestamp;
         const auto last = (next - 1)->timestamp;
-        row.available_to_ms = last + std::min(source_ms, end - last);
+        // A calendar input bar lasts to its interval's last traded close.
+        row.available_to_ms = calendar_chart ? end : last + std::min(source_ms, end - last);
         first = next;
         if (!magnified) {
             row.required_slots = row.actual_slots = 0;
             row.required_points = row.actual_points = 4;
             row.path_kind = "chart OHLC only";
+            // A calendar chart has source_ms == chart_ms == 0: one bar per interval, at its open.
             if (source_ms == chart_ms && (chart_first->timestamp != b->open_ms || next - chart_first != 1))
                 row.reason = "misaligned chart input";
             if (source_ms < chart_ms && chart_ms % source_ms == 0) {
