@@ -71,7 +71,7 @@ namespace ta {
 // cadence-9 30/30 entry sizes) and 2026-09-04 on BTCUSDT / XAUUSD 1D
 // (cadence 13, every source kind 13/13).
 // The slots are read through a cached extremum with an implied bar: a src
-// that strictly beats the cache takes it without reading the slots (aged or
+// that beats the cache (*Bars: or ties it within a run) takes it unread (aged or
 // not); otherwise an aged-out cache (by bars, not calls) rescans the slots
 // oldest first and re-caches (best, bar - k_best); otherwise the cache is
 // kept, leaving aliased stale slots unread — pinned 2026-09-04 on NYSE:F 1D
@@ -122,7 +122,7 @@ ExtremeRing::ExtremeRing(int length, WindowCacheCapacity cache)
     : length_(length),
       values_(length > 0 ? static_cast<std::size_t>(length) + 1 : 0, 0.0, cache) {}
 
-ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max) {
+ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max, bool newest_tie) {
     Result out{na<double>(), 0};
     if (length_ <= 0) return out;
 
@@ -146,12 +146,12 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
     values_.write(cur, src);
     has_written_ = true;
 
-    // The cached extremum {cval_, cbar_} is maintained on every call, warmup
-    // included (r5g8: bar 13 answers bar 4's 9.00 cached while still na).
-    // A recompute() on the bar the cache was last touched restores the
-    // pre-bar cache first, so every tick of one bar re-applies from the same
-    // starting point (magnifier compute -> recompute).
+    // The cache {cval_, cbar_} is kept on every call, warmup included (r5g8:
+    // bar 13 answers bar 4's 9.00 cached while still na). A recompute() on the
+    // bar last touched restores the pre-bar cache, so every tick of one bar
+    // re-applies from the same start (magnifier compute -> recompute).
     if (bar != cache_seen_bar_) {
+        if (bar != cache_seen_bar_ + 1) run_first_bar_ = bar;  // a gap: new run
         cache_seen_bar_ = bar;
         saved_cached_ = cached_;
         saved_cval_ = cval_;
@@ -162,9 +162,9 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
         cbar_ = saved_cbar_;
     }
     const auto rescan = [&]() {
-        // Oldest slot first with a strict comparison: ties resolve to the
-        // oldest member, exactly as the deque scan did (only the *Bars
-        // offsets can tell).
+        // Oldest slot first: ties keep the oldest member, as the deque scan
+        // did. With newest_tie (the *Bars offsets) a newer equal value takes
+        // the place only if the holder's bar is inside the current run too.
         double best = na<double>();
         int best_k = 0;
         for (int k = length_ - 1; k >= 0; --k) {
@@ -198,7 +198,8 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
                 best_k = k;
                 continue;
             }
-            if (is_na(best) || (want_max ? v > best : v < best)) {
+            if (is_na(best) || (want_max ? v > best : v < best)
+                || (newest_tie && v == best && bar - best_k >= run_first_bar_)) {
                 best = v;
                 best_k = k;
             }
@@ -219,19 +220,18 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
         cached_ = true;
         cval_ = src;
         cbar_ = bar;
-    } else if (is_na(cval_) || (want_max ? src > cval_ : src < cval_)) {
-        // A strictly new extremum takes the cache without reading the slots,
-        // aged-out cache or not (ETH bar 4990). Ties never displace it. A
-        // poisoned (na) cache is taken by any valid src -- the restart: bar
-        // 18 of the sma(close, 14) site answers 2998, its own src, although
-        // the never-written slot one behind it would read 0 in a rescan.
+    } else if (is_na(cval_) || (want_max ? src > cval_ : src < cval_)
+               || (newest_tie && src == cval_ && cbar_ >= run_first_bar_)) {
+        // A better src (or, with newest_tie, an equal one when the cached bar is
+        // inside the run) takes the cache with no slot read, aged out or not
+        // (ETH bar 4990). A poisoned (na) cache takes any valid src: bar 18 of
+        // the sma(close, 14) site answers 2998, its own src, not the 0 behind.
         cval_ = src;
         cbar_ = bar;
     } else if (bar - cbar_ >= static_cast<long long>(length_)) {
-        // The cached extremum has aged out of the window (by bars, not
-        // calls): rescan the slots, aliasing and poison included.
-        // There is no else: a cache younger than `length` bars that src did
-        // not beat is left exactly as it stands.
+        // The cached extremum has aged out of the window (by bars, not calls):
+        // rescan the slots, aliasing and poison included. No else: a younger
+        // cache that src did not take is left exactly as it stands.
         rescan();
     }
     // na until the context has seen `length` bars (TV: bar_index < length - 1;
@@ -508,7 +508,7 @@ HighestBars::HighestBars(int length, ExtremeWindow window) : core_(length, windo
 double HighestBars::compute(double src) {
     if (auto* calls = core_.calls()) return calls->compute(src);
     auto& ring_ = core_.bars();
-    const ExtremeRing::Result r = ring_.update(src, /*advance=*/true, /*want_max=*/true);
+    const auto r = ring_.update(src, /*advance=*/true, /*want_max=*/true, /*newest_tie=*/true);
     if (is_na(src) || is_na(r.value)) return na<double>();
     return -static_cast<double>(r.bars_back);
 }
@@ -516,7 +516,7 @@ double HighestBars::compute(double src) {
 double HighestBars::recompute(double src) {
     if (auto* calls = core_.calls()) return calls->recompute(src);
     auto& ring_ = core_.bars();
-    const ExtremeRing::Result r = ring_.update(src, /*advance=*/false, /*want_max=*/true);
+    const auto r = ring_.update(src, /*advance=*/false, /*want_max=*/true, /*newest_tie=*/true);
     if (is_na(src) || is_na(r.value)) return na<double>();
     return -static_cast<double>(r.bars_back);
 }
@@ -528,7 +528,7 @@ LowestBars::LowestBars(int length, ExtremeWindow window) : core_(length, window)
 double LowestBars::compute(double src) {
     if (auto* calls = core_.calls()) return calls->compute(src);
     auto& ring_ = core_.bars();
-    const ExtremeRing::Result r = ring_.update(src, /*advance=*/true, /*want_max=*/false);
+    const auto r = ring_.update(src, /*advance=*/true, /*want_max=*/false, /*newest_tie=*/true);
     if (is_na(src) || is_na(r.value)) return na<double>();
     return -static_cast<double>(r.bars_back);
 }
@@ -536,7 +536,7 @@ double LowestBars::compute(double src) {
 double LowestBars::recompute(double src) {
     if (auto* calls = core_.calls()) return calls->recompute(src);
     auto& ring_ = core_.bars();
-    const ExtremeRing::Result r = ring_.update(src, /*advance=*/false, /*want_max=*/false);
+    const auto r = ring_.update(src, /*advance=*/false, /*want_max=*/false, /*newest_tie=*/true);
     if (is_na(src) || is_na(r.value)) return na<double>();
     return -static_cast<double>(r.bars_back);
 }

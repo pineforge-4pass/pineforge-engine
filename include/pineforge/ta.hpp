@@ -211,8 +211,8 @@ bool& ema_na_warmup_flag();
 // The ring is read through a cached extremum with an implied bar. Each call
 // site keeps ``{value, bar}``: the first call caches ``(src, b)``; a call on
 // bar ``b`` with ``b - bar < length`` only compares ``src`` against the cache
-// (strict — ties never displace the cached member); the new-extremum test
-// comes FIRST, so a bar whose ``src`` beats the cache takes it without
+// (strict; a *Bars tie takes it inside a consecutive run); the new-extremum
+// test comes FIRST, so a bar whose ``src`` beats the cache takes it without
 // reading the slots even when the cache has aged out; otherwise, once the
 // cached extremum has aged out (``b - bar >= length`` — by bars, not calls)
 // the slots are rescanned, oldest first, and the cache becomes
@@ -293,8 +293,9 @@ public:
     // and the rule: their only oracle (finding 331, a stochRSI whose RSI is
     // na for its warmup only) is a leading-na series, on which the poison
     // answers exactly what "live over the non-na members" did.
-    // Ties resolve to the OLDEST member (strict comparison, oldest slot first).
-    Result update(double src, bool advance, bool want_max);
+    // Ties: with newest_tie (*Bars) the newest wins only inside a run of calls
+    // on consecutive bars; calls that skip bars keep the oldest-first order.
+    Result update(double src, bool advance, bool want_max, bool newest_tie = false);
     WindowCacheStats cache_stats() const { return values_.cache_stats(); }
     std::optional<int> unused_bar_length() const noexcept {
         if (has_written_) return std::nullopt;
@@ -312,6 +313,7 @@ private:
     bool cached_ = false;
     double cval_ = 0.0;
     long long cbar_ = 0;
+    long long run_first_bar_ = 0;  // first bar of the run of consecutive-bar calls
     // The cache as it stood BEFORE the current bar's first tick, so a
     // recompute() (same bar, advance=false) restores it and re-applies.
     long long cache_seen_bar_ = -1;

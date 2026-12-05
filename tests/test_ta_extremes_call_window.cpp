@@ -918,25 +918,28 @@ struct EveryBarRow {
 
 // Length 4. The two arrays have the same present inputs but distinct window
 // rules: CallWindow skips bar 4 and chooses the newest equal value, while the
-// BarRing writes the na and keeps the oldest equal value.
+// BarRing writes the na. Ties go newest in both.
+// Newest-equal on consecutive calls: measured on TradingView with owned scripts (2026-12-02).
 static const EveryBarRow kEveryBarRow = {
     4,
     {5, 9, 9, 2, NAN, 3, 1, 1, 1, 1},
     {NAN, NAN, NAN, 9, 9, 9, 9, 3, 3, 1},
     {NAN, NAN, NAN, -1, -2, -3, -4, -2, -3, 0},
     {NAN, NAN, NAN, 9, NAN, 3, 3, 3, 3, 1},
-    {NAN, NAN, NAN, -2, NAN, 0, -1, -2, -3, -3},
+    {NAN, NAN, NAN, -1, NAN, 0, -1, -2, -3, 0},
 };
 
 // Variant: length 3 and the na input on bar 5. CallWindow ties go newest;
 // BarRing continues to use the positional poison rule.
+// Ties go newest in both.
+// Newest-equal on consecutive calls: measured on TradingView with owned scripts (2026-12-02).
 static const EveryBarRow kEveryBarVariant = {
     3,
     {4, 7, 7, 7, 6, NAN, 2, 2, 2, 2},
     {NAN, NAN, 7, 7, 7, 7, 7, 6, 2, 2},
     {NAN, NAN, 0, 0, -1, -2, -3, -3, 0, 0},
     {NAN, NAN, 7, 7, 7, NAN, 2, 2, 2, 2},
-    {NAN, NAN, -1, -2, -2, NAN, 0, -1, -2, -2},
+    {NAN, NAN, 0, 0, -1, NAN, 0, 0, 0, 0},
 };
 
 // One call per bar, origin 0. The mirror feeds the negated inputs to the
