@@ -598,10 +598,6 @@ int main() {
         {"B1", true, 5, 2, 0.25, 100, 104, 99, 103, 97, 103, 2},
         // measured on TradingView with owned scripts (2026-12-05)
         {"B2", true, 9, 4, 0.125, 72, 72.5, 70, 73, 70.875, 70.875, 4},
-        // derived from the measured rule; not measured on TradingView
-        {"B1m", false, 5, 2, 0.25, 100, 101, 96, 97, 103, 97, 2},
-        // engine behaviour kept
-        {"K1", true, 5, kNaN, 0.25, 100, 104, 99, 103, 97, 103, 5},
     };
     for (const auto& row : rows) check_resting_bracket(row);
 

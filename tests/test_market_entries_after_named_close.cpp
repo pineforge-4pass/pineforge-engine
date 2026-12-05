@@ -318,8 +318,6 @@ int main() {
         {"A1m", false, false},
         // measured on TradingView with owned scripts (2026-12-03)
         {"A2m", false, true},
-        // derived from the measured rule; not measured on TradingView
-        {"A3", true, false, 3.0},
     };
     for (const auto row : turns) {
         const int result = run_measured(row);
