@@ -1702,6 +1702,30 @@ bool TradeLedger::exit_id_matches(int index, std::string_view rhs) const {
     }
     return state_->string_equals<&State::Record::exit_id>(static_cast<size_type>(index), rhs);
 }
+std::optional<bool> TradeLedger::exit_id_suffix_matches(
+        int index, std::string_view prefix, std::string_view rhs) const {
+    if (index < 0 || static_cast<size_type>(index) >= state_->end) return std::nullopt;
+    const auto global = static_cast<size_type>(index);
+    state_->check(global);
+    const auto* entry = state_->cached(global);
+    const auto text = entry ? entry->record.exit_id : state_->uncached_descriptor(global).exit_id;
+    if (text.length <= prefix.size()) return std::nullopt;
+
+    if (entry && entry->strings_valid()) {
+        const auto offset = static_cast<size_type>(entry->record.entry_id.length
+            + entry->record.entry_comment.length + entry->record.exit_comment.length);
+        const std::string_view raw(entry->strings.data() + offset,
+                                   static_cast<size_type>(text.length));
+        if (raw.compare(0, prefix.size(), prefix) != 0) return std::nullopt;
+        return raw.substr(prefix.size()) == rhs;
+    }
+
+    state_->validate_string(text);
+    if (!state_->string_equals_chunks({text.offset, prefix.size()}, prefix))
+        return std::nullopt;
+    return state_->string_equals_chunks(
+        {text.offset + prefix.size(), text.length - prefix.size()}, rhs);
+}
 bool TradeLedger::entry_comment_matches(int index, std::string_view rhs) const {
     if (index < 0 || static_cast<size_type>(index) >= state_->end) {
         state_->check_not_released();

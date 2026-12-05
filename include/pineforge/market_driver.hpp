@@ -87,6 +87,9 @@ struct NativeCoordinate {
     NativePriceProvenance provenance = NativePriceProvenance::Confirmed;
     NativePathPhase path_phase = NativePathPhase::None;
     NativeCompletionKind completion = NativeCompletionKind::Confirmed;
+    // Distribution sample: 1..4 name the last script waypoint reached (O through C),
+    // 5 means its place is unknown. Negate at a sub-bar open; zero means no sample.
+    std::int8_t distribution_point = 0;
 };
 
 /// One point the driver produced: its coordinate, the raw price before slippage or

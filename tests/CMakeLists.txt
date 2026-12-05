@@ -321,6 +321,7 @@ set(TEST_SOURCES
     test_oca_raw_pyramid_add
     test_strategy_pyramiding
     test_pyramiding_count_partial_drain
+    test_closed_trade_close_exit_text
     test_same_id_stop_replace
     test_exit_id_scoped_erase
     test_max_contracts_held

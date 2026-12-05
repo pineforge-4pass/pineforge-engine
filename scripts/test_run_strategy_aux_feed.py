@@ -18,19 +18,22 @@ from run_strategy import (
 )
 
 
-def _write_bars(path: Path, closes: list[float]) -> None:
+def _write_bars(path: Path, closes: list[float],
+                step_ms: int = 60_000) -> None:
     rows = ["timestamp,open,high,low,close,volume"]
     for index, close in enumerate(closes):
-        timestamp = 1_704_205_800_000 + index * 60_000
+        timestamp = 1_704_205_800_000 + index * step_ms
         rows.append(
             f"{timestamp},{close},{close + 1},{close - 1},{close},10")
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
 class _FakeLibrary:
-    def __init__(self, *, aux_result: int | None = 0) -> None:
+    def __init__(self, *, aux_result: int | None = 0,
+                 finer_result: int = 0) -> None:
         self.events = []
         self.aux_result = aux_result
+        self.finer_result = finer_result
 
     def strategy_create(self, _params):
         self.events.append(("create",))
@@ -43,6 +46,8 @@ class _FakeLibrary:
         ))
 
     def strategy_get_last_error(self, _state):
+        if self.finer_result != 0:
+            return b"rejected second auxiliary feed"
         return (b"rejected auxiliary feed"
                 if self.aux_result not in (None, 0) else b"")
 
@@ -61,12 +66,30 @@ class _FakeLibrary:
         ))
         return self.aux_result
 
+    def strategy_set_aux_security_finer_feed(self, _state, bars, count,
+                                             input_tf):
+        self.events.append((
+            "finer", count, input_tf.decode(),
+            [float(bars[index].close) for index in range(count)],
+        ))
+        return self.finer_result
+
 
 class _FeatureAbsentLibrary(_FakeLibrary):
     strategy_set_aux_security_feed = None
 
     def __getattribute__(self, name):
         if name == "strategy_set_aux_security_feed":
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+
+class _FinerFeatureAbsentLibrary(_FakeLibrary):
+    """A library built before the second auxiliary feed existed."""
+    strategy_set_aux_security_finer_feed = None
+
+    def __getattribute__(self, name):
+        if name == "strategy_set_aux_security_finer_feed":
             raise AttributeError(name)
         return super().__getattribute__(name)
 
@@ -239,6 +262,193 @@ class AuxSecurityRunnerTests(unittest.TestCase):
             _strategy(fake).run(chart)
             self.assertEqual(fake.events,
                              [("create",), ("run", 1, [100.0])])
+
+
+_FIRST_PAIR = {
+    "aux_security_ohlcv_csv": "aux.csv",
+    "aux_security_input_tf": "1",
+}
+_SECOND_PAIR = {
+    "aux_security_finer_ohlcv_csv": "finer.csv",
+    "aux_security_finer_input_tf": "5S",
+}
+
+
+class SecondAuxSecurityRunnerTests(unittest.TestCase):
+    """The keys of the second, finer auxiliary feed (#1339): a one-minute
+    first feed and a five-second second feed of the same symbol."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.chart = self.root / "chart.csv"
+        self.aux = self.root / "aux.csv"
+        self.finer = self.root / "finer.csv"
+        _write_bars(self.chart, [100.0, 200.0])
+        _write_bars(self.aux, [10.0, 11.0, 12.0])
+        _write_bars(self.finer, [1.0, 2.0], step_ms=5_000)
+
+    def _both(self) -> dict:
+        return dict(aux_security_ohlcv_csv=self.aux,
+                    aux_security_input_tf="1",
+                    aux_security_finer_ohlcv_csv=self.finer,
+                    aux_security_finer_input_tf="5S")
+
+    def test_second_pair_resolves_beside_the_first(self) -> None:
+        _, kwargs = inputs_run_kwargs(
+            {**_FIRST_PAIR, **_SECOND_PAIR}, self.root, self.chart)
+        self.assertEqual(kwargs["aux_security_finer_ohlcv_csv"],
+                         self.finer.resolve())
+        self.assertEqual(kwargs["aux_security_finer_input_tf"], "5S")
+        self.assertEqual(
+            len(kwargs["aux_security_finer_source_file_sha256"]), 64)
+        self.assertEqual(kwargs["aux_security_ohlcv_csv"], self.aux.resolve())
+        self.assertEqual(kwargs["aux_security_input_tf"], "1")
+
+        _, first_only = inputs_run_kwargs(
+            dict(_FIRST_PAIR), self.root, self.chart)
+        self.assertEqual(
+            [key for key in first_only
+             if key.startswith("aux_security_finer_")], [])
+
+    def test_second_pair_is_set_together_and_only_beside_the_first(self) -> None:
+        for name in _SECOND_PAIR:
+            half = {name: _SECOND_PAIR[name]}
+            with self.subTest(only=name):
+                with self.assertRaisesRegex(
+                        ValueError,
+                        "aux_security_finer_input_tf must be set together"):
+                    inputs_run_kwargs(
+                        {**_FIRST_PAIR, **half}, self.root, self.chart)
+        with self.assertRaisesRegex(ValueError,
+                                    "needs aux_security_ohlcv_csv"):
+            inputs_run_kwargs(dict(_SECOND_PAIR), self.root, self.chart)
+        with self.assertRaisesRegex(
+                FileNotFoundError,
+                "second auxiliary request.security OHLCV export not found"):
+            inputs_run_kwargs({
+                **_FIRST_PAIR,
+                "aux_security_finer_ohlcv_csv": "missing.csv",
+                "aux_security_finer_input_tf": "5S",
+            }, self.root, self.chart)
+
+        with self.assertRaisesRegex(
+                ValueError,
+                "aux_security_finer_input_tf must be set together"):
+            _strategy(_FakeLibrary()).run(
+                self.chart, aux_security_ohlcv_csv=self.aux,
+                aux_security_input_tf="1",
+                aux_security_finer_ohlcv_csv=self.finer)
+        with self.assertRaisesRegex(ValueError,
+                                    "needs aux_security_ohlcv_csv"):
+            _strategy(_FakeLibrary()).run(
+                self.chart, aux_security_finer_ohlcv_csv=self.finer,
+                aux_security_finer_input_tf="5S")
+
+    def test_runner_installs_second_feed_after_the_first_and_reports_it(self) -> None:
+        fake = _FakeLibrary()
+
+        report = _strategy(fake).run(
+            self.chart, input_tf="1D", script_tf="1D", **self._both())
+
+        self.assertEqual(fake.events[1],
+                         ("aux", 3, "1", [10.0, 11.0, 12.0]))
+        self.assertEqual(fake.events[2], ("finer", 2, "5S", [1.0, 2.0]))
+        self.assertEqual(fake.events[3], ("run", 2, [100.0, 200.0]))
+        self.assertEqual(report["aux_security_finer_input_tf"], "5S")
+        self.assertEqual(report["aux_security_finer_ohlcv_csv"],
+                         str(self.finer.resolve()))
+        self.assertEqual(
+            len(report["aux_security_finer_source_file_sha256"]), 64)
+        self.assertEqual(
+            len(report["aux_security_finer_source_feed_sha256"]), 64)
+        self.assertEqual(report["aux_security_input_tf"], "1")
+        self.assertEqual(report["aux_security_ohlcv_csv"],
+                         str(self.aux.resolve()))
+        self.assertNotEqual(
+            report["aux_security_finer_source_file_sha256"],
+            report["aux_security_source_file_sha256"])
+
+    def test_second_feed_needs_its_runtime_symbol_only_when_requested(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "lacks second auxiliary"):
+            _strategy(_FinerFeatureAbsentLibrary()).run(
+                self.chart, **self._both())
+
+        legacy = _FinerFeatureAbsentLibrary()
+        report = _strategy(legacy).run(
+            self.chart, input_tf="1D", script_tf="1D",
+            aux_security_ohlcv_csv=self.aux, aux_security_input_tf="1")
+        self.assertEqual([event[0] for event in legacy.events],
+                         ["create", "aux", "run"])
+        self.assertEqual(
+            [key for key in report if key.startswith("aux_security_finer_")],
+            [])
+
+    def test_engine_refusal_of_the_second_feed_is_reported(self) -> None:
+        fake = _FakeLibrary(finer_result=-1)
+        with self.assertRaisesRegex(
+                RuntimeError,
+                "engine rejected second auxiliary request.security feed: "
+                "rejected second auxiliary feed"):
+            _strategy(fake).run(self.chart, **self._both())
+        self.assertEqual([event[0] for event in fake.events],
+                         ["create", "aux", "finer"])
+
+    def test_second_feed_enters_runtime_provenance_and_fingerprint(self) -> None:
+        _write_bars(self.root / "finer-b.csv", [1.0, 3.0], step_ms=5_000)
+
+        def provenance(**second) -> dict:
+            _, kwargs = inputs_run_kwargs(
+                {**_FIRST_PAIR, **second}, self.root, self.chart)
+            return build_runtime_provenance(kwargs, None)
+
+        without = provenance()
+        self.assertNotIn("aux_security_finer_feed", without)
+        with_second = provenance(**_SECOND_PAIR)
+        entry = with_second["aux_security_finer_feed"]
+        self.assertEqual(entry["input_tf"], "5S")
+        self.assertEqual(entry["source_path"], str(self.finer.resolve()))
+        self.assertEqual(len(entry["source_file_sha256"]), 64)
+        self.assertEqual(with_second["aux_security_feed"],
+                         without["aux_security_feed"])
+        digests = {
+            build_fingerprint({"runtime": item})["digest"]
+            for item in (
+                without,
+                with_second,
+                provenance(aux_security_finer_ohlcv_csv="finer-b.csv",
+                           aux_security_finer_input_tf="5S"),
+                provenance(aux_security_finer_ohlcv_csv="finer.csv",
+                           aux_security_finer_input_tf="10S"),
+            )
+        }
+        self.assertEqual(len(digests), 4)
+
+    def test_second_file_replaced_after_hashing_is_refused(self) -> None:
+        real_hash = rs._sha256_file
+
+        def hash_then_replace(path):
+            digest = real_hash(path)
+            if Path(path).name == "finer.csv":
+                _write_bars(Path(path), [99.0], step_ms=5_000)
+            return digest
+
+        with mock.patch.object(
+                rs, "_sha256_file", side_effect=hash_then_replace):
+            _, resolved = inputs_run_kwargs(
+                {**_FIRST_PAIR, **_SECOND_PAIR}, self.root, self.chart)
+        with self.assertRaisesRegex(
+                RuntimeError,
+                "second auxiliary request.security OHLCV export changed "
+                "after metadata resolution"):
+            _strategy(_FakeLibrary()).run(self.chart, **resolved)
+
+    def test_second_pair_is_metadata_not_a_script_input(self) -> None:
+        params = {**_FIRST_PAIR, **_SECOND_PAIR, "length": 3}
+        self.assertEqual(
+            rs.corpus_input_values(params, declared_input_names=("length",)),
+            {"length": "3"})
 
 
 if __name__ == "__main__":

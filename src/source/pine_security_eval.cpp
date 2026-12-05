@@ -431,6 +431,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         pine.publish_gate_tf_seconds = 0;
         pine.calling_close_completes_partial = false;
         pine.no_loaded_bars = false;
+        pine.finer_feed_served = false;
         pine.calling_open_latches_first = false;
         pine.first_bucket_published = false;
         pine.request_selection_enabled = false;
@@ -473,7 +474,15 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             continue;
         }
 
-        if (!is_calendar_month && requested_seconds < input_seconds) {
+        // A plain site that the second auxiliary feed serves
+        // (pine_aux_finer_security.cpp) is not held to the run's input below.
+        bool finer_feed_serves = false;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        finer_feed_serves = !is_calendar_month && requested_seconds < input_seconds
+            && intrabar_bars_supplied
+            && route_site_to_aux_security_finer_feed(pine, requested_seconds);
+#endif
+        if (!is_calendar_month && requested_seconds < input_seconds && !finer_feed_serves) {
             // Finer than input — only valid for security_lower_tf with
             // an integer divisor ratio.
             if (!pine.lower_tf_array_requested) {
@@ -736,6 +745,27 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
             state.tf, security_first_chart_bar_ms_, security_range_start_ms_);
         return state.aggregator.bucket_open_ms(input_ts) < start;
     }
+    // A chart-only quote feed can start in the middle of an intraday
+    // request. The part before its first chart bar is unavailable. Use the
+    // trading open, since a bucket label can precede the session itself.
+    if ((state.feed_count == 0 || input_ts == security_first_chart_bar_ms_)
+        && security_first_chart_bar_ms_ > 0 && script_tf_seconds_ > 0 && input_tf_ == script_tf_
+        && (syminfo_.type == "forex" || syminfo_.type == "cfd")
+        && native_security_feeds_.empty() && !pine.lookahead_on
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        && !aux_security_feed_enabled()
+#endif
+        && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {
+        const int seconds = safe_tf_to_clock_seconds(state.tf);
+        if (seconds > script_tf_seconds_ && seconds < kSecPerDay) {
+            const auto open = internal::aggregate_bucket_open_ms(
+                input_ts, seconds, syminfo_.timezone, syminfo_.session);
+            if (open < security_first_chart_bar_ms_) {
+                return session_covered_instant_ms(open, syminfo_.timezone, syminfo_.session)
+                    < security_first_chart_bar_ms_;
+            }
+        }
+    }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // R19 OTC daily pins: a historical intraday chart beginning mid-session
     // has no partial first D bar in request.security, even when this run has
@@ -913,6 +943,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // No bar of the requested timeframe is loaded (no_loaded_bars): the
     // site is never evaluated, so it and its TA read na throughout.
     if (pine.no_loaded_bars) return;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    // A site the second auxiliary feed serves takes that feed's bars only.
+    if (pine.finer_feed_served && !aux_security_finer_feeding_) return;
+#endif
     // On the pump's runtime block when it has one (the per-pump state cache).
     internal::AmbientEmaSeedingScope _na_warmup_scope(
         NativeExecutionConsumer::bound(*this).pump_ambient(),

@@ -1,0 +1,183 @@
+// A placement record may carry any mix of its three optional fields: the
+// history suffix, the co-placed stop mark and the closing-loss re-entry mark.
+// Every mix must survive a scratch write and read, state its fields in one way
+// only, and leave a record without the two later fields on its earlier schema
+// word.
+// Engine guard only: a codec round-trip of the scratch record, with no TradingView side.
+#include <pineforge/source/pine_adapter.hpp>
+#include "../src/source/exit_scratch_versions_production.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+namespace pd = pineforge::detail;
+namespace sd = source::detail;
+using Status = pd::ScratchStatus;
+using Bytes = std::vector<std::byte>;
+
+struct NotCompared {};
+template<class A, class B>
+void same(const std::string& what, const A& actual, const B& expected) {
+    if (actual == expected) return;
+    std::cerr << "NOT COMPARED " << what << ": expected=" << expected << " actual=" << actual << '\n';
+    throw NotCompared{};
+}
+
+std::string status_name(Status s) {
+    switch (s) {
+    case Status::ok: return "ok";
+    case Status::corrupt: return "corrupt";
+    case Status::programming_error: return "programming_error";
+    case Status::not_found: return "not_found";
+    default: return "status " + std::to_string(static_cast<unsigned>(s));
+    }
+}
+
+struct Checks {
+    int compared = 0, failures = 0;
+    template<class A, class B>
+    void equal(const std::string& row, const A& actual, const B& expected) {
+        ++compared;
+        if (actual == expected) return;
+        std::cerr << "FAIL " << row << ": expected=" << expected << " actual=" << actual << '\n';
+        ++failures;
+    }
+};
+
+// The bit of each optional field in the record's flags word.
+constexpr unsigned history = 1, coplaced_stop = 2, closing_loss = 4;
+constexpr unsigned later_fields = coplaced_stop | closing_loss;
+
+std::string fields_name(unsigned fields) {
+    if (!fields) return "none";
+    std::string name;
+    const auto add = [&](unsigned bit, const char* text) {
+        if (!(fields & bit)) return;
+        if (!name.empty()) name += '+';
+        name += text;
+    };
+    add(history, "history");
+    add(coplaced_stop, "coplaced-stop");
+    add(closing_loss, "closing-loss");
+    return name;
+}
+
+source::PlacementSnapshot placement_with(unsigned fields) {
+    source::PlacementSnapshot p;
+    p.family = source::PineOrderFamily::Risk;
+    p.source_id = "exit-optional-fields";
+    p.requested_qty = 2.0;
+    p.pooc_old_exit_cancel_flip = true;
+    if (fields & history) {
+        p.sizing.placement_evaluation = 7;
+        p.history_cancel_close = true;
+        p.history_whole_lot_close = true;
+    }
+    if (fields & coplaced_stop) p.coplaced_stop_over_pyramiding = true;
+    if (fields & closing_loss) p.closing_loss_reentry = true;
+    return p;
+}
+
+std::uint64_t word_at(const Bytes& bytes, std::size_t index) {
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        value |= std::to_integer<std::uint64_t>(bytes.at(index * 8 + i)) << (8u * i);
+    return value;
+}
+
+struct Stored {
+    Bytes bytes;
+    std::optional<source::PlacementSnapshot> restored;
+};
+
+// One record in its own fresh store: its stored bytes and what a read restores.
+Stored store_and_restore(const std::string& row, const source::PlacementSnapshot& placement,
+                         Checks& check) {
+    Stored out;
+    Bytes arena(512 * 1024);
+    pd::FixedMemoryScratchBacking backing({arena.data(), arena.size()}, 512);
+    pd::CommandScratchStore store({2, 512, 1, 1, sd::exit_scratch_key_order(),
+                                   pd::ScratchOpenMode::create_empty}, &backing);
+    same(row + " open store", status_name(store.status()), "ok");
+    sd::ExitScratchVersionsProduction versions(store);
+    const sd::ExitScratchVersions& read = versions;
+
+    const pd::ScratchHandle handle = versions.placement(1, placement);
+    pd::ScratchRecordInfo info{};
+    same(row + " point at record", status_name(store.point(handle, info)), "ok");
+    out.bytes.resize(static_cast<std::size_t>(info.value_bytes));
+    same(row + " read record bytes", status_name(store.read(handle, pd::ScratchField::value, 0,
+         {out.bytes.data(), out.bytes.size()})), "ok");
+    same(row + " record holds two words", out.bytes.size() >= 2 * sizeof(std::uint64_t), true);
+    try {
+        out.restored.emplace(read.placement(handle));
+    } catch (const sd::ExitScratchError& e) {
+        check.equal(row + " restore status", status_name(e.status()), std::string("ok"));
+    }
+    return out;
+}
+
+void round_trip(unsigned fields, Checks& check) {
+    const std::string row = "fields=" + fields_name(fields);
+    const auto written = placement_with(fields);
+    const auto first = store_and_restore(row, written, check);
+
+    // Schema 4 and 5 keep their meaning; only a later field makes a flagged
+    // record, whose second word names every field it carries.
+    const std::uint64_t expected_schema = (fields & later_fields) ? 6 : (fields & history) ? 5 : 4;
+    check.equal(row + " schema word", word_at(first.bytes, 0), expected_schema);
+    if (fields & later_fields)
+        check.equal(row + " flags word", word_at(first.bytes, 1), static_cast<std::uint64_t>(fields));
+
+    if (!first.restored) return;
+    const auto& restored = *first.restored;
+    check.equal(row + " source id", restored.source_id, written.source_id);
+    check.equal(row + " requested qty", restored.requested_qty, written.requested_qty);
+    check.equal(row + " placement evaluation", restored.sizing.placement_evaluation,
+                written.sizing.placement_evaluation);
+    check.equal(row + " history cancel close", restored.history_cancel_close, written.history_cancel_close);
+    check.equal(row + " history whole lot close", restored.history_whole_lot_close,
+                written.history_whole_lot_close);
+    check.equal(row + " co-placed stop mark", restored.coplaced_stop_over_pyramiding,
+                written.coplaced_stop_over_pyramiding);
+    check.equal(row + " closing-loss re-entry mark", restored.closing_loss_reentry,
+                written.closing_loss_reentry);
+
+    // Writing the restored record again gives the same bytes.
+    const auto second = store_and_restore(row + " rewritten", restored, check);
+    check.equal(row + " rewritten record size", second.bytes.size(), first.bytes.size());
+    check.equal(row + " rewritten record bytes", second.bytes == first.bytes, true);
+}
+
+int run() {
+    Checks check;
+    // All eight mixes: none, each field alone, every pair, all three.
+    for (unsigned fields = 0; fields < 8; ++fields) round_trip(fields, check);
+    if (check.failures) {
+        std::cerr << "FAIL optional placement fields: " << check.failures << " of " << check.compared
+                  << " comparisons differ\n";
+        return 1;
+    }
+    same("comparisons made", check.compared > 0, true);
+    std::cout << "PASS optional placement fields: 8 field mixes written, read back and rewritten to the "
+                 "same bytes (" << check.compared << " comparisons)\n";
+    return 0;
+}
+} // namespace
+
+int main() {
+    try { return run(); }
+    catch (const NotCompared&) { return 1; }
+    catch (const std::exception& e) {
+        std::cerr << "NOT COMPARED optional placement fields fixture: expected=valid record actual="
+                  << e.what() << '\n';
+        return 1;
+    }
+}

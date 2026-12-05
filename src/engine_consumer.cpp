@@ -291,6 +291,13 @@ bool BacktestEngine::set_aux_security_feed(const Bar*, int, const std::string&) 
 }
 bool BacktestEngine::source_aux_security_feed_enabled() const { return false; }
 void BacktestEngine::source_aux_security_input_view(const Bar*&, int&) const {}
+// The second, finer feed (aux_finer_feed.hpp) belongs to a host that reads its
+// slices. The kernel base reads none, so it keeps none and answers false, as
+// it does for the first feed above.
+bool BacktestEngine::set_aux_security_finer_feed(const Bar*, int, const std::string&) {
+    guard_native_mutation("set_aux_security_finer_feed");
+    return false;
+}
 #endif
 
 // The same shape for the four request-data doors of a source host

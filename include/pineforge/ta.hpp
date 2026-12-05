@@ -566,14 +566,44 @@ public:
 
 // --- Stoch ---
 
+class StochResultHistory {
+    double current_ = na<double>();
+    double previous_ = na<double>();
+    long long bar_ = -1;
+    bool has_bar_ = false;
+
+public:
+    bool begin_bar(bool advance) {
+        const auto& ctx = bar_context();
+        const long long bar = ctx.installed ? ctx.bar_index : bar_ + (advance || !has_bar_);
+        if (has_bar_ && bar == bar_) return false;
+        previous_ = current_;
+        bar_ = bar;
+        has_bar_ = true;
+        return true;
+    }
+
+    double finish(bool hold, double source, double high, double low) {
+        if (hold) return current_ = previous_;
+        if (is_na(source) || is_na(high) || is_na(low)) return current_ = na<double>();
+        const double range = high - low;
+        if (range == 0.0) return current_ = na<double>();
+        // Multiply first to preserve the rounding of the stochastic formula.
+        return current_ = 100.0 * (source - low) / range;
+    }
+};
+
 class Stoch {
     Highest highest;
     Lowest lowest;
+    StochResultHistory result_;
+    double sample(double src, double high, double low, bool advance);
     friend std::optional<int> initial_extreme_length(const Stoch& value) noexcept {
         return initial_extreme_length(value.lowest) ? initial_extreme_length(value.highest) : std::nullopt;
     }
 
 public:
+    // The default stochastic window counts present highs and lows independently.
     explicit Stoch(int length);
     Stoch(int length, ExtremeWindow window) : highest(length, window), lowest(length, window) {}
     double compute(double src, double high, double low);

@@ -121,8 +121,10 @@ class ExportListTests(unittest.TestCase):
         # also exports strategy_set_syminfo_tick_table (#1189).
         # expectation corrected: 130 -> 131 and 110 -> 111, because the runtime
         # also exports strategy_closed_trade_entry_comment (#1207).
-        self.assertEqual(len(runtime), 131)
-        self.assertEqual(len(implemented_names), 111)
+        # expectation corrected: 131 -> 132 and 111 -> 112, because the runtime
+        # also exports strategy_set_aux_security_finer_feed (#1339).
+        self.assertEqual(len(runtime), 132)
+        self.assertEqual(len(implemented_names), 112)
         self.assertIn(
             ["strategy_stream_engine_layout_version", "pineforge.h", "yes"],
             runtime,
@@ -142,7 +144,9 @@ class ExportListTests(unittest.TestCase):
         self.assertIn(
             ["strategy_closed_trade_entry_comment", "pineforge.h", "yes"], runtime)
         yes_count = sum(row[2] == "yes" for row in runtime)
-        self.assertEqual(yes_count, 111)
+        # expectation corrected: 111 -> 112, because c_abi.cpp implements
+        # strategy_set_aux_security_finer_feed (#1339).
+        self.assertEqual(yes_count, 112)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):
