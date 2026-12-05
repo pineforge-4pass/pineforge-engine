@@ -1006,11 +1006,11 @@ SERVED_TAPE = [
 
 
 class ServedRangeCutTests(unittest.TestCase):
-    """main() writes every engine trade that entered inside the chart range
-    TradingView served (inputs.json ``tv_served_range_ms``, the record the
-    grader reads), so the grader can count one TradingView never had. Without
-    the record the cut stays at TV's entries: from the first entry less one
-    bar interval through the last entry."""
+    """main() writes engine trades from the chart range's start through the
+    bar before its requested end (inputs.json ``tv_served_range_ms``, the
+    record the grader reads), so the grader can count one TradingView never
+    had. Without the record the cut stays at TV's entries: from the first
+    entry less one bar interval through the last entry."""
 
     SERVED = {"tv_served_range_ms": {"from": SERVED_FROM, "to": TV_LAST_BAR}}
 
@@ -1048,6 +1048,22 @@ class ServedRangeCutTests(unittest.TestCase):
                                   "to 2026-05-01 00:00 UTC", printed)
                 else:
                     self.assertNotIn("served-range:", printed)
+
+    def test_engine_entry_at_served_end_is_not_written(self) -> None:
+        entries = [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]
+        trades = [
+            _trade(t, t + FIFTEEN_MIN, 2290.0, 2310.5, 0.1, open_at_end=False)
+            for t in entries
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(d, self.SERVED)
+            _run_main(d, feed, out, trades)
+            self.assertEqual(
+                [r["Date and time"] for r in _csv_trades(out)
+                 if r["Type"] == "Entry long"],
+                ["2026-04-30 23:45"],
+            )
 
     def test_a_malformed_served_range_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -168,17 +168,56 @@ class ServedRangePoolTests(unittest.TestCase):
         # The first served bar itself is eligible, half an hour before the first pair.
         self.assert_extra_counts(-30, first_served=-30)
 
-    def test_served_tail_stops_at_recorded_end(self):
+    def test_served_tail_stops_before_recorded_end(self):
         last = self.last_match
         span = served_range_ms(-30, last + 90)
-        # The one-hour endpoint already counts. Only the entry at W's end adds another;
-        # the entries one minute outside either end of W stay clipped.
+        # An entry inside W counts; entries outside either end stay clipped.
         engine = [*self.tv, trade(last + 60), trade(-31), trade(last + 91)]
-        for rows, extras in ((engine, 1), ([*engine, trade(last + 90)], 2)):
-            with self.subTest(extras=extras):
-                r = analyze(self.tv, rows, served_range_ms=span)
-                self.assertEqual((r.eng_count, r.eng_gate_count, r.count_abs_delta),
-                                 (2 + extras, 2 + extras, extras))
+        r = analyze(self.tv, engine, served_range_ms=span)
+        self.assertEqual((r.eng_count, r.eng_gate_count, r.count_abs_delta),
+                         (3, 3, 1))
+
+    def test_served_end_bar_drops_engine_entry(self):
+        to_minute = 24 * 60
+        bars = range(0, to_minute + 15, 15)
+        span = served_range_ms(0, to_minute)
+        r = analyze(
+            [trade(0), trade(12 * 60)],
+            [trade(0), trade(12 * 60), trade(to_minute)],
+            bars=bars,
+            served_range_ms=span,
+        )
+        self.assertEqual((r.tv_count, r.eng_count, r.eng_gate_count,
+                          r.count_abs_delta, r.count_ok),
+                         (2, 2, 2, 0, True))
+
+    def test_served_end_bar_drops_tradingview_entry(self):
+        to_minute = 24 * 60
+        bars = range(0, to_minute + 15, 15)
+        span = served_range_ms(0, to_minute)
+        r = analyze(
+            [trade(0), trade(12 * 60), trade(to_minute)],
+            [trade(0), trade(12 * 60)],
+            bars=bars,
+            served_range_ms=span,
+        )
+        self.assertEqual((r.tv_count, r.tv_gate_count, r.eng_count,
+                          r.count_abs_delta, r.count_ok),
+                         (2, 2, 2, 0, True))
+
+    def test_entry_before_served_end_stays_an_extra(self):
+        to_minute = 24 * 60
+        bars = range(0, to_minute + 15, 15)
+        span = served_range_ms(0, to_minute)
+        r = analyze(
+            [trade(0), trade(12 * 60)],
+            [trade(0), trade(12 * 60), trade(to_minute - 15)],
+            bars=bars,
+            served_range_ms=span,
+        )
+        self.assertEqual((r.eng_count, r.eng_gate_count, r.count_abs_delta,
+                          r.count_ok),
+                         (3, 3, 1, False))
 
     def assert_missing_counts(self, tv_minute, *, served):
         span = served_range_ms(*served)
