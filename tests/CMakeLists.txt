@@ -7957,6 +7957,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_same_execution_site COMMAND test_history_tick_adapter same_execution_site)
 endif()
 
+# pytest makes only the last part of a --basetemp path.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp")
+
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
 file(GLOB LANE_CMAKE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")
 list(SORT LANE_CMAKE)
