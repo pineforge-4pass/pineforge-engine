@@ -167,12 +167,20 @@ _VALIDATION_META_KEYS = frozenset({
     "input_tf",
     "chart_timezone",
 })
+# The pair of the second, finer auxiliary request.security feed (#1339). It
+# stays out of the exported set above, whose membership is historical: the
+# receipt-bound classifier below is the only one that drops these two keys.
+_SECOND_AUX_FEED_META_KEYS = frozenset({
+    "aux_security_finer_ohlcv_csv",
+    "aux_security_finer_input_tf",
+})
 
 
 def _is_corpus_metadata_key(key) -> bool:
     key = str(key)
     return (key.startswith("tv_") or key in _VALIDATION_META_KEYS
-            or key in _CORPUS_ARTIFACT_META_KEYS)
+            or key in _CORPUS_ARTIFACT_META_KEYS
+            or key in _SECOND_AUX_FEED_META_KEYS)
 
 
 def corpus_input_values(params, *, declared_input_names=None) -> dict[str, str]:
@@ -813,6 +821,18 @@ def build_runtime_provenance(run_kwargs: dict, trade_start_ms: int | None) -> di
                 "aux_security_source_file_sha256") or "",
             "source_values_sha256": run_kwargs.get(
                 "aux_security_source_feed_sha256") or "",
+        }
+    # The second, finer auxiliary feed, in the first feed's four fields. A run
+    # without it carries no such entry, so its fingerprint is what it was.
+    finer_path = run_kwargs.get("aux_security_finer_ohlcv_csv")
+    if finer_path is not None:
+        runtime["aux_security_finer_feed"] = {
+            "input_tf": run_kwargs.get("aux_security_finer_input_tf") or "",
+            "source_path": str(Path(finer_path).resolve()),
+            "source_file_sha256": run_kwargs.get(
+                "aux_security_finer_source_file_sha256") or "",
+            "source_values_sha256": run_kwargs.get(
+                "aux_security_finer_source_feed_sha256") or "",
         }
     native_feeds = run_kwargs.get("native_security_feeds")
     if native_feeds:
@@ -1480,6 +1500,43 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
             raise OSError(
                 "cannot hash auxiliary request.security OHLCV export: "
                 f"{aux_security_ohlcv_csv}")
+    # ``aux_security_finer_ohlcv_csv`` / ``aux_security_finer_input_tf``: the
+    # second auxiliary feed (strategy_set_aux_security_finer_feed), for the
+    # request.security calls whose timeframe is finer than the first feed's
+    # (a "5S" call beside a "1" feed). The same pair, resolved and hashed the
+    # same way, and read only beside the first feed's pair. The engine judges
+    # the two timeframes against each other (strictly finer, a divisor).
+    finer_csv_present = "aux_security_finer_ohlcv_csv" in params
+    finer_tf_present = "aux_security_finer_input_tf" in params
+    aux_security_finer_ohlcv_csv = None
+    aux_security_finer_input_tf = None
+    aux_security_finer_source_file_sha256 = None
+    if finer_csv_present or finer_tf_present:
+        finer_csv_value = str(params.get("aux_security_finer_ohlcv_csv") or "")
+        finer_tf_value = str(params.get("aux_security_finer_input_tf") or "")
+        if not finer_csv_value or not finer_tf_value:
+            raise ValueError(
+                "aux_security_finer_ohlcv_csv and aux_security_finer_input_tf "
+                "must be set together")
+        if aux_security_ohlcv_csv is None:
+            raise ValueError(
+                "aux_security_finer_ohlcv_csv needs aux_security_ohlcv_csv: "
+                "the second auxiliary feed is read only beside the first")
+        aux_security_finer_ohlcv_csv = (
+            Path(finer_csv_value) if finer_csv_value.startswith("/")
+            else strategy_dir / finer_csv_value
+        ).resolve()
+        if not aux_security_finer_ohlcv_csv.is_file():
+            raise FileNotFoundError(
+                "second auxiliary request.security OHLCV export not found: "
+                f"{aux_security_finer_ohlcv_csv}")
+        aux_security_finer_input_tf = finer_tf_value
+        aux_security_finer_source_file_sha256 = _sha256_file(
+            aux_security_finer_ohlcv_csv)
+        if aux_security_finer_source_file_sha256 is None:
+            raise OSError(
+                "cannot hash second auxiliary request.security OHLCV export: "
+                f"{aux_security_finer_ohlcv_csv}")
     # ``native_security_feeds``: {"D": "<csv>", ...} -- the exchange's own
     # bars of one higher timeframe each, served to the request.security
     # evaluators that request exactly that timeframe (TradingView's daily bar
@@ -1656,6 +1713,11 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         kwargs["aux_security_input_tf"] = aux_security_input_tf
         kwargs["aux_security_source_file_sha256"] = \
             aux_security_source_file_sha256
+    if aux_security_finer_ohlcv_csv is not None:
+        kwargs["aux_security_finer_ohlcv_csv"] = aux_security_finer_ohlcv_csv
+        kwargs["aux_security_finer_input_tf"] = aux_security_finer_input_tf
+        kwargs["aux_security_finer_source_file_sha256"] = \
+            aux_security_finer_source_file_sha256
     if native_security_feeds:
         kwargs["native_security_feeds"] = native_security_feeds
     return ohlcv_path, kwargs
@@ -1678,6 +1740,8 @@ def _reads_derived_feed(params, strategy_dir: Path, ohlcv: Path,
     feeds = [at(params["ohlcv_csv"]) if "ohlcv_csv" in params else ohlcv]
     if params.get("aux_security_ohlcv_csv"):
         feeds.append(at(params["aux_security_ohlcv_csv"]))
+    if params.get("aux_security_finer_ohlcv_csv"):
+        feeds.append(at(params["aux_security_finer_ohlcv_csv"]))
     native_feeds = params.get("native_security_feeds")
     if isinstance(native_feeds, dict):
         feeds += [at(path) for path in native_feeds.values() if path]
@@ -2728,6 +2792,11 @@ class Strategy:
                 ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int,
                 ctypes.c_char_p]
             L.strategy_set_aux_security_feed.restype = ctypes.c_int
+        if hasattr(L, "strategy_set_aux_security_finer_feed"):
+            L.strategy_set_aux_security_finer_feed.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int,
+                ctypes.c_char_p]
+            L.strategy_set_aux_security_finer_feed.restype = ctypes.c_int
         if hasattr(L, "strategy_set_native_security_feed"):
             L.strategy_set_native_security_feed.argtypes = [
                 ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(BarC),
@@ -2935,6 +3004,9 @@ class Strategy:
             aux_security_ohlcv_csv: Path | None = None,
             aux_security_input_tf: str | None = None,
             aux_security_source_file_sha256: str | None = None,
+            aux_security_finer_ohlcv_csv: Path | None = None,
+            aux_security_finer_input_tf: str | None = None,
+            aux_security_finer_source_file_sha256: str | None = None,
             native_security_feeds: dict | None = None,
             report_terminal_quote: tuple | None = None,
             report_terminal_quote_source_sha256: str | None = None,
@@ -3042,6 +3114,41 @@ class Strategy:
             if aux_n <= 0:
                 raise ValueError(
                     "auxiliary request.security OHLCV export contains no bars")
+        # The second, finer auxiliary feed: the same checks on its own pair,
+        # and it is read only beside the first feed.
+        finer_requested = (aux_security_finer_ohlcv_csv is not None
+                           or aux_security_finer_input_tf is not None)
+        finer_bars = None
+        finer_n = 0
+        finer_source_feed_sha256 = None
+        finer_source_file_sha256 = None
+        if finer_requested:
+            if (aux_security_finer_ohlcv_csv is None
+                    or not aux_security_finer_input_tf):
+                raise ValueError(
+                    "aux_security_finer_ohlcv_csv and aux_security_finer_input_tf "
+                    "must be set together")
+            if not aux_requested:
+                raise ValueError(
+                    "aux_security_finer_ohlcv_csv needs aux_security_ohlcv_csv: "
+                    "the second auxiliary feed is read only beside the first")
+            if not hasattr(self.lib, "strategy_set_aux_security_finer_feed"):
+                raise RuntimeError(
+                    "strategy library lacks second auxiliary request.security "
+                    "feed support; rebuild it")
+            (finer_bars, finer_n, finer_source_feed_sha256,
+             finer_source_file_sha256) = _load_aux_bars_snapshot(
+                 Path(aux_security_finer_ohlcv_csv))
+            if (aux_security_finer_source_file_sha256 is not None
+                    and aux_security_finer_source_file_sha256
+                    != finer_source_file_sha256):
+                raise RuntimeError(
+                    "second auxiliary request.security OHLCV export changed "
+                    "after metadata resolution")
+            if finer_n <= 0:
+                raise ValueError(
+                    "second auxiliary request.security OHLCV export contains "
+                    "no bars")
         native_feed_arrays = []
         native_feed_report = {}
         if native_security_feeds:
@@ -3237,6 +3344,19 @@ class Strategy:
                     raise _with_run_failure_code(RuntimeError(
                         "engine rejected auxiliary request.security feed"
                         + (f": {detail}" if detail else "")), self.lib, state)
+            if finer_requested:
+                rc = self.lib.strategy_set_aux_security_finer_feed(
+                    state, finer_bars, finer_n,
+                    str(aux_security_finer_input_tf).encode())
+                if rc != 0:
+                    detail = ""
+                    if hasattr(self.lib, "strategy_get_last_error"):
+                        err_ptr = self.lib.strategy_get_last_error(state)
+                        if err_ptr:
+                            detail = err_ptr.decode("utf-8", "replace")
+                    raise _with_run_failure_code(RuntimeError(
+                        "engine rejected second auxiliary request.security feed"
+                        + (f": {detail}" if detail else "")), self.lib, state)
             for feed_tf, feed_bars, feed_n in native_feed_arrays:
                 rc = self.lib.strategy_set_native_security_feed(
                     state, feed_tf.encode(), feed_bars, feed_n)
@@ -3331,6 +3451,15 @@ class Strategy:
                     aux_source_file_sha256 or "")
                 result["aux_security_source_feed_sha256"] = (
                     aux_source_feed_sha256 or "")
+            if finer_requested:
+                result["aux_security_finer_ohlcv_csv"] = str(
+                    Path(aux_security_finer_ohlcv_csv).resolve())
+                result["aux_security_finer_input_tf"] = str(
+                    aux_security_finer_input_tf)
+                result["aux_security_finer_source_file_sha256"] = (
+                    finer_source_file_sha256 or "")
+                result["aux_security_finer_source_feed_sha256"] = (
+                    finer_source_feed_sha256 or "")
             if native_feed_report:
                 result["native_security_feeds"] = native_feed_report
             if probe_requests is not None:
@@ -5612,6 +5741,9 @@ def _main_run(args, resources) -> int:
             if report.get("aux_security_source_feed_sha256"):
                 runtime_kwargs["aux_security_source_feed_sha256"] = \
                     report["aux_security_source_feed_sha256"]
+            if report.get("aux_security_finer_source_feed_sha256"):
+                runtime_kwargs["aux_security_finer_source_feed_sha256"] = \
+                    report["aux_security_finer_source_feed_sha256"]
             if report.get("native_security_feeds"):
                 runtime_kwargs["native_security_feeds"] = \
                     report["native_security_feeds"]

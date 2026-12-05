@@ -431,6 +431,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         pine.publish_gate_tf_seconds = 0;
         pine.calling_close_completes_partial = false;
         pine.no_loaded_bars = false;
+        pine.finer_feed_served = false;
         pine.calling_open_latches_first = false;
         pine.first_bucket_published = false;
         pine.request_selection_enabled = false;
@@ -473,7 +474,15 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             continue;
         }
 
-        if (!is_calendar_month && requested_seconds < input_seconds) {
+        // A plain site that the second auxiliary feed serves
+        // (pine_aux_finer_security.cpp) is not held to the run's input below.
+        bool finer_feed_serves = false;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        finer_feed_serves = !is_calendar_month && requested_seconds < input_seconds
+            && intrabar_bars_supplied
+            && route_site_to_aux_security_finer_feed(pine, requested_seconds);
+#endif
+        if (!is_calendar_month && requested_seconds < input_seconds && !finer_feed_serves) {
             // Finer than input — only valid for security_lower_tf with
             // an integer divisor ratio.
             if (!pine.lower_tf_array_requested) {
@@ -913,6 +922,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // No bar of the requested timeframe is loaded (no_loaded_bars): the
     // site is never evaluated, so it and its TA read na throughout.
     if (pine.no_loaded_bars) return;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    // A site the second auxiliary feed serves takes that feed's bars only.
+    if (pine.finer_feed_served && !aux_security_finer_feeding_) return;
+#endif
     // On the pump's runtime block when it has one (the per-pump state cache).
     internal::AmbientEmaSeedingScope _na_warmup_scope(
         NativeExecutionConsumer::bound(*this).pump_ambient(),

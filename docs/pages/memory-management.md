@@ -132,7 +132,7 @@ The fd setter attaches the arena (`attach_from_environment`
 src/engine_report.cpp:1427), and `ScratchFile::open`
 include/pineforge/detail/scratch_file.hpp:370-378 selects it.
 Linux jailed admission requires sealed memfd backing
-(`strategy_require_report_scratch_arena_v1` src/c_abi.cpp:1588).
+(`strategy_require_report_scratch_arena_v1` src/c_abi.cpp:1605).
 The hosting wrapper supplies `PF_SCRATCH_ARENA_BYTES`
 src/scratch_arena.cpp:400-401.
 The engine never resizes that backing (the sizing comment above `ScratchArena`

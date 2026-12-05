@@ -34,7 +34,7 @@ The separate PineForge compiler, [`pineforge-codegen`](https://github.com/pinefo
 - **Open runtime.** The engine and native live runner are Apache-2.0. The separately distributed [PineForge compiler](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/LICENSE) is source-available under the PineForge Source License 1.2 from its release 1.3.0 (release 1.2.0 keeps the PineForge Source License 1.1, and releases up to 1.1.0 keep the PolyForm Noncommercial terms they shipped with); personal trading is free, and commercial use requires a separate license; the capital in an account a proprietary-trading firm or funded-trader program provides or allocates, including a challenge, evaluation or simulated account, is investment capital. Public reference strategies, benchmarks and validation tooling are available in their respective repositories; the community-script test set is not redistributed.
 - **Fast.** In-process, no interpreter: median **36× faster than PyneCore** on the 200 strategies both engines time (100 corpus probes and 100 held-out private strategies), measured at engine `35db01c8` on 2026-09-29 on an AWS c7a.8xlarge with PyneCore timed as a subprocess, its interpreter start-up included (PineForge runs a median 807k bars/s per strategy over its 201 slots with the bar magnifier on; [method](benchmarks/results/speed.md)). Parameter sweeps re-run a loaded `.so` with new inputs — no recompile, no fork.
 - **Deterministic to the bit.** Two runs with the same inputs produce identical trade lists.
-- **Yours to embed.** 177 `PF_API` declarations across six installed headers — `pineforge.h`'s 120 (100 of the 111 runtime exports and up to 20 per-strategy functions a generated module defines), eleven more runtime declarations in `execution_observer.h`, `selected_window.h` and `report_sink.h` (three, three and five), `native_c_api.h`'s 44 native-host declarations and `selected_window_plan.h`'s two planner declarations — an ABI that is append-only within a major version from 1.0 on. Call it from C, Python, Rust, Go, Node, Julia — or let an AI agent drive it over MCP. See the worked examples for [C](docs/pages/examples-c.md), [Python](docs/pages/examples-python-sweep.md) and [Rust](docs/pages/examples-rust.md).
+- **Yours to embed.** 178 `PF_API` declarations across six installed headers — `pineforge.h`'s 121 (101 of the 112 runtime exports and up to 20 per-strategy functions a generated module defines), eleven more runtime declarations in `execution_observer.h`, `selected_window.h` and `report_sink.h` (three, three and five), `native_c_api.h`'s 44 native-host declarations and `selected_window_plan.h`'s two planner declarations — an ABI that is append-only within a major version from 1.0 on. Call it from C, Python, Rust, Go, Node, Julia — or let an AI agent drive it over MCP. See the worked examples for [C](docs/pages/examples-c.md), [Python](docs/pages/examples-python-sweep.md) and [Rust](docs/pages/examples-rust.md).
 
 Recorded outputs and their additional API declarations described here are
 part of **1.5.0**.
@@ -589,11 +589,11 @@ is in [CHANGELOG.md](CHANGELOG.md).
 
 The counts below describe the current API, including recorded outputs, the report sink and scratch-table selection; recorded outputs are not part of 1.4.0.
 
-The two declaration inventories below count 127 compiled-strategy `PF_API` declarations
-(111 runtime implementations plus sixteen generated exports) plus 44 native-host
-declarations: 171 declarations across these two sets; `use_bar_magnifier = true` adds
+The two declaration inventories below count 128 compiled-strategy `PF_API` declarations
+(112 runtime implementations plus sixteen generated exports) plus 44 native-host
+declarations: 172 declarations across these two sets; `use_bar_magnifier = true` adds
 `strategy_declares_bar_magnifier` and a module that records [outputs](docs/outputs.md) its
-three outputs exports, bringing the inventories to at most 131 and 175. Older modules lack the six opt-in
+three outputs exports, bringing the inventories to at most 132 and 176. Older modules lack the six opt-in
 [checked-settings exports](docs/checked-settings.md). Older modules can also lack
 the two opt-in [execution-capability exports](docs/strategy-capabilities.md).
 The [runtime build](CMakeLists.txt#L217-L225) uses `-fvisibility=hidden`
@@ -621,6 +621,7 @@ inventories are pinned by `scripts/check_c_abi_runtime.py`:
 | `strategy_set_chart_timezone` / `strategy_set_syminfo_timezone` / `strategy_set_syminfo_session` | Chart and exchange time |
 | `strategy_set_syminfo_mintick` / `_pointvalue` / `_metadata` / `_type` / `_string` | Symbol tick size, point value, numeric metadata, instrument class, string members |
 | `strategy_set_native_security_feed` / `strategy_set_aux_security_feed` | Feed `request.security()` from a native higher-timeframe series / an auxiliary bar-aligned feed |
+| `strategy_set_aux_security_finer_feed` | A second, finer auxiliary feed for the `request.security()` calls the first one cannot serve (a "5S" call beside a "1" feed) |
 | `strategy_set_symbol_feed` / `strategy_set_symbol_feed_borrowed_v1` / `_feed_column` / `strategy_set_symbol_facts` / `strategy_set_recorded_series` | Another symbol's data for `request.security()` of that symbol: its own copied or borrowed bars (each with its close) and named columns, its `syminfo.*` facts, and recorded request values per chart bar (each behind its own `PINEFORGE_HAS_…_V1` probe; historical runs only) |
 | `strategy_set_account_currency_fx_series` | Effective-time quote-to-account FX |
 | `strategy_set_account_currency_fx_scalar` | Host-supplied scalar quote-to-account FX rate; an explicit 1.0 is host data, the default 1.0 is not. See [ABI stability](docs/pages/abi-stability.md) for how conversions handle a missing rate |

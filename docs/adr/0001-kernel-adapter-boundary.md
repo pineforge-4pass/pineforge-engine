@@ -32,13 +32,13 @@ Three layers, two of them meant to be optional:
 1. **Generic kernel — Pine-agnostic (the reusable core).** The public host is
    `pineforge::NativeStrategyHost` (`native_host.hpp:865`), an abstract subclass of
    `BacktestEngine`. Kernel translation units are named, not inferred: they are the
-   sixty-six members of `PINEFORGE_KERNEL_SOURCES` (`CMakeLists.txt:119`), including the
-   `engine_*`, `native_*` and `ta_*` units, `reservation_expansion` (`CMakeLists.txt:132`)
-   and `pending_order_mirror` (`CMakeLists.txt:139`). The kernel also has headers directly
-   under `include/pineforge/`. `add_library` (`CMakeLists.txt:186`) compiles the kernel
-   list into `pineforge_kernel`; `PineForge::kernel` is its alias (`CMakeLists.txt:187`).
+   sixty-six members of `PINEFORGE_KERNEL_SOURCES` (`CMakeLists.txt:120`), including the
+   `engine_*`, `native_*` and `ta_*` units, `reservation_expansion` (`CMakeLists.txt:134`)
+   and `pending_order_mirror` (`CMakeLists.txt:141`). The kernel also has headers directly
+   under `include/pineforge/`. `add_library` (`CMakeLists.txt:188`) compiles the kernel
+   list into `pineforge_kernel`; `PineForge::kernel` is its alias (`CMakeLists.txt:189`).
    The adapter list and the kernel list are disjoint; the default `pineforge` library
-   compiles both (`CMakeLists.txt:197`).
+   compiles both (`CMakeLists.txt:199`).
    **Two stems exist twice; the kernel copy is the generic half** —
    `ReservationExpansion` (`src/reservation_expansion.cpp:10`) and
    `include/pineforge/order_birth.hpp` — the TradingView-selection halves keep the stem under
@@ -67,7 +67,7 @@ this runtime **on** the kernel; it did **not** move it to codegen.
 
 Subclass `NativeStrategyHost`: a **zero-argument** host (`native_host.hpp:865`) carrying the
 callbacks, the answering hooks and the request API. The `CapAttachment` constructor belongs
-to the adapter class `PineStrategyHost` (`pine_strategy_host.hpp:422`), not here. The whole
+to the adapter class `PineStrategyHost` (`pine_strategy_host.hpp:429`), not here. The whole
 surface, field by field, is `docs/pages/native-engine.md`; this section is the boundary's
 summary of it.
 
@@ -150,9 +150,9 @@ summary of it.
   the fields it actually needs.
 - **Feeding data.** Bars enter through the engine's own entry points: `run(bars, n)`
   (`engine.hpp:2201`), the timeframe `run` (`engine.hpp:2201`), the rich begin
-  (`run` `engine.hpp:2310`), or `stream_begin` (`engine.hpp:2260`) / `stream_push_bar`
-  (`engine.hpp:2266`) / `stream_push_tick(s)` / `stream_advance_time` / `stream_end`
-  (`engine.hpp:2275`). `market_driver.hpp` is driver *types* (`NativeCoordinate` `market_driver.hpp:72`), not a feed API; read
+  (`run` `engine.hpp:2314`), or `stream_begin` (`engine.hpp:2264`) / `stream_push_bar`
+  (`engine.hpp:2270`) / `stream_push_tick(s)` / `stream_advance_time` / `stream_end`
+  (`engine.hpp:2279`). `market_driver.hpp` is driver *types* (`NativeCoordinate` `market_driver.hpp:72`), not a feed API; read
   `examples/native/native_market_strategy.cpp` for a host that drives both a batch and a stream.
 - **Data / HTF.** The magnifier (`magnifier.hpp`) reconstructs intrabar fills.
   `request.security`-style series **are** reachable from a bare host, as declared series of the
@@ -167,12 +167,12 @@ summary of it.
   `request.security` *semantics* are not in it. `prepare_native_security_feeds` stays protected
   (`engine.hpp:2121`) and `configure_security_evaluators` stays an empty virtual
   (`engine.hpp:1731`) — a host does not register an evaluator by hand — while
-  `set_native_security_feed` (`engine.hpp:2220`) is the pre-run door for a series'
+  `set_native_security_feed` (`engine.hpp:2224`) is the pre-run door for a series'
   authoritative bars and still throws in-run
   (`guard_native_mutation` `engine_aux_security.cpp:94`).
   Indicators are `ta_*.cpp`, session/calendar `session_time.cpp` / `native_calendar.cpp`, FX
   `configure_native_fx_curve` (`native_host.hpp:1228`).
-- **Reporting.** `fill_report` (`engine.hpp:2392`, `src/engine_report.cpp:338`) gives a bare host
+- **Reporting.** `fill_report` (`engine.hpp:2396`, `src/engine_report.cpp:338`) gives a bare host
   trade stats, and the equity curve is a run-spec choice rather than a host chore.
   `NativeReportPolicy::HostRecorded` (the default) leaves the series to the host, whose
   `record_equity_point` / `update_equity_extremes` remain protected
@@ -194,7 +194,7 @@ summary of it.
   hosts ever agreed. A tzdata release that rewrites the zone's rules still moves the digest,
   because the run then read different rules (`tests/test_native_continuation_portable.cpp`,
   measured equal on macOS/arm64 and Linux/aarch64 at tzdata 2026c).
-  `broker_state_hash()` (`engine.hpp:2668`)
+  `broker_state_hash()` (`engine.hpp:2672`)
   folds that hash with position and lot state under the pinned domain
   `pineforge-broker-state/v19` (`engine_state_hash.cpp:60`), the closed rows as their count and
   a running digest each final row folds into once; it is the one exported to C as
@@ -341,7 +341,7 @@ kernel and own these quirks, each at its site:
 - **Pine language state and harness flags.** Series, the tick-level barstate flags and
   position-view freezing (`PineLanguageState` `pine_language_state.hpp:12`); the session flags,
   `PineStrategyHost` members since the kernel session-day integration (`session_ismarket_`
-  `pine_strategy_host.hpp:1618`), which `scheduler_update_session_state`
+  `pine_strategy_host.hpp:1643`), which `scheduler_update_session_state`
   (`pine_strategy_host.cpp:3655`) selects from the kernel's session-day facts before each source
   callback — `session_ismarket_` and the `_regular` pair are those facts as they are, and the plain
   `session.isfirstbar` / `islastbar` pair widens the regular day by the pre- and post-market bars an
@@ -349,15 +349,15 @@ kernel and own these quirks, each at its site:
   extended-hours tapes, `tests/test_session_extended_day_tape.cpp`). Generated code reads two of them;
   a generated chart `session.ismarket` asks the session calendar at the bar's open through the
   transpiler's own helper, and only one inside a `request.security` payload still calls the
-  time-of-day predicate (`pine_session_ismarket` `pine_strategy_host.hpp:980`), which on six
+  time-of-day predicate (`pine_session_ismarket` `pine_strategy_host.hpp:991`), which on six
   `lab tv` tapes misses every Sunday open of a weekday-masked overnight session and every bar of
   `0000-2400`, where the kernel's fact matches TradingView on every bar (the kernel/adapter differential study,
   `tests/test_session_ismarket_tape.cpp`). A reading at the bar's open also puts a bar that opens
   inside a break out of market, which TradingView and the kernel's fact hold in market
   (`tests/test_session_break_open_bar_tape.cpp`); `barstate_islast_`, still a
   BacktestEngine member (`engine.hpp:1493`) only this host writes; the live-tail /
-  probe-suppress overrides (`set_realtime_tail` `pine_strategy_host.hpp:720`,
-  `set_probe_suppress_tail_logic` `pine_strategy_host.hpp:746`), whose live-probe protocol is
+  probe-suppress overrides (`set_realtime_tail` `pine_strategy_host.hpp:731`,
+  `set_probe_suppress_tail_logic` `pine_strategy_host.hpp:757`), whose live-probe protocol is
   also a Pine policy over the session flags: its batch's final bar reads the kernel's
   open-ended close.
 
@@ -384,7 +384,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
 ## Current state vs. target (read before relying on "without Pine")
 
 - **The kernel is a separately linkable artifact.** `add_library`
-  (`CMakeLists.txt:186`) builds `pineforge_kernel` / `PineForge::kernel` from
+  (`CMakeLists.txt:188`) builds `pineforge_kernel` / `PineForge::kernel` from
   `PINEFORGE_KERNEL_SOURCES` alone, with the same flags `pineforge` uses, in **both**
   configurations. `libpineforge.a` still carries the adapter beside the kernel by default;
   `-DPINEFORGE_BUILD_SOURCE_LAYER=OFF` (`CMakeLists.txt:43`) compiles no source-layer
@@ -410,7 +410,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
   adapter-side (`source_money_round` `pine_adapter.cpp:758-764`). `strategy.close` batching and the entry-id ledger
   are **gone** from the kernel — the ledger is adapter state (`close_logical_units_` `pine_adapter.hpp:3079-3084`) and
   only names survive in comments. The TradingView margin-call toggle remains source-owned as
-  `source::PineStrategyHost::set_margin_call_enabled` (`pine_strategy_host.hpp:698`);
+  `source::PineStrategyHost::set_margin_call_enabled` (`pine_strategy_host.hpp:709`);
   what enables the generic model is the presence of `NativeRunSpec::margin`. So is the string-sentinel decoding of adapter-written comments:
   `closed_trade_close_cause` (`src/engine_trade_accessors.cpp:166`) reads a typed
   `execution::CloseCause` off the row, compares no string, and answers `3` for a *kernel*
@@ -437,7 +437,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
   (`float_band_eq` `ta_compare_band.hpp:38`), the TV-named fields of the frozen
   `pf_pending_order_v1_t` mirror, and the lot-flag pair above.
 - **The C API trades.** Two disjoint runtime inventories, both pinned.
-  `src/c_abi.cpp` implements the **111** codegen-facing runtime `PF_API` symbols that
+  `src/c_abi.cpp` implements the **112** codegen-facing runtime `PF_API` symbols that
   `scripts/check_c_abi_runtime.py` pins by name, and `src/native_c_host.cpp` implements the
   **44** additive symbols of `<pineforge/native_c_api.h>`. A C host creates a host from a
   callback table (`strategy_native_host_create_v1` `native_c_api.h:2697`), runs a batch
@@ -462,7 +462,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
   `native_selected_strategy.cpp`), both of which include `native_host.hpp`. Each C host includes
   `<pineforge/pineforge.h>`, which includes `native_c_api.h`. Every one links `PineForge::kernel`
   and checks its own numbers before it prints its summary line. `PINEFORGE_BUILD_EXAMPLES`
-  (`CMakeLists.txt:37`, default OFF) builds them (`add_subdirectory` `CMakeLists.txt:477`) and
+  (`CMakeLists.txt:37`, default OFF) builds them (`add_subdirectory` `CMakeLists.txt:479`) and
   registers each as a CTest row that runs through `examples/native/run_example.cmake`, which
   fails on a nonzero exit, a signal **or** a missing summary line — so a row asserts
   both, which a bare `PASS_REGULAR_EXPRESSION` cannot. `scripts/test_example_runner.py` proves
@@ -635,7 +635,7 @@ name, and a row match alone would let a third writer pass. The fourth audit foun
 | `source_stream_entry_comment` (`include/pineforge/engine.hpp`) | nobody. The kernel's default (`src/engine_consumer.cpp`) and the Pine host's override (`src/source/pine_strategy_host.cpp`) both do nothing, so `stream_observe_entry` keeps the lot's own comment (`src/engine_stream.cpp`) | **dead, kept for the script ABI**. It is a virtual of `BacktestEngine`, which every generated strategy derives from, so deleting it moves every generated script's vtable: an `engine_script_run` epoch. It goes at the next one (`docs/native-refactor-progress.md`, "Scheduled for the next script-ABI epoch") |
 | the magnifier report facts -- `bar_magnifier_enabled_`, `diag_magnifier_sub_bars_processed_`, `diag_magnifier_sample_ticks_processed_` (`include/pineforge/engine.hpp`) | the kernel, from the run spec's intrabar path and its driver statistics (`src/native_execution_consumer.cpp`). The Pine host writes them again at every bar callback, from its scheduler's magnifier switch and the context's driver statistics (`on_native_bar_open`, `on_native_bar`) | **retained, report-only**: the report's `bar_magnifier_enabled` and magnifier totals (`src/engine_report.cpp`), outside the hashed region. The kernel publishes them for a bare host itself (the C-surface row "kernel-owned report facts" above), so the Pine host's second write is an adapter-thinness question, not a boundary one |
 | the timeframe report facts -- `diag_script_tf_ratio_`, `diag_needs_aggregation_` (`include/pineforge/engine.hpp`) | the Pine host alone. Its scheduler's run begin stores the ratio of the run spec's script and input timeframes and whether the run aggregates (`diag_script_tf_ratio_` `pine_scheduler_native.cpp:264`, in `PineScheduler::run_begin`), as the retired scheduler's run did before #254. A bare host's report reads 0 for both: the kernel does not write them | **retained, report-only** (the report aggregation correction): the report's `script_tf_ratio` and `needs_aggregation` (`src/engine_report.cpp`), outside the hashed region. Execution never reads them |
-| the native security feed's miss count -- `diag_native_security_misses_` (`include/pineforge/engine.hpp`) | the kernel and the Pine host. The kernel zeroes it as a run prepares its native feeds (`prepare_native_security_feeds`, `src/engine_aux_security.cpp`), and its `substitute_native_security_bar`, which the kernel's security step and the Pine host's evaluators call to take a bucket's native bar, adds one when a bucket its caller counts finds none. The Pine host also writes it directly on its fixed-period lookahead path, in `PineStrategyHost::pine_feed_security_eval_state`: it adds one for each completed period of a fed timeframe that it evaluates without a native row, from that period's inputs or from the completed historical projection (`diag_native_security_misses_` `src/source/pine_security_eval.cpp:1269`, `:1293` and `:1305`). That path looks up the native rows itself and evaluates such a period only after finding none, so it counts the miss where it makes that decision: handing the bar to `substitute_native_security_bar` would only repeat the lookup | **retained, diagnostic-only** (the lookahead path's missing-row correction): the per-run count that `native_security_misses()` answers (`include/pineforge/engine.hpp`), with one meaning whichever layer adds to it, a completed bucket of a fed timeframe that found no native bar. It sits outside the hashed region: neither the broker-state hash nor `strategy_stream_state_hash` folds it, the report does not carry it, and execution never reads it, so the Pine host's writes move no trade, fill or hash. A bare host's count is the kernel's alone. Pinned by `test_native_fixed_lookahead_missing_row` of `tests/test_native_security_feed_l4d.cpp`: one miss when the missing period has inputs, none when it has none |
+| the native security feed's miss count -- `diag_native_security_misses_` (`include/pineforge/engine.hpp`) | the kernel and the Pine host. The kernel zeroes it as a run prepares its native feeds (`prepare_native_security_feeds`, `src/engine_aux_security.cpp`), and its `substitute_native_security_bar`, which the kernel's security step and the Pine host's evaluators call to take a bucket's native bar, adds one when a bucket its caller counts finds none. The Pine host also writes it directly on its fixed-period lookahead path, in `PineStrategyHost::pine_feed_security_eval_state`: it adds one for each completed period of a fed timeframe that it evaluates without a native row, from that period's inputs or from the completed historical projection (`diag_native_security_misses_` `src/source/pine_security_eval.cpp:1282`, `:1306` and `:1318`). That path looks up the native rows itself and evaluates such a period only after finding none, so it counts the miss where it makes that decision: handing the bar to `substitute_native_security_bar` would only repeat the lookup | **retained, diagnostic-only** (the lookahead path's missing-row correction): the per-run count that `native_security_misses()` answers (`include/pineforge/engine.hpp`), with one meaning whichever layer adds to it, a completed bucket of a fed timeframe that found no native bar. It sits outside the hashed region: neither the broker-state hash nor `strategy_stream_state_hash` folds it, the report does not carry it, and execution never reads it, so the Pine host's writes move no trade, fill or hash. A bare host's count is the kernel's alone. Pinned by `test_native_fixed_lookahead_missing_row` of `tests/test_native_security_feed_l4d.cpp`: one miss when the missing period has inputs, none when it has none |
 | `broker_fill_event_seq_` (`include/pineforge/engine.hpp`, in the hashed region) | the Pine host alone, one step per applied broker instruction (`broker_fill_event_seq_` `pine_strategy_host.cpp:1123`, in `on_native_applied`); the kernel only resets and folds it | **retained, hashed: the adapter's counter on the kernel's class**. Its placement facts (`signal_close_mc_fill_seq`) compare against it in fill-time gates that cross a bar; the execution authority is the kernel's own ordinal. It is folded into the broker-state hash (`src/engine_state_hash.cpp`), so moving it to the source layer's hash extension moves every run's hash: an epoch decision, not a docs change |
 | `broker_state_hashes_` (`include/pineforge/engine.hpp`) | the kernel under `KernelRecorded` (`src/native_execution_consumer.cpp`), and the Pine host at each script point it marks while recording is on (`scheduler_record_broker_hash` `pine_strategy_host.cpp:4268`) | **retained, per driving mode** (design Q4): the report's per-bar hash series, waived as append-only report output that execution never consults |
 | the position book's mirror -- `position_qty_`, `position_entry_price_`, `position_entry_count_`, `pyramid_entries_` (`include/pineforge/engine.hpp`, all hashed) | the kernel books and settles them. The Pine host writes them in two places. After every applied event it erases each lot at or below `internal::kQtyEpsilon` and recomputes the position's size, average price and count (`pyramid_entries_` `pine_strategy_host.cpp:1087-1108`, in `on_native_applied`, restating `ab9714be`'s partial-exit settlement). Before every script body it overwrites `position_entry_count_` with its own entry-slot count (`source_entry_slot_count` `pine_strategy_host.cpp:3903`) | **OPEN, two rulings nobody has made**. The dust sweep erases a lot inside a live book, which the fourth audit found with neither a row nor a tape (its item 32): work item H-THIN's A4-DUST. The count overwrite gives one hashed member two writers with two meanings: the kernel's lots in the current direction, Pine's opened entry slots. It is recorded here first and has no work item yet |
@@ -795,7 +795,7 @@ number names its symbol on this tree.
 | `NativeReportPolicy::KernelRecordedAtHostMarks` (`native_run_spec.hpp:67`) | **C++-only** (lane E22's ruling, restated) | Under it the host names each report point from inside its own callbacks, and the C table has no call that marks one: a C host could only declare a series nobody records. `pf_native_report_policy_e` (`native_c_api.h:676`) leaves its value unnamed, and the enum guard holds that exclusion. A C++ host now reaches the same kernel producer through `NativeStrategyHost::mark_native_report_point`; a mark outside a running HostMarks run returns false. |
 | `strategy_set_path_order` (`pineforge.h:1236`) refuses an out-of-range mode | **retained** | The `void` ABI v4 signature stays unchanged; a refusal records `setting_rejected`, readable through `strategy_get_last_error`, `strategy_get_last_error_code` and `strategy_last_run_status`. Its accepted values are `pf_native_path_order_e`'s (`native_c_api.h:919`); declaring `path_order` in `pf_native_run_spec_ext_v1` also refuses an unknown word with `PF_NATIVE_E_TAG`. |
 | the enumerated `int32` fields of `pf_pending_order_v1_t` (`strategy_pending_order_get` `pineforge.h:1384`) | **no C names in the header; generator-owned** | The mirror is generated from the Pine source host's resting-order record by `scripts/gen_pending_order_mirror.py` (held by its `--check` source guard) and self-described at run time by `strategy_pending_order_layout`. Its enumerated fields are the source layer's order vocabulary, not a kernel enumeration. A C name for them belongs in that generator, which owns the struct, so that it cannot drift from the mirror — never hand-written beside it. |
-| `strategy_configure_native_v1` (`c_abi.cpp:1215`) versus `strategy_configure_native_ext_result_v1` (`native_c_host.cpp:4167`) | **retained legacy base plus typed additive route** | A base specification the kernel rejects still returns `-1` and latches `Failed`, preserving its frozen caller contract; a Ready misuse retains that Contract latch. The C boundary refuses arguments, a Running phase and a Completed hash hook without entering kernel configure, so a read cannot reconfigure its host. The extended result call validates before its first configure, writes `pf_native_spec_error_t` / `pf_native_spec_field_t`, and names reused-host session-key and run-number refusals; no old signature or layout moved. |
+| `strategy_configure_native_v1` (`c_abi.cpp:1232`) versus `strategy_configure_native_ext_result_v1` (`native_c_host.cpp:4167`) | **retained legacy base plus typed additive route** | A base specification the kernel rejects still returns `-1` and latches `Failed`, preserving its frozen caller contract; a Ready misuse retains that Contract latch. The C boundary refuses arguments, a Running phase and a Completed hash hook without entering kernel configure, so a read cannot reconfigure its host. The extended result call validates before its first configure, writes `pf_native_spec_error_t` / `pf_native_spec_field_t`, and names reused-host session-key and run-number refusals; no old signature or layout moved. |
 | `strategy_configure_native_fx_curve_v1` (`pineforge.h:561`) | **typed additive route** | `strategy_configure_native_fx_curve_ext_v1` writes the C twin of `NativeFxCurveValidation` and its offending index. The old `-1` route remains unchanged, while a C caller can now distinguish a decreasing timestamp, non-positive rate, allocation failure or wrong phase. |
 | `on_native_timeframe_bar` (`native_host.hpp:905`) and `NativeTimeframeBarContext::interval` (`native_host.hpp:829`) | **query routed** | The callback signature stays frozen. `strategy_native_timeframe_bar_interval_v1` is valid only during that callback and copies the kernel calendar interval without deriving it from the delivered bar or delivery timestamp. |
 | `magnifier_sub_bars_total` / `magnifier_sample_ticks_total` (`engine_report.cpp:383-384`) | **kernel-owned report facts** | The generic intrabar driver already increments `NativeDriverStatistics::sub_bars_processed` / `sample_ticks_processed` for every retained path (`native_execution_consumer.cpp:9803-9812`); the kernel now publishes those same counters for bare hosts. They are report fields, not new durable state: the existing `native_continuation_hash` fold of `NativeDriverStatistics` (`native_execution_consumer.cpp:1173-1179`) sees the same values, so no hash contract moves. |
