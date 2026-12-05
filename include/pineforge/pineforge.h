@@ -2246,7 +2246,7 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 14u
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 16u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
@@ -2358,6 +2358,36 @@ PF_API int pf_ta_lookback_limit_set_checked(const int64_t* maximum,
                                            char* error, size_t error_capacity);
 /** Feature probe for the series-length TA lookback setter. */
 #define PINEFORGE_HAS_TA_LOOKBACK_LIMIT_V1 1
+
+/** Feature probe for the second, finer auxiliary feed.
+ *  When defined, #strategy_set_aux_security_finer_feed is available. */
+#define PINEFORGE_HAS_AUX_SECURITY_FINER_FEED_V1 1
+/** Copy a second auxiliary feed, finer than the one installed with
+ *  #strategy_set_aux_security_feed, for the same-symbol request.security
+ *  calls that feed cannot serve.
+ *
+ *  A plain request.security call whose timeframe is finer than the first
+ *  auxiliary feed's reads na on every chart bar, because no bar of that
+ *  timeframe is loaded. With this feed installed, such a call with
+ *  lookahead off is evaluated on these bars instead when its timeframe is a
+ *  whole multiple of @p input_tf (a "5S" or "15S" call on a "5S" feed beside
+ *  a "1" first feed). Every other call, the chart and the broker read what
+ *  they read without it, and a run that never installs it is unchanged.
+ *
+ *  @p input_tf must be a fixed timeframe and the stamps of @p bars must
+ *  strictly increase, otherwise the call returns -1 and
+ *  #strategy_get_last_error names the reason. The next run fails closed via
+ *  #strategy_get_last_error when @p input_tf is not strictly finer than the
+ *  first auxiliary feed's timeframe or does not divide it, or when a bar
+ *  inside the chart's span maps to no chart bar. The feed is read only in a
+ *  run that also carries the first auxiliary feed. Arrays are copied. Pass
+ *  @p n == 0 to clear the feed.
+ *
+ *  @return 0 on success, -1 for a null strategy or invalid input. */
+PF_API int strategy_set_aux_security_finer_feed(pf_strategy_t s,
+                                                const pf_bar_t* bars,
+                                                int n,
+                                                const char* input_tf);
 
 #ifdef __cplusplus
 } /* extern "C" */
