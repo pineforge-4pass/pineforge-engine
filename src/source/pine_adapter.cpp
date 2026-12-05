@@ -27781,18 +27781,6 @@ void PineExecutionAdapter::order_open_markets(const Bar& bar, const NativeDecisi
             return;
         if (row.is_long) buy_market = true;
         else sell_market = true;
-        auto call_slot = row.command_ordinal;
-        if (live.definition->root) {
-            const auto& placements = std::as_const(placement_);
-            const auto first = placements.find(live.definition->root->incarnation);
-            // A replacement keeps its original slot. Entries and orders from
-            // the placing bar are still retained at this open; an older slot
-            // cannot take part in that bar's market ordering or sizing.
-            if (first == placements.end()
-                || first->second.placement_script_open_ms != row.placement_script_open_ms) return;
-            if (first->second.family == row.family && first->second.source_id == row.source_id)
-                call_slot = first->second.command_ordinal;
-        }
         // A flat entry published before its opposite call existed still
         // trades its original units when the two meet at the open.
         const bool flat_entry = row.family == PineOrderFamily::Entry && row.reverse_to
@@ -27800,6 +27788,19 @@ void PineExecutionAdapter::order_open_markets(const Bar& bar, const NativeDecisi
             && std::holds_alternative<native_order::HostSized>(request.intent)
             && !row.signal_price_refused && !row.direction_gate && !row.affordability_close_only
             && finite_positive(row.frozen_market_transaction_units);
+        auto call_slot = row.command_ordinal;
+        if (live.definition->root) {
+            const auto& placements = std::as_const(placement_);
+            const auto first = placements.find(live.definition->root->incarnation);
+            if (first == placements.end() || first->second.placement_script_open_ms != row.placement_script_open_ms) {
+                // A fixed-unit replacement of a carried priced entry uses its
+                // older slot and sizes at the fill. Its provisional movement
+                // cannot size this market pair. Same-bar roots are retained.
+                if (flat_entry && has_requested_units(row) && row.replaced_opening
+                    && !row.replacement_predecessor_market) return;
+            } else if (first->second.family == row.family && first->second.source_id == row.source_id)
+                call_slot = first->second.command_ordinal;
+        }
         append({live.handle(), entry_point_rank(row.is_long, false, false), live.priority(),
                 call_slot, flat_entry ? row.frozen_market_transaction_units : 0.0});
     }
