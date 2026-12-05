@@ -171,7 +171,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:4777`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:4779`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 evaluated time. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -563,6 +563,12 @@ for 11 only in their stamp row.
 11856 to 11864; `running_spec_`, `consumed_high_water_`, `rows_current_` and
 the three `selected_epoch_` members move by 8 bytes. No `BacktestEngine`
 size or offset moves.
+
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 14 for the extreme-window option in
+#1224. `ta::Highest` and `ta::Lowest` take an `ExtremeWindow` option, which
+changes their declarations. The stamp rises for these declarations although
+no measured size or offset moves: the pins for 14 differ from those for 13
+only in their stamp row.
 
 | Matrix role | Internal identity |
 | --- | --- |

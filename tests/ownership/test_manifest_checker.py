@@ -597,6 +597,34 @@ class ManifestCheckerTests(unittest.TestCase):
         self.assertEqual(str(raised.exception),
                          "missing struct descriptor UnmappedDescriptor")
 
+    def admit_door_findings(self, parameters, fields):
+        cpp_files = self.native_order_descriptor_fixture("struct Request {};")
+        # Only the unrelated descriptors come from the fixture; the door's
+        # expected fields are supplied independently of its declaration.
+        descriptors = [{"id": name, **row, "owner": "source", "policy": "fixture"}
+                       for name, row in ownership.discover_descriptors(cpp_files).items()]
+        name = "admit_strategy_exit"
+        path = "src/source/pine_value_admit_doors.hpp"
+        cpp_files[path] = ownership.Cpp(f"void {name}({parameters});", path)
+        descriptors.append({"id": name, "file": path, "anchor": name, "fields": fields,
+                            "owner": "source", "policy": "fixture"})
+        findings = ownership.Findings()
+        ownership.check_descriptors({"descriptors": descriptors}, cpp_files, findings)
+        return findings.lines
+
+    def test_admit_door_shared_default_keeps_distinct_names(self):
+        findings = self.admit_door_findings(
+            "const std::optional<std::string>& comment_profit = std::nullopt, "
+            "const std::optional<std::string>& comment_loss = std::nullopt, "
+            "const std::optional<std::string>& comment_trailing = std::nullopt",
+            ["comment_profit", "comment_loss", "comment_trailing"])
+        self.assertEqual(findings, set())
+
+    def test_admit_door_duplicate_parameter_name_is_rejected(self):
+        findings = self.admit_door_findings(
+            "double profit_ticks, double profit_ticks", ["profit_ticks", "loss_ticks"])
+        self.assertIn("ownership[descriptor-fields]: admit_strategy_exit: duplicate fields", findings)
+
     def test_d4_independent_reconstruction_matches_manifest(self):
         self.assertEqual(manifest_schema(self.doc), emitted_schema(ROOT))
 

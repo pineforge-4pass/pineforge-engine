@@ -7,10 +7,10 @@
  *
  * reads, on every chart bar of a requested bar, that requested bar's final
  * value. The registration of a same-symbol request site takes an optional
- * seventh argument that asks for this on that one site. Since #1142
- * (a TradingView reading), a single plain six-argument historical lookahead_on
- * site reads the final value by default too; explicit option 0, mixed per-site
- * runs, and streams keep the developing value.
+ * seventh argument that asks for this on that one site. Since #1142 (a
+ * TradingView reading), a plain six-argument historical lookahead_on site reads
+ * the final value by default too, whether or not another site of the run has the
+ * seventh argument (R2, #1107); explicit option 0 and streams keep the developing value.
  *
  * The daily rows use the reported BTCUSDT hourly feed and TradingView readings.
  * Smaller feeds distinguish evaluator dispatch, history slots and chart reads.
@@ -588,8 +588,9 @@ int main() {
                                         bars, false, false);
         check_chart("B5.per-site.asking-site-reads-final-hour-close", "red-on-base", got, 0,
                     projected, true);
+        // the value R2 gives; measured on TradingView with owned scripts (2026-12-04)
         check_chart("B5.control.per-site.other-site-reads-developing-close", "control", got, 1,
-                    developing, false);
+                    projected, false);
     }
 
     // With lookahead off only the fourth child publishes; gaps_off holds it.
