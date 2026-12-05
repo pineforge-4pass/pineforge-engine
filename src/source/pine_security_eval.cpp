@@ -14,12 +14,12 @@
 
 #include "../engine_internal.hpp"
 #include "../native_execution_consumer.hpp"
+#include "../native_feed_period.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_run_failure.hpp"
 
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
-
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -921,21 +921,21 @@ void source::PineStrategyHost::scheduler_finish_native_fixed_security(const Bar&
 void source::PineStrategyHost::pine_feed_security_eval_state(
         SecurityEvalState& state, const Bar& input_bar,
         bool calling_bar_complete) {
-    // Opt-in HTF warmup parity (security_range_start_na_warmup run flag):
-    //   (a) use UTC midnight of the first chart date for a finer request on
-    //       a daily chart, and the declared start otherwise. Skip inputs whose
-    //       requested bucket opened before that boundary so the
-    //       aggregator, its TA members, and the exposed history all begin at
-    //       the first WHOLE bucket opening at/after the range start;
-    //   (b) its embedded lookback ta.ema na-warms per TV built-in semantics —
-    //       scoped by raising ta::ema_na_warmup_flag() for the duration of this
-    //       call, which covers every evaluate_security() dispatch below (each of
-    //       which is the only place the security's EMA members compute());
-    //   (c) plain security expressions (e.g. `close`) read na until the first
-    //       COMPLETED HTF bar from the range start — a consequence of (a): under
-    //       lookahead_off no evaluate_security() fires until that first whole
-    //       bucket completes; a bucket straddling the range start never counts.
+    // Opt-in HTF warmup parity (security_range_start_na_warmup run flag): (a) skip inputs whose
+    //   requested bucket opened before the range start (UTC midnight of the first chart date for a
+    //   finer request on a daily chart, the declared start otherwise), so the aggregator, its TA
+    //   members and the exposed history begin at the first WHOLE bucket at/after it; (b) its lookback
+    //   ta.ema na-warms per TV built-in semantics (ta::ema_na_warmup_flag() raised for this call, which
+    //   covers every evaluate_security() dispatch below); (c) plain expressions (e.g. `close`) read na
+    //   until the first COMPLETED HTF bar from the range start, a consequence of (a).
     // Flag unset: the default cut keeps (a), and security_ema_na_warmup (b), on a split-feed run.
+    // A chart day partition dated by the chart's own bars (no "D" feed: a two-leg session's trading
+    // days) holds while a request of the chart's own symbol is cut, fed and completed below.
+    const bool bar_dated_days = foreign_context_ == nullptr && std::none_of(
+        native_security_feeds_.begin(), native_security_feeds_.end(), [](const auto& feed) {
+            return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });
+    const detail::RequestedDayPartitionScope chart_days(
+        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_, bar_dated_days);
     if (security_input_precedes_range_start(state, input_bar.timestamp)) {
         return;
     }

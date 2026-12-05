@@ -2387,4 +2387,31 @@ int64_t last_slot_close_ms(int64_t ms, int64_t input_seconds, const std::string&
 
 }  // namespace
 
+std::vector<int64_t> internal::two_leg_trading_day_stamps(const std::string& tz,
+                                                          const std::string& session,
+                                                          const Bar* bars, int n) {
+    std::vector<int64_t> stamps;
+    SessionDaySchedule legs;
+    if (bars == nullptr || n <= 0 || !session_grid_policy::windows_anchor_own_grid(session)
+        || !parse_session_breaks(session, legs) || legs.count != 2)
+        return stamps;
+    int64_t prev_day = 0;
+    bool prev_night = false;
+    for (int i = 0; i < n; ++i) {
+        const int64_t ms = bars[i].timestamp;
+        const int64_t day = session_day_index_nominal(ms, tz, session);
+        // The night leg runs from the session-day's open to the day leg's open.
+        const bool night = calendar_clock_ms(ms, tz) - session_day_open_nominal_ms(day, session)
+            < static_cast<int64_t>(legs.opens()[1]) * 60000;
+        // A new session-day opens a trading day, except a day leg right after
+        // a night leg: that night leg belongs to the day leg's trading day.
+        if (i == 0 || (day != prev_day && !(prev_night && !night)))
+            stamps.push_back(session_day_stamp_real_ms(day, tz, session));
+        prev_day = day;
+        prev_night = night;
+    }
+    stamps.push_back(session_day_stamp_real_ms(prev_day + 1, tz, session));
+    return stamps;
+}
+
 } // namespace pineforge

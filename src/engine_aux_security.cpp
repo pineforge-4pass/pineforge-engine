@@ -384,12 +384,11 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
 // Sun 05-25 17:00, timeframe.change("1D") false, ta.vwap cumulating on). The
 // partition is the feed's stamps with each period's trade day as the
 // session-day of its last chart bar (timeframe.hpp NativeDayPartition), built
-// only when a "D" feed is installed on an intraday chart; run() installs it
-// for the bar loop. No feed, or a calendar chart: empty, every rule nominal.
+// when a "D" feed is installed on an intraday chart (else from the chart's own
+// bars, below); run() installs it for the bar loop. Calendar chart: nominal.
 void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
                                                  int n_input) {
     chart_day_partition_ = NativeDayPartition{};
-    if (native_security_feeds_.empty()) return;
     if (calendar_period_for(input_tf_) != CalendarPeriod::NONE) return;
     for (const NativeSecurityFeed& feed : native_security_feeds_) {
         if (feed.bars.empty() || internal::native_feed_period(feed.tf) != internal::daily_feed_period)
@@ -402,6 +401,15 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
                                    n_input, cache_policy_for_run().feed_calendar_pages.capacity_bytes, report_scratch_directory());
         return;
     }
+    // No "D" feed: on a two-leg session of the recorded window-grid list the
+    // chart's own bars date its trading days (a night leg before a weekend or
+    // a holiday belongs to the next trading day); every other session keeps
+    // the nominal calendar.
+    const std::vector<int64_t> stamps = internal::two_leg_trading_day_stamps(
+        syminfo_.timezone, syminfo_.session, input_bars, n_input);
+    if (!stamps.empty())
+        build_native_day_partition(chart_day_partition_, syminfo_.timezone, syminfo_.session,
+                                   stamps, input_bars, n_input, report_scratch_directory());
 }
 
 

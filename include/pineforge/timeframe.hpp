@@ -724,6 +724,17 @@ bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
 /// bucket it drops or keeps is the bucket the aggregator builds, also on a clock-change date.
 int64_t aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                  const std::string& session);
+
+/// The trading-day stamps of a chart on a two-leg session of the recorded window-grid list
+/// (session_grid_policy::windows_anchor_own_grid), from the chart's own bars: what
+/// BacktestEngine::prepare_chart_day_partition builds the chart's day partition from when the run
+/// has no native daily feed. A trading day opens with a night leg and holds the day leg that
+/// follows it, on whatever date that day leg trades: a night leg before a weekend or a holiday
+/// belongs to the next trading day. A day leg with no night leg before it opens its own trading
+/// day. Each stamp is its session-day's day stamp, so no stamp is a late open; one more stamp,
+/// the next session-day's, bounds the chart's last trading day. Empty on every other session.
+std::vector<int64_t> two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
+                                                const Bar* bars, int n);
 } // namespace internal
 
 } // namespace pineforge
