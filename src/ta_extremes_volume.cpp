@@ -145,13 +145,13 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
     const std::size_t cur = ring_slot(bar, K);
     values_.write(cur, src);
     has_written_ = true;
-
     // The cached extremum {cval_, cbar_} is maintained on every call, warmup
     // included (r5g8: bar 13 answers bar 4's 9.00 cached while still na).
     // A recompute() on the bar the cache was last touched restores the
     // pre-bar cache first, so every tick of one bar re-applies from the same
     // starting point (magnifier compute -> recompute).
     if (bar != cache_seen_bar_) {
+        if (bar != cache_seen_bar_ + 1) run_first_bar_ = bar;
         cache_seen_bar_ = bar;
         saved_cached_ = cached_;
         saved_cval_ = cval_;
@@ -510,7 +510,7 @@ double HighestBars::compute(double src) {
     auto& ring_ = core_.bars();
     const ExtremeRing::Result r = ring_.update(src, /*advance=*/true, /*want_max=*/true);
     if (is_na(src) || is_na(r.value)) return na<double>();
-    return -static_cast<double>(r.bars_back);
+    return -static_cast<double>(ring_.first_window_bars_back(r));
 }
 
 double HighestBars::recompute(double src) {
@@ -518,7 +518,7 @@ double HighestBars::recompute(double src) {
     auto& ring_ = core_.bars();
     const ExtremeRing::Result r = ring_.update(src, /*advance=*/false, /*want_max=*/true);
     if (is_na(src) || is_na(r.value)) return na<double>();
-    return -static_cast<double>(r.bars_back);
+    return -static_cast<double>(ring_.first_window_bars_back(r));
 }
 
 // --- LowestBars ---
@@ -530,7 +530,7 @@ double LowestBars::compute(double src) {
     auto& ring_ = core_.bars();
     const ExtremeRing::Result r = ring_.update(src, /*advance=*/true, /*want_max=*/false);
     if (is_na(src) || is_na(r.value)) return na<double>();
-    return -static_cast<double>(r.bars_back);
+    return -static_cast<double>(ring_.first_window_bars_back(r));
 }
 
 double LowestBars::recompute(double src) {
@@ -538,7 +538,7 @@ double LowestBars::recompute(double src) {
     auto& ring_ = core_.bars();
     const ExtremeRing::Result r = ring_.update(src, /*advance=*/false, /*want_max=*/false);
     if (is_na(src) || is_na(r.value)) return na<double>();
-    return -static_cast<double>(r.bars_back);
+    return -static_cast<double>(ring_.first_window_bars_back(r));
 }
 
 // --- OBV ---
@@ -1341,3 +1341,19 @@ std::int64_t exchange_ta_lookback_limit(std::int64_t maximum) noexcept {
     return previous;
 }
 } // namespace pineforge::detail
+
+namespace pineforge::ta {
+
+// *Bars offsets: at the end of a run's first full window, the newest slot equal to the answer.
+int ExtremeRing::first_window_bars_back(const Result& r) const {
+    const long long bar = cache_seen_bar_;
+    if (bar == run_first_bar_ + length_ - 1) {
+        const long long K = static_cast<long long>(length_) + 1;
+        for (int k = 0; k < r.bars_back; ++k) {
+            if (values_.read(ring_slot(bar - k, K)) == r.value) return k;
+        }
+    }
+    return r.bars_back;
+}
+
+}  // namespace pineforge::ta
