@@ -6373,6 +6373,10 @@ def check_commands(source: Path, output: Path | None = None,
          [sys.executable, str(source / 'scripts/test_check_retired_test_sources.py')]),
         ('corpus-parity-identity-tests',
          [sys.executable, str(source / 'scripts/test_corpus_trades_identity.py')]),
+        ('verify-corpus-metrics-tests',
+         [sys.executable, str(source / 'scripts/test_verify_corpus_metrics.py')]),
+        ('verify-corpus-money-tests',
+         [sys.executable, str(source / 'scripts/test_verify_corpus_money.py')]),
         # Parity subset coverage: the pull-request subset witnesses
         # every mutation of the recorded battery the full sweep caught.
         ('corpus-parity-subset-cover-tests',

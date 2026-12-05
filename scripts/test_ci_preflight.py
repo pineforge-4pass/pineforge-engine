@@ -5196,6 +5196,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'native-c-surface-tests', 'native-x86-release-tests', 'kernel-residuals-tests',
             'retired-test-sources-tests',
             'corpus-parity-identity-tests',
+            'verify-corpus-metrics-tests', 'verify-corpus-money-tests',
             'corpus-parity-subset-cover-tests', 'corpus-sha-validation-tests',
             'corpus-gitlink-result-tests', 'corpus-file-digest-tests',
             'corpus-admission-variant-tests', 'report-schema-key-tests',
