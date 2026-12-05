@@ -11969,10 +11969,107 @@ bool PineExecutionAdapter::enqueue_pooc_fifo_close(
 
 void PineExecutionAdapter::flush_pending_closes() {
     if (close_batch_callsites_.empty()) return;
+    const auto point = detail::callback_point(require_host());
+    const double held = detail::run_position(require_host()).signed_units;
+    const auto same_bar_opposite_market = [&](const PlacementSnapshot& row,
+                                               const native_order::Request& request) {
+        return point && held != 0.0
+            && row.family == PineOrderFamily::Entry && row.opening
+            && source_market_entry(row) && row.is_long != (held > 0.0)
+            && row.placement_script_open_ms == point->decision.script_bar_open_ms
+            && row.placement_cycle == current_position_cycle_
+            && current_evaluation(row)
+            && native_order::has_market_defaults(request);
+    };
+    // Keep token-zero close calls separate only when an opposite market entry
+    // shares this closing print.
+    bool separate_token_zero_sites = false;
+    for (const auto& entry : pending_entries_) {
+        if (same_bar_opposite_market(entry.snapshot, entry.request)) {
+            separate_token_zero_sites = true;
+            break;
+        }
+    }
+    if (!separate_token_zero_sites) {
+        for (const auto& command : pending_same_bar_commands_) {
+            if (same_bar_opposite_market(command.snapshot, command.request)) {
+                separate_token_zero_sites = true;
+                break;
+            }
+        }
+    }
+    if (!separate_token_zero_sites) {
+        const auto& core = detail::run_consumer(require_host()).request_core();
+        for (const auto& handle : live_handles_) {
+            const auto found = placement_.find(handle.incarnation);
+            const auto* live = core.find_live(handle);
+            if (found != placement_.end() && live
+                && same_bar_opposite_market(found->second, live->request())) {
+                separate_token_zero_sites = true;
+                break;
+            }
+        }
+    }
+
     std::vector<CloseCallsiteState> sites;
     sites.reserve(close_batch_callsites_.size());
-    for (const auto& row : close_batch_callsites_)
-        if (row.second.active) sites.push_back(row.second);
+    if (separate_token_zero_sites) {
+        for (const auto& row : close_batch_callsites_)
+            if (row.second.active) sites.push_back(row.second);
+    } else {
+        CloseCallsiteState first_zero;
+        CloseCallsiteState last_zero;
+        bool have_zero = false;
+        double other_reserved = 0.0;
+        int zero_calls = 0;
+        for (const auto& row : close_batch_callsites_) {
+            const auto& site = row.second;
+            if (!site.active) continue;
+            if (site.token != 0) {
+                sites.push_back(site);
+                other_reserved += site.target;
+                continue;
+            }
+            if (!have_zero) {
+                first_zero = site;
+                last_zero = site;
+                have_zero = true;
+            } else {
+                if (site.queue_sequence < first_zero.queue_sequence)
+                    first_zero = site;
+                if (site.queue_sequence >= last_zero.queue_sequence)
+                    last_zero = site;
+            }
+            zero_calls += site.calls;
+        }
+        if (have_zero) {
+            CloseCallsiteState merged = last_zero;
+            merged.first_id = first_zero.first_id;
+            merged.queue_sequence = first_zero.queue_sequence;
+            merged.calls = zero_calls;
+            merged.old_exit_cancelled = false;
+            merged.retired_exit_count = 0;
+            for (const auto& row : close_batch_callsites_) {
+                const auto& site = row.second;
+                if (!site.active || site.token != 0) continue;
+                merged.old_exit_cancelled = merged.old_exit_cancelled || site.old_exit_cancelled;
+                for (std::uint8_t index = 0;
+                     index < site.retired_exit_count
+                     && merged.retired_exit_count < merged.retired_exit_incarnations.size();
+                     ++index) {
+                    merged.retired_exit_incarnations[merged.retired_exit_count++] =
+                        site.retired_exit_incarnations[index];
+                }
+            }
+            const auto logical = close_logical_units_.find(merged.id);
+            const double unclosed = logical == close_logical_units_.end()
+                ? 0.0 : logical->second;
+            const double available = std::max(
+                0.0, std::abs(held) - other_reserved);
+            merged.target = std::min(unclosed, available);
+            sites.push_back(std::move(merged));
+        }
+    }
     std::stable_sort(sites.begin(), sites.end(),
         [](const CloseCallsiteState& left, const CloseCallsiteState& right) {
             return left.queue_sequence < right.queue_sequence;
