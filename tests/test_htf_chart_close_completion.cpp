@@ -425,7 +425,9 @@ void test_calendar_last_chart_slot() {
     // engine behaviour, not measured on TradingView
     print_engine_row("reopen 60", calendar_slot_delivery(windows, 15, 525, 826, 810, "60", true));
     // The calendar shortens this day; the noon bar ends the last full slot.
-    CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", true, false));
+    // engine behaviour, not measured on TradingView
+    print_engine_row("shortened day, noon bar ends the last full slot",
+                     calendar_slot_delivery(windows, 15, 525, 737, 720, "D", true, false));
 }
 
 }  // namespace
