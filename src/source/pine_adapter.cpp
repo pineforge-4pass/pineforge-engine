@@ -19096,6 +19096,37 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         return source_bar_fill_price(facts.raw_price, staged_.syminfo.mintick,
                                      config_.slippage, facts.is_buy);
     };
+    // Issue #1354: on a daily, weekly or monthly chart walked on its own bars
+    // without the magnifier (the calendar_chart of history_tick_window), a
+    // market order a history-tick execution placed before the bar's close
+    // fills at the quote of that execution's point, as TradingView fills it.
+    // The kernel still matches it at the bar's next point; only the price
+    // moves. One from the close execution keeps the next bar's open, and an
+    // intraday chart keeps the next point's quote.
+    const auto source_market_fill = [&]() {
+        const auto phase = facts.cursor.point.path_phase;
+        const bool placed_earlier_in_bar = config_.calc_on_every_history_tick
+            && (source.family == PineOrderFamily::Entry || source.family == PineOrderFamily::Order
+                || source.family == PineOrderFamily::Close
+                || source.family == PineOrderFamily::CloseAll)
+            && !source.immediately && source.sizing.placement_evaluation != 0
+            && std::isfinite(source.sizing.mark)
+            && source.placement_script_open_ms == last_broker_open_ms_
+            && (phase == NativePathPhase::High || phase == NativePathPhase::Low
+                || phase == NativePathPhase::Close)
+            && !std::holds_alternative<native_order::WaitForApplied>(
+                facts.definition->request.owner);
+        if (!placed_earlier_in_bar || !host_state.spec || !host_state.spec->intrabar.is_none())
+            return source_bar_fill();
+        const auto chart = native_calendar::parse_timeframe(host_state.spec->script_tf);
+        const auto input = native_calendar::parse_timeframe(host_state.spec->input_tf);
+        const bool calendar_chart = chart && input && input->is_calendar()
+            && input->unit() == chart->unit() && input->count() == chart->count();
+        return calendar_chart
+            ? source_bar_fill_price(source.sizing.mark, staged_.syminfo.mintick,
+                                    config_.slippage, facts.is_buy)
+            : source_bar_fill();
+    };
     // A named stop whose entry filled at this very point is matched from that
     // fill on (the kernel's cause floor), and the kernel reaches one already
     // through there at the fill's own print. TradingView fills it at once at
@@ -19386,7 +19417,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
     if (!core_sized
         && !std::holds_alternative<native_order::HostSized>(facts.definition->request.intent)) {
         if (std::holds_alternative<native_order::Market>(trigger)) {
-            result.resolved_price = source_bar_fill();
+            result.resolved_price = source_market_fill();
         } else if (source.family == PineOrderFamily::Risk && source.comment == kIntradayLossComment) {
             // Match the raw extreme; shift the stop's existing fill by only the rounding difference.
             const double rounded = source_bar_fill_tick(facts.raw_price, staged_.syminfo.mintick);
@@ -19459,7 +19490,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
     // the frozen source sizing basis; applying it again here would double-slip
     // a market order after the on-tick calculation.
     if (market_like) {
-        result.resolved_price = source_bar_fill();
+        result.resolved_price = source_market_fill();
     } else if (limit_fill) {
         result.resolved_price = source_limit_fill();
     }
