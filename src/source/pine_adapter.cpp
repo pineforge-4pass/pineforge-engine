@@ -20022,10 +20022,10 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
         const auto* transact = std::get_if<native_order::Transact>(&request.intent);
         const double order_units = transact ? std::abs(transact->signed_units)
             : explicit_entry_quantity_floor(std::abs(qty), staged_.quantity_grid);
-        // At the next open TradingView fills an ANY market order that covers the
-        // whole opposite position in full: it closes the position and opens its
-        // units less the position. The earlier named partial close does not
-        // trade, whether or not a fill triggers another calculation.
+        // TradingView's rule for an ANY market order that covers the whole opposite position (at
+        // the next open it closes the position and opens its units less the position; the earlier
+        // named partial close does not trade) is measured with calc_on_order_fills off; with fill
+        // calculation on it is derived behaviour, not measured on TradingView (#1263 case 2).
         const auto claims = [&] {
             return partial_close_claim(
                 snapshot, point, current, config_, trade_scratch_run_->entry_calls,

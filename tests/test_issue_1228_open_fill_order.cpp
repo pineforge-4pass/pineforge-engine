@@ -825,6 +825,24 @@ int any_reversal(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bo
     return 1;
 }
 
+// Engine behaviour, not measured on TradingView (#1263 case 2): with calc_on_order_fills on there is no control run yet
+// showing that the fill calculation took effect; the row runs and prints what the engine does, and nothing is compared.
+void any_reversal_engine_only(AnyCase kind, const char* name, Sizing sizing = {1, 3, 0.5}, bool mirror_order = false,
+                              double turn_units = 2, bool close_first_lot = false) {
+    AnyReversalRead read(kind, sizing, mirror_order, turn_units, close_first_lot);
+    const Bar bars[] = {{100, 101, 99, 100, 10, start},
+                        {100, 101, 99, 100, 10, start + period},
+                        {100, 101, 99, 100, 10, start + 2 * period},
+                        {100, 101, 99, 100, 10, start + 3 * period},
+                        {100, 101, 99, 100, 10, start + 4 * period}};
+    read.run(bars, 5, "15", "15", false);
+    std::fprintf(stderr, "ENGINE BEHAVIOUR, NOT MEASURED ON TRADINGVIEW (#1263 case 2) %s: before %g, after %g, error '%s'; fills:",
+                 name, read.before, read.after, read.last_error().c_str());
+    for (const auto& fill : read.fills)
+        std::fprintf(stderr, " [%s %g/%g]", fill.id.c_str(), fill.closed, fill.opened);
+    std::fprintf(stderr, "\n");
+}
+
 enum class FloorCase { Percent, Explicit };
 
 class FloorRead final : public source::PineStrategyHost {
@@ -1529,45 +1547,48 @@ int main() {
     failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, fill calculation off");
     // close_entries_rule ANY; calc_on_order_fills on; strategy.order shorts;
     // Through the fill callback path too, strategy.order "turn" long 2 against short 2 closes both, opens nothing and
-    // leaves the position flat; the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-04)
-    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, fill calculation on");
+    // leaves the position flat; the 50% close of "b" never fills; engine behaviour, not measured on TradingView (#1263 case 2)
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order shorts, fill calculation on");
     // close_entries_rule ANY; calc_on_order_fills off and on; strategy.order longs;
     // strategy.order "turn" short 2 against long 2 closes both, opens nothing and leaves the position flat;
-    // the 50% close of "b" never fills; measured on TradingView with owned scripts (2026-12-05)
+    // the 50% close of "b" never fills; the off row is measured on TradingView with owned scripts (2026-12-05);
+    // the on row is engine behaviour, not measured on TradingView (#1263 case 2)
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, fill calculation off", Sizing{1, 3, 0.5}, true);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, fill calculation on", Sizing{1, 3, 0.5}, true);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order longs, fill calculation on", Sizing{1, 3, 0.5}, true);
     // close_entries_rule ANY; calc_on_order_fills off and on; a turn of 3 against a position of 2, both sides;
     // strategy.order "turn" closes 2 and opens its 3 less the position, 1; strategy.entry "turn" closes 2 and opens
     // its 3 less the pending close's 0.5, 2.5; the 50% close of "b" never fills;
-    // measured on TradingView with owned scripts (2026-12-05)
+    // the off rows are measured on TradingView with owned scripts (2026-12-05);
+    // the on rows are engine behaviour, not measured on TradingView (#1263 case 2)
     failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, turn 3, fill calculation off", Sizing{1, 3, 0.5}, false, 3);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 3, fill calculation on", Sizing{1, 3, 0.5}, false, 3);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order shorts, turn 3, fill calculation on", Sizing{1, 3, 0.5}, false, 3);
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 3, fill calculation off", Sizing{1, 3, 0.5}, true, 3);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 3, fill calculation on", Sizing{1, 3, 0.5}, true, 3);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order longs, turn 3, fill calculation on", Sizing{1, 3, 0.5}, true, 3);
     failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, turn 3, fill calculation off", Sizing{1, 3, 0.5}, false, 3);
-    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, turn 3, fill calculation on", Sizing{1, 3, 0.5}, false, 3);
+    any_reversal_engine_only(AnyCase::EntryOn, "ANY entry shorts, turn 3, fill calculation on", Sizing{1, 3, 0.5}, false, 3);
     failures += any_reversal(AnyCase::EntryOff, "ANY entry longs, turn 3, fill calculation off", Sizing{1, 3, 0.5}, true, 3);
-    failures += any_reversal(AnyCase::EntryOn, "ANY entry longs, turn 3, fill calculation on", Sizing{1, 3, 0.5}, true, 3);
+    any_reversal_engine_only(AnyCase::EntryOn, "ANY entry longs, turn 3, fill calculation on", Sizing{1, 3, 0.5}, true, 3);
     // A smaller turn, same script: strategy.entry "turn" of 1 or 1.5 still closes both lots and opens its units less
     // the named close's 0.5; strategy.order "turn" of 1.5 closes 1.5, the 50% close of "b" never fills, 0.5 stays;
     // strategy.order "turn" of 1 closes 1 and the 50% close of "b" fills too, 0.5 stays;
-    // measured on TradingView with owned scripts (2026-12-05)
+    // the off rows are measured on TradingView with owned scripts (2026-12-05);
+    // the on rows are engine behaviour, not measured on TradingView (#1263 case 2)
     failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, turn 1, fill calculation off", Sizing{1, 3, 0.5}, false, 1);
-    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, turn 1, fill calculation on", Sizing{1, 3, 0.5}, false, 1);
+    any_reversal_engine_only(AnyCase::EntryOn, "ANY entry shorts, turn 1, fill calculation on", Sizing{1, 3, 0.5}, false, 1);
     failures += any_reversal(AnyCase::EntryOff, "ANY entry shorts, turn 1.5, fill calculation off", Sizing{1, 3, 0.5}, false, 1.5);
-    failures += any_reversal(AnyCase::EntryOn, "ANY entry shorts, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, false, 1.5);
+    any_reversal_engine_only(AnyCase::EntryOn, "ANY entry shorts, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, false, 1.5);
     failures += any_reversal(AnyCase::EntryOff, "ANY entry longs, turn 1, fill calculation off", Sizing{1, 3, 0.5}, true, 1);
-    failures += any_reversal(AnyCase::EntryOn, "ANY entry longs, turn 1, fill calculation on", Sizing{1, 3, 0.5}, true, 1);
+    any_reversal_engine_only(AnyCase::EntryOn, "ANY entry longs, turn 1, fill calculation on", Sizing{1, 3, 0.5}, true, 1);
     failures += any_reversal(AnyCase::EntryOff, "ANY entry longs, turn 1.5, fill calculation off", Sizing{1, 3, 0.5}, true, 1.5);
-    failures += any_reversal(AnyCase::EntryOn, "ANY entry longs, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, true, 1.5);
+    any_reversal_engine_only(AnyCase::EntryOn, "ANY entry longs, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, true, 1.5);
     failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, turn 1, fill calculation off", Sizing{1, 3, 0.5}, false, 1);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 1, fill calculation on", Sizing{1, 3, 0.5}, false, 1);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order shorts, turn 1, fill calculation on", Sizing{1, 3, 0.5}, false, 1);
     failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, turn 1.5, fill calculation off", Sizing{1, 3, 0.5}, false, 1.5);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, false, 1.5);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order shorts, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, false, 1.5);
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 1, fill calculation off", Sizing{1, 3, 0.5}, true, 1);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 1, fill calculation on", Sizing{1, 3, 0.5}, true, 1);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order longs, turn 1, fill calculation on", Sizing{1, 3, 0.5}, true, 1);
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 1.5, fill calculation off", Sizing{1, 3, 0.5}, true, 1.5);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, true, 1.5);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order longs, turn 1.5, fill calculation on", Sizing{1, 3, 0.5}, true, 1.5);
     // strategy.order "turn" of 0.75, 1.25 and 1.75 on a quarter step, fill calculation off: the turn fills first,
     // lot "a" before lot "b"; the 50% close of "b" then fills 0.5 less what the turn took of "b" (0.5, 0.25, nothing);
     // measured on TradingView with owned scripts (2026-12-05)
@@ -1577,13 +1598,13 @@ int main() {
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 0.75, fill calculation off", Sizing{1, 3, 0.25}, true, 0.75);
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 1.25, fill calculation off", Sizing{1, 3, 0.25}, true, 1.25);
     failures += any_reversal(AnyCase::OrderOff, "ANY order longs, turn 1.75, fill calculation off", Sizing{1, 3, 0.25}, true, 1.75);
-    // The same three turns with fill calculation on fill alike; measured on TradingView with owned scripts (2026-12-05)
-    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 0.75, fill calculation on", Sizing{1, 3, 0.25}, false, 0.75);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 1.25, fill calculation on", Sizing{1, 3, 0.25}, false, 1.25);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order shorts, turn 1.75, fill calculation on", Sizing{1, 3, 0.25}, false, 1.75);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 0.75, fill calculation on", Sizing{1, 3, 0.25}, true, 0.75);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 1.25, fill calculation on", Sizing{1, 3, 0.25}, true, 1.25);
-    failures += any_reversal(AnyCase::OrderOn, "ANY order longs, turn 1.75, fill calculation on", Sizing{1, 3, 0.25}, true, 1.75);
+    // The same three turns with fill calculation on fill alike; engine behaviour, not measured on TradingView (#1263 case 2)
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order shorts, turn 0.75, fill calculation on", Sizing{1, 3, 0.25}, false, 0.75);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order shorts, turn 1.25, fill calculation on", Sizing{1, 3, 0.25}, false, 1.25);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order shorts, turn 1.75, fill calculation on", Sizing{1, 3, 0.25}, false, 1.75);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order longs, turn 0.75, fill calculation on", Sizing{1, 3, 0.25}, true, 0.75);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order longs, turn 1.25, fill calculation on", Sizing{1, 3, 0.25}, true, 1.25);
+    any_reversal_engine_only(AnyCase::OrderOn, "ANY order longs, turn 1.75, fill calculation on", Sizing{1, 3, 0.25}, true, 1.75);
     // The 50% close names the first lot "a" instead: the turn still takes "a" first, and the close fills what is
     // left of "a", at most 0.5 (0.25, nothing, nothing); measured on TradingView with owned scripts (2026-12-05)
     failures += any_reversal(AnyCase::OrderOff, "ANY order shorts, first lot closed, turn 0.75, fill calculation off", Sizing{1, 3, 0.25}, false, 0.75, true);
