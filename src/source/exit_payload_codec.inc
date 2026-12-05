@@ -274,7 +274,7 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     M(close_pending_later_qty) M(placement_script_open_ms) M(placement_sub_open_ms)
     M(projection_created_bar) M(projection_created_bar_pinned) M(projection_position_side)
     M(projection_after_close) M(pooc_old_exit_cancel_flip) M(close_first_entry) M(signal_price_refused)
-    M(projection_over_pyramiding) M(projection_opposite_market_predecessor)
+    M(projection_over_pyramiding) M(projection_opposite_market_predecessor) M(coplaced_stop_over_pyramiding)
     M(projection_predecessor) M(chain_origin_sequence)
     M(recreated_after_named_cancelled_entry_incarnation) M(named_cancel_surviving_exit_incarnation)
     M(retained_parent_topology) M(defer_until_post_parent_calculation)

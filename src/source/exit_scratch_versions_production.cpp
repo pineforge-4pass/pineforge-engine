@@ -29,6 +29,9 @@ constexpr std::uint64_t payload_schema = 4;
 // Only placements issued by a history execution carry the suffix. Ordinary
 // requests, placements, sequence counters and their scratch digests stay v4.
 constexpr std::uint64_t history_placement_schema = 5;
+// Only a set co-placement flag adds a field to the positional layout.
+constexpr std::uint64_t coplaced_placement_schema = 6;
+constexpr std::uint64_t coplaced_history_schema = 7;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -120,6 +123,7 @@ public:
 
     std::uint64_t size = 0;
     ScratchStatus status = ScratchStatus::ok;
+    bool has_coplaced_field = false;
 private:
     std::uint64_t skip_;
     ScratchBuffer destination_;
@@ -148,6 +152,7 @@ public:
         }
     }
     std::uint64_t remaining() const noexcept { return size_ - offset_; }
+    bool has_coplaced_field = false;
     void bytes(char* destination, std::size_t count) {
         if (count > remaining()) invalid();
         while (count) {
@@ -395,7 +400,9 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.placement_script_open_ms, v.placement_sub_open_ms, v.projection_created_bar,
           v.projection_created_bar_pinned, v.projection_position_side, v.projection_after_close,
           v.pooc_old_exit_cancel_flip, v.close_first_entry, v.signal_price_refused, v.projection_over_pyramiding,
-          v.projection_opposite_market_predecessor, v.projection_predecessor,
+          v.projection_opposite_market_predecessor);
+        if (a.has_coplaced_field) a(v.coplaced_stop_over_pyramiding);
+        a(v.projection_predecessor,
           v.chain_origin_sequence, v.recreated_after_named_cancelled_entry_incarnation,
           v.named_cancel_surviving_exit_incarnation, v.retained_parent_topology,
           v.defer_until_post_parent_calculation, v.projection_predecessor_market,
@@ -610,6 +617,10 @@ template<class T> bool has_history_placement(const T&) noexcept { return false; 
 bool has_history_placement(const PlacementSnapshot& v) noexcept {
     return v.sizing.placement_evaluation != 0;
 }
+template<class T> bool has_coplaced_stop(const T&) noexcept { return false; }
+bool has_coplaced_stop(const PlacementSnapshot& v) noexcept {
+    return v.coplaced_stop_over_pyramiding;
+}
 template<class Archive, class T> void history_placement_fields(Archive& a, T& v) {
     if constexpr (std::is_same_v<std::remove_const_t<T>, PlacementSnapshot>) {
         a(v.sizing.placement_evaluation, v.history_cancel_close, v.history_whole_lot_close);
@@ -638,7 +649,10 @@ private:
     void emit(PayloadOutput& output) const noexcept {
         std::apply([&](const auto&... value) {
             const bool history = (has_history_placement(value) || ...);
-            output(history ? history_placement_schema : payload_schema);
+            output.has_coplaced_field = (has_coplaced_stop(value) || ...);
+            output(output.has_coplaced_field
+                ? (history ? coplaced_history_schema : coplaced_placement_schema)
+                : (history ? history_placement_schema : payload_schema));
             output(value...);
             if (history) (history_placement_fields(output, value), ...);
         }, values_);
@@ -662,9 +676,12 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     PayloadInput input(store, version, info.value_bytes);
     std::uint64_t schema = 0;
     input(schema);
-    const bool history = schema == history_placement_schema
-        && (kind == placement_kind || kind == pending_kind);
-    if (schema != payload_schema && !history) input.invalid();
+    const bool placement = kind == placement_kind || kind == pending_kind;
+    const bool history = placement
+        && (schema == history_placement_schema || schema == coplaced_history_schema);
+    input.has_coplaced_field = placement
+        && (schema == coplaced_placement_schema || schema == coplaced_history_schema);
+    if (schema != payload_schema && !history && !input.has_coplaced_field) input.invalid();
     input(values...);
     if (history) (history_placement_fields(input, values), ...);
     if (input.remaining()) input.invalid();

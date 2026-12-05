@@ -20968,6 +20968,25 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
             return NativePrecommitVerdict::AdmitWithHostMargin;
         if (config_.pyramiding == 0 && !beside && !PF_RARE(beside_same_bar_order_lot()))
             return NativePrecommitVerdict::Refuse;
+        // A stop placed from flat cannot add past the cap while the earlier
+        // market entry from its script bar still holds the slot.
+        const bool flat_stop = source.opening && !config_.calc_on_order_fills
+            && source.projection_position_side == static_cast<std::int32_t>(PositionSide::FLAT)
+            && std::isnan(source.exit_levels.limit) && finite_positive(source.exit_levels.stop);
+        const auto coplaced_market_still_held = [&] {
+            for (const auto& lot : require_host().native_open_lots(kNaN)) {
+                const auto found = placement_.find(lot.entry_incarnation);
+                if (found == placement_.end()) continue;
+                const auto& earlier = found->second;
+                if (source_market_entry(earlier) && earlier.is_long == source.is_long
+                    && earlier.projection_position_side == source.projection_position_side
+                    && earlier.placement_script_open_ms == source.placement_script_open_ms
+                    && same_evaluation(earlier, source)
+                    && earlier.command_sequence < source.command_sequence)
+                    return true;
+            }
+            return false;
+        };
         // Market entries staged behind a close all saw the old position.
         // Once one has opened the other side, the next is an add to that
         // book. Only an entry that actually filled has taken its slot.
@@ -20986,11 +21005,12 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
             && std::holds_alternative<native_order::Market>(
                 view.definition->request.trigger)
             && !pure_limit_entry(source);
-        if (((source.frozen_market_instruction && source.close_first_entry)
-             || reversed_to_same_side_market)
-            && config_.pyramiding > 0
+        const bool capped_market = (source.frozen_market_instruction && source.close_first_entry)
+            || reversed_to_same_side_market;
+        if ((capped_market || flat_stop) && config_.pyramiding > 0
             && open_ledger_records().value_or(physical_now.lot_count)
-                >= static_cast<std::size_t>(config_.pyramiding)) {
+                >= static_cast<std::size_t>(config_.pyramiding)
+            && (capped_market || coplaced_market_still_held())) {
             return NativePrecommitVerdict::Refuse;
         }
     }
