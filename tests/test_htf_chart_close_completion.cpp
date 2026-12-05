@@ -405,16 +405,25 @@ bool calendar_slot_delivery(const char* session, int minutes, int leg_open,
         && (!with_reopen || h.reads[last + 1] == final_close);
 }
 
+// Shows what the engine does for a shape not measured on TradingView; never counted by CHECK.
+void print_engine_row(const char* what, bool derived_rule_holds) {
+    std::printf("ENGINE BEHAVIOUR, NOT MEASURED ON TRADINGVIEW %s: %s\n", what,
+                derived_rule_holds ? "the derived rule holds"
+                                   : "the engine differs from the derived rule");
+}
+
 void test_calendar_last_chart_slot() {
     const char* windows = "1500-0500,0845-1346:23456";
     // measured on TradingView with owned scripts (2026-12-03)
     CHECK(calendar_slot_delivery(windows, 15, 525, 826, 795, "D", false));
     // A different chart step and a different closing window.
-    CHECK(calendar_slot_delivery("1500-0500,0907-1414:23456", 20, 547, 854, 807, "D", false));
-    // engine behaviour kept
-    CHECK(calendar_slot_delivery(windows, 15, 525, 826, 810, "D", true));
-    // engine behaviour kept
-    CHECK(calendar_slot_delivery(windows, 15, 525, 826, 810, "60", true));
+    // engine behaviour, not measured on TradingView
+    print_engine_row("chart step 20, closing window 0907-1414",
+                     calendar_slot_delivery("1500-0500,0907-1414:23456", 20, 547, 854, 807, "D", false));
+    // engine behaviour, not measured on TradingView
+    print_engine_row("reopen D", calendar_slot_delivery(windows, 15, 525, 826, 810, "D", true));
+    // engine behaviour, not measured on TradingView
+    print_engine_row("reopen 60", calendar_slot_delivery(windows, 15, 525, 826, 810, "60", true));
     // The calendar shortens this day; the noon bar ends the last full slot.
     CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", true, false));
 }

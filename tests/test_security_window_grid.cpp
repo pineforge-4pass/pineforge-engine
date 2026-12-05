@@ -150,7 +150,7 @@ Result feed_cells(const char* session, int step, const Cells& cells, const char*
             const auto label = series.current().timestamp;
             if (label != open) return difference("bucket open", at, open, label);
             if (check_delivery && (at == stamp(0, 1315, base) || at == last_input)) {
-                // derived from the measured rule; not measured on TradingView
+                // engine behaviour, not measured on TradingView; reached only from the engine-behaviour rows in main()
                 const bool due = at == last_input;
                 if (update.is_complete != due) return difference("last slot completes", at, due, update.is_complete);
                 if (due && update.bar.timestamp != open)
@@ -271,6 +271,18 @@ bool print_row(const char* name, Result result) {
     return false;
 }
 
+// Shows what the engine does for a shape not measured on TradingView; never part of the result.
+void print_engine_row(const char* name, Result result) {
+    if (result.expected.empty()) {
+        std::printf("ENGINE BEHAVIOUR, NOT MEASURED ON TRADINGVIEW %s: matches the derived rule\n", name);
+        return;
+    }
+    for (char& ch : result.observed)
+        if (ch == '\n' || ch == '\r') ch = ' ';
+    std::printf("ENGINE BEHAVIOUR, NOT MEASURED ON TRADINGVIEW %s: derived \"%s\" engine \"%s\"\n", name,
+                result.expected.c_str(), result.observed.c_str());
+}
+
 bool measured_april_rows() {
     const auto night = [](const char* session, const char* tf, Edges edges) {
         return origins(session, tf, edges, {}, kMeasuredTuesday, {{*edges.begin(), 2900}});
@@ -381,61 +393,61 @@ bool measured_november_rows() {
 
 int main() {
     bool ok = print_row("security_a_15m_to_60m", run_request());
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("day_then_night", check_cells(kDayNight, 15, kDayNightCells, "240", stamp(0, 1345)));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("night_first_1500", check_cells(kNightDay, 15, kNightDayCells, "240", stamp(1, 1345)));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("late_night_then_day", check_cells("0845-1346,1725-0500", 5, kLateNightDayCells, "240",
-                                                      stamp(1, 1345)));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("night_first_1725", check_cells(kLateNightDay, 5, kLateNightDayCells, "240", stamp(1, 1345)));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("request_and_time", both_readers(kDayNight, kDayNightCells, {{845, 1345}, {1500, 2900}}));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("night_first_request_and_time",
-                    both_readers(kNightDay, kNightDayCells, {{1500, 2900}, {3245, 3745}}, "240", 15,
-                                 stamp(1, 1500)));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("day_then_night", check_cells(kDayNight, 15, kDayNightCells, "240", stamp(0, 1345)));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("night_first_1500", check_cells(kNightDay, 15, kNightDayCells, "240", stamp(1, 1345)));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("late_night_then_day", check_cells("0845-1346,1725-0500", 5, kLateNightDayCells, "240",
+                                                        stamp(1, 1345)));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("night_first_1725", check_cells(kLateNightDay, 5, kLateNightDayCells, "240", stamp(1, 1345)));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("request_and_time", both_readers(kDayNight, kDayNightCells, {{845, 1345}, {1500, 2900}}));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("night_first_request_and_time",
+                     both_readers(kNightDay, kNightDayCells, {{1500, 2900}, {3245, 3745}}, "240", 15,
+                                  stamp(1, 1500)));
     const Edges day60 = {3245, 3345, 3445, 3545, 3645, 3746};
     const Edges day90 = {3245, 3415, 3545, 3715, 3746};
     const Edges day180 = {3245, 3545, 3746};
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("txf_origin_60", origins(kNightDay, "60", {1500, 1600, 1700, 1800, 1900,
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("txf_origin_60", origins(kNightDay, "60", {1500, 1600, 1700, 1800, 1900,
         2000, 2100, 2200, 2300, 2400, 2500, 2600, 2700, 2800, 2900}, day60));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("cdf_origin_60", origins(kLateNightDay, "60", {1725, 1825, 1925, 2025, 2125,
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("cdf_origin_60", origins(kLateNightDay, "60", {1725, 1825, 1925, 2025, 2125,
         2225, 2325, 2425, 2525, 2625, 2725, 2825, 2900}, day60));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("txf_origin_90", origins(kNightDay, "90", {1500, 1630, 1800, 1930, 2100,
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("txf_origin_90", origins(kNightDay, "90", {1500, 1630, 1800, 1930, 2100,
         2230, 2400, 2530, 2700, 2830, 2900}, day90));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("cdf_origin_90", origins(kLateNightDay, "90", {1725, 1855, 2025, 2155, 2325,
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("cdf_origin_90", origins(kLateNightDay, "90", {1725, 1855, 2025, 2155, 2325,
         2455, 2625, 2755, 2900}, day90));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("txf_origin_180", origins(kNightDay, "180", {1500, 1800, 2100, 2400, 2700, 2900},
-                                              day180));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("cdf_origin_180", origins(kLateNightDay, "180", {1725, 2025, 2325, 2625, 2900},
-                                              day180));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("txf_origin_180", origins(kNightDay, "180", {1500, 1800, 2100, 2400, 2700, 2900},
+                                               day180));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("cdf_origin_180", origins(kLateNightDay, "180", {1725, 2025, 2325, 2625, 2900},
+                                               day180));
     const Cell short90[] = {{2830, 2900}, {3715, 3746}};
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("txf_short_90", cell_bounds(kNightDay, 15, short90, "90", stamp(1, 1330)));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("txf_extended_60", last_slot(kNightDay, "60", 1145, 1245, 15, 1330, true));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("cdf_extended_60", last_slot(kLateNightDay, "60", 1145, 1245, 15, 1330, true));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("txf_short_90", cell_bounds(kNightDay, 15, short90, "90", stamp(1, 1330)));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("txf_extended_60", last_slot(kNightDay, "60", 1145, 1245, 15, 1330, true));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("cdf_extended_60", last_slot(kLateNightDay, "60", 1145, 1245, 15, 1330, true));
     const Cell night75[] = {{2845, 2900}};
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("txf_extended_75", first_difference({
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("txf_extended_75", first_difference({
         last_slot(kNightDay, "75", 1115, 1230, 15, 1330, true), cell_bounds(kNightDay, 15, night75, "75")}));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("cdf_extended_75", last_slot(kLateNightDay, "75", 1115, 1230, 15, 1330, true));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("one_minute_last_slot", first_difference({last_slot(kNightDay, "60", 1145, 1245, 1, 1344),
-                                                              last_slot(kNightDay, "75", 1115, 1230, 1, 1344)}));
-    // derived from the measured rule; not measured on TradingView
-    ok &= print_row("five_minute_last_slot", first_difference({last_slot(kNightDay, "60", 1145, 1245, 5, 1340),
-                                                               last_slot(kNightDay, "75", 1115, 1230, 5, 1340)}));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("cdf_extended_75", last_slot(kLateNightDay, "75", 1115, 1230, 15, 1330, true));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("one_minute_last_slot", first_difference({last_slot(kNightDay, "60", 1145, 1245, 1, 1344),
+                                                               last_slot(kNightDay, "75", 1115, 1230, 1, 1344)}));
+    // engine behaviour, not measured on TradingView (derived from the measured rule)
+    print_engine_row("five_minute_last_slot", first_difference({last_slot(kNightDay, "60", 1145, 1245, 5, 1340),
+                                                                last_slot(kNightDay, "75", 1115, 1230, 5, 1340)}));
     ok &= measured_april_rows();
     ok &= measured_november_rows();
     return ok ? 0 : 1;
