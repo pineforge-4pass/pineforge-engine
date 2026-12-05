@@ -392,9 +392,47 @@ void hash_native_request(BrokerStateHashSink& f, const native_order::Request& re
 }
 } // namespace
 
+void source::PineExecutionAdapter::hash_entry_calls(
+        BrokerStateHashSink& f,
+        void (*hash_handle)(BrokerStateHashSink&, const native_order::RequestHandle&)) const {
+    const auto& book = trade_scratch_run_->entry_calls;
+    if (book.cuts.empty() && book.placed.empty() && book.percent_closes.empty()
+        && book.entry_close_units.empty() && book.closing_reversal_parents.empty()) return;
+
+    f.s("entry-call-book/v1");
+    f.u(book.cuts.size());
+    // Each key is the marked sequence; its last owner removes the key.
+    for (const auto& cut : book.cuts) f.u(cut.first);
+    f.u(book.placed.size());
+    for (const auto& [incarnation, cut] : book.placed) {
+        f.u(incarnation);
+        f.u(*cut);
+    }
+    f.u(book.percent_closes.size());
+    for (const auto& [incarnation, handle] : book.percent_closes) {
+        f.u(incarnation);
+        hash_handle(f, handle);
+    }
+    if (!book.entry_close_units.empty()) {
+        f.s("absorbed-close-units");
+        f.u(book.entry_close_units.size());
+        for (const auto& [incarnation, units] : book.entry_close_units) {
+            f.u(incarnation);
+            f.d(units);
+        }
+    }
+    if (!book.closing_reversal_parents.empty()) {
+        f.s("closing-reversal-parents"); f.u(book.closing_reversal_parents.size());
+        for (const auto& [turn, close] : book.closing_reversal_parents) {
+            f.u(turn); f.u(close);
+        }
+    }
+}
+
 void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(kSourceAdapterDomain);
     hash_exit_scratch(f, exit_scratch_.get());
+    if (trade_scratch_run_) hash_entry_calls(f, hash_native_handle);
     f.u(source_sequence_); f.u(command_ordinal_); f.u(broker_open_epoch_);
     f.i(last_broker_open_ms_); f.u(source_command_sequence_); f.b(host_ != nullptr);
     if (config_.calc_on_every_history_tick) {
@@ -506,6 +544,9 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         hash_native_request(f, leg.request); hash_placement(f, leg.snapshot, comments);
         f.s(leg.replacement_key); f.u(leg.family_key);
     }
+    const auto hash_entry_cut = [&f](const auto& cut) {
+        if (cut) { f.s("entry-cut/v1"); f.u(*cut); }
+    };
     f.u(pending_entries_.size());
     for (const auto& entry : pending_entries_) {
         hash_native_request(f, entry.request); hash_placement(f, entry.snapshot, comments);
@@ -514,6 +555,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         if (entry.follows_pooc_flatten) f.b(entry.follows_pooc_flatten);
         // Folded only when set, so an entry without an intervening close keeps its digest.
         if (entry.intervening_close) f.b(entry.intervening_close);
+        hash_entry_cut(entry.entry_cut);
+        if (entry.turn_open != -1 || entry.turn_units != 0.0) {
+            f.s("entry-turn/v1"); f.i(entry.turn_open); f.d(entry.turn_units);
+        }
     }
     f.u(delayed_market_orders_.size());
     for (const auto& order : delayed_market_orders_) {
@@ -547,6 +592,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         // Folded only when set, so a batch without an R1 reissue keeps its digest.
         if (command.staged_reversal) {
             f.b(command.staged_reversal); f.d(command.staged_reversal_held_units);
+        }
+        hash_entry_cut(command.entry_cut);
+        if (command.size_at_call || command.empty_return_at_close != 0) {
+            f.s("same-bar-call/v1"); f.b(command.size_at_call); f.u(command.empty_return_at_close);
         }
     }
     f.u(source_shadow_pending_.size());
@@ -626,7 +675,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     for (const auto& pending : pending_coof_requests_) {
         hash_native_request(f, pending.request); hash_placement(f, pending.snapshot, comments);
         f.s(pending.replacement_key); f.b(pending.opening); f.u(pending.family_key);
-        f.b(pending.next_open);
+        f.b(pending.next_open); hash_entry_cut(pending.entry_cut);
     }
     f.u(pending_margin_revivals_.size());
     for (const auto& pending : pending_margin_revivals_) {
