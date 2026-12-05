@@ -2,4 +2,11 @@
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_multi_day_periods_bounded)
     pineforge_add_unit_test(test_multi_day_periods_bounded)
+    add_test(NAME test_multi_day_periods_bounded_limits
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/scripts/check_ctest_limits.py
+            --ctest ${CMAKE_CTEST_COMMAND}
+            --test-dir ${CMAKE_CURRENT_BINARY_DIR}
+            --test test_multi_day_periods_bounded
+            --min-cost 600)
 endif()
