@@ -29,6 +29,9 @@ constexpr std::uint64_t payload_schema = 4;
 // Only placements issued by a history execution carry the suffix. Ordinary
 // requests, placements, sequence counters and their scratch digests stay v4.
 constexpr std::uint64_t history_placement_schema = 5;
+// A marked re-entry adds a field after pending_bound_exit: schema 6 without
+// the history suffix, 7 with it. Unmarked records keep their original bytes.
+constexpr std::uint64_t closing_loss_schema_offset = 2;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -78,6 +81,7 @@ template<class Archive, class T> void payload_fields(Archive&, T&);
 class PayloadOutput {
 public:
     static constexpr bool reading = false;
+    bool has_closing_loss_field = false;
     explicit PayloadOutput(std::uint64_t offset = 0, ScratchBuffer destination = {}) noexcept
         : skip_(offset), destination_(destination) {}
 
@@ -128,6 +132,7 @@ private:
 class PayloadInput {
 public:
     static constexpr bool reading = true;
+    bool has_closing_loss_field = false;
     PayloadInput(const CommandScratchStore& store, ScratchHandle handle, std::uint64_t size) noexcept
         : store_(store), handle_(handle), size_(size) {}
 
@@ -378,8 +383,12 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         a(v.family, v.source_id, v.from_entry, v.comment, v.oca_name, v.oca_type, v.qty_type,
           v.requested_qty, v.projection_remaining_qty, v.qty_percent, v.is_long,
           v.immediately, v.opening, v.filled_exit, v.deferred_cohort, v.reservation_deferred_to_pending_entry,
-          v.void_issue, v.void_global_issue, v.pending_bound_exit, v.per_entry_origin,
-          v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
+          v.void_issue, v.void_global_issue, v.pending_bound_exit);
+        if (a.has_closing_loss_field) {
+            a(v.closing_loss_reentry);
+            if (!v.closing_loss_reentry) a.invalid();
+        }
+        a(v.per_entry_origin, v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
           v.fixed_exit_reservation, v.frozen_market_instruction, v.frozen_market_own_units,
           v.frozen_market_transaction_units, v.frozen_market_targeted_close,
           v.frozen_market_target_was_long, v.direction_gate, v.affordability_policy_active,
@@ -610,6 +619,10 @@ template<class T> bool has_history_placement(const T&) noexcept { return false; 
 bool has_history_placement(const PlacementSnapshot& v) noexcept {
     return v.sizing.placement_evaluation != 0;
 }
+template<class T> bool has_closing_loss_reentry(const T&) noexcept { return false; }
+bool has_closing_loss_reentry(const PlacementSnapshot& v) noexcept {
+    return v.closing_loss_reentry;
+}
 template<class Archive, class T> void history_placement_fields(Archive& a, T& v) {
     if constexpr (std::is_same_v<std::remove_const_t<T>, PlacementSnapshot>) {
         a(v.sizing.placement_evaluation, v.history_cancel_close, v.history_whole_lot_close);
@@ -638,7 +651,9 @@ private:
     void emit(PayloadOutput& output) const noexcept {
         std::apply([&](const auto&... value) {
             const bool history = (has_history_placement(value) || ...);
-            output(history ? history_placement_schema : payload_schema);
+            const auto schema = history ? history_placement_schema : payload_schema;
+            output.has_closing_loss_field = (has_closing_loss_reentry(value) || ...);
+            output(output.has_closing_loss_field ? schema + closing_loss_schema_offset : schema);
             output(value...);
             if (history) (history_placement_fields(output, value), ...);
         }, values_);
@@ -662,8 +677,11 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     PayloadInput input(store, version, info.value_bytes);
     std::uint64_t schema = 0;
     input(schema);
-    const bool history = schema == history_placement_schema
-        && (kind == placement_kind || kind == pending_kind);
+    const bool placement = kind == placement_kind || kind == pending_kind;
+    input.has_closing_loss_field = placement && (schema == payload_schema + closing_loss_schema_offset
+        || schema == history_placement_schema + closing_loss_schema_offset);
+    if (input.has_closing_loss_field) schema -= closing_loss_schema_offset;
+    const bool history = placement && schema == history_placement_schema;
     if (schema != payload_schema && !history) input.invalid();
     input(values...);
     if (history) (history_placement_fields(input, values), ...);

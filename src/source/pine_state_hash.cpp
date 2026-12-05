@@ -166,6 +166,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.d(value.requested_qty); f.d(value.projection_remaining_qty);
     f.d(value.qty_percent); f.b(value.is_long); f.b(value.immediately);
     f.b(value.opening); f.b(value.deferred_cohort);
+    if (value.closing_loss_reentry) f.s("intraday-loss-closing-reentry");
     // Conditional v19/v4 retirement fact: an untouched placement retains
     // its byte spelling. This receipt decides the filled-limit K1 exception.
     if (value.filled_exit) f.u(0x66696c6c6564ULL);
@@ -952,6 +953,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.b(risk_.max_intraday_loss_percent); f.d(risk_.max_position_size); f.b(risk_.halted);
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     f.i(risk_.intraday_block_day); f.b(risk_.intraday_cancel_pending);
+    if (risk_.intraday_reentry_pending) f.b(true);
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
     if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);

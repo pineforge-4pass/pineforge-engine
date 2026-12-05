@@ -3188,6 +3188,7 @@ void PineExecutionAdapter::reset_for_run() {
     risk_.fill_peak_equity = kNaN;
     risk_.intraday_block_day = std::numeric_limits<std::int64_t>::min();
     risk_.intraday_cancel_pending = false;
+    risk_.intraday_reentry_pending = false;
     policy_script_bar_ = {};
     policy_script_bar_valid_ = false;
     market_pyramid_adds_.clear();
@@ -4382,6 +4383,7 @@ native_order::Group PineExecutionAdapter::group_for(const std::string& name, int
 void PineExecutionAdapter::remember(const native_order::RequestHandle& handle,
                                     PlacementSnapshot&& snapshot) {
     snapshot.filled_exit = false;
+    snapshot.closing_loss_reentry = false;
     // A re-armed default entry cannot inherit its predecessor's closing fill.
     if (snapshot.family == PineOrderFamily::Entry && !std::isfinite(snapshot.requested_qty))
         snapshot.frozen_reversal_transaction = kNaN;
@@ -18333,6 +18335,10 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
 }
 
 void PineExecutionAdapter::cancel_all() {
+    cancel_all_except(0);
+}
+
+void PineExecutionAdapter::cancel_all_except(std::uint64_t keep_incarnation) {
     reroute_fixed_entries_before_request();
     id_bound_exits_.clear();
     // The margin call a breach at this bar's close owes is an order the
@@ -18342,6 +18348,7 @@ void PineExecutionAdapter::cancel_all() {
     const auto handles = live_handles_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> cancelled;
     for (const auto& handle : handles) {
+        if (handle.incarnation == keep_incarnation) continue;
         const auto row = placement_.find(handle.incarnation);
         if (row != placement_.end() && coof_leg_reaches_exit(row->second)) continue;
         const auto result = require_host().cancel(handle);
@@ -21834,6 +21841,28 @@ bool PineExecutionAdapter::cap_placement_denied(const NativeDecisionContext& con
 bool PineExecutionAdapter::intraday_loss_orders_blocked() const noexcept {
     return risk_.intraday_block_day != std::numeric_limits<std::int64_t>::min()
         && risk_.intraday_block_day == day_ledger_.current_day;
+}
+
+void PineExecutionAdapter::close_intraday_loss_reentry() {
+    auto& host = require_host();
+    risk_.intraday_reentry_pending = false;
+    for (const auto& lot : host.native_open_lots(kNaN)) {
+        const auto entry = placement_.find(lot.entry_incarnation);
+        if (entry == placement_.end() || !entry->second.closing_loss_reentry) continue;
+        native_order::Request request;
+        request.intent = native_order::Flatten{};
+        request.owner = native_order::BindOpening{
+            {detail::run_consumer(host).request_core().identity(), lot.entry_incarnation}, lot.cycle};
+        request.comment = kIntradayLossComment;
+        PlacementSnapshot close;
+        close.family = PineOrderFamily::Risk;
+        close.source_id = "__intraday_loss__";
+        close.comment = request.comment;
+        close.sizing = sizing_snapshot();
+        const auto accepted = submit_or_replace(std::move(request), std::move(close), false, {});
+        if (accepted) (void)host.execute_current({*accepted, NativeCurrentPriceRule::NearestTick});
+        break;
+    }
 }
 
 void PineExecutionAdapter::update_risk_state(double mark_price) {
@@ -27103,6 +27132,10 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
         day_ledger_.intraday_realized = 0.0;
     }
+    if (risk_.intraday_reentry_pending && context.opens_session_day && context.sub_index == 0
+        && day_ledger_.current_day != risk_.intraday_block_day) {
+        close_intraday_loss_reentry();
+    }
     // Quiet: no filled-orders cap close is due.
     if (!skip_quiet(QuietHook::DueCapClose, !cap.due_cause().has_value()))
         execute_due_cap_close(context);
@@ -29709,6 +29742,13 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         }
     };
     if (applied_paired_close) release_paired_entries(false);
+    const bool closed_overnight_position =
+        position_open_script_bar_ != std::numeric_limits<std::int64_t>::min()
+        && position_open_script_bar_ < day_ledger_.intraday_start_script_bar;
+    // This fill settles a prior session's loss; it cannot trip the rule again.
+    const bool settles_prior_intraday_loss = placement_snapshot
+        && placement_snapshot->family == PineOrderFamily::Risk
+        && std::holds_alternative<native_order::BindOpening>(event.request().owner);
     bool preclose_intraday_loss = false;
     // A fill at the open point that captured the day's start equity closes an
     // order carried from the previous day: its P&L is already in that equity,
@@ -29720,7 +29760,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     const bool day_open_fill = day_start_bar && context.sub_index == 0
         && context.coordinate.path_phase == NativePathPhase::Open;
     if (event.closed_trade_count > 0 && risk_.max_intraday_loss > 0.0
-        && !intraday_loss_orders_blocked() && !day_open_fill
+        && !intraday_loss_orders_blocked() && !day_open_fill && !settles_prior_intraday_loss
         && std::isfinite(day_ledger_.intraday_start_equity)) {
         double closed_pnl = 0.0;
         const auto& host = require_host();
@@ -30968,7 +31008,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 schedule_lagged_short_follow_up(event, context);
         }
         if (placement_snapshot->family == PineOrderFamily::Risk
-            && event.closed_units > 0.0) {
+            && event.closed_units > 0.0 && !settles_prior_intraday_loss) {
             risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
             risk_.intraday_cancel_pending = true;
         }
@@ -30996,9 +31036,35 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         }
         cancel_all();
     }
+    std::uint64_t keep_reentry = 0;
     if (preclose_intraday_loss) {
         risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
         risk_.intraday_cancel_pending = true;
+        // The script has already placed its orders. Keep the first market
+        // re-entry after the flatten at this session's closing print.
+        if (!risk_.max_intraday_loss_percent && config_.process_orders_on_close
+            && !config_.calc_on_order_fills && context.closes_session_day
+            && closed_overnight_position && paired_close_flattened
+            && placement_snapshot->family == PineOrderFamily::CloseAll
+            && !placement_snapshot->immediately
+            && placement_snapshot->projection_position_side == static_cast<int>(PositionSide::LONG)
+            && close_all_pending_script_bar_ == context.script_bar_open_ms
+            && placement_snapshot->placement_script_open_ms == context.script_bar_open_ms
+            && (context.coordinate.provenance == NativePriceProvenance::Calculation
+                || context.coordinate.provenance == NativePriceProvenance::AfterCalculationClose)) {
+            for (const auto& handle : live_handles_) {
+                auto& entry = placement_.at(handle.incarnation);
+                if (source_market_entry(entry) && entry.is_long
+                    && entry.placement_script_open_ms == context.script_bar_open_ms
+                    && entry.command_ordinal > placement_snapshot->command_ordinal) {
+                    keep_reentry = handle.incarnation;
+                    entry.closing_loss_reentry = true;
+                    invalidate_retirement();
+                    risk_.intraday_reentry_pending = true;
+                    break;
+                }
+            }
+        }
         if (detail::run_position(require_host()).signed_units != 0.0) {
             native_order::Request request;
             request.intent = native_order::Flatten{};
@@ -31019,7 +31085,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     }
     if (risk_.intraday_cancel_pending) {
         risk_.intraday_cancel_pending = false;
-        cancel_all();
+        cancel_all_except(keep_reentry);
     }
     if (placement_snapshot && placement_snapshot->opening
         && std::abs(event.opened_units) > 0.0 && policy_script_bar_valid_) {
