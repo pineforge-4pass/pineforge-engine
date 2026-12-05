@@ -6503,6 +6503,14 @@ double PineExecutionAdapter::strategy_equity_at(
     return fx && pine ? pine->marked_equity_at(mark, *fx) : host_->native_marked_equity(mark);
 }
 
+// Funds for an opening: retain Pine's gain/loss ledger where it supplies
+// equity; otherwise use the marked account with every paid ticket charged.
+double PineExecutionAdapter::opening_funds_at(double mark, std::optional<double> fx) const {
+    if (!finite_positive(mark) || (fx && !finite_positive(*fx))) return kNaN;
+    const double mirrored = gain_loss_signal_equity(mark);
+    return std::isfinite(mirrored) ? mirrored : strategy_equity_at(mark, fx);
+}
+
 void PineExecutionAdapter::mark_sizing_equity(
         PineSizingSnapshot& sizing, double mark, std::optional<double> fx) const noexcept {
     sizing.equity = percent_commission_live_equity(mark, fx);
@@ -9159,6 +9167,40 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     }
     const bool close_all_pending_now = source_point
         && close_all_pending_script_bar_ == source_point->decision.script_bar_open_ms;
+    // An entry placed after that close in the same calculation owns the opening
+    // behind it: a later entry meets that entry's book, not a flat one.
+    bool opening_since_close = false;
+    if (source_point && preceding_close_request.incarnation != 0) {
+        const auto closing = placement_.find(preceding_close_request.incarnation);
+        const auto later_opening = [&](const PlacementSnapshot& row) {
+            return closing != placement_.end()
+                && row.family == PineOrderFamily::Entry && row.opening && row.source_id != id
+                && current_evaluation(row)
+                && row.placement_script_open_ms == source_point->decision.script_bar_open_ms
+                && row.command_ordinal > closing->second.command_ordinal;
+        };
+        // The other entry can be live already, or wait in any of the three queues.
+        for (const auto& handle : live_handles_) {
+            const auto found = placement_.find(handle.incarnation);
+            if (found != placement_.end() && later_opening(found->second)) opening_since_close = true;
+        }
+        for (const auto& entry : pending_entries_) {
+            if (later_opening(entry.snapshot)) opening_since_close = true;
+        }
+        for (const auto& command : pending_same_bar_commands_) {
+            if (later_opening(command.snapshot)) opening_since_close = true;
+        }
+        for (const auto& order : delayed_market_orders_) {
+            if (later_opening(order.snapshot)) opening_since_close = true;
+        }
+    }
+    // A market entry follows a close of the whole position and opens from flat.
+    const double held_before_close = std::abs(current);
+    const bool market_after_close = close_first_fact && !priced && finite_positive(held_before_close)
+        && !opening_since_close
+        && (close_all_pending_now
+            || (finite_positive(preceding_close_qty) && preceding_close_qty >= held_before_close)
+            || (finite_positive(preceding_live_close_qty) && preceding_live_close_qty >= held_before_close));
     const bool named_close_flattens_same_side = !priced && close_precedes_entry
         && !close_all_pending_now
         && config_.pyramiding > 0
@@ -9184,9 +9226,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             });
     if ((pure_stop_entry || flush_close_only_batch) && preceding_close_qty > 0.0
         && !pending_same_bar_commands_.empty()) {
-        // The fixed-default batching path had retained the earlier close
-        // outside the core. Publish it before the later priced entry so the
-        // native book receives the legacy source statement order.
+        // Publish the retained close first so the entry can wait for its fill.
         flush_pending_same_bar_commands();
         if (source_point) {
             for (auto it = live_handles_.rbegin(); it != live_handles_.rend(); ++it) {
@@ -9809,7 +9849,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         check_slippage_fill_price(default_stop_sizing_price,
                                   std::isfinite(marketable ? signal : stop_price));
     }
-    if (default_sized || typed_sized || direction_blocked || affordability_reversal_candidate) {
+    // Even a fixed entry needs fill-time sizing under a position cap:
+    // another fill can use the remaining room after this entry is placed.
+    if (default_sized || typed_sized || direction_blocked || affordability_reversal_candidate
+        || (risk_.max_position_size > 0.0 && finite_positive(normalized_qty))) {
         request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
             is_long ? native_order::Side::Long : native_order::Side::Short};
     } else if (fixed_priced_reverse || cash_priced_reverse) {
@@ -10017,7 +10060,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
     }
     const bool opens_after_flatten = preceding_close_all.incarnation != 0;
-    const bool sequenced_close_entry = pure_stop_entry
+    const bool sequenced_close_entry = market_after_close || pure_stop_entry
         || (!priced && (!staged_.quantity_grid || *staged_.quantity_grid < 1.0));
     // A POOC close batch flushed ahead of a same-bar opposite market
     // strategy.order (#1131) must not pull this later entry ahead of that
@@ -10616,9 +10659,17 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
            || (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
                && config_.default_qty_value > 100.0))
         : true);
+    // The judgement behind a separate close applies inside the scope above.
+    // An entry outside it keeps the stored flag and the stored values it had.
     snapshot.affordability_policy_active = affordability_scope;
-    if (affordability_scope && finite_positive(snapshot.sizing.mark)) {
-        const double margin = is_long ? config_.margin_long : config_.margin_short;
+    if (affordability_scope && market_after_close
+        && (!finite_positive(snapshot.sizing.mark) || !finite_positive(staged_.syminfo.mintick)
+            || !finite_positive(staged_.syminfo.pointvalue) || !finite_positive(snapshot.sizing.fx)
+            || !std::isfinite(entry_margin)))
+        return;
+    if (snapshot.affordability_policy_active && finite_positive(snapshot.sizing.mark)
+        && (!market_after_close || finite_positive(entry_margin))) {
+        const double margin = entry_margin;
         const double signal = nearest_tick(snapshot.sizing.mark, staged_.syminfo.mintick);
         double own_units = normalized_qty;
         if (default_sized) {
@@ -10642,31 +10693,43 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             const double before = pine_host ? pine_host->signed_position_size() : current;
             charged_held = before != 0.0 && ((before > 0.0) == is_long) ? std::abs(before) : 0.0;
         }
+        // "The short fits at the order bar's close": cost just the new units
+        // against marked equity, including fees already paid on the old book.
+        // On refusal the earlier close remains the only order.
+        // The funds judge the admission only; the stored sizing equity is kept.
+        double funds = snapshot.sizing.equity;
+        if (market_after_close) {
+            if (!finite_positive(signal) || !finite_positive(own_units)) return;
+            charged_held = 0.0;
+            funds = opening_funds_at(signal, snapshot.sizing.fx);
+            if (!std::isfinite(funds)) return;
+        }
         const double required = (charged_held + std::abs(own_units)) * signal * staged_.syminfo.pointvalue
             * snapshot.sizing.fx * margin / 100.0;
+        const bool retains_close = reverses && !market_after_close;
         // The flat/same-side refusal below also owns finite explicit overflow.
         // Default sizing, reversals and nonfinite inputs retain the G fault.
-        const bool finite_explicit_rejection = !default_sized && !reverses
+        const bool finite_explicit_rejection = !default_sized && !retains_close
             && std::isfinite(charged_held) && std::isfinite(own_units)
             && std::isfinite(signal) && std::isfinite(staged_.syminfo.pointvalue)
             && std::isfinite(snapshot.sizing.fx) && std::isfinite(margin);
         if (margin > 0.0
             && ((!std::isfinite(required) && !finite_explicit_rejection)
-                || !std::isfinite(snapshot.sizing.equity))) {
+                || !std::isfinite(funds))) {
             engine_command_value_invalid_or_count("margin.required", EngineValueStage::margin,
                                                  EngineValueReason::nonfinite);
         }
-        const double epsilon = std::max(1e-9, std::abs(snapshot.sizing.equity) * 1e-12);
+        const double epsilon = std::max(1e-9, std::abs(funds) * 1e-12);
         snapshot.projection_affordability_equity = snapshot.sizing.equity;
         snapshot.projection_affordability_signal_price = signal;
         snapshot.projection_affordability_held_qty = held;
-        if (reverses && margin > 0.0 && std::isfinite(required)
-            && std::isfinite(snapshot.sizing.equity)
-            && required > snapshot.sizing.equity + epsilon) {
+        if (retains_close && margin > 0.0 && std::isfinite(required)
+            && std::isfinite(funds)
+            && required > funds + epsilon) {
             snapshot.affordability_close_only = true;
-        } else if (!reverses && margin > 0.0
-                   && (!std::isfinite(required) || !std::isfinite(snapshot.sizing.equity)
-                       || required > snapshot.sizing.equity + epsilon)) {
+        } else if (!retains_close && margin > 0.0
+                   && (!std::isfinite(required) || !std::isfinite(funds)
+                       || required > funds + epsilon)) {
             // The same placement-time rule drops an unaffordable flat or
             // same-side entry before it reaches the native request core.
             // ab9714be pine_strategy_commands.cpp:148-159, :343-426: a
@@ -13643,6 +13706,11 @@ namespace {
 bool source_market_entry(const PlacementSnapshot& row) noexcept {
     return row.family == PineOrderFamily::Entry
         && !price_present(row.exit_levels.limit) && !price_present(row.exit_levels.stop);
+}
+
+bool source_stop_entry(const PlacementSnapshot& row) noexcept {
+    return row.family == PineOrderFamily::Entry
+        && !price_present(row.exit_levels.limit) && finite_positive(row.exit_levels.stop);
 }
 
 bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionContext& context,
@@ -21115,6 +21183,12 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
         const double margin_pct = source.is_long ? config_.margin_long : config_.margin_short;
         const double fx = active_staged_fx(view.cursor.point.effective_time_ms);
         const auto physical = detail::run_position(require_host());
+        // "No new check at the fill open": the separate close has actually
+        // flattened the book. Its funded market entry keeps its signal budget;
+        // a market entry placed from flat still has to afford the fill.
+        if (source.close_first_entry && source.projection_after_close && source_market_entry(source)
+            && physical.signed_units == 0.0 && !source.affordability_close_only)
+            return NativePrecommitVerdict::AdmitWithHostMargin;
         // ab9714be pine_fills.cpp:5560-5622: an ordinary explicit fixed
         // MARKET opening at fractional-lot resolution first passes the
         // rounded-money signal-cost and affordable-price checks.  This is a
@@ -21263,15 +21337,22 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
                 && detail::margin_schedule_switches().add_signal_close && margin_pct == 100.0
                 && finite_positive(source.projection_affordability_signal_price))
             ? source.projection_affordability_signal_price : view.resolved_price;
+        // "Margin over equity after the fill (commission counted)": a stop
+        // turning the live position must afford the new side before this
+        // ticket. Charging it during admission would erase the measured fill.
+        if (!finite_positive(margin_pct)) return NativePrecommitVerdict::AdmitWithHostMargin;
+        const bool stop_turn = reversal && source_stop_entry(source);
+        if (stop_turn && (!finite_positive(add_price) || !finite_positive(units)
+            || !finite_positive(staged_.syminfo.pointvalue) || !finite_positive(fx)))
+            return NativePrecommitVerdict::Refuse;
         const double required = units * add_price * staged_.syminfo.pointvalue * fx
             * margin_pct / 100.0;
         // The placement tuple deliberately excludes the prospective opening
         // commission. Use its source-time MTM equity for fixed/cash/explicit
         // affordability instead of the native post-open projection.
-        double equity = reversal
-            ? view.account.marked_equity
-            : (finite_positive(source.sizing.equity)
-                ? source.sizing.equity : view.account.marked_equity);
+        double equity = reversal || !finite_positive(source.sizing.equity)
+            ? view.account.marked_equity : source.sizing.equity;
+        if (stop_turn) equity = strategy_equity_at(add_price, fx);
         const bool pooc_slipped_signal = config_.process_orders_on_close
             && source.projection_created_bar == projection_bar_index(view.cursor.point)
             && source.projection_position_side
@@ -21292,16 +21373,13 @@ NativePrecommitVerdict PineExecutionAdapter::validate_precommit(const NativePrec
                 equity = std::max(equity, signal_threshold);
         }
         const double epsilon = std::max(1e-9, std::abs(equity) * 1e-12);
-        if (!(margin_pct > 0.0) || !std::isfinite(margin_pct)) {
-            return NativePrecommitVerdict::AdmitWithHostMargin;
-        }
         // ab9714be pine_fills.cpp:5564-5663: a MARKET reversal is costed as its
         // own new side at max(tick(close(S)), tick(fill)) against the PLACEMENT
         // equity snapshot, fees excluded.  The post-close marked book already
         // carries the reversal's closing fee and the carried side's gap, so it
         // declined fee-only shortfalls that the owner admits and then trims at
         // the fill (pine_fills.cpp:5999-6005, 1386-1482).
-        if (reversal
+        if (reversal && !stop_turn
             && std::holds_alternative<native_order::Market>(view.definition->request.trigger)) {
             const double raw_fill = finite_positive(view.raw_price)
                 ? view.raw_price : view.resolved_price;
@@ -31210,24 +31288,83 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     * std::max(money.exact_required, std::abs(money.equity));
                 return money.valid && money.exact_required - money.equity > roundoff;
             };
+            // "NO call at the fill price on the fill bar" for an inside-bar
+            // stop reversal. A stop reached at the opening print gets the open
+            // check. Later lower-timeframe opens are inside the chart bar too.
+            const bool chart_open_fill = event.cursor.point.path_phase == NativePathPhase::Open
+                && context.sub_index == 0 && finite_positive(event.raw_price)
+                && finite_positive(policy_script_bar_.open)
+                && event.raw_price == policy_script_bar_.open;
+            const bool stop_turn = finite_positive(event.closed_units)
+                && source_stop_entry(*placement_snapshot);
+            // "Margin over equity after the fill (commission counted)": a
+            // market entry that opens from flat, including behind a separate
+            // close, starts a new book. Use the equity after its own ticket.
+            const bool market_from_flat = source_market_entry(*placement_snapshot)
+                && event.cycle_before == 0;
+            const bool new_book_at_open = chart_open_fill && (market_from_flat || stop_turn);
             const bool order_fee = config_.commission_value > 0.0
                 && config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER);
             const bool contract_entry = nonunit && (long_full_margin || order_fee)
                 && opened_position.lot_count == 1 && (event.closed_units == 0.0 || flipped_position)
                 && single_contract_entry(*placement_snapshot, event.cursor.point, event.closed_units,
                                          event.first_trade_index);
-            const double paid_equity = contract_entry
-                ? strategy_equity_at(event.resolved_price, std::nullopt) : kNaN;
+            const bool market_after_close = new_book_at_open && market_from_flat
+                && placement_snapshot->close_first_entry && placement_snapshot->projection_after_close;
+            const bool ordinary_entry = contract_entry || (new_book_at_open && !market_after_close
+                && finite_positive(event.resolved_price) && finite_positive(std::abs(event.opened_units))
+                && finite_positive(staged_.syminfo.pointvalue) && finite_positive(placement_snapshot->sizing.fx));
+            const double paid_equity = ordinary_entry ? strategy_equity_at(event.resolved_price, std::nullopt)
+                : (market_after_close ? opening_funds_at(event.resolved_price, std::nullopt) : kNaN);
             // Compare contracts before money rounding can turn an exact tie
             // into a one-contract call. Use the same dust bound as the slice.
-            const bool contract_deficit = contract_entry
-                && std::abs(event.opened_units) - paid_equity / (event.resolved_price
-                    * staged_.syminfo.pointvalue * placement_snapshot->sizing.fx) > internal::kQtyEpsilon;
+            const bool contract_deficit = [&] {
+                if (ordinary_entry)
+                    return std::abs(event.opened_units) - paid_equity / (event.resolved_price
+                        * staged_.syminfo.pointvalue * placement_snapshot->sizing.fx) > internal::kQtyEpsilon;
+                if (!market_after_close) return false;
+                const double units = std::abs(event.opened_units);
+                const double fx = active_staged_fx(context.sub_bar_open_ms);
+                if (!std::isfinite(paid_equity) || !finite_positive(units)
+                    || !finite_positive(event.resolved_price) || !finite_positive(staged_.syminfo.pointvalue)
+                    || !finite_positive(fx) || !finite_positive(opening_margin)) return false;
+                const double unit_margin = event.resolved_price * staged_.syminfo.pointvalue * fx
+                    * (opening_margin / 100.0);
+                return finite_positive(unit_margin) && units - paid_equity / unit_margin > internal::kQtyEpsilon;
+            }();
+            // For a long at full margin with a non-unit point value and no sibling book, the added
+            // contract check belongs to the entry behind a separate close; such a long opened from
+            // flat keeps the earlier gate. Other entries are unchanged.
             const bool opening_check_due = !zero_fee_true_flat_default && !called_at_next_open
                 && !priced_opening_waypoint && !slipped_long_called_at_next_open
                 && !sibling_fill_follows && !add_fill_follows && !pooc_add_book
                 && !flat_dual_stop_member && !prearmed_entry_bar_margin
-                && (!non_unit_long || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
+                // Without the magnifier a stop that turns the position inside
+                // the bar takes no fill-price check on its fill bar
+                // (TradingView, magnifier off, measured 2026-12-04); with the
+                // magnifier the check runs at its fill.
+                && (!stop_turn || chart_open_fill || bar_magnifier_)
+                && ((market_after_close && !contract_entry && contract_deficit) || !non_unit_long
+                    || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
+            // A stop that turns the position inside the bar keeps the check at
+            // its fill. It is judged on the marked equity at the fill with the
+            // closed side's share of the turn's ticket given back: the new side
+            // pays its own opening commission, not the exit commission of the
+            // side it closes (TradingView class measured 2026-12-05). The share
+            // follows the engine's split of one ticket by units
+            // (quote_execution_commissions). A turn that paid no ticket is
+            // judged on the equity read already.
+            std::optional<double> turn_funds;
+            if (stop_turn && !chart_open_fill && finite_positive(event.current_ticket)) {
+                const auto fill_money = source_margin_money(
+                    event.resolved_price, context.sub_bar_open_ms);
+                const double turned = event.closed_units + std::abs(event.opened_units);
+                const double closing_share = event.current_ticket * event.closed_units / turned;
+                const double before_exit_fee = strategy_equity_at(fill_money.mark, std::nullopt)
+                    + closing_share;
+                if (fill_money.valid && std::isfinite(before_exit_fee))
+                    turn_funds = before_exit_fee;
+            }
             if (opening_check_due && !short_preempted_by_priced_exit
                 && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                  event.resolved_price)) {
@@ -31235,7 +31372,10 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     event.resolved_price,
                     std::holds_alternative<native_order::Market>(event.request().trigger),
                     sibling_book, adds_book_last, context,
-                    contract_entry && order_fee ? std::optional<double>(paid_equity) : std::nullopt);
+                    turn_funds ? turn_funds
+                        : (((new_book_at_open && !contract_entry && std::isfinite(paid_equity))
+                            || (contract_entry && order_fee))
+                            ? std::optional<double>(paid_equity) : std::nullopt));
             } else if (opening_check_due && exit_first_at_open
                        && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                         event.resolved_price)) {

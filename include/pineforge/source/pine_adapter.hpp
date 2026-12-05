@@ -2441,6 +2441,7 @@ private:
     // The kernel's marked equity at `mark` (every open entry fee charged),
     // at `fx` when given: strategy.equity under a cash commission.
     double strategy_equity_at(double mark, std::optional<double> fx) const noexcept;
+    double opening_funds_at(double mark, std::optional<double> fx) const;
     // Records both equities a sizing snapshot carries at `mark`: `equity`
     // (percent_commission_live_equity) and, for a cash-fee percent-of-equity
     // default quantity, `strategy_equity`.

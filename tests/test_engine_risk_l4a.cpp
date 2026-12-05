@@ -959,7 +959,11 @@ public:
         const int index = pine_bar_index();
         if (index == observe_at) position_after_attempt = position();
         for (const auto& entry : entries) {
-            if (index == entry.open_at) strategy_entry(entry.id, is_long_);
+            if (index == entry.open_at) {
+                const bool side = entry.opposite ? !is_long_ : is_long_;
+                if (std::isnan(entry.qty)) strategy_entry(entry.id, side);
+                else strategy_entry(entry.id, side, kNaN, kNaN, entry.qty, {}, {}, 0, entry.qty_type);
+            }
             if (index == entry.close_at) strategy_close(entry.id);
         }
     }
@@ -968,6 +972,9 @@ public:
         int open_at;
         int close_at;
         const char* id;
+        double qty = kNaN;
+        int qty_type = -1;
+        bool opposite = false;
     };
     std::vector<Entry> entries;
     int observe_at = -1;
@@ -1030,6 +1037,17 @@ void test_intraday_loss_block_follows_timed_session() {
     // Hours from March 31 UTC. The loss at 23:00 and the April 1 01:00
     // attempt share a session; April 1 22:00 is after the 17:00 New York roll.
     check_intraday_loss_boundary("1700-1700", "UTC", 22, 25, 46);
+}
+
+void test_intraday_loss_block_follows_session_across_exchange_midnight() {
+    std::printf("test_intraday_loss_block_follows_session_across_exchange_midnight\n");
+    // After the cap itself closes the position, an entry after midnight in the exchange's time zone, inside the
+    // same session, is refused, and the next session's first entry trades; measured on TradingView with owned
+    // scripts (2026-12-01).
+    // Hours from March 31 UTC; New York is UTC-4. The loss at 23:00 and the April 1 05:00 attempt (01:00 New
+    // York, after its midnight) share the 1700-1700 New York session; April 1 22:00 is after the 17:00 roll.
+    check_intraday_loss_boundary("1700-1700", "UTC", 22, 29, 46);
+    check_intraday_loss_boundary("1700-1700", "America/New_York", 22, 29, 46);
 }
 
 void test_intraday_loss_capped_entry_follows_timed_session() {
@@ -1469,6 +1487,144 @@ bool compare_risk_trade_count(const RiskHost& s, int expected) {
     return false;
 }
 
+void test_position_cap_at_fill() {
+    enum class Order { Fixed, Reversal, Default };
+    struct Case { const char* name; int add_bar; Order order = Order::Fixed; };
+    const Case cases[] = {
+        // Two entries from flat share the cap: measured on TradingView with owned scripts (2026-12-02)
+        {"same bar", 0},
+        // The next bar's typed add has one unit of room: measured on TradingView with owned scripts (2026-12-02)
+        {"consecutive bars", 1},
+        // A single entry fits whole: measured on TradingView with owned scripts (2026-12-02)
+        {"single entry", -1},
+        // Only the new side of a reversal is capped: measured on TradingView with owned scripts (2026-12-05)
+        {"reversal", 1, Order::Reversal},
+        // An oversized default entry from flat is cut: measured on TradingView with owned scripts (2026-12-05)
+        {"default fixed", -1, Order::Default},
+    };
+    const Bar bars[] = {flat_risk_bar(0, 1.0), flat_risk_bar(1, 1.0), flat_risk_bar(2, 1.0)};
+    for (const auto& row : cases) for (bool is_long : {true, false}) {
+        std::printf("position cap: %s, %s\n", row.name, is_long ? "long" : "short");
+        RiskBoundaryStrat s(is_long, "24x7", "UTC", false);
+        source::StrategyOverrides settings;
+        settings.pyramiding = 2;
+        settings.default_qty_type = static_cast<int>(QtyType::FIXED);
+        settings.default_qty_value = 5.0;
+        s.set_strategy_override(settings);
+        s.set_pine_risk_max_position_size(3.0);
+        const bool use_default = row.order == Order::Default;
+        const bool reverse = row.order == Order::Reversal;
+        s.entries = {{0, -1, "first", use_default ? kNaN : 2.0}};
+        if (reverse) s.entries.push_back({row.add_bar, -1, "reverse", 5.0, -1, true});
+        else if (row.add_bar >= 0) s.entries.push_back({row.add_bar, -1, "add", 2.0});
+        s.observe_at = row.add_bar == 1 ? 1 : 0;
+        s.run(bars, 3, "60", "60");
+
+        if (!compare_risk_trade_count(s, reverse ? 1 : 0)) continue;
+        const double sign = is_long ? 1.0 : -1.0;
+        CHECK(near(s.position_after_attempt, row.add_bar == 1 ? sign * 2.0 : 0.0));
+        if (reverse) {
+            const Trade closed = s.row(0);
+            CHECK(closed.entry_id == "first");
+            CHECK(closed.is_long == is_long);
+            CHECK(near(closed.qty, 2.0));
+            CHECK(closed.exit_time == bars[2].timestamp);
+        }
+        const bool add = row.add_bar >= 0 && !reverse;
+        const double first_units = reverse ? -3.0 : (use_default ? 3.0 : 2.0);
+        CHECK(near(s.position(), sign * (add ? 3.0 : first_units)));
+        const auto lots = s.native_open_lots(kNaN);
+        const std::size_t expected = add ? 2 : 1;
+        CHECK(lots.size() == expected);
+        if (lots.size() != expected) {
+            std::printf("NOT COMPARED: expected %zu open lots, got %zu\n", expected, lots.size());
+            continue;
+        }
+        CHECK(lots[0].entry_label == (reverse ? "reverse" : "first"));
+        CHECK(lots[0].entry_time_ms == bars[reverse ? 2 : 1].timestamp);
+        CHECK(near(lots[0].signed_units, sign * first_units));
+        if (add) {
+            CHECK(lots[1].entry_label == "add");
+            CHECK(lots[1].entry_time_ms == bars[row.add_bar + 1].timestamp);
+            CHECK(near(lots[1].signed_units, sign));
+        }
+    }
+}
+
+// A losing day ending in a win blocks later entries: measured on TradingView with owned scripts (2026-12-05)
+void test_losing_day_ending_in_a_win_blocks_later_entries() {
+    for (bool is_long : {true, false}) {
+        std::printf("losing day ending in a win: %s\n", is_long ? "long" : "short");
+        const Bar bars[] = {
+            flat_risk_bar(8, 100.0), flat_risk_bar(9, is_long ? 90.0 : 110.0),
+            flat_risk_bar(10, 100.0), flat_risk_bar(11, is_long ? 104.0 : 96.0),
+            flat_risk_bar(32, 100.0), flat_risk_bar(33, 100.0),
+            flat_risk_bar(56, 100.0), flat_risk_bar(57, 100.0),
+        };
+        RiskBoundaryStrat s(is_long, "24x7", "UTC", true, 0.0, "UTC");
+        s.set_pine_risk_max_cons_loss_days(1);
+        s.entries = {{0, 1, "loss"}, {2, 3, "win"}, {4, 5, "day_two"}, {6, 7, "day_three"}};
+        s.observe_at = 5;
+        s.run(bars, 8, "60", "60");
+
+        if (!compare_risk_trade_count(s, 2)) continue;
+        const Trade loss = s.row(0), win = s.row(1);
+        CHECK(loss.entry_id == "loss" && loss.is_long == is_long);
+        CHECK(win.entry_id == "win" && win.is_long == is_long);
+        CHECK(loss.exit_time == bars[1].timestamp && loss.pnl < 0.0);
+        CHECK(win.exit_time == bars[3].timestamp && win.pnl > 0.0);
+        CHECK(loss.pnl + win.pnl < 0.0);
+        CHECK(near(s.position_after_attempt, 0.0));
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
+void test_intraday_loss_first_breached_extreme() {
+    struct Case { const char* name; bool percent; bool adverse_first; };
+    const Case cases[] = {
+        // Cash, favourable extreme first: measured on TradingView with owned scripts (2026-12-03)
+        {"cash favourable first", false, false},
+        // Cash, adverse extreme first: measured on TradingView with owned scripts (2026-12-03)
+        {"cash adverse first", false, true},
+        // Percent, favourable extreme first: measured on TradingView with owned scripts (2026-12-03)
+        {"percent favourable first", true, false},
+        // Percent, adverse extreme first: measured on TradingView with owned scripts (2026-12-03)
+        {"percent adverse first", true, true},
+    };
+    for (const auto& row : cases) for (bool is_long : {true, false}) {
+        std::printf("intraday loss: %s, %s\n", row.name, is_long ? "long" : "short");
+        const double sign = is_long ? 1.0 : -1.0;
+        const double adverse = 100.0 - sign * 10.0;
+        const double favourable = 100.0 + sign * (row.adverse_first ? 12.0 : 2.0);
+        const Bar bars[] = {
+            flat_risk_bar(0, 100.0),
+            bar(kT0_UTC + kHour_ms, 100.0, 101.0, 99.0, 100.0),
+            bar(kT0_UTC + 2 * kHour_ms, 100.0, is_long ? favourable : adverse,
+                is_long ? adverse : favourable, 100.0),
+            flat_risk_bar(3, 100.0),
+            flat_risk_bar(4, 100.0),
+        };
+        RiskBoundaryStrat s(is_long, "24x7", "UTC", true, 0.0, "UTC");
+        source::StrategyOverrides settings;
+        settings.initial_capital = 1000.0;
+        s.set_strategy_override(settings);
+        s.set_pine_risk_max_intraday_loss(row.percent ? 0.5 : 5.0, row.percent);
+        s.entries = {{0, -1, "held"}, {3, -1, "later"}};
+        s.observe_at = 1;
+        s.run(bars, 5, "60", "60");
+
+        if (!compare_risk_trade_count(s, 1)) continue;
+        CHECK(near(s.position_after_attempt, sign));
+        const Trade trade = s.row(0);
+        CHECK(trade.entry_id == "held");
+        CHECK(trade.is_long == is_long);
+        CHECK(trade.close_cause == execution::CloseCause::RiskLimit);
+        CHECK(trade.exit_time == bars[2].timestamp);
+        CHECK(near(trade.exit_price, adverse));
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
 void test_intraday_loss_block_expires_across_years() {
     // Both dates are May 10 on each exchange clock, with no bars between them.
     constexpr int later = 40 * 24 + 12;
@@ -1746,6 +1902,7 @@ int main() {
     test_pine_max_cons_loss_days_empty_sessions_reset_streak();
     test_pine_max_cons_loss_days_missing_days_keep_streak();
     test_intraday_loss_block_follows_timed_session();
+    test_intraday_loss_block_follows_session_across_exchange_midnight();
     test_intraday_loss_capped_entry_follows_timed_session();
     test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
     test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session();
@@ -1754,6 +1911,9 @@ int main() {
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
+    test_position_cap_at_fill();
+    test_losing_day_ending_in_a_win_blocks_later_entries();
+    test_intraday_loss_first_breached_extreme();
     test_intraday_loss_block_expires_across_years();
     test_nonfinite_result_preserves_loss_streak();
     test_loss_streak_resets_in_empty_regular_sessions();
