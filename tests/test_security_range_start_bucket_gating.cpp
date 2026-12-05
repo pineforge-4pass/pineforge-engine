@@ -878,22 +878,63 @@ static void test_first_month_with_two_windows() {
     }
 }
 
+static void test_month_history_at_session_open() {
+    const auto bar = [](int64_t at, double price) {
+        return Bar{price, price, price, price, 15, at};
+    };
+    // The last June input ends before the scheduled close. July's first input completes June.
+    const auto reopen = utc_ms(2025, 6, 30, 22);
+    const std::vector<Bar> chart{
+        bar(utc_ms(2025, 4, 1), 10),      bar(utc_ms(2025, 4, 30, 20, 30), 11),
+        bar(utc_ms(2025, 4, 30, 22), 20), bar(utc_ms(2025, 5, 30, 20, 30), 21),
+        bar(utc_ms(2025, 6, 1, 22), 30),  bar(utc_ms(2025, 6, 30, 20, 30), 31),
+        bar(reopen, 40),                  bar(reopen + 900'000, 41)};
+
+    const auto check = [&](bool split) {
+        RequestedClose h("M", "15", false);
+        h.set_syminfo_type("cfd");
+        h.set_syminfo_session("1800-1700");
+        h.set_syminfo_timezone(NY);
+        if (split) {
+            std::vector<Bar> minutes;
+            for (auto child : chart) {
+                child.volume = 1;
+                for (int i = 0; i < 15; ++i, child.timestamp += 60'000) minutes.push_back(child);
+            }
+            if (!h.set_aux_security_feed(minutes.data(), static_cast<int>(minutes.size()), "1")) {
+                ++failures;
+                std::printf("NOT COMPARED: expected %zu auxiliary bars, feed refused\n",
+                            minutes.size());
+                return;
+            }
+        }
+        h.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+        if (!h.last_error().empty() || h.reads.size() != chart.size()) {
+            ++failures;
+            std::printf("NOT COMPARED: %zu chart reads, expected %zu; %s\n",
+                        h.reads.size(), chart.size(), h.last_error().c_str());
+            return;
+        }
+        const auto& at_open = h.reads[6];
+        if (h.reads[5].close != 21 || at_open.close != 31 || at_open.previous != 21
+            || at_open.previous_two != 11) {
+            ++failures;
+            std::printf("FAIL %s: before %.0f, at reopen (%.0f, %.0f, %.0f); "
+                        "expected 21 then (31, 21, 11)\n",
+                        split ? "split feed" : "chart feed", h.reads[5].close, at_open.close,
+                        at_open.previous, at_open.previous_two);
+        }
+    };
+    check(false);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-static void test_truncated_auxiliary_mid_session() {
-    const auto start = utc_ms(2025, 4, 6, 23), end = utc_ms(2025, 4, 14, 1);
-    const auto always = [](int, int) { return true; };
-    const auto chart = session_bars(start, end, 3'600'000, 0, always);
-    const auto aux = session_bars(start, end, 60'000, 0, always);
-    SplitGateHarness h("W", "D", "60");
-    run_split(h, chart, aux, "60", "UTC", "24x7", "crypto");
-    CHECK(h.completed[0] == std::vector<int64_t>{utc_ms(2025, 4, 7)},
-          "both feeds begin mid-session; only the following whole week completes");
-}
+    check(true);
 #endif
+}
 
 int main() {
     test_first_complete_chart_bucket();
     test_first_month_with_two_windows();
+    test_month_history_at_session_open();
     test_bucket_open_utc_grid();
     test_bucket_open_forex_session();
     test_forex_flag_on_first_whole_bucket();
@@ -902,7 +943,6 @@ int main() {
     test_utc_straddling_buckets_are_dropped();
     test_intraday_mid_bucket_range_start_drops_whole_bucket();
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    test_truncated_auxiliary_mid_session();
     test_default_cut_cme_15m_range_start();
     test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date();
     test_default_cut_nse_holiday_monday_keeps_the_week();

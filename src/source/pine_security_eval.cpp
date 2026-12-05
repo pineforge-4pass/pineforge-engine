@@ -689,6 +689,13 @@ std::optional<int64_t> source::PineStrategyHost::first_whole_security_open(
     const auto period = calendar_period_for(tf);
     const auto& tz = syminfo_.timezone;
     const auto& session = syminfo_.session;
+    if (symbol_calendar_.empty() && !session_template_knows_early_close()) {
+        // For a mid-session start, the earlier day label cannot establish prior trading.
+        // Leave that decision to the auxiliary history or the daily actual-open rule.
+        const auto stamp = session_period_open_ms(first, tz, session, CalendarPeriod::DAY);
+        const auto open = session_covered_instant_ms(stamp, tz, session);
+        if (stamp < open && open < first) return std::nullopt;
+    }
     std::optional<int64_t> next_native;
     for (const auto& feed : native_security_feeds_) {
         if (calendar_period_for(feed.tf) != period || tf_multiplier(feed.tf) != 1) continue;
