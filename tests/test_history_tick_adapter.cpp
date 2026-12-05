@@ -428,6 +428,11 @@ std::vector<Bar> chart_at(const std::vector<std::int64_t>& opens) {
 // A daily, weekly or monthly chart walked on its own bars, without the
 // magnifier: each bar is one interval of the session calendar and runs the
 // script four times, at its open, high, low and close, as on a minute chart.
+// Measured on TradingView with owned scripts (2026-12-05, UTC): an owned
+// synthetic history-tick script, long and short mirror, ran at each bar's
+// open, high, low and close on 1D charts of crypto 24/7 (BTCUSDT, ETHUSDT.P)
+// and CME futures (ES1!), and on 1W and 1M charts of crypto 24/7 (BTCUSDT)
+// and CME futures (ES1!).
 void calendar_chart_executions(const char* session, const char* zone, const char* tf,
                                const std::vector<std::int64_t>& opens) {
     const auto bars = chart_at(opens);
@@ -446,10 +451,14 @@ void calendar_chart_executions(const char* session, const char* zone, const char
         const double points[]{b.open, b.high, b.low, b.close};
         const int bar = static_cast<int>(i / 4), execution = static_cast<int>(i);
         CHECK(r.index == bar && r.quote == points[i % 4]);
+        // `ordinary` is a var counter, rolled back before each run (one step
+        // per bar), and `persistent` a varip counter, kept across runs (one
+        // step per run): both are instances of the history-tick class.
         CHECK(r.ordinary == 11 + bar && r.persistent == 11 + execution);
         CHECK(r.first == (i % 4 == 0) && r.last == (i % 4 == 3) && r.push);
         CHECK(i < 4 ? std::isnan(r.prior) : r.prior == bars[i / 4 - 1].close);
     }
+    // The coverage records: engine records with no TradingView side.
     for (std::size_t k = 0; k < n; ++k) {
         const auto& row = coverage[k];
         CHECK(row.reason.empty() && row.path_kind == "chart OHLC only");
