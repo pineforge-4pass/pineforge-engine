@@ -1371,7 +1371,13 @@ def _history_tick_verdict(strategy_dir, meta):
             if grid != _HISTORY_TICK_GRIDS[shape]:
                 reason = (f"unmeasured input shape (chart ms, lower s, input s); "
                           f"required={_HISTORY_TICK_GRIDS[shape]}; actual={grid}")
-        if not reason and (not need_clock or not got_clock or need_clock % got_clock
+        clock = required.get("required_input_clock")
+        if not slots and isinstance(clock, str) and re.fullmatch(r"[1-9][0-9]{0,9}[DWM]", clock):
+            # A chart walked on its own daily, weekly or monthly bars ("1D", "1W", "1M"): the same clock.
+            clock_differs = run.get("actual_input_clock") != clock
+        else:
+            clock_differs = not need_clock or not got_clock or need_clock % got_clock
+        if not reason and (clock_differs
                            or not valid_count(run.get("actual_slots")) or run["actual_slots"] != slots
                            or not valid_count(run.get("actual_points")) or run["actual_points"] != wanted
                            or run.get("path_kind") != ("retained lower" if slots else "chart OHLC only")):

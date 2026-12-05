@@ -79,6 +79,13 @@ def history_bar(chart_minutes, input_clock, lower_clock, slots, points, *, minut
                 actual_points=points, bodies=points, available_from_ms=start, available_to_ms=end)
 
 
+def calendar_bar(clock, start, end, **fields):
+    """One calendar chart bar on its own input bar: start and end are (year, month, day) at 00:00 UTC."""
+    start_ms, end_ms = (int(datetime(*date, tzinfo=timezone.utc).timestamp()) * 1000 for date in (start, end))
+    return dict(history_bar(1, clock, "none", 0, 4), chart_open_ms=start_ms, chart_end_ms=end_ms,
+                available_from_ms=start_ms, available_to_ms=end_ms, **fields)
+
+
 def grade_history(bars, *, reference=None, coverage=True):
     meta = {"tv_trades_csv_tz": "utc", "parity_profile": "strict"}
     if reference is not None:
@@ -144,6 +151,24 @@ class ReadingRulesTests(unittest.TestCase):
             with self.subTest(grid=grid):
                 result = grade_history(bars)
                 self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+
+    def test_history_without_reference_grades_calendar_charts(self):
+        for chart, bars in (
+            ("daily", [calendar_bar("1D", (2025, 1, day), (2025, 1, day + 1)) for day in (1, 2, 3)]),
+            ("weekly", [calendar_bar("1W", (2024, 12, 30), (2025, 1, 6))]),
+            ("monthly", [calendar_bar("1M", (2025, 1, 1), (2025, 2, 1))]),
+        ):
+            with self.subTest(chart=chart):
+                result = grade_history(bars)
+                self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+
+    def test_history_calendar_clock_mismatch_is_not_compared(self):
+        for required, actual in (("1D", "1W"), ("1D", "1m"), ("1m", "1M")):
+            with self.subTest(required=required, actual=actual):
+                bar = calendar_bar(required, (2025, 1, 1), (2025, 1, 2), actual_input_clock=actual)
+                result = grade_history([bar])
+                self.assertEqual(result.label, "NOT COMPARED")
+                self.assertIn("input coverage differs", result.notes)
 
     def test_history_without_reference_or_coverage_grades_by_base_rules(self):
         result = grade_history(None, coverage=False)
