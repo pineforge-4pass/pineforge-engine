@@ -236,6 +236,8 @@ int main() {
     const Bar gap_only_next{205, 209, 200, 204, 1, rollover};
     const Bar open_walk_next{240, 242, 210, 215, 1, rollover};
     const Bar close_only_next{215, 217, 205, 210, 1, rollover};
+    const Bar stop_after_low{100, 110, 99, 105, 1, rollover - minute};
+    const Bar stop_after_low_next{104, 106, 99, 103, 1, rollover};
     const Row rows[] = {
         // C1/C2: After the buy at H only C loses cash, 2*(238-227) > 17; measured on TradingView with owned scripts (2026-12-04).
         {"pa", up, up_next, Entry::BuyStop, up.high, 2, 17, 1, 1, Exit::CapOnFillBar, up.close},
@@ -265,6 +267,12 @@ int main() {
         // Previous close only: at L the loss from F's close is 2*(227-205) = 44 >= 40, but from the open it is
         // at most 2*(215-205) = 20 < 40, so no cap and k:z gets C. Without #1253's fix, pdg and pdc fail on the entry bar's fill point, not the day base.
         {"pdc", up, close_only_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::ScriptOnNextBar, close_only_next.close},
+        // #1262: F = O 100, L 99 (the nearer extreme), H 110, C 105. The buy stop at 110 fills at H, so the walk starts there: C loses
+        // 110-105 = 5 < 8, and the earlier L 99 (11 >= 8, before the position existed) is never counted. F+1 is a new day: from its
+        // open 104 the loss is at most 104-99 = 5 < 8, so no cap and k:z gets C. A constructed instance of #1253's fill-point rule,
+        // measured on TradingView with owned scripts (2026-12-04).
+        {"i1262_stop_fill_after_earlier_low", stop_after_low, stop_after_low_next, Entry::BuyStop, 110, 1, 8, 1, 1,
+         Exit::ScriptOnNextBar, stop_after_low_next.close},
     };
     int failures = run_issue_1253_rows();
     for (const auto& row : rows)
