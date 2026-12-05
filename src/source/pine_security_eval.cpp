@@ -2383,29 +2383,29 @@ bool source::PineStrategyHost::security_ema_na_warmup(
                >= security_first_chart_bar_ms_) {
         return true;
     }
-    // A declared chart-only range window: the run carries the syminfo
-    // metadata key security_chart_only_range (a value above 0), and no
-    // auxiliary request feed is attached. A native higher-timeframe feed does
-    // not change this chart-only rule; an auxiliary request feed does.
-    // A run that declares nothing about the request's seeding is such a
-    // window too (#1192): its requested series is built from the chart feed
-    // alone. "Nothing declared" is read from the metadata store, which tells
-    // a key nobody injected (na) from a declared 0: neither
-    // security_chart_only_range nor security_range_start_na_warmup was
-    // written. A declared 0 for either keeps the first-value seed.
+    // With no auxiliary feed, chart-timeframe and coarser requests warm up
+    // if neither seeding key was written. An explicit zero selects the
+    // first-value seed. A positive chart-only key can override that zero
+    // for a site whose requested bars come from the chart.
+    //
+    // A native feed supplies only the sites whose timeframes it serves.
+    // For those sites, apply the same seeding rule as if the positive
+    // chart-only key had not been written.
+    const bool ignore_chart_hint = security_chart_only_range_
+        && state.native_feed_index >= 0;
     bool chart_only_range = !scheduler_uses_aux_security_feed();
-    if (chart_only_range && !security_chart_only_range_) {
-        // The store is asked last, and only on a run without a request feed.
+    if (chart_only_range && (!security_chart_only_range_ || ignore_chart_hint)) {
+        // An ignored positive hint counts as absent; an explicit zero does not.
         static const std::string chart_only_key = "security_chart_only_range";
         static const std::string range_start_key = "security_range_start_na_warmup";
-        chart_only_range = is_na(get_syminfo_metadata(chart_only_key))
+        chart_only_range = (ignore_chart_hint || is_na(get_syminfo_metadata(chart_only_key)))
             && is_na(get_syminfo_metadata(range_start_key));
     }
     if (chart_only_range) {
-        // The requested series is built from the chart feed, which starts at
-        // the range start, so no requested bar precedes its first one. The
-        // same evaluators as the request-feed rule below: the chart's
-        // timeframe or coarser, never a lower-timeframe request.
+        // Both the default and the declared warm-up count completed requested
+        // bars from the first chart bar. As with the request-feed rule below,
+        // this applies to the chart's timeframe or coarser, never to a
+        // lower-timeframe request.
         if (pine.lower_tf_requested || pine.lower_tf_array_requested
             || script_tf_seconds_ <= 0) {
             return false;

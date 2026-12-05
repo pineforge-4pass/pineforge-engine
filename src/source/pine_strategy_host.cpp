@@ -2995,12 +2995,12 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // An unset default projection does not veto runs with no eligible site
     // (lookahead_on sites are also kept on the adapter by the per-site check below).
     if (stream_warmup_mode_ || scheduler_.bar_magnifier_enabled()) return false;
-    // The declared chart-only key keeps same-symbol sites on the adapter.
+    // The chart-only key keeps sites on the adapter when the chart is their only source.
     if (security_range_start_na_warmup_
         || (historical_security_lookahead_projection_explicit_
             && historical_security_lookahead_projection_)
         || historical_security_lookahead_projection_active_
-        || security_chart_only_range_)
+        || (security_chart_only_range_ && chart_is_only_request_source()))
         return false;
     // A run with a chart day partition keeps its sites on this host's own
     // drive: the partition is in force while a site of the chart's own symbol
