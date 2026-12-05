@@ -71,7 +71,7 @@ configuration**, not one-shot: it stays in effect until a caller passes
 1. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. A horizon beyond the supplied script bars therefore makes it false on the forming bar.
 2. The Pine host starts `session.islastbar_regular` and `session.islastbar`
    from the kernel's `NativeDecisionContext::closes_session_day_open_ended`
-   (`market_driver.hpp:164`). On the forming tail the kernel uses the next
+   (`market_driver.hpp:167`). On the forming tail the kernel uses the next
    eligible input slot in the recurring session instead of treating the end
    of the batch as a close. This fallback cannot see an early close absent
    from the session string. If a regular intraday bar opens at or after a

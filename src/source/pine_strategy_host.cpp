@@ -48,6 +48,9 @@ namespace pineforge {
 using namespace source;
 
 namespace {
+constexpr std::string_view kClosePrefix = "__close__";
+constexpr std::string_view kCloseExitTextPrefix = "Close entry(s) order ";
+
 bool currency_code_valid(const std::string& code) noexcept;
 ::pineforge::detail::ScratchStoreConfig command_scratch_config(
         std::size_t page_size, ::pineforge::detail::ScratchKeyOrder order) noexcept {
@@ -1445,6 +1448,21 @@ int source::PineStrategyHost::last_bar_dual_entry_path() const {
     return adapter_.pending_intent_view().last_bar_dual_entry_path();
 }
 
+std::string source::PineStrategyHost::closed_trade_exit_id(int idx) const {
+    auto id = BacktestEngine::closed_trade_exit_id(idx);
+    if (id.size() > kClosePrefix.size() && id.compare(0, kClosePrefix.size(), kClosePrefix) == 0)
+        id.replace(0, kClosePrefix.size(), kCloseExitTextPrefix);
+    return id;
+}
+
+bool source::PineStrategyHost::closed_trade_exit_id_equals(int idx, std::string_view rhs) const {
+    const auto suffix = rhs.compare(0, kCloseExitTextPrefix.size(), kCloseExitTextPrefix) == 0
+        ? rhs.substr(kCloseExitTextPrefix.size()) : std::string_view{};
+    if (const auto match = trades_.exit_id_suffix_matches(idx, kClosePrefix, suffix))
+        return *match;
+    return BacktestEngine::closed_trade_exit_id_equals(idx, rhs);
+}
+
 double source::PineStrategyHost::open_entry_fees_paid() const {
     if (position_side_ == PositionSide::FLAT) return 0.0;
     double paid = 0.0;
@@ -2815,7 +2833,7 @@ void capture_security_timeframe_warnings(
             const auto pine = pine_states.find(state.sec_id);
             if (pine != pine_states.end()
                 && (pine->second.lower_tf_array_requested || pine->second.lower_tf_requested
-                    || pine->second.no_loaded_bars)) {
+                    || pine->second.no_loaded_bars || pine->second.finer_feed_served)) {
                 continue;
             }
             const auto requested = native_calendar::parse_timeframe(state.tf);
@@ -2898,7 +2916,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) {
-        prepare_aux_security_chart_ranges(
+        prepare_aux_security_feed_ranges(
             bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()), script_tf_);
     }
 #endif
@@ -3024,6 +3042,10 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             return false;
         }
         if (otc_daily_pins && (state.tf == "D" || state.tf == "1D")) return false;
+        // The native subscription has no chart range cut. Keep the site on
+        // this host when its first input belongs to an absent requested bar.
+        if (security_input_precedes_range_start(state, security_first_chart_bar_ms_))
+            return false;
         // TradingView's N-day bars restart every year and count the symbol's
         // trading dates (make_multi_day_period_source); the kernel's are a
         // fixed grid of calendar days.
@@ -3082,11 +3104,11 @@ void source::PineStrategyHost::scheduler_feed_aux_security(int chart_index) {
         // values every bar.  Rebase the checkpoint on the open state plus
         // this feed so the restore keeps them.
         restore_script_state();
-        feed_aux_security_for_chart_bar(chart_index);
+        feed_aux_security_feeds_for_chart_bar(chart_index);
         snapshot_script_state();
         return;
     }
-    if (aux_security_feed_enabled()) feed_aux_security_for_chart_bar(chart_index);
+    if (aux_security_feed_enabled()) feed_aux_security_feeds_for_chart_bar(chart_index);
 #else
     (void)chart_index;
 #endif
@@ -3103,7 +3125,7 @@ void source::PineStrategyHost::scheduler_feed_deferred_aux_security(int chart_in
 void source::PineStrategyHost::scheduler_finish_security_sequence() {
     clear_historical_security_lookahead_projections();
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    release_aux_security_chart_ranges();
+    release_aux_security_feed_ranges();
 #endif
 }
 

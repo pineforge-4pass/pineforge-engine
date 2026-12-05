@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Generated strategies require this switched source-host surface. There is
@@ -26,6 +27,10 @@
 #define PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1 1
 #define PINEFORGE_HAS_SERIES_SELECTED_TIMEFRAME_V1 1
 #define PINEFORGE_HAS_TRADE_SCRATCH_V1 1
+
+namespace pineforge {
+class AuxFinerFeed;
+}  // namespace pineforge
 
 namespace pineforge::source {
 
@@ -311,6 +316,9 @@ struct PineSecurityEvalState {
     // bars (input_tf == script_tf) still refuses a finer request, so its
     // host can supply finer bars. False (the default) means "loaded".
     bool no_loaded_bars = false;
+    // Such a site that the second auxiliary feed serves instead
+    // (pine_aux_finer_security.cpp).
+    bool finer_feed_served = false;
     // Heikin-Ashi same-symbol read: request.security(ticker.heikinashi(
     // syminfo.tickerid), ...). When set, the completed (aggregated) bar's
     // OHLC is replaced by its Heikin-Ashi candle before the security
@@ -614,6 +622,10 @@ public:
     }
     bool set_aux_security_feed(const Bar* bars, int n,
                                const std::string& input_tf) override;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    bool set_aux_security_finer_feed(const Bar* bars, int n,
+                                     const std::string& input_tf) override;
+#endif
     // The request-data doors (pineforge.h strategy_set_symbol_feed and its
     // siblings); see BacktestEngine for the contract (lane XSYM-D).
     bool set_symbol_feed(const std::string& key, const std::string& timeframe,
@@ -918,6 +930,9 @@ protected:
     // Initial capital plus the closed trades' net profit: current_equity()
     // before the open lots' paid entry fees are charged.
     double closed_trade_equity() const { return BacktestEngine::current_equity(); }
+    // Scripts read the display text for a targeted close. The ledger keeps its raw id.
+    std::string closed_trade_exit_id(int idx) const;
+    bool closed_trade_exit_id_equals(int idx, std::string_view rhs) const;
     double open_entry_fees_paid() const;
     double signed_position_size() const;
     void freeze_script_position_view();
@@ -1396,8 +1411,8 @@ private:
     // security_range_start_ms_ under the flag, else the run's first chart
     // bar for a coarser-than-chart / chart-timeframe evaluator
     // (security_first_chart_bar_ms_, split-feed runs with the auxiliary feed
-    // proving prior trading, or single-feed historical intraday forex/cfd D
-    // requests keyed to their session's actual open; false for lower TFs). The
+    // proving prior trading, or chart-only forex/cfd D and fixed intraday
+    // lookahead-off requests keyed to the actual trading open; false for lower TFs). The
     // progressive feed and the historical lookahead projection builder must
     // agree on this predicate so projected child indexes line up with the
     // per-state feed cursor.
@@ -1537,6 +1552,20 @@ protected:
     // instead of every auxiliary bar.
     std::uint64_t aux_security_digest_ = 1469598103934665603ULL;
     void refresh_aux_security_digest() noexcept;
+    // The second, finer feed (pine_aux_finer_security.cpp): the feed, and
+    // whether its slice is the one being fed.
+    std::shared_ptr<AuxFinerFeed> aux_security_finer_feed_;
+    bool aux_security_finer_feeding_ = false;
+    bool aux_security_finer_feed_enabled() const noexcept;
+    std::uint64_t aux_security_finer_feed_digest() const noexcept;
+    bool route_site_to_aux_security_finer_feed(PineSecurityEvalState&,
+                                               int requested_seconds) const;
+    const std::string& security_site_input_tf(int sec_id,
+                                              const std::string& run_input_tf) const;
+    void prepare_aux_security_feed_ranges(const Bar*, int, const std::string&);
+    void feed_aux_security_feeds_for_chart_bar(int);
+    void feed_aux_security_finer_for_chart_bar(int);
+    void release_aux_security_feed_ranges();
 #endif
     // Per-sec_id request.security semantics (PineSecurityEvalState), keyed and
     // folded in sec_id order. An entry lives exactly as long as the kernel
@@ -1689,9 +1718,9 @@ protected:
     // their first bucket). Whether the bucket was in progress is read from
     // the auxiliary 1m feed (did it trade between the bucket's nominal open
     // and the first chart bar? the NSE week whose Monday was a holiday opens
-    // on Tuesday and is kept). Historical intraday single-feed forex/cfd D
-    // requests also omit their partial first session, using its actual trading
-    // open rather than its label. Other single-feed series keep their feed-start
+    // on Tuesday and is kept). Chart-only forex/cfd D requests and coarser
+    // fixed intraday lookahead-off requests also omit their partial first bar,
+    // using its actual trading open. Other single-feed series keep their feed-start
     // behavior; native feeds retain their own rules. Lower-TF evaluators are
     // untouched (their slices begin at the first chart bar anyway). The flag
     // above keeps its explicit epoch; security_ema_na_warmup follows this cut.

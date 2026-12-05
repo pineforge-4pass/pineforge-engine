@@ -96,7 +96,7 @@ public:
             out += "  t" + integer(i) + " " + closed_trade_entry_id(i)
                 + "@" + num(closed_trade_entry_price(i))
                 + "@" + integer(closed_trade_entry_time(i))
-                + " > " + closed_trade_exit_id(i)
+                + " > " + BacktestEngine::closed_trade_exit_id(i)
                 + "@" + num(closed_trade_exit_price(i))
                 + "@" + integer(closed_trade_exit_time(i))
                 + " qty " + num(closed_trade_size(i))

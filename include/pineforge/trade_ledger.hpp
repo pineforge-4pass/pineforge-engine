@@ -6,6 +6,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -290,6 +291,10 @@ public:
     // Valid indices keep the checked retained-row contract of *_equals.
     bool entry_id_matches(int index, std::string_view rhs) const;
     bool exit_id_matches(int index, std::string_view rhs) const;
+    // Compare the nonempty suffix after prefix, or return nullopt if absent
+    // or if index is outside [0,size()).
+    std::optional<bool> exit_id_suffix_matches(int index, std::string_view prefix,
+                                               std::string_view rhs) const;
     bool entry_comment_matches(int index, std::string_view rhs) const;
     bool exit_comment_matches(int index, std::string_view rhs) const;
 
