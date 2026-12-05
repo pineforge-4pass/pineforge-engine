@@ -6,7 +6,7 @@ No uid transition or successful same-uid launch is used. Invalid policy must
 produce its typed parent-pipe admission refusal even without privilege. ROOT
 PROOF lives in pf_quota_run_privileged_proof.py and must be run in full
 separately.
-Source inventory: 129 CLOUD cases in 15 families; 176 ROOT cases in 37
+Source inventory: 130 CLOUD cases in 16 families; 176 ROOT cases in 37
 families. These counts are authoring metadata until real collection/execution.
 
 The inventory row collects that entire file; collection is not execution or
@@ -211,15 +211,23 @@ def _require_kernel_pidfds():
         pytest.fail(f"SETUP: real kernel pidfd syscalls are required: {error}")
 
 
+ORDINARY_ID_MAX = 2147483647
+
+
+def _ordinary_ids(ids):
+    """Real, effective and saved ids that are one ordinary non-root id."""
+    return 0 < ids[0] <= ORDINARY_ID_MAX and ids == (ids[0],) * 3
+
+
 @pytest.fixture(scope="module", autouse=True)
 def cloud_host():
     _require_supervisor()
     assert sys.platform == "linux", "SETUP: CLOUD requires real Linux credentials"
     assert hasattr(os, "getresuid") and hasattr(os, "getresgid")
     uids, gids = os.getresuid(), os.getresgid()
-    assert 0 < uids[0] <= 2147483647 and uids == (uids[0],) * 3, (
+    assert _ordinary_ids(uids), (
         "SETUP: CLOUD requires an ordinary non-root uid with no saved privilege", uids)
-    assert 0 < gids[0] <= 2147483647 and gids == (gids[0],) * 3, (
+    assert _ordinary_ids(gids), (
         "SETUP: CLOUD requires an ordinary non-root gid with no saved privilege", gids)
     status_path = Path("/proc/self/status")
     _files_before_run(status_path)
@@ -799,3 +807,11 @@ def test_complete_root_proof_collection_inventory_is_not_execution():
     families = Counter(line.rsplit("::", 1)[1].split("[", 1)[0] for line in nodes)
     assert dict(families) == ROOT_FAMILY_CASES, "incomplete/changed ROOT PROOF inventory"
     print("ROOT PROOF collection only; no execution verdict: " + str(dict(families)))
+
+
+def test_ordinary_ids_cover_the_unsigned_id_range():
+    assert _ordinary_ids((3290771757,) * 3)
+    assert _ordinary_ids(((1 << 32) - 2,) * 3)
+    assert not _ordinary_ids((0, 0, 0))
+    assert not _ordinary_ids(((1 << 32) - 1,) * 3)
+    assert not _ordinary_ids((1000, 1000, 0))

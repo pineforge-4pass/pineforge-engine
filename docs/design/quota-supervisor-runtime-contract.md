@@ -200,7 +200,7 @@ with real/effective/saved ids equal, and real Linux credentials/procfs.
 Host identity must be measured, not inferred from a profile name, image tag,
 serialized credential input, or stale job. No skip counts as PASS.
 
-The source inventory is 129 CLOUD rows in 15 families and 176 ROOT
+The source inventory is 130 CLOUD rows in 16 families and 176 ROOT
 rows in 37 families; these numbers are not fresh collection or execution
 evidence. CLOUD admission and parser rows do not establish high-ID kernel
 delivery or privileged transitions. The ROOT proof retains its full-range
