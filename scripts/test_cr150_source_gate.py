@@ -2152,7 +2152,12 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1692 -> 1702, because #1258 adds ten
         # unreviewed groups (U2005-U2010, U2013-U2015, and U2021 for the rows
         # reclaim_exit_comments keeps).
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10
+        # expectation corrected: 1702 -> 1707, because the dated day partition
+        # adds five unreviewed groups in src/timeframe.cpp, U2032-U2036: the
+        # dates, weeks and months columns it appends a row to per day, the dated
+        # day reader it shares, and that reader's copy of the prior partition
+        # kept for completion. All remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 5
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
