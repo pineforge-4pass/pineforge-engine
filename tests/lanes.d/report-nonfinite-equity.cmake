@@ -1,6 +1,6 @@
 # Native nonfinite E values through the three report paths (committed bridge module built in this lane's fence).
 if(UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
-    add_test(NAME test_report_nonfinite_equity_paths COMMAND ${CMAKE_COMMAND} -E env "PINEFORGE_REPORT_NONFINITE_EQUITY_WRITER=$<TARGET_FILE:report_nonfinite_equity_fd>" ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider ${PROJECT_SOURCE_DIR}/tests/test_report_nonfinite_equity_paths.py)
+    add_test(NAME test_report_nonfinite_equity_paths COMMAND ${CMAKE_COMMAND} -E env "PINEFORGE_REPORT_NONFINITE_EQUITY_WRITER=$<TARGET_FILE:report_nonfinite_equity_fd>" ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider ${PROJECT_SOURCE_DIR}/tests/test_report_nonfinite_equity_paths.py --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_report_nonfinite_equity_paths)
 endif()
 if(UNIX)
     list(APPEND TEST_SOURCES test_report_nonfinite_equity_writer)
