@@ -80,7 +80,8 @@ static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
 // passing ABI gate.
 // expectation corrected: 109840 -> 109936, because SymInfo's price tick table (#1189, 48 bytes) grows both the engine base and the adapter it holds.
 // expectation corrected: 109936 -> 110024, because the history-tick execution state of #1223 grows PineStrategyHost by 88 bytes, the adapter's 56 included.
-static_assert(sizeof(Host) == 110024, "PineStrategyHost size changed; measure and pin the final layout");
+// expectation corrected: 110024 -> 110048, because the second auxiliary feed (#1339) adds a shared_ptr (16 bytes) and a flag (1 byte and 7 of padding) to PineStrategyHost; computed from the member layout, to be confirmed by the first compile.
+static_assert(sizeof(Host) == 110048, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
@@ -95,8 +96,11 @@ static_assert(sizeof(Host) == 110024, "PineStrategyHost size changed; measure an
 // security_needs_chart_start_ and the security cursor and evaluation state gained first_whole_open
 // and final_chart_slot (#1283, #1285) under the engine layout; no pinned size or offset moved.
 // expectation corrected: 14 -> 15, because the merge carries both layout changes above.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 15u,
-              "the merged engine layout requires layout stamp 15");
+// expectation corrected: 14 -> 15, because BacktestEngine gains the virtual set_aux_security_finer_feed (#1339).
+// expectation corrected: 15 -> 16, because the merge carries both 15 raises: the virtual
+// set_aux_security_finer_feed (#1339) and NativeCoordinate::distribution_point (#1262).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 16u,
+              "the merged engine layout requires layout stamp 16");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -166,7 +170,7 @@ int main() {
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
     pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90864);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110024);
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110048);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
