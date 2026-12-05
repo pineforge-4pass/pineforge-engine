@@ -1,9 +1,8 @@
 // R5 lane B-ENGINE: the engine's number text follows the rule TradingView's
 // tapes pin, the one the codegen formatter emits (lane C6b).
 //
-// str_tostring's default, percent, volume and pattern modes and
-// str_format_values' placeholders render a number from its shortest
-// round-trip decimal spelling, scaling and rounding (half-up) on those digits.
+// Default, percent, volume and narrow patterns round half-up on the shortest spelling.
+// Wide number patterns can round the binary value to nearest instead.
 // Rows, each an exact string:
 //
 //   c6b_*    the codegen formatter's 42-case edge battery, through the
@@ -118,12 +117,72 @@ void c6b_battery() {
 }
 
 void decimal_pattern_rows() {
-    row("pattern_twenty_places", str_tostring(1.0 / 7.0, "#.####################"),
-        "0.14285714285714285");
+    // measured on TradingView with owned scripts (2026-12-02)
+    row("pattern_twenty_places_sixteen_digits", str_tostring(0.12345678901234025, "#.####################"),
+        "0.1234567890123403");
+    // measured on TradingView with owned scripts (2026-12-02)
+    row("pattern_twenty_required_places_sixteen_digits", str_tostring(0.12345678901234025, "0.00000000000000000000"),
+        "0.12345678901234030000");
     row("pattern_twenty_places_short_value", str_tostring(0.1, "#.####################"),
         "0.1");
     row("pattern_fifteen_places_rounding", str_tostring(1.0 / 7.0, "#.###############"),
         "0.142857142857143");
+
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_repeating_optional", str_tostring(1.0 / 7.0, "#.####################"),
+        "0.1428571428571428");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_repeating_required", str_tostring(1.0 / 7.0, "0.00000000000000000000"),
+        "0.14285714285714280000");
+
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_below_tie_even_optional",
+        str_tostring(0.12345678901230045, "#.####################"), "0.1234567890123004");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_below_tie_even_required",
+        str_tostring(0.12345678901230045, "0.00000000000000000000"), "0.12345678901230040000");
+
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_below_tie_odd_optional",
+        str_tostring(0.12345678901230055, "#.####################"), "0.1234567890123005");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_below_tie_odd_required",
+        str_tostring(0.12345678901230055, "0.00000000000000000000"), "0.12345678901230050000");
+
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_short_decimal_optional", str_tostring(0.3, "#.####################"),
+        "0.3");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_short_decimal_required", str_tostring(0.3, "0.00000000000000000000"),
+        "0.30000000000000000000");
+
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_sum_optional", str_tostring(0.1 + 0.2, "#.####################"),
+        "0.3");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_sum_required", str_tostring(0.1 + 0.2, "0.00000000000000000000"),
+        "0.30000000000000000000");
+
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_integer_optional", str_tostring(99999999999999984.0, "#.####################"),
+        "99999999999999984");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_integer_required", str_tostring(99999999999999984.0, "0.00000000000000000000"),
+        "99999999999999984.00000000000000000000");
+
+    // An exact binary tie at the 17th significant digit rounds to even.
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_tie_even_digit_optional", str_tostring(16181.0 / 131072.0, "#.####################"),
+        "0.1234512329101562");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_tie_even_digit_required", str_tostring(16181.0 / 131072.0, "0.00000000000000000000"),
+        "0.12345123291015620000");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_tie_odd_digit_optional", str_tostring(16183.0 / 131072.0, "#.####################"),
+        "0.1234664916992188");
+    // measured on TradingView with owned scripts (2026-12-05)
+    row("pattern_wide_tie_odd_digit_required", str_tostring(16183.0 / 131072.0, "0.00000000000000000000"),
+        "0.12346649169921880000");
 }
 
 // The numeric strings of the three C6 exports (BINANCE:ETHUSDT.P, whose tick

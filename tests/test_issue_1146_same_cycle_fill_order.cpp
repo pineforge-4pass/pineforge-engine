@@ -886,7 +886,7 @@ int main() {
         },
         // BOUNDARY: (g) live strategy.exit leg on the base. With an exit of the held lot live at the same close
         // TradingView still fills the buy first (measured on TradingView with owned scripts, 2026-12-05); the
-        // engine keeps the call order here. Not asserted in this change, tracked in #1310.
+        // engine keeps the call order here. Not asserted in this change, tracked in #1305.
         []() { Row r{
             "boundary_g_live_exit_leg",
             "bg",
@@ -911,7 +911,7 @@ int main() {
             /*entry_qty=*/1.0,
             /*with_exit_on_base=*/true,
         };
-            r.not_compared = "strategy.exit of the held lot live at the closing print, tracked in #1310";
+            r.not_compared = "strategy.exit of the held lot live at the closing print, tracked in #1305";
             return r; }(),
         // BOUNDARY (not read; kept as today): (h) live OCA order on the book.
         {
@@ -1364,7 +1364,7 @@ int main() {
                    {"bgl-reopen", "bgl-turn", false, 1.0},
                    {"bgl-turn", "__close__", true, 1.0}}};
             r.with_exit_limit_only = true;
-            r.not_compared = "strategy.exit limit leg of the held lot live at the closing print, tracked in #1310";
+            r.not_compared = "strategy.exit limit leg of the held lot live at the closing print, tracked in #1305";
             return r;
         }(),
         // BOUNDARY (not asserted in this change; see row (g)): live exit stop leg only
@@ -1375,7 +1375,7 @@ int main() {
                    {"bgs-reopen", "bgs-turn", false, 1.0},
                    {"bgs-turn", "__close__", true, 1.0}}};
             r.with_exit_stop_only = true;
-            r.not_compared = "strategy.exit stop leg of the held lot live at the closing print, tracked in #1310";
+            r.not_compared = "strategy.exit stop leg of the held lot live at the closing print, tracked in #1305";
             return r;
         }(),
         // BOUNDARY (not asserted in this change; see row (g)): live exit trail leg only
@@ -1386,7 +1386,7 @@ int main() {
                    {"bgt-reopen", "bgt-turn", false, 1.0},
                    {"bgt-turn", "__close__", true, 1.0}}};
             r.with_exit_trail_only = true;
-            r.not_compared = "strategy.exit trail leg of the held lot live at the closing print, tracked in #1310";
+            r.not_compared = "strategy.exit trail leg of the held lot live at the closing print, tracked in #1305";
             return r;
         }(),
         // BOUNDARY (not read; engine main's result): live OCA order with name only
