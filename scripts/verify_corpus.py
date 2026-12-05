@@ -38,7 +38,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from math import isfinite
 from pathlib import Path
@@ -348,6 +348,7 @@ class VerificationResult:
     warmup_bars: int = 0
     bounds: tuple[int, int] | None = None
     count_ok: bool = False
+    qty_ok: bool = field(default=True, repr=False)
     entry_ok: bool = False
     exit_ok: bool = False
     pnl_ok: bool = False
@@ -377,6 +378,7 @@ class VerificationResult:
     exit_deltas: list[float] = field(default_factory=list, repr=False)
     pnl_deltas: list[float] = field(default_factory=list, repr=False)
     qty_deltas: list[float] = field(default_factory=list, repr=False)
+    qty_mismatches: list[dict[str, float | int]] = field(default_factory=list, repr=False)
     pnlpct_deltas: list[float] = field(default_factory=list, repr=False)
     # Applied profile policy; early returns never reach the metric gates.
     grading_policy: dict | None = field(default=None, repr=False)
@@ -406,7 +408,7 @@ class VerificationResult:
             "exit": len(self.exit_deltas),
             "pnl": len(self.pnl_deltas),
         }
-        return {
+        row = {
             "slug": self.strategy_dir.name,
             "rel": self.rel,
             "tier": self.label,
@@ -437,6 +439,11 @@ class VerificationResult:
             "notes": self.notes,
             "eng_common_window_trimmed_count": self.eng_common_window_trimmed_count,
         }
+        if self.qty_mismatches:
+            row["qty_ok"] = self.qty_ok
+            row["qty_mismatch_count"] = len(self.qty_mismatches)
+            row["qty_mismatches"] = deepcopy(self.qty_mismatches)
+        return row
 
 
 def tv_tzinfo(meta: dict):
@@ -1149,6 +1156,84 @@ def entry_price_gate(tv_entry_price: Fraction | float) -> Fraction | float:
     return ratio * abs(tv_entry_price)
 
 
+def _declared_qty_step(meta: dict) -> Decimal | None:
+    """Return a positive finite declared quantity step from inputs.json, if any."""
+    raw = meta.get("qty_step")
+    if raw is None and isinstance(meta.get("syminfo"), dict):
+        raw = meta["syminfo"].get("qty_step")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        step = Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        return None
+    if not step.is_finite() or step <= 0:
+        return None
+    return step
+
+
+def _qty_within_tolerance(
+    tv_qty: float,
+    eng_qty: float,
+    *,
+    qty_step: Decimal | None = None,
+) -> bool:
+    """Return whether a matched pair's quantities agree within tolerance.
+
+    Honors exact equality, sub-step differences below a declared symbol
+    ``qty_step``, and the ``QTY_NORM_BAND`` relative tolerance already used
+    by qty-normalized P&L comparison.
+    """
+    if not (isfinite(tv_qty) and isfinite(eng_qty)):
+        return False
+    if tv_qty == eng_qty:
+        return True
+    tv_dec, eng_dec = Decimal(str(tv_qty)), Decimal(str(eng_qty))
+    if (
+        qty_step is not None
+        and tv_qty > 0
+        and eng_qty > 0
+        and abs(tv_dec - eng_dec) < qty_step
+    ):
+        return True
+    if tv_qty > 1e-9 and eng_qty > 1e-9:
+        return abs(tv_dec - eng_dec) <= Decimal(str(QTY_NORM_BAND)) * eng_dec
+    return False
+
+
+def _find_qty_mismatches(
+    pairs: list[tuple[TradePair, TradePair]],
+    *,
+    qty_step: Decimal | None = None,
+) -> list[dict[str, float | int]]:
+    """Return quantity mismatches for matched pairs after consolidation."""
+    mismatches: list[dict[str, float | int]] = []
+    for idx, (tv_trade, eng_trade) in enumerate(pairs):
+        if not _qty_within_tolerance(
+            tv_trade.qty, eng_trade.qty, qty_step=qty_step
+        ):
+            mismatches.append({
+                "pair_index": idx,
+                "tv_qty": tv_trade.qty,
+                "eng_qty": eng_trade.qty,
+            })
+    return mismatches
+
+
+def _format_qty_mismatches(
+    mismatches: list[dict[str, float | int]],
+    *,
+    limit: int = 5,
+) -> str:
+    items = [
+        f"pair {m['pair_index']} (tv={m['tv_qty']:g}, eng={m['eng_qty']:g})"
+        for m in mismatches[:limit]
+    ]
+    if len(mismatches) > limit:
+        items.append(f"+{len(mismatches) - limit} more")
+    return ", ".join(items)
+
+
 def align_by_time(tv: list[TradePair], eng: list[TradePair]) -> list[tuple[TradePair, TradePair]]:
     """Pair entries at the same time and in the same direction, in TV order.
     Among unused rows inside the price gate, take the nearest price, then list order.
@@ -1768,25 +1853,42 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     cov_strong    = coverage >= COVERAGE_STRONG
     cov_moderate  = coverage >= COVERAGE_MODERATE
 
+    qty_mismatches = _find_qty_mismatches(
+        gating_matched + gate_marks,
+        qty_step=_declared_qty_step(meta),
+    )
+    qty_mismatch_count = len(qty_mismatches)
+    qty_ok = qty_mismatch_count == 0
+    tier_unmatched_count = count_abs_delta + qty_mismatch_count
+    tier_count_delta = tier_unmatched_count / max(tv_gate_n, eng_gate_n, 1)
+    tier_matched_n = max(count_matched_n - qty_mismatch_count, 0)
+    tier_cov_matched = max(cov_matched - qty_mismatch_count, 0)
+    tier_coverage = (tier_cov_matched / cov_denom_n) if cov_denom_n else 1.0
+    tier_cov_excellent = tier_coverage >= COVERAGE_EXCELLENT
+    tier_cov_strong    = tier_coverage >= COVERAGE_STRONG
+    tier_cov_moderate  = tier_coverage >= COVERAGE_MODERATE
+
     all_ok = (
         count_ok
+        and qty_ok
         and entry_ok
         and exit_ok
         and pnl_ok
         and cov_excellent
+        and tier_cov_excellent
         and distinct_entry_identity_ok
     )
     if all_ok:
         label = "excellent"
     elif (
-        cov_strong
-        and count_delta < STRONG_COUNT_DELTA
+        tier_cov_strong
+        and tier_count_delta < STRONG_COUNT_DELTA
         and entry_p90 < STRONG_ENTRY_DELTA
         and exit_p90 < STRONG_EXIT_DELTA
         and pnl_p90 < STRONG_PNL_DELTA
     ):
         label = "strong"
-    elif cov_moderate and count_matched_n / max(tv_gate_n, 1) >= 0.90:
+    elif tier_cov_moderate and tier_matched_n / max(tv_gate_n, 1) >= 0.90:
         label = "moderate"
     elif matched or mark_pairs:
         label = "weak"
@@ -1805,6 +1907,11 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             failures = []
             if not count_ok:
                 failures.append(f"count Δ {count_delta*100:.2f}%")
+            if not qty_ok:
+                failures.append(
+                    f"qty mismatches {qty_mismatch_count}: "
+                    f"{_format_qty_mismatches(qty_mismatches)}"
+                )
             if not entry_ok:
                 failures.append(f"entry p90 {entry_p90*100:.4f}%")
             if not exit_ok:
@@ -1849,6 +1956,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         warmup_bars=warmup_bars,
         bounds=bounds,
         count_ok=count_ok,
+        qty_ok=qty_ok,
         entry_ok=entry_ok,
         exit_ok=exit_ok,
         pnl_ok=pnl_ok,
@@ -1872,6 +1980,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         exit_deltas=exit_deltas,
         pnl_deltas=pnl_deltas,
         qty_deltas=qty_deltas,
+        qty_mismatches=qty_mismatches,
         pnlpct_deltas=pnlpct_deltas,
         grading_policy=grading_policy,
     )
@@ -1908,6 +2017,13 @@ def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> N
             f"matched={result.gating_matched_count} "
             f"(trim_bars={result.trim_bars}, warmup_bars={result.warmup_bars})\n"
         )
+    qty_line = ""
+    if result.qty_mismatches:
+        qty_suffix = f"; {_format_qty_mismatches(result.qty_mismatches)}"
+        qty_line = (
+            f"  Qty mismatches:        {len(result.qty_mismatches):8d}   "
+            f"({check(result.qty_ok)}{qty_suffix})\n"
+        )
     print(
         f"{result.rel}\n"
         f"  Profile:       {result.profile}\n"
@@ -1920,6 +2036,7 @@ def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> N
         f"  Exit-price  p90 delta: {result.exit_p90   * 100:8.4f}%  ({check(result.exit_ok)})\n"
         f"  PnL         p90 delta: {result.pnl_p90    * 100:8.4f}%  ({check(result.pnl_ok)})\n"
         f"  Coverage:              {result.coverage * 100:8.1f}%  ({check(result.coverage_ok)}; unmatched={result.unmatched_total} of {result.coverage_tv_count} TV)\n"
+        f"{qty_line}"
         f"  -- report-only (not gated; MAE/MFE are intrabar-path-limited) --\n"
         f"  Entry/Exit  p99 delta:  {percentile(result.entry_deltas,0.99)*100:.4f}% / {percentile(result.exit_deltas,0.99)*100:.4f}%\n"
         f"  Entry/Exit/PnL p100:   {result.entry_p100*100:.4f}% / {result.exit_p100*100:.4f}% / {result.pnl_p100*100:.4f}%\n"
