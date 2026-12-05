@@ -542,9 +542,9 @@ positions still open at the end of the run do not enter these averages.
 | --- | --- | --- | --- | --- |
 | `strategy.account_currency` | No separate native account code | No separate native account code | `hello_kernel.cpp` / `native_fx_roll_strategy.cpp` | The instrument's quote code is `currency` native_run_spec.hpp:641 (`currency` pineforge.h:513). Pine uses the declared account code, or the quote code for `currency.NONE` or an omitted currency. A native host supplies the conversion directly: `account_fx` native_run_spec.hpp:652 is the positive scalar and `configure_native_fx_curve` native_host.hpp:1228 stages a timestamped curve. The FX-roll example runs a JPY account on a USD-quoted stock through such a curve, and a step of it is a margin check point of its own. |
 | `strategy.initial_capital` | `initial_capital` native_run_spec.hpp:650 | `initial_capital` pineforge.h:515 | `hello_kernel.cpp` | The value you declared, unchanged by the run. |
-| `strategy.equity` | `native_marked_equity(mark)` native_host.hpp:1337; on the Pine host `current_equity() + open_profit(mark)` pine_strategy_host.hpp:875 | `strategy_native_marked_equity_v1` native_c_api.h:3114 | `native_open_lots_strategy.cpp` | Pine marks at the current `close`. The native marked call takes the mark explicitly and returns balance plus open lots' **net** `unrealized_pnl` native_host.hpp:341, which is Pine's equity: TradingView charges the open lots' paid entry fees. |
-| `strategy.netprofit` | on the Pine host `net_profit` pine_strategy_host.hpp:874; `net_profit` engine.hpp:1363 is the closed trades' figure | `net_profit` pineforge.h:380, less open lots' `entry_commission` | `native_open_lots_strategy.cpp` | The closed trades' net profit less the entry fees the open lots have paid. The report's figure is the closed trades'. |
-| `strategy.netprofit_percent` | derive: `net_profit` pine_strategy_host.hpp:874 over `initial_capital` native_run_spec.hpp:650 | `pf_metrics_t` pineforge.h:323 | `native_sized_report_strategy.cpp` | The kernel keeps the facts, not the ratio. |
+| `strategy.equity` | `native_marked_equity(mark)` native_host.hpp:1337; on the Pine host `current_equity() + open_profit(mark)` pine_strategy_host.hpp:887 | `strategy_native_marked_equity_v1` native_c_api.h:3114 | `native_open_lots_strategy.cpp` | Pine marks at the current `close`. The native marked call takes the mark explicitly and returns balance plus open lots' **net** `unrealized_pnl` native_host.hpp:341, which is Pine's equity: TradingView charges the open lots' paid entry fees. |
+| `strategy.netprofit` | on the Pine host `net_profit` pine_strategy_host.hpp:886; `net_profit` engine.hpp:1363 is the closed trades' figure | `net_profit` pineforge.h:380, less open lots' `entry_commission` | `native_open_lots_strategy.cpp` | The closed trades' net profit less the entry fees the open lots have paid. The report's figure is the closed trades'. |
+| `strategy.netprofit_percent` | derive: `net_profit` pine_strategy_host.hpp:886 over `initial_capital` native_run_spec.hpp:650 | `pf_metrics_t` pineforge.h:323 | `native_sized_report_strategy.cpp` | The kernel keeps the facts, not the ratio. |
 | `strategy.grossprofit` | `gross_profit` engine.hpp:1364 | `pf_trade_stats_t` pineforge.h:272 | `native_open_lots_strategy.cpp` | |
 | `strategy.grossprofit_percent` | `grossprofit_percent` engine.hpp:1371 | `pf_metrics_t` pineforge.h:323 | `native_sized_report_strategy.cpp` | Of initial capital. |
 | `strategy.grossloss` | `gross_loss` engine.hpp:1365 | `pf_trade_stats_t::gross_loss` pineforge.h:227 | `native_open_lots_strategy.cpp` | For booked closed trades the protected C++ accessor is signed (negative for losses), while the C report stores a positive loss magnitude. With range-end reporting off, `-C.gross_loss == gross_loss()` and `netprofit == grossprofit - C.gross_loss`. With it on, C trade statistics include the report-only range-end rows; filter `open_at_end == 0` before comparing to Pine's closed-trade statistics. |
@@ -686,7 +686,7 @@ classifies its own rows by order family instead. Which leg closed a row is its
 | `request.quandl()` | none — deprecated upstream | — | — | Rejected at transpile for a Pine script. |
 | `request.seed()` | none — TradingView infrastructure | — | — | Same. |
 
-Indicators and history need no translation at all: `pineforge::ta` ta.hpp:15 is
+Indicators and history need no translation at all: `pineforge::ta` ta.hpp:17 is
 the same numerics the adapter uses, and the header pulls only `na`, `series`
 and `window_sum` ta.hpp:2-4, so it is engine-free. `pineforge::Series<T>`
 series.hpp:483 is Pine's history operator as a fixed-capacity ring you push what
@@ -696,11 +696,11 @@ and a native host takes its parameters in C++.
 
 ### Checked EMA-family source adapters {#pine_to_native_checked_ema_family}
 
-`pineforge::source::PineEma` (include/pineforge/source/pine_ta_length.hpp:144),
-`PineTsi` (include/pineforge/source/pine_ta_length.hpp:165), `PineMacd`
-(include/pineforge/source/pine_ta_length.hpp:191), `PineKc`
-(include/pineforge/source/pine_ta_length.hpp:219) and `PineKcw`
-(include/pineforge/source/pine_ta_length.hpp:246) take the arguments of
+`pineforge::source::PineEma` (include/pineforge/source/pine_ta_length.hpp:173),
+`PineTsi` (include/pineforge/source/pine_ta_length.hpp:194), `PineMacd`
+(include/pineforge/source/pine_ta_length.hpp:220), `PineKc`
+(include/pineforge/source/pine_ta_length.hpp:248) and `PineKcw`
+(include/pineforge/source/pine_ta_length.hpp:275) take the arguments of
 `ta::EMA`, `ta::TSI`, `ta::MACD`, `ta::KC` and `ta::KCW` and expose the same
 `compute` and `recompute` with the same results. The constructor only stores
 the lengths and never stops a run. The first `compute` or `recompute` checks
@@ -715,7 +715,7 @@ it, so a valid length gives that class's values. The adapters do not touch
 
 ### Series-length SMA source adapter {#pine_to_native_series_sma}
 
-`pineforge::source::SeriesSma` (include/pineforge/source/pine_ta_length.hpp:523)
+`pineforge::source::SeriesSma` (include/pineforge/source/pine_ta_length.hpp:521)
 provides an SMA with a length supplied on every evaluation in the Pine source
 adapter. The paired code generator uses it for series-length `ta.sma`. Both
 length forms carry the same running sum and correction. A series length
@@ -739,7 +739,7 @@ Transport numeric Pine operands through the existing `ta_number` overloads
 for `double`, `int` and `std::int64_t`, so integer `na` sentinels reach the
 adapter as a double NaN.
 
-`compute` (src/source/pine_ta_length.cpp:579) makes one logical update per call,
+`compute` (src/source/pine_ta_length.cpp:487) makes one logical update per call,
 starting at the site's first execution. A non-`na` source appends one retained
 observation; an `na` source contributes no sample. Each call uses its current
 length to select the last N non-`na` observations and returns `na` while fewer
@@ -750,7 +750,7 @@ most recent L + 1 non-`na` samples regardless of the current length. Length
 changes keep the same instance and ring; equal source values on successive
 calls remain distinct observations.
 
-`checked_length` (src/source/pine_ta_length.cpp:502) validates before either
+`checked_length` (src/source/pine_ta_length.cpp:410) validates before either
 entry point records or replaces an update. Finite fractional lengths truncate
 toward zero. A nonpositive truncated length throws the family's
 `length_not_positive` error for `sma`; `na` and other nonfinite lengths throw
@@ -761,7 +761,7 @@ selects 15,000 unless a cap was supplied; `--limit-ta-lookback 0` selects
 unlimited. Invalid calls leave the logical checkpoint unchanged.
 For a valid length, warm-up returns `na` until N non-`na` samples are retained.
 
-`recompute` (src/source/pine_ta_length.cpp:583) replaces the most recent logical
+`recompute` (src/source/pine_ta_length.cpp:491) replaces the most recent logical
 update from its pre-update ring head/count, including the oldest value evicted
 by a full-ring push. Replacing a value with `na` restores that evicted value;
 replacing `na` with a value inserts one observation, evicting the oldest if
@@ -772,7 +772,7 @@ On an unused instance it creates the first logical update. Copy construction
 and assignment preserve the ring, head/count, saved eviction and replacement
 state, with storage detached before mutation.
 
-The order in `update` (src/source/pine_ta_length.cpp:518) was
+The order in `update` (src/source/pine_ta_length.cpp:426) was
 recorded on TradingView in November 2026.
 Across 400 bars the source repeated `1e16, 1, 1e-16, -1e16, -1`; the
 length held at 5, alternated between 5 and 3, or held at 7 in successive
@@ -805,14 +805,14 @@ at N=20 reports difference counts and maximum ULP distance against fixed
 with the largest ULP distance, with timestamps and hexadecimal values. The
 comparison calls the two C++ implementations directly and requires zero differences.
 
-`ensure_capacity` (src/source/pine_ta_length.cpp:507) grows the ring as
+`ensure_capacity` (src/source/pine_ta_length.cpp:415) grows the ring as
 non-`na` samples arrive, up to L + 1 when capped. Rollback needs only a
 scalar checkpoint. The cache policy controls residency. On ordinary finite
 inputs the arithmetic cost is constant for a constant length. A length change
 costs one addition per source removed or brought back, up to the retained
 history size in one bar. Exceptional recovery scans the active window, and
 growing the backing storage copies the retained history. `observe_owned_storage`
-(include/pineforge/source/pine_ta_length.hpp:532) reports owned history through
+(include/pineforge/source/pine_ta_length.hpp:530) reports owned history through
 the existing storage accounting. Allocation, capacity and scratch I/O failures
 propagate. Ring/checkpoint fields are published after required writes
 succeed, including restoration of an evicted oldest value.
