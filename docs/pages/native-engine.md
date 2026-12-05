@@ -649,13 +649,13 @@ a host reacts to its own execution and may submit again. A request born there,
 mid-bar on a continuous segment, is eligible on the **remaining path suffix** of
 that segment — the birth is admitted at the current cursor and the geometric
 search then sees only the unconsumed suffix (`born_on_remaining_path`,
-`native_execution_consumer.cpp:7297-7301`). Requests accepted before the
+`native_execution_consumer.cpp:7305-7309`). Requests accepted before the
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9041`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9049`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8949`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8957`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1518,7 +1518,7 @@ adapter answers `margin_check_allowed` with TradingView's scheduling — which
 includes the post-exit re-size: when a priced bracket leg of the script bar
 fills, the slice resting at that bar's adverse extreme was sized on the
 pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:22203-22243`), so the adapter admits
+(`margin_check_allowed` `pine_adapter.cpp:22213-22253`), so the adapter admits
 the kernel's own point for that driver point while (and only while) a slice
 rests —
 `resolve_margin_requirement` with its ten-significant-digit money and
@@ -1958,7 +1958,7 @@ there lists what it leaves out.
 | `native_marked_equity(mark)` | the account's marked equity at `mark` | `strategy_native_marked_equity_v1` |
 | `native_working_requests()` | one `NativeWorkingRequest` `native_host.hpp:701` per live request: its `definition`, its `remaining` and its `trigger_state` | `strategy_native_working_len_v1` / `_get_v1` (partial: part of the definition) |
 | `trail_state(handle)` | `NativeTrailState` `native_host.hpp:689`: `activated`, `best_price`, `current_level`, `activation_ordinal`; `nullopt` when the handle is not a live trail | `strategy_native_trail_state_v1` |
-| `native_events(after)` | `NativeMarketEvent` `native_host.hpp:390` rows: a `NativeEventKind` `native_host.hpp:380` (`Command`, `Driver`, `Account`) and exactly one of `command`, `driver` (`NativeDriverPoint` `market_driver.hpp:97`) or `account` (`NativeAccountObservation` `native_host.hpp:371`) — the rows the run's `event_retention` keeps (*What a run keeps of its events*) | `strategy_native_events_v1` (partial: each kind's documented fields) |
+| `native_events(after)` | `NativeMarketEvent` `native_host.hpp:390` rows: a `NativeEventKind` `native_host.hpp:380` (`Command`, `Driver`, `Account`) and exactly one of `command`, `driver` (`NativeDriverPoint` `market_driver.hpp:100`) or `account` (`NativeAccountObservation` `native_host.hpp:371`) — the rows the run's `event_retention` keeps (*What a run keeps of its events*) | `strategy_native_events_v1` (partial: each kind's documented fields) |
 | `native_event_window_start()` | the oldest ordinal a read can still return: every command event at or above it is retained; 1 while nothing was dropped | `strategy_native_event_window_v1` |
 | `native_events_dropped(kind)` | how many events of one kind the window let go before the host read them; 0 for every kind under Full | `strategy_native_events_dropped_v1` |
 | `current_execution_point()` | `NativeCurrentPointView` `native_host.hpp:678`: the active callback's decision context, its price, the `NativeCurrentQuoteKind` `native_host.hpp:471` and the ordinal the quote came from; `nullopt` outside a decision point | `pf_native_decision_v1::price` / `::quote_kind` (partial: no quote origin) |
@@ -1991,13 +1991,13 @@ rather than relabelled. Failure copy and move do not allocate.
 `last_error()` is presentation text beside it, never the authority.
 
 **Callback contexts.** The bar callbacks receive
-`NativeDecisionContext` (`market_driver.hpp:120`): the point's
+`NativeDecisionContext` (`market_driver.hpp:123`): the point's
 `NativeCoordinate` (`market_driver.hpp:72` — ordinal, the script-bar
 `interval_index`, the named input-slot `input_interval_index`, the interval
 stamps, the effective time, the `NativePathPhase` and the
 `NativeCompletionKind`),
 the decision floor, both calendar intervals, and the script bar's
-session-day facts (the kernel session-day integration): `in_session` (`market_driver.hpp:161`),
+session-day facts (the kernel session-day integration): `in_session` (`market_driver.hpp:164`),
 `opens_session_day`, `closes_session_day` and
 `closes_session_day_open_ended`. They read the run's own calendar and
 session day — the cycle that rolls at the session's first window start,
@@ -2134,7 +2134,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:9972`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:10022`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -3121,7 +3121,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15377`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15427`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -3698,10 +3698,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:828`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:909`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:836`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:917`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:732`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:740`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
