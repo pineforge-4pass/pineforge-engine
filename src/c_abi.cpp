@@ -1156,6 +1156,23 @@ PF_API int strategy_set_aux_security_feed(pf_strategy_t s,
 }
 #endif
 
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FINER_FEED_V1
+PF_API int strategy_set_aux_security_finer_feed(pf_strategy_t s,
+                                                const pf_bar_t* bars,
+                                                int n,
+                                                const char* input_tf) {
+    return pf_cabi_int(s, [&] {
+        if (!s || n < 0 || (n > 0 && (!bars || !input_tf))) return -1;
+        const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
+        return static_cast<pineforge::BacktestEngine*>(s)
+                       ->set_aux_security_finer_feed(
+                           native, n,
+                           input_tf ? std::string(input_tf) : std::string())
+            ? 0 : -1;
+    });
+}
+#endif
+
 #ifdef PINEFORGE_HAS_NATIVE_SECURITY_FEED_V1
 PF_API int strategy_set_native_security_feed(pf_strategy_t s,
                                              const char* timeframe,

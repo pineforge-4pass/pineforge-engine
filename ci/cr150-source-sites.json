@@ -73,6 +73,50 @@
    "ordinal": 1
   },
   {
+   "file": "include/pineforge/aux_finer_feed.hpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge #1",
+    "class AuxFinerFeed #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Bar >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/aux_finer_feed.hpp",
+   "symbol": "timeframe_",
+   "scope": [
+    "namespace pineforge #1",
+    "class AuxFinerFeed #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/aux_finer_feed.hpp",
+   "symbol": "chart_begin_",
+   "scope": [
+    "namespace pineforge #1",
+    "class AuxFinerFeed #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: size_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/aux_finer_feed.hpp",
+   "symbol": "chart_end_",
+   "scope": [
+    "namespace pineforge #1",
+    "class AuxFinerFeed #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: size_t >",
+   "ordinal": 1
+  },
+  {
    "file": "include/pineforge/checked_settings.hpp",
    "symbol": "number",
    "scope": [
@@ -14380,6 +14424,72 @@
    "ordinal": 1
   },
   {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge #1",
+    "AuxFinerFeed :: Refusal AuxFinerFeed :: install ( const Bar * bars , int n , const std :: string & timeframe ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "bars_ . assign ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "timeframe_",
+   "scope": [
+    "namespace pineforge #1",
+    "AuxFinerFeed :: Refusal AuxFinerFeed :: install ( const Bar * bars , int n , const std :: string & timeframe ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "timeframe_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "begin",
+   "scope": [
+    "namespace pineforge #1",
+    "AuxFinerFeed :: Refusal AuxFinerFeed :: prepare_ranges ( const Bar * chart_bars , int n_chart , const std :: string & chart_timeframe , const std :: string & coarser_timeframe ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: size_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "end",
+   "scope": [
+    "namespace pineforge #1",
+    "AuxFinerFeed :: Refusal AuxFinerFeed :: prepare_ranges ( const Bar * chart_bars , int n_chart , const std :: string & chart_timeframe , const std :: string & coarser_timeframe ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: size_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "begin",
+   "scope": [
+    "namespace pineforge #1",
+    "bool AuxFinerFeed :: slice ( std :: size_t chart_index , std :: size_t & begin , std :: size_t & end ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "begin = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/aux_finer_feed.cpp",
+   "symbol": "end",
+   "scope": [
+    "namespace pineforge #1",
+    "bool AuxFinerFeed :: slice ( std :: size_t chart_index , std :: size_t & begin , std :: size_t & end ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "end = . . .",
+   "ordinal": 1
+  },
+  {
    "file": "src/broker_state_hash_internal.hpp",
    "symbol": "v",
    "scope": [
@@ -14741,6 +14851,42 @@
    "scope": [
     "extern #1",
     "PF_API int strategy_set_aux_security_feed ( pf_strategy_t s , const pf_bar_t * bars , int n , const char * input_tf ) #1",
+    "return pf_cabi_int ( s , [ & ] #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 2
+  },
+  {
+   "file": "src/c_abi.cpp",
+   "symbol": "native",
+   "scope": [
+    "extern #1",
+    "PF_API int strategy_set_aux_security_finer_feed ( pf_strategy_t s , const pf_bar_t * bars , int n , const char * input_tf ) #1",
+    "return pf_cabi_int ( s , [ & ] #1"
+   ],
+   "cls": "assign",
+   "spelling": "native = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/c_abi.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "extern #1",
+    "PF_API int strategy_set_aux_security_finer_feed ( pf_strategy_t s , const pf_bar_t * bars , int n , const char * input_tf ) #1",
+    "return pf_cabi_int ( s , [ & ] #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/c_abi.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "extern #1",
+    "PF_API int strategy_set_aux_security_finer_feed ( pf_strategy_t s , const pf_bar_t * bars , int n , const char * input_tf ) #1",
     "return pf_cabi_int ( s , [ & ] #1"
    ],
    "cls": "temp",
@@ -46175,6 +46321,17 @@
    "ordinal": 1
   },
   {
+   "file": "src/source/pine_aux_finer_security.cpp",
+   "symbol": "feed",
+   "scope": [
+    "namespace pineforge #1",
+    "bool source :: PineStrategyHost :: set_aux_security_finer_feed ( const Bar * bars , int n , const std :: string & input_tf ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
    "file": "src/source/pine_aux_security.cpp",
    "symbol": "aux_security_bars_",
    "scope": [
@@ -47320,7 +47477,7 @@
     "namespace pineforge #1",
     "void source :: PineStrategyHost :: validate_security_timeframes ( const std :: string & input_tf ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
-    "if ( ! is_calendar_month && requested_seconds < input_seconds ) #1",
+    "if ( ! is_calendar_month && requested_seconds < input_seconds && ! finer_feed_serves ) #1",
     "if ( input_seconds % requested_seconds ! = 0 ) #1"
    ],
    "cls": "temp",
@@ -50134,89 +50291,6 @@
   },
   {
    "file": "src/str_utils.cpp",
-   "symbol": "pattern_text",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 2
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "fmt",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "integer",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "fraction",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "result . append ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "append",
-   "spelling": "result + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
    "symbol": "number_style_text",
    "scope": [
     "namespace pineforge #1",
@@ -50343,6 +50417,113 @@
   },
   {
    "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "result = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "pattern_text",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 2
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "fmt",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "integer",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "fraction",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "append",
+   "spelling": "result + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
    "symbol": "fmt",
    "scope": [
     "namespace pineforge #1",
@@ -50378,30 +50559,6 @@
    ],
    "cls": "assign",
    "spelling": "fraction = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "result = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "result . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -51298,6 +51455,18 @@
   },
   {
    "file": "src/ta_extremes_volume.cpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "void ExtremeCallWindow :: store ( long long position , double value , long long bar ) #1",
+    "if ( static_cast < std :: uint64_t > ( position ) > = size && ( ! keep_ || size < = keep_ ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "bars_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
    "symbol": "before_",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -51330,6 +51499,18 @@
    ],
    "cls": "assign",
    "spelling": "values_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "void SeriesCallWindow :: store ( long long position , double value , long long bar ) #1",
+    "if ( static_cast < std :: uint64_t > ( position ) > = size && ( ! keep_ || size < = keep_ ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "bars_ = . . .",
    "ordinal": 1
   },
   {
