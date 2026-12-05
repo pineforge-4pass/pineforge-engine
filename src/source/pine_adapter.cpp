@@ -8497,6 +8497,34 @@ void PineExecutionAdapter::observe_stop_reentry(
         const native_order::ExecutionAppliedEvent& fill, const NativeDecisionContext& context,
         const PlacementSnapshot* row) {
     auto* cycle = trade_scratch_run_ ? &trade_scratch_run_->stop_reentry : nullptr;
+    if (cycle && cycle->reentry_fill && row && cycle->owner == fill.cycle_before
+        && fill.cycle_after == 0 && cycle->bar == context.script_bar_open_ms) {
+        // A stop sent to a favorable waypoint keeps its stop label. It closes
+        // on the limit side only if that print reached the bracket's limit.
+        const double print = source_decimal_tick(row->forced_waypoint_print, staged_.syminfo.mintick);
+        if (row->family == PineOrderFamily::ExitLimit
+            || (row->family == PineOrderFamily::ExitStop
+                && std::holds_alternative<native_order::Limit>(fill.request().trigger)
+                && (cycle->buy ? print >= row->exit_levels.limit : print <= row->exit_levels.limit))) {
+            // A stop still waiting off the book belongs to the refill that
+            // just closed. It must not execute against the following entry.
+            const auto own_stop = [&](const auto& order) {
+                const auto& leg = order.snapshot;
+                return leg.family == PineOrderFamily::ExitStop && leg.birth.last_fill() == cycle->reentry_fill
+                    && leg.source_id == cycle->exit_id && leg.from_entry == cycle->from_entry;
+            };
+            const auto discard = [&](auto& queue) {
+                const auto first = std::find_if(queue.begin(), queue.end(), own_stop);
+                if (first == queue.end()) return;
+                auto& rows = pending_write(queue);
+                rows.erase(std::remove_if(first, rows.end(), own_stop), rows.end());
+            };
+            discard(delayed_market_orders_);
+            discard(pending_coof_requests_);
+            *cycle = {};
+            return;
+        }
+    }
     if (row && row->family == PineOrderFamily::ExitStop && std::isfinite(row->exit_levels.stop)
         && fill.cycle_before != 0 && fill.cycle_after == 0) {
         const auto trade = require_host().closed_trade(fill.first_trade_index);
