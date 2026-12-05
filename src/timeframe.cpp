@@ -312,7 +312,7 @@ namespace {
 /// the calling thread's partition keys this clock; nullptr otherwise.
 const std::vector<int64_t>* chart_late_day_opens(const std::string& tz, const std::string& session);
 int64_t session_grid_lead_ms(const std::string& session);  // a recorded lead; defined last
-
+int64_t last_slot_close_ms(int64_t, int64_t, const std::string&, const std::string&);  // defined last
 struct IntradayBucketKey {
     int64_t session_day;
     int64_t ordinal;
@@ -1765,8 +1765,8 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         const std::string& atz = s.anchor_tz ? *s.anchor_tz : anchor_utc();
         const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
         int64_t next_ms = input_bar.timestamp + input_seconds * 1000;
-        complete = crosses_boundary(input_bar.timestamp, next_ms, cal_period,
-                                    atz, asess);
+        complete = crosses_boundary(input_bar.timestamp, next_ms, cal_period, atz, asess) || (cal_period
+            == CalendarPeriod::DAY && last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess) > 0);
         if (!complete && cal_period != CalendarPeriod::NONE) {
             // Eager session-close completion applies only to the period's
             // FINAL session: today's session must be the last one in this
@@ -1852,8 +1852,8 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         // already tested) the bucket waits, bit-identical to before.
         if (interval ? !in_interval(*next_input_ms)
                      : s.agg->period_changes(input_bar.timestamp, *next_input_ms)) {
-            complete = early_close_completes
-                || *calling_close_ms >= (interval ? interval->last_traded_close_ms : nominal_close());
+            complete = (early_close_completes && last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess) != 0)
+                || (calling_close_ms && *calling_close_ms >= (interval ? interval->last_traded_close_ms : nominal_close()));
         }
     }
     if (!complete && native_periods && cal_period == CalendarPeriod::DAY
@@ -2361,5 +2361,30 @@ int tf_to_seconds(const std::string& tf) {
         return -1;
     return month->count() * kNominalSecondsPerMonth;
 }
+
+namespace {
+
+/// On a two-leg session of the recorded window-grid list
+/// (session_grid_policy::windows_anchor_own_grid): the close of the
+/// session-day holding the input bar at `ms` when that bar fills the
+/// session-day's last whole input slot (no further whole slot fits between
+/// its end and the close), else 0. -1 on every other session and for unknown
+/// input widths, where neither use below applies.
+///
+/// The bar that fills the last whole slot ends its session-day: a day leg
+/// whose last 15-minute bar opens 13:30 ends a session-day that the template
+/// closes at 13:46 (the day key rolls only at the next open), so its D bucket
+/// completes on that bar. Any other
+/// last input of a period (a thin day whose last slot holds no bar) does not
+/// close the period early when the next input leaves it: the period closes
+/// on the next period's first input.
+int64_t last_slot_close_ms(int64_t ms, int64_t input_seconds, const std::string& tz,
+                           const std::string& session) {
+    if (input_seconds <= 0 || !session_grid_policy::windows_anchor_own_grid(session)) return -1;
+    const int64_t close = session_period_close_ms(ms, tz, session, CalendarPeriod::DAY);
+    return ms + 2 * input_seconds * 1000 > close ? close : 0;
+}
+
+}  // namespace
 
 } // namespace pineforge
