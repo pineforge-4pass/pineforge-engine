@@ -2152,7 +2152,10 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1692 -> 1702, because #1258 adds ten
         # unreviewed groups (U2005-U2010, U2013-U2015, and U2021 for the rows
         # reclaim_exit_comments keeps).
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10
+        # expectation corrected: 1702 -> 1706, because the call window's saved and
+        # restored state (U2022, U2023), its value history (U2024) and
+        # emplace_fixed_ta's two branches (U2025) add four unreviewed groups. They remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
@@ -2290,9 +2293,9 @@ class RealTree(unittest.TestCase):
             index = next(i for i, l in enumerate(lines) if l.startswith('  - {id: "U0439",'))
             # The note names FirstCallBound and cites the line of its one
             # emplace. Line 1 of that header holds neither.
-            self.assertEqual(lines[index].count('in an optional at :102.'), 1)
-            lines[index] = lines[index].replace('in an optional at :102.',
-                                                'in an optional at :1.')
+            self.assertEqual(lines[index].count('directly at :119 '), 1)
+            lines[index] = lines[index].replace('directly at :119 ',
+                                                'directly at :1 ')
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -2301,7 +2304,8 @@ class RealTree(unittest.TestCase):
                              r'entry U0439: note cites :1: '
                              r'include/pineforge/source/pine_ta_length\.hpp:1 holds ".*": '
                              r"not a site of the entry \('object_'\) and none of the constructs "
-                             r'the note names in that sentence \(FirstCallBound\)')
+                             r'the note names in that sentence '
+                             r'\(FirstCallBound, emplace_fixed_ta\)')
             self.assertEqual(counts(proc).get('cited_fails'), 1, proc.stdout)
             self.assertEqual(counts(proc)['cited_holds'], counts(control)['cited_holds'] - 1)
 
