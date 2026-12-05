@@ -1,0 +1,306 @@
+// Issue #1339: one run serves a seconds request and a minute request of the
+// same symbol.
+//
+// A run takes one auxiliary feed, and every same-symbol request.security site
+// is aggregated from it. With the 1m file as that feed, a "5S" site has no
+// loaded bar and reads na on every chart bar. The second, finer auxiliary feed
+// (strategy_set_aux_security_finer_feed) carries the seconds bars beside it:
+// the site the first feed cannot serve is evaluated on the second feed's bars,
+// and every other site keeps the first feed.
+//
+// Every expected value below is read off the synthetic bars written here: a
+// minute bar closes at 100 + its ordinal, a 5-second bar at 1000 + its ordinal.
+//
+//   R1  "5S" beside "1": the seconds site is served and the minute site is
+//       still aggregated from the minute feed, also on a chart bar that holds
+//       no seconds bar.
+//   R2  the same beside "5", "15" and "30".
+//   R3  the same beside a minute timeframe that comes from an input.
+//   R4  the second feed is refused when it is not finer than the first, when
+//       it does not divide it, and when its stamps do not increase.
+//   R5  without the second feed the seconds site still reads na.
+#include <pineforge/pineforge.h>
+#include <pineforge/engine.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace pineforge;
+
+#ifndef PINEFORGE_HAS_AUX_SECURITY_FINER_FEED_V1
+#error "this test drives the second, finer auxiliary feed"
+#endif
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(cond)                                                            \
+    do {                                                                       \
+        ++g_checks;                                                            \
+        if (!(cond)) {                                                         \
+            ++g_failures;                                                      \
+            std::printf("FAIL line %d: %s\n", __LINE__, #cond);                \
+        }                                                                      \
+    } while (0)
+
+// One plain request.security site per timeframe, lookahead off, gaps off. An
+// empty timeframe is read from the "entry_tf" input when the run configures
+// its sites, as a script's input.timeframe() value is.
+class TwoFeedProbe final : public source::PineStrategyHost {
+    std::vector<std::string> sites_;
+
+public:
+    explicit TwoFeedProbe(std::vector<std::string> sites)
+        : sites_(std::move(sites)),
+          dispatches(sites_.size(), 0),
+          latest(sites_.size(), na<double>()) {}
+
+    std::vector<int> dispatches;
+    std::vector<double> latest;
+    std::vector<std::vector<double>> at_chart_bar;
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        for (std::size_t i = 0; i < sites_.size(); ++i) {
+            const std::string tf = sites_[i].empty()
+                ? get_input_string("entry_tf", "") : sites_[i];
+            register_security_eval(static_cast<int>(i), tf, input_tf_, false, false);
+        }
+    }
+
+    void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
+        const auto i = static_cast<std::size_t>(sec_id);
+        ++dispatches[i];
+        if (is_complete) latest[i] = bar.close;
+    }
+
+    void on_source_bar(const Bar&) override { at_chart_bar.push_back(latest); }
+};
+
+constexpr int64_t kSecond = 1000;
+constexpr int64_t kMinute = 60 * kSecond;
+constexpr int64_t kHour = 60 * kMinute;
+constexpr int64_t kT0 = 1767564000000;  // 2026-01-04 22:00 UTC
+
+// Two 60-minute chart bars.
+const Bar kChart[] = {
+    {100.0, 160.0, 99.0, 159.0, 60.0, kT0},
+    {160.0, 220.0, 159.0, 219.0, 60.0, kT0 + kHour},
+};
+
+// 120 minute bars over the two chart bars; a bar closes at 100 + its ordinal,
+// so the last minute of the first chart bar closes at 159 and the last minute
+// of the second at 219.
+std::vector<Bar> minute_feed() {
+    std::vector<Bar> out;
+    for (int i = 0; i < 120; ++i) {
+        const double v = 100.0 + i;
+        out.push_back({v, v + 0.5, v - 0.5, v, 1.0, kT0 + i * kMinute});
+    }
+    return out;
+}
+
+// 24 five-second bars: the first two minutes of the first chart bar and
+// nothing after, so the second chart bar holds no seconds bar. A bar closes
+// at 1000 + its ordinal; the last one closes at 1023.
+std::vector<Bar> seconds_feed() {
+    std::vector<Bar> out;
+    for (int i = 0; i < 24; ++i) {
+        const double v = 1000.0 + i;
+        out.push_back({v, v + 0.5, v - 0.5, v, 1.0, kT0 + i * 5 * kSecond});
+    }
+    return out;
+}
+
+int install_first(TwoFeedProbe& probe, const std::vector<Bar>& bars, const char* tf) {
+    return strategy_set_aux_security_feed(
+        static_cast<pf_strategy_t>(&probe),
+        reinterpret_cast<const pf_bar_t*>(bars.data()),
+        static_cast<int>(bars.size()), tf);
+}
+
+int install_second(TwoFeedProbe& probe, const std::vector<Bar>& bars, const char* tf) {
+    return strategy_set_aux_security_finer_feed(
+        static_cast<pf_strategy_t>(&probe),
+        reinterpret_cast<const pf_bar_t*>(bars.data()),
+        static_cast<int>(bars.size()), tf);
+}
+
+void run_chart(TwoFeedProbe& probe) {
+    probe.run(kChart, 2, "60", "60", false, 4, MagnifierDistribution::ENDPOINTS);
+}
+
+void report(const std::string& scenario, int failures_before) {
+    std::printf("%s: %s\n", scenario.c_str(),
+                g_failures == failures_before ? "ok" : "FAILED");
+}
+
+// Site 0 is "5S", site 1 the minute site. Both feeds are installed.
+void check_seconds_beside_minute(TwoFeedProbe& probe, const std::string& scenario) {
+    const int before = g_failures;
+    const std::vector<Bar> minutes = minute_feed();
+    const std::vector<Bar> seconds = seconds_feed();
+    CHECK(install_first(probe, minutes, "1") == 0);
+    CHECK(install_second(probe, seconds, "5S") == 0);
+    run_chart(probe);
+    CHECK(probe.last_error().empty());
+    if (!probe.last_error().empty()) std::printf("  error: %s\n", probe.last_error().c_str());
+    CHECK(probe.at_chart_bar.size() == 2);
+    if (probe.at_chart_bar.size() == 2) {
+        // The seconds site is served: every 5-second bar is evaluated, and the
+        // first chart bar reads its last one. The second chart bar holds no
+        // seconds bar, so with gaps off the value is held.
+        CHECK(probe.dispatches[0] == 24);
+        CHECK(probe.at_chart_bar[0][0] == 1023.0);
+        CHECK(probe.at_chart_bar[1][0] == 1023.0);
+        // The minute site is aggregated from the minute feed: each chart bar
+        // reads the close of its own last minute, the second one included,
+        // where the seconds feed has no bar.
+        CHECK(probe.at_chart_bar[0][1] == 159.0);
+        CHECK(probe.at_chart_bar[1][1] == 219.0);
+    }
+    report(scenario, before);
+}
+
+// R1.
+void test_seconds_beside_minute_1() {
+    TwoFeedProbe probe({"5S", "1"});
+    check_seconds_beside_minute(probe, "R1 5S beside 1");
+    // A minute bar is one requested bar of the "1" site: 120 of them, none
+    // taken from the seconds feed.
+    CHECK(probe.dispatches[1] == 120);
+}
+
+// R2: one row per minute timeframe.
+void test_seconds_beside_minute_5_15_30() {
+    for (const char* minute_tf : {"5", "15", "30"}) {
+        TwoFeedProbe probe({"5S", minute_tf});
+        check_seconds_beside_minute(probe, std::string("R2 5S beside ") + minute_tf);
+    }
+}
+
+// R3: the minute timeframe is the value of an input, read when the run
+// configures its sites.
+void test_seconds_beside_minute_from_input() {
+    TwoFeedProbe probe({"5S", ""});
+    probe.set_input("entry_tf", "5");
+    check_seconds_beside_minute(probe, "R3 5S beside an input timeframe of 5");
+}
+
+// A second site on the seconds feed whose timeframe is a multiple of it is
+// aggregated from the seconds bars: three 5-second bars per 15-second bar,
+// the last one closing at 1023.
+void test_multiple_of_the_seconds_feed() {
+    const int before = g_failures;
+    const std::vector<Bar> minutes = minute_feed();
+    const std::vector<Bar> seconds = seconds_feed();
+    TwoFeedProbe probe({"15S", "1"});
+    CHECK(install_first(probe, minutes, "1") == 0);
+    CHECK(install_second(probe, seconds, "5S") == 0);
+    run_chart(probe);
+    CHECK(probe.last_error().empty());
+    CHECK(probe.at_chart_bar.size() == 2);
+    if (probe.at_chart_bar.size() == 2) {
+        CHECK(probe.at_chart_bar[0][0] == 1023.0);
+        CHECK(probe.at_chart_bar[0][1] == 159.0);
+        CHECK(probe.at_chart_bar[1][1] == 219.0);
+    }
+    report("15S aggregated from the 5S feed", before);
+}
+
+// R4.
+void test_second_feed_refusals() {
+    const int before = g_failures;
+    const std::vector<Bar> minutes = minute_feed();
+    const std::vector<Bar> seconds = seconds_feed();
+    {
+        // Not finer than the first feed: the same timeframe.
+        TwoFeedProbe probe({"5S", "1"});
+        CHECK(install_first(probe, minutes, "1") == 0);
+        CHECK(install_second(probe, minutes, "1") == 0);
+        run_chart(probe);
+        CHECK(probe.last_error()
+              == "second auxiliary feed input_tf must be fixed and strictly finer "
+                 "than the first auxiliary feed's");
+    }
+    {
+        // Does not divide the first feed: 45 seconds into one minute.
+        TwoFeedProbe probe({"45S", "1"});
+        CHECK(install_first(probe, minutes, "1") == 0);
+        CHECK(install_second(probe, seconds, "45S") == 0);
+        run_chart(probe);
+        CHECK(probe.last_error()
+              == "second auxiliary feed input_tf must evenly divide the first "
+                 "auxiliary feed's");
+    }
+    {
+        // Stamps that do not strictly increase: refused when installed.
+        std::vector<Bar> repeated = seconds;
+        repeated[3].timestamp = repeated[2].timestamp;
+        TwoFeedProbe probe({"5S", "1"});
+        CHECK(install_first(probe, minutes, "1") == 0);
+        CHECK(install_second(probe, repeated, "5S") == -1);
+        CHECK(probe.last_error()
+              == "second auxiliary feed timestamps must be strictly increasing");
+    }
+    {
+        // A timeframe with no fixed period: refused when installed.
+        TwoFeedProbe probe({"5S", "1"});
+        CHECK(install_second(probe, seconds, "1M") == -1);
+        CHECK(probe.last_error()
+              == "second auxiliary feed requires a fixed positive input_tf");
+    }
+    report("R4 refusals of the second feed", before);
+}
+
+// R5: without the second feed the run is the one it was: the seconds site is
+// never evaluated and reads na, the minute site is served.
+void test_without_the_second_feed_the_seconds_site_reads_na() {
+    const int before = g_failures;
+    const std::vector<Bar> minutes = minute_feed();
+    TwoFeedProbe probe({"5S", "1"});
+    CHECK(install_first(probe, minutes, "1") == 0);
+    run_chart(probe);
+    CHECK(probe.last_error().empty());
+    CHECK(probe.at_chart_bar.size() == 2);
+    CHECK(probe.dispatches[0] == 0);
+    if (probe.at_chart_bar.size() == 2) {
+        CHECK(std::isnan(probe.at_chart_bar[0][0]));
+        CHECK(std::isnan(probe.at_chart_bar[1][0]));
+        CHECK(probe.at_chart_bar[0][1] == 159.0);
+        CHECK(probe.at_chart_bar[1][1] == 219.0);
+    }
+    CHECK(probe.dispatches[1] == 120);
+    // Installing the second feed and clearing it again leaves the same run.
+    const std::vector<Bar> seconds = seconds_feed();
+    TwoFeedProbe cleared({"5S", "1"});
+    CHECK(install_first(cleared, minutes, "1") == 0);
+    CHECK(install_second(cleared, seconds, "5S") == 0);
+    CHECK(strategy_set_aux_security_finer_feed(
+              static_cast<pf_strategy_t>(&cleared), nullptr, 0, nullptr) == 0);
+    run_chart(cleared);
+    CHECK(cleared.last_error().empty());
+    CHECK(cleared.dispatches[0] == 0);
+    CHECK(cleared.dispatches[1] == 120);
+    report("R5 no second feed", before);
+}
+
+}  // namespace
+
+int main() {
+    test_seconds_beside_minute_1();
+    test_seconds_beside_minute_5_15_30();
+    test_seconds_beside_minute_from_input();
+    test_multiple_of_the_seconds_feed();
+    test_second_feed_refusals();
+    test_without_the_second_feed_the_seconds_site_reads_na();
+    std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
+    return g_failures == 0 ? 0 : 1;
+}
