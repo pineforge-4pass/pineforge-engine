@@ -11,9 +11,12 @@
 // first 240-minute bucket opens with the day leg at 08:45 and its close is
 // read from its last bar, 12:30 (index 15).
 //
-// Guard, derived from the same rules: a chart that starts with a night leg
-// opens both buckets at its first bar, so "D" reads na for 75 bars and "240"
-// for 15, as before.
+// A chart that starts with a night leg opens both buckets at its first bar.
+// "D" reads na for 75 bars: measured on TradingView with owned scripts
+// (2026-12-03, #1285), a daily close is delivered on the bar that fills the
+// session's last 15-minute slot (13:30), and the first trading day's 13:30
+// bar is index 75 (56 night + 20 day bars). Guard: "240" reads na for 15
+// bars, derived from the 240-minute rule of #1282, as before.
 //
 // The run is a PineStrategyHost with the two request sites registered the way
 // generated code registers them; on each chart bar the test records whether
@@ -129,14 +132,19 @@ int main() {
     row("daily_first_na_bars_day_leg_start", day_first, 0, 95);
     row("four_hour_first_na_bars_day_leg_start", day_first, 1, 15);
 
-    // Guard: the chart starts with the night leg of Mon 2025-03-03 (derived
-    // from the measured rules).
+    // The chart starts with the night leg of Mon 2025-03-03.
     std::vector<Bar> night_first;
     append(night_first, taipei_ms(2025, 3, 3, 15, 0), 56);
     append(night_first, taipei_ms(2025, 3, 4, 8, 45), 20);
     append(night_first, taipei_ms(2025, 3, 4, 15, 0), 56);
     append(night_first, taipei_ms(2025, 3, 5, 8, 45), 20);
-    row("guard_daily_first_na_bars_night_leg_start", night_first, 0, 75);
+    // Formerly the guard row guard_daily_first_na_bars_night_leg_start; a measured
+    // row now (the base reads 76). Measured on TradingView with owned scripts
+    // (2026-12-03), #1285: a daily bucket's close is delivered on a bar only when
+    // that bar fills the session's last slot of the chart timeframe (13:30 on a
+    // 15-minute chart). The first close is on bar 75, so 75 bars read na.
+    row("daily_first_na_bars_night_leg_start", night_first, 0, 75);
+    // Guard, derived from the 240-minute rule of #1282.
     row("guard_four_hour_first_na_bars_night_leg_start", night_first, 1, 15);
 
     std::printf("test_issue_1299_first_na_bars: %s\n", failures ? "FAIL" : "PASS");

@@ -4,7 +4,7 @@
 //
 // The rule, measured on TradingView with owned scripts (2026-12-03), a
 // 15-minute chart with the session listed night leg first, lookahead off:
-// TradingView delivers a daily bucket's close on a bar only when that bar
+// a daily bucket's close is delivered on a bar only when that bar
 // fills the session's last slot of the chart timeframe (13:30 on a 15-minute
 // chart of this session). On a day whose day leg has no bar in that slot,
 // the close first appears one bar later, on the next bucket's first bar, as
@@ -15,10 +15,6 @@
 // Expected, derived from the rule: Tuesday's close from Tue 13:30, Wednesday's
 // from Wed 15:00 (Thursday's first night bar), Thursday's from Thu 13:30,
 // Friday's from Fri 13:30.
-//
-// Guard: on a one-leg session (0845-1345), which the measurement does not
-// cover, a day without its 13:30 bar keeps the engine's delivery on its last
-// bar (13:15), as before.
 //
 // The run is a PineStrategyHost with the daily site registered the way
 // generated code registers it; on each chart bar the test records the daily
@@ -145,19 +141,8 @@ int main() {
         expect_from(chart, taipei_ms(2025, 3, 7, 13, 30), 1003.0);
         row("two_leg_daily_close_waits_for_the_last_slot", chart, "1500-0500,0845-1346");
     }
-    // Guard: one leg, Tue 03-04 .. Thu 03-06, Wednesday without its 13:30
-    // bar; one closing bar on Fri 08:45.
-    {
-        Chart chart;
-        for (int k = 0; k < 3; ++k)
-            append(chart, taipei_ms(2025, 3, 4 + k, 8, 45), k == 1 ? 19 : 20, 1000.0 + k);
-        append(chart, taipei_ms(2025, 3, 7, 8, 45), 1, 1003.0);
-        chart.expected.assign(chart.bars.size(), 0.0);
-        expect_from(chart, taipei_ms(2025, 3, 4, 13, 30), 1000.0);
-        expect_from(chart, taipei_ms(2025, 3, 5, 13, 15), 1001.0);
-        expect_from(chart, taipei_ms(2025, 3, 6, 13, 30), 1002.0);
-        row("guard_one_leg_daily_close_on_the_last_bar", chart, "0845-1345");
-    }
+    // The one-leg guard (0845-1345, a day without its 13:30 bar) is removed:
+    // no measurement covers a one-leg session, so this test asserts none.
     std::printf("test_issue_1285_last_slot_delivery: %s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }
