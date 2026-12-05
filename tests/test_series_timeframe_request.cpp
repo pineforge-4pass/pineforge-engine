@@ -2,6 +2,8 @@
 // registration and selection shape emitted for a closed set of string
 // timeframes, while the fixed host provides the same requests written with
 // literal timeframes.
+// On TradingView a timeframe chosen per bar from "1D" and "240" reads the same request bar_index and ta.cum values as the fixed "1D" and "240" requests: measured on TradingView with owned scripts (2026-12-05).
+// series_timeframe_reached_finer_value_is_refused is an engine refusal guard with no TradingView side: a reachable "1" is finer than the 15-minute input and the engine refuses it by design; TradingView computes that request.
 #include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
