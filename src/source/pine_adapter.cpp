@@ -19080,7 +19080,28 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             ? owner_tick_fill(forced)
             : source_bar_fill_tick(forced, staged_.syminfo.mintick);
     };
-    const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open;
+    // A later distribution quote crosses a resting entry inside the bar.
+    // TradingView books the entry level on that leg; a sub-bar open can gap.
+    const bool has_stop_level = std::isfinite(source.exit_levels.stop);
+    const double entry_level = has_stop_level ? source.exit_levels.stop : source.exit_levels.limit;
+    // With the bar magnifier on a finer feed, a limit entry whose crossing
+    // sample is a sub-bar's own open already past the limit keeps that open,
+    // as before: TradingView books the open on some runs and the limit on
+    // others there (not measured). Synthesized and point-only samples are
+    // path crosses and book the limit; a stop books its level either way.
+    const auto* sample_feed = host_state.spec ? host_state.spec->intrabar.lower() : nullptr;
+    const bool limit_opened_past = bar_magnifier_ && !has_stop_level && sample_feed
+        && sample_feed->sample_eligibility != IntrabarPath::SampleEligibility::DistributionSamples
+        && (facts.is_buy ? facts.raw_price < entry_level : facts.raw_price > entry_level);
+    const bool sampled_entry_cross = facts.cursor.point.distribution_point > 0
+        && source.family == PineOrderFamily::Entry && facts.trigger_level
+        && facts.price_kind != native_order::NativeCandidatePriceKind::CurrentQuote
+        && (has_stop_level != std::isfinite(source.exit_levels.limit))
+        && !limit_opened_past
+        && policy_script_bar_valid_
+        && policy_script_bar_.low < entry_level && entry_level < policy_script_bar_.high;
+    const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open
+        || sampled_entry_cross;
     const bool source_gap_point = !non_open
         || facts.cursor.point.provenance == NativePriceProvenance::ObservedPrint;
     const auto source_stop_fill = [&]() {
@@ -25497,6 +25518,12 @@ bool PineExecutionAdapter::submit_intraday_loss_close(
     snapshot.source_id = "__intraday_loss__";
     snapshot.comment = request.comment;
     snapshot.sizing = sizing_snapshot();
+    if (execute_current && context.coordinate.distribution_point > 1
+        && context.coordinate.provenance == NativePriceProvenance::ModeledOHLCOpen) {
+        // At a reached corner the entry callback quotes the entry level.
+        // Only the cap's own risk close settles at the corner's price.
+        snapshot.forced_execution_price = mark_price;
+    }
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), false,
                                             "__intraday_loss_close__");
     if (!accepted) return false;
@@ -25512,36 +25539,72 @@ bool PineExecutionAdapter::submit_intraday_loss_close(
     return true;
 }
 
-void PineExecutionAdapter::schedule_intraday_loss_path(
-        const Bar& bar, const NativeDecisionContext& context) {
-    const auto position = detail::run_position(require_host());
-    if (position.signed_units == 0.0) return;
-    const bool high_first = source_path_uses_high_first(bar);
-    struct Waypoint { NativePathPhase phase; double price; };
-    const Waypoint path[] = {
+namespace {
+struct IntradayWaypoint { NativePathPhase phase; double price; };
+
+std::array<IntradayWaypoint, 4> intraday_waypoints(const Bar& bar, bool high_first) noexcept {
+    return {{
         {NativePathPhase::Open, bar.open},
         {high_first ? NativePathPhase::High : NativePathPhase::Low,
          high_first ? bar.high : bar.low},
         {high_first ? NativePathPhase::Low : NativePathPhase::High,
          high_first ? bar.low : bar.high},
         {NativePathPhase::Close, bar.close},
-    };
-    int current = 0;
-    for (int index = 0; index < 4; ++index) {
-        if (path[index].phase == context.coordinate.path_phase) {
-            current = index;
-            break;
-        }
+    }};
+}
+
+std::size_t intraday_fill_point(const NativeDecisionContext& context,
+                               const std::array<IntradayWaypoint, 4>& sample) noexcept {
+    // Only distribution samples need a separate place: every quote matches
+    // as an open. Confirmed paths identify their waypoint by phase.
+    const auto slot = static_cast<std::size_t>(
+        std::abs(static_cast<int>(context.coordinate.distribution_point)));
+    if (slot > 0 && slot <= sample.size()) return slot - 1;
+    for (std::size_t i = 0; i < sample.size(); ++i) {
+        if (sample[i].phase == context.coordinate.path_phase) return i;
     }
+    return 0;
+}
+} // namespace
+
+void PineExecutionAdapter::schedule_intraday_loss_path(
+        const Bar& bar, const NativeDecisionContext& context) {
+    const auto position = detail::run_position(require_host());
+    if (position.signed_units == 0.0) return;
+    const auto path = intraday_waypoints(bar, source_path_uses_high_first(bar));
+    const auto current = intraday_fill_point(context, path);
     const double reference = path[current].price;
     if (!finite_positive(reference)) return;
     const bool buy = position.signed_units < 0.0;
-    for (int index = current + 1; index < 4; ++index) {
+    // The path runs on tick prices: a point on the previous point's tick
+    // raises no check, and the loss is read at the point's tick price.
+    const double tick = staged_.syminfo.mintick;
+    double previous = nearest_tick(reference, tick);
+    for (std::size_t index = current + 1; index < path.size(); ++index) {
         const double mark = path[index].price;
-        if (!finite_positive(mark) || mark == reference) continue;
-        if (!intraday_loss_breached(mark)) continue;
+        if (!finite_positive(mark)) continue;
+        const double rounded = nearest_tick(mark, tick);
+        if (rounded == previous) continue;
+        previous = rounded;
+        if (!intraday_loss_breached(rounded)) continue;
         const bool use_stop = buy ? (mark > reference) : (mark < reference);
-        (void)submit_intraday_loss_close(mark, context, false, !use_stop);
+        // The close rests at the raw point, where the path reaches it; the
+        // fill pricing of the cap's close books that point's tick price.
+        native_order::Request request;
+        request.intent = native_order::Flatten{};
+        request.comment = kIntradayLossComment;
+        if (use_stop) request.trigger = native_order::Stop{mark};
+        else request.trigger = native_order::Limit{mark, true};
+        PlacementSnapshot snapshot;
+        snapshot.family = PineOrderFamily::Risk;
+        snapshot.source_id = "__intraday_loss__";
+        snapshot.comment = request.comment;
+        snapshot.sizing = sizing_snapshot();
+        // A resting limit can fill at an earlier sample already through its
+        // level; the forced price books this point's tick price there too.
+        if (!use_stop) snapshot.forced_execution_price = rounded;
+        (void)submit_or_replace(std::move(request), std::move(snapshot), false,
+                                "__intraday_loss_close__");
         return;
     }
 }
@@ -31488,7 +31551,32 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }
             (void)schedule_margin_call_path(policy_script_bar_, context);
         }
-        if (!cap_first_bar_adverse(event, context, day_start_bar)) schedule_intraday_loss_path(policy_script_bar_, context);
+        const auto settle_reached_endpoint = [&] {
+            // C2 checks the first path point after a priced entry. A sample
+            // can report both the interior fill and the reached corner at
+            // one coordinate; a confirmed leg visits them separately.
+            const auto& point = event.cursor.point;
+            if (point.provenance != NativePriceProvenance::ModeledOHLCOpen
+                || point.distribution_point <= 1
+                || placement_snapshot->family != PineOrderFamily::Entry)
+                return false;
+            const auto& levels = placement_snapshot->exit_levels;
+            const bool stop = std::isfinite(levels.stop);
+            if (stop == std::isfinite(levels.limit)) return false;
+            const auto path = intraday_waypoints(
+                policy_script_bar_, source_path_uses_high_first(policy_script_bar_));
+            const auto index = static_cast<std::size_t>(point.distribution_point - 1);
+            if (index >= path.size()) return false;
+            const double from = path[index - 1].price;
+            const double mark = path[index].price;
+            const double level = stop ? levels.stop : levels.limit;
+            // Between corners the slot still names the last one reached.
+            if (!finite_positive(mark) || event.raw_price != mark
+                || !(std::min(from, mark) < level && level < std::max(from, mark))) return false;
+            return submit_intraday_loss_close(mark, context, true);
+        };
+        if (!settle_reached_endpoint() && !cap_first_bar_adverse(event, context, day_start_bar))
+            schedule_intraday_loss_path(policy_script_bar_, context);
     }
     if (placement_snapshot && placement_snapshot->family == PineOrderFamily::Close
         && context.coordinate.path_phase == NativePathPhase::Open
