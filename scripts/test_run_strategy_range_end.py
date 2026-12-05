@@ -1126,6 +1126,7 @@ class ServedRangeGateTests(unittest.TestCase):
             }})
         return feed, d / "engine_trades.csv"
 
+    # Rule row: measured on TradingView with owned scripts (2026-12-05).
     def test_served_range_admits_the_friday_order_bar(self) -> None:
         default = run_strategy._tv_entry_emit_window(
             self.STAMPS, self.FIRST_ENTRY, self.FIRST_ENTRY, FIFTEEN_MIN)
@@ -1135,17 +1136,21 @@ class ServedRangeGateTests(unittest.TestCase):
         self.assertEqual(served.start_ms, self.RANGE_START)
         self.assertLessEqual(served.start_ms, self.FRIDAY_CLOSE)
 
+    # Harness guard, no TradingView side: a served start after the old start never moves the gate later.
     def test_later_served_start_keeps_the_signal_start(self) -> None:
         self.assertEqual(self._window_from(self.FIRST_ENTRY).start_ms, self.SIGNAL_START)
 
+    # Harness guard, no TradingView side: a served start between sessions maps to the next loaded bar.
     def test_served_start_between_sessions_uses_the_next_bar(self) -> None:
         weekend = _utc_ms(2025, 2, 8, 12, 0)
         self.assertEqual(self._window_from(weekend).start_ms, self.MONDAY_OPEN)
 
+    # Harness guard, no TradingView side: a served start before the feed maps to its first bar.
     def test_served_start_before_the_feed_uses_its_first_bar(self) -> None:
         self.assertEqual(self._window_from(self.FRIDAY_OPEN - FIFTEEN_MIN).start_ms,
                          self.FRIDAY_OPEN)
 
+    # Harness guard, no TradingView side: both records together.
     def test_both_records_can_only_widen_the_gate(self) -> None:
         for first_computed, served, start in (
             (self.FRIDAY_OPEN, self.FRIDAY_OPEN, self.FRIDAY_OPEN),
@@ -1156,6 +1161,7 @@ class ServedRangeGateTests(unittest.TestCase):
                 self.assertEqual(
                     self._window_from(served, first_computed_ms=first_computed).start_ms, start)
 
+    # Harness guard, no TradingView side: the argument main() passes and its log line.
     def test_main_opens_and_logs_the_served_range_start(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -1172,6 +1178,7 @@ class ServedRangeGateTests(unittest.TestCase):
             printed)
         self.assertNotIn("may hide an order", printed)
 
+    # Harness guard, no TradingView side: the log notice.
     def test_notice_depends_on_whether_the_first_computed_bar_opens_the_gate(self) -> None:
         for first_computed, start, notice in (
             (None, self.SIGNAL_START, [self.EARLY_ORDER_NOTICE]),
@@ -1188,6 +1195,7 @@ class ServedRangeGateTests(unittest.TestCase):
                     [line for line in printed.splitlines() if "may hide an order" in line],
                     notice)
 
+    # Harness guard, no TradingView side: one run when the served range opened the gate.
     def test_served_gate_writes_the_early_entry_in_one_run(self) -> None:
         early = _trade(self.FRIDAY_CLOSE, self.FIRST_ENTRY, 10.0, 10.0, 1.0,
                        open_at_end=False)
@@ -1202,6 +1210,7 @@ class ServedRangeGateTests(unittest.TestCase):
         entry_stamp = datetime.fromtimestamp(self.FRIDAY_CLOSE / 1000, tz=timezone.utc)
         self.assertEqual(entries, [entry_stamp.strftime("%Y-%m-%d %H:%M")])
 
+    # Harness guard, no TradingView side: the re-run from the signal bar is kept.
     def test_first_computed_bar_gate_still_retries_from_signal_start(self) -> None:
         early = _trade(self.FRIDAY_CLOSE, self.FIRST_ENTRY, 10.0, 10.0, 1.0,
                        open_at_end=False)
@@ -1212,6 +1221,7 @@ class ServedRangeGateTests(unittest.TestCase):
         self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
                          [self.FRIDAY_OPEN, self.SIGNAL_START])
 
+    # Harness guard, no TradingView side: the jailed command line.
     def test_jailed_command_uses_the_same_gate_start(self) -> None:
         import run_parity_jailed
 
@@ -1234,6 +1244,7 @@ class ServedRangeGateTests(unittest.TestCase):
                 finally:
                     work.chmod(0o755)
 
+    # Harness guard, no TradingView side: refusal of a malformed record.
     def test_main_refuses_a_malformed_served_range_before_building_the_window(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -1277,6 +1288,7 @@ class ServedRangeEndTests(unittest.TestCase):
         (directory / "inputs.json").write_text(json.dumps(meta), encoding="utf-8")
         return meta
 
+    # Rule row: measured on TradingView with owned scripts (2026-12-05).
     def test_range_end_reader_prefers_served_end_to_last_trade_row(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -1288,6 +1300,7 @@ class ServedRangeEndTests(unittest.TestCase):
             self.assertEqual(_load_tv_range_end(d, meta), (self.SERVED_END, self.SERVED_SOURCE),
                              "served range end should replace the last trade row bound")
 
+    # Harness guard, no TradingView side: the argument main() passes and its log line.
     def test_main_passes_through_and_logs_the_served_end(self) -> None:
         for served, end in ((True, self.SERVED_END), (False, self.LAST_ROW)):
             with self.subTest(served=served), tempfile.TemporaryDirectory() as tmp:
@@ -1303,6 +1316,7 @@ class ServedRangeEndTests(unittest.TestCase):
                                 if line.startswith("  range-end: "))
                     self.assertIn(f"{run_strategy._fmt_utc_ms(end)} ({self.SERVED_SOURCE})", line)
 
+    # Harness guard, no TradingView side: precedence (explicit bound, then metrics end, then served end).
     def test_explicit_then_metrics_then_served_end_precedence(self) -> None:
         explicit_end = self.LAST_ROW + FIFTEEN_MIN
         metrics_end = self.SERVED_END + FIFTEEN_MIN
@@ -1319,6 +1333,7 @@ class ServedRangeEndTests(unittest.TestCase):
                 self.assertEqual(kwargs["ohlcv_end_ms"], end,
                                  f"expected the {source} end bound ahead of the last trade row")
 
+    # Harness guard, no TradingView side: fallback on a malformed record.
     def test_invalid_served_range_falls_back_to_last_trade_row(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -1333,6 +1348,7 @@ class ServedRangeEndTests(unittest.TestCase):
             self.assertEqual(_load_tv_range_end_ms(d, meta), self.SERVED_END,
                              "correcting the served range should replace the last trade row bound")
 
+    # Harness guard, no TradingView side: the feed the jailed command line carries.
     def test_jailed_feed_includes_the_bar_at_the_served_end(self) -> None:
         import run_parity_jailed
 
