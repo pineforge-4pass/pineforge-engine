@@ -98,7 +98,7 @@
 schema: cr150-source-bounds/v1
 site_inventory: ci/cr150-source-sites.json
 codegen:
-  pin: "89b48cb6e2fed0c0f824f24658fdb5ad96caef59"
+  pin: "4ee92342120cb4aec956ce1a8f90b7ceb159ed07"
   pin_source: scripts/regen_corpus_cpp.sh
   tree: absent
   # The codegen checkout is not in this tree, so its emitter source is NOT
