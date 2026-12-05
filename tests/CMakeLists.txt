@@ -7962,6 +7962,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_fallback)
     add_test(NAME test_history_tick_override_fallback_pooc_coof COMMAND test_history_tick_adapter override_fallback_pooc_coof)
     add_test(NAME test_history_tick_calendar_fallback COMMAND test_history_tick_adapter calendar_fallback)
+    add_test(NAME test_history_tick_intraday_market_fill_point
+        COMMAND test_history_tick_adapter intraday_market_fill_point)
 endif()
 
 # #1366: two same-side limit orders placed on one bar that both trade at the
