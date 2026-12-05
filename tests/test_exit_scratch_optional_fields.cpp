@@ -1,14 +1,16 @@
-// A placement record may carry any mix of its three optional fields: the
-// history suffix, the co-placed stop mark and the closing-loss re-entry mark.
-// Every mix must survive a scratch write and read, state its fields in one way
-// only, and leave a record without the two later fields on its earlier schema
-// word.
+// A placement record may carry any mix of its four optional fields: the
+// history suffix, the co-placed stop mark, the closing-loss re-entry mark and
+// the stop a re-entry keeps from its original placement. Every mix must
+// survive a scratch write and read, state its fields in one way only, and
+// leave a record without a later field on its earlier schema word.
 // Engine guard only: a codec round-trip of the scratch record, with no TradingView side.
 #include <pineforge/source/pine_adapter.hpp>
 #include "../src/source/exit_scratch_versions_production.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <optional>
@@ -52,8 +54,9 @@ struct Checks {
 };
 
 // The bit of each optional field in the record's flags word.
-constexpr unsigned history = 1, coplaced_stop = 2, closing_loss = 4;
-constexpr unsigned later_fields = coplaced_stop | closing_loss;
+constexpr unsigned history = 1, coplaced_stop = 2, closing_loss = 4, reentry_stop = 8;
+constexpr unsigned later_fields = coplaced_stop | closing_loss | reentry_stop;
+constexpr double kept_stop = 98.75;
 
 std::string fields_name(unsigned fields) {
     if (!fields) return "none";
@@ -66,6 +69,7 @@ std::string fields_name(unsigned fields) {
     add(history, "history");
     add(coplaced_stop, "coplaced-stop");
     add(closing_loss, "closing-loss");
+    add(reentry_stop, "reentry-stop");
     return name;
 }
 
@@ -82,6 +86,7 @@ source::PlacementSnapshot placement_with(unsigned fields) {
     }
     if (fields & coplaced_stop) p.coplaced_stop_over_pyramiding = true;
     if (fields & closing_loss) p.closing_loss_reentry = true;
+    if (fields & reentry_stop) p.stop_before_reentry = kept_stop;
     return p;
 }
 
@@ -90,6 +95,22 @@ std::uint64_t word_at(const Bytes& bytes, std::size_t index) {
     for (unsigned i = 0; i < 8; ++i)
         value |= std::to_integer<std::uint64_t>(bytes.at(index * 8 + i)) << (8u * i);
     return value;
+}
+
+// The record's last eight bytes as one LE64 word (string fields leave the
+// record unaligned, so this is not word_at's index).
+std::uint64_t last_word(const Bytes& bytes) {
+    const std::size_t start = bytes.size() - 8;
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        value |= std::to_integer<std::uint64_t>(bytes.at(start + i)) << (8u * i);
+    return value;
+}
+
+std::uint64_t bits_of(double value) {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
 }
 
 struct Stored {
@@ -135,6 +156,9 @@ void round_trip(unsigned fields, Checks& check) {
     check.equal(row + " schema word", word_at(first.bytes, 0), expected_schema);
     if (fields & later_fields)
         check.equal(row + " flags word", word_at(first.bytes, 1), static_cast<std::uint64_t>(fields));
+    // The kept stop is the record's last field, after any history suffix.
+    if (fields & reentry_stop)
+        check.equal(row + " kept stop is the last word", last_word(first.bytes), bits_of(kept_stop));
 
     if (!first.restored) return;
     const auto& restored = *first.restored;
@@ -149,6 +173,10 @@ void round_trip(unsigned fields, Checks& check) {
                 written.coplaced_stop_over_pyramiding);
     check.equal(row + " closing-loss re-entry mark", restored.closing_loss_reentry,
                 written.closing_loss_reentry);
+    if (fields & reentry_stop)
+        check.equal(row + " kept stop", restored.stop_before_reentry, kept_stop);
+    else
+        check.equal(row + " kept stop unset", std::isnan(restored.stop_before_reentry), true);
 
     // Writing the restored record again gives the same bytes.
     const auto second = store_and_restore(row + " rewritten", restored, check);
@@ -158,15 +186,15 @@ void round_trip(unsigned fields, Checks& check) {
 
 int run() {
     Checks check;
-    // All eight mixes: none, each field alone, every pair, all three.
-    for (unsigned fields = 0; fields < 8; ++fields) round_trip(fields, check);
+    // All sixteen mixes: none, each field alone, every pair, every triple, all four.
+    for (unsigned fields = 0; fields < 16; ++fields) round_trip(fields, check);
     if (check.failures) {
         std::cerr << "FAIL optional placement fields: " << check.failures << " of " << check.compared
                   << " comparisons differ\n";
         return 1;
     }
     same("comparisons made", check.compared > 0, true);
-    std::cout << "PASS optional placement fields: 8 field mixes written, read back and rewritten to the "
+    std::cout << "PASS optional placement fields: 16 field mixes written, read back and rewritten to the "
                  "same bytes (" << check.compared << " comparisons)\n";
     return 0;
 }

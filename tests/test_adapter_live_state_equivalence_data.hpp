@@ -549,6 +549,14 @@
 //   chains seed 3351330: 2759418038614498470ull -> 7944641276066221271ull (45 trades, 301 commands, 354 rows placed -> 49 trades, 316 commands, 349 rows placed)
 //   chains seed 3560788: 12230891639422690187ull -> 8528154465985737637ull (61 trades, 363 commands, 426 rows placed -> 61 trades, 366 commands, 411 rows placed)
 //   chains seed 3770246: 17709499046001609036ull -> 5886900236838808582ull (63 trades, 346 commands, 364 rows placed -> 73 trades, 345 commands, 307 rows placed)
+//
+// #1231 (expectation corrected) re-pinned three configurations by the same harvest: when the stop re-entry cycle
+// replaces the stop level that a fill callback passes to strategy.exit, the moved words are the exit level used in
+// order-fill recalcs and the level the script passed. Trades, commands and rows placed are unchanged. Harvested on
+// 63fc22e8:
+//   reversals seed 3246599: 9259221054995340723ull -> 6854672119627619ull
+//   brackets seed 314188: 9258301915159761339ull -> 17032396643844571567ull
+//   brackets seed 1780394: 8310990465588497821ull -> 10562915501153690928ull
 constexpr std::uint64_t kTranscriptDigests[] = {
     15940146080492946418ull,  // reversals seed 104729, 111 trades, 388 commands, 429 rows placed
     9591748745479354768ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
@@ -580,7 +588,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     17170023618775694055ull,  // reversals seed 2932412, 90 trades, 366 commands, 328 rows placed
     151678128925388173ull,  // reversals seed 3037141, 110 trades, 405 commands, 399 rows placed
     15947167675599042119ull,  // reversals seed 3141870, 66 trades, 347 commands, 260 rows placed
-    9259221054995340723ull,  // reversals seed 3246599, 157 trades, 467 commands, 538 rows placed
+    6854672119627619ull,  // reversals seed 3246599, 157 trades, 467 commands, 538 rows placed
     8773235263704951937ull,  // reversals seed 3351328, 101 trades, 414 commands, 364 rows placed
     8508450364485609766ull,  // reversals seed 3456057, 87 trades, 373 commands, 349 rows placed
     7569237065870564546ull,  // reversals seed 3560786, 154 trades, 403 commands, 453 rows placed
@@ -588,7 +596,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     7086626550256878961ull,  // reversals seed 3770244, 34 trades, 321 commands, 226 rows placed
     9508054908501193795ull,  // brackets seed 104730, 64 trades, 561 commands, 551 rows placed
     2122332998045040402ull,  // brackets seed 209459, 78 trades, 581 commands, 675 rows placed
-    9258301915159761339ull,  // brackets seed 314188, 132 trades, 838 commands, 1045 rows placed
+    17032396643844571567ull,  // brackets seed 314188, 132 trades, 838 commands, 1045 rows placed
     890480331724887208ull,  // brackets seed 418917, 82 trades, 510 commands, 570 rows placed
     10275325862120862285ull,  // brackets seed 523646, 70 trades, 527 commands, 502 rows placed
     757676259300722608ull,  // brackets seed 628375, 95 trades, 581 commands, 773 rows placed
@@ -602,7 +610,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     6810208374227182394ull,  // brackets seed 1466207, 88 trades, 544 commands, 637 rows placed
     1344000592364960883ull,  // brackets seed 1570936, 67 trades, 475 commands, 604 rows placed
     15452857394145661698ull,  // brackets seed 1675665, 68 trades, 551 commands, 625 rows placed
-    8310990465588497821ull,  // brackets seed 1780394, 88 trades, 706 commands, 731 rows placed
+    10562915501153690928ull,  // brackets seed 1780394, 88 trades, 706 commands, 731 rows placed
     4457749337444632677ull,  // brackets seed 1885123, 71 trades, 533 commands, 678 rows placed
     9004609120607052660ull,  // brackets seed 1989852, 81 trades, 528 commands, 545 rows placed
     8882123206904062422ull,  // brackets seed 2094581, 69 trades, 538 commands, 608 rows placed
