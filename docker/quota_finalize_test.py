@@ -23,7 +23,7 @@ TOOL = HERE / "pineforge_sink_finalize.py"
 MARKERS = ("PF_RUN_QUOTA_MODE", "PF_RUN_QUOTA_NATIVE_FD", "PF_RUN_QUOTA_PYTHON_FD")
 LIMITS = ("PF_RUN_SCRATCH_BYTES", "PF_RUN_SCRATCH_FILES",
           "PF_RUN_OUTPUT_BYTES", "PF_RUN_DESCRIPTOR_LIMIT")
-PEER_CREDENTIALS = struct.Struct("3i")
+PEER_CREDENTIALS = struct.Struct("=iII")
 
 
 def encoded(value):
