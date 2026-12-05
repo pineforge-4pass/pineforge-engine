@@ -1,11 +1,13 @@
-// Both bracket rules at an entry fill hold in the same build: the add whose
-// opening print reaches the standing bracket's stop leaves that bracket alone,
-// and a reversing market entry's bracket leg stays live on its fill bar.
-// No measured row has both conditions in one run (the first needs a fill that
-// closes nothing, the second a fill that closes the held side), so the two
-// measured rows run side by side in one process and both must pass. Their rows
-// and expected fills come from tests/test_issue_1228_open_fill_order.cpp and
+// Integration run of the two bracket rules at an entry fill:
+// no measured row carries both conditions; both rule sets run in one executable
+// (the first rule needs a fill that closes nothing, the second a fill that
+// closes the held side). The measured rows run as separate engine runs in one
+// process and all must pass; no combined row is made up, and the add-open row
+// is compared exactly as in its own test. The rows and expected values come
+// from tests/test_issue_1228_open_fill_order.cpp and
 // tests/test_reversing_entry_bracket.cpp; nothing here is measured anew.
+#include <iostream>
+
 #define main add_open_stop_rows
 #include "test_add_open_stop_keeps_bracket.cpp"
 #undef main

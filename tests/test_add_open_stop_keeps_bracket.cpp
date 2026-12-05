@@ -5,14 +5,19 @@
 // bracket, so the rule for a reversing entry's fill-bar leg cannot apply.
 //
 // The row (held long, opposite entry called before the add, the bar opening
-// through the bracket's stop) and its three fills are taken from
+// through the bracket's stop), its expected fills and trades, and the
+// comparison itself (the held size before the calls, the row counts, each fill
+// in execution order, each trade, the position) are taken from
 // tests/test_issue_1228_open_fill_order.cpp, measured there on TradingView
 // with owned scripts; nothing here is measured anew.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -27,7 +32,9 @@ struct AddFill {
     std::string id;
     double closed, opened;
     bool at_open;
+    std::uint64_t ordinal = 0;
 };
+struct AddPortion { std::string entry, exit; bool was_long; double units; int born; };
 
 class AddOpenHost final : public source::PineStrategyHost {
 public:
@@ -53,6 +60,7 @@ public:
         // The bracket stands from an earlier bar, far below the market.
         if (i == 1) strategy_exit("XL", "L", 250, bar.close - 50, add_na, add_na, add_na, 100, "XL");
         if (i == 2) {
+            before = live_position_size();
             watching = true;
             // Its stop moves to one below the close; the next bar opens two below.
             strategy_exit("XL", "L", 250, bar.close - 1, add_na, add_na, add_na, 100, "XL");
@@ -62,6 +70,11 @@ public:
         if (i == 3) {
             watching = false;
             position = live_position_size();
+            for (std::size_t j = 0; j < closed_trade_count(); ++j) {
+                const auto t = get_trade(static_cast<int>(j));
+                portions.push_back({t.entry_id, t.exit_id, t.is_long, t.qty, t.entry_bar_index});
+                if (t.exit_bar_index != i) other_bar = true;
+            }
             strategy_cancel_all();
             strategy_close_all();
         }
@@ -69,50 +82,74 @@ public:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext&) override {
         if (!watching) return;
-        fills.push_back({e.request().label, std::abs(e.closed_units), e.opened_units,
+        auto id = e.request().label;
+        if (id == "XL" && e.request().comment != id) id += ":wrong comment";
+        fills.push_back({id, std::abs(e.closed_units), e.opened_units,
                          e.cursor.point.path_phase == NativePathPhase::Open
-                         && e.interval_open_ms() == add_start + 3 * add_period});
+                         && e.interval_open_ms() == add_start + 3 * add_period, e.ordinal});
     }
-    bool watching = false;
-    double position = add_na;
+    bool watching = false, other_bar = false;
+    double before = add_na, position = add_na;
     std::vector<AddFill> fills;
+    std::vector<AddPortion> portions;
 };
 
 int run_add_open_row() {
-    AddOpenHost host;
+    const char* name = "add-open-stop";
+    AddOpenHost read;
     std::vector<Bar> bars;
     for (int i = 0; i < 6; ++i) {
         const double mark = i < 2 ? 100 : 150;
         const double open = i == 3 ? mark - 2 : mark;
         bars.push_back({open, open + 0.25, open - 0.25, open, 1000, add_start + i * add_period});
     }
-    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
-    if (!host.last_error().empty()) {
-        std::cerr << "add-open-stop NOT COMPARED: run error '" << host.last_error() << "' expected ''\n";
-        return 2;
+    read.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
+    // Held 5; one more entry at 150 is 3 units (5 percent of equity 10250).
+    const double seed = 5, own = 3;
+    const std::vector<AddFill> fills = {{"L", 0, own * 2, true}, {"S", seed + own, 0, true},
+                                        {"XL", own, own - seed, true}};
+    const std::vector<AddPortion> portions = {{"L", "S", true, seed, 1}, {"L", "S", true, own, 3},
+                                              {"L", "XL", true, own, 3}};
+    const double position = own - seed;
+    if (!read.last_error().empty() || read.before != seed || std::isnan(read.position)) {
+        std::fprintf(stderr, "NOT COMPARED %s: seed %g expected %g, position %g expected %g, error %s\n",
+                     name, read.before, seed, read.position, position, read.last_error().c_str());
+        return 1;
     }
-    // Held 5; the size of one more entry at 150 is 3 (5 percent of equity 10250).
-    const std::vector<AddFill> expected = {{"L", 0, 6, true}, {"S", 8, 0, true}, {"XL", 3, -2, true}};
-    int failures = 0;
-    for (const auto& want : expected) {
-        bool found = false;
-        for (const auto& got : host.fills)
-            found = found || (got.id == want.id && got.closed == want.closed
-                              && got.opened == want.opened && got.at_open == want.at_open);
-        if (found) continue;
-        std::cerr << "add-open-stop FAIL: expected fill " << want.id << " closed=" << want.closed
-                  << " opened=" << want.opened << " at the open; observed";
-        for (const auto& got : host.fills)
-            std::cerr << ' ' << got.id << " closed=" << got.closed << " opened=" << got.opened
-                      << " at_open=" << got.at_open << ';';
-        std::cerr << '\n';
-        ++failures;
+    if (read.fills.size() != fills.size() || read.portions.size() != portions.size()) {
+        std::fprintf(stderr, "FAIL %s: fills %zu expected %zu, trades %zu expected %zu; "
+                     "NOT COMPARED: row counts differ\n", name, read.fills.size(),
+                     fills.size(), read.portions.size(), portions.size());
+        return 1;
     }
-    if (host.position != -2) {
-        std::cerr << "add-open-stop FAIL: position " << host.position << " expected -2\n";
-        ++failures;
+    // A close can notify its child during its own callback. The broker
+    // ordinal names the execution order even for nested notifications.
+    std::sort(read.fills.begin(), read.fills.end(),
+              [](const AddFill& a, const AddFill& b) { return a.ordinal < b.ordinal; });
+    for (std::size_t i = 0; i < fills.size(); ++i) {
+        const auto& a = read.fills[i]; const auto& b = fills[i];
+        if (a.id != b.id || a.closed != b.closed || a.opened != b.opened || a.at_open != b.at_open) {
+            std::fprintf(stderr, "FAIL %s fill %zu: %s %g/%g open=%d expected %s %g/%g open=%d\n",
+                         name, i, a.id.c_str(), a.closed, a.opened, a.at_open,
+                         b.id.c_str(), b.closed, b.opened, b.at_open);
+            return 1;
+        }
     }
-    if (failures) return 1;
+    for (std::size_t i = 0; i < portions.size(); ++i) {
+        const auto& a = read.portions[i]; const auto& b = portions[i];
+        if (a.entry != b.entry || a.exit != b.exit || a.was_long != b.was_long
+            || a.units != b.units || a.born != b.born || read.other_bar) {
+            std::fprintf(stderr, "FAIL %s trade %zu: %s/%s long=%d qty=%g bar=%d "
+                         "expected %s/%s long=%d qty=%g bar=%d\n", name, i,
+                         a.entry.c_str(), a.exit.c_str(), a.was_long, a.units, a.born,
+                         b.entry.c_str(), b.exit.c_str(), b.was_long, b.units, b.born);
+            return 1;
+        }
+    }
+    if (read.position != position) {
+        std::fprintf(stderr, "FAIL %s: position %g expected %g\n", name, read.position, position);
+        return 1;
+    }
     std::cout << "add-open-stop PASS\n";
     return 0;
 }
