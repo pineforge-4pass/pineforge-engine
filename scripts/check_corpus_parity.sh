@@ -102,6 +102,9 @@ PY="${PYTHON:-python3}"
 # because corpus c112dcbf re-recorded TradingView trade lists and one more
 # strategy now grades strong; all 312 pinned strategy trade outputs still
 # match the baseline hashes (moved=0).
+# corpus 0a9d7144 re-fetched data/ohlcv_ETH-USDT-USDT_1m.csv from TradingView;
+# it moved the trade outputs of 1 strategies, re-recorded in
+# corpus_parity_baseline.txt.
 # scripts/verify_corpus.py prints this line verbatim.
 EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=310, strong=2, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
 
