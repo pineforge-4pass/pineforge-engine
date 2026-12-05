@@ -211,7 +211,9 @@ def _require_kernel_pidfds():
         pytest.fail(f"SETUP: real kernel pidfd syscalls are required: {error}")
 
 
-ORDINARY_ID_MAX = 2147483647
+# uid_t and gid_t are unsigned 32-bit and (uid_t) -1 means "no id": the
+# supervisor bounds child ids the same way (_ID_MAX in pf_quota_run.py).
+ORDINARY_ID_MAX = (1 << 32) - 2
 
 
 def _ordinary_ids(ids):

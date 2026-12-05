@@ -195,7 +195,7 @@ executable and requires the real wait 126 and typed `exec/ENOENT`.
 
 `docker/run_json_quota_supervisor_test.py` is a Linux, non-root harness in
 preflight's `run_json_*_test.py` discovery glob.
-Its admission rows require ordinary uid and gid in `1..2^31-1`,
+Its admission rows require ordinary uid and gid in `1..2^32-2`,
 with real/effective/saved ids equal, and real Linux credentials/procfs.
 Host identity must be measured, not inferred from a profile name, image tag,
 serialized credential input, or stale job. No skip counts as PASS.
