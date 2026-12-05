@@ -7,7 +7,8 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
-- The live engine layout stamp `PF_STREAM_ENGINE_LAYOUT_VERSION` advances from 12 to 14: to 13 for exact waypoint execution (#1223) and to 14 for the distribution sample the intraday loss walk records at each bar point (#1262). Rebuild live strategy modules against the matching engine headers.
+- The live engine layout stamp `PF_STREAM_ENGINE_LAYOUT_VERSION` advances from 12 to 15: to 13 for exact waypoint execution (#1223), to 14 for the extreme-window option (#1224) and to 15 for the distribution sample the intraday loss walk records at each bar point (#1262). Rebuild live strategy modules against the matching engine headers.
+- API addition: `pineforge::ta::ExtremeWindow`, a construction option of `ta::Highest`, `ta::Lowest`, `ta::HighestBars`, `ta::LowestBars`, `ta::Range`, `ta::Stoch` and `ta::WPR`. `BarRing`, the default, keeps the bar window; `CallWindow` keeps the values of the last `length` calls of one call site. `FirstCallBound` in `pineforge/source/pine_ta_length.hpp`, which builds a fixed-length TA object on the first execution of its call site, builds these objects with `CallWindow`. (#1224)
 
 ### State hashes
 - Historical execution at each OHLC point includes the Pine declaration,

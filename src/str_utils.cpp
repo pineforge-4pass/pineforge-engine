@@ -23,10 +23,9 @@ namespace pineforge {
 //
 // The published rendering of Pine's str.tostring / str.format numbers, which
 // TradingView's exported tapes pin (the codegen formatter's rule, lane C6b).
-// A number is rendered from its shortest round-trip decimal spelling
-// (std::to_chars): every scaling and every rounding is done on those digits,
-// half-up on the first discarded digit, never on a floating-point
-// intermediate. Kernel order, fill and settlement code never calls these.
+// Decimal widths normally round half-up on the shortest round-trip spelling.
+// Wide number patterns round the binary value to nearest at their precision
+// limit. Kernel order, fill and settlement code never calls these.
 
 namespace {
 
@@ -142,31 +141,15 @@ std::string decimal_text(double value, int min_fraction, int max_fraction,
     return (negative && nonzero ? "-" : "") + integer + (fraction.empty() ? "" : "." + fraction);
 }
 
-// A decimal pattern: '0' is a required fraction digit and '#' an optional
-// one, a ',' before the point groups by thousands, and a '%' anywhere scales
-// by 100 and appends the sign.
-std::string pattern_text(double value, const std::string& pattern) {
-    if (!std::isfinite(value)) return decimal_text(value, 0, 0, false);
-    const std::string fmt = trim_blanks(pattern);
-    const size_t dot = fmt.find('.');
-    const std::string integer = fmt.substr(0, dot);
-    const std::string fraction = dot == std::string::npos ? "" : fmt.substr(dot + 1);
-    const int max_fraction = static_cast<int>(std::count_if(
-        fraction.begin(), fraction.end(), [](char c) { return c == '0' || c == '#'; }));
-    const int min_fraction = static_cast<int>(std::count(fraction.begin(), fraction.end(), '0'));
-    const bool grouping = integer.find(',') != std::string::npos;
-    const bool percent = fmt.find('%') != std::string::npos;
-    return decimal_text(value, min_fraction, max_fraction, grouping, percent ? 2 : 0)
-        + (percent ? "%" : "");
-}
+std::string pattern_text(double value, const std::string& pattern);
 
 // A `{i,number,<style>}` placeholder's style: none (three grouped decimals),
 // integer, percent, currency, or a decimal pattern.
 std::string number_style_text(double value, const std::string& style) {
     if (!std::isfinite(value)) return decimal_text(value, 0, 0, false);
     const std::string fmt = trim_blanks(style);
-    if (fmt.empty()) return pattern_text(value, "#,###.###");
-    if (fmt == "integer") return pattern_text(value, "#,###");
+    if (fmt.empty()) return decimal_text(value, 0, 3, true);
+    if (fmt == "integer") return decimal_text(value, 0, 0, true);
     if (fmt == "percent") return decimal_text(value, 0, 0, true, 2) + "%";
     if (fmt == "currency") {
         const std::string digits = decimal_text(value, 2, 2, true);
@@ -203,7 +186,8 @@ struct NumberText {
     ScriptString to_script_string(detail::o1::Store& store) const;
 };
 NumberText script_decimal_text(double value, int min_fraction, int max_fraction,
-                               bool grouping, int decimal_shift = 0) {
+                               bool grouping, int decimal_shift = 0,
+                               int significant_digits = std::numeric_limits<int>::max()) {
     NumberText result;
     if (std::isnan(value)) { result.append("NaN"); return result; }
     if (std::isinf(value)) {
@@ -257,7 +241,27 @@ NumberText script_decimal_text(double value, int min_fraction, int max_fraction,
     }
     std::array<char, NumberText::integer_digits + NumberText::fraction_digits> units{};
     std::size_t unit_count = 0;
-    const int keep = decimal_point + max_fraction;
+    int keep = decimal_point + max_fraction;
+    if (keep > significant_digits && decimal_point < significant_digits) {
+        const auto rounded = std::to_chars(spelling.data(), spelling.data() + spelling.size(),
+            value, std::chars_format::scientific, significant_digits - 1);
+        if (rounded.ec != std::errc{})
+            throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
+                                            "scientific decimal conversion failed");
+        const char* at = spelling.data() + (negative ? 1 : 0);
+        digit_count = 0;
+        while (*at != 'e') {
+            if (*at != '.') digits[digit_count++] = *at;
+            ++at;
+        }
+        ++at;
+        const bool negative_exponent = *at++ == '-';
+        int rounded_exponent = 0;
+        while (at != rounded.ptr) rounded_exponent = rounded_exponent * 10 + (*at++ - '0');
+        // Rounding can carry into a new power of ten before the pattern shift.
+        decimal_point = 1 + (negative_exponent ? -rounded_exponent : rounded_exponent) + decimal_shift;
+        keep = decimal_point + max_fraction;
+    }
     if ((digit_count == 1 && digits[0] == '0') || keep < 0) {
         units[unit_count++] = '0';
     } else if (keep == 0) {
@@ -305,6 +309,41 @@ NumberText script_decimal_text(double value, int min_fraction, int max_fraction,
     return result;
 }
 
+NumberText render_number_pattern(double value, std::uint64_t required, std::uint64_t places,
+                                 bool grouping, bool percent) {
+    // Wide patterns round the exact binary value to the nearest 16 significant
+    // digits only when the integer part has fewer digits than that limit.
+    constexpr int pattern_significant_digits = 16;
+    const auto required_here = std::min(required, NumberText::fraction_digits);
+    auto result = script_decimal_text(value, static_cast<int>(required_here),
+        static_cast<int>(std::min(places, NumberText::fraction_digits)), grouping,
+        percent ? 2 : 0, pattern_significant_digits);
+    if (percent) result.append('%');
+    result.zero_padding = required - required_here;
+    return result;
+}
+
+// A decimal pattern: '0' is a required fraction digit and '#' an optional
+// one, a ',' before the point groups by thousands, and a '%' anywhere scales
+// by 100 and appends the sign.
+std::string pattern_text(double value, const std::string& pattern) {
+    if (!std::isfinite(value)) return decimal_text(value, 0, 0, false);
+    const std::string fmt = trim_blanks(pattern);
+    const size_t dot = fmt.find('.');
+    const std::string integer = fmt.substr(0, dot);
+    const std::string fraction = dot == std::string::npos ? "" : fmt.substr(dot + 1);
+    const auto places = std::count_if(fraction.begin(), fraction.end(),
+        [](char c) { return c == '0' || c == '#'; });
+    const auto required = std::count(fraction.begin(), fraction.end(), '0');
+    const bool grouping = integer.find(',') != std::string::npos;
+    const bool percent = fmt.find('%') != std::string::npos;
+    const auto rendered = render_number_pattern(value, required, places, grouping, percent);
+    std::string result(rendered.view());
+    result.append(static_cast<std::size_t>(rendered.zero_padding), '0');
+    if (rendered.deferred_percent()) result += '%';
+    return result;
+}
+
 NumberText script_pattern_text(double value, const ScriptString& pattern) {
     if (!std::isfinite(value)) return script_decimal_text(value, 0, 0, false);
     const auto fmt = trim_blanks(pattern);
@@ -322,11 +361,7 @@ NumberText script_pattern_text(double value, const ScriptString& pattern) {
         }
         offset += n;
     }
-    auto result = script_decimal_text(value, static_cast<int>(std::min(required, NumberText::fraction_digits)),
-        static_cast<int>(std::min(required + optional, NumberText::fraction_digits)), grouping, percent ? 2 : 0);
-    if (percent) result.append('%');
-    result.zero_padding = required - std::min(required, NumberText::fraction_digits);
-    return result;
+    return render_number_pattern(value, required, required + optional, grouping, percent);
 }
 
 NumberText number_style_text(double value, const ScriptString& style) {
@@ -800,7 +835,7 @@ std::string str_tostring(double value,
     }
 
     if (format_mode == "percent") {
-        return pattern_text(value, "#.##") + "%";
+        return decimal_text(value, 0, 2, false) + "%";
     }
 
     if (format_mode == "volume") {
@@ -819,7 +854,7 @@ std::string str_tostring(double value,
     // positive tick renders as the default too; any other mode is a decimal
     // pattern.
     if (format_mode.empty() || format_mode == "mintick") {
-        return pattern_text(value, "#.##########");
+        return decimal_text(value, 0, 10, false);
     }
     return pattern_text(value, format_mode);
 }
