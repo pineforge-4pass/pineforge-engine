@@ -206,6 +206,12 @@ class LanePropertyControls(CMakeControls):
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 self.assertIn('CMake lane directory is valid', result.stdout)
 
+    def test_cost_property_is_allowed(self) -> None:
+        result = self.run_check(
+            'set_tests_properties(test_lane_property PROPERTIES COST 600)')
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn('CMake lane directory is valid', result.stdout)
+
     def test_missing_property_pair_is_refused(self) -> None:
         self.assert_refused('set_tests_properties(test_lane_property PROPERTIES)',
                             'needs at least one key/value pair')

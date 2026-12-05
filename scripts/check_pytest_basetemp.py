@@ -24,17 +24,76 @@ def source_starts_pytest(source):
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "main" and isinstance(node.func.value, ast.Name):
-                if node.func.value.id == "pytest":
-                    return True
-        if isinstance(node, (ast.List, ast.Tuple)):
-            for left, right in zip(node.elts, node.elts[1:]):
-                if not isinstance(left, ast.Constant) or not isinstance(right, ast.Constant):
-                    continue
-                if left.value == "-m" and right.value == "pytest":
-                    return True
+
+    def main_guard(test):
+        return (
+            isinstance(test, ast.Compare)
+            and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.Eq)
+            and len(test.comparators) == 1
+            and (
+                (isinstance(test.left, ast.Name)
+                 and test.left.id == "__name__"
+                 and isinstance(test.comparators[0], ast.Constant)
+                 and test.comparators[0].value == "__main__")
+                or
+                (isinstance(test.comparators[0], ast.Name)
+                 and test.comparators[0].id == "__name__"
+                 and isinstance(test.left, ast.Constant)
+                 and test.left.value == "__main__")
+            )
+        )
+
+    def starts(node):
+        for current in ast.walk(node):
+            if isinstance(current, ast.Call) and isinstance(current.func, ast.Attribute):
+                if current.func.attr == "main" and isinstance(current.func.value, ast.Name):
+                    if current.func.value.id == "pytest":
+                        return True
+            if not isinstance(current, ast.Call):
+                continue
+            for argument in (*current.args, *(item.value for item in current.keywords)):
+                for value in ast.walk(argument):
+                    if not isinstance(value, (ast.List, ast.Tuple)):
+                        continue
+                    for left, right in zip(value.elts, value.elts[1:]):
+                        if (isinstance(left, ast.Constant)
+                                and isinstance(right, ast.Constant)
+                                and left.value == "-m" and right.value == "pytest"):
+                            return True
+        return False
+
+    def called(node):
+        return {
+            current.func.id
+            for current in ast.walk(node)
+            if isinstance(current, ast.Call) and isinstance(current.func, ast.Name)
+        }
+
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    roots = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.If) and main_guard(node.test):
+            roots.extend(node.body)
+        else:
+            roots.append(node)
+
+    queue = list(roots)
+    seen = set()
+    while queue:
+        node = queue.pop()
+        if starts(node):
+            return True
+        for name in called(node):
+            if name in functions and name not in seen:
+                seen.add(name)
+                queue.append(functions[name])
     return False
 
 
