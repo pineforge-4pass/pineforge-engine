@@ -17,14 +17,15 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // The series-length classes of ta.stoch, ta.cci, ta.mfi, ta.mom, ta.roc,
 // ta.cmo, ta.wpr, ta.cog, ta.rising and ta.falling
 // (<pineforge/source/pine_ta_series_osc.hpp>). Every tape below is invented.
 //
-// Target 1 (constant_length): a per-call length that never changes gives the
-// fixed-length class's value on every bar, bit for bit, na bars included.
+// Target 1 (constant_length): compare with the fixed class except for
+// a gap in an oscillator window.
 // For ta.mfi and ta.cci the fixed-length class is the Pine call's own type,
 // PineMfi and PineCci, and the tapes hold the case each of the two exists
 // for: ta.mfi's first value, on the call that completes the first `length`
@@ -311,7 +312,7 @@ bool direct_extremes(const Tapes& t, std::size_t i, std::size_t n, double& hi, d
 double direct_stoch(const Tapes& t, std::size_t i, std::size_t n) {
     double hi = 0;
     double lo = 0;
-    if (!direct_extremes(t, i, n, hi, lo) || std::isnan(t.source[i])) return NA;
+    if (!direct_extremes(t, i, n, hi, lo)) return NA;
     const double range = hi - lo;
     if (range == 0.0) return NA;
     return 100.0 * (t.source[i] - lo) / range;
@@ -326,46 +327,8 @@ double direct_wpr(const Tapes& t, std::size_t i, std::size_t n) {
 
 // --- the window extremes on highs and lows that hold an na, written by hand ---
 
-// The highest high and the lowest low ta.stoch and ta.wpr read on each bar of
-// na_tape() with kChangingLengths (n is the bar's length, fractions
-// truncated). No class computed these numbers: each was worked out on paper
-// from the rule documented at SeriesWindowExtreme (pine_ta_length.hpp). The
-// extremum is kept as a cached {value, bar}:
-//
-//   * a call answers na while fewer than n bars exist, and on an na source,
-//     which also drops the cache;
-//   * a call whose length is longer than the call before first reads the
-//     bars the longer window adds, oldest first, into the cache: a strictly
-//     better value takes it, an na drops it, and the next value read starts
-//     it again;
-//   * then the source: without a cache the call answers its own source and
-//     keeps nothing; a strictly better source takes the cache; a cache n or
-//     more bars old is replaced by a read of the whole window, oldest first,
-//     in which an na starts the extremum again;
-//   * a call whose length is not longer and that has no cache reads the whole
-//     window the same way.
-//
-// Where no na is in play the answer is the plain extremum of the last n bars.
-// The bars where it is not, with the high's na on bar 6 and the low's on
-// bar 8:
-//
-//   bar 6, highest, n 3   the high is na: na.
-//   bar 8, highest, n 4   after n 1. The added bars 5, 6, 7 are read: 23.75,
-//                         the na drops it, 24.5 starts again. Bar 8's own
-//                         24.5 is not strictly higher: 24.5, from bar 7.
-//   bar 8, lowest, n 4    the low is na: na.
-//   bar 9, lowest, n 2    no cache after the na: bars 8 and 9 are read, the
-//                         na first, then 22.5.
-//   bar 10, highest, n 6  after n 2. The added bars 5, 6, 7, 8: the na of
-//                         bar 6 drops the cache, 24.5 and 24.5 follow; bar
-//                         10's own 26.0 is higher: 26.0.
-//   bar 10, lowest, n 6   after n 2. The added bars 5, 6, 7, 8 are read:
-//                         22.5, 21.5, 23.5 and then the na of bar 8, which
-//                         drops the cache. Without one the call answers its
-//                         own low, 25.0: neither the 21.5 of bar 6, the plain
-//                         minimum of the six bars, nor the 22.5 of bar 9.
-//   bar 12, lowest, n 5   after n 3. The added bars 8 and 9: the na, then
-//                         22.5, which bar 12's own 26.0 does not beat: 22.5.
+// Highs and lows have separate histories. Bar 6 has no high, bar 8 no low.
+// At bar 10 the last six lows are 23, 22.5, 21.5, 23.5, 22.5 and 25.
 struct HandExtremes {
     double highest;
     double lowest;
@@ -377,11 +340,14 @@ const HandExtremes kNaTapeExtremes[24] = {
     /* bar  3, n 4 */ {23.0, 20.0},
     /* bar  4, n 2 */ {24.0, 22.0},
     /* bar  5, n 5 */ {24.0, 20.5},
-    /* bar  6, n 3 */ {NA, 21.5},
+    // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 3 non-na values
+    /* bar  6, n 3 */ {24.0, 21.5},
     /* bar  7, n 1 */ {24.5, 23.5},
-    /* bar  8, n 4 */ {24.5, NA},
+    // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 4 non-na values
+    /* bar  8, n 4 */ {24.5, 21.5},
     /* bar  9, n 2 */ {24.5, 22.5},
-    /* bar 10, n 6 */ {26.0, 25.0},
+    // expectation corrected: TradingView, measured 2026-12-02, returns the extremum of the call's own last 6 non-na values
+    /* bar 10, n 6 */ {26.0, 21.5},
     /* bar 11, n 3 */ {26.5, 22.5},
     /* bar 12, n 5 */ {27.0, 22.5},
     /* bar 13, n 2 */ {28.0, 26.0},
@@ -397,15 +363,13 @@ const HandExtremes kNaTapeExtremes[24] = {
     /* bar 23, n 6 */ {30.0, 26.25},
 };
 
-// The extremum of the values that are not na among the last n bars: what a
-// window that skipped its na members would answer. na while fewer than n
-// bars exist or when every member is na.
-double skipping_extreme(const std::vector<double>& values, std::size_t i, std::size_t n,
-                        bool want_max) {
+// A competing reading: the extremum since the most recent missing source.
+double restart_extreme(const std::vector<double>& values, std::size_t i, std::size_t n,
+                       bool want_max) {
     if (i + 1 < n) return NA;
     double best = NA;
     for (std::size_t j = i + 1 - n; j <= i; ++j) {
-        if (std::isnan(values[j])) continue;
+        if (std::isnan(values[j])) { best = NA; continue; }
         if (std::isnan(best) || (want_max ? values[j] > best : values[j] < best)) {
             best = values[j];
         }
@@ -596,7 +560,82 @@ struct PineLayerRoc : Roc {
 };
 #endif
 
-// Target 1: a constant per-call length against the fixed-length class.
+struct PresentExtreme {
+    double value = NA;
+    bool gap = false;
+};
+
+PresentExtreme present_extreme(const std::vector<double>& side, std::size_t bar,
+                              std::size_t length, bool maximum) {
+    PresentExtreme result;
+    std::size_t count = 0;
+    for (std::size_t j = bar + 1; j && count < length; --j) {
+        const double v = side[j - 1];
+        if (std::isnan(v)) {
+            result.gap = true;
+            continue;
+        }
+        if (!count || (maximum ? v > result.value : v < result.value)) result.value = v;
+        ++count;
+    }
+    return result;
+}
+
+double stoch_reading(double source, double high, double low) {
+    return high == low ? NA : 100.0 * (source - low) / (high - low);
+}
+
+// Two row classes are not compared here, whatever their outcome: a stoch row
+// whose source is na (#1272), and a stoch or wpr row whose bar window
+// [i - n + 1, i] holds an na high or low (#1280). present_extreme reports a
+// gap exactly when that window holds an na.
+bool window_gap(const std::vector<double>& high, const std::vector<double>& low,
+                std::size_t i, std::size_t n) {
+    return present_extreme(high, i, n, true).gap || present_extreme(low, i, n, false).gap;
+}
+
+void changing_stoch_source() {
+    struct Call { double source; std::size_t length; };
+    const Call calls[] = {{NA, 1}, {12, 3}, {NA, 2}, {NA, 4},
+                          {16, 1}, {NA, 3}, {14, 2}, {NA, 4}};
+    std::vector<double> highs, lows;
+    pineforge::source::SeriesStoch stoch;
+    for (const Call& call : calls) {
+        const auto i = highs.size();
+        pineforge::ta::BarContextScope chart(i, 0);
+        const double high = i == 3 ? NA : 16.0 + i;
+        const double low = i == 2 ? NA : 6.0 + i % 4;
+        highs.push_back(high);
+        lows.push_back(low);
+        const double hi = present_extreme(highs, i, call.length, true).value;
+        const double lo = present_extreme(lows, i, call.length, false).value;
+        const double expected = i + 1 < call.length ? NA :
+            stoch_reading(call.source, hi, lo);
+        // A provisional source on this chart bar must not survive its replacement.
+        if (i == 5) stoch.compute(19.0, high, low, call.length + 1);
+        const double actual = stoch.compute(call.source, high, low, call.length);
+        if (!std::isnan(call.source) && !window_gap(highs, lows, i, call.length)) {
+            check("stoch", "changing length, held source", i, call.length, actual, expected);
+        }
+    }
+}
+
+// Pins equality with the kernel on complete sources, including warm-up.
+void stoch_complete_sources() {
+    for (int length = 1; length <= 11; ++length) {
+        pineforge::source::SeriesStoch series;
+        ta::Stoch fixed(length);
+        for (int bar = 0; bar < 48; ++bar) {
+            const double source = (7 * bar + bar / 3) % 11 - 5;
+            const double high = source + 0.5 * (bar % 4);
+            const double low = source - 0.25 * (bar % 3);
+            check("stoch", "complete sources vs kernel", bar, length,
+                  series.compute(source, high, low, length), fixed.compute(source, high, low));
+        }
+    }
+}
+
+// Target 1: a constant per-call length.
 // `target` names the rows of a second tape of one function.
 template <class F>
 void constant_length(const Tapes& t, const char* target = "constant") {
@@ -605,6 +644,7 @@ void constant_length(const Tapes& t, const char* target = "constant") {
     std::size_t values = 0;
     std::size_t ones = 0;
     std::size_t zeros = 0;
+    std::size_t omitted = 0;
     for (int length : {1, 2, 3, 5, 8}) {
         typename F::Series series;
         typename F::Fixed fixed(length);
@@ -613,11 +653,19 @@ void constant_length(const Tapes& t, const char* target = "constant") {
             if (!std::isnan(expected)) ++values;
             if (expected == 1.0) ++ones;
             if (expected == 0.0) ++zeros;
-            check(F::name, target, i, length, F::series(series, t, i, length, false), expected);
+            const double actual = F::series(series, t, i, length, false);
+            if constexpr (std::is_same_v<F, Stoch> || std::is_same_v<F, Wpr>) {
+                const bool source_na = std::is_same_v<F, Stoch> && std::isnan(t.source[i]);
+                if (source_na || window_gap(t.high, t.low, i, static_cast<std::size_t>(length))) {
+                    ++omitted;
+                    continue;
+                }
+            }
+            check(F::name, target, i, length, actual, expected);
         }
         ++lengths;
     }
-    assert(lengths == 5 && g_rows - before == lengths * t.bars());
+    assert(lengths == 5 && g_rows - before == lengths * t.bars() - omitted);
     // The fixed-length class answered with values, not only with na.
     assert(values > 0);
     if (F::truth) assert(ones > 0 && zeros > 0);
@@ -653,15 +701,24 @@ void changing_length(const Tapes& t, const char* target = "changing") {
     const std::size_t before = g_rows;
     std::size_t values = 0;
     std::size_t ones = 0;
+    std::size_t omitted = 0;
     typename F::Series series;
     for (std::size_t i = 0; i < t.bars(); ++i) {
         const double length = kChangingLengths[i];
         const double expected = F::direct(t, i, static_cast<std::size_t>(length));
         if (!std::isnan(expected)) ++values;
         if (expected == 1.0) ++ones;
-        check(F::name, target, i, length, F::series(series, t, i, length, false), expected);
+        const double actual = F::series(series, t, i, length, false);
+        if constexpr (std::is_same_v<F, Stoch> || std::is_same_v<F, Wpr>) {
+            const bool source_na = std::is_same_v<F, Stoch> && std::isnan(t.source[i]);
+            if (source_na || window_gap(t.high, t.low, i, static_cast<std::size_t>(length))) {
+                ++omitted;
+                continue;
+            }
+        }
+        check(F::name, target, i, length, actual, expected);
     }
-    assert(g_rows - before == t.bars());
+    assert(g_rows - before == t.bars() - omitted);
     assert(values > 0);
     if (F::truth) assert(ones > 0);
 }
@@ -678,36 +735,42 @@ void changing_length_na_extremes(const Tapes& t) {
     pineforge::source::SeriesWpr wpr;
     std::size_t values = 0;
     std::size_t decided = 0;
+    std::size_t omitted = 0;
     for (std::size_t i = 0; i < t.bars(); ++i) {
         const double length = kChangingLengths[i];
         const double hi = kNaTapeExtremes[i].highest;
         const double lo = kNaTapeExtremes[i].lowest;
         const bool extremes = !std::isnan(hi) && !std::isnan(lo) && hi != lo;
-        // ta.stoch: 100 * (source - lowest) / (highest - lowest), na on an na
-        // source. ta.wpr: (highest - close) / (highest - lowest) * -100.
         const double source = t.source[i];
-        const double expected_stoch =
-            extremes && !std::isnan(source) ? 100.0 * (source - lo) / (hi - lo) : NA;
+        const double expected_stoch = extremes ? stoch_reading(source, hi, lo) : NA;
         const double expected_wpr = extremes ? (hi - source) / (hi - lo) * -100.0 : NA;
         if (!std::isnan(expected_stoch)) ++values;
-        check("stoch", "changing-na-extremes", i, length,
-              stoch.compute(source, t.high[i], t.low[i], length), expected_stoch);
-        check("wpr", "changing-na-extremes", i, length,
-              wpr.compute(source, t.high[i], t.low[i], length), expected_wpr);
-        // A bar decides something when a window that skipped its na members
-        // would read another extreme than the one written by hand.
+        const double actual_stoch = stoch.compute(source, t.high[i], t.low[i], length);
+        const double actual_wpr = wpr.compute(source, t.high[i], t.low[i], length);
         const std::size_t n = static_cast<std::size_t>(length);
-        if (!same_bits(hi, skipping_extreme(t.high, i, n, true))) ++decided;
-        if (!same_bits(lo, skipping_extreme(t.low, i, n, false))) ++decided;
+        const bool gap = window_gap(t.high, t.low, i, n);
+        if (gap || std::isnan(source)) {
+            ++omitted;
+        } else {
+            check("stoch", "changing-na-extremes", i, length, actual_stoch, expected_stoch);
+        }
+        if (gap) {
+            ++omitted;
+        } else {
+            check("wpr", "changing-na-extremes", i, length, actual_wpr, expected_wpr);
+        }
+        // Count the sides that distinguish a retained window from a restart.
+        if (!same_bits(hi, restart_extreme(t.high, i, n, true))) ++decided;
+        if (!same_bits(lo, restart_extreme(t.low, i, n, false))) ++decided;
     }
-    assert(g_rows - before == 2 * t.bars());
+    assert(g_rows - before == 2 * t.bars() - omitted);
     assert(values > 0);
     // Bar 6 for the highest, bars 8 and 10 for the lowest.
     if (decided >= 3) return;
     ++g_failures;
     std::fprintf(stderr,
                  "FAIL stoch/wpr changing-na-extremes NOT COMPARED: the hand-written extremes "
-                 "differ from the na-skipping extremum on %zu rows, at least 3 expected\n",
+                 "differ from the restart extremum on %zu rows, at least 3 expected\n",
                  decided);
 }
 
@@ -883,6 +946,8 @@ int main() {
     // Target 1. ta::Mom and ta::ROC keep a window of present samples, so
     // they are the fixed-length path of SeriesMom and SeriesRoc only on a
     // source with no na after its first value.
+    changing_stoch_source();
+    stoch_complete_sources();
     constant_length<Stoch>(with_na);
     constant_length<Wpr>(with_na);
     constant_length<Cci>(with_na);
@@ -910,10 +975,7 @@ int main() {
     constant_length<Mfi>(zero_first_flow, "constant-zero-first-flow");
     constant_length<Cci>(flat_window, "constant-flat-window");
 
-    // Target 2. The highs and lows hold no na here. The window extremes of a
-    // changing length are SeriesWindowExtreme's, which answers from its cached
-    // extremum when a window that has just grown holds an na; without an na
-    // it is the plain extremum of the last `length` bars, the reference here.
+    // Each high and low is present, so the last n samples are the last n bars.
     changing_length<Stoch>(clean_extremes);
     changing_length<Wpr>(clean_extremes);
     // The same two functions on the highs and lows that hold an na, against

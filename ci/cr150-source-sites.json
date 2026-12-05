@@ -12704,12 +12704,53 @@
   },
   {
    "file": "include/pineforge/source/pine_ta_length.hpp",
+   "symbol": "object",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace source #1",
+    "template < class T > void emplace_fixed_ta ( std :: optional < T > & object , int length ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "object . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_ta_length.hpp",
+   "symbol": "object",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace source #1",
+    "template < class T > void emplace_fixed_ta ( std :: optional < T > & object , int length ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "object . emplace ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "include/pineforge/source/pine_ta_length.hpp",
    "symbol": "object_",
    "scope": [
     "namespace pineforge #1",
     "namespace source #1",
     "template < class T > class FirstCallBound #1",
-    "public : template < class Make > T & bind ( Make && make ) #1"
+    "public : template < class Make > T & bind ( Make && make ) #1",
+    "if ( ! object_ ) #1",
+    "if constexpr ( ! pine_extreme_window < T > ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "object_ . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_ta_length.hpp",
+   "symbol": "object_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace source #1",
+    "template < class T > class FirstCallBound #1",
+    "public : template < class Make > T & bind ( Make && make ) #1",
+    "if ( ! object_ ) #1",
+    "else #1"
    ],
    "cls": "grow",
    "spelling": "object_ . emplace ( . . . )",
@@ -12827,19 +12868,6 @@
     "namespace source #1",
     "class PineFixedSupertrend #1",
     "ta :: Supertrend & bound ( ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "object_ . emplace ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_ta_length.hpp",
-   "symbol": "object_",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace source #1",
-    "template < class Object > class PineFixedLength #1",
-    "Object & bound ( ) #1"
    ],
    "cls": "grow",
    "spelling": "object_ . emplace ( . . . )",
@@ -13316,7 +13344,7 @@
    "symbol": "seed_sources_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class EMA #1"
    ],
    "cls": "decl",
@@ -13328,7 +13356,7 @@
    "symbol": "history_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Change #1"
    ],
    "cls": "decl",
@@ -13340,7 +13368,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class WMA #1"
    ],
    "cls": "decl",
@@ -13352,7 +13380,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class StdDev #1"
    ],
    "cls": "decl",
@@ -13364,7 +13392,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PivotHigh #1"
    ],
    "cls": "decl",
@@ -13376,7 +13404,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PivotLow #1"
    ],
    "cls": "decl",
@@ -13388,7 +13416,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Linreg #1"
    ],
    "cls": "decl",
@@ -13400,7 +13428,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PercentRank #1"
    ],
    "cls": "decl",
@@ -13412,7 +13440,7 @@
    "symbol": "sv_buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class VWMA #1"
    ],
    "cls": "decl",
@@ -13424,7 +13452,7 @@
    "symbol": "v_buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class VWMA #1"
    ],
    "cls": "decl",
@@ -13436,7 +13464,7 @@
    "symbol": "window",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class ValidWindowBar #1",
     "public : bool push ( OwnedDeque < double > & window , double src , long long limit ) #1"
    ],
@@ -13449,7 +13477,7 @@
    "symbol": "window",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class ValidWindowBar #1",
     "void undo ( OwnedDeque < double > & window ) #1"
    ],
@@ -13462,7 +13490,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Mom #1"
    ],
    "cls": "decl",
@@ -13474,7 +13502,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class ROC #1"
    ],
    "cls": "decl",
@@ -13486,7 +13514,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Rising #1"
    ],
    "cls": "decl",
@@ -13498,7 +13526,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Falling #1"
    ],
    "cls": "decl",
@@ -13510,7 +13538,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class CCI #1"
    ],
    "cls": "decl",
@@ -13522,7 +13550,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class RCI #1"
    ],
    "cls": "decl",
@@ -13534,7 +13562,7 @@
    "symbol": "prices_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class RCI #1"
    ],
    "cls": "decl",
@@ -13546,7 +13574,7 @@
    "symbol": "order_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class RCI #1"
    ],
    "cls": "decl",
@@ -13558,7 +13586,7 @@
    "symbol": "price_rank_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class RCI #1"
    ],
    "cls": "decl",
@@ -13570,7 +13598,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Variance #1"
    ],
    "cls": "decl",
@@ -13582,7 +13610,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Median #1"
    ],
    "cls": "decl",
@@ -13594,7 +13622,7 @@
    "symbol": "scratch_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Median #1"
    ],
    "cls": "decl",
@@ -13606,7 +13634,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class ALMA #1"
    ],
    "cls": "decl",
@@ -13618,7 +13646,7 @@
    "symbol": "weights_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class ALMA #1"
    ],
    "cls": "decl",
@@ -13630,7 +13658,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class SWMA #1"
    ],
    "cls": "decl",
@@ -13642,7 +13670,7 @@
    "symbol": "pos_buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class MFI #1"
    ],
    "cls": "decl",
@@ -13654,7 +13682,7 @@
    "symbol": "saved_pos_buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class MFI #1"
    ],
    "cls": "decl",
@@ -13666,7 +13694,7 @@
    "symbol": "up_buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class CMO #1"
    ],
    "cls": "decl",
@@ -13678,7 +13706,7 @@
    "symbol": "saved_up_buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class CMO #1"
    ],
    "cls": "decl",
@@ -13690,7 +13718,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class COG #1"
    ],
    "cls": "decl",
@@ -13702,7 +13730,7 @@
    "symbol": "values_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class ValueWhen #1"
    ],
    "cls": "decl",
@@ -13714,7 +13742,7 @@
    "symbol": "saved_values_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class ValueWhen #1"
    ],
    "cls": "decl",
@@ -13726,7 +13754,7 @@
    "symbol": "x_buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Correlation #1"
    ],
    "cls": "decl",
@@ -13738,7 +13766,7 @@
    "symbol": "history_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PercentileWindow #1"
    ],
    "cls": "decl",
@@ -13750,7 +13778,7 @@
    "symbol": "ranked_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PercentileWindow #1"
    ],
    "cls": "decl",
@@ -13762,7 +13790,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Mode #1"
    ],
    "cls": "decl",
@@ -13774,7 +13802,7 @@
    "symbol": "counts_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Mode #1"
    ],
    "cls": "decl",
@@ -13786,7 +13814,7 @@
    "symbol": "buffer_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class Dev #1"
    ],
    "cls": "decl",
@@ -13798,7 +13826,7 @@
    "symbol": "pivot_point_levels",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1"
+    "namespace ta #2"
    ],
    "cls": "decl",
    "spelling": "std :: vector < double >",
@@ -13809,7 +13837,7 @@
    "symbol": "pivot_point_levels",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1"
+    "namespace ta #2"
    ],
    "cls": "decl",
    "spelling": "std :: vector < double >",
@@ -13820,7 +13848,7 @@
    "symbol": "compute",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PivotPointLevels #1"
    ],
    "cls": "decl",
@@ -13832,7 +13860,7 @@
    "symbol": "recompute",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PivotPointLevels #1"
    ],
    "cls": "decl",
@@ -13844,7 +13872,7 @@
    "symbol": "compute",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PivotPointLevels #1"
    ],
    "cls": "decl",
@@ -13856,7 +13884,7 @@
    "symbol": "recompute",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PivotPointLevels #1"
    ],
    "cls": "decl",
@@ -13868,7 +13896,7 @@
    "symbol": "held_",
    "scope": [
     "namespace pineforge #1",
-    "namespace ta #1",
+    "namespace ta #2",
     "class PivotPointLevels #1"
    ],
    "cls": "assign",
@@ -49632,19 +49660,6 @@
   },
   {
    "file": "src/source/pine_ta_length.cpp",
-   "symbol": "state_",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace source #1",
-    "SeriesWindowExtreme :: Result SeriesWindowExtreme :: update ( double src , long long length , bool advance , bool want_max , const char * function ) #1",
-    "else #2"
-   ],
-   "cls": "assign",
-   "spelling": "state_ = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_ta_length.cpp",
    "symbol": "history_",
    "scope": [
     "namespace pineforge #1",
@@ -51266,6 +51281,78 @@
    ],
    "cls": "subscript",
    "spelling": "counts_ [ . . . ]",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "values_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "void ExtremeCallWindow :: store ( long long position , double value , long long bar ) #1",
+    "if ( static_cast < std :: uint64_t > ( position ) > = size && ( ! keep_ || size < = keep_ ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "values_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "before_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "ExtremeCallWindow :: Result ExtremeCallWindow :: sample ( double src , long long length , long long minimum , bool advance , bool want_max ) #1",
+    "if ( ! has_bar_ || bar ! = current_bar_ ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "before_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "state_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "ExtremeCallWindow :: Result ExtremeCallWindow :: sample ( double src , long long length , long long minimum , bool advance , bool want_max ) #1",
+    "else #1"
+   ],
+   "cls": "assign",
+   "spelling": "state_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "values_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "void SeriesCallWindow :: store ( long long position , double value , long long bar ) #1",
+    "if ( static_cast < std :: uint64_t > ( position ) > = size && ( ! keep_ || size < = keep_ ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "values_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "before_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "SeriesCallWindow :: Result SeriesCallWindow :: sample ( double src , long long length , long long minimum , bool advance , bool want_max ) #1",
+    "if ( ! has_bar_ || bar ! = current_bar_ ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "before_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/ta_extremes_volume.cpp",
+   "symbol": "state_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "SeriesCallWindow :: Result SeriesCallWindow :: sample ( double src , long long length , long long minimum , bool advance , bool want_max ) #1",
+    "else #1"
+   ],
+   "cls": "assign",
+   "spelling": "state_ = . . .",
    "ordinal": 1
   },
   {
