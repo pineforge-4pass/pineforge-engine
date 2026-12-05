@@ -32340,8 +32340,25 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         // ab9714be pine_fills.cpp:7652-7672 (finding-347): a leg re-issued for
         // a carried, already opened origin draws on the live position; it is
         // not this parent's pre-armed bracket and never waits for it.
+        // Leave the standing bracket alone when the add's opening print already reaches its stop.
+        const auto stop_reached_by_add_open = [&](const PlacementSnapshot& row) {
+            if (event.cursor.point.path_phase != NativePathPhase::Open
+                || !std::holds_alternative<native_order::Market>(event.request().trigger)
+                || price_present(placement_snapshot->exit_levels.stop)
+                || price_present(placement_snapshot->exit_levels.limit) || event.closed_units != 0.0
+                || event.cycle_before != event.cycle_after || !event.cycle_before
+                || row.from_entry != placement_snapshot->source_id
+                || row.placement_cycle != event.cycle_before
+                || row.command_sequence >= placement_snapshot->command_sequence
+                || !finite_positive(row.exit_levels.stop)) return false;
+            return event.opened_units > 0.0 ? event.raw_price <= row.exit_levels.stop
+                                           : event.raw_price >= row.exit_levels.stop;
+        };
+        // A leg belongs to this opening when it is not bound to another origin
+        // and the add's opening print has not already reached its stop.
         const auto matches_opening = [&](const PlacementSnapshot& row) {
-            return !row.bracket_origin.incarnation || row.bracket_origin == event.handle();
+            return (!row.bracket_origin.incarnation || row.bracket_origin == event.handle())
+                && !stop_reached_by_add_open(row);
         };
         const auto keep_fill_bar_leg = [&](const native_order::RequestHandle& handle) {
             if (!ordinary_open || !flipped_position || position_open_bar_index_ != event.interval_index())

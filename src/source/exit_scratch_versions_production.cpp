@@ -30,9 +30,30 @@ constexpr std::uint64_t payload_schema = 4;
 // Only placements issued by a history execution carry the suffix. Ordinary
 // requests, placements, sequence counters and their scratch digests stay v4.
 constexpr std::uint64_t history_placement_schema = 5;
-// A finite original stop follows any history fields.
-constexpr std::uint64_t reentry_placement_schema = 8;
-constexpr std::uint64_t history_reentry_placement_schema = 9;
+// A placement that carries any later optional field is a flagged record:
+// schema 6, then one flags word with one bit per optional field. No other id
+// is used, so no id has two meanings.
+//
+// Field order of a placement or pending record, fixed:
+//   1. the schema word: 4 with no optional field, 5 with the history suffix
+//      alone (both keep their earlier bytes), 6 for a flagged record;
+//   2. schema 6 only: the flags word;
+//   3. the positional fields. Two optional fields sit inside them, each only
+//      when its bit is set: closing_loss_reentry right after
+//      pending_bound_exit, and coplaced_stop_over_pyramiding right after
+//      projection_opposite_market_predecessor;
+//   4. history_flag or schema 5: placement_evaluation, history_cancel_close,
+//      history_whole_lot_close;
+//   5. reentry_stop_flag: stop_before_reentry.
+// A flagged record sets at least one of the three later bits and no unknown
+// bit, and every field it announces holds a set value, so a record has
+// exactly one byte form.
+constexpr std::uint64_t flagged_placement_schema = 6;
+constexpr std::uint64_t history_flag = 1;        // the history suffix
+constexpr std::uint64_t coplaced_stop_flag = 2;  // coplaced_stop_over_pyramiding
+constexpr std::uint64_t closing_loss_flag = 4;   // closing_loss_reentry
+constexpr std::uint64_t reentry_stop_flag = 8;   // stop_before_reentry
+constexpr std::uint64_t later_flags = coplaced_stop_flag | closing_loss_flag | reentry_stop_flag;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -408,7 +429,10 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.projection_created_bar_pinned, v.projection_position_side, v.projection_after_close,
           v.pooc_old_exit_cancel_flip, v.close_first_entry, v.signal_price_refused, v.projection_over_pyramiding,
           v.projection_opposite_market_predecessor);
-        if (a.has_coplaced_field) a(v.coplaced_stop_over_pyramiding);
+        if (a.has_coplaced_field) {
+            a(v.coplaced_stop_over_pyramiding);
+            if (!v.coplaced_stop_over_pyramiding) a.invalid();
+        }
         a(v.projection_predecessor,
           v.chain_origin_sequence, v.recreated_after_named_cancelled_entry_incarnation,
           v.named_cancel_surviving_exit_incarnation, v.retained_parent_topology,
@@ -645,6 +669,17 @@ template<class Archive, class T> void reentry_stop_field(Archive& a, T& v) {
         if (!std::isfinite(v.stop_before_reentry)) a.invalid();
     }
 }
+template<class T> bool has_closing_loss_reentry(const T&) noexcept { return false; }
+bool has_closing_loss_reentry(const PlacementSnapshot& v) noexcept {
+    return v.closing_loss_reentry;
+}
+// One bit per optional field the value carries; zero for every other value.
+template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
+    return (has_history_placement(v) ? history_flag : 0)
+        | (has_coplaced_stop(v) ? coplaced_stop_flag : 0)
+        | (has_closing_loss_reentry(v) ? closing_loss_flag : 0)
+        | (has_reentry_stop(v) ? reentry_stop_flag : 0);
+}
 
 template<class... T> class PayloadSource final : public ScratchByteSource {
 public:
@@ -666,12 +701,15 @@ public:
 private:
     void emit(PayloadOutput& output) const noexcept {
         std::apply([&](const auto&... value) {
-            const bool history = (has_history_placement(value) || ...);
-            const bool reentry = (has_reentry_stop(value) || ...);
-            const auto schema = reentry
-                ? (history ? history_reentry_placement_schema : reentry_placement_schema)
-                : (history ? history_placement_schema : payload_schema);
-            output(schema);
+            const std::uint64_t flags = (std::uint64_t{0} | ... | optional_field_flags(value));
+            const bool history = (flags & history_flag) != 0;
+            const bool reentry = (flags & reentry_stop_flag) != 0;
+            output.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
+            output.has_closing_loss_field = (flags & closing_loss_flag) != 0;
+            // Schema 4 and 5 records keep their earlier bytes; only a later
+            // field makes a flagged record.
+            if (flags & later_flags) output(flagged_placement_schema, flags);
+            else output(history ? history_placement_schema : payload_schema);
             output(value...);
             if (history) (history_placement_fields(output, value), ...);
             if (reentry) (reentry_stop_field(output, value), ...);
@@ -697,11 +735,20 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     std::uint64_t schema = 0;
     input(schema);
     const bool placement_record = kind == placement_kind || kind == pending_kind;
-    const bool history = placement_record
-        && (schema == history_placement_schema || schema == history_reentry_placement_schema);
-    const bool reentry = placement_record
-        && (schema == reentry_placement_schema || schema == history_reentry_placement_schema);
-    if (schema != payload_schema && !history && !reentry) input.invalid();
+    std::uint64_t flags = 0;
+    if (placement_record && schema == flagged_placement_schema) {
+        input(flags);
+        // The writer's only form: at least one later field, no unknown bit.
+        if (!(flags & later_flags) || (flags & ~(history_flag | later_flags))) input.invalid();
+    } else if (placement_record && schema == history_placement_schema) {
+        flags = history_flag;
+    } else if (schema != payload_schema) {
+        input.invalid();
+    }
+    const bool history = (flags & history_flag) != 0;
+    const bool reentry = (flags & reentry_stop_flag) != 0;
+    input.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
+    input.has_closing_loss_field = (flags & closing_loss_flag) != 0;
     input(values...);
     if (history) (history_placement_fields(input, values), ...);
     if (reentry) (reentry_stop_field(input, values), ...);
