@@ -3154,6 +3154,35 @@
 // Random40 keeps its trades, final hash and counts. Harvested on 3ce2df70:
 //   Random40/0/0: boundary 0xd485b81375cd20a9ull -> 0x22be893a0f1a4823ull
 //   Random40/0/1: boundary 0xd485b81375cd20a9ull -> 0x22be893a0f1a4823ull; rows 0x556ded2e861a9c1dull -> 0x578b21d31b4e557bull
+// expectation corrected (percent-of-equity limit entry placement, 26 of 276 rows, in 8 Random scenarios), because a
+// default percent-of-equity limit entry is now sized when it is placed and is refused when its margin does not fit:
+// the 8 scenarios that draw such entries move; every row without one keeps its values. Harvested on df72f2dc:
+//   Random05/1/1: boundary 0x6562d991af526476ull -> 0xcef712daca1ed258ull; rows 0x63ad7f98d0a534d3ull -> 0x8baf91dea5e69551ull; trades 0xc83a1288cfd7ee4dull -> 0xb5ab74b956e1a07cull; final 0x18948c466bd6251dull -> 0x7cc3221caaf204a5ull
+//   Random05/1/0: boundary 0x6562d991af526476ull -> 0xcef712daca1ed258ull; trades 0xc83a1288cfd7ee4dull -> 0xb5ab74b956e1a07cull; final 0x18948c466bd6251dull -> 0x7cc3221caaf204a5ull
+//   Random06/0/1: boundary 0x73a975a4262656beull -> 0xeb37070b2e63e33cull; rows 0xc3cf048e5535c0c6ull -> 0x766a85f0629cbfc6ull; trades 0xbc46145106f7e14eull -> 0x544905a34b9c8421ull; final 0x7234d071d9cbe177ull -> 0x434ef345baf31396ull
+//   Random06/0/0: boundary 0x73a975a4262656beull -> 0xeb37070b2e63e33cull; trades 0xbc46145106f7e14eull -> 0x544905a34b9c8421ull; final 0x7234d071d9cbe177ull -> 0x434ef345baf31396ull
+//   Random06/1/1: boundary 0x1053de9305c9e2b2ull -> 0x7df3bba4d8f9d0b2ull; rows 0xe88d69dea1984148ull -> 0xc70cfb7d51f05b43ull; trades 0xc558d6097c848feeull -> 0x8d8f1dfcd9ac3218ull; final 0x9ab8fc6cd51ef732ull -> 0x38bbc9951e2ca7fbull
+//   Random06/1/0: boundary 0x1053de9305c9e2b2ull -> 0x7df3bba4d8f9d0b2ull; trades 0xc558d6097c848feeull -> 0x8d8f1dfcd9ac3218ull; final 0x9ab8fc6cd51ef732ull -> 0x38bbc9951e2ca7fbull
+//   Random07/1/1: boundary 0x6d81274c2ebccb3cull -> 0x3fa123f122cadbd9ull; rows 0x2e5e70480b678127ull -> 0x2e9c254ed4a81407ull; trades 0x9cbc1f07c0648d08ull -> 0xf8701fffeda6246full; final 0xfffd217b5dd07e8full -> 0xf585d3e7d42c58c5ull
+//   Random07/1/0: boundary 0x6d81274c2ebccb3cull -> 0x3fa123f122cadbd9ull; trades 0x9cbc1f07c0648d08ull -> 0xf8701fffeda6246full; final 0xfffd217b5dd07e8full -> 0xf585d3e7d42c58c5ull
+//   Random17/1/1: boundary 0x1b6f03964513efeaull -> 0x38c93b16c6e77c50ull; rows 0x8f7d63e1df3e4958ull -> 0xb00167684580593eull; trades 0x5814b347681cd974ull -> 0x5623bca3a48908d6ull; final 0x043c8999558fd2a6ull -> 0x303b91c4545c7588ull
+//   Random17/1/0: boundary 0x1b6f03964513efeaull -> 0x38c93b16c6e77c50ull; trades 0x5814b347681cd974ull -> 0x5623bca3a48908d6ull; final 0x043c8999558fd2a6ull -> 0x303b91c4545c7588ull
+//   Random20/0/1: boundary 0xad76c0ada2904c75ull -> 0x8d2d18958389e313ull; rows 0x902ad349aba90711ull -> 0x933d35348cac1202ull; trades 0xe6b286a12f3f76f6ull -> 0x0edb91440d1ab0ffull; final 0xfaee6839e6cfee89ull -> 0x589517c6591149b3ull
+//   Random20/0/0: boundary 0xad76c0ada2904c75ull -> 0x8d2d18958389e313ull; trades 0xe6b286a12f3f76f6ull -> 0x0edb91440d1ab0ffull; final 0xfaee6839e6cfee89ull -> 0x589517c6591149b3ull
+//   Random20/1/1: boundary 0x676e7b93b68b2abaull -> 0x4b010ca2d53914e4ull; rows 0xadc01fe3c97c8835ull -> 0x8b73953f9cd324d5ull; trades 0x4d4d1c29dbd12e9bull -> 0x3a7ae3edd732511eull; final 0x41fb5c9efcd3fc61ull -> 0xd4592a53edbd8d2eull
+//   Random20/1/0: boundary 0x676e7b93b68b2abaull -> 0x4b010ca2d53914e4ull; trades 0x4d4d1c29dbd12e9bull -> 0x3a7ae3edd732511eull; final 0x41fb5c9efcd3fc61ull -> 0xd4592a53edbd8d2eull
+//   Random35/0/1: boundary 0xd4caa4f8192c7b22ull -> 0xc9bffea72f5ea5a2ull; rows 0xb60bee8924d74e68ull -> 0xac6a3dc4279c4552ull; trades 0xb1e5e7c27da87557ull -> 0x1b1a6736bdb8e6f0ull; final 0x43e77f1f9714395aull -> 0x3b88e20833cdcf10ull
+//   Random35/0/0: boundary 0xd4caa4f8192c7b22ull -> 0xc9bffea72f5ea5a2ull; trades 0xb1e5e7c27da87557ull -> 0x1b1a6736bdb8e6f0ull; final 0x43e77f1f9714395aull -> 0x3b88e20833cdcf10ull
+//   Random35/1/1: boundary 0x5a919e8223a06dbdull -> 0x107ba97810da6b1eull; rows 0x243e2cd433fd7ddeull -> 0xa62b5f57c4278e17ull; trades 0xc7485b150ea50d95ull -> 0xcc6af214547892baull; final 0x90331557c8403ddbull -> 0x7bda7194aa00b3b9ull
+//   Random35/1/0: boundary 0x5a919e8223a06dbdull -> 0x107ba97810da6b1eull; trades 0xc7485b150ea50d95ull -> 0xcc6af214547892baull; final 0x90331557c8403ddbull -> 0x7bda7194aa00b3b9ull
+//   Random38/0/1: boundary 0xb7a0f610f3589171ull -> 0x6a04e180b26cd1fdull; rows 0xc6838937cca3f022ull -> 0x2f304317e9cd04f9ull; trades 0x54a52d324e3f9a97ull -> 0x82cef38d4688f0b7ull; final 0x92a7d2b3be6abbfbull -> 0xe8d1cb1bb623a046ull; trade_count 9 -> 8
+//   Random38/0/0: boundary 0xb7a0f610f3589171ull -> 0x6a04e180b26cd1fdull; trades 0x54a52d324e3f9a97ull -> 0x82cef38d4688f0b7ull; final 0x92a7d2b3be6abbfbull -> 0xe8d1cb1bb623a046ull; trade_count 9 -> 8
+//   Random38/1/1: boundary 0x3b4ea21dbe6bdbe4ull -> 0x71ae99b1abd35d1full; rows 0xe376f27c8e137de9ull -> 0x86854b71cae0e65bull; trades 0x1078dcc02e5a14b5ull -> 0x388f5037a9d0796aull; final 0xac95184cb8af02e7ull -> 0x31c76a530bd09989ull; trade_count 9 -> 8
+//   Random38/1/0: boundary 0x3b4ea21dbe6bdbe4ull -> 0x71ae99b1abd35d1full; trades 0x1078dcc02e5a14b5ull -> 0x388f5037a9d0796aull; final 0xac95184cb8af02e7ull -> 0x31c76a530bd09989ull; trade_count 9 -> 8
+//   Random39/0/1: boundary 0x6c549d523776d365ull -> 0x52152ea10835c733ull; rows 0xaaf77178e66ef7d8ull -> 0x1116d75acf35601full; trades 0xc193386eb35a8e65ull -> 0x99795bc1401f1c7eull; final 0xdd0bbbec6bd7758full -> 0xa2e4cec9ed4685e0ull
+//   Random39/0/0: boundary 0x6c549d523776d365ull -> 0x52152ea10835c733ull; trades 0xc193386eb35a8e65ull -> 0x99795bc1401f1c7eull; final 0xdd0bbbec6bd7758full -> 0xa2e4cec9ed4685e0ull
+//   Random39/1/1: boundary 0x9ea0cce2dba85c05ull -> 0x04d661a7ec8a8bfbull; rows 0x518228cee780597full -> 0xe8475dde61365742ull; trades 0xeea051f0749b0428ull -> 0xf0e5648b31a0aadeull; final 0xfe62f4616d9ffc7cull -> 0xc2db45844d2b2514ull
+//   Random39/1/0: boundary 0x9ea0cce2dba85c05ull -> 0x04d661a7ec8a8bfbull; trades 0xeea051f0749b0428ull -> 0xf0e5648b31a0aadeull; final 0xfe62f4616d9ffc7cull -> 0xc2db45844d2b2514ull
 constexpr Pinned kPinned[] = {
     {"Quiet", 0, 1, 0x6486974c8aa22a4dull, 0x75fef146c22067f9ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 40, 0},
     {"Quiet", 0, 0, 0x6486974c8aa22a4dull, 0x14650fb0739d0383ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 0, 0},
@@ -3257,16 +3286,16 @@ constexpr Pinned kPinned[] = {
     {"Random04", 1, 0, 0x05d9ab8ab1e2957eull, 0x14650fb0739d0383ull, 0x3659e955e5220f85ull, 0x22208de0f9a3564full, 44, 0, 15},
     {"Random05", 0, 1, 0x55e5b000984e1a73ull, 0xf288fb6c9c7baa52ull, 0xf91857e72781f5aeull, 0xa355583534a35c70ull, 58, 53, 3},
     {"Random05", 0, 0, 0x55e5b000984e1a73ull, 0x14650fb0739d0383ull, 0xf91857e72781f5aeull, 0xa355583534a35c70ull, 58, 0, 3},
-    {"Random05", 1, 1, 0x6562d991af526476ull, 0x63ad7f98d0a534d3ull, 0xc83a1288cfd7ee4dull, 0x18948c466bd6251dull, 66, 53, 10},
-    {"Random05", 1, 0, 0x6562d991af526476ull, 0x14650fb0739d0383ull, 0xc83a1288cfd7ee4dull, 0x18948c466bd6251dull, 66, 0, 10},
-    {"Random06", 0, 1, 0x73a975a4262656beull, 0xc3cf048e5535c0c6ull, 0xbc46145106f7e14eull, 0x7234d071d9cbe177ull, 46, 46, 19},
-    {"Random06", 0, 0, 0x73a975a4262656beull, 0x14650fb0739d0383ull, 0xbc46145106f7e14eull, 0x7234d071d9cbe177ull, 46, 0, 19},
-    {"Random06", 1, 1, 0x1053de9305c9e2b2ull, 0xe88d69dea1984148ull, 0xc558d6097c848feeull, 0x9ab8fc6cd51ef732ull, 46, 46, 19},
-    {"Random06", 1, 0, 0x1053de9305c9e2b2ull, 0x14650fb0739d0383ull, 0xc558d6097c848feeull, 0x9ab8fc6cd51ef732ull, 46, 0, 19},
+    {"Random05", 1, 1, 0xcef712daca1ed258ull, 0x8baf91dea5e69551ull, 0xb5ab74b956e1a07cull, 0x7cc3221caaf204a5ull, 66, 53, 10},
+    {"Random05", 1, 0, 0xcef712daca1ed258ull, 0x14650fb0739d0383ull, 0xb5ab74b956e1a07cull, 0x7cc3221caaf204a5ull, 66, 0, 10},
+    {"Random06", 0, 1, 0xeb37070b2e63e33cull, 0x766a85f0629cbfc6ull, 0x544905a34b9c8421ull, 0x434ef345baf31396ull, 46, 46, 19},
+    {"Random06", 0, 0, 0xeb37070b2e63e33cull, 0x14650fb0739d0383ull, 0x544905a34b9c8421ull, 0x434ef345baf31396ull, 46, 0, 19},
+    {"Random06", 1, 1, 0x7df3bba4d8f9d0b2ull, 0xc70cfb7d51f05b43ull, 0x8d8f1dfcd9ac3218ull, 0x38bbc9951e2ca7fbull, 46, 46, 19},
+    {"Random06", 1, 0, 0x7df3bba4d8f9d0b2ull, 0x14650fb0739d0383ull, 0x8d8f1dfcd9ac3218ull, 0x38bbc9951e2ca7fbull, 46, 0, 19},
     {"Random07", 0, 1, 0x7e7a8705276e1559ull, 0x714e907e9f7522feull, 0x67ce7c56c16f12a7ull, 0xc6994fadc21f565eull, 46, 46, 12},
     {"Random07", 0, 0, 0x7e7a8705276e1559ull, 0x14650fb0739d0383ull, 0x67ce7c56c16f12a7ull, 0xc6994fadc21f565eull, 46, 0, 12},
-    {"Random07", 1, 1, 0x6d81274c2ebccb3cull, 0x2e5e70480b678127ull, 0x9cbc1f07c0648d08ull, 0xfffd217b5dd07e8full, 46, 46, 12},
-    {"Random07", 1, 0, 0x6d81274c2ebccb3cull, 0x14650fb0739d0383ull, 0x9cbc1f07c0648d08ull, 0xfffd217b5dd07e8full, 46, 0, 12},
+    {"Random07", 1, 1, 0x3fa123f122cadbd9ull, 0x2e9c254ed4a81407ull, 0xf8701fffeda6246full, 0xf585d3e7d42c58c5ull, 46, 46, 12},
+    {"Random07", 1, 0, 0x3fa123f122cadbd9ull, 0x14650fb0739d0383ull, 0xf8701fffeda6246full, 0xf585d3e7d42c58c5ull, 46, 0, 12},
     {"Random08", 0, 1, 0x1458352b77be670dull, 0x9f80d392acae6b0bull, 0x7c499aef8779f27full, 0x6bc447f0d866ed02ull, 89, 59, 22},
     {"Random08", 0, 0, 0x1458352b77be670dull, 0x14650fb0739d0383ull, 0x7c499aef8779f27full, 0x6bc447f0d866ed02ull, 89, 0, 22},
     {"Random08", 1, 1, 0xe4413bb0cac65997ull, 0xe296ee346a01dff9ull, 0xe0c0cf797b6f9949ull, 0x46c196dc368d5706ull, 90, 59, 22},
@@ -3305,8 +3334,8 @@ constexpr Pinned kPinned[] = {
     {"Random16", 1, 0, 0x49a7844ded688fbdull, 0x14650fb0739d0383ull, 0xe0b0e7cbf08a5214ull, 0x41eb9aa6d70f26e7ull, 54, 0, 14},
     {"Random17", 0, 1, 0x774c223a7d6c082cull, 0xd3f7ded023b92ac2ull, 0xae7b35c71e310fbaull, 0x12c3c773a63a15e6ull, 50, 47, 2},
     {"Random17", 0, 0, 0x774c223a7d6c082cull, 0x14650fb0739d0383ull, 0xae7b35c71e310fbaull, 0x12c3c773a63a15e6ull, 50, 0, 2},
-    {"Random17", 1, 1, 0x1b6f03964513efeaull, 0x8f7d63e1df3e4958ull, 0x5814b347681cd974ull, 0x043c8999558fd2a6ull, 50, 47, 2},
-    {"Random17", 1, 0, 0x1b6f03964513efeaull, 0x14650fb0739d0383ull, 0x5814b347681cd974ull, 0x043c8999558fd2a6ull, 50, 0, 2},
+    {"Random17", 1, 1, 0x38c93b16c6e77c50ull, 0xb00167684580593eull, 0x5623bca3a48908d6ull, 0x303b91c4545c7588ull, 50, 47, 2},
+    {"Random17", 1, 0, 0x38c93b16c6e77c50ull, 0x14650fb0739d0383ull, 0x5623bca3a48908d6ull, 0x303b91c4545c7588ull, 50, 0, 2},
     {"Random18", 0, 1, 0xd2ead850aea43c1aull, 0x3a9015534e1ee539ull, 0xd8b1ce3cab1f5711ull, 0xc9426ce38e734d02ull, 75, 62, 9},
     {"Random18", 0, 0, 0xd2ead850aea43c1aull, 0x14650fb0739d0383ull, 0xd8b1ce3cab1f5711ull, 0xc9426ce38e734d02ull, 75, 0, 9},
     {"Random18", 1, 1, 0xc079d44c00556944ull, 0xd39a09bee24c2cdfull, 0x5f03c99e6854a46aull, 0x2db348818bf4f4c0ull, 66, 62, 3},
@@ -3315,10 +3344,10 @@ constexpr Pinned kPinned[] = {
     {"Random19", 0, 0, 0x37384ef97d366d53ull, 0x14650fb0739d0383ull, 0x0713a3bde745d7edull, 0x06077c73ae250fb6ull, 40, 0, 11},
     {"Random19", 1, 1, 0xbc6d6e189aea71e2ull, 0x8e4ffbb4ce6796e9ull, 0xfc6798fec1de6897ull, 0xc41824cccb4c934bull, 40, 40, 12},
     {"Random19", 1, 0, 0xbc6d6e189aea71e2ull, 0x14650fb0739d0383ull, 0xfc6798fec1de6897ull, 0xc41824cccb4c934bull, 40, 0, 12},
-    {"Random20", 0, 1, 0xad76c0ada2904c75ull, 0x902ad349aba90711ull, 0xe6b286a12f3f76f6ull, 0xfaee6839e6cfee89ull, 65, 57, 21},
-    {"Random20", 0, 0, 0xad76c0ada2904c75ull, 0x14650fb0739d0383ull, 0xe6b286a12f3f76f6ull, 0xfaee6839e6cfee89ull, 65, 0, 21},
-    {"Random20", 1, 1, 0x676e7b93b68b2abaull, 0xadc01fe3c97c8835ull, 0x4d4d1c29dbd12e9bull, 0x41fb5c9efcd3fc61ull, 67, 57, 21},
-    {"Random20", 1, 0, 0x676e7b93b68b2abaull, 0x14650fb0739d0383ull, 0x4d4d1c29dbd12e9bull, 0x41fb5c9efcd3fc61ull, 67, 0, 21},
+    {"Random20", 0, 1, 0x8d2d18958389e313ull, 0x933d35348cac1202ull, 0x0edb91440d1ab0ffull, 0x589517c6591149b3ull, 65, 57, 21},
+    {"Random20", 0, 0, 0x8d2d18958389e313ull, 0x14650fb0739d0383ull, 0x0edb91440d1ab0ffull, 0x589517c6591149b3ull, 65, 0, 21},
+    {"Random20", 1, 1, 0x4b010ca2d53914e4ull, 0x8b73953f9cd324d5ull, 0x3a7ae3edd732511eull, 0xd4592a53edbd8d2eull, 67, 57, 21},
+    {"Random20", 1, 0, 0x4b010ca2d53914e4ull, 0x14650fb0739d0383ull, 0x3a7ae3edd732511eull, 0xd4592a53edbd8d2eull, 67, 0, 21},
     {"Random21", 0, 1, 0x2641ab1d72cf931full, 0x9216780097a4040aull, 0x9c406391ac26ce52ull, 0x7bffdbdc9bb390f2ull, 54, 54, 18},
     {"Random21", 0, 0, 0x2641ab1d72cf931full, 0x14650fb0739d0383ull, 0x9c406391ac26ce52ull, 0x7bffdbdc9bb390f2ull, 54, 0, 18},
     {"Random21", 1, 1, 0xbb7782abd6abf8c7ull, 0x9ef451d18b339f8aull, 0x11de8034b64362ccull, 0x64f24fde76766b3full, 54, 54, 18},
@@ -3375,10 +3404,10 @@ constexpr Pinned kPinned[] = {
     {"Random34", 0, 0, 0x25ac8d50eccb83a4ull, 0x14650fb0739d0383ull, 0x0055f1963249e696ull, 0x84712b03f8772009ull, 51, 0, 1},
     {"Random34", 1, 1, 0xd3498d9389d2753full, 0x140a06fa3ad94bc4ull, 0xa788aa75c6b931e3ull, 0xd36cc82f4403952cull, 51, 51, 2},
     {"Random34", 1, 0, 0xd3498d9389d2753full, 0x14650fb0739d0383ull, 0xa788aa75c6b931e3ull, 0xd36cc82f4403952cull, 51, 0, 2},
-    {"Random35", 0, 1, 0xd4caa4f8192c7b22ull, 0xb60bee8924d74e68ull, 0xb1e5e7c27da87557ull, 0x43e77f1f9714395aull, 63, 63, 20},
-    {"Random35", 0, 0, 0xd4caa4f8192c7b22ull, 0x14650fb0739d0383ull, 0xb1e5e7c27da87557ull, 0x43e77f1f9714395aull, 63, 0, 20},
-    {"Random35", 1, 1, 0x5a919e8223a06dbdull, 0x243e2cd433fd7ddeull, 0xc7485b150ea50d95ull, 0x90331557c8403ddbull, 63, 63, 22},
-    {"Random35", 1, 0, 0x5a919e8223a06dbdull, 0x14650fb0739d0383ull, 0xc7485b150ea50d95ull, 0x90331557c8403ddbull, 63, 0, 22},
+    {"Random35", 0, 1, 0xc9bffea72f5ea5a2ull, 0xac6a3dc4279c4552ull, 0x1b1a6736bdb8e6f0ull, 0x3b88e20833cdcf10ull, 63, 63, 20},
+    {"Random35", 0, 0, 0xc9bffea72f5ea5a2ull, 0x14650fb0739d0383ull, 0x1b1a6736bdb8e6f0ull, 0x3b88e20833cdcf10ull, 63, 0, 20},
+    {"Random35", 1, 1, 0x107ba97810da6b1eull, 0xa62b5f57c4278e17ull, 0xcc6af214547892baull, 0x7bda7194aa00b3b9ull, 63, 63, 22},
+    {"Random35", 1, 0, 0x107ba97810da6b1eull, 0x14650fb0739d0383ull, 0xcc6af214547892baull, 0x7bda7194aa00b3b9ull, 63, 0, 22},
     {"Random36", 0, 1, 0xc51f659746606fcaull, 0xf7598139e1f4a11dull, 0x43a61dbcaddd37f7ull, 0x71aa9c471630a36full, 86, 60, 20},
     {"Random36", 0, 0, 0xc51f659746606fcaull, 0x14650fb0739d0383ull, 0x43a61dbcaddd37f7ull, 0x71aa9c471630a36full, 86, 0, 20},
     {"Random36", 1, 1, 0xe7b67ac2055416c0ull, 0xee6f80cee517bc98ull, 0x43b4b18823990556ull, 0x5da93dae12b423a2ull, 86, 60, 20},
@@ -3387,14 +3416,14 @@ constexpr Pinned kPinned[] = {
     {"Random37", 0, 0, 0x5435ace2433c0fe7ull, 0x14650fb0739d0383ull, 0xaa2fe85cc2fa9210ull, 0x912eb565137fd3a0ull, 65, 0, 14},
     {"Random37", 1, 1, 0xaa8e3000dc2f23d9ull, 0x15dcb1b1f6bfce17ull, 0xf663d8652985f92aull, 0x5968a64cf7ea7b23ull, 65, 45, 14},
     {"Random37", 1, 0, 0xaa8e3000dc2f23d9ull, 0x14650fb0739d0383ull, 0xf663d8652985f92aull, 0x5968a64cf7ea7b23ull, 65, 0, 14},
-    {"Random38", 0, 1, 0xb7a0f610f3589171ull, 0xc6838937cca3f022ull, 0x54a52d324e3f9a97ull, 0x92a7d2b3be6abbfbull, 54, 54, 9},
-    {"Random38", 0, 0, 0xb7a0f610f3589171ull, 0x14650fb0739d0383ull, 0x54a52d324e3f9a97ull, 0x92a7d2b3be6abbfbull, 54, 0, 9},
-    {"Random38", 1, 1, 0x3b4ea21dbe6bdbe4ull, 0xe376f27c8e137de9ull, 0x1078dcc02e5a14b5ull, 0xac95184cb8af02e7ull, 54, 54, 9},
-    {"Random38", 1, 0, 0x3b4ea21dbe6bdbe4ull, 0x14650fb0739d0383ull, 0x1078dcc02e5a14b5ull, 0xac95184cb8af02e7ull, 54, 0, 9},
-    {"Random39", 0, 1, 0x6c549d523776d365ull, 0xaaf77178e66ef7d8ull, 0xc193386eb35a8e65ull, 0xdd0bbbec6bd7758full, 44, 44, 19},
-    {"Random39", 0, 0, 0x6c549d523776d365ull, 0x14650fb0739d0383ull, 0xc193386eb35a8e65ull, 0xdd0bbbec6bd7758full, 44, 0, 19},
-    {"Random39", 1, 1, 0x9ea0cce2dba85c05ull, 0x518228cee780597full, 0xeea051f0749b0428ull, 0xfe62f4616d9ffc7cull, 44, 44, 19},
-    {"Random39", 1, 0, 0x9ea0cce2dba85c05ull, 0x14650fb0739d0383ull, 0xeea051f0749b0428ull, 0xfe62f4616d9ffc7cull, 44, 0, 19},
+    {"Random38", 0, 1, 0x6a04e180b26cd1fdull, 0x2f304317e9cd04f9ull, 0x82cef38d4688f0b7ull, 0xe8d1cb1bb623a046ull, 54, 54, 8},
+    {"Random38", 0, 0, 0x6a04e180b26cd1fdull, 0x14650fb0739d0383ull, 0x82cef38d4688f0b7ull, 0xe8d1cb1bb623a046ull, 54, 0, 8},
+    {"Random38", 1, 1, 0x71ae99b1abd35d1full, 0x86854b71cae0e65bull, 0x388f5037a9d0796aull, 0x31c76a530bd09989ull, 54, 54, 8},
+    {"Random38", 1, 0, 0x71ae99b1abd35d1full, 0x14650fb0739d0383ull, 0x388f5037a9d0796aull, 0x31c76a530bd09989ull, 54, 0, 8},
+    {"Random39", 0, 1, 0x52152ea10835c733ull, 0x1116d75acf35601full, 0x99795bc1401f1c7eull, 0xa2e4cec9ed4685e0ull, 44, 44, 19},
+    {"Random39", 0, 0, 0x52152ea10835c733ull, 0x14650fb0739d0383ull, 0x99795bc1401f1c7eull, 0xa2e4cec9ed4685e0ull, 44, 0, 19},
+    {"Random39", 1, 1, 0x04d661a7ec8a8bfbull, 0xe8475dde61365742ull, 0xf0e5648b31a0aadeull, 0xc2db45844d2b2514ull, 44, 44, 19},
+    {"Random39", 1, 0, 0x04d661a7ec8a8bfbull, 0x14650fb0739d0383ull, 0xf0e5648b31a0aadeull, 0xc2db45844d2b2514ull, 44, 0, 19},
     {"Random40", 0, 1, 0x22be893a0f1a4823ull, 0x578b21d31b4e557bull, 0x4e6e4b20553deff4ull, 0x5e7027c0f8731ac9ull, 78, 53, 18},
     {"Random40", 0, 0, 0x22be893a0f1a4823ull, 0x14650fb0739d0383ull, 0x4e6e4b20553deff4ull, 0x5e7027c0f8731ac9ull, 78, 0, 18},
     {"Random40", 1, 1, 0x13a32edfa479ad69ull, 0x01549a912890aa8full, 0x0c92b306884a6d08ull, 0xe5c78d5f5265d4d4ull, 79, 53, 19},
