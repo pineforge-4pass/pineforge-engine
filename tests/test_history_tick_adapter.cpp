@@ -518,6 +518,59 @@ void daily_chart_misaligned() {
         CHECK(!coverage.empty() && coverage.front().reason == "misaligned chart input");
     }
 }
+
+// Market entries placed by executions 1 to 4 (bar 0's open, high, low and
+// close; the bars walk high first), then a close_all placed by execution 5
+// (bar 1's open): the five fill prices, in order.
+void market_fill_points(const char* session, const char* zone, const char* tf,
+                        const std::vector<std::int64_t>& opens, const std::vector<double>& want) {
+    auto config = history_config();
+    config.pyramiding = 4;
+    config.slippage = 0;
+    Client client(config);
+    client.set_syminfo_session(session);
+    client.set_syminfo_timezone(zone);
+    client.place = [](Client& h, int execution) {
+        const char* ids[]{"open", "high", "low", "close"};
+        if (execution <= 4) h.strategy_entry(ids[execution - 1], true);
+        if (execution == 5) h.strategy_close_all();
+    };
+    const auto bars = chart_at(opens);
+    client.walk(bars, tf, tf, false);
+    CHECK(client.last_error().empty() && client.fills.size() == want.size());
+    for (std::size_t i = 0; i < client.fills.size() && i < want.size(); ++i)
+        CHECK(client.fills[i].resolved_price == want[i]);
+}
+
+// On a daily, weekly or monthly chart TradingView fills a market order at the
+// point of the execution that placed it; one from the close execution fills at
+// the next bar's open.
+const std::vector<double> kAtPlacementPoint{100, 102, 96, 104, 104};
+// On an intraday chart it fills at the next point.
+const std::vector<double> kAtNextPoint{102, 96, 99, 104, 106};
+
+void daily_market_fill_point() {
+    market_fill_points("24x7", "UTC", "1D", {kUtcOpen, kUtcOpen + kDayMs, kUtcOpen + 2 * kDayMs},
+                       kAtPlacementPoint);
+    market_fill_points("1700-1600", "America/Chicago", "1D",
+                       {kCmeOpen, kCmeOpen + kDayMs, kCmeOpen + 2 * kDayMs}, kAtPlacementPoint);
+}
+
+void intraday_market_fill_point() {
+    market_fill_points("24x7", "UTC", "15", {0, 900000, 1800000}, kAtNextPoint);
+}
+
+void weekly_market_fill_point() {
+    constexpr std::int64_t week = 7 * kDayMs;
+    market_fill_points("24x7", "UTC", "1W", {kUtcOpen, kUtcOpen + week, kUtcOpen + 2 * week},
+                       kAtPlacementPoint);
+}
+
+void monthly_market_fill_point() {
+    // 1 Jan, 1 Feb and 1 Mar 2025 at 00:00 UTC.
+    market_fill_points("24x7", "UTC", "1M", {1735689600000LL, 1738368000000LL, 1740787200000LL},
+                       kAtPlacementPoint);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -540,6 +593,10 @@ int main(int argc, char** argv) {
     else if (row == "daily_chart") daily_chart();
     else if (row == "weekly_monthly_chart") weekly_monthly_chart();
     else if (row == "daily_chart_misaligned") daily_chart_misaligned();
+    else if (row == "daily_market_fill_point") daily_market_fill_point();
+    else if (row == "intraday_market_fill_point") intraday_market_fill_point();
+    else if (row == "weekly_market_fill_point") weekly_market_fill_point();
+    else if (row == "monthly_market_fill_point") monthly_market_fill_point();
     else return 2;
     return failures != 0;
 }
