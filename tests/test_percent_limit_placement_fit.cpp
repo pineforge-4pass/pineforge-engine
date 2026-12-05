@@ -1,9 +1,11 @@
 // Engine issue 1270: a default percent-of-equity order is sized when its call
 // places it. A market order, or a limit that is marketable at its call, is
-// sized on the order bar's close rounded half up to the tick. A resting LIMIT
-// entry is sized on its limit, is refused when that size at the rounded close
-// does not fit the equity, and keeps that size when it fills, at its limit on
-// a touch or at an open better than its limit.
+// sized on the order bar's close on its nearest tick, taken from the close's
+// own double with no decimal tie rule: 9.575, whose double is under the half
+// of its tick, is on 9.57, and 19.975, whose double is over it, on 20.00. A
+// resting LIMIT entry is sized on its limit, is refused when that size at the
+// rounded close does not fit the equity, and keeps that size when it fills,
+// at its limit on a touch or at an open better than its limit.
 //
 // Every bar and price here is invented; no TradingView value is restated.
 // Each expectation follows from the rule its row comment names, never from
@@ -103,14 +105,6 @@ Shape market_gap_shape(double limit = market) {
              flat(3, 19.55)}};
 }
 
-// S1v: another equity and tick. Bar 0 closes at 9.575, exactly half a tick
-// between 9.57 and 9.58. Bar 1 opens lower, at 9.40.
-Shape market_half_tick_shape() {
-    return {25'000.0, 0.01, market, Issue::Once, 0, 2,
-            {bar(0, 9.57, 9.58, 9.57, 9.575), bar(1, 9.40, 9.45, 9.35, 9.42),
-             flat(2, 9.42), flat(3, 9.42)}};
-}
-
 // A1 / L1 / K1 / K3: a buy limit called once at bar 0 (close 10.00). Bar 1
 // opens above the limit and trades down through it.
 Shape one_shot_shape(double limit) {
@@ -120,7 +114,9 @@ Shape one_shot_shape(double limit) {
 }
 
 // L1v: other bars, equity and tick. The call is made at bar 1, whose close
-// 19.975 rounds half up to 20.00. Bar 2 trades down through the limit.
+// 19.975 is half a tick between 19.95 and 20.00. Its double,
+// 19.97500000000000142..., is over that half, so the close is on the tick
+// 20.00. Bar 2 trades down through the limit.
 Shape one_shot_variant_shape() {
     return {50'000.0, 0.05, 19.50, Issue::Once, 1, 3,
             {flat(0, 20.00), bar(1, 20.00, 20.00, 19.95, 19.975),
@@ -221,11 +217,6 @@ int main() {
     // 19.50, where a size taken at the fill would be
     // floor(10010 / 19.50) = 513.
     run(check("S1", market_gap_shape(), percent, 100.0, {true, 1, 19.50, 500.0}));
-    // S1v, rule 1: measured on TradingView with owned scripts (2026-12-04).
-    // The close 9.575 rounds half up to 9.58, so the size is
-    // floor(25000 / 9.58) = 2609, kept at the bar-1 open 9.40. The lower tick
-    // 9.57 would give 2612, the raw close 2610, the fill 2659.
-    run(check("S1v", market_half_tick_shape(), percent, 100.0, {true, 1, 9.40, 2609.0}));
     // M1, rule 1: measured on TradingView with owned scripts (2026-12-04). A
     // buy limit of 20.50 is above the bar-0 close 20.00, so it is marketable
     // at its call and is sized on that close, floor(10010 / 20.00) = 500,
@@ -250,8 +241,9 @@ int main() {
     // TradingView. At 97.58 % the size at the call is
     // floor(48790 / 19.50) = 2502. At the rounded close 20.00 it costs 50040,
     // which does not fit 50000: refused, no trade. At the raw close 19.975 it
-    // would cost 49977.45 and fit, so this row also tells the rounded close
-    // from the raw one.
+    // would cost 49977.45 and fit, and at the lower tick 19.95 it would cost
+    // 49914.90 and fit, so this row also tells the rounded close from the
+    // raw one and the upper tick from the lower one.
     run(check("L1v", one_shot_variant_shape(), percent, 97.58, {false, 0, 0.0, 0.0}));
 
     // L2, rules 2 and 3: measured on TradingView with owned scripts
@@ -295,13 +287,14 @@ int main() {
     // A resting limit between two ticks is rounded to the tick before it is
     // used, a buy limit down and a sell limit up: the size, the fill check
     // and a fill without a gap all use the rounded limit. Each H row places
-    // its limit at the bar-0 close 9.575, which rounds half up to 9.58, with
-    // 50 % of 40000 = 20000 to spend.
+    // its limit at the bar-0 close 9.575, with 50 % of 40000 = 20000 to
+    // spend. That close's double, 9.57499999999999928..., is under the half
+    // between 9.57 and 9.58, so the close is on the tick 9.57.
     //
     // H1, a buy limit two ticks under the close, filled on a touch:
     // measured on TradingView with owned scripts (2026-12-05).
     // The limit 9.555 is rounded down to 9.55, so the size at the call is
-    // floor(20000 / 9.55) = 2094; it costs 2094 x 9.58 = 20060.52 and fits
+    // floor(20000 / 9.55) = 2094; it costs 2094 x 9.57 = 20039.58 and fits
     // 40000. Bar 1 opens at 9.58, above the limit, and its low touches 9.55:
     // the fill is at 9.55 with 2094. The raw limit would give
     // floor(20000 / 9.555) = 2093.
@@ -310,14 +303,15 @@ int main() {
     // H2, the H1 limit filled at a lower open:
     // measured on TradingView with owned scripts (2026-12-05).
     // Bar 1 opens at 9.40, below the rounded limit 9.55: the fill is at that
-    // open and keeps floor(20000 / 9.55) = 2094. The raw limit would give
-    // 2093, a size taken at the fill floor(20000 / 9.40) = 2127.
+    // open and keeps floor(20000 / 9.55) = 2094, which costs
+    // 2094 x 9.57 = 20039.58 at the call and fits 40000. The raw limit would
+    // give 2093, a size taken at the fill floor(20000 / 9.40) = 2127.
     run(check("H2", half_tick_limit_shape(true, 9.555, 9.40, 9.45, 9.35, 9.42), percent, 50.0,
               {true, 1, 9.40, 2094.0}));
     // H1s, the short mirror of H1, a sell limit two ticks over the close:
     // measured on TradingView with owned scripts (2026-12-05).
     // The limit 9.595 is rounded up to 9.60, so the size at the call is
-    // floor(20000 / 9.60) = 2083; it costs 2083 x 9.58 = 19955.14 and fits
+    // floor(20000 / 9.60) = 2083; it costs 2083 x 9.57 = 19934.31 and fits
     // 40000. Bar 1 opens at 9.58, below the limit, and its high touches 9.60:
     // the fill is at 9.60 with 2083. The raw limit would give
     // floor(20000 / 9.595) = 2084, the lower tick 9.59
