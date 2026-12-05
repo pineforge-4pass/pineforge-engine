@@ -52,13 +52,13 @@ Usage examples
     python scripts/run_strategy.py corpus/basic/greedy \\
         --disable-trading-before-window
 
-With a TradingView tape (inputs.json::tv_trades_csv, default
-strategy_dir/tv_trades.csv) the emit window is TradingView's own: order
-commands are ignored before the chart bar that precedes TV's first entry
-bar (the bar the first entry was placed on) -- or, on a run whose feed
-starts on TradingView's first computed bar, before that bar -- and the
-trades written are those entered inside the tape's span —
-_tv_entry_emit_window states the exact rule.
+With a TradingView trade list (inputs.json::tv_trades_csv, default
+strategy_dir/tv_trades.csv), the order gate usually starts on the loaded bar
+before TV's first entry. A recorded served range can move it earlier to the
+first loaded bar at or after the range start. It can also open at TV's first
+computed bar when the feed starts there. _tv_entry_emit_window states the exact
+rule. Trades are written inside the served range when recorded, or inside the
+reference entry window otherwise.
 
 PINEFORGE_RUN_JSON_PROFILE=jailed excludes this driver before any run or
 output staging: run_request_invalid, strategy_driver_no_jailed_route.
@@ -4068,10 +4068,11 @@ def _load_tv_range_end(strategy_dir: Path, meta: dict) -> tuple[int, str] | None
 
     Source: the tape's metrics.json (_tv_metrics_path) —
     ``rangeProvenance.requestedRange.to`` (ms) when present, else ``to``
-    (YYYY-MM-DD, UTC midnight). A metrics.json without a range (or none at
-    all) falls back to the tape's latest row (_tv_tape_last_row_ms), which
-    is right whenever that row is the range-end row and merely early
-    otherwise. None without a tape, or with a tape of no rows and no range."""
+    (YYYY-MM-DD, UTC midnight). If metrics.json provides no end, use
+    ``tv_served_range_ms.to`` from inputs.json, inclusive. With neither
+    end, the latest trade-list row (_tv_tape_last_row_ms) is the fallback.
+    It is exact when that row marks the range end and can be early otherwise.
+    None without a trade list, or when it has no rows and neither range is known."""
     tv_name = str(meta.get("tv_trades_csv", "tv_trades.csv"))
     tv_path = strategy_dir / tv_name
     if not tv_path.exists():
@@ -4086,6 +4087,12 @@ def _load_tv_range_end(strategy_dir: Path, meta: dict) -> tuple[int, str] | None
         found = _tv_metrics_range_end(metrics)
         if found is not None:
             return found
+    try:
+        served_range = _tv_served_range_ms(meta)
+    except ValueError:
+        served_range = None
+    if served_range is not None:
+        return served_range[1], "inputs.json tv_served_range_ms.to (metrics.json carries no range)"
     last_row_ms = _tv_tape_last_row_ms(tv_path, meta)
     if last_row_ms is None:
         return None
@@ -4107,14 +4114,14 @@ def _apply_range_end_regime(strategy_dir: Path, meta: dict, run_kwargs: dict) ->
     bound (``run_kwargs["ohlcv_end_ms"]``) and return the one line main()
     logs. One regime for every tape (v5, 2026-09-03):
 
-      -> bound the feed at TradingView's range end (_load_tv_range_end:
-         metrics.json ``rangeProvenance.requestedRange.to`` / ``to`` as 00:00
-         UTC inclusive, the tape's last row as the fallback) so the engine's
-         final bar is TV's last bar, and WRITE the range-end close rows,
-         each marked in the CSV's ``Engine range-end`` column
-         (write_engine_trades_csv). A probe whose inputs.json already sets
-         ``ohlcv_end_ms`` keeps its own bound; a tape with no range and no
-         rows leaves the feed as given.
+      -> keep a case's explicit ``ohlcv_end_ms``. Otherwise bound the feed
+         at TradingView's range end (_load_tv_range_end: metrics.json
+         ``rangeProvenance.requestedRange.to`` / ``to`` as 00:00 UTC,
+         then inputs.json ``tv_served_range_ms.to``, then the last row of
+         the trade list), inclusive. WRITE the range-end close rows, each
+         marked in the CSV's ``Engine range-end`` column
+         (write_engine_trades_csv). With no range and no rows, leave the
+         feed as given.
 
     The tape's spelling of that row no longer picks a regime. The
     reference tape prints the range-end position as an ordinary
@@ -4396,8 +4403,10 @@ def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
     grader can count one TradingView never had there, before TV's first entry
     or after its last. Without the record, trades are written from TV's first
     entry less one bar interval through its last entry (_tv_entry_emit_window),
-    as before. Neither the engine's gate nor the re-run from the signal bar
-    (_entered_before_tv) reads it.
+    as before. The range start can widen the engine's gate; the re-run from
+    the signal bar does not read it.
+    Its ``to`` bounds the feed when neither an explicit bound nor a metrics
+    end applies.
     A malformed record raises ValueError, and main() refuses the run."""
     if "tv_served_range_ms" not in meta:
         return None
@@ -4595,11 +4604,13 @@ class TvEntryWindow(NamedTuple):
     fill_bar_ms: int | None   # the loaded feed bar at/just before it: TV's first fill bar
     signal_bar_ms: int | None  # the loaded feed bar before that one
     tv_first_bar_ms: int | None = None  # the loaded feed's first bar when it is TV's first bar
+    served_start_bar_ms: int | None = None  # set when the served range widens the gate
 
 
 def _tv_entry_emit_window(feed_ts: list[int], first_entry_ms: int, last_entry_ms: int,
                           bar_interval_ms: int,
-                          tv_first_bar_ms: int | None = None) -> TvEntryWindow:
+                          tv_first_bar_ms: int | None = None, *,
+                          tv_served_range_ms: tuple[int, int] | None = None) -> TvEntryWindow:
     """The emit window a TV tape defines, walked over the loaded chart feed.
 
     ``end`` is TV's last entry. ``report_start`` is ``first TV entry -
@@ -4647,6 +4658,16 @@ def _tv_entry_emit_window(feed_ts: list[int], first_entry_ms: int, last_entry_ms
     past the feed's last bar admits the last two bars, which is harmless:
     nothing at or after it exists to report.
 
+    With only ``tv_first_bar_ms``, the first computed bar can widen the
+    gate only when it is also the loaded feed's first bar, as described
+    below. With only ``tv_served_range_ms``, the first loaded bar at or
+    after its ``from`` can widen the gate even if the feed has earlier bars.
+    With both records, an eligible shared bar keeps the first computed
+    bar rule. If they differ, the earliest of the signal start, the eligible
+    first computed bar and the served start bar wins. When the served
+    start bar wins, the callers keep the first run, including when that bar
+    is before a recorded first computed bar.
+
     A run that starts where TradingView's did is TradingView's run, and its
     window opens on its first bar. ``tv_first_bar_ms`` is the tape's first
     computed bar (_tv_first_bar); when the loaded feed's first bar is that
@@ -4683,14 +4704,25 @@ def _tv_entry_emit_window(feed_ts: list[int], first_entry_ms: int, last_entry_ms
                 and feed_ts[0] == tv_first_bar_ms else None)
     if tv_first is not None:
         start_ms = min(start_ms, tv_first)
+    served_start_bar_ms = None
+    if tv_served_range_ms is not None:
+        served_from = tv_served_range_ms[0]
+        served_start_bar_ms = next(
+            (ts for ts in feed_ts if served_from <= ts < start_ms), None)
+        if served_start_bar_ms is not None:
+            start_ms = served_start_bar_ms
     return TvEntryWindow(start_ms, last_entry_ms, report_start_ms,
-                         first_entry_ms, fill_bar_ms, signal_bar_ms, tv_first)
+                         first_entry_ms, fill_bar_ms, signal_bar_ms, tv_first,
+                         served_start_bar_ms)
 
 
 def _describe_tv_entry_window(w: TvEntryWindow) -> str:
-    """The one line main() logs for a TV tape's window."""
+    """Explain the selected start of the reference entry window."""
     reported = (f"entries reported from {_fmt_utc_ms(w.report_start_ms)} "
                 f"to {_fmt_utc_ms(w.end_ms)}")
+    if w.served_start_bar_ms is not None:
+        return (f"start {_fmt_utc_ms(w.start_ms)} = the first loaded bar at or after "
+                f"TV's served range start; {reported}")
     if w.tv_first_bar_ms is not None and w.start_ms == w.tv_first_bar_ms:
         return (f"start {_fmt_utc_ms(w.start_ms)} = TV's first computed bar, where this "
                 f"run's feed starts (orders placed before TV's first entry bar "
@@ -5412,6 +5444,10 @@ def _main_run(args, resources) -> int:
     # the 15m/1m shape), so the chart's last bar keeps its full slice and
     # no chart bar is lost.
     if tv_window_used:
+        try:
+            served_range = _tv_served_range_ms(params)
+        except ValueError as error:
+            sys.exit(f"error: refused {error}")
         print(f"  range-end: {_apply_range_end_regime(strategy_dir, params, run_kwargs)}")
         # The measurement STARTS on the feed bar preceding TV's first entry
         # bar — the bar the first entry's order was placed on — found by
@@ -5424,6 +5460,7 @@ def _main_run(args, resources) -> int:
         # A run whose feed starts on TradingView's first computed bar is
         # TradingView's run: its window opens there, so an order placed
         # before TV's first entry bar is live as it was on TV.
+        # A served range can open the gate earlier without a retry.
         assert tv_span is not None
         tv_first_bar = _tv_first_bar(strategy_dir, params)
         feed_ts = _feed_timestamps(ohlcv_path,
@@ -5434,7 +5471,8 @@ def _main_run(args, resources) -> int:
         chart_interval_ms = _tf_seconds(chart_tf) * 1000 if chart_tf else bar_interval_ms
         tv_window = _tv_entry_emit_window(
             feed_ts, tv_span[0], tv_span[1], bar_interval_ms,
-            None if tv_first_bar is None else tv_first_bar[0])
+            None if tv_first_bar is None else tv_first_bar[0],
+            tv_served_range_ms=served_range)
         emit_window = (tv_window.start_ms, tv_window.end_ms)
         report_window = (tv_window.report_start_ms, tv_window.end_ms)
         if tv_window.tv_first_bar_ms is not None:
@@ -5446,10 +5484,11 @@ def _main_run(args, resources) -> int:
             if signal_start - bar_interval_ms > feed_ts[0]:
                 signal_start_ms = signal_start
         print(f"  emit-window: {_describe_tv_entry_window(tv_window)}")
-        try:
-            served_range = _tv_served_range_ms(params)
-        except ValueError as error:
-            sys.exit(f"error: refused {error}")
+        if (not args.allow_trading_before_window
+                and served_range is None and tv_window.tv_first_bar_ms is None):
+            print("  emit-window: this window may hide an order placed before it opens; "
+                  "an earlier start can come from inputs.json tv_served_range_ms or "
+                  "metrics.json rangeProvenance.returnedRange.from.")
         if served_range is not None:
             print(f"  served-range: entries written from {_fmt_utc_ms(served_range[0])} "
                   f"to {_fmt_utc_ms(served_range[1])}, the chart range TradingView "
