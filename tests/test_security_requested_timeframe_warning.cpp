@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -178,8 +179,9 @@ std::vector<Bar> tape(int count, std::int64_t step = hour_ms) {
 }
 
 void run_success(SecurityHost& host, const std::vector<Bar>& bars,
-                 const std::string& input = "60", const std::string& chart = "60") {
-    host.run(bars.data(), static_cast<int>(bars.size()), input, chart);
+                 const std::string& input = "60", const std::string& chart = "60",
+                 bool magnified = false) {
+    host.run(bars.data(), static_cast<int>(bars.size()), input, chart, magnified);
     require(host.last_run_status() == 0 && host.last_error().empty(),
             "run failed: " + host.last_error());
     require(host.calculations > 0, "run did not evaluate the chart body");
@@ -286,6 +288,66 @@ void auxiliary_feed() {
     run_success(host, tape(24));
     require(!host.delivered[0].empty(), "auxiliary evaluator never published");
     expect_count(warnings(host), 0);
+}
+
+std::vector<Bar> at_minutes(std::initializer_list<int> opens) {
+    std::vector<Bar> bars;
+    for (int minute : opens) {
+        const double price = 100.0 + minute;
+        bars.push_back({price, price, price, price, 1.0, start_ms + minute * (hour_ms / 60)});
+    }
+    return bars;
+}
+
+void run_slices(SecurityHost& run, const std::vector<Bar>& chart, const std::vector<Bar>& minutes,
+                bool magnified) {
+    require(run.set_aux_security_feed(minutes.data(), static_cast<int>(minutes.size()), "1"),
+            "NOT COMPARED: expected an attached minute feed, got a refusal");
+    run_success(run, chart, "15", "15", magnified);
+    require(run.observed_values.size() == chart.size(),
+            "NOT COMPARED: expected " + std::to_string(chart.size()) + " chart reads, got "
+                + std::to_string(run.observed_values.size()));
+}
+
+void expect_missing(const Warnings& observed, int site, const std::string& timeframe, int expected) {
+    int matches = 0;
+    for (const auto& record : observed.elements) {
+        if (record.at("code").text() != "request_source_coverage") continue;
+        const auto& args = record.at("args");
+        if (args.at("sec_id").integer<int>() != site) continue;
+        ++matches;
+        require(args.at("input_tf").text() == "1" && args.at("requested_tf").text() == timeframe,
+                "wrong feed or requested timeframe for site " + std::to_string(site));
+        const int actual = args.at("missing_source_chart_bars").integer<int>();
+        require(actual == expected, "site " + std::to_string(site) + ": expected "
+                    + std::to_string(expected) + " missing chart bars, got " + std::to_string(actual));
+    }
+    require(matches == 1, "NOT COMPARED: site " + std::to_string(site)
+                + ": expected one count record, got " + std::to_string(matches));
+}
+
+void late_finer_feed() {
+    const auto chart = at_minutes({0, 15, 30});
+    const auto minutes = at_minutes({16, 29, 30, 44});
+    // counted by hand from the bars above
+    for (bool magnified : {false, true}) {
+        SecurityHost run({{0, "1"}});
+        run_slices(run, chart, minutes, magnified);
+        expect_missing(warnings(run), 0, "1", 1);
+    }
+}
+
+void finer_sites_across_a_gap() {
+    const auto chart = at_minutes({0, 15, 30, 45, 60});
+    const auto minutes = at_minutes({31, 34, 39, 44, 62, 64, 69, 74});
+    // counted by hand from the bars above
+    for (bool magnified : {false, true}) {
+        SecurityHost run({{1, "5"}, {0, "30S"}});
+        run_slices(run, chart, minutes, magnified);
+        const auto observed = warnings(run);
+        expect_missing(observed, 1, "5", 3);
+        expect_missing(observed, 0, "30S", 5);
+    }
 }
 
 void silent_kinds() {
@@ -410,6 +472,7 @@ int main(int argc, char** argv) {
         {"two_sites", two_sites},
         {"many_bars", many_bars}, {"unchanged_values", unchanged_values},
         {"auxiliary_feed", auxiliary_feed}, {"silent_kinds", silent_kinds},
+        {"late_finer_feed", late_finer_feed}, {"finer_sites_across_a_gap", finer_sites_across_a_gap},
         {"refused_attempt", refused_attempt}, {"live_stream", live_stream},
         {"c_contract", c_contract},
     };

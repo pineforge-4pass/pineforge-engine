@@ -284,10 +284,14 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     const auto input_timeframe = native_calendar::parse_timeframe(input_tf_);
     const bool native_calendar_input = chart_timeframe && input_timeframe
         && same_calendar_timeframe(*input_timeframe, *chart_timeframe);
+    const std::size_t missing = std::numeric_limits<std::size_t>::max();
+    const bool empty_slice = begin == missing || end == missing;
     std::vector<bool> uses_native_chart;
     uses_native_chart.reserve(security_eval_states_.size());
     for (const auto& state : security_eval_states_) {
-        const auto& pine = pine_security_state(state.sec_id);
+        auto& pine = pine_security_state(state.sec_id);
+        if (pine.missing_source_chart_bars && (empty_slice || pine.no_loaded_bars))
+            ++*pine.missing_source_chart_bars;
         const auto requested_timeframe = native_calendar::parse_timeframe(state.tf);
         uses_native_chart.push_back(native_calendar_input && requested_timeframe
             && same_calendar_timeframe(*requested_timeframe, *chart_timeframe)
@@ -309,8 +313,6 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         }
         security_next_input_ms_ = next;
     }
-    const std::size_t missing = std::numeric_limits<std::size_t>::max();
-    const bool empty_slice = begin == missing || end == missing;
     // The chart supplies its own intraday candle even inside a finer-feed gap.
     // Longer fixed periods keep their fallback before the first finer bar.
     const bool use_chart_for_empty_slice = empty_slice && script_tf_seconds_ > 0

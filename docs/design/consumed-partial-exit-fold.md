@@ -55,10 +55,8 @@ the same byte semantics.
 The slab uses design (b), maintained transforms. Deferring the sort until a
 hash request would put the work on the per-bar path. The scheduler calls
 `scheduler_record_broker_hash` once per terminal script dispatch, including
-its quiet carried-callback branch
-(`src/source/pine_scheduler_native.cpp:841`,
-`src/source/pine_scheduler_native.cpp:805`). With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4276`).
+`src/source/pine_scheduler_native.cpp:972`). With recording enabled this
+calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4295`).
 `on_native_bar` then refreshes the recorded row after the adapter's close
 (`src/source/pine_strategy_host.cpp:982`); its `recording` guard
 (`src/source/pine_strategy_host.cpp:1007`) enables

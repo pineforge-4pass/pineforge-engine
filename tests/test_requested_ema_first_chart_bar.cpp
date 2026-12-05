@@ -37,8 +37,12 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/pineforge.h>
+#include <pineforge/series.hpp>
 #include <pineforge/ta.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -277,12 +281,171 @@ void test_all_day_240() {
     std::printf("test_all_day_240: %s\n", failures > before ? "FAIL" : "ok");
 }
 
+struct ChartValues {
+    double close, requested, previous_chart, previous_finer, ema;
+};
+
+class FinerEma : public source::PineStrategyHost {
+public:
+    explicit FinerEma(int length) : ema_(length) {}
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "5", input_tf_, false, false);
+    }
+    void evaluate_security(int id, const Bar& bar, bool) override {
+        // Every completed finer bar advances the expression, including the
+        // closes between chart publications. A replay adds no finer close.
+        if (!current_request_delivery(id).actual_complete) return;
+        if (finer_count++ == 0) first_finer = bar.timestamp;
+        finer_.push(bar.close);
+        value_ = ema_.compute(bar.close);
+    }
+    void on_source_bar(const Bar& bar) override {
+        merged_.push(finer_[0]);
+        readings.push_back({bar.close, merged_[0], merged_[1], finer_[1], value_});
+    }
+    std::vector<ChartValues> readings;
+    std::size_t finer_count = 0;
+    std::int64_t first_finer = -1;
+
+private:
+    Series<double> finer_{2}, merged_{2};
+    ta::EMA ema_;
+    double value_ = na<double>();
+};
+
+using ThreeCloses = std::array<double, 3>;
+
+bool run_finer(FinerEma& strategy, const char* row, int before, double earlier_close,
+               const std::vector<ThreeCloses>& closes) {
+    constexpr auto first = 20'000 * (1440 * kMinute);
+    std::vector<Bar> chart, finer;
+    for (int i = before; i > 0; --i)
+        finer.push_back({earlier_close, earlier_close, earlier_close, earlier_close, 1,
+                         first - i * 5 * kMinute});
+    for (const auto& prices : closes) {
+        const auto open = first + static_cast<std::int64_t>(chart.size()) * 15 * kMinute;
+        const auto bounds = std::minmax_element(prices.begin(), prices.end());
+        chart.push_back({prices.front(), *bounds.second, *bounds.first, prices.back(), 3, open});
+        for (int j = 0; j < 3; ++j) {
+            const double p = prices[j];
+            finer.push_back({p, p, p, p, 1, open + j * 5 * kMinute});
+        }
+    }
+    strategy.set_syminfo_timezone("UTC");
+    strategy.set_syminfo_session("24x7");
+    strategy.set_syminfo_type("crypto");
+    if (!strategy.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), "5")) {
+        std::printf("NOT COMPARED %s: expected an accepted finer feed, got: %s\n",
+                    row, strategy.last_error().c_str());
+        ++failures;
+        return false;
+    }
+    strategy.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+    if (!strategy.last_error().empty() || strategy.readings.size() != chart.size()) {
+        std::printf("NOT COMPARED %s: %zu chart readings, expected %zu; error: %s\n",
+                    row, strategy.readings.size(), chart.size(), strategy.last_error().c_str());
+        ++failures;
+        return false;
+    }
+    // The first source timestamp and count distinguish discarding earlier
+    // bars from including them and merely hiding the first few results.
+    const auto expected_count = 3 * chart.size();
+    if (strategy.finer_count != expected_count || strategy.first_finer != first) {
+        std::printf("NOT COMPARED %s: %zu finer closes from %lld, expected %zu from %lld\n",
+                    row, strategy.finer_count, static_cast<long long>(strategy.first_finer),
+                    expected_count, static_cast<long long>(first));
+        ++failures;
+        return false;
+    }
+    return true;
+}
+
+void expect_value(const char* row, std::size_t i, const char* field, double got, double want) {
+    if (is_na(want) ? is_na(got) : std::abs(got - want) <= 1e-12) return;
+    std::printf("FAIL %s bar %zu: %s %.17g, expected %.17g\n", row, i, field, got, want);
+    ++failures;
+}
+
+void check_finer_values(const char* row, int length, int before, const std::array<double, 4>& ema) {
+    FinerEma strategy(length);
+    if (!run_finer(strategy, row, before, 50, {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}, {10, 11, 12}}))
+        return;
+    for (std::size_t i = 0; i < ema.size(); ++i) {
+        const auto& v = strategy.readings[i];
+        const double last = 3.0 * (i + 1);
+        expect_value(row, i, "chart close", v.close, last);
+        expect_value(row, i, "requested close", v.requested, last);
+        expect_value(row, i, "previous chart value", v.previous_chart, i ? last - 3 : na<double>());
+        expect_value(row, i, "previous finer close", v.previous_finer, last - 1);
+        expect_value(row, i, "requested EMA", v.ema, ema[i]);
+    }
+}
+
+template<class Cross>
+class CrossEntry : public FinerEma {
+public:
+    explicit CrossEntry(bool buy) : FinerEma(9), buy_(buy) {}
+
+    void on_source_bar(const Bar& bar) override {
+        FinerEma::on_source_bar(bar);
+        const auto& v = readings.back();
+        const int i = static_cast<int>(readings.size()) - 1;
+        if (direct_.compute(v.close, v.ema) && direct_signal < 0) direct_signal = i;
+        if (requested_.compute(v.requested, v.ema) && signal < 0) {
+            signal = i;
+            strategy_entry(buy_ ? "Long" : "Short", buy_, na<double>(), na<double>(), 1);
+        }
+        if (fill < 0 && live_position_size() != 0) {
+            fill = open_trade_entry_bar_index(0);
+            price = open_trade_entry_price(0);
+            size = live_position_size();
+        }
+    }
+    int direct_signal = -1, signal = -1, fill = -1;
+    double price = na<double>(), size = 0;
+
+private:
+    bool buy_;
+    Cross direct_, requested_;
+};
+
+template<class Cross>
+void check_finer_entry(const char* row, bool buy) {
+    // The first nine closes average 81. The next two chart closes, 74 and
+    // 77, are below their EMAs; 91 crosses above on the following bar.
+    std::vector<ThreeCloses> closes{{10, 100, 100}, {100, 100, 40}, {100, 129, 50},
+                                    {85, 85, 74}, {77, 77, 77}, {91, 91, 91}, {93, 93, 93}};
+    if (!buy)
+        for (auto& triple : closes)
+            for (auto& p : triple) p = 200 - p;
+    CrossEntry<Cross> strategy(buy);
+    if (!run_finer(strategy, row, 9, buy ? 10 : 190, closes)) return;
+    expect_value(row, 5, "first cross of chart close", strategy.direct_signal, 5);
+    expect_value(row, 5, "first cross of requested close", strategy.signal, 5);
+    expect_value(row, 6, "first entry bar", strategy.fill, 6);
+    expect_value(row, 6, "entry at the open", strategy.price, buy ? 93 : 107);
+    expect_value(row, 6, "position", strategy.size, buy ? 1 : -1);
+}
+
 }  // namespace
 
 int main() {
     test_session_bound_60();
     test_cfd_60();
     test_all_day_240();
+    const auto missing = na<double>();
+    // measured on TradingView with owned scripts (2026-12-05)
+    check_finer_values("nine closes", 9, 12, {missing, missing, 5, 8});
+    // measured on TradingView with owned scripts (2026-12-05)
+    check_finer_values("six closes", 6, 4, {missing, 3.5, 6.5, 9.5});
+    // measured on TradingView with owned scripts (2026-12-05)
+    check_finer_entry<ta::Crossover>("finer close crosses above", true);
+    // measured on TradingView with owned scripts (2026-12-05)
+    check_finer_entry<ta::Crossunder>("finer close crosses below", false);
+    // measured on TradingView with owned scripts (2026-12-05)
+    check_finer_values("nine closes without earlier bars", 9, 0, {missing, missing, 5, 8});
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

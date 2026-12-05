@@ -1338,7 +1338,7 @@ void source::PineStrategyHost::set_pine_risk_max_position_size(double value) {
 
 int source::PineStrategyHost::pine_bar_index() const {
     // Inside a foreign site's payload, bar_index is the requested context's.
-    if (foreign_context_ != nullptr) return static_cast<int>(foreign_context_->delivered - 1);
+    if (foreign_context_ != nullptr) return static_cast<int>(foreign_context_->eval.ta_bar_index);
     return source_bar_index_ + scheduler_.bar_index_offset();
 }
 
@@ -2801,6 +2801,17 @@ int multi_day_count(const std::string& tf) {
     return parsed->count() >= 2 ? parsed->count() : 0;
 }
 
+std::string request_timeframe_args(const std::string& input, const std::string& requested,
+                                   int site, std::optional<std::int64_t> missing = std::nullopt) {
+    std::string args = "{\"input_tf\":";
+    internal::canonical_json::append_json_string(args, input);
+    if (missing) args += ",\"missing_source_chart_bars\":" + std::to_string(*missing);
+    args += ",\"requested_tf\":";
+    internal::canonical_json::append_json_string(args, requested);
+    args += ",\"sec_id\":" + std::to_string(site) + '}';
+    return args;
+}
+
 template <typename SecurityStates>
 void capture_security_timeframe_warnings(
         BacktestEngine& host, const std::string& input_tf,
@@ -2824,15 +2835,9 @@ void capture_security_timeframe_warnings(
                     != native_calendar::TimeframePairing::IndivisibleFixed) {
                 continue;
             }
-            std::string args = "{\"input_tf\":";
-            internal::canonical_json::append_json_string(args, input_tf);
-            args += ",\"requested_tf\":";
-            internal::canonical_json::append_json_string(args, state.tf);
-            args += ",\"sec_id\":";
-            args += std::to_string(state.sec_id);
-            args.push_back('}');
             consumer.record_run_warning(
-                state.sec_id, "request_timeframe_not_multiple", std::move(args));
+                state.sec_id, "request_timeframe_not_multiple",
+                request_timeframe_args(input_tf, state.tf, state.sec_id));
         }
         consumer.finish_run_warnings();
     } catch (...) {
@@ -2841,6 +2846,20 @@ void capture_security_timeframe_warnings(
 }
 
 }  // namespace
+
+void source::PineStrategyHost::report_request_source_coverage() noexcept {
+    try {
+        auto& consumer = NativeExecutionConsumer::bound(*this);
+        for (const auto& state : security_eval_states_) {
+            const auto missing = pine_security_state(state.sec_id).missing_source_chart_bars;
+            if (missing)
+                consumer.record_live_run_warning(state.sec_id, "request_source_coverage",
+                    request_timeframe_args(state.evaluator_input_tf, state.tf, state.sec_id, missing));
+        }
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
+    }
+}
 
 void source::PineStrategyHost::scheduler_prepare_security_sequence(
         PineScheduler::InputView bars) {
@@ -2976,7 +2995,7 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // An unset default projection does not veto runs with no eligible site
     // (lookahead_on sites are also kept on the adapter by the per-site check below).
     if (stream_warmup_mode_ || scheduler_.bar_magnifier_enabled()) return false;
-    // A declared chart-only range window seeds its requested ta.ema in the adapter's own step.
+    // The declared chart-only key keeps same-symbol sites on the adapter.
     if (security_range_start_na_warmup_
         || (historical_security_lookahead_projection_explicit_
             && historical_security_lookahead_projection_)

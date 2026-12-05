@@ -1381,6 +1381,11 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(pine.calling_close_completes_partial);
             // Folded only when set: every other site keeps the digest it had.
             if (pine.no_loaded_bars) f.b(pine.no_loaded_bars);
+            // Engaged only for a finer request served by the auxiliary feed.
+            if (pine.missing_source_chart_bars) {
+                f.s("security-source-coverage/v1");
+                f.i(*pine.missing_source_chart_bars);
+            }
             if (pine.chart_tf_resolved) f.s("security-chart-timeframe/v1");
             f.b(pine.heikinashi);
             f.d(pine.ha_prev_open);
@@ -1498,6 +1503,10 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.i(site.subscription);
             f.u(site.feed);
             f.i(site.delivered);
+            if (site.eval.ta_bar_index != site.delivered - 1) {
+                f.s("foreign-request-range/v1");
+                f.i(site.eval.ta_bar_index);
+            }
             f.i(site.close_ms);
             f.i(site.last_input);
             f.i(site.handed);
