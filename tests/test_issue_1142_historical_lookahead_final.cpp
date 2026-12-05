@@ -13,6 +13,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/na.hpp>
+#include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstddef>
@@ -83,6 +84,13 @@ struct Dispatch {
 
 class Lookahead240Host final : public pineforge::source::PineStrategyHost {
 public:
+    struct ChartClock {
+        std::int64_t stamp, open, close;
+        bool changed;
+    };
+    bool read_times = false;
+    std::vector<ChartClock> clock_reads;
+
     explicit Lookahead240Host(bool lookahead_on = true, bool gaps_on = false,
                               std::string foreign_symbol = {},
                               std::string requested_tf = "240")
@@ -113,7 +121,7 @@ public:
             return;
         }
         dispatches.push_back(Dispatch{bar, is_complete});
-        visible_close_ = bar.close;
+        visible_value_ = read_times ? static_cast<double>(bar.timestamp) : bar.close;
     }
 
     void clear_security(int sec_id) override {
@@ -121,11 +129,19 @@ public:
             ++unexpected_sec_id_count;
             return;
         }
-        visible_close_ = na<double>();
+        visible_value_ = na<double>();
     }
 
-    void on_source_bar(const Bar&) override {
-        chart_reads.push_back(visible_close_);
+    void on_source_bar(const Bar& bar) override {
+        chart_reads.push_back(visible_value_);
+        if (read_times) {
+            const auto& tz = syminfo_.timezone;
+            const auto& session = syminfo_.session;
+            clock_reads.push_back({bar.timestamp,
+                pine_time(bar.timestamp, requested_tf_, "", "", script_tf_, tz, session),
+                pine_time_close(bar.timestamp, requested_tf_, "", "", script_tf_, tz, session),
+                tf_change(prev_bar_timestamp_, bar.timestamp, requested_tf_, tz, session)});
+        }
         if (native_series_bar(0).has_value()) series_seen = true;
     }
 
@@ -144,8 +160,122 @@ private:
     bool gaps_on_;
     std::string foreign_symbol_;
     std::string requested_tf_;
-    double visible_close_ = na<double>();
+    double visible_value_ = na<double>();
 };
+
+void test_fx_240_chart_grid_and_delivery() {
+    enum Delivery { na, last, never };
+    struct Bucket {
+        std::int64_t first, last_bar, open, close;
+        int change_on_first;
+        Delivery delivery;
+        bool seam;  // two measured spans joined in one run; first bar not compared
+    };
+    // measured on TradingView with owned scripts (2026-12-05)
+    static constexpr Bucket buckets[] = {
+        {1741305600000LL, 1741311900000LL, 1741298400000LL, 1741312800000LL, 0, na, false},  // 2025-03-07T00:00Z .. 2025-03-07T01:45Z (8 bars) time 2025-03-06T22:00Z close 2025-03-07T02:00Z
+        {1741312800000LL, 1741326300000LL, 1741312800000LL, 1741327200000LL, 1, last, false},  // 2025-03-07T02:00Z .. 2025-03-07T05:45Z (16 bars) time 2025-03-07T02:00Z close 2025-03-07T06:00Z
+        {1741327200000LL, 1741340700000LL, 1741327200000LL, 1741341600000LL, 1, last, false},  // 2025-03-07T06:00Z .. 2025-03-07T09:45Z (16 bars) time 2025-03-07T06:00Z close 2025-03-07T10:00Z
+        {1741341600000LL, 1741355100000LL, 1741341600000LL, 1741356000000LL, 1, last, false},  // 2025-03-07T10:00Z .. 2025-03-07T13:45Z (16 bars) time 2025-03-07T10:00Z close 2025-03-07T14:00Z
+        {1741356000000LL, 1741369500000LL, 1741356000000LL, 1741370400000LL, 1, last, false},  // 2025-03-07T14:00Z .. 2025-03-07T17:45Z (16 bars) time 2025-03-07T14:00Z close 2025-03-07T18:00Z
+        {1741370400000LL, 1741383900000LL, 1741370400000LL, 1741384800000LL, 1, last, false},  // 2025-03-07T18:00Z .. 2025-03-07T21:45Z (16 bars) time 2025-03-07T18:00Z close 2025-03-07T22:00Z
+        {1741554000000LL, 1741567500000LL, 1741554000000LL, 1741568400000LL, 1, last, false},  // 2025-03-09T21:00Z .. 2025-03-10T00:45Z (16 bars) time 2025-03-09T21:00Z close 2025-03-10T01:00Z
+        {1741568400000LL, 1741581900000LL, 1741568400000LL, 1741582800000LL, 1, last, false},  // 2025-03-10T01:00Z .. 2025-03-10T04:45Z (16 bars) time 2025-03-10T01:00Z close 2025-03-10T05:00Z
+        {1741582800000LL, 1741596300000LL, 1741582800000LL, 1741597200000LL, 1, last, false},  // 2025-03-10T05:00Z .. 2025-03-10T08:45Z (16 bars) time 2025-03-10T05:00Z close 2025-03-10T09:00Z
+        {1741597200000LL, 1741610700000LL, 1741597200000LL, 1741611600000LL, 1, last, false},  // 2025-03-10T09:00Z .. 2025-03-10T12:45Z (16 bars) time 2025-03-10T09:00Z close 2025-03-10T13:00Z
+        {1741611600000LL, 1741625100000LL, 1741611600000LL, 1741626000000LL, 1, last, false},  // 2025-03-10T13:00Z .. 2025-03-10T16:45Z (16 bars) time 2025-03-10T13:00Z close 2025-03-10T17:00Z
+        {1741626000000LL, 1741639500000LL, 1741626000000LL, 1741640400000LL, 1, last, false},  // 2025-03-10T17:00Z .. 2025-03-10T20:45Z (16 bars) time 2025-03-10T17:00Z close 2025-03-10T21:00Z
+        {1741640400000LL, 1741650300000LL, 1741640400000LL, 1741654800000LL, 1, never, false},  // 2025-03-10T21:00Z .. 2025-03-10T23:45Z (12 bars) time 2025-03-10T21:00Z close 2025-03-11T01:00Z
+        {1761868800000LL, 1761871500000LL, 1761858000000LL, 1761872400000LL, 0, last, true},  // 2025-10-31T00:00Z .. 2025-10-31T00:45Z (4 bars) time 2025-10-30T21:00Z close 2025-10-31T01:00Z
+        {1761872400000LL, 1761885900000LL, 1761872400000LL, 1761886800000LL, 1, last, false},  // 2025-10-31T01:00Z .. 2025-10-31T04:45Z (16 bars) time 2025-10-31T01:00Z close 2025-10-31T05:00Z
+        {1761886800000LL, 1761900300000LL, 1761886800000LL, 1761901200000LL, 1, last, false},  // 2025-10-31T05:00Z .. 2025-10-31T08:45Z (16 bars) time 2025-10-31T05:00Z close 2025-10-31T09:00Z
+        {1761901200000LL, 1761914700000LL, 1761901200000LL, 1761915600000LL, 1, last, false},  // 2025-10-31T09:00Z .. 2025-10-31T12:45Z (16 bars) time 2025-10-31T09:00Z close 2025-10-31T13:00Z
+        {1761915600000LL, 1761929100000LL, 1761915600000LL, 1761930000000LL, 1, last, false},  // 2025-10-31T13:00Z .. 2025-10-31T16:45Z (16 bars) time 2025-10-31T13:00Z close 2025-10-31T17:00Z
+        {1761930000000LL, 1761943500000LL, 1761930000000LL, 1761944400000LL, 1, last, false},  // 2025-10-31T17:00Z .. 2025-10-31T20:45Z (16 bars) time 2025-10-31T17:00Z close 2025-10-31T21:00Z
+        {1762120800000LL, 1762134300000LL, 1762120800000LL, 1762135200000LL, 1, last, false},  // 2025-11-02T22:00Z .. 2025-11-03T01:45Z (16 bars) time 2025-11-02T22:00Z close 2025-11-03T02:00Z
+        {1762135200000LL, 1762148700000LL, 1762135200000LL, 1762149600000LL, 1, last, false},  // 2025-11-03T02:00Z .. 2025-11-03T05:45Z (16 bars) time 2025-11-03T02:00Z close 2025-11-03T06:00Z
+        {1762149600000LL, 1762163100000LL, 1762149600000LL, 1762164000000LL, 1, last, false},  // 2025-11-03T06:00Z .. 2025-11-03T09:45Z (16 bars) time 2025-11-03T06:00Z close 2025-11-03T10:00Z
+        {1762164000000LL, 1762177500000LL, 1762164000000LL, 1762178400000LL, 1, last, false},  // 2025-11-03T10:00Z .. 2025-11-03T13:45Z (16 bars) time 2025-11-03T10:00Z close 2025-11-03T14:00Z
+        {1762178400000LL, 1762191900000LL, 1762178400000LL, 1762192800000LL, 1, last, false},  // 2025-11-03T14:00Z .. 2025-11-03T17:45Z (16 bars) time 2025-11-03T14:00Z close 2025-11-03T18:00Z
+        {1762192800000LL, 1762206300000LL, 1762192800000LL, 1762207200000LL, 1, last, false},  // 2025-11-03T18:00Z .. 2025-11-03T21:45Z (16 bars) time 2025-11-03T18:00Z close 2025-11-03T22:00Z
+        {1762207200000LL, 1762213500000LL, 1762207200000LL, 1762221600000LL, 1, never, false},  // 2025-11-03T22:00Z .. 2025-11-03T23:45Z (8 bars) time 2025-11-03T22:00Z close 2025-11-04T02:00Z
+    };
+
+    std::vector<Bar> bars;
+    for (const auto& row : buckets) {
+        for (auto t = row.first; t <= row.last_bar; t += kQuarterMs)
+            bars.push_back({1, 1, 1, 1, 1, t});
+    }
+    Lookahead240Host host(false, false);
+    host.set_syminfo_type("forex");
+    host.set_syminfo_timezone("America/New_York");
+    host.set_syminfo_session("1700-1700");
+    host.read_times = true;
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (!host.last_error().empty() || host.unexpected_sec_id_count != 0 ||
+        bars.size() != 384 || host.clock_reads.size() != 384 || host.chart_reads.size() != 384) {
+        std::printf("FAIL FX chart: NOT COMPARED: expected 384 bars, got %zu inputs, %zu clock "
+                    "reads and %zu request reads; expected 0 unexpected ids, got %d; %s\n",
+                    bars.size(), host.clock_reads.size(), host.chart_reads.size(),
+                    host.unexpected_sec_id_count, host.last_error().c_str());
+        ++failures;
+        return;
+    }
+    static constexpr const char* fields[] = {"time", "time_close", "timeframe.change", "request.security"};
+    int counts[4] = {};
+    const auto compare = [&](int field, std::int64_t stamp, std::int64_t got,
+                             std::int64_t want, bool equal = true) {
+        ++counts[field];
+        if ((got == want) == equal) return;
+        std::printf("FAIL %s at %lld: expected %s %lld, got %lld\n", fields[field],
+                    static_cast<long long>(stamp), equal ? "==" : "!=",
+                    static_cast<long long>(want), static_cast<long long>(got));
+        ++failures;
+    };
+    std::size_t i = 0;
+    const auto missing = pineforge::na<std::int64_t>();
+    auto held = missing;
+    bool held_known = true;
+    int seam_bars = 0;
+    for (const auto& row : buckets) {
+        // No chart observations bridge the gap between spans. Within each
+        // span gaps_off holds the last delivery until another bucket closes.
+        if (i != 0 && bars[i - 1].timestamp + kQuarterMs != row.first) held_known = false;
+        for (auto t = row.first; t <= row.last_bar; t += kQuarterMs, ++i) {
+            const auto& clock = host.clock_reads[i];
+            if (clock.stamp != t) {
+                std::printf("FAIL FX chart: NOT COMPARED: expected timestamp %lld, got %lld\n",
+                            static_cast<long long>(t), static_cast<long long>(clock.stamp));
+                ++failures;
+                return;
+            }
+            compare(0, t, clock.open, row.open);
+            compare(1, t, clock.close, row.close);
+            if (t == row.first && row.seam) {
+                std::printf("skipped: test seam: timeframe.change at %lld\n", static_cast<long long>(t));
+                ++seam_bars;
+            } else {
+                compare(2, t, clock.changed, t == row.first && row.change_on_first);
+            }
+            const auto request = is_na(host.chart_reads[i]) ? missing
+                : static_cast<std::int64_t>(host.chart_reads[i]);
+            if (row.delivery == na || (row.delivery == last && t == row.last_bar)) {
+                held = row.delivery == na ? missing : row.open;
+                held_known = true;
+            }
+            if (held_known) compare(3, t, request, held);
+            else compare(3, t, request, row.open, false);
+        }
+    }
+    for (int field = 0; field < 4; ++field) {
+        const int want = field == 2 ? 384 - seam_bars : 384;
+        if (seam_bars != 1 || counts[field] != want) {
+            std::printf("FAIL %s: NOT COMPARED: expected %d bars and 1 seam bar, got %d and %d\n",
+                        fields[field], want, counts[field], seam_bars);
+            ++failures;
+        }
+    }
+}
 
 void prime_crypto_utc(Lookahead240Host& host) {
     host.set_syminfo_timezone("UTC");
@@ -1019,6 +1149,7 @@ int main() {
     test_option_default_stream_warmup_no_future_leak();
     test_option_default_stream_realtime_no_future_leak();
     test_lookahead_off_unchanged();
+    test_fx_240_chart_grid_and_delivery();
     test_boundary_another_symbol_tv_not_read();
     test_boundary_gaps_on_tv_not_read();
     test_boundary_input_tf_ne_script_tf_tv_not_read();

@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Generated strategies require this switched source-host surface. There is
@@ -929,6 +930,9 @@ protected:
     // Initial capital plus the closed trades' net profit: current_equity()
     // before the open lots' paid entry fees are charged.
     double closed_trade_equity() const { return BacktestEngine::current_equity(); }
+    // Scripts read the display text for a targeted close. The ledger keeps its raw id.
+    std::string closed_trade_exit_id(int idx) const;
+    bool closed_trade_exit_id_equals(int idx, std::string_view rhs) const;
     double open_entry_fees_paid() const;
     double signed_position_size() const;
     void freeze_script_position_view();
@@ -1407,8 +1411,8 @@ private:
     // security_range_start_ms_ under the flag, else the run's first chart
     // bar for a coarser-than-chart / chart-timeframe evaluator
     // (security_first_chart_bar_ms_, split-feed runs with the auxiliary feed
-    // proving prior trading, or single-feed historical intraday forex/cfd D
-    // requests keyed to their session's actual open; false for lower TFs). The
+    // proving prior trading, or chart-only forex/cfd D and fixed intraday
+    // lookahead-off requests keyed to the actual trading open; false for lower TFs). The
     // progressive feed and the historical lookahead projection builder must
     // agree on this predicate so projected child indexes line up with the
     // per-state feed cursor.
@@ -1714,9 +1718,9 @@ protected:
     // their first bucket). Whether the bucket was in progress is read from
     // the auxiliary 1m feed (did it trade between the bucket's nominal open
     // and the first chart bar? the NSE week whose Monday was a holiday opens
-    // on Tuesday and is kept). Historical intraday single-feed forex/cfd D
-    // requests also omit their partial first session, using its actual trading
-    // open rather than its label. Other single-feed series keep their feed-start
+    // on Tuesday and is kept). Chart-only forex/cfd D requests and coarser
+    // fixed intraday lookahead-off requests also omit their partial first bar,
+    // using its actual trading open. Other single-feed series keep their feed-start
     // behavior; native feeds retain their own rules. Lower-TF evaluators are
     // untouched (their slices begin at the first chart bar anyway). The flag
     // above keeps its explicit epoch; security_ema_na_warmup follows this cut.

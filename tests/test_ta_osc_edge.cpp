@@ -153,13 +153,15 @@ static void test_stoch_flat_and_na() {
     // recompute on the same flat bar also takes the range==0 -> na arm.
     CHECK(is_na(flat.recompute(5.0, 5.0, 5.0)));
 
-    // na source with a valid window -> na (the is_na(src) guard).
+    // na source with present high and low on the bar right after the first
+    // k -> that k, held (measured on TradingView with owned scripts
+    // (2026-12-05)). hi = max(12, 13) = 13, lo = min(8, 7) = 7.
     ta::Stoch s2(2);
     s2.compute(10.0, 12.0, 8.0);
     s2.compute(11.0, 13.0, 7.0);
-    CHECK(is_na(s2.compute(na<double>(), 14.0, 6.0)));
-    // recompute na-src arm.
-    CHECK(is_na(s2.recompute(na<double>(), 14.0, 6.0)));
+    CHECK(near(s2.compute(na<double>(), 14.0, 6.0), 100.0 * (11.0 - 7.0) / (13.0 - 7.0)));
+    // recompute na-src arm keeps the held k.
+    CHECK(near(s2.recompute(na<double>(), 14.0, 6.0), 100.0 * (11.0 - 7.0) / (13.0 - 7.0)));
 
     // Sanity: a real (non-flat) value is computed correctly so the test is
     // not vacuous. window high = max(12,13)=13, low = min(8,7)=7, src=10:
