@@ -74,6 +74,13 @@ public:
     double carried = 0;
     int carried_from = -1;
 
+protected:
+    // var float level: a fill's recalculation starts from the bar's committed
+    // value and leaves it as it was.
+    void snapshot_script_state() override { saved_ = level_; }
+    void restore_script_state() override { level_ = saved_; }
+    void commit_script_state() override { saved_ = level_; }
+
 private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& f,
                                  const NativeDecisionContext&) override {
@@ -84,6 +91,7 @@ private:
 
     const Case c_;
     double level_ = std::numeric_limits<double>::quiet_NaN();
+    double saved_ = std::numeric_limits<double>::quiet_NaN();
 };
 
 double units(const Case& c, double equity, double fill) {
@@ -259,6 +267,52 @@ void limit_ends_cycle(const char* name, const RivetCase& c) {
     CHECK(l5_fixture::same(next.exit_price, c.exit_level));
 }
 
+// The script prices the exit from the open trade's average price, so the
+// re-entry's stop follows its own entry instead of a level kept from a close.
+class OwnStop final : public StopCycles {
+public:
+    explicit OwnStop(const Case& c) : StopCycles(c), own_(c) {}
+
+    void on_source_bar(const Bar&) override {
+        const int i = pine_bar_index();
+        const double side = own_.buy ? 1.0 : -1.0;
+        const char* id = own_.buy ? "L" : "S";
+        if ((i == 0 || i == 2) && is_last_tick_ && live_position_size() == 0.0)
+            strategy_entry(id, own_.buy);
+        if (live_position_size() * side > 0.0) {
+            const double average = position_avg_price();
+            strategy_exit(own_.buy ? "LX" : "SX", id, average + side * 10 * own_.distance,
+                          average - side * own_.distance);
+        }
+    }
+
+private:
+    const Case own_;
+};
+
+void own_stop_after_gap(const char* name, const Case& c, const Bar& next) {
+    l5_fixture::scenario = name;
+    OwnStop s(c);
+    const double e = c.entry;
+    const Bar bars[] = {{e, e + 1, e - 1, e, 10, 60'000}, {e, e + 1, e - 1, e, 10, 120'000}, c.cycle, next};
+    s.run(bars, 4, "1", "1", false);
+    CHECK(s.last_error().empty());
+    const double side = c.buy ? 1.0 : -1.0;
+    const double open = c.cycle.open;
+    // The open is through the first trade's stop. The re-entry's own stop lies
+    // beyond the whole cycle bar: only the stop and the re-entry fill on it.
+    CHECK(s.fills.size() == 2);
+    if (s.fills.size() >= 2) {
+        CHECK(!s.fills[0].entry && s.fills[0].price == open);
+        CHECK(s.fills[1].entry && s.fills[1].price == open);
+    }
+    CHECK(s.trade_count() == 2);
+    if (s.trade_count() < 2) return;
+    const auto reentry = s.get_trade(1);
+    CHECK(reentry.entry_bar_index == 2 && reentry.entry_price == open);
+    CHECK(reentry.exit_bar_index == 3 && reentry.exit_price == open - side * c.distance);
+}
+
 } // namespace
 
 int main() {
@@ -287,5 +341,10 @@ int main() {
     // measured on TradingView with owned scripts (2026-12-05)
     // corpus/validation/bracket-rivet-calc-on-fill-01/tv_trades.csv trades 348-350 and 514-516
     limit_ends_cycle("long: profit then later limit", {2195.85, 2183.09, 2181.56, 2214.78, 2214.01, 2239.08, 15, false});
+    // derived from a measured TradingView tape; the row itself is not a TradingView measurement
+    own_stop_after_gap("long: own stop below the gap bar", l, {100, 101, 94, 95, 10, 240'000});
+    // derived from a measured TradingView tape; the row itself is not a TradingView measurement
+    own_stop_after_gap("short: own stop above the gap bar", {false, 92, 5, 100000, 0, {100, 104, 88, 101, 10, 180'000}},
+                       {100, 106, 99, 105, 10, 240'000});
     return l5_fixture::failures == 0 ? 0 : 1;
 }
