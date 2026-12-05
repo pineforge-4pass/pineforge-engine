@@ -686,7 +686,7 @@ classifies its own rows by order family instead. Which leg closed a row is its
 | `request.quandl()` | none — deprecated upstream | — | — | Rejected at transpile for a Pine script. |
 | `request.seed()` | none — TradingView infrastructure | — | — | Same. |
 
-Indicators and history need no translation at all: `pineforge::ta` ta.hpp:15 is
+Indicators and history need no translation at all: `pineforge::ta` ta.hpp:17 is
 the same numerics the adapter uses, and the header pulls only `na`, `series`
 and `window_sum` ta.hpp:2-4, so it is engine-free. `pineforge::Series<T>`
 series.hpp:483 is Pine's history operator as a fixed-capacity ring you push what
@@ -696,11 +696,11 @@ and a native host takes its parameters in C++.
 
 ### Checked EMA-family source adapters {#pine_to_native_checked_ema_family}
 
-`pineforge::source::PineEma` (include/pineforge/source/pine_ta_length.hpp:144),
-`PineTsi` (include/pineforge/source/pine_ta_length.hpp:165), `PineMacd`
-(include/pineforge/source/pine_ta_length.hpp:191), `PineKc`
-(include/pineforge/source/pine_ta_length.hpp:219) and `PineKcw`
-(include/pineforge/source/pine_ta_length.hpp:246) take the arguments of
+`pineforge::source::PineEma` (include/pineforge/source/pine_ta_length.hpp:173),
+`PineTsi` (include/pineforge/source/pine_ta_length.hpp:194), `PineMacd`
+(include/pineforge/source/pine_ta_length.hpp:220), `PineKc`
+(include/pineforge/source/pine_ta_length.hpp:248) and `PineKcw`
+(include/pineforge/source/pine_ta_length.hpp:275) take the arguments of
 `ta::EMA`, `ta::TSI`, `ta::MACD`, `ta::KC` and `ta::KCW` and expose the same
 `compute` and `recompute` with the same results. The constructor only stores
 the lengths and never stops a run. The first `compute` or `recompute` checks
@@ -715,7 +715,7 @@ it, so a valid length gives that class's values. The adapters do not touch
 
 ### Series-length SMA source adapter {#pine_to_native_series_sma}
 
-`pineforge::source::SeriesSma` (include/pineforge/source/pine_ta_length.hpp:523)
+`pineforge::source::SeriesSma` (include/pineforge/source/pine_ta_length.hpp:521)
 provides an SMA with a length supplied on every evaluation in the Pine source
 adapter. The paired code generator uses it for series-length `ta.sma`. Both
 length forms carry the same running sum and correction. A series length
@@ -739,7 +739,7 @@ Transport numeric Pine operands through the existing `ta_number` overloads
 for `double`, `int` and `std::int64_t`, so integer `na` sentinels reach the
 adapter as a double NaN.
 
-`compute` (src/source/pine_ta_length.cpp:579) makes one logical update per call,
+`compute` (src/source/pine_ta_length.cpp:487) makes one logical update per call,
 starting at the site's first execution. A non-`na` source appends one retained
 observation; an `na` source contributes no sample. Each call uses its current
 length to select the last N non-`na` observations and returns `na` while fewer
@@ -750,7 +750,7 @@ most recent L + 1 non-`na` samples regardless of the current length. Length
 changes keep the same instance and ring; equal source values on successive
 calls remain distinct observations.
 
-`checked_length` (src/source/pine_ta_length.cpp:502) validates before either
+`checked_length` (src/source/pine_ta_length.cpp:410) validates before either
 entry point records or replaces an update. Finite fractional lengths truncate
 toward zero. A nonpositive truncated length throws the family's
 `length_not_positive` error for `sma`; `na` and other nonfinite lengths throw
@@ -761,7 +761,7 @@ selects 15,000 unless a cap was supplied; `--limit-ta-lookback 0` selects
 unlimited. Invalid calls leave the logical checkpoint unchanged.
 For a valid length, warm-up returns `na` until N non-`na` samples are retained.
 
-`recompute` (src/source/pine_ta_length.cpp:583) replaces the most recent logical
+`recompute` (src/source/pine_ta_length.cpp:491) replaces the most recent logical
 update from its pre-update ring head/count, including the oldest value evicted
 by a full-ring push. Replacing a value with `na` restores that evicted value;
 replacing `na` with a value inserts one observation, evicting the oldest if
@@ -772,7 +772,7 @@ On an unused instance it creates the first logical update. Copy construction
 and assignment preserve the ring, head/count, saved eviction and replacement
 state, with storage detached before mutation.
 
-The order in `update` (src/source/pine_ta_length.cpp:518) was
+The order in `update` (src/source/pine_ta_length.cpp:426) was
 recorded on TradingView in November 2026.
 Across 400 bars the source repeated `1e16, 1, 1e-16, -1e16, -1`; the
 length held at 5, alternated between 5 and 3, or held at 7 in successive
@@ -805,14 +805,14 @@ at N=20 reports difference counts and maximum ULP distance against fixed
 with the largest ULP distance, with timestamps and hexadecimal values. The
 comparison calls the two C++ implementations directly and requires zero differences.
 
-`ensure_capacity` (src/source/pine_ta_length.cpp:507) grows the ring as
+`ensure_capacity` (src/source/pine_ta_length.cpp:415) grows the ring as
 non-`na` samples arrive, up to L + 1 when capped. Rollback needs only a
 scalar checkpoint. The cache policy controls residency. On ordinary finite
 inputs the arithmetic cost is constant for a constant length. A length change
 costs one addition per source removed or brought back, up to the retained
 history size in one bar. Exceptional recovery scans the active window, and
 growing the backing storage copies the retained history. `observe_owned_storage`
-(include/pineforge/source/pine_ta_length.hpp:532) reports owned history through
+(include/pineforge/source/pine_ta_length.hpp:530) reports owned history through
 the existing storage accounting. Allocation, capacity and scratch I/O failures
 propagate. Ring/checkpoint fields are published after required writes
 succeed, including restoration of an evicted oldest value.
