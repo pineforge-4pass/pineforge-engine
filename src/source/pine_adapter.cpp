@@ -19564,13 +19564,13 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         return source_bar_fill_price(facts.raw_price, staged_.syminfo.mintick,
                                      config_.slippage, facts.is_buy);
     };
-    // Issue #1354: on a daily, weekly or monthly chart walked on its own bars
-    // without the magnifier (the calendar_chart of history_tick_window), a
-    // market order a history-tick execution placed before the bar's close
-    // fills at the quote of that execution's point, as TradingView fills it.
-    // The kernel still matches it at the bar's next point; only the price
-    // moves. One from the close execution keeps the next bar's open, and an
-    // intraday chart keeps the next point's quote.
+    // Issues #1354 and #1356: on a chart walked on its own bars without the
+    // magnifier (script timeframe = input timeframe), intraday as well as
+    // daily, weekly or monthly, a market order a history-tick execution
+    // placed before the bar's close fills at the quote of that execution's
+    // point, as TradingView fills it. The kernel still matches it at the
+    // bar's next point; only the price moves. One from the close execution
+    // keeps the next bar's open.
     const auto source_market_fill = [&]() {
         const auto phase = facts.cursor.point.path_phase;
         const bool placed_earlier_in_bar = config_.calc_on_every_history_tick
@@ -19588,9 +19588,9 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             return source_bar_fill();
         const auto chart = native_calendar::parse_timeframe(host_state.spec->script_tf);
         const auto input = native_calendar::parse_timeframe(host_state.spec->input_tf);
-        const bool calendar_chart = chart && input && input->is_calendar()
+        const bool own_bars = chart && input
             && input->unit() == chart->unit() && input->count() == chart->count();
-        return calendar_chart
+        return own_bars
             ? source_bar_fill_price(source.sizing.mark, staged_.syminfo.mintick,
                                     config_.slippage, facts.is_buy)
             : source_bar_fill();
