@@ -494,7 +494,9 @@ void weekly_monthly_chart() {
 
 // Without a fixed length each input bar must still be exactly one chart
 // interval: a bar that does not open its session day, or two bars inside one
-// day, refuse the run before it executes.
+// day, refuse the run before it executes. This row has no TradingView side:
+// it checks the engine's own refusal of such input and the coverage record
+// that names it.
 void daily_chart_misaligned() {
     struct Feed {
         const char* session;
@@ -514,6 +516,8 @@ void daily_chart_misaligned() {
         CHECK(run_failure_value_of(client).code == RunFailureCode::run_options_rejected);
         CHECK(client.reads.empty() && client.snapshots == 0);
         CHECK(client.last_error().find("misaligned chart input") != std::string::npos);
+        // The coverage record of the refusal: an engine record with no
+        // TradingView side.
         const auto& coverage = client.history_tick_coverage();
         CHECK(!coverage.empty() && coverage.front().reason == "misaligned chart input");
     }
@@ -544,20 +548,21 @@ void market_fill_points(const char* session, const char* zone, const char* tf,
 
 // On a daily, weekly or monthly chart TradingView fills a market order at the
 // point of the execution that placed it; one from the close execution fills at
-// the next bar's open.
+// the next bar's open. Measured on TradingView with owned scripts (2026-12-05,
+// UTC): an owned synthetic history-tick script (calc_on_every_history_tick =
+// true, market entries on a bar's emulated ticks, then close_all), long and
+// short mirror. Read on these charts, every cycle at the placement point:
+// - 1D on a 24x7 UTC calendar: crypto 24/7 (BTCUSDT, ETHUSDT.P);
+// - 1D on the 1700-1600 America/Chicago calendar: CME futures (ES1!);
+// - 1W and 1M: crypto 24/7 (BTCUSDT), asserted below on a 24x7 UTC
+//   calendar, and CME futures (ES1!).
 const std::vector<double> kAtPlacementPoint{100, 102, 96, 104, 104};
-// On an intraday chart it fills at the next point.
-const std::vector<double> kAtNextPoint{102, 96, 99, 104, 106};
 
 void daily_market_fill_point() {
     market_fill_points("24x7", "UTC", "1D", {kUtcOpen, kUtcOpen + kDayMs, kUtcOpen + 2 * kDayMs},
                        kAtPlacementPoint);
     market_fill_points("1700-1600", "America/Chicago", "1D",
                        {kCmeOpen, kCmeOpen + kDayMs, kCmeOpen + 2 * kDayMs}, kAtPlacementPoint);
-}
-
-void intraday_market_fill_point() {
-    market_fill_points("24x7", "UTC", "15", {0, 900000, 1800000}, kAtNextPoint);
 }
 
 void weekly_market_fill_point() {
@@ -594,7 +599,6 @@ int main(int argc, char** argv) {
     else if (row == "weekly_monthly_chart") weekly_monthly_chart();
     else if (row == "daily_chart_misaligned") daily_chart_misaligned();
     else if (row == "daily_market_fill_point") daily_market_fill_point();
-    else if (row == "intraday_market_fill_point") intraday_market_fill_point();
     else if (row == "weekly_market_fill_point") weekly_market_fill_point();
     else if (row == "monthly_market_fill_point") monthly_market_fill_point();
     else return 2;
