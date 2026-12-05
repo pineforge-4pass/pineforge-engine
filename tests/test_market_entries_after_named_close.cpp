@@ -287,6 +287,238 @@ int run_measured(MeasuredTurn row) {
     std::cout << (ok ? "PASS " : "FAIL ") << row.name << '\n';
     return ok ? 0 : 1;
 }
+
+enum class ExitPath {
+    both_on_bar_three,
+    limit_then_stop,
+    stop_then_cleanup,
+};
+
+struct PartialExitRow {
+    const char* name;
+    bool held_long;
+    double offset;
+    ExitPath path;
+
+    const char* turn_id() const { return held_long ? "S" : "L"; }
+    double limit_level(double close) const {
+        return close + (held_long ? -offset : offset);
+    }
+    double stop_level(double close) const {
+        return close + (held_long ? offset : -offset);
+    }
+};
+
+class PartialExitBook final : public source::PineStrategyHost {
+public:
+    explicit PartialExitBook(PartialExitRow row) : row(row) {
+        source::PineStrategyConfig config;
+        config.default_qty_type = static_cast<int>(QtyType::FIXED);
+        config.default_qty_value = 1.0;
+        config.pyramiding = 2;
+        config.process_orders_on_close = false;
+        config.calc_on_order_fills = false;
+        config.margin_long = 100;
+        config.margin_short = 100;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        ++callbacks;
+        switch (pine_bar_index()) {
+        case 0:
+            strategy_entry("A", row.held_long);
+            break;
+        case 1:
+            strategy_entry("B", row.held_long);
+            break;
+        case 2:
+            before = native_open_lots(bar.close);
+            strategy_close("A");
+            strategy_entry(row.turn_id(), !row.held_long);
+            strategy_exit("LIM", row.turn_id(), row.limit_level(bar.close), omitted,
+                          omitted, omitted, omitted, 100.0, {}, 0.5);
+            strategy_exit("STP", row.turn_id(), omitted, row.stop_level(bar.close),
+                          omitted, omitted, omitted, 100.0, {}, 0.5);
+            break;
+        case 3:
+            positions[3] = live_position_size();
+            break;
+        case 4:
+            positions[4] = live_position_size();
+            break;
+        case 5:
+            positions[5] = live_position_size();
+            strategy_close_all();
+            break;
+        case 6:
+            positions[6] = live_position_size();
+            break;
+        default:
+            break;
+        }
+    }
+
+    PartialExitRow row;
+    int callbacks = 0;
+    std::vector<NativeOpenLot> before;
+    std::array<double, 7> positions{};
+};
+
+int run_partial_exits(PartialExitRow row) {
+    std::array<Bar, 7> bars{};
+    for (int i = 0; i < 7; ++i)
+        bars[i] = {100, 101, 99, 100, 1000, start + i * quarter_hour};
+    const double close = bars[2].close;
+    const double limit = row.limit_level(close);
+    const double stop = row.stop_level(close);
+    const double upper = close + row.offset;
+    const double lower = close - row.offset;
+    const auto make_bar = [&](int i, double high, double low) {
+        return Bar{close, high, low, close, 1000, start + i * quarter_hour};
+    };
+
+    switch (row.path) {
+    case ExitPath::both_on_bar_three:
+        bars[3] = make_bar(3, upper + 0.10, lower - 0.10);
+        break;
+    case ExitPath::limit_then_stop:
+        if (row.held_long) {
+            bars[3] = make_bar(3, stop - 0.02, limit - 0.10);
+            bars[4] = make_bar(4, stop + 0.10, limit + 0.02);
+        } else {
+            bars[3] = make_bar(3, limit + 0.10, stop + 0.02);
+            bars[4] = make_bar(4, limit - 0.02, stop - 0.10);
+        }
+        break;
+    case ExitPath::stop_then_cleanup:
+        bars[3] = make_bar(3, upper - 0.02, lower + 0.02);
+        if (row.held_long)
+            bars[4] = make_bar(4, stop + 0.10, limit + 0.02);
+        else
+            bars[4] = make_bar(4, limit - 0.02, stop - 0.10);
+        break;
+    }
+    bars[5] = make_bar(5, upper - 0.02, lower + 0.02);
+    bars[6] = make_bar(6, upper - 0.02, lower + 0.02);
+
+    PartialExitBook book(row);
+    book.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
+    const double held_sign = row.held_long ? 1.0 : -1.0;
+    if (!book.last_error().empty() || book.callbacks != 7 || book.before.size() != 2
+        || book.before[0].entry_label != "A"
+        || book.before[0].signed_units != held_sign
+        || book.before[1].entry_label != "B"
+        || book.before[1].signed_units != held_sign) {
+        std::cerr << "NOT COMPARED " << row.name << ": expected A=" << held_sign
+                  << ", B=" << held_sign << "; got " << book.before.size() << " lots";
+        for (const auto& lot : book.before)
+            std::cerr << ' ' << lot.entry_label << '=' << lot.signed_units;
+        std::cerr << ", callbacks " << book.callbacks << ", error '"
+                  << book.last_error() << "'\n";
+        return 2;
+    }
+
+    const std::string where = std::string(row.name) + ": ";
+    bool ok = true;
+    const auto check_trade = [&](const auto& trade, const std::string& label,
+                                 const char* entry, const char* exit, bool is_long,
+                                 int entry_bar, int exit_bar, double qty,
+                                 double exit_price) {
+        bool result = true;
+        result &= check_value(label + "entry ID", trade.entry_id, entry);
+        result &= check_value(label + "exit ID", trade.exit_id, exit);
+        result &= check_value(label + "side", trade.is_long, is_long);
+        result &= check_value(label + "quantity", trade.qty, qty);
+        result &= check_value(label + "entry bar", trade.entry_bar_index, entry_bar);
+        result &= check_value(label + "exit bar", trade.exit_bar_index, exit_bar);
+        result &= check_value(label + "entry price", trade.entry_price,
+                              bars[entry_bar].open);
+        result &= check_value(label + "exit price", trade.exit_price, exit_price);
+        result &= check_value(label + "entry time", trade.entry_time,
+                              bars[entry_bar].timestamp);
+        result &= check_value(label + "exit time", trade.exit_time,
+                              bars[exit_bar].timestamp);
+        return result;
+    };
+
+    int a_seen = 0;
+    int b_seen = 0;
+    int turn_seen = 0;
+    int limit_seen = 0;
+    int stop_seen = 0;
+    int cleanup_seen = 0;
+    double turn_quantity = 0.0;
+    const bool limit_filled = row.path != ExitPath::stop_then_cleanup;
+    const int stop_bar = row.path == ExitPath::both_on_bar_three ? 3 : 4;
+    for (int i = 0; i < book.trade_count(); ++i) {
+        const auto trade = book.get_trade(i);
+        const std::string label = where + "trade " + std::to_string(i) + " ";
+        if (trade.entry_id == "A") {
+            ++a_seen;
+            ok &= check_trade(trade, label, "A", "__close__A", row.held_long,
+                              1, 3, 1.0, bars[3].open);
+        } else if (trade.entry_id == "B") {
+            ++b_seen;
+            ok &= check_trade(trade, label, "B", row.turn_id(), row.held_long,
+                              2, 3, 1.0, bars[3].open);
+        } else if (trade.entry_id == row.turn_id()) {
+            ++turn_seen;
+            turn_quantity += trade.qty;
+            if (trade.exit_id == "LIM") {
+                ++limit_seen;
+                ok &= check_trade(trade, label, row.turn_id(), "LIM",
+                                  !row.held_long, 3, 3, 0.5, limit);
+            } else if (trade.exit_id == "STP") {
+                ++stop_seen;
+                ok &= check_trade(trade, label, row.turn_id(), "STP",
+                                  !row.held_long, 3, stop_bar, 0.5, stop);
+            } else if (trade.exit_id == "__close__") {
+                ++cleanup_seen;
+                ok &= check_trade(trade, label, row.turn_id(), "__close__",
+                                  !row.held_long, 3, 6, 0.5, bars[6].open);
+            } else {
+                ok &= check_value(label + "exit ID", trade.exit_id,
+                                  std::string("LIM or STP"));
+            }
+        } else {
+            ok &= check_value(label + "entry ID", trade.entry_id,
+                              std::string("A, B or ") + row.turn_id());
+        }
+    }
+
+    const double turn_sign = row.held_long ? -1.0 : 1.0;
+    const double expected_after_three =
+        row.path == ExitPath::both_on_bar_three ? 0.0 :
+        row.path == ExitPath::limit_then_stop ? turn_sign * 0.5 : turn_sign;
+    const double expected_after_four =
+        row.path == ExitPath::stop_then_cleanup ? turn_sign * 0.5 : 0.0;
+    const double expected_after_five =
+        row.path == ExitPath::stop_then_cleanup ? turn_sign * 0.5 : 0.0;
+    ok &= check_value(where + "A trades", a_seen, 1);
+    ok &= check_value(where + "B trades", b_seen, 1);
+    ok &= check_value(where + "turn trades", turn_seen, 2);
+    ok &= check_value(where + "turn quantity", turn_quantity, 1.0);
+    ok &= check_value(where + "LIM fills", limit_seen, limit_filled ? 1 : 0);
+    ok &= check_value(where + "STP fills", stop_seen, 1);
+    ok &= check_value(where + "cleanup fills", cleanup_seen, limit_filled ? 0 : 1);
+    ok &= check_value(where + "closed trades", book.closed_trade_count(), 4U);
+    ok &= check_value(where + "position after bar 3", book.positions[3],
+                      expected_after_three);
+    ok &= check_value(where + "position after bar 4", book.positions[4],
+                      expected_after_four);
+    ok &= check_value(where + "position after bar 5", book.positions[5],
+                      expected_after_five);
+    ok &= check_value(where + "position after cleanup", book.positions[6], 0.0);
+    ok &= check_value(where + "final position", book.live_position_size(), 0.0);
+    ok &= check_value(where + "final working requests",
+                      book.native_working_requests().size(), 0U);
+    std::cout << (ok ? "PASS " : "FAIL ") << row.name << '\n';
+    return ok ? 0 : 1;
+}
 } // namespace
 
 int main() {
@@ -321,6 +553,24 @@ int main() {
     };
     for (const auto row : turns) {
         const int result = run_measured(row);
+        if (result > status) status = result;
+    }
+    const PartialExitRow partials[] = {
+        // measured on TradingView with owned scripts (2026-12-05)
+        {"P1 long", true, 0.50, ExitPath::both_on_bar_three},
+        // measured on TradingView with owned scripts (2026-12-05)
+        {"P1 short", false, 0.50, ExitPath::both_on_bar_three},
+        // measured on TradingView with owned scripts (2026-12-05)
+        {"P2 long", true, 0.25, ExitPath::limit_then_stop},
+        // measured on TradingView with owned scripts (2026-12-05)
+        {"P2 short", false, 0.25, ExitPath::limit_then_stop},
+        // measured on TradingView with owned scripts (2026-12-05)
+        {"P3 long", true, 0.75, ExitPath::stop_then_cleanup},
+        // measured on TradingView with owned scripts (2026-12-05)
+        {"P3 short", false, 0.75, ExitPath::stop_then_cleanup},
+    };
+    for (const auto row : partials) {
+        const int result = run_partial_exits(row);
         if (result > status) status = result;
     }
     return status;
