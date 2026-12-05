@@ -681,6 +681,121 @@ void changing_range_warmup() {
     }
 }
 
+void range_gap_rows() {
+    const double x = missing();
+    struct Bar { double source; int length; double range; };
+    const auto fixed = [](std::initializer_list<Bar> bars) {
+        const int length = bars.begin()->length;
+        pf::ta::Range range(length, pf::ta::ExtremeWindow::CallWindow);
+        int i = 0;
+        for (const auto& bar : bars) {
+            require_same("ta.range", "fixed present samples", i++, length,
+                         range.compute(bar.source), bar.range);
+        }
+    };
+    const auto series = [](std::initializer_list<Bar> bars) {
+        pf::source::SeriesRange range;
+        int i = 0;
+        for (const auto& bar : bars) {
+            require_same("ta.range", "current length of present samples", i++, bar.length,
+                         range.compute(bar.source, bar.length), bar.range);
+        }
+    };
+
+    // measured on TradingView with owned scripts (2026-12-03)
+    series({{11, 1, 0}, {3, 2, 8}, {7, 2, 4}, {x, 3, 8},
+            // measured on TradingView with owned scripts (2026-12-04)
+            {6, 3, 4}, {4, 2, 2}});
+    // measured on TradingView with owned scripts (2026-12-03)
+    series({{4, 1, 0}, {14, 2, 10}, {8, 3, 10}, {6, 2, 2}, {9, 2, 3},
+            {x, 4, 8}, {x, 1, 0},
+            // measured on TradingView with owned scripts (2026-12-04)
+            {5, 4, 4}, {7, 3, 4}});
+    // measured on TradingView with owned scripts (2026-12-03)
+    fixed({{9, 3, x}, {3, 3, x}, {7, 3, 6}, {x, 3, 6},
+           // measured on TradingView with owned scripts (2026-12-04)
+           {6, 3, 4}, {5, 3, 2}});
+    // measured on TradingView with owned scripts (2026-12-03)
+    fixed({{4, 4, x}, {1, 4, x}, {8, 4, x}, {7, 4, 7}, {6, 4, 7},
+           {x, 4, 7}, {x, 4, 7},
+           // measured on TradingView with owned scripts (2026-12-04)
+           {5, 4, 3}, {4, 4, 3}});
+    // measured on TradingView with owned scripts (2026-12-03)
+    const std::initializer_list<Bar> warmup =
+        {{9, 5, x}, {8, 5, x}, {7, 5, x}, {x, 5, x}, {2, 5, x}, {1, 5, 8}};
+    fixed(warmup);
+    series(warmup);
+    // measured on TradingView with owned scripts (2026-12-03)
+    series({{9, 1, 0}, {8, 3, x}, {7, 2, 1}, {x, 4, x}, {2, 5, x}, {1, 5, 8},
+            {x, 6, x}, {x, 3, 6}});
+    // measured on TradingView with owned scripts (2026-12-03)
+    fixed({{9, 5, x}, {8, 5, x}, {x, 5, x}, {7, 5, x}, {2, 5, x},
+           // measured on TradingView with owned scripts (2026-12-04)
+           {1, 5, 8}});
+}
+
+struct ExtremeBar { double source; int length; double high, offset; };
+
+template <class Sample>
+void check_extreme_bars(std::initializer_list<ExtremeBar> bars, Sample sample) {
+    int i = 0;
+    for (const auto& b : bars) {
+        pf::ta::BarContextScope chart(40 + i, 40);
+        const auto answers = sample(b);
+        require_same("ta.highest", "present values", i, b.length, answers.high, b.high);
+        require_same("ta.lowest", "present values", i, b.length, answers.low, -b.high);
+        require_same("ta.highestbars", "newest winning bar", i, b.length, answers.hb, b.offset);
+        require_same("ta.lowestbars", "newest winning bar", i, b.length, answers.lb, b.offset);
+        ++i;
+    }
+}
+
+void extreme_gap_rows() {
+    struct Answers { double high, low, hb, lb; };
+    const auto fixed = [](std::initializer_list<ExtremeBar> bars) {
+        const int n = bars.begin()->length;
+        const auto policy = pf::ta::ExtremeWindow::CallWindow;
+        pf::ta::Highest high(n, policy);
+        pf::ta::Lowest low(n, policy);
+        pf::ta::HighestBars hb(n, policy);
+        pf::ta::LowestBars lb(n, policy);
+        check_extreme_bars(bars, [&](const ExtremeBar& b) {
+            return Answers{high.compute(b.source), low.compute(-b.source),
+                           hb.compute(b.source), lb.compute(-b.source)};
+        });
+    };
+    const auto series = [](std::initializer_list<ExtremeBar> bars) {
+        pf::source::SeriesHighest high;
+        pf::source::SeriesLowest low;
+        pf::source::SeriesHighestBars hb;
+        pf::source::SeriesLowestBars lb;
+        check_extreme_bars(bars, [&](const ExtremeBar& b) {
+            return Answers{high.compute(b.source, b.length), low.compute(-b.source, b.length),
+                           hb.compute(b.source, b.length), lb.compute(-b.source, b.length)};
+        });
+    };
+    const double x = missing();
+    // measured on TradingView with owned scripts (2026-12-04)
+    fixed({{9, 3, x, x}, {3, 3, x, x}, {5, 3, 9, -2}, {x, 3, 9, -3},
+           {4, 3, 5, -2}, {4, 3, 5, -3}, {2, 3, 4, -1}});
+    // measured on TradingView with owned scripts (2026-12-04)
+    series({{12, 1, 12, -0.0}, {4, 2, 12, -1}, {7, 1, 7, -0.0}, {x, 3, 12, -3},
+            {7, 2, 7, -0.0}, {5, 3, 7, -1}, {3, 4, 7, -2}});
+    // measured on TradingView with owned scripts (2026-12-04)
+    fixed({{7, 4, x, x}, {10, 4, x, x}, {5, 4, x, x}, {6, 4, 10, -2}, {4, 4, 10, -3},
+           {x, 4, 10, -4}, {x, 4, 10, -5}, {3, 4, 6, -4}, {2, 4, 6, -5}});
+    // measured on TradingView with owned scripts (2026-12-04)
+    const std::initializer_list<ExtremeBar> early = {
+        {12, 4, x, x}, {x, 4, x, x}, {5, 4, x, x}, {7, 4, 12, -3}, {3, 4, 12, -4}, {2, 4, 7, -2}};
+    fixed(early);
+    series(early);
+    // measured on TradingView with owned scripts (2026-12-04)
+    const std::initializer_list<ExtremeBar> boundary = {
+        {12, 4, x, x}, {3, 4, x, x}, {5, 4, x, x}, {x, 4, 12, -3}, {4, 4, 12, -4}, {1, 4, 5, -3}};
+    fixed(boundary);
+    series(boundary);
+}
+
 // Pins equality with the kernel on complete sources, including warm-up.
 void range_complete_sources() {
     for (int length = 1; length <= 11; ++length) {
@@ -798,6 +913,8 @@ int main() {
     !defined(PINEFORGE_HAS_PINE_SERIES_CORRELATION) || !defined(PINEFORGE_HAS_PINE_SERIES_MATHSUM)
 #error "pine_ta_series_stats.hpp must define one feature macro per class"
 #endif
+    range_gap_rows();
+    extreme_gap_rows();
     check_range_warmup();
     changing_range_warmup();
     range_complete_sources();
