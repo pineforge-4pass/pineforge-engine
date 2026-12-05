@@ -99,6 +99,9 @@ struct PineRuntimeSecurityCursor {
     bool selected_request_available = false;
     PineRequestDelivery last_request_delivery{};
     PineRequestDelivery selected_request_delivery{};
+    // First admissible input when the chart starts inside a requested bucket.
+    std::optional<int64_t> first_whole_open;
+    std::optional<std::pair<int64_t, int64_t>> final_chart_slot;
     using Delivery = std::function<void(const Bar&, bool)>;
     void feed(const RuntimeContextEvent&, const Delivery&, const std::function<void()>& begin_chart);
     // Generated owners fold this for each LIVE instance, beside its selected
@@ -225,6 +228,10 @@ struct PineSecurityEvalState {
     // Native fixed-period publication clears once per observable chart,
     // independently of how many finer evaluator inputs that chart contains.
     std::optional<std::int64_t> native_gap_chart_open;
+    // Earliest input after a partial first requested bucket.
+    std::optional<int64_t> first_whole_open;
+    // Last eligible chart slot of one dated session, shared by its children.
+    std::optional<std::pair<int64_t, int64_t>> final_chart_slot;
     // Plain ``request.security`` (not ``_lower_tf``) with a requested TF
     // STRICTLY FINER than script_tf (e.g. so2TF="5" read from a 15m
     // chart) under ``lookahead=barmerge.lookahead_ON``: the security's
@@ -1377,7 +1384,8 @@ private:
     bool pine_native_fixed_security_clock(const SecurityEvalState&) const;
     void pine_begin_native_fixed_chart(SecurityEvalState&, std::int64_t chart_open);
     void pine_drain_native_fixed_security(SecurityEvalState&, std::int64_t horizon_ms,
-        std::int64_t input_ms = 0, std::int64_t next_input_ms = 0);
+        std::int64_t input_ms = 0, std::int64_t next_input_ms = 0,
+        std::optional<bool> close_early = std::nullopt);
     void scheduler_finish_native_fixed_security(const Bar& chart_bar);
     // The site's Pine semantics; a sec_id registered outside this host's
     // register_security_eval (none today) reads as a plain site.
@@ -1395,13 +1403,18 @@ private:
     // `input_ts` belongs to an HTF bucket that opened before the cut --
     // security_range_start_ms_ under the flag, else the run's first chart
     // bar for a coarser-than-chart / chart-timeframe evaluator
-    // (security_first_chart_bar_ms_, split-feed runs with the auxiliary feed
-    // proving prior trading, or single-feed historical intraday forex/cfd D
-    // requests keyed to their session's actual open; false for lower TFs). The
+    // (security_first_chart_bar_ms_, with earlier prints when available).
+    // At a later day's opening the dated calendar decides whether an earlier day traded.
+    // Without those dates the opening is kept. The
     // progressive feed and the historical lookahead projection builder must
     // agree on this predicate so projected child indexes line up with the
     // per-state feed cursor.
     bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts) const;
+    std::optional<int64_t> first_whole_security_open(const std::string& tf, int64_t first) const;
+    void set_security_chart_start(std::optional<int64_t> first);
+    std::optional<bool> security_chart_slot_completion(const TimeframeAggregator& aggregator,
+        const std::string& tf, int chart_seconds, int64_t chart_ms, bool chart_complete,
+        std::optional<std::pair<int64_t, int64_t>>& final_slot) const;
     bool security_ema_na_warmup(const SecurityEvalState& state) const;  // seeding of a requested ta.ema
     // The kernel's own step asks this for each completed bar of a site it
     // steps itself (a kernel-routed same-symbol site). The answer is the rule
@@ -1689,10 +1702,9 @@ protected:
     // their first bucket). Whether the bucket was in progress is read from
     // the auxiliary 1m feed (did it trade between the bucket's nominal open
     // and the first chart bar? the NSE week whose Monday was a holiday opens
-    // on Tuesday and is kept). Historical intraday single-feed forex/cfd D
-    // requests also omit their partial first session, using its actual trading
-    // open rather than its label. Other single-feed series keep their feed-start
-    // behavior; native feeds retain their own rules. Lower-TF evaluators are
+    // on Tuesday and is kept). Without earlier inputs, a mid-session start is partial.
+    // A day's opening is kept unless the dated calendar shows prior trading in the bucket.
+    // Lower-TF evaluators are
     // untouched (their slices begin at the first chart bar anyway). The flag
     // above keeps its explicit epoch; security_ema_na_warmup follows this cut.
     int64_t security_first_chart_bar_ms_ = 0;
@@ -1721,6 +1733,9 @@ protected:
     // requested-context TA cadence. True only inside
     // publish_security_eval_state_at_calling_boundary's own scope.
     bool security_history_publication_replay_ = false;
+    // True until the first chart bar sets security_first_chart_bar_ms_. Kept with the bools above
+    // so the host layout does not grow.
+    bool security_needs_chart_start_ = false;
 
     // Read-only test projection cache; no future execution can observe it.
     mutable std::vector<FixtureIntentRow> source_pending_view_cache_;

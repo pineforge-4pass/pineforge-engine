@@ -50134,89 +50134,6 @@
   },
   {
    "file": "src/str_utils.cpp",
-   "symbol": "pattern_text",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 2
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "fmt",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "integer",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "fraction",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "result . append ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "append",
-   "spelling": "result + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
    "symbol": "number_style_text",
    "scope": [
     "namespace pineforge #1",
@@ -50343,6 +50260,113 @@
   },
   {
    "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "result = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "pattern_text",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 2
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "fmt",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "integer",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "fraction",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "append",
+   "spelling": "result + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
    "symbol": "fmt",
    "scope": [
     "namespace pineforge #1",
@@ -50378,30 +50402,6 @@
    ],
    "cls": "assign",
    "spelling": "fraction = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "result = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "result . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -52021,6 +52021,19 @@
   },
   {
    "file": "src/timeframe.cpp",
+   "symbol": "completion_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #4",
+    "class DatedDayReader final : public FeedReader < int64_t > #1",
+    "public : DatedDayReader ( std :: shared_ptr < const FeedReader < int64_t > > dates , NativeDayPartition && prior ) : dates_ ( std :: move ( dates ) ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
    "symbol": "native_late_day_opens",
    "scope": [
     "namespace pineforge #1"
@@ -52050,6 +52063,98 @@
    ],
    "cls": "grow",
    "spelling": "late . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "tz",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_dated_session_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t cache_bytes , const std :: string & directory ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "tz = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_dated_session_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t cache_bytes , const std :: string & directory ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "stamps . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_dated_session_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t cache_bytes , const std :: string & directory ) #1",
+    "for ( const auto & day : days ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "stamps . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "dates",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_dated_session_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t cache_bytes , const std :: string & directory ) #1",
+    "for ( const auto & day : days ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "dates . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "weeks",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_dated_session_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t cache_bytes , const std :: string & directory ) #1",
+    "for ( const auto & day : days ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "weeks . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "months",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_dated_session_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t cache_bytes , const std :: string & directory ) #1",
+    "for ( const auto & day : days ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "months . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "late_opens",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_dated_session_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t cache_bytes , const std :: string & directory ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "late_opens = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "make_shared",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_dated_session_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t cache_bytes , const std :: string & directory ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
    "ordinal": 1
   },
   {

@@ -92,6 +92,15 @@ void source::PineRuntimeSecurityCursor::hash_request_state(BrokerStateHashSink& 
     }
     // Folded only when set: an unmarked cursor keeps the digest it had.
     if (series_selected_timeframe) f.s("series-selected-timeframe/v1");
+    if (first_whole_open && !series_selected_timeframe) {
+        f.s("first-whole-request/v1");
+        f.i(*first_whole_open);
+    }
+    if (final_chart_slot) {
+        f.s("calendar-last-slot/v1");
+        f.i(final_chart_slot->first);
+        f.i(final_chart_slot->second);
+    }
     hash_request_delivery(f, last_request_delivery, "runtime-last-request/v1");
     hash_request_delivery(f, selected_request_delivery, "runtime-selected-request/v1");
     // request_owner_ and request_run_ only reject foreign/stale bindings.
@@ -1362,6 +1371,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     // request.security keeps the hash it had.
     if (!pine_security_states_.empty()) {
         f.s(kSourceSecurityDomain);
+        if (security_needs_chart_start_) f.s("await-first-chart-bar/v1");
         f.u(pine_security_states_.size());
         for (const auto& [sec_id, pine] : pine_security_states_) {
             f.i(sec_id);
@@ -1372,6 +1382,15 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             }
             if (pine.separate_chart_publication) f.s("security-chart-publication/v1");
             if (pine.series_selected_timeframe) f.s("series-selected-timeframe/v1");
+            if (pine.first_whole_open) {
+                f.s("first-whole-request/v1");
+                f.i(*pine.first_whole_open);
+            }
+            if (pine.final_chart_slot) {
+                f.s("calendar-last-slot/v1");
+                f.i(pine.final_chart_slot->first);
+                f.i(pine.final_chart_slot->second);
+            }
             if (pine.native_gap_chart_open) {
                 f.s("native-gap-chart/v1");
                 f.b(pine.native_gap_chart_open.has_value());
