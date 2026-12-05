@@ -436,6 +436,8 @@ struct PlacementSnapshot {
     bool pooc_global_full_exit_tracks_bound_adds = false;
     bool pooc_global_full_exit_bound_add = false;
     PineCancellationReceipt cancellation{};
+    // A changed stop still takes its activation from the original placement.
+    double stop_before_reentry = std::numeric_limits<double>::quiet_NaN();
 };
 
 class PlacementTable;

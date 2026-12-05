@@ -49,6 +49,7 @@ struct StopReentry {
 struct CommandScratchRun {
     ExitCommentBook exit_comments;
     StopReentry stop_reentry;
+    double issuing_activation_stop = std::numeric_limits<double>::quiet_NaN();
 };
 
 } // namespace pineforge::source::detail

@@ -266,6 +266,9 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
         f.b(value.history_cancel_close); f.b(value.history_whole_lot_close);
     }
     f.d(value.exit_levels.limit); f.d(value.exit_levels.stop);
+    if (std::isfinite(value.stop_before_reentry)) {
+        f.s("stop-before-reentry"); f.d(value.stop_before_reentry);
+    }
     f.d(value.exit_levels.trail_points); f.d(value.exit_levels.trail_offset);
     f.d(value.exit_levels.trail_price); f.d(value.exit_levels.profit_ticks);
     f.d(value.exit_levels.loss_ticks);

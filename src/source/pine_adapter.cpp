@@ -1722,10 +1722,11 @@ void PineExecutionAdapter::initialize_l4c_policy(PlacementSnapshot& snapshot,
     request.from_entry = snapshot.from_entry;
     request.oca_name = snapshot.oca_name;
     request.quantity = activation_quantity;
-    // A stop armed for a particular waypoint has its eligibility in the
-    // trigger already. The placement quote must not hold it a second time.
-    const double activation_stop = snapshot.family == PineOrderFamily::ExitStop
-        && finite_positive(snapshot.forced_waypoint_print) ? kNaN : snapshot.exit_levels.stop;
+    // Changing the price of an exit must not change its entry-bar activation.
+    double activation_stop = snapshot.stop_before_reentry;
+    if (!std::isfinite(activation_stop))
+        activation_stop = snapshot.family == PineOrderFamily::ExitStop
+            && finite_positive(snapshot.forced_waypoint_print) ? kNaN : snapshot.exit_levels.stop;
     snapshot.exit_activation = compat::pine::select_exit_activation(
         request, activation_stop, snapshot.exit_levels.limit, context);
     if (snapshot.exit_activation.evidence()) {
@@ -13701,11 +13702,13 @@ void PineExecutionAdapter::exit_with_leg_comments(
         const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
     // Only these fill callbacks reuse the previous close's protective level.
     // An ordinary close supplies its own stop, even on the cycle bar.
+    double stop_before_reentry = kNaN;
     if (coof_recalc_active_ && std::isfinite(stop_price) && trade_scratch_run_) {
         const auto& cycle = trade_scratch_run_->stop_reentry;
         if (cycle.stop_fill && cycle.bar == coof_context_.script_bar_open_ms
             && cycle.exit_id == exit_id && cycle.from_entry == from_entry
             && (last_applied_ordinal_ == cycle.stop_fill || last_applied_ordinal_ == cycle.reentry_fill)) {
+            if (!same_double_bits(stop_price, cycle.level)) stop_before_reentry = stop_price;
             stop_price = cycle.level;
         }
     }
@@ -13714,6 +13717,7 @@ void PineExecutionAdapter::exit_with_leg_comments(
         exit_comments = std::make_shared<const PineExitComments>(
             PineExitComments{comment, comment_profit, comment_loss, comment_trailing});
     ExitCommentCall call(trade_scratch_run_, std::move(exit_comments));
+    if (std::isfinite(stop_before_reentry)) trade_scratch_run_->issuing_activation_stop = stop_before_reentry;
     exit_with_reservation_sequence(
         exit_id, from_entry, limit_price, stop_price, trail_points, trail_offset,
         trail_price, qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks, 0);
@@ -13835,6 +13839,9 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         bool prearm_rearm, std::uint64_t placement_evaluation) {
     // A whole-bracket rearm may have started from either leg's effective text.
     const auto exit_comments = issuing_comments(trade_scratch_run_);
+    // Consume this call's operand before any nested order can be issued.
+    double stop_before_reentry = trade_scratch_run_
+        ? std::exchange(trade_scratch_run_->issuing_activation_stop, kNaN) : kNaN;
     const auto& comment = exit_comments ? exit_comments->common : prior_comment;
     const double requested_qty_percent = qty_percent;
     const double requested_qty = qty;
@@ -14261,17 +14268,20 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 ? nearer_exit_level(tick_limit, limit_price, long_side, false)
                 : tick_limit;
         }
-        if (!materializing_relative_ && finite_positive(loss_ticks)
-            && (nearer_open_position || !finite_positive(stop_price))) {
+        const auto resolve_loss = [&](double price) {
+            if (materializing_relative_ || !finite_positive(loss_ticks)
+                || (!nearer_open_position && finite_positive(price))) return price;
             const double tick_stop = entry_price - (long_side ? 1.0 : -1.0) * loss_ticks * tick;
             if (!std::isfinite(tick_stop)) {
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             }
-            stop_price = finite_positive(stop_price)
-                ? nearer_exit_level(tick_stop, stop_price, long_side, true)
+            return finite_positive(price)
+                ? nearer_exit_level(tick_stop, price, long_side, true)
                 : tick_stop;
-        }
+        };
+        stop_price = resolve_loss(stop_price);
+        if (std::isfinite(stop_before_reentry)) stop_before_reentry = resolve_loss(stop_before_reentry);
         if (std::isfinite(source_trail_points)) {
             const double trail_ticks = source_trail_points_ticks(
                 source_trail_points, tick, value_field::exit_trail_points);
@@ -14286,6 +14296,8 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     }
     limit_price = source_level_on_price_grid(limit_price, tick);
     stop_price = source_level_on_price_grid(stop_price, tick);
+    if (std::isfinite(stop_before_reentry))
+        stop_before_reentry = source_level_on_price_grid(stop_before_reentry, tick);
     // A source trail offset is a tick count, which is the kernel's own
     // native_order::TrailTicks spelling: acceptance resolves it against the
     // run's price tick — the same syminfo mintick this adapter projects into
@@ -14428,6 +14440,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             shadow.exit_levels = {limit_price, stop_price, source_trail_points,
                                   source_trail_offset, source_trail_price,
                                   profit_ticks, loss_ticks};
+            shadow.stop_before_reentry = stop_before_reentry;
             shadow.sizing = sizing_snapshot();
             pending_write(source_shadow_pending_).push_back({std::move(shadow), exit_id});
             return;
@@ -15347,6 +15360,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 snapshot.placement_sub_open_ms = source_point->decision.sub_bar_open_ms;
             }
             snapshot.forced_waypoint_print = stop_print;
+            snapshot.stop_before_reentry = stop_before_reentry;
             initialize_l4c_policy(snapshot, {});
             if (finite_positive(coof_limit_waypoint_price))
                 snapshot.forced_execution_price = coof_limit_waypoint_price;
@@ -16240,6 +16254,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         snapshot.exit_levels = {limit_price, stop_price, source_trail_points,
                                 source_trail_offset, source_trail_price,
                                 profit_ticks, loss_ticks};
+        snapshot.stop_before_reentry = stop_before_reentry;
         snapshot.sizing = sizing_snapshot();
         pending_write(source_shadow_pending_).push_back({std::move(snapshot), exit_id});
     }
