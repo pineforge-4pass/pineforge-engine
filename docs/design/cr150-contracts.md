@@ -224,10 +224,10 @@ references; L15a must maintain these anchors and mechanically pin every current
 | Reader to route through the view/source | Source anchors in this tree | DESIGN lines |
 |---|---|---|
 | Kernel instrument-feed pump: current bar, close, next open, count | `NativeExecutionConsumer::pump_instrument_subscription` `src/native_execution_consumer.hpp:1405` | 357-358 |
-| Host feed lookup/delivery and column reads | `installed_symbol_feed` `src/source/pine_security_eval.cpp:1855-1864`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:2066-2077`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:2096-2104` | 359-360 |
+| Host feed lookup/delivery and column reads | `installed_symbol_feed` `src/source/pine_security_eval.cpp:1855-1864`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:2094-2105`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:2096-2104` | 359-360 |
 | Feed validation: bar values/order, close length/bounds, column length; configure and consumer entry points | `feed.bars` `src/native_run_spec.cpp:235-266`; `instrument_feed_shapes` `src/native_run_spec.cpp:756`; `validate_native_instrument_feeds` `src/native_run_spec.cpp:1032-1035`; `validate_native_timeframe_subscriptions` `src/native_execution_consumer.cpp:10620`; `validate_native_timeframe_subscriptions` `src/native_execution_consumer.cpp:10645` | 361-363 |
-| Adapter projection validation: use the context normalizer; host stages after lending and before projection, using a context built from its store | `normalize_projected_spec` `src/source/pine_adapter.cpp:3848` | 361-363; V1/V2 change 5 |
-| Instrument-feed digest and cached/uncached continuation folds | `digest_instrument_feed_views` `src/native_run_spec.cpp:1171-1214`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:343`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:3156`; `native_run_spec_digest` `src/native_execution_consumer.cpp:15481` | 364-365 |
+| Adapter projection validation: use the context normalizer; host stages after lending and before projection, using a context built from its store | `normalize_projected_spec` `src/source/pine_adapter.cpp:3992` | 361-363; V1/V2 change 5 |
+| Instrument-feed digest and cached/uncached continuation folds | `digest_instrument_feed_views` `src/native_run_spec.cpp:1171-1214`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:343`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:3156`; `native_run_spec_digest` `src/native_execution_consumer.cpp:15531` | 364-365 |
 | Staged feed counts in host state and its hash | `installed_symbol_feed` `src/source/pine_strategy_host.cpp:548-558`; `staged_.instrument_feeds` `src/source/pine_state_hash.cpp:478` | 366-367 |
 | Refresh of symbol-data digest and host hash fold | `refresh_symbol_data_digest` `src/source/pine_security_eval.cpp:2421-2434`; `symbol_data_digest_` `src/source/pine_state_hash.cpp:1561-1567` | 367-368 |
 | Restore/store upkeep and column-setter length check | `held.bars` `src/source/pine_security_eval.cpp:1888-1898`; `data.bars` `src/source/pine_security_eval.cpp:2240-2246` | 369-370 |
@@ -325,7 +325,7 @@ fold before adding its edited open rows (`net_profit`
 `src/source/pine_strategy_host.cpp:3288-3289`).
 
 Selected carry-in validation includes the minimum entry time folded at seal
-(`first_entry_time` `src/native_execution_consumer.cpp:14076`), so a
+(`first_entry_time` `src/native_execution_consumer.cpp:14126`), so a
 window starting after a sealed entry refuses with the existing typed
 `engine_invariant`. Validation never indexes a retired row. `write_report_sink_trades`
 (`src/engine_report.cpp:1716`) resumes at the global T cursor: sealed rows
