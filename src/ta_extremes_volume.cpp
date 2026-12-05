@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pineforge {
@@ -52,8 +53,8 @@ void uninstall_runtime_ambient(RuntimeAmbient& block, RuntimeAmbient* covered) n
 
 namespace ta {
 
-
 // --- Bar-addressed extremum ring (Highest / Lowest / HighestBars / LowestBars) ---
+// The historical ring description below applies to BarRing.
 //
 // TradingView's rule (see <pineforge/ta.hpp> bar_context()): a window call site
 // owns K = length + 1 slots addressed by bar_index % K; a call on bar b writes
@@ -91,6 +92,8 @@ BarContextScope::BarContextScope(long long bar_index, long long origin)
     : previous_(bar_context()) {
     BarContext& ctx = bar_context();
     ctx.installed = true;
+    // Sparse call windows use this chart index for offsets to the newest
+    // equal extreme, and this origin for warmup even when calls skip bars.
     ctx.bar_index = bar_index;
     ctx.origin = origin;
 }
@@ -241,25 +244,38 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
 
 // --- Highest ---
 
-Highest::Highest(int length) : ring_(length) {}
+Highest::Highest(int length, ExtremeWindow window) : core_(length, window) {}
 
 double Highest::compute(double src) {
+    // CallWindow ranks only present samples, so an na input leaves the
+    // preceding high in the window. After chart warmup one present value
+    // suffices even when fewer than length calls have supplied values.
+    // With no present values there is still no high.
+    if (auto* calls = core_.calls()) return calls->compute(src);
+    auto& ring_ = core_.bars();
     return ring_.update(src, /*advance=*/true, /*want_max=*/true).value;
 }
 
 double Highest::recompute(double src) {
+    if (auto* calls = core_.calls()) return calls->recompute(src);
+    auto& ring_ = core_.bars();
     return ring_.update(src, /*advance=*/false, /*want_max=*/true).value;
 }
 
 // --- Lowest ---
+// CallWindow skips missing inputs; BarRing retains the positional write.
 
-Lowest::Lowest(int length) : ring_(length) {}
+Lowest::Lowest(int length, ExtremeWindow window) : core_(length, window) {}
 
 double Lowest::compute(double src) {
+    if (auto* calls = core_.calls()) return calls->compute(src);
+    auto& ring_ = core_.bars();
     return ring_.update(src, /*advance=*/true, /*want_max=*/false).value;
 }
 
 double Lowest::recompute(double src) {
+    if (auto* calls = core_.calls()) return calls->recompute(src);
+    auto& ring_ = core_.bars();
     return ring_.update(src, /*advance=*/false, /*want_max=*/false).value;
 }
 
@@ -478,22 +494,28 @@ double Median::compute(double src) {
 }
 
 // --- HighestBars ---
+// BarRing:
 // Same ring as Highest; the result is the slot distance k of the extremum
 // (0 = the current bar, negative offsets as TV reports them). An na input is
 // written (it poisons the ring) and answers na on that bar; afterwards the
 // offset is the bars-since of the extremum among the non-poisoned members --
 // 0 on the restart bar, the rescan's k (a never-written 0 slot included)
 // once the cache has aged.
+// CallWindow returns the offset to the winning call's actual chart bar.
 
-HighestBars::HighestBars(int length) : ring_(length) {}
+HighestBars::HighestBars(int length, ExtremeWindow window) : core_(length, window) {}
 
 double HighestBars::compute(double src) {
+    if (auto* calls = core_.calls()) return calls->compute(src);
+    auto& ring_ = core_.bars();
     const ExtremeRing::Result r = ring_.update(src, /*advance=*/true, /*want_max=*/true);
     if (is_na(src) || is_na(r.value)) return na<double>();
     return -static_cast<double>(r.bars_back);
 }
 
 double HighestBars::recompute(double src) {
+    if (auto* calls = core_.calls()) return calls->recompute(src);
+    auto& ring_ = core_.bars();
     const ExtremeRing::Result r = ring_.update(src, /*advance=*/false, /*want_max=*/true);
     if (is_na(src) || is_na(r.value)) return na<double>();
     return -static_cast<double>(r.bars_back);
@@ -501,15 +523,19 @@ double HighestBars::recompute(double src) {
 
 // --- LowestBars ---
 
-LowestBars::LowestBars(int length) : ring_(length) {}
+LowestBars::LowestBars(int length, ExtremeWindow window) : core_(length, window) {}
 
 double LowestBars::compute(double src) {
+    if (auto* calls = core_.calls()) return calls->compute(src);
+    auto& ring_ = core_.bars();
     const ExtremeRing::Result r = ring_.update(src, /*advance=*/true, /*want_max=*/false);
     if (is_na(src) || is_na(r.value)) return na<double>();
     return -static_cast<double>(r.bars_back);
 }
 
 double LowestBars::recompute(double src) {
+    if (auto* calls = core_.calls()) return calls->recompute(src);
+    auto& ring_ = core_.bars();
     const ExtremeRing::Result r = ring_.update(src, /*advance=*/false, /*want_max=*/false);
     if (is_na(src) || is_na(r.value)) return na<double>();
     return -static_cast<double>(r.bars_back);
@@ -865,9 +891,18 @@ double Mode::compute(double src) {
 }
 
 // --- Range ---
+double Range::Calls::sample(double src, bool advance) {
+    const double h = highest_.sample(src, length_, length_, advance, true).value;
+    const double l = lowest_.sample(src, length_, length_, advance, false).value;
+    if (is_na(h) || is_na(l)) return na<double>();
+    return h - l;
+}
+
 double Range::compute(double src) {
-    double h = highest_.compute(src);
-    double l = lowest_.compute(src);
+    if (auto* calls = state_.calls()) return calls->sample(src, true);
+    auto& bars = state_.bars();
+    const double h = bars.highest.compute(src);
+    const double l = bars.lowest.compute(src);
     if (is_na(h) || is_na(l)) return na<double>();
     return h - l;
 }
@@ -1065,8 +1100,10 @@ double Mode::recompute(double src) {
 
 // --- Range ---
 double Range::recompute(double src) {
-    double h = highest_.recompute(src);
-    double l = lowest_.recompute(src);
+    if (auto* calls = state_.calls()) return calls->sample(src, false);
+    auto& bars = state_.bars();
+    const double h = bars.highest.recompute(src);
+    const double l = bars.lowest.recompute(src);
     if (is_na(h) || is_na(l)) return na<double>();
     return h - l;
 }
@@ -1075,6 +1112,223 @@ double Range::recompute(double src) {
 } // namespace pineforge
 
 namespace pineforge::detail {
+
+ExtremeCallWindow::ExtremeCallWindow(std::size_t keep, WindowCacheCapacity cache)
+    : keep_(keep), values_(cache), bars_(cache) {}
+
+std::size_t ExtremeCallWindow::slot(long long position) const {
+    const auto size = static_cast<long long>(values_.size());
+    long long offset = position % size;
+    if (offset < 0) offset += size;
+    return static_cast<std::size_t>(offset);
+}
+
+void ExtremeCallWindow::store(long long position, double value, long long bar) {
+    const auto size = values_.size();
+    if (static_cast<std::uint64_t>(position) >= size && (!keep_ || size <= keep_)) {
+        auto grown = size ? 2 * size : decltype(values_)::kChunk;
+        if (keep_ && grown > keep_) grown = keep_ + 1;
+        decltype(values_) values(grown, 0.0, values_.cache_capacity());
+        decltype(bars_) bars(grown, 0, bars_.cache_capacity());
+        for (std::size_t i = 0; i < size; ++i) {
+            values.write(i, values_.read(i));
+            bars.write(i, bars_.read(i));
+        }
+        values_ = std::move(values);
+        bars_ = std::move(bars);
+    }
+    const auto i = slot(position);
+    values_.write(i, value);
+    bars_.write(i, bar);
+}
+
+ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length, long long minimum,
+                                                    bool advance, bool want_max) {
+    const Result missing{na<double>(), 0};
+    if (length <= 0 || (keep_ && static_cast<std::uint64_t>(length) > keep_)) return missing;
+    const ta::BarContext& ctx = ta::bar_context();
+    const long long bar = ctx.installed ? ctx.bar_index : current_bar_ + (advance || !has_bar_);
+    const long long origin = ctx.installed ? ctx.origin : 0;
+    if (!has_bar_ || bar != current_bar_) {
+        before_ = state_;
+        current_bar_ = bar;
+        has_bar_ = true;
+    } else {
+        state_ = before_;
+    }
+
+    // ExtremeRing::update's rules on another clock: `call`, the number of
+    // present executions this site made before this one, addresses the slot
+    // and ages the cache where the ring uses the chart bar. An na execution
+    // does not advance this clock or rewrite a slot.
+    const long long call = state_.count;
+    if (!is_na(src)) {
+        store(call, src, bar);
+        ++state_.count;
+    }
+
+    const auto rescan = [&]() {
+        // Oldest execution first with an inclusive comparison: the newest
+        // equal value takes the place. The rescan runs once the cached
+        // present execution is `length` executions old, so every slot it reads
+        // was written by this site.
+        double best = na<double>();
+        long long best_at = call;
+        for (long long i = call - length + 1; i <= call; ++i) {
+            const double v = values_.read(slot(i));
+            if (is_na(best) || (want_max ? v >= best : v <= best)) {
+                best = v;
+                best_at = i;
+            }
+        }
+        state_.value = best;
+        state_.value_at = best_at;
+        state_.bar = bars_.read(slot(best_at));
+    };
+    if (!is_na(src) && state_.value_at < 0) {
+        // The first present execution caches its input.
+        state_.value = src;
+        state_.value_at = call;
+        state_.bar = bar;
+    } else if (!is_na(src)
+               && (is_na(state_.value)
+                   || (want_max ? src >= state_.value : src <= state_.value))) {
+        // A better or equal present input takes the cache; equal values go to
+        // the newest holder.
+        state_.value = src;
+        state_.value_at = call;
+        state_.bar = bar;
+    } else if (!is_na(src) && call - state_.value_at >= length) {
+        // The cached extreme has aged out by present executions, not by chart
+        // bars. An na call writes no slot, so the window stays the last
+        // `length` present executions [call - length, call - 1]; every present
+        // call leaves call - value_at < length, so the cache is still valid.
+        rescan();
+    }
+    // Warmup follows the chart, as in the ring. `minimum` counts present
+    // executions. With no present value, the result remains na after chart
+    // warmup as well.
+    if (bar - origin < length - 1 || state_.count < minimum || state_.value_at < 0)
+        return missing;
+    return {state_.value, bar - state_.bar};
+}
+
+WindowCacheStats ExtremeCallWindow::cache_stats() const {
+    auto total = values_.cache_stats();
+    const auto bars = bars_.cache_stats();
+    total.hits += bars.hits;
+    total.misses += bars.misses;
+    total.evictions += bars.evictions;
+    total.bypass_reads += bars.bypass_reads;
+    total.backing_reads += bars.backing_reads;
+    total.backing_read_bytes += bars.backing_read_bytes;
+    total.backing_read_attempts += bars.backing_read_attempts;
+    total.backing_writes += bars.backing_writes;
+    total.backing_write_bytes += bars.backing_write_bytes;
+    total.backing_write_attempts += bars.backing_write_attempts;
+    total.resident_payload_bytes += bars.resident_payload_bytes;
+    total.resident_metadata_bytes += bars.resident_metadata_bytes;
+    total.workspace_bytes += bars.workspace_bytes;
+    return total;
+}
+
+SeriesCallWindow::SeriesCallWindow(std::size_t keep, WindowCacheCapacity cache)
+    : keep_(keep), values_(cache), bars_(cache) {}
+
+std::size_t SeriesCallWindow::slot(long long position) const {
+    const auto size = static_cast<long long>(values_.size());
+    long long offset = position % size;
+    if (offset < 0) offset += size;
+    return static_cast<std::size_t>(offset);
+}
+
+void SeriesCallWindow::store(long long position, double value, long long bar) {
+    const auto size = values_.size();
+    if (static_cast<std::uint64_t>(position) >= size && (!keep_ || size <= keep_)) {
+        auto grown = size ? 2 * size : decltype(values_)::kChunk;
+        if (keep_ && grown > keep_) grown = keep_ + 1;
+        decltype(values_) values(grown, 0.0, values_.cache_capacity());
+        decltype(bars_) bars(grown, 0, bars_.cache_capacity());
+        for (std::size_t i = 0; i < size; ++i) {
+            values.write(i, values_.read(i));
+            bars.write(i, bars_.read(i));
+        }
+        values_ = std::move(values);
+        bars_ = std::move(bars);
+    }
+    const auto i = slot(position);
+    values_.write(i, value);
+    bars_.write(i, bar);
+}
+
+SeriesCallWindow::Result SeriesCallWindow::sample(double src, long long length, long long minimum,
+                                                  bool advance, bool want_max) {
+    const Result missing{na<double>(), 0};
+    if (length <= 0 || (keep_ && static_cast<std::uint64_t>(length) > keep_)) return missing;
+    const ta::BarContext& ctx = ta::bar_context();
+    const long long bar = ctx.installed ? ctx.bar_index : current_bar_ + (advance || !has_bar_);
+    const long long origin = ctx.installed ? ctx.origin : 0;
+    if (!has_bar_ || bar != current_bar_) {
+        before_ = state_;
+        current_bar_ = bar;
+        has_bar_ = true;
+    } else {
+        state_ = before_;
+    }
+
+    // Only present inputs advance the call history.
+    const bool present = !is_na(src);
+    if (present) {
+        store(state_.count, src, bar);
+        ++state_.count;
+    }
+    // There is no candidate until a present input has been stored.
+    if (state_.count == 0) return missing;
+    const auto first = std::max(0LL, state_.count - length);
+    const auto cached_at = state_.value_at;
+    const auto consider = [&](long long i, double v) {
+        if (state_.value_at < 0 || (want_max ? v > state_.value : v < state_.value)
+            || (v == state_.value && i > state_.value_at)) {
+            state_.value_at = i;
+            state_.value = v;
+        }
+    };
+    if (state_.value_at < first) {
+        state_.value_at = -1;
+        for (auto i = first; i < state_.count; ++i) consider(i, values_.read(slot(i)));
+    } else {
+        for (auto i = first; i < state_.first; ++i) consider(i, values_.read(slot(i)));
+        // A present input competes with the retained values after a gap.
+        if (present) consider(state_.count - 1, src);
+    }
+    state_.first = first;
+    if (state_.value_at != cached_at) {
+        state_.bar = present && state_.value_at == state_.count - 1
+            ? bar : bars_.read(slot(state_.value_at));
+    }
+    if (bar - origin < length - 1 || state_.count < minimum) return missing;
+    return {state_.value, bar - state_.bar};
+}
+
+WindowCacheStats SeriesCallWindow::cache_stats() const {
+    auto total = values_.cache_stats();
+    const auto bars = bars_.cache_stats();
+    total.hits += bars.hits;
+    total.misses += bars.misses;
+    total.evictions += bars.evictions;
+    total.bypass_reads += bars.bypass_reads;
+    total.backing_reads += bars.backing_reads;
+    total.backing_read_bytes += bars.backing_read_bytes;
+    total.backing_read_attempts += bars.backing_read_attempts;
+    total.backing_writes += bars.backing_writes;
+    total.backing_write_bytes += bars.backing_write_bytes;
+    total.backing_write_attempts += bars.backing_write_attempts;
+    total.resident_payload_bytes += bars.resident_payload_bytes;
+    total.resident_metadata_bytes += bars.resident_metadata_bytes;
+    total.workspace_bytes += bars.workspace_bytes;
+    return total;
+}
+
 namespace {
 thread_local std::int64_t current_ta_lookback_limit = 0;
 }
