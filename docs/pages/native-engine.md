@@ -649,11 +649,11 @@ a host reacts to its own execution and may submit again. A request born there,
 mid-bar on a continuous segment, is eligible on the **remaining path suffix** of
 that segment — the birth is admitted at the current cursor and the geometric
 search then sees only the unconsumed suffix (`born_on_remaining_path`,
-`native_execution_consumer.cpp:7297-7301`). Requests accepted before the
+`native_execution_consumer.cpp:7305-7309`). Requests accepted before the
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9041`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9049`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
 `engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8949`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
@@ -1056,7 +1056,7 @@ cannot receive a fresh partial bracket merely because the caller changes
 its percentage or cancels its members. Unfilled withdrawals remain
 replaceable. The
 family keeps consumed facts separately from members
-(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1325`), refuses
+(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1329`), refuses
 to archive a fact-only family, and drops its facts at the opening's lifetime
 boundary. This policy uses native opening/fill provenance; native hosts
 continue to choose their own bracket policy.
@@ -1518,7 +1518,7 @@ adapter answers `margin_check_allowed` with TradingView's scheduling — which
 includes the post-exit re-size: when a priced bracket leg of the script bar
 fills, the slice resting at that bar's adverse extreme was sized on the
 pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:23243-23283`), so the adapter admits
+(`margin_check_allowed` `pine_adapter.cpp:23826-23866`), so the adapter admits
 the kernel's own point for that driver point while (and only while) a slice
 rests —
 `resolve_margin_requirement` with its ten-significant-digit money and
@@ -2134,7 +2134,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:9972`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:10022`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -3121,7 +3121,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15377`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15427`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -3185,7 +3185,7 @@ These are existing refusals, not implied future features:
 - In-session gaps on a realtime stream, and in a `Canonical` stream warmup
 - Source `calc_on_every_tick` / `calc_on_order_fills` enabled (the runner
   rejects an explicit true override, and the Pine host refuses a stream begin
-  with `calc_on_order_fills`, `pine_strategy_host.cpp:620-624`). This is a
+  with `calc_on_order_fills`, `pine_strategy_host.cpp:627-631`). This is a
   **source-route** refusal, not a limit on the native hooks: `on_native_tick`
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EveryModeledPoint`
@@ -3698,10 +3698,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:828`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:909`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:836`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:917`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:732`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:740`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`

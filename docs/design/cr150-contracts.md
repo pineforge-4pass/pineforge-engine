@@ -224,18 +224,18 @@ references; L15a must maintain these anchors and mechanically pin every current
 | Reader to route through the view/source | Source anchors in this tree | DESIGN lines |
 |---|---|---|
 | Kernel instrument-feed pump: current bar, close, next open, count | `NativeExecutionConsumer::pump_instrument_subscription` `src/native_execution_consumer.hpp:1405` | 357-358 |
-| Host feed lookup/delivery and column reads | `installed_symbol_feed` `src/source/pine_security_eval.cpp:1827-1836`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:2066-2077`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:2096-2104` | 359-360 |
+| Host feed lookup/delivery and column reads | `installed_symbol_feed` `src/source/pine_security_eval.cpp:1855-1864`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:2066-2077`; `installed_symbol_feed` `src/source/pine_security_eval.cpp:2096-2104` | 359-360 |
 | Feed validation: bar values/order, close length/bounds, column length; configure and consumer entry points | `feed.bars` `src/native_run_spec.cpp:235-266`; `instrument_feed_shapes` `src/native_run_spec.cpp:756`; `validate_native_instrument_feeds` `src/native_run_spec.cpp:1032-1035`; `validate_native_timeframe_subscriptions` `src/native_execution_consumer.cpp:10620`; `validate_native_timeframe_subscriptions` `src/native_execution_consumer.cpp:10645` | 361-363 |
 | Adapter projection validation: use the context normalizer; host stages after lending and before projection, using a context built from its store | `normalize_projected_spec` `src/source/pine_adapter.cpp:3848` | 361-363; V1/V2 change 5 |
-| Instrument-feed digest and cached/uncached continuation folds | `digest_instrument_feed_views` `src/native_run_spec.cpp:1171-1214`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:335`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:3148`; `native_run_spec_digest` `src/native_execution_consumer.cpp:15481` | 364-365 |
+| Instrument-feed digest and cached/uncached continuation folds | `digest_instrument_feed_views` `src/native_run_spec.cpp:1171-1214`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:343`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:3156`; `native_run_spec_digest` `src/native_execution_consumer.cpp:15481` | 364-365 |
 | Staged feed counts in host state and its hash | `installed_symbol_feed` `src/source/pine_strategy_host.cpp:548-558`; `staged_.instrument_feeds` `src/source/pine_state_hash.cpp:478` | 366-367 |
-| Refresh of symbol-data digest and host hash fold | `refresh_symbol_data_digest` `src/source/pine_security_eval.cpp:2393-2406`; `symbol_data_digest_` `src/source/pine_state_hash.cpp:1502-1508` | 367-368 |
-| Restore/store upkeep and column-setter length check | `held.bars` `src/source/pine_security_eval.cpp:1860-1870`; `data.bars` `src/source/pine_security_eval.cpp:2212-2218` | 369-370 |
+| Refresh of symbol-data digest and host hash fold | `refresh_symbol_data_digest` `src/source/pine_security_eval.cpp:2421-2434`; `symbol_data_digest_` `src/source/pine_state_hash.cpp:1561-1567` | 367-368 |
+| Restore/store upkeep and column-setter length check | `held.bars` `src/source/pine_security_eval.cpp:1888-1898`; `data.bars` `src/source/pine_security_eval.cpp:2240-2246` | 369-370 |
 | Lower-path preflight/validation | `NativeExecutionConsumer::preflight_intrabar_path` `src/native_execution_consumer.hpp:1358` | 371,1221-1222 |
-| Lower-path digest (count first) and continuation hash | `native_intrabar_path_digest` `src/native_run_spec.cpp:900-928`; `native_intrabar_path_digest` `src/native_execution_consumer.cpp:300` | 371,1223-1224 |
-| Per-script-bar lower-path binary search/walk | `candidate` `src/native_execution_consumer.cpp:9696-9701` | 371,1225 |
+| Lower-path digest (count first) and continuation hash | `native_intrabar_path_digest` `src/native_run_spec.cpp:900-928`; `native_intrabar_path_digest` `src/native_execution_consumer.cpp:308` | 371,1223-1224 |
+| Per-script-bar lower-path binary search/walk | `candidate` `src/native_execution_consumer.cpp:9704-9709` | 371,1225 |
 | Scheduler sub-bar lookup and one-bar look-ahead | `PineScheduler::lower_path_bar_at` `src/source/pine_scheduler_native.cpp:345-367`; `next_open` `src/source/pine_scheduler_native.cpp:414-415` | 371,1226-1227 |
-| Lower-path emptiness test | `inactive_sampler_path` `src/source/pine_adapter.cpp:4339` | 371,1228 |
+| Lower-path emptiness test | `inactive_sampler_path` `src/source/pine_adapter.cpp:4484` | 371,1228 |
 
 Every count/digest must fold the same bytes/order for copied and borrowed
 feeds, including cached and uncached paths (2.2:372-375). Views replace storage;
@@ -318,11 +318,11 @@ L17c/d and L8c use one report path. `fill_trades_section`
 open rows for a sink. `report_closed_net_profit`
 (`src/engine_report.cpp:539`) starts at `ClosedTradePrefix::pnl` and adds the
 resident suffix in order. `finish_streamed_trade_metrics`
-(`src/native_execution_consumer.cpp:15203`) finishes copies of the sealed
+(`src/native_execution_consumer.cpp:15253`) finishes copies of the sealed
 accumulators over resident closed rows, then the presented open rows. The
 source host's terminal-quote presentation continues that same closed-row PnL
 fold before adding its edited open rows (`net_profit`
-`src/source/pine_strategy_host.cpp:3266-3267`).
+`src/source/pine_strategy_host.cpp:3288-3289`).
 
 Selected carry-in validation includes the minimum entry time folded at seal
 (`first_entry_time` `src/native_execution_consumer.cpp:14076`), so a
