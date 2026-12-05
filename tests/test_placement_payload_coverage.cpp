@@ -35,8 +35,9 @@
 
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
 // expectation corrected: 2040 -> 2048, because #1223 adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
+// expectation corrected: 2048 -> 2056, because #1231 adds stop_before_reentry.
 static_assert(
-    sizeof(pineforge::source::PlacementSnapshot) == 2048,
+    sizeof(pineforge::source::PlacementSnapshot) == 2056,
     "PlacementSnapshot size changed: add the new field to PAYLOAD_MEMBERS in "
     "src/source/exit_payload_codec.inc, payload_fields in "
     "src/source/exit_scratch_versions_production.cpp, and this test's field list");
@@ -457,6 +458,7 @@ Snapshot build_non_default_placement() {
     p.cancellation = make_non_default_cancellation();
     p.history_cancel_close = true;
     p.history_whole_lot_close = true;
+    p.stop_before_reentry = 91.25;
     return p;
 }
 bool open_sub(const pd::PayloadReadback& view, std::string_view name,
@@ -1078,6 +1080,7 @@ void decode_logical_placement(const source::PlacementReadback& view,
     decode_cancellation(view, "cancellation", out.cancellation, st);
     read_bool(view, "history_cancel_close", out.history_cancel_close, st);
     read_bool(view, "history_whole_lot_close", out.history_whole_lot_close, st);
+    read_double(view, "stop_before_reentry", out.stop_before_reentry, st);
 }
 bool verify_logical_decode(const char* label, const source::PlacementReadback& view,
                            std::uint64_t expected_hash) {

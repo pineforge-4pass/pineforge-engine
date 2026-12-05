@@ -31658,6 +31658,17 @@
    "ordinal": 1
   },
   {
+   "file": "src/source/command_scratch_run.hpp",
+   "symbol": "exit_id",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "struct StopReentry #1"
+   ],
+   "cls": "decl",
+   "spelling": "SourceId",
+   "ordinal": 1
+  },
+  {
    "file": "src/source/exit_scratch_versions_production.cpp",
    "symbol": "value",
    "scope": [
@@ -36120,6 +36131,46 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "trade_scratch_run_",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: observe_stop_reentry ( const native_order :: ExecutionAppliedEvent & fill , const NativeDecisionContext & context , const PlacementSnapshot * row ) #1",
+    "if ( row && row -> family = = PineOrderFamily :: ExitStop && std :: isfinite ( row -> exit_levels . stop ) && fill . cycle_before ! = 0 && fill . cycle_after = = 0 ) #1",
+    "if ( same_owner || ( opening ! = std :: as_const ( placement_ ) . end ( ) && source_market_entry ( opening -> second ) && ! opening -> second . birth . from_fill ( ) ) ) #1",
+    "if ( ! cycle ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "exit_id",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: observe_stop_reentry ( const native_order :: ExecutionAppliedEvent & fill , const NativeDecisionContext & context , const PlacementSnapshot * row ) #1",
+    "if ( row && row -> family = = PineOrderFamily :: ExitStop && std :: isfinite ( row -> exit_levels . stop ) && fill . cycle_before ! = 0 && fill . cycle_after = = 0 ) #1",
+    "if ( same_owner || ( opening ! = std :: as_const ( placement_ ) . end ( ) && source_market_entry ( opening -> second ) && ! opening -> second . birth . from_fill ( ) ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "exit_id = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "from_entry",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: observe_stop_reentry ( const native_order :: ExecutionAppliedEvent & fill , const NativeDecisionContext & context , const PlacementSnapshot * row ) #1",
+    "if ( row && row -> family = = PineOrderFamily :: ExitStop && std :: isfinite ( row -> exit_levels . stop ) && fill . cycle_before ! = 0 && fill . cycle_after = = 0 ) #1",
+    "if ( same_owner || ( opening ! = std :: as_const ( placement_ ) . end ( ) && source_market_entry ( opening -> second ) && ! opening -> second . birth . from_fill ( ) ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "from_entry = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "next",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -36486,6 +36537,18 @@
    ],
    "cls": "assign",
    "spelling": "comment = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "next",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( second_refill ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "next = . . .",
    "ordinal": 1
   },
   {
@@ -38909,6 +38972,20 @@
    ],
    "cls": "subscript",
    "spelling": "reserved_by_exit [ . . . ]",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "queue",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: exit_with_reservation_sequence ( const SourceId & exit_id , const SourceId & from_entry , double limit_price , double stop_price , double trail_points , double trail_offset , double trail_price , double qty_percent , const std :: string & prior_comment , double qty , const std :: string & oca_name , double profit_ticks , double loss_ticks , std :: uint64_t reservation_sequence , bool prearm_rearm , std :: uint64_t placement_evaluation ) #1",
+    "auto submit_leg = [ & ] ( PineOrderFamily family , native_order :: Trigger trigger , bool trail_sibling = false ) #1",
+    ", double share = kNaN ) #1",
+    "if ( next_bar_stop ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "queue . push_back ( . . . )",
    "ordinal": 1
   },
   {

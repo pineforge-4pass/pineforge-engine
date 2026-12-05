@@ -266,6 +266,9 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
         f.b(value.history_cancel_close); f.b(value.history_whole_lot_close);
     }
     f.d(value.exit_levels.limit); f.d(value.exit_levels.stop);
+    if (std::isfinite(value.stop_before_reentry)) {
+        f.s("stop-before-reentry"); f.d(value.stop_before_reentry);
+    }
     f.d(value.exit_levels.trail_points); f.d(value.exit_levels.trail_offset);
     f.d(value.exit_levels.trail_price); f.d(value.exit_levels.profit_ticks);
     f.d(value.exit_levels.loss_ticks);
@@ -469,6 +472,11 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(placement_.high_water()); f.u(placement_.erased_rows()); f.u(placement_.erased_digest());
     f.u(placement_.size());
     const auto* comments = trade_scratch_run_.get();
+    if (comments && comments->stop_reentry.stop_fill) {
+        const auto& r = comments->stop_reentry;
+        f.s("stop-reentry"); f.s(r.exit_id); f.s(r.from_entry); f.b(r.buy);
+        f.d(r.level); f.i(r.bar); f.u(r.stop_fill); f.u(r.reentry_fill); f.i(r.owner); f.i(r.cycles);
+    }
     for (const auto& row : placement_) {
         PINEFORGE_TAIL_WORK("hash_placements", 1);
         f.u(row.first); hash_placement(f, row.second, comments);
