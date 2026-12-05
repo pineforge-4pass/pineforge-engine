@@ -260,7 +260,7 @@ public:
 
     double trade_size(int index) const { return closed_trade_size(index); }
     std::string trade_entry_id(int index) const { return closed_trade_entry_id(index); }
-    std::string trade_exit_id(int index) const { return closed_trade_exit_id(index); }
+    std::string trade_exit_id(int index) const { return BacktestEngine::closed_trade_exit_id(index); }
     double trade_entry_price(int index) const {
         return closed_trade_entry_price(index);
     }

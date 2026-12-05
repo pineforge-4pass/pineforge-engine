@@ -122,7 +122,7 @@ public:
     }
 
     std::string entry_id(int i) const { return closed_trade_entry_id(i); }
-    std::string exit_id(int i) const { return closed_trade_exit_id(i); }
+    std::string exit_id(int i) const { return BacktestEngine::closed_trade_exit_id(i); }
     double size(int i) const { return closed_trade_size(i); }
     double exit_price(int i) const { return closed_trade_exit_price(i); }
     double position_size() const { return signed_position_size(); }
