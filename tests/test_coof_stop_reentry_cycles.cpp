@@ -184,6 +184,81 @@ void moved_stop_at_later_close(const Case& c) {
     CHECK(exits == 1);
 }
 
+struct RivetCase {
+    double entry, first_stop, refill, profit, next_entry, exit_level;
+    int bars_to_exit;
+    bool at_stop;
+
+    double stop_distance() const {
+        return at_stop ? next_entry - exit_level : (exit_level - next_entry) * (1.7 / 2.2);
+    }
+    double limit_distance() const {
+        return at_stop ? (next_entry - exit_level) * (2.2 / 1.7) : exit_level - next_entry;
+    }
+};
+
+class RivetBracket final : public source::PineStrategyHost {
+public:
+    explicit RivetBracket(const RivetCase& c) : c_(c) {
+        source::PineStrategyConfig cfg;
+        cfg.process_orders_on_close = true;
+        cfg.calc_on_order_fills = true;
+        configure_pine_strategy(cfg);
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        set_syminfo_mintick(0.01);
+    }
+
+    void on_source_bar(const Bar&) override {
+        const int i = pine_bar_index();
+        if (!is_last_tick_) return;
+        if (live_position_size() == 0.0) {
+            if (i == 0 || i == 2) strategy_entry("L", true);
+        } else {
+            const double average = position_avg_price();
+            const bool before_cycle = i < 2;
+            const double loss = before_cycle ? c_.entry - c_.first_stop : c_.stop_distance();
+            const double gain = before_cycle ? loss * (2.2 / 1.7) : c_.limit_distance();
+            strategy_exit("Risk", "L", average + gain, average - loss);
+        }
+    }
+private:
+    const RivetCase& c_;
+};
+
+void limit_ends_cycle(const char* name, const RivetCase& c) {
+    l5_fixture::scenario = name;
+    RivetBracket s(c);
+    std::vector<Bar> bars;
+    const auto add = [&](double open, double high, double low, double close) {
+        bars.push_back({open, high, low, close, 10,
+                        (static_cast<std::int64_t>(bars.size()) + 1) * 900'000});
+    };
+    add(c.entry, c.entry + 1, c.entry - 1, c.entry);
+    add(c.entry, c.entry + 1, c.entry - 1, c.entry);
+    add(c.first_stop + 1, c.profit, c.refill, c.next_entry);
+    for (int i = 1; i < c.bars_to_exit; ++i)
+        add(c.next_entry, c.next_entry + 1, c.next_entry - 1, c.next_entry);
+    add(c.next_entry, c.at_stop ? c.next_entry + 1 : c.exit_level + 1,
+        c.at_stop ? c.exit_level - 1 : c.next_entry - 1, c.next_entry);
+    s.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
+
+    CHECK(s.last_error().empty());
+    CHECK(s.trade_count() >= 2);
+    if (s.trade_count() < 2) return;
+    const auto first = s.get_trade(0);
+    const auto refill = s.get_trade(1);
+    CHECK(first.entry_bar_index == 0 && first.exit_bar_index == 2 && first.exit_price < first.entry_price);
+    CHECK(refill.entry_bar_index == 2 && refill.exit_bar_index == 2 && refill.exit_price > refill.entry_price);
+    CHECK(s.trade_count() >= 3);
+    if (s.trade_count() < 3) return;
+    const auto next = s.get_trade(2);
+    CHECK(next.entry_bar_index == 2);
+    CHECK(next.exit_bar_index > 3);
+    CHECK(next.exit_bar_index == 2 + c.bars_to_exit && next.exit_id == "Risk");
+    CHECK(l5_fixture::same(next.exit_price, c.exit_level));
+}
+
 } // namespace
 
 int main() {
@@ -206,5 +281,11 @@ int main() {
     two_cycles("different equity, distance and size", {false, 145, 9, 284600, 0, {158, 164, 138, 159, 10, 180'000}});
     // derived from the measured rule; not measured on TradingView
     moved_stop_at_later_close(l);
+    // measured on TradingView with owned scripts (2026-12-05)
+    // corpus/validation/bracket-rivet-calc-on-fill-01/tv_trades.csv trades 348-350 and 514-516
+    limit_ends_cycle("long: profit then later stop", {2940.51, 2919.90, 2882.50, 2994.89, 2993.95, 2957.47, 3, true});
+    // measured on TradingView with owned scripts (2026-12-05)
+    // corpus/validation/bracket-rivet-calc-on-fill-01/tv_trades.csv trades 348-350 and 514-516
+    limit_ends_cycle("long: profit then later limit", {2195.85, 2183.09, 2181.56, 2214.78, 2214.01, 2239.08, 15, false});
     return l5_fixture::failures == 0 ? 0 : 1;
 }
