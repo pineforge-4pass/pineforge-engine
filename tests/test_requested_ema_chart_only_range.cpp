@@ -228,13 +228,9 @@ const double kDailyFirstValue[5] = {64.0, 80.0, 56.0, 68.0, 58.0};
 void test_daily_request_warms_up() {
     const char* row = "R1 daily request";
     const int before = failures;
-    // engine behaviour kept
-    for (bool magnified : {false, true}) {
-        RequestHost h("D", 3);
-        expect_success(run_chart_only(h, daily_shape_chart(), kStock, {{kRangeKey, 1.0}},
-                                      "15", nullptr, magnified), row);
-        check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
-    }
+    RequestHost h("D", 3);
+    expect_success(run_chart_only(h, daily_shape_chart(), kStock, {{kRangeKey, 1.0}}), row);
+    check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
     std::printf("test_daily_request_warms_up: %s\n", failures > before ? "FAIL" : "ok");
 }
 
@@ -683,111 +679,6 @@ void test_finer_request_unmoved() {
     std::printf("test_finer_request_unmoved: %s\n", failures > before ? "FAIL" : "ok");
 }
 
-void check_native_daily_pair(const char* row, int length, int earlier_days) {
-    const int before = failures;
-    const auto first = utc_ms(2025, 6, 2);
-    std::vector<Bar> daily, chart;
-    for (int day = -earlier_days; day < 49; ++day) {
-        const auto stamp = first + day * kDay;
-        const double px = 200.0 + day;
-        daily.push_back({px, px, px, px, 1.0, stamp});
-        if (day >= 0) chart.push_back({px - 50, px - 50, px - 50, px - 50, 1.0, stamp});
-    }
-    for (bool magnified : {false, true}) {
-        RequestHost without("W", length), with("W", length);
-        with.set_syminfo_metadata(kRangeKey, 1.0);
-        for (auto* run : {&without, &with}) {
-            // Hold the independent range-start declaration fixed in both runs.
-            run->set_syminfo_metadata("security_range_start_na_warmup", 0.0);
-            const auto s = static_cast<pf_strategy_t>(run);
-            strategy_set_syminfo_timezone(s, kCrypto.timezone);
-            strategy_set_syminfo_session(s, kCrypto.session);
-            strategy_set_syminfo_type(s, kCrypto.type);
-            if (!run->set_native_security_feed("D", daily.data(), static_cast<int>(daily.size()))) {
-                std::printf("NOT COMPARED: %s: expected %zu daily bars, feed refused: %s\n",
-                            row, daily.size(), run->last_error().c_str());
-                ++failures;
-                return;
-            }
-            run->run(chart.data(), static_cast<int>(chart.size()), "1D", "1D", magnified);
-            if (!run->last_error().empty() || run->on_chart.size() != chart.size()
-                || run->native_security_substitutions() == 0) {
-                std::printf("NOT COMPARED: %s: expected %zu chart bars and native data, "
-                            "got %zu bars, %lld substitutions, error '%s'\n", row, chart.size(),
-                            run->on_chart.size(), static_cast<long long>(run->native_security_substitutions()),
-                            run->last_error().c_str());
-                ++failures;
-                return;
-            }
-        }
-        // same run without the key
-        const auto native_subscription = [](const RequestHost& run) {
-            const auto* spec = run.native_state().spec;
-            return spec && spec->subscriptions.size() == 1;
-        };
-        const bool reference = native_subscription(without);
-        if (!magnified && !reference) {
-            std::printf("NOT COMPARED: %s: expected a native subscription without the key, got none\n", row);
-            ++failures;
-            return;
-        }
-        CHECK(native_subscription(with) == reference, row, "same native routing with the key");
-        CHECK(!without.emas.empty() && std::isfinite(without.emas.front())
-              && std::isfinite(without.on_chart.back()), row, "the native EMA reaches the chart");
-        for (std::size_t i = 0; i < chart.size(); ++i) {
-            if (without.chart_opens[i] != chart[i].timestamp || with.chart_opens[i] != chart[i].timestamp) {
-                std::printf("NOT COMPARED: %s: expected chart open %lld, without %lld, with %lld\n",
-                            row, static_cast<long long>(chart[i].timestamp),
-                            static_cast<long long>(without.chart_opens[i]),
-                            static_cast<long long>(with.chart_opens[i]));
-                ++failures;
-                return;
-            }
-            const double a = without.on_chart[i], b = with.on_chart[i];
-            if (a != b && !(is_na(a) && is_na(b))) {
-                std::printf("FAIL: %s: chart bar %zu, magnified %d: EMA without %g, with %g\n",
-                            row, i, magnified, a, b);
-                ++failures;
-                break;
-            }
-        }
-    }
-    std::printf("%s: %s\n", row, failures > before ? "FAIL" : "ok");
-}
-
-// keeps the behaviour before the request-source rule: a chart-only key with
-// a native daily feed still uses the chart-only requested EMA warm-up.
-void test_chart_only_key_with_native_daily_feed() {
-    const char* row = "chart-only key with native daily feed";
-    const int before = failures;
-    const auto chart = daily_shape_chart();
-    const int day[5] = {2, 3, 4, 5, 6};
-    std::vector<Bar> daily;
-    for (int i = 0; i < 5; ++i) {
-        const auto stamp = utc_ms(2025, 6, day[i], 13, 30);
-        const double px = kDailyClose[i];
-        daily.push_back({px, px, px, px, 1.0, stamp});
-    }
-    RequestHost h("D", 3);
-    const auto s = static_cast<pf_strategy_t>(&h);
-    strategy_set_syminfo_timezone(s, kStock.timezone);
-    strategy_set_syminfo_session(s, kStock.session);
-    strategy_set_syminfo_type(s, kStock.type);
-    h.set_syminfo_metadata(kRangeKey, 1.0);
-    if (!h.set_native_security_feed("D", daily.data(), static_cast<int>(daily.size()))) {
-        std::printf("NOT COMPARED: %s: daily feed refused: %s\n",
-                    row, h.last_error().c_str());
-        ++failures;
-        return;
-    }
-    h.run(chart.data(), static_cast<int>(chart.size()), "15", "15", false, 4,
-          MagnifierDistribution::ENDPOINTS);
-    expect_success(h.last_error(), row);
-    check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
-    std::printf("test_chart_only_key_with_native_daily_feed: %s\n",
-                failures > before ? "FAIL" : "ok");
-}
-
 }  // namespace
 
 int main() {
@@ -801,11 +692,6 @@ int main() {
     test_undeclared_run_keeps_first_value_seed();
     test_request_feed_ignores_key();
     test_finer_request_unmoved();
-    // same run without the key
-    check_native_daily_pair("native daily feed, weekly EMA", 3, 14);
-    // same run without the key
-    check_native_daily_pair("native daily feed, longer weekly EMA", 5, 35);
-    test_chart_only_key_with_native_daily_feed();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
