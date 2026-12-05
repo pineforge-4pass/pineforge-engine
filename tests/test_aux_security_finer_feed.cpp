@@ -10,6 +10,12 @@
 //
 // Every expected value below is read off the synthetic bars written here: a
 // minute bar closes at 100 + its ordinal, a 5-second bar at 1000 + its ordinal.
+// The rule those values follow in R1, R2, R3 and the 15S row is that a served
+// site reads the close of its timeframe's last bar inside the chart bar, and a
+// site whose timeframe comes from an input reads as that literal timeframe. The
+// rule is measured on TradingView with owned scripts (2026-12-05). Checks marked
+// "engine guard" have no TradingView side: how many feed bars the engine
+// evaluates, what a chart bar with no seconds bar holds or reads, R4 and R5.
 //
 //   R1  "5S" beside "1": the seconds site is served and the minute site is
 //       still aggregated from the minute feed, also on a chart bar that holds
@@ -157,14 +163,16 @@ void check_seconds_beside_minute(TwoFeedProbe& probe, const std::string& scenari
         // The seconds site is served: every 5-second bar is evaluated, and the
         // first chart bar reads its last one. The second chart bar holds no
         // seconds bar, so with gaps off the value is held.
-        CHECK(probe.dispatches[0] == 24);
+        CHECK(probe.dispatches[0] == 24);  // engine guard
+        // the value the rule gives; measured on TradingView with owned scripts (2026-12-05)
         CHECK(probe.at_chart_bar[0][0] == 1023.0);
-        CHECK(probe.at_chart_bar[1][0] == 1023.0);
+        CHECK(probe.at_chart_bar[1][0] == 1023.0);  // engine guard
         // The minute site is aggregated from the minute feed: each chart bar
         // reads the close of its own last minute, the second one included,
         // where the seconds feed has no bar.
+        // the value the rule gives; measured on TradingView with owned scripts (2026-12-05)
         CHECK(probe.at_chart_bar[0][1] == 159.0);
-        CHECK(probe.at_chart_bar[1][1] == 219.0);
+        CHECK(probe.at_chart_bar[1][1] == 219.0);  // engine guard
     }
     report(scenario, before);
 }
@@ -175,7 +183,7 @@ void test_seconds_beside_minute_1() {
     check_seconds_beside_minute(probe, "R1 5S beside 1");
     // A minute bar is one requested bar of the "1" site: 120 of them, none
     // taken from the seconds feed.
-    CHECK(probe.dispatches[1] == 120);
+    CHECK(probe.dispatches[1] == 120);  // engine guard
 }
 
 // R2: one row per minute timeframe.
@@ -187,7 +195,8 @@ void test_seconds_beside_minute_5_15_30() {
 }
 
 // R3: the minute timeframe is the value of an input, read when the run
-// configures its sites.
+// configures its sites. That an input timeframe reads as the same literal
+// timeframe is measured on TradingView with owned scripts (2026-12-05).
 void test_seconds_beside_minute_from_input() {
     TwoFeedProbe probe({"5S", ""});
     probe.set_input("entry_tf", "5");
@@ -208,14 +217,15 @@ void test_multiple_of_the_seconds_feed() {
     CHECK(probe.last_error().empty());
     CHECK(probe.at_chart_bar.size() == 2);
     if (probe.at_chart_bar.size() == 2) {
+        // the value the rule gives; measured on TradingView with owned scripts (2026-12-05)
         CHECK(probe.at_chart_bar[0][0] == 1023.0);
         CHECK(probe.at_chart_bar[0][1] == 159.0);
-        CHECK(probe.at_chart_bar[1][1] == 219.0);
+        CHECK(probe.at_chart_bar[1][1] == 219.0);  // engine guard
     }
     report("15S aggregated from the 5S feed", before);
 }
 
-// R4.
+// R4. Engine guard: the refusals have no TradingView side.
 void test_second_feed_refusals() {
     const int before = g_failures;
     const std::vector<Bar> minutes = minute_feed();
@@ -261,7 +271,8 @@ void test_second_feed_refusals() {
 }
 
 // R5: without the second feed the run is the one it was: the seconds site is
-// never evaluated and reads na, the minute site is served.
+// never evaluated and reads na, the minute site is served. Engine guard: no
+// TradingView side.
 void test_without_the_second_feed_the_seconds_site_reads_na() {
     const int before = g_failures;
     const std::vector<Bar> minutes = minute_feed();
