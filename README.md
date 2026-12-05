@@ -6,7 +6,7 @@
 
 **An open-source C++17 engine for backtesting and forward execution, with PineScript support through code generation.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/pineforge-4pass/pineforge-engine/ci.yml?branch=main&label=ci&logo=github)](https://github.com/pineforge-4pass/pineforge-engine/actions) <!-- pf:scoreboard|parity-badge -->[![Parity](https://img.shields.io/badge/TradingView%20parity-10%2C257%20%2F%2010%2C350%20excellent%20or%20strong-brightgreen)](#validation-scoreboard)<!-- /pf --> <!-- pf:inventory.tvTrades|trades-badge -->[![Trades](https://img.shields.io/badge/TradingView%20trades%20graded-4.78M-brightgreen)](#validation-scoreboard)<!-- /pf -->
+[![CI](https://img.shields.io/github/actions/workflow/status/pineforge-4pass/pineforge-engine/ci-post.yml?event=push&label=ci&logo=github)](https://github.com/pineforge-4pass/pineforge-engine/actions/workflows/ci-post.yml) <!-- pf:scoreboard|parity-badge -->[![Parity](https://img.shields.io/badge/TradingView%20parity-10%2C257%20%2F%2010%2C350%20excellent%20or%20strong-brightgreen)](#validation-scoreboard)<!-- /pf --> <!-- pf:inventory.tvTrades|trades-badge -->[![Trades](https://img.shields.io/badge/TradingView%20trades%20graded-4.78M-brightgreen)](#validation-scoreboard)<!-- /pf --> (historical release 1.0.1 trade-list inventory)
 [![Speed](https://img.shields.io/badge/median%2036%C3%97%20vs%20PyneCore-success)](benchmarks/results/speed.md)<br>
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Language](https://img.shields.io/badge/C%2B%2B-17-00599C.svg?logo=cplusplus&logoColor=white)](#)
@@ -34,7 +34,7 @@ The separate PineForge compiler, [`pineforge-codegen`](https://github.com/pinefo
 - **Open runtime.** The engine and native live runner are Apache-2.0. The separately distributed [PineForge compiler](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/LICENSE) is source-available under the PineForge Source License 1.2 from its release 1.3.0 (release 1.2.0 keeps the PineForge Source License 1.1, and releases up to 1.1.0 keep the PolyForm Noncommercial terms they shipped with); personal trading is free, and commercial use requires a separate license; the capital in an account a proprietary-trading firm or funded-trader program provides or allocates, including a challenge, evaluation or simulated account, is investment capital. Public reference strategies, benchmarks and validation tooling are available in their respective repositories; the community-script test set is not redistributed.
 - **Fast.** In-process, no interpreter: median **36× faster than PyneCore** on the 200 strategies both engines time (100 corpus probes and 100 held-out private strategies), measured at engine `35db01c8` on 2026-09-29 on an AWS c7a.8xlarge with PyneCore timed as a subprocess, its interpreter start-up included (PineForge runs a median 807k bars/s per strategy over its 201 slots with the bar magnifier on; [method](benchmarks/results/speed.md)). Parameter sweeps re-run a loaded `.so` with new inputs — no recompile, no fork.
 - **Deterministic to the bit.** Two runs with the same inputs produce identical trade lists.
-- **Yours to embed.** 177 `PF_API` declarations across six installed headers — `pineforge.h`'s 120 (100 of the 111 runtime exports and up to 20 per-strategy functions a generated module defines), eleven more runtime declarations in `execution_observer.h`, `selected_window.h` and `report_sink.h` (three, three and five), `native_c_api.h`'s 44 native-host declarations and `selected_window_plan.h`'s two planner declarations — an ABI that is append-only within a major version from 1.0 on. Call it from C, Python, Rust, Go, Node, Julia — or let an AI agent drive it over MCP.
+- **Yours to embed.** 177 `PF_API` declarations across six installed headers — `pineforge.h`'s 120 (100 of the 111 runtime exports and up to 20 per-strategy functions a generated module defines), eleven more runtime declarations in `execution_observer.h`, `selected_window.h` and `report_sink.h` (three, three and five), `native_c_api.h`'s 44 native-host declarations and `selected_window_plan.h`'s two planner declarations — an ABI that is append-only within a major version from 1.0 on. Call it from C, Python, Rust, Go, Node, Julia — or let an AI agent drive it over MCP. See the worked examples for [C](docs/pages/examples-c.md), [Python](docs/pages/examples-python-sweep.md) and [Rust](docs/pages/examples-rust.md).
 
 Recorded outputs and their additional API declarations described here are
 part of **1.5.0**.
@@ -115,6 +115,8 @@ Prefer zero install? The hosted server at **[mcp.pineforge.dev/mcp](https://mcp.
 
 [![Real backtest on Claude in 60 seconds](https://img.youtube.com/vi/lflD47Bum4w/0.jpg)](https://www.youtube.com/watch?v=lflD47Bum4w)
 
+The [Docker installation example](docs/pages/install.md#docker) also documents direct use of the image containing the paired engine and code generator. See the [JSON harness guide](docker/README.md) for its inputs and report.
+
 ### From source
 
 ```bash
@@ -126,7 +128,7 @@ python3 tutorial/run_stream.py                  # OHLCV warm-up → realtime tra
 
 The [shared local/CI verifier](docs/ci.md) includes source guards, tests and installed-package smoke checks. Its ABI check links callers against both the current library and seven separately built, pinned historical libraries. Preparation uses local Git history and the configured compiler, fetching a pinned commit the clone lacks; see the ABI fixture guide (the README of the private fixture set `settlement_cpp_abi`) for repeated checks. The first run needs network (the verifier initialises the public `corpus` submodule itself; configure fetches Eigen when no system copy is found) and a full clone: a depth-1 clone fails the benchmark provenance row ([CI guide](docs/ci.md)). CTest itself stays offline.
 
-**Supported platforms: Linux x86_64 and arm64.** The prebuilt archives need glibc 2.35 or newer (for example Ubuntu 22.04 or Debian 12 and later). From 1.8.0 the engine's release archives are built, and CI runs, for Linux only (`linux-x86_64` and `linux-aarch64` archives; no macOS archive). Other platforms build from source and are not tested or supported.
+**Supported platforms: Linux x86_64 and arm64.** The prebuilt archives need glibc 2.35 or newer (for example Ubuntu 22.04 or Debian 12 and later). From 1.8.0 the engine's release archives are built, and CI runs, for Linux only (`linux-x86_64` and `linux-aarch64` archives; no macOS archive). Other platforms build from source and are not tested or supported. See the [install guide](docs/pages/install.md#prebuilt-tarballs) and [CI matrix](docs/ci.md) for the supported and tested platforms.
 
 Prerequisites: CMake ≥ 3.16 to build (the verifier and `ctest --test-dir` need 3.20), a C++17 compiler whose standard library has floating-point `std::to_chars` (libstdc++ from GCC 11 or later, or libc++ 14 or later; CI builds with GCC on Ubuntu 24.04), Eigen 3.3+ (fetched automatically if absent), Python 3 for the tests (`-DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_TUTORIAL=OFF` for a library-only build). `cmake --install build --prefix /usr/local` installs `lib/libpineforge.a` and `lib/libpineforge_kernel.a`, `include/pineforge/`, and the `find_package(PineForge)` config.
 
@@ -168,7 +170,7 @@ int main(void) {
 
 Every PineForge-compiled strategy `.so` exports this same ABI, so one harness serves every module built against the same `PF_ABI_VERSION` (compare `pf_abi_version()` before a run). Build the harness against a module, or look the names up with `dlopen`/`dlsym`: `-lpineforge` alone defines no `strategy_create`, `run_backtest` or `report_free`. Worked examples for [C](https://cdocs.pineforge.dev/examples_c.html), [Python sweeps](https://cdocs.pineforge.dev/examples_python_sweep.html), [Rust](https://cdocs.pineforge.dev/examples_rust.html), [multi-strategy](https://cdocs.pineforge.dev/examples_multi.html) and [magnifier A/B](https://cdocs.pineforge.dev/examples_magnifier.html) are in the docs.
 
-Lifecycle-aware compiled modules reset Pine variables, indicator/history buffers and the broker book before each batch run or `strategy_stream_begin` warmup. Inputs and runtime settings persist until changed; ticks within a stream continue its state. Regenerate and rebuild existing modules with current codegen and matching engine headers/archive to obtain this behavior; the [internal C++ rebuild boundary](docs/pages/abi-stability.md) is checked at compile/link time.
+Lifecycle-aware compiled modules reset Pine variables, indicator/history buffers and the broker book before each batch run or `strategy_stream_begin` warmup. Inputs and runtime settings persist until changed; ticks within a stream continue its state. For example, [broker-state hash recording](include/pineforge/pineforge.h#L1267-L1275) persists across runs until cleared. Regenerate and rebuild existing modules with current codegen and matching engine headers/archive to obtain this behavior; the [internal C++ rebuild boundary](docs/pages/abi-stability.md) is checked at compile/link time.
 
 ---
 
@@ -190,6 +192,8 @@ This command block is for the published engine/codegen **1.3.0 pair**.
 For 1.6.1, use the matching release tags linked above and regenerate and
 relink against that pair's headers and archive.
 
+Supply your own `strategy.pine`; the Python command writes `generated.cpp` using the [transpilation API](scripts/regen_corpus_cpp.sh#L103), and the compiler command consumes that output. See the [pairing contract](docs/pages/public-contract.md#pairing-with-codegen).
+
 ```bash
 pip install "pineforge-codegen==1.3.0"
 python3 -c "from pathlib import Path; from pineforge_codegen import transpile; Path('generated.cpp').write_text(transpile(Path('strategy.pine').read_text(), filename='strategy.pine'))"
@@ -200,8 +204,8 @@ python3 scripts/run_strategy.py . --ohlcv tutorial/data/btcusdt_15m_7d.csv --no-
 
 Run it from the engine checkout, with `strategy.pine` there, after the `cmake --install` above (with a prebuilt tarball instead, add `-I<its directory>/include` and link its `lib/libpineforge.a`). Engine v1.3.0 pairs with pineforge-codegen 1.3.0, as v1.2.0 does with 1.2.0, v1.1.0 with 1.1.0, v1.0.1 with 1.0.1 and v1.0.0 with 1.0.0; codegen 0.10.4 emits C++ for engine v0.13.1, which the headers of v1.0.0, v1.0.1, v1.1.0, v1.2.0 and v1.3.0 no longer compile. No codegen release has a command-line entry point, so transpile through `transpile()`. The compile line above is for Linux; with Clang, add `-fbracket-depth=1024`. A macOS/Clang source build instead links `-Wl,-force_load,/usr/local/lib/libpineforge.a`. Linking the whole archive is what puts the runtime's C exports (`pf_abi_version`, the `strategy_stream_*` family) in the module; a script that uses `matrix.*` also needs Eigen's include directory.
 
-With this checkout's `scripts/run_strategy.py`, set Pine inputs by name in
-`inputs.json` in the strategy directory, or use `--inputs-json <path>` to select
+With this checkout's `scripts/run_strategy.py`, set Pine inputs by name in a file you supply as
+`inputs.json` in the strategy directory, or use the [`--inputs-json <path>` option](scripts/run_strategy.py#L5071-L5074) to select
 another file. For a boolean input, use JSON `true` or `false`, for example
 `{"Long only": true}`.
 
@@ -266,7 +270,7 @@ strategy_native_run_v1(s, bars, n, &report);
 **Coming from PineScript?** [PineScript to native C++](docs/pages/pine-to-native.md)
 gives every `strategy.*` builtin, the 19 `strategy()` declaration
 parameters and every `request.*` form a row: its C++ spelling and, where the 1.0 C surface has one,
-its C spelling and the host or test that exercises it, or, for the 18 rows
+its C spelling and the host or test that exercises it, or, for the 17 rows
 ruled *none*, why the kernel has no counterpart. It walks one six-feature strategy from Pine to a native host
 end to end. The [native engine guide](docs/pages/native-engine.md) is the
 reference underneath it.
@@ -320,12 +324,14 @@ Release **1.4.0 (2026-10-08)** maps to **<!-- pf:releases[1.4.0].scoreboard.exce
 
 Release **1.3.0 grades <!-- pf:releases[1.3.0].scoreboard.excellent|int -->7,982<!-- /pf --> excellent / <!-- pf:releases[1.3.0].scoreboard.strong|int -->7<!-- /pf --> strong until the next release**, on <!-- pf:releases[1.3.0].scoreboard.graded|int -->7,989<!-- /pf --> probes (baseline <!-- pf:releases[1.3.0].scoreboard.id|code -->`pineforge-parity-baseline-20261006-engine-7a1f01c0`<!-- /pf -->, <!-- pf:releases[1.3.0].scoreboard.date -->2026-10-06<!-- /pf -->). A main scoreboard advance does not change release results.
 
-The quantities above render from the public [facts tokens](https://github.com/pineforge-4pass/pineforge-release/blob/3b7596fe1ca17952a23a03503159e84f2313420a/facts/facts.json). Maintain them with `lab facts render --repo . --facts <local facts file or pinned raw URL>`; `lab facts check` with the same inputs reports drift. Grades are registry-derived; the authored-script and closed-trade inventory is explicitly sourced to a historical public README for release 1.0.1, independent of future main population rebinds, not to registry row or slug totals.
+The quantities above render from the public facts tokens for the recorded baselines (see the [earlier facts export](https://github.com/pineforge-4pass/pineforge-release/blob/3b7596fe1ca17952a23a03503159e84f2313420a/facts/facts.json)). Maintain them with `lab facts render --repo . --facts <local facts file or pinned raw URL>`; `lab facts check` with the same inputs reports drift. Grades are registry-derived; the authored-script and closed-trade inventory is explicitly sourced to a historical public README for release 1.0.1, independent of future main population rebinds, not to registry row or slug totals. See the [historical inventory](https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/d1d188673c526a5a1751e51f4f1aa0c0cdcd7471/README.md#validation-scoreboard).
 
 | Board | Test set | Result |
 |---|---|---|
 | **Public** — [open corpus](https://github.com/pineforge-4pass/pineforge-corpus) | 312 reference strategies on BINANCE:ETHUSDT.P 15m, Apache-2.0, reproducible by anyone | reference sweep **2026-11-19** ([#836](https://github.com/pineforge-4pass/pineforge-engine/issues/836), [#883](https://github.com/pineforge-4pass/pineforge-engine/issues/883)): **303 excellent + 8 strong + 1 declared anomaly**; the <!-- pf:scoreboard.corpusProbes\|int -->309<!-- /pf --> of them in the dated scoreboard above: **<!-- pf:scoreboard.scopes.corpus.excellent\|int -->303<!-- /pf --> excellent** |
 | **Closed test** | <!-- pf:inventory.closedProbes\|int -->7,680<!-- /pf --> probes of <!-- pf:inventory.closedScripts\|int -->741<!-- /pf --> TradingView scripts across the <!-- pf:scoreboard.lanes\|int -->20<!-- /pf --> lanes: <!-- pf:inventory.communityScripts\|int -->680<!-- /pf --> community-shared scripts (<!-- pf:inventory.communityProbes\|int -->7,179<!-- /pf --> probes), private under TradingView's Terms of Service, and <!-- pf:inventory.probeScripts\|int -->61<!-- /pf --> probe scripts the maintainers wrote (<!-- pf:inventory.probeScriptProbes\|int -->501<!-- /pf --> probes) | **<!-- pf:scoreboard.scopes.closed.excellent\|int -->9,807<!-- /pf --> excellent + <!-- pf:scoreboard.scopes.closed.strong\|int -->142<!-- /pf --> strong** |
+
+The separate [full reference gate](scripts/check_corpus_parity.sh#L102) expects **311 excellent + 1 strong, with no anomalies** on its 312 reference strategies.
 
 Aggregate reference verification (`scripts/verify_corpus.py --all`) has no per-strategy exception ([#836](https://github.com/pineforge-4pass/pineforge-engine/issues/836)): it exits 1 and lists every strategy graded below Strong or missing an input, unless the strategy declares an anomaly or engine-only outcome. This reference measurement is separate from the dated scoreboard metadata above; baseline promotion requires its own verification.
 
@@ -348,12 +354,12 @@ The hard lane combines <!-- pf:scoreboard.hardLane.corpusProbes|int -->309<!-- /
 
 ### How a probe is graded
 
-Every script is exported from TradingView as-is (its own inputs, its own defaults) with the chart's trade list at full precision, transpiled with [`pineforge-codegen`](https://github.com/pineforge-4pass/pineforge-codegen-oss), and run by this engine on the same OHLCV bars.
+Every script is exported from TradingView as-is (its own inputs, its own defaults) with the chart's trade list at its exported precision, transpiled with [`pineforge-codegen`](https://github.com/pineforge-4pass/pineforge-codegen-oss), and run by this engine on the same OHLCV bars. The [grader](scripts/verify_corpus.py#L632-L642) uses the precision of the reference values, including PnL rounded to cents for still-open marks.
 
 For each TradingView trade, the grader chooses an unused engine trade with the same entry timestamp and direction. The nearest entry price within 0.15% of TradingView's entry price wins; ties keep engine list order. Still-open marks pair with other marks by the same rule. TradingView may instead print a position still open at the end of the range as an exit on the last bar's close with an empty exit Signal: that row is not a mark, and it pairs with the engine's range-end row like any other trade, exit and PnL included. The common comparison window runs from the first pair's entry through one hour after the last pair's entry. Coverage uses the full eligible TradingView list, including trades outside that window. The two trade lists are aligned trade-for-trade and graded by [`scripts/verify_corpus.py`](scripts/verify_corpus.py):
 
 - **excellent** — zero unmatched gated trades on either side, ≥ 99% of TradingView's trades matched, the distinct-entry identity check passed, entry and exit prices within 0.01% and PnL within 1% at the 90th percentile (trailing-stop scripts are graded on the *production* profile: exits within 0.02% and PnL within 1%, since a trail fill depends on TradingView's sub-bar path);
-- **strong** — ≥ 95% matched, gross unmatched trades below 6% of the larger gated trade count, entries within 0.1% and exits within 0.5% at p90;
+- **strong** — ≥ 95% matched, gross unmatched trades below 6% of the larger gated trade count, entry deviations below 0.1%, exit deviations below 0.5% and PnL deviations below 100% at p90;
 - **moderate** — ≥ 75% coverage with ≥ 90% of the in-window trades matched; **weak** — at least one match; **minimal** — none.
 
 The absolute mismatch metric, `count_abs_delta` (printed as `abs`), adds every
@@ -395,16 +401,20 @@ are described in the README of the private fixture set `coof_cascade_identity`.
 
 A change is judged by what it moves: the same population is graded before and after it, and two rules must both hold. On the hard surface (ETHUSDT.P at 15 minutes) **no probe may regress**: none may lose a grade, stop reporting a metric or become an engine error. Every other market and timeframe is pooled and scored over two bands, excellent and excellent+strong: +1 each time a probe enters a band, −1 each time one leaves it. A score above 0 passes, as long as no probe that leaves a band falls more than one grade. A score of exactly 0 passes only if no probe lost a grade or became an engine error and no hard-surface probe got worse on a graded metric; it is flagged *no-improve-no-regression*, or *improved* when a probe got better where the bands cannot see it (a grade rising below them or on the hard surface, or an engine error fixed). Any other 0 fails, and so does a negative score. The merge ruleset requires the maintainers' `pineforge/verify` and `pineforge/parity` commit statuses on the exact PR head; GitHub Actions CI is advisory. Baseline promotion also requires a recorded PASS and an exact-head merge.
 
-`promote-guard` runs before promotion credentials are available and rejects foreign or fork heads and disallowed authors on every PR close, including unmerged closes.
+`promote-guard` runs before promotion credentials are available and rejects foreign or fork heads and disallowed authors for the merged PR resolved on a push to the default branch.
 Authors outside the association and bot allowlists must have `admin`, `maintain` or `write` permission from GitHub; failed or empty author lookups refuse promotion.
 Merged PRs also require an allowlisted bot merger or a merger with write access; manual dispatches are allowed.
-See [CI documentation](docs/ci.md) for author associations and permissions, merger permissions and unmerged-close behavior.
+See [CI documentation](docs/ci.md) for author associations and permissions, merger permissions and push and manual dispatch behavior.
 
 ### What the closed test taught the engine
 
-Every gap was closed by pinning the rule TradingView actually follows — never by loosening the grader. Each rule was isolated with sensor strategies exported from TradingView (capital sweeps, literal replays, per-bar state encoded into order comments) and landed with a replay test on the recorded bars. Among them: the broker carries money at **ten significant digits** (equity rounding, the whole-order drop band, the one-contract margin call, the raw lot floor on every lot-stepped symbol); a trailing stop restarts from the issuing bar's *close* when `trail_points` changes and never folds that bar's extreme; a zero-offset trail rides the raw running best and its arming open fills at the nearest-tick print; a reversal rejected at placement preserves standing exits and a separately queued `strategy.close`, while the distinct fill-time rejection rules govern stop, limit, and trailing legs; sparse `ta.atr`/`ta.tr` read the chart's previous close on every execution; a resting stop or limit level a hair off the tick grid snaps onto it; early-close sessions complete their higher-timeframe bucket; and account-currency conversion is left out of the comparison entirely, because TradingView's FX series is a moving target no fixed table reproduces.
+Gaps were closed by pinning the rule TradingView actually follows — never by loosening the grader. Each rule was isolated with sensor strategies exported from TradingView (capital sweeps, literal replays, per-bar state encoded into order comments) and landed with a replay test on the recorded bars. Among them: the broker carries money at **ten significant digits** for specified calculations (equity rounding, the whole-order drop band, the one-contract margin call, the raw lot floor on every lot-stepped symbol), with a [currency-unit-capped form](src/source/pine_adapter.cpp#L721-L734); a trailing stop restarts from the issuing bar's *close* when `trail_points` changes and never folds that bar's extreme; a zero-offset trail rides the raw running best and its arming open fills at the nearest-tick print ([trail semantics](docs/pages/pine-to-native.md)); a reversal rejected at placement preserves standing exits and a separately queued `strategy.close`, while the distinct fill-time rejection rules govern stop, limit, and trailing legs; sparse `ta.atr`/`ta.tr` read the chart's previous close on every execution; a resting limit level a hair off the tick grid stays raw for reachability, while the adapter applies [directional tick rounding to the fill inside the bar](src/source/pine_adapter.cpp#L19241-L19259); early-close exchange-traded sessions can complete their higher-timeframe bucket, while forex, CFDs and crypto wait for the next session's first bar instead ([session policy](src/engine_security.cpp#L71-L86)); and account-currency conversion is left out of the comparison entirely, because TradingView's FX series is a moving target no fixed table reproduces.
+
+The [declined-reversal rules](src/source/pine_adapter.cpp#L2245-L2279) cover revival of stop and limit exits after a decline.
 
 ### Reproduce the public board yourself
+
+The checkout declares the reference corpus in [.gitmodules](.gitmodules#L1-L3).
 
 ```bash
 git submodule update --init corpus
@@ -419,13 +429,13 @@ The corpus feed is a 1-minute Binance ETH/USDT:USDT tape; `scripts/derive_corpus
 
 ## Cross-engine comparison
 
-[`benchmarks/`](benchmarks/) runs **200 strategies** through PineForge, [PyneCore](https://github.com/PyneSys/pynecore), [PineTS](https://github.com/LuxAlgo/PineTS) and [vectorbt](https://github.com/polakowo/vectorbt). Every engine gets the same 53,929-bar Binance ETH/USDT perpetual 15m feed, and each trade list is graded against TradingView's own export (266,451 trades):
+[`benchmarks/`](benchmarks/) runs **200 strategies** through PineForge, with [PyneCore](https://github.com/PyneSys/pynecore) timed on the same 200, [PineTS](https://github.com/LuxAlgo/PineTS) running only the canonical indicator script, and [vectorbt](https://github.com/polakowo/vectorbt) running its 13 ports. PineForge grades all 201 slots, including the replacement slot in the [population selection](benchmarks/results/selection.md); see the [timing method](benchmarks/results/speed.md). Every engine gets the same 53,929-bar Binance ETH/USDT perpetual 15m feed, and each strategy trade list is graded against TradingView's own export (266,451 trades for the [201-slot comparison](benchmarks/results/summary.md)):
 
 - **100 corpus probes** (slots 001–100) are drawn by mechanism family from the public corpus. Their fixtures are in the public [`benchmarks/assets`](https://github.com/pineforge-4pass/pineforge-benchmarks-assets) submodule.
 - **100 closed strategies** (slots 101–200) are held-out private strategies on `BINANCE:ETHUSDT.P` 15m. Their artifacts are in the maintainers' evidence store (sha `c77a9c70…`) and are not public.
 - PyneSys rejects slot 192's source, so slot 201, from the same stratum, stands in for it in the PyneCore count. PineForge runs all 201 slots.
 
-PyneCore sources are official PyneSys cloud-compiler output, with no hand-ports. PineTS runs only the canonical indicator script: the harness has no PineTS strategy runner, although PineTS has shipped a `strategy.*` namespace since 0.9.17. vectorbt runs the 13 hand-written ports that load. `bash benchmarks/run_all.sh` reproduces the public half with no API keys once the `benchmarks/assets` submodule, uv and Node ≥ 20 are in place ([recipe](benchmarks/README.md#reproduce)).
+PyneCore sources are official PyneSys cloud-compiler output, with no hand-ports. PineTS runs only the canonical indicator script: the harness has no PineTS strategy runner, although PineTS has shipped a `strategy.*` namespace since 0.9.17. vectorbt runs the 13 hand-written ports that load. `bash benchmarks/run_all.sh` reproduces the public half with no API keys once the [`benchmarks/assets` submodule](.gitmodules#L4-L6), CMake ≥ 3.20, a C++17 compiler, Python, uv and Node ≥ 20 are in place ([recipe](benchmarks/README.md#reproduce)). The [harness](benchmarks/run_all.sh#L8-L21) skips PyneCore unless its external runner is supplied.
 
 | Group | Engine | Slots | Trades emitted | TV trades | 🟢 excellent | 🟢 strong | 🟡 moderate | 🟠 weak | 🔴 minimal | ⚪ n/a |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -440,7 +450,7 @@ PyneCore sources are official PyneSys cloud-compiler output, with no hand-ports.
 **PyneCore 6.10.3.** It has 63 graded non-excellent rows, and most come from the harness window:
 
 - **32 rows** fail only on PnL (16) or only on trade count (16); their fills match TradingView's. PyneCore's broker trades from the feed's first bar, five months before TradingView's range opens. As a result, percent-of-equity sizing compounds P&L that TradingView never had, and a position already open at the range start adds one trade at the window's leading edge. The PyneCore runner has no counterpart of PineForge's TradingView-window order gate.
-- **Multi-timeframe scripts:** 6.10.3's `request.security` fixes lift four of the nine that 6.10.2 reproduced only in part to excellent; four others still reproduce 41.6–91.7 % of TradingView's history.
+- **Multi-timeframe scripts:** 6.10.3's `request.security` fixes lift four of the nine that 6.10.2 reproduced only in part to excellent; four others still reproduce 41.6–91.7 % of TradingView's history. See the [benchmark analysis](benchmarks/README.md).
 - **3 grid bots** drift on FIFO drains, and a `str.match` regex filter grades weak.
 - The remaining rows fail other gates.
 
@@ -456,10 +466,14 @@ Slot 192 has no PyneCore trade list: PyneSys rejects its source (`"Empty documen
 
 **Against the 2026-09-22 table** (engine `063e4460`: PineForge 200 excellent + 1 strong, PyneCore 6.10.2 133 excellent, 15× on the Apple M4 Max):
 
-- **Tiers:** PineForge's strong row is excellent (above), and PyneCore 6.10.3 grades 12 slots higher than 6.10.2 did and none lower.
+See the [timing record](benchmarks/results/speed.md).
+
+- **Tiers:** PineForge's strong row is excellent (above), and PyneCore 6.10.3 grades 12 slots higher than 6.10.2 did and none lower. See the [saved strategy grades](benchmarks/results/summary.md) for the current table.
 - **Speed, on this host and in one window:** engine `35db01c8` takes 0.35× the time of `063e4460` per strategy at the median over all 201 slots, each running its own `generated.cpp`, and PyneCore 6.10.3 takes 1.01× the time of 6.10.2 on 26 public slots.
 
 **Not comparable with the 2026-06-11 table** (PineForge 100/100, PyneCore 85/100, 162×):
+
+See the [timing record](benchmarks/results/speed.md).
 
 - **Tiers:** they now come from the canonical `scripts/verify_corpus.py::analyze_strategy` rubric. The old table graded a different 100-strategy population with `compare.py`'s own copy of the rubric, which had drifted from the canonical one and no longer parsed the current tape format.
 - **Speed:** that table was timed on the Apple M4 Max. The 2026-06-11 engine, rebuilt on the AWS host and timed in the same window, runs the three probes both populations share 4–8× faster than `35db01c8` ([provenance](benchmarks/results/speed.md#provenance)).
@@ -505,10 +519,10 @@ python3 scripts/ci_verify.py release --build-dir build-ci-release --jobs 6
 python3 scripts/ci_verify.py kernel  --build-dir build-ci-kernel  --jobs 6
 
 # The fast wiring and source checks, no build (needs actionlint 1.7.12 and shellcheck):
-python3 scripts/ci_preflight.py --output-dir build-ci-preflight
+python3 scripts/ci_preflight.py --output-dir build-ci-preflight --tier fast
 
 # Or plain CMake, when you only want a library and the tests:
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DPINEFORGE_BUILD_TUTORIAL=OFF
 cmake --build build -j && ctest --test-dir build --output-on-failure
 ```
 
@@ -552,11 +566,11 @@ ground written for an agent that has been handed a brief in this repository.
 - `<pineforge/native_c_api.h>` and the native C++ host headers (`native_host.hpp`, `native_run_spec.hpp`, `native_order.hpp`, …) — the kernel's host API, which the [public contract](docs/pages/public-contract.md) covers from 1.0.0.
 - `engine.hpp`, `ta.hpp`, `<pineforge/source/*.hpp>`, `<pineforge/compat/pine/*.hpp>` — the C++ the transpiler emits against (generated code derives from `pineforge::source::PineStrategyHost`); outside the version-number guarantee, held by the codegen pairing rule instead.
 - C++ unit and recorded TradingView replay tests; CI on Linux x86_64 and arm64 × Release + Debug, sanitizers, and a `find_package` smoke consumer.
-- `corpus/` — the 312-strategy public validation corpus (submodule).
+- `corpus/` — the 312-strategy public validation corpus (submodule). See the [submodule declaration](.gitmodules#L1-L3) and the [full reference gate](scripts/check_corpus_parity.sh#L102).
 - `benchmarks/` — the cross-engine comparison harness (PineForge, PyneCore, PineTS, vectorbt) and the throughput package.
-- `scripts/` — `run_corpus.sh`, `verify_corpus.py`, `run_strategy.py` (load any `.so` via ctypes), `regen_corpus_cpp.sh`, `coverage.sh`.
+- `scripts/` — `run_corpus.sh`, `verify_corpus.py`, `run_strategy.py` (load a compiled strategy with a [compatible C ABI](docs/pages/public-contract.md#the-c-abi) via ctypes), `regen_corpus_cpp.sh`, `coverage.sh`.
 
-**This is the runtime, not the compiler.** The PineScript → C++ transpiler is [`pineforge-codegen`](https://github.com/pineforge-4pass/pineforge-codegen-oss) (its release 1.3.0, `pip install "pineforge-codegen==1.3.0"`, pairs with engine v1.3.0), bundled with the runtime in the [`pineforge-release`](https://github.com/pineforge-4pass/pineforge-release) image that the MCP server builds on. **It is a backtest engine, not a chart:** `plot` and `bgcolor` compile and draw nothing; `line`, `box`, `label` and `linefill` objects are kept as data the script can read back, never rendered. **It is not a TradingView clone:** where TradingView's behaviour is undocumented or platform-specific (the bar magnifier's intrabar path, float ordering) PineForge chooses deterministic rules and documents them; where it converges, it converges exactly.
+**This is the runtime, not the compiler.** The native C++ engine supplies the kernel and the Pine execution adapter. The PineScript → C++ transpiler is [`pineforge-codegen`](https://github.com/pineforge-4pass/pineforge-codegen-oss) (its release 1.3.0, `pip install "pineforge-codegen==1.3.0"`, pairs with engine v1.3.0), bundled with the runtime in the [`pineforge-release`](https://github.com/pineforge-4pass/pineforge-release) image that the MCP server builds on. See the [container guide](docs/pages/install.md#docker). **It is a backtest engine, not a chart:** `plot` and `bgcolor` compile and draw nothing; `line`, `box`, `label` and `linefill` objects are kept as data the script can read back, never rendered. **It is not a TradingView clone:** where TradingView's behaviour is undocumented or platform-specific (the bar magnifier's intrabar path, float ordering) PineForge chooses deterministic rules and documents them; the [grading rules](scripts/verify_corpus.py#L58-L71) measure agreement using explicit price and PnL tolerances.
 
 Full coverage map — every TA class, every order primitive, every `request.security()` semantic, and what is deliberately not implemented: [`docs/coverage.md`](docs/coverage.md).
 
@@ -575,14 +589,15 @@ is in [CHANGELOG.md](CHANGELOG.md).
 
 The counts below describe the current API, including recorded outputs, the report sink and scratch-table selection; recorded outputs are not part of 1.4.0.
 
-A newly generated strategy `.so` exposes 127 compiled-strategy `PF_API` declarations
+The two declaration inventories below count 127 compiled-strategy `PF_API` declarations
 (111 runtime implementations plus sixteen generated exports) plus 44 native-host
-declarations: 171 `PF_API` exports in total; `use_bar_magnifier = true` adds
+declarations: 171 declarations across these two sets; `use_bar_magnifier = true` adds
 `strategy_declares_bar_magnifier` and a module that records [outputs](docs/outputs.md) its
 three outputs exports, bringing the inventories to at most 131 and 175. Older modules lack the six opt-in
 [checked-settings exports](docs/checked-settings.md). Older modules can also lack
 the two opt-in [execution-capability exports](docs/strategy-capabilities.md).
-In an optimized build `nm -gU` also shows libc++'s
+The [runtime build](CMakeLists.txt#L217-L225) uses `-fvisibility=hidden`
+and `-fvisibility-inlines-hidden`. In an optimized build `nm -gU` also shows libc++'s
 `std::piecewise_construct`; no project-internal C++ symbol is exported. The two
 inventories are pinned by `scripts/check_c_abi_runtime.py`:
 
@@ -617,7 +632,7 @@ inventories are pinned by `scripts/check_c_abi_runtime.py`:
 | `strategy_require_report_scratch_arena_v1` | Jailed startup admission: attach/validate the inherited fd-5 arena, or refuse with typed `report_sink_failed/arena_backing`; no temporary-file fallback |
 | `strategy_report_sink_diagnostics_v1` | Fixed-size presented equity endpoints and first-bar trade provenance after a completed sink; stdout annualization needs no sink read-back |
 | `pf_version_get` / `pf_version_string` / `pf_abi_version` | Runtime version, version string, module compatibility version (`PF_ABI_VERSION == 6` from 1.15.0) |
-| `strategy_execution_contract` / `strategy_configure_native_v1` / `strategy_configure_native_fx_curve_v1` / `_fx_curve_ext_v1` | Query Legacy vs NativeMarketV1; apply the versioned native run specification (an invalid or refused base call returns `-1` and leaves the handle Failed; a cooperative `Aborted` handle may be reused with the same key and a higher run number); stage or clear an immutable native FX curve, `_fx_curve_ext_v1` also writing the typed refusal (`pf_native_fx_curve_error_e`) and the offending point's index |
+| `strategy_execution_contract` / `strategy_configure_native_v1` / `strategy_configure_native_fx_curve_v1` / `_fx_curve_ext_v1` | Query Legacy vs NativeMarketV1; apply the [versioned native run specification](include/pineforge/pineforge.h#L488-L502) (the base call returns `-1` on failure; a C-layer shape refusal does not mark the handle Failed; native validation can mark it Failed; a cooperative `Aborted` handle may be reused with the same key and a higher run number); stage or clear an immutable native FX curve, `_fx_curve_ext_v1` also writing the typed refusal (`pf_native_fx_curve_error_e`) and the offending point's index |
 | `strategy_request_abort` / `strategy_last_run_status` | Cooperative abort of a run in progress; status `0`=completed, `1`=`NOT_COMPLETED` (failed, aborted, or void setter failure), `-1`=NULL handle. A zero status alone does not establish success; read `strategy_get_last_error` and `strategy_get_last_error_code` after every start. |
 | `strategy_set_scratch_tables_v1` | Copy disk-scratch or bounded-memory table policy and its eleven admission maxima while idle; NULL restores disk defaults (since 1.7.0) |
 | `strategy_set_scratch_live_order_ids_limit_v1` | Set an optional active order ID limit for bounded scratch runs while idle; zero sets no separate live-ID limit |
@@ -628,7 +643,7 @@ inventories are pinned by `scripts/check_c_abi_runtime.py`:
 | `strategy_set_realtime_tail` | ABI v4: treat the last bar as still forming and skip the range-end row. A positive horizon fixes `last_bar_time` at the horizon and `last_bar_index` at `bar_index_offset + horizon_bars - 1`; otherwise the index uses the expected last script bar plus the offset. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. |
 | `strategy_set_probe_suppress_tail_logic` | ABI v4: skip the last script bar's ordinary `on_bar`, so that call reissues no brackets and places no orders for `process_orders_on_close`. With `calc_on_order_fills`, an eligible fill can still call the script. Broker settlement and adapter risk checks still book any margin call or intraday cap or loss close due on the bar. At the chart timeframe the independent `strategy_set_realtime_tail` flag skips the range-end row; under aggregation, suppression also skips it. |
 | `strategy_set_path_order` / `strategy_last_bar_dual_entry_path` | ABI v4: force the intrabar O→H/L→C leg order (`AUTO`/`HIGH_FIRST`/`LOW_FIRST`) for path-dependent fill probing; read which side won a same-bar dual-entry-stop arbitration |
-| `strategy_set_broker_state_hash_recording` / `strategy_broker_state_hash` | ABI v4: toggle a 64-bit broker-state hash appended at report points to `pf_report_t::broker_state_hash` (a bare host uses `KernelRecorded`); read the final state's hash |
+| `strategy_set_broker_state_hash_recording` / `strategy_broker_state_hash` | ABI v4: toggle a 64-bit broker-state hash appended at report points to `pf_report_t::broker_state_hash` (a bare host uses `KernelRecorded`); read the final state's hash where permitted. After a selected window seals, the query is refused and returns 0; use `strategy_state_query_status_v1` to distinguish a refused read from a valid zero hash ([header contract](include/pineforge/pineforge.h#L1302-L1318)). |
 | `strategy_pending_orders_len` / `strategy_pending_order_get` / `strategy_pending_order_layout` | ABI v4: the resting pending-order book after the most recent run — count, a POD snapshot per order (`pf_pending_order_v1_t`), and the snapshot's self-describing field layout |
 | `strategy_pending_order_fill_qty` / `_level_resolved` / `_effective_levels` / `strategy_trail_best_price` | ABI v4: engine-computed values for a resting order — the quantity it would open if filled at a given price, whether its relative offsets resolve yet, its resolved stop/limit/trail-activation levels, and the live position's trail extreme |
 | `strategy_position_avg_price` / `strategy_position_cycle_seq` / `strategy_position_size` | ABI v4: the live position's volume-weighted average entry price, its cycle id, and its script-facing signed size |
@@ -704,11 +719,11 @@ needs no new symbol: the `strategy_stream_*` family takes these handles
 unchanged. Worked example: [`examples/native/hello_kernel_c.c`](examples/native/hello_kernel_c.c);
 reference: [`docs/pages/native-engine.md`](docs/pages/native-engine.md).
 
-POD types `pf_bar_t`, `pf_trade_tick_t`, `pf_trade_t`, `pf_report_t`, `pf_security_diag_t`, `pf_trace_entry_t`, `pf_version_t`, `pf_trade_stats_t`, `pf_equity_stats_t`, `pf_metrics_t`, `pf_equity_point_t`, `pf_stream_order_action_t`, `pf_native_run_spec_v1`, `pf_native_fx_curve_v1`, `pf_pending_order_v1_t`, `pf_field_desc_t`, the opaque handle `pf_strategy_t` and the enums `pf_magnifier_distribution_t`, `pf_execution_contract_t`, `pf_native_spec_optional_t`, `pf_native_fx_curve_error_t`, `pf_fill_qty_partition_t` and `pf_close_cause_t` complete the surface. ABI v2 added computed trading metrics and a per-bar equity curve; ABI v3 added `pf_trade_t::open_at_end`, TradingView's range-end close of a position still open after the last bar; ABI v4 added the live-runtime accessors above plus `pf_report_t::broker_state_hash` / `broker_state_hash_len` (a per-report-point broker-state hash array, appended after `equity_curve_len`, NULL/0-length unless recording is on and a report point exists) and the `pf_pending_order_v1_t` generated POD mirror of the engine's resting-order record. ABI v5 requires rebuilt strategy libraries for the 1.8.0 native order layouts without growing the C report or trade structs. The table's “ABI v4” labels identify when those accessors were introduced. Check `pf_abi_version()` before running: the report struct is caller-allocated.
+POD types `pf_bar_t`, `pf_trade_tick_t`, `pf_trade_t`, `pf_report_t`, `pf_security_diag_t`, `pf_trace_entry_t`, `pf_version_t`, `pf_trade_stats_t`, `pf_equity_stats_t`, `pf_metrics_t`, `pf_equity_point_t`, `pf_stream_order_action_t`, `pf_native_run_spec_v1`, `pf_native_fx_curve_v1`, `pf_pending_order_v1_t`, `pf_field_desc_t`, the opaque handle `pf_strategy_t` and the enums `pf_magnifier_distribution_t`, `pf_execution_contract_t`, `pf_native_spec_optional_t`, `pf_native_fx_curve_error_t`, `pf_fill_qty_partition_t` and `pf_close_cause_t` are part of the [public C surface](include/pineforge/pineforge.h). ABI v2 added computed trading metrics and a per-bar equity curve; ABI v3 added `pf_trade_t::open_at_end`, TradingView's range-end close of a position still open after the last bar; ABI v4 added the live-runtime accessors above plus `pf_report_t::broker_state_hash` / `broker_state_hash_len` (a per-report-point broker-state hash array, appended after `equity_curve_len`, NULL/0-length unless recording is on and a report point exists) and the `pf_pending_order_v1_t` generated POD mirror of the engine's resting-order record. ABI v5 requires rebuilt strategy libraries for the 1.8.0 native order layouts without growing the C report or trade structs. The table's “ABI v4” labels identify when those accessors were introduced. Check `pf_abi_version()` before running: the report struct is caller-allocated.
 
 Full flag semantics, string lifetimes and the three evidence scripts behind the ABI v4 live surface: [`docs/pages/live-surface.md`](docs/pages/live-surface.md).
 
-**Stability guarantee.** From 1.0.0, within a major version, struct layouts and `extern "C"` signatures are append-only — fields and functions are added, never reordered, removed or retyped; `static_assert`s in `src/c_abi.cpp` pin the layouts. The 1.8.0 module rebuild requirement was an explicit exception to the earlier promise of one C ABI number throughout 1.x: the 1.8.0 loader refuses a strategy stamped 4 against ABI 5. From 1.15.0, `PF_ABI_VERSION` is 6: the loader refuses libraries stamped 5, so rebuild them against the matching headers and archive. The [public contract](docs/pages/public-contract.md) states each rule and what holds it. The 0.x releases did not keep layout stability: v0.10.2 grew `pf_report_t` (ABI v2) and v0.12.1 added exports, so a 0.x consumer checks `pf_abi_version()` and rebuilds against the release it runs.
+**Stability guarantee.** From 1.0.0, within a major version, struct layouts and `extern "C"` signatures are append-only — fields and functions are added, never reordered, removed or retyped; `static_assert`s in `src/c_abi.cpp` pin the layouts. The 1.8.0 module rebuild requirement was an explicit exception to the earlier promise of one C ABI number throughout 1.x: the 1.8.0 loader refuses a strategy stamped 4 against ABI 5. From 1.15.0, `PF_ABI_VERSION` is 6: the loader refuses libraries stamped 5, so rebuild them against the matching headers and archive. The [public contract](docs/pages/public-contract.md) states each rule and what holds it. The 0.x releases did not keep layout stability: v0.10.2 grew `pf_report_t` (ABI v2) and v0.12.1 added exports, so a 0.x consumer checks `pf_abi_version()` and rebuilds against the release it runs. See [ABI stability](docs/pages/abi-stability.md).
 
 ---
 
@@ -718,7 +733,7 @@ Full flag semantics, string lifetimes and the three evidence scripts behind the 
 include/pineforge/      public C ABI (pineforge.h, native_c_api.h), the native C++ host API + internal C++ headers
   ├── source/                         Pine source-adapter headers (pine_adapter.hpp, pine_strategy_host.hpp, …)
   └── compat/pine/                    Pine policy helper headers
-src/                    53 .cpp files in two layers
+src/                    C++ source files in two layers (see CMakeLists.txt)
   │ generic kernel (Pine-agnostic)
   ├── c_abi.cpp                       C ABI implementations + layout asserts
   ├── engine_*.cpp                    BacktestEngine: run loop, orders, execution, path resolution,
@@ -741,7 +756,7 @@ src/                    53 .cpp files in two layers
                                       order_birth, order_priority, reservation_expansion
 tests/                  C++ unit, TradingView replay and pure-C ABI tests
 examples/native/        Pine-free native hosts, C++ and C, each a CTest row
-corpus/                 public submodule: 312 strategies + the 1-minute feed (Git LFS); the 15m bars are derived locally
+corpus/                 public submodule: 312 strategies in the reference gate + the 1-minute feed (Git LFS); the 15m bars are derived locally
 benchmarks/             cross-engine comparison harness, throughput package, results/
 scripts/                ci_verify.py, ci_preflight.py, check_corpus_parity.sh, run_corpus.sh,
                         verify_corpus.py, run_strategy.py, and the check_*.py source guards
@@ -755,13 +770,17 @@ docs/                   coverage map, Pine v6 audit, Doxygen site (cdocs.pinefor
 cmake/                  PineForgeConfig.cmake.in, PineForgeVersion.cmake + the find_package smoke consumer
 ```
 
+The reference corpus and benchmark assets are declared in [.gitmodules](.gitmodules#L1-L6).
+
 Documentation: [C ABI reference](https://cdocs.pineforge.dev) · [Getting started](https://cdocs.pineforge.dev/getting_started.html) · [MACD tutorial](https://cdocs.pineforge.dev/tutorial_macd.html) · [Streaming](https://cdocs.pineforge.dev/streaming.html) · [Metrics reference](https://cdocs.pineforge.dev/metrics.html) · [FFI from Python](https://cdocs.pineforge.dev/ffi_python.html) · [Rust](https://cdocs.pineforge.dev/examples_rust.html) · [CMake integration](https://cdocs.pineforge.dev/integration_cmake.html) · [ABI stability](https://cdocs.pineforge.dev/abi_stability.html) · [Public contract](https://cdocs.pineforge.dev/public_contract.html) · [Coverage](https://cdocs.pineforge.dev/coverage.html). The site rebuilds on every push to `main`.
 
 ---
 
 ## Releases
 
-- **[v1.7.0](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v1.7.0)** (2026-10-25) — report-sink transport, scratch-backed history and bounded storage admission, with new C++ views and command-line report routes. `get_trade()` and `closed_trade()` now return `Trade` by value, working-book, journal and cohort accessors return views, and some reads can throw on scratch I/O; closing a trade writes `TradeLedger` scratch even without a report sink, so a run needs a disk-backed `TMPDIR` or an explicit scratch directory; the C++ epoch namespace was still `engine_script_run_v19` although the layout of `BacktestEngine` changed, so rebuild every C++ object that includes an engine header, regenerate strategy C++ with the matching codegen and relink. Pair with [codegen 1.7.0](https://github.com/pineforge-4pass/pineforge-codegen-oss/releases/tag/v1.7.0). The known limits of this release (slower than 1.6.3 on some scripts, the closed-trade cache and its size by entry point) are in [CHANGELOG.md](CHANGELOG.md#170--2026-10-25), section "Costs that remain". <!-- verified HEAD -->
+The current tagged version is **[1.15.0](VERSION)**. See [CHANGELOG.md](CHANGELOG.md) for its release notes and for releases after the historical highlights below.
+
+- **[v1.7.0](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v1.7.0)** (2026-10-25) — report-sink transport, scratch-backed history and bounded storage admission, with new C++ views and command-line report routes. `get_trade()` and `closed_trade()` now return `Trade` by value, working-book, journal and cohort accessors return views, and some reads can throw on scratch I/O; closing a trade writes `TradeLedger` scratch even without a report sink; an attached arena takes precedence over files, otherwise scratch uses a disk-backed directory ([directory and arena rules](CHANGELOG.md)); the C++ epoch namespace was still `engine_script_run_v19` although the layout of `BacktestEngine` changed, so rebuild every C++ object that includes an engine header, regenerate strategy C++ with the matching codegen and relink. Pair with [codegen 1.7.0](https://github.com/pineforge-4pass/pineforge-codegen-oss/releases/tag/v1.7.0). The known limits of this release (slower than 1.6.3 on some scripts, the closed-trade cache and its size by entry point) are in [CHANGELOG.md](CHANGELOG.md#170--2026-10-25), section "Costs that remain". <!-- verified HEAD -->
 - **[v1.6.3](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v1.6.3)** (2026-10-23) — CI, release-gate and test-only changes after 1.6.2: the engine's CI runs on the GCP fleet (`pf-gcp-pr`, `pf-gcp-main`), fork-gated; the PR wall is split from full-event verification (the CI split); a release requires full verify and parity green first (C2); the live test matches delivery receipts by request sequence; a session tape comment no longer names a private repository. Nothing under `src/`, `include/`, `cmake/` or `runner/` changed since v1.6.2, and in `docker/` only the run-failure code catalog diff (`run_failure_codes_diff.json`) did. Pair with codegen 1.6.3. See [CHANGELOG.md](CHANGELOG.md#163--2026-10-23).
 - **[v1.6.2](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v1.6.2)** (2026-10-21) — selected-window contract revision `1.3` again, declared with the completeness proof (`capabilities.selected_window_contract_revisions: ["1.3"]` on a supported runtime and `[]` otherwise; 1.6.1 declared `1.3-parity`); proportional annualisation for runs shorter than a day, never null (short-run annualisation); the ownership probes fixed so proof B reads 118/118 and the ownership manifest-controls test sharded four ways; CI changes: Linux x64 jobs on the pf-ci-spot pool and release jobs on pf-ci-release, `timeout-minutes` removed, the actions of `promote-baseline.yml` pinned by SHA, the PR tier skipping the slow rows (D1). It ships the [v1.6.2-rc.1](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v1.6.2-rc.1) candidate (2026-10-19). Pair with codegen 1.6.2, regenerate and relink. See [CHANGELOG.md](CHANGELOG.md#162--2026-10-21).
 - **[v1.6.1](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v1.6.1)** (2026-10-18) — selected-window contract revision `1.3-parity` (`capabilities.selected_window_contract_revisions: ["1.3-parity"]` on a supported runtime and `[]` otherwise) rather than `1.3` until a completeness proof exists (EN-115), with the four typed value-ownership codes (`strategy_value_invalid`, `engine_command_value_invalid`, `report_result_invalid` and `report_post_execution_failed`) emitted and value parity with the 1.4.0 reference on the tested cases; per-stage `startedAt` and `seconds` in `preflight-summary.json`; `noindex` on raw Doxygen source listings and their omission from `sitemap.xml`; verifier-tests sharded across parallel `unittest` subprocesses; the lower-feed timing ratio skipped only under AddressSanitizer. The C layouts stayed at ABI 4, `PF_ABI_VERSION` was still 4, the selected-window wire version stayed 1, the phase version 1 and the fingerprint/schema version 2. Pair with codegen 1.6.1, regenerate and relink. See [CHANGELOG.md](CHANGELOG.md#161--2026-10-18). <!-- verified HEAD -->
@@ -772,9 +791,9 @@ Documentation: [C ABI reference](https://cdocs.pineforge.dev) · [Getting starte
 - **v1.2.0** (2026-10-05) — a minor release: a strategy generated by pineforge-codegen 1.2.0 exports a compiled execution-capabilities receipt (`strategy_capabilities_receipt`), from which `pineforge-live` refuses what its close-only stream cannot honour; Pine adapter parity changes (exit children at one point, the trail tolerance, margin, sizing and admission rules, the explicit quantity floor, the script's equity mark, bar fills under `process_orders_on_close`, the session clock across daylight-saving switches), and native runner service operation, cumulative report export and live redelivery. No report key changes. The hub image `pineforge-release:1.2.0` carries the pair; regenerate and relink. See [CHANGELOG.md](CHANGELOG.md).
 - **v1.1.0** (2026-10-04) — a minor release: a strategy generated by pineforge-codegen 1.1.0 exports six checked-settings C functions and stops C++ exceptions at its C entry points, and codegen 1.1.0's `transpile_full()` lists the other symbols' feeds a script requests; confirmed-bar streams compute what the batch computes, which fixes the v1.0.0 and v1.0.1 stream `request.security` known issue; Pine adapter parity changes, exact tick-built bar volume, a report-only terminal quote, the Docker harness's lot grid from `syminfo.mincontract` and its multi-symbol `request.security` feeds, and native runner webhook routing, with `pineforge/live_parser.h` and the runner's parser plugins removed (the hub image `pineforge-release:1.1.0` carries the pair); regenerate and relink. See [CHANGELOG.md](CHANGELOG.md).
 - **v1.0.1** (2026-10-02) — documentation only: no library, C ABI, script ABI or report change since v1.0.0. It pairs with pineforge-codegen 1.0.1, which compiles history reads of objects, drawings, arrays and matrices where 1.0.0's C++ did not, and stores an int `na` given to a `float` field as `na` (the hub image `pineforge-release:1.0.1` carries the pair); regenerate and relink. See [CHANGELOG.md](CHANGELOG.md).
-- **v1.0.0** (2026-09-30) — the first stable release under semantic versioning; from it the engine and pineforge-codegen release one version (codegen 1.0.0; the hub image `pineforge-release:1.0.0` carries the pair). Every change since v0.13.1: C ABI version 4, the native kernel and its C host API, the script ABI epoch v19. What a 0.13.1 user must act on is in [CHANGELOG.md](CHANGELOG.md); what 1.x promises is the [public contract](docs/pages/public-contract.md).
-- **v0.13.1** (2026-09-06) — the parity campaign's rounds 7–11: TradingView's broker rules pinned with sensor exports and landed with replay tests — ten-significant-digit money, trailing-stop restarts, zero-offset trails, declined-reversal bracket legs, the surviving `strategy.close`, sparse `ta.atr`/`ta.tr`, same-bar market transactions, early-close higher-timeframe buckets; the corpus keeps every USDT-quoted book in USDT. Closed test 3,880/3,881; corpus 309/309. ABI v3, 32 symbols, 198 tests.
-- **v0.13.0** (2026-09-05) — native higher-timeframe and auxiliary `request.security()` feeds, TradingView's range-end close (ABI v3, `pf_trade_t::open_at_end`), the market-entry affordability gate for fixed, cash and explicit-quantity entries, `na` handling in the extremes and `ta.stdev`.
+- **v1.0.0** (2026-09-30) — the first stable release under semantic versioning; from it the engine and pineforge-codegen release one version (codegen 1.0.0; the hub image `pineforge-release:1.0.0` carries the pair). Highlights since v0.13.1 include C ABI version 4, the native kernel and its C host API, and the script ABI epoch v19. What a 0.13.1 user must act on is in [CHANGELOG.md](CHANGELOG.md); the [public contract](docs/pages/public-contract.md) describes 1.x compatibility.
+- **v0.13.1** (2026-09-06) — the parity campaign's rounds 7–11: TradingView's broker rules pinned with sensor exports and landed with replay tests — ten-significant-digit money, trailing-stop restarts, zero-offset trails, declined-reversal bracket legs, the surviving `strategy.close`, sparse `ta.atr`/`ta.tr`, same-bar market transactions, early-close higher-timeframe buckets; the corpus keeps every USDT-quoted book in USDT. Closed test 3,880/3,881; corpus 309/309. ABI v3, 32 symbols, 198 tests. See the [1.0 migration notes](CHANGELOG.md).
+- **v0.13.0** (2026-09-05) — native higher-timeframe and auxiliary `request.security()` feeds, TradingView's range-end close (ABI v3, `pf_trade_t::open_at_end`), the market-entry affordability gate for fixed, cash and explicit-quantity entries, `na` handling in the extremes and `ta.stdev`. See [ABI stability](docs/pages/abi-stability.md).
 - **v0.7 – v0.12** (June–August 2026) — ABI v2 metrics + equity curve (v0.10.2), historical-to-realtime streaming and `calc_on_order_fills` (v0.11.0), a timestamped account-currency FX series (v0.12.1). See [GitHub releases](https://github.com/pineforge-4pass/pineforge-engine/releases).
 - **v0.6.0** — performance sprint: cached static inputs, thread-local timestamp caching, lazy timezone caching; up to 6.7M bars/s.
 - **v0.5.0** — Pine v6 compatibility sprint (symbol mappings, constant namespaces, timestamp overloads, collection sorting, bare TA property reads); corpus 234 probes.
@@ -791,7 +810,7 @@ The short version: TradingView parity for new work goes in the adapter or in cod
 kernel; a change that moves a parity-corpus trade says so and re-records `scripts/corpus_parity_baseline.txt` with its evidence; anything exported from
 `<pineforge/pineforge.h>` or `<pineforge/native_c_api.h>` is append-only within a major version.
 Bug reports with a Pine script, an OHLCV slice and TradingView's trade list are the most valuable
-thing you can send — that is exactly how every rule above was found.
+thing you can send — that is exactly how every rule above was found. See [Reporting a bug](CONTRIBUTING.md#reporting-a-bug).
 
 ## License
 
