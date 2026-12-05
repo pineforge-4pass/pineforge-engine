@@ -92,9 +92,12 @@ static_assert(sizeof(Host) == 110048, "PineStrategyHost size changed; measure an
 // expectation corrected: 12 -> 13, because NativeRunSpec gained
 // exact_waypoint_execution (#1223) under the engine layout.
 // expectation corrected: 13 -> 14, because the extreme window changes the layout of ta::Highest and ta::Lowest.
+// expectation corrected: 14 -> 15, because NativeCoordinate gained distribution_point (#1262) under the engine layout.
 // expectation corrected: 14 -> 15, because BacktestEngine gains the virtual set_aux_security_finer_feed (#1339).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 15u,
-              "the merged engine layout requires layout stamp 15");
+// expectation corrected: 15 -> 16, because the merge carries both 15 raises: the virtual
+// set_aux_security_finer_feed (#1339) and NativeCoordinate::distribution_point (#1262).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 16u,
+              "the merged engine layout requires layout stamp 16");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

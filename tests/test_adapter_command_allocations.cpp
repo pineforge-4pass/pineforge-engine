@@ -376,6 +376,9 @@ constexpr Script kScripts[] = {Script::ExitReissue, Script::FarReissue, Script::
 //   15921514701612994489ull -> 9194136997048738318ull
 //   0xd0c732e26c7a4a4cull -> 0x92172da841a5fae9ull
 //   15752008919799624616ull -> 15945433941664789223ull
+// expectation corrected (#1265 level fill, kPins, 6 of 80 values over 2 rows), because an entry stop or limit that a later bar-magnifier sample of the bar crosses now fills at its level, not at that sample's price (measured on TradingView with owned scripts, 2026-12-05); harvested in this test's own PINEFORGE_L5_HARVEST mode on 9775b931:
+//   Script::EntryReissue/false/true: rows_digest 0x43f822eaabc4250eull -> 0x55bac19eaed77059ull, final_hash 16155217861399162561ull -> 5088203951094536691ull, trades_digest 0xdc986aa5f5cc536aull -> 0xfa79a63a9a8de06aull
+//   Script::EntryReissue/true/true: rows_digest 0x83cf1f029110487aull -> 0x48c5f8fc2d9c0f69ull, final_hash 17078348732981974932ull -> 14073774505658371351ull, trades_digest 0xdc986aa5f5cc536aull -> 0xfa79a63a9a8de06aull
 const Pin kPins[] = {
     {Script::ExitReissue, false, false, 0x760490de179786e9ull, 60ull, 10214355304578124276ull, 0x584fc4b9ebbba609ull, 4},
     {Script::ExitReissue, false, true, 0x4b1361161e20804cull, 60ull, 36932173203113042ull, 0x584fc4b9ebbba609ull, 4},
@@ -386,9 +389,9 @@ const Pin kPins[] = {
     {Script::FarReissue, true, false, 0x823434e00f0d4663ull, 60ull, 13990067108399407074ull, 0xfdb435b76f2571b6ull, 4},
     {Script::FarReissue, true, true, 0x8c3c1178ffb8d50cull, 60ull, 9345604065935025866ull, 0xfdb435b76f2571b6ull, 4},
     {Script::EntryReissue, false, false, 0x930660f396ba8627ull, 60ull, 1497683166360784353ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, false, true, 0x43f822eaabc4250eull, 60ull, 16155217861399162561ull, 0xdc986aa5f5cc536aull, 29},
+    {Script::EntryReissue, false, true, 0x55bac19eaed77059ull, 60ull, 5088203951094536691ull, 0xfa79a63a9a8de06aull, 29},
     {Script::EntryReissue, true, false, 0x594a1526caad851aull, 60ull, 8410355314949649749ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, true, true, 0x83cf1f029110487aull, 60ull, 17078348732981974932ull, 0xdc986aa5f5cc536aull, 29},
+    {Script::EntryReissue, true, true, 0x48c5f8fc2d9c0f69ull, 60ull, 14073774505658371351ull, 0xfa79a63a9a8de06aull, 29},
     {Script::TrailReissue, false, false, 0xefaaed23dcea5117ull, 60ull, 13593080289984138039ull, 0xd64b560956c46b33ull, 3},
     {Script::TrailReissue, false, true, 0x1869fd432b6d35c4ull, 60ull, 1734083964973109737ull, 0x5241bc8c55a4a4a3ull, 3},
     {Script::TrailReissue, true, false, 0x6957fa890fb358caull, 60ull, 5920951860984814634ull, 0xcdcafa54f49f508aull, 3},

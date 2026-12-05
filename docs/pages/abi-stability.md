@@ -171,7 +171,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:4779`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:4801`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 evaluated time. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -570,12 +570,22 @@ changes their declarations. The stamp rises for these declarations although
 no measured size or offset moves: the pins for 14 differ from those for 13
 only in their stamp row.
 
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 15 for the distribution sample the
+intraday loss walk records at each bar point in #1262. `NativeCoordinate`
+gains `distribution_point`, which changes its declaration. The stamp rises
+for this declaration although no measured size or offset moves: the pins
+for 15 differ from those for 14 only in their stamp row.
+
 `PF_STREAM_ENGINE_LAYOUT_VERSION` is 15 for the second auxiliary feed in
 #1339. `BacktestEngine` gains the virtual `set_aux_security_finer_feed`,
 declared beside `set_aux_security_feed`, so its virtual table changes and
 the slots after it move. The stamp rises for this declaration although no
 measured size or offset moves: the pins for 15 differ from those for 14 only
 in their stamp row.
+
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 16 where the two 15 raises merge (#1339
+and #1262). No measured size or offset moves beyond those each paragraph
+above names.
 
 | Matrix role | Internal identity |
 | --- | --- |

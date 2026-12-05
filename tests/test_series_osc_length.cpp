@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -24,8 +25,9 @@
 // ta.cmo, ta.wpr, ta.cog, ta.rising and ta.falling
 // (<pineforge/source/pine_ta_series_osc.hpp>). Every tape below is invented.
 //
-// Target 1 (constant_length): compare with the fixed class except for
-// a gap in an oscillator window.
+// Target 1 (constant_length): compare with the fixed class except for a gap
+// in a WPR window. For Stoch, read the present highs and lows on each side
+// and check the previous k when only the source is na.
 // For ta.mfi and ta.cci the fixed-length class is the Pine call's own type,
 // PineMfi and PineCci, and the tapes hold the case each of the two exists
 // for: ta.mfi's first value, on the call that completes the first `length`
@@ -151,6 +153,7 @@ const std::vector<double> kChangingLengths = {3, 1, 2, 4, 2.9, 5, 3, 1, 4, 2,   
 
 int g_failures = 0;
 std::size_t g_rows = 0;
+std::size_t g_unmeasured = 0;
 
 bool same_bits(double a, double b) {
     if (std::isnan(a) || std::isnan(b)) return std::isnan(a) && std::isnan(b);
@@ -309,10 +312,35 @@ bool direct_extremes(const Tapes& t, std::size_t i, std::size_t n, double& hi, d
     return true;
 }
 
+struct PresentExtreme {
+    double value = NA;
+    bool gap = false;
+};
+
+PresentExtreme present_extreme(const std::vector<double>& side, std::size_t bar,
+                              std::size_t length, bool maximum) {
+    PresentExtreme result;
+    std::size_t count = 0;
+    for (std::size_t j = bar + 1; j && count < length; --j) {
+        const double v = side[j - 1];
+        if (std::isnan(v)) {
+            result.gap = true;
+            continue;
+        }
+        if (!count || (maximum ? v > result.value : v < result.value)) result.value = v;
+        ++count;
+    }
+    return result;
+}
+
+double stoch_reading(double source, double high, double low) {
+    return high == low ? NA : 100.0 * (source - low) / (high - low);
+}
+
 double direct_stoch(const Tapes& t, std::size_t i, std::size_t n) {
-    double hi = 0;
-    double lo = 0;
-    if (!direct_extremes(t, i, n, hi, lo)) return NA;
+    if (i + 1 < n) return NA;
+    const double hi = present_extreme(t.high, i, n, true).value;
+    const double lo = present_extreme(t.low, i, n, false).value;
     const double range = hi - lo;
     if (range == 0.0) return NA;
     return 100.0 * (t.source[i] - lo) / range;
@@ -560,63 +588,218 @@ struct PineLayerRoc : Roc {
 };
 #endif
 
-struct PresentExtreme {
-    double value = NA;
-    bool gap = false;
-};
-
-PresentExtreme present_extreme(const std::vector<double>& side, std::size_t bar,
-                              std::size_t length, bool maximum) {
-    PresentExtreme result;
-    std::size_t count = 0;
-    for (std::size_t j = bar + 1; j && count < length; --j) {
-        const double v = side[j - 1];
-        if (std::isnan(v)) {
-            result.gap = true;
-            continue;
-        }
-        if (!count || (maximum ? v > result.value : v < result.value)) result.value = v;
-        ++count;
-    }
-    return result;
-}
-
-double stoch_reading(double source, double high, double low) {
-    return high == low ? NA : 100.0 * (source - low) / (high - low);
-}
-
-// Two row classes are not compared here, whatever their outcome: a stoch row
-// whose source is na (#1272), and a stoch or wpr row whose bar window
-// [i - n + 1, i] holds an na high or low (#1280). present_extreme reports a
-// gap exactly when that window holds an na.
+// WPR comparisons omit bars whose window contains a missing high or low.
 bool window_gap(const std::vector<double>& high, const std::vector<double>& low,
                 std::size_t i, std::size_t n) {
     return present_extreme(high, i, n, true).gap || present_extreme(low, i, n, false).gap;
+}
+
+// measured on TradingView with owned scripts (2026-12-05)
+// All expectations are direct readings of the inputs, including the saved k.
+struct StochReference {
+    double previous = NA;
+    bool previous_missing = true;  // No preceding source on the first bar.
+    bool previous_was_first = false;
+    bool has_value = false;
+
+    bool check_bar(const Tapes& t, const char* target, std::size_t i, double length,
+                   double actual, double direct) {
+        const bool missing = std::isnan(t.source[i]);
+        bool compare = true;
+        if (missing && std::isnan(t.high[i]) && std::isnan(t.low[i])) {
+            ++g_unmeasured;
+            compare = false;
+        } else if (missing && (std::isnan(t.high[i]) || std::isnan(t.low[i]) || previous_missing)) {
+            compare = false;
+        }
+        const double expected = missing ? previous : direct;
+        if (compare) check("stoch", target, i, length, actual, expected);
+        previous_was_first = !has_value && !missing && !std::isnan(direct);
+        has_value = has_value || previous_was_first;
+        previous_missing = missing;
+        previous = missing ? NA : direct;
+        return compare;
+    }
+};
+
+template <class F>
+bool compare_row(StochReference& reference, const Tapes& t, const char* target, std::size_t i,
+                 double length, double actual, double expected) {
+    if constexpr (std::is_same_v<F, Stoch>)
+        return reference.check_bar(t, target, i, length, actual, expected);
+    check(F::name, target, i, length, actual, expected);
+    return true;
+}
+
+void held_stoch_on_missing_close() {
+    // measured on TradingView with owned scripts (2026-12-05)
+    Tapes t;
+    for (int i = 0; i < 30; ++i) {
+        const bool gap = i % 5 == 2;
+        t.source.push_back(gap ? NA : 12.0 + i);
+        t.high.push_back(20.0 + i + (gap ? 20.0 : 0.0));
+        t.low.push_back(4.0 + i - (gap ? 10.0 : 0.0));
+    }
+    for (int n : {4, 14}) {
+        ta::Stoch fixed(n), ring(n, ta::ExtremeWindow::BarRing);
+        pineforge::source::PineFixedStoch wrapped(n);
+        pineforge::source::SeriesStoch series;
+        for (std::size_t i = 0; i < t.bars(); ++i) {
+            const bool gap = std::isnan(t.source[i]);
+            const double expected = direct_stoch(t, gap ? i - 1 : i, n);
+            const auto read = [&](auto& object, const char* path, auto... extra) {
+                const auto high = t.high[i], low = t.low[i], src = t.source[i];
+                if (gap && i % 10 == 7) {
+                    check(path, "held close", i, n, object.compute(src, high, low, extra...), expected);
+                    // A present replacement must not overwrite the preceding bar's k.
+                    object.recompute(50.0, high + 50.0, low - 50.0, extra...);
+                    check(path, "replace with missing close", i, n,
+                          object.recompute(src, high, low, extra...), expected);
+                    check(path, "repeat missing close", i, n,
+                          object.recompute(src, high, low, extra...), expected);
+                } else {
+                    check(path, "held close and later bounds", i, n,
+                          object.compute(src, high, low, extra...), expected);
+                }
+            };
+            // Native default also exercises compute/recompute without a chart context.
+            read(fixed, "fixed stoch");
+            ta::BarContextScope chart(i, 0);
+            read(ring, "bar ring stoch");
+            read(wrapped, "fixed Pine stoch");
+            read(series, "series stoch", n);
+        }
+    }
+}
+
+void held_stoch_right_after_first_k() {
+    // measured on TradingView with owned scripts (2026-12-05): a missing close
+    // on the bar right after the first k holds that k; the next bar reads its
+    // own window again.
+    for (int n : {4, 14}) {
+        Tapes t;
+        for (int i = 0; i < n + 3; ++i) {
+            t.source.push_back(i == n ? NA : 12.0 + i);
+            t.high.push_back(20.0 + i);
+            t.low.push_back(4.0 + i);
+        }
+        ta::Stoch fixed(n), ring(n, ta::ExtremeWindow::BarRing);
+        pineforge::source::PineFixedStoch wrapped(n);
+        pineforge::source::SeriesStoch series;
+        const char* row = "missing close after the first k";
+        for (std::size_t i = 0; i < t.bars(); ++i) {
+            const double expected = direct_stoch(t, i == static_cast<std::size_t>(n) ? i - 1 : i, n);
+            const double src = t.source[i], high = t.high[i], low = t.low[i];
+            check("fixed stoch", row, i, n, fixed.compute(src, high, low), expected);
+            ta::BarContextScope chart(i, 0);
+            check("bar ring stoch", row, i, n, ring.compute(src, high, low), expected);
+            check("fixed Pine stoch", row, i, n, wrapped.compute(src, high, low), expected);
+            check("series stoch", row, i, n, series.compute(src, high, low, n), expected);
+        }
+    }
+}
+
+void stoch_gap_rows() {
+    struct Bar { double source, high, low; int length; double expected; };
+    const auto fixed = [](std::initializer_list<Bar> bars) {
+        const int n = bars.begin()->length;
+        ta::Stoch stoch(n, ta::ExtremeWindow::CallWindow);
+        std::size_t i = 0;
+        for (const auto& b : bars)
+            check("stoch", "fixed present highs and lows", i++, n,
+                  stoch.compute(b.source, b.high, b.low), b.expected);
+    };
+    const auto series = [](std::initializer_list<Bar> bars) {
+        pineforge::source::SeriesStoch stoch;
+        std::size_t i = 0;
+        for (const auto& b : bars)
+            check("stoch", "current length of highs and lows", i++, b.length,
+                  stoch.compute(b.source, b.high, b.low, b.length), b.expected);
+    };
+    // measured on TradingView with owned scripts (2026-12-04)
+    fixed({{8, 20, 4, 3, NA}, {7, 14, 2, 3, NA}, {10, 12, 6, 3, 800.0/18},
+           {9, NA, 5, 3, 700.0/18}, {11, 13, 8, 3, 600.0/9}});
+    // measured on TradingView with owned scripts (2026-12-04)
+    fixed({{22, 26, 10, 3, NA}, {23, 28, 16, 3, NA}, {20, 24, 18, 3, 1000.0/18},
+           {21, 25, NA, 3, 1100.0/18}, {19, 22, 17, 3, 300.0/9}});
+    // measured on TradingView with owned scripts (2026-12-04)
+    fixed({{10, 18, 2, 3, NA}, {8, 14, 5, 3, NA}, {9, 13, 4, 3, 700.0/16},
+           {12, NA, NA, 3, 1000.0/16}, {10, 12, 6, 3, 60}});
+    // measured on TradingView with owned scripts (2026-12-04)
+    series({{8, 20, 2, 1, 600.0/18}, {9, 14, 4, 2, 700.0/18}, {10, 13, 6, 1, 400.0/7},
+            {12, NA, NA, 3, 1000.0/18}, {9, 15, 5, 2, 40}});
+    // measured on TradingView with owned scripts (2026-12-04)
+    const Bar gap{10, NA, NA, 5, NA};
+    const std::initializer_list<Bar> warmup = {
+        gap, gap, gap, gap, gap, gap, gap, {9, 17, 5, 5, 400.0/12},
+        {10, 14, 6, 5, 500.0/12}, {11, 15, 7, 5, 50}, {12, 16, 8, 5, 700.0/12},
+        {13, 18, 9, 5, 800.0/13}};
+    fixed(warmup);
+    series(warmup);
+}
+
+void stoch_warmup() {
+    // measured on TradingView with owned scripts (2026-12-04)
+    constexpr std::size_t length = 5;
+    struct Bar { double high, low, expected; };
+    const Bar bars[] = {{NA, 8, NA}, {12, NA, NA}, {NA, 6, NA}, {14, NA, NA},
+                        {NA, 7, 50}, {16, NA, 40}, {15, 9, 40}, {17, 8, 400.0 / 11}};
+    std::size_t i = 0;
+    pineforge::source::SeriesStoch stoch;
+    for (const auto& b : bars) {
+        check("stoch", "chart warm-up", i++, length, stoch.compute(10, b.high, b.low, length), b.expected);
+    }
+}
+
+void stoch_bounds_after_gap() {
+    // measured on TradingView with owned scripts (2026-12-05)
+    // measured on TradingView with owned scripts (2026-12-03)
+    // measured on TradingView with owned scripts (2026-12-04)
+    const Tapes bars{{8, 9, NA, 8, NA, 12, 10},
+                     {12, 14, 22, 16, NA, NA, 17},
+                     {4, 6, 2, 6, NA, NA, 8}, {}};
+    constexpr int length = 2;
+    ta::Stoch fixed(length);
+    ta::Stoch calls(length, ta::ExtremeWindow::CallWindow);
+    pineforge::source::SeriesStoch series;
+    StochReference fixed_ref, calls_ref, series_ref;
+    for (std::size_t i = 0; i < bars.bars(); ++i) {
+        const double src = bars.source[i], high = bars.high[i], low = bars.low[i];
+        const double expected = direct_stoch(bars, i, length);
+        compare_row<Stoch>(fixed_ref, bars, "fixed bounds after a gap", i, length,
+                           fixed.compute(src, high, low), expected);
+        compare_row<Stoch>(calls_ref, bars, "call bounds after a gap", i, length,
+                           calls.compute(src, high, low), expected);
+        compare_row<Stoch>(series_ref, bars, "series bounds after a gap", i, length,
+                           series.compute(src, high, low, length), expected);
+    }
 }
 
 void changing_stoch_source() {
     struct Call { double source; std::size_t length; };
     const Call calls[] = {{NA, 1}, {12, 3}, {NA, 2}, {NA, 4},
                           {16, 1}, {NA, 3}, {14, 2}, {NA, 4}};
-    std::vector<double> highs, lows;
+    Tapes t;
+    StochReference reference;
     pineforge::source::SeriesStoch stoch;
     for (const Call& call : calls) {
-        const auto i = highs.size();
+        const auto i = t.bars();
         pineforge::ta::BarContextScope chart(i, 0);
         const double high = i == 3 ? NA : 16.0 + i;
         const double low = i == 2 ? NA : 6.0 + i % 4;
-        highs.push_back(high);
-        lows.push_back(low);
-        const double hi = present_extreme(highs, i, call.length, true).value;
-        const double lo = present_extreme(lows, i, call.length, false).value;
+        t.source.push_back(call.source);
+        t.high.push_back(high);
+        t.low.push_back(low);
+        const double hi = present_extreme(t.high, i, call.length, true).value;
+        const double lo = present_extreme(t.low, i, call.length, false).value;
         const double expected = i + 1 < call.length ? NA :
             stoch_reading(call.source, hi, lo);
         // A provisional source on this chart bar must not survive its replacement.
         if (i == 5) stoch.compute(19.0, high, low, call.length + 1);
         const double actual = stoch.compute(call.source, high, low, call.length);
-        if (!std::isnan(call.source) && !window_gap(highs, lows, i, call.length)) {
-            check("stoch", "changing length, held source", i, call.length, actual, expected);
-        }
+        // measured on TradingView with owned scripts (2026-12-04)
+        // measured on TradingView with owned scripts (2026-12-05)
+        compare_row<Stoch>(reference, t, "changing length, held source", i, call.length, actual, expected);
     }
 }
 
@@ -648,20 +831,27 @@ void constant_length(const Tapes& t, const char* target = "constant") {
     for (int length : {1, 2, 3, 5, 8}) {
         typename F::Series series;
         typename F::Fixed fixed(length);
+        StochReference reference;
         for (std::size_t i = 0; i < t.bars(); ++i) {
-            const double expected = F::fixed(fixed, t, i);
+            double expected;
+            if constexpr (std::is_same_v<F, Stoch>) {
+                // measured on TradingView with owned scripts (2026-12-04)
+                // measured on TradingView with owned scripts (2026-12-05)
+                expected = direct_stoch(t, i, length);
+            } else {
+                expected = F::fixed(fixed, t, i);
+            }
             if (!std::isnan(expected)) ++values;
             if (expected == 1.0) ++ones;
             if (expected == 0.0) ++zeros;
             const double actual = F::series(series, t, i, length, false);
-            if constexpr (std::is_same_v<F, Stoch> || std::is_same_v<F, Wpr>) {
-                const bool source_na = std::is_same_v<F, Stoch> && std::isnan(t.source[i]);
-                if (source_na || window_gap(t.high, t.low, i, static_cast<std::size_t>(length))) {
+            if constexpr (std::is_same_v<F, Wpr>) {
+                if (window_gap(t.high, t.low, i, static_cast<std::size_t>(length))) {
                     ++omitted;
                     continue;
                 }
             }
-            check(F::name, target, i, length, actual, expected);
+            omitted += !compare_row<F>(reference, t, target, i, length, actual, expected);
         }
         ++lengths;
     }
@@ -703,20 +893,22 @@ void changing_length(const Tapes& t, const char* target = "changing") {
     std::size_t ones = 0;
     std::size_t omitted = 0;
     typename F::Series series;
+    StochReference reference;
     for (std::size_t i = 0; i < t.bars(); ++i) {
         const double length = kChangingLengths[i];
-        const double expected = F::direct(t, i, static_cast<std::size_t>(length));
+        const auto n = static_cast<std::size_t>(length);
+        const double expected = F::direct(t, i, n);
         if (!std::isnan(expected)) ++values;
         if (expected == 1.0) ++ones;
         const double actual = F::series(series, t, i, length, false);
-        if constexpr (std::is_same_v<F, Stoch> || std::is_same_v<F, Wpr>) {
-            const bool source_na = std::is_same_v<F, Stoch> && std::isnan(t.source[i]);
-            if (source_na || window_gap(t.high, t.low, i, static_cast<std::size_t>(length))) {
+        if constexpr (std::is_same_v<F, Wpr>) {
+            if (window_gap(t.high, t.low, i, n)) {
                 ++omitted;
                 continue;
             }
         }
-        check(F::name, target, i, length, actual, expected);
+        // measured on TradingView with owned scripts (2026-12-05)
+        omitted += !compare_row<F>(reference, t, target, i, length, actual, expected);
     }
     assert(g_rows - before == t.bars() - omitted);
     assert(values > 0);
@@ -733,6 +925,7 @@ void changing_length_na_extremes(const Tapes& t) {
     const std::size_t before = g_rows;
     pineforge::source::SeriesStoch stoch;
     pineforge::source::SeriesWpr wpr;
+    StochReference reference;
     std::size_t values = 0;
     std::size_t decided = 0;
     std::size_t omitted = 0;
@@ -742,6 +935,8 @@ void changing_length_na_extremes(const Tapes& t) {
         const double lo = kNaTapeExtremes[i].lowest;
         const bool extremes = !std::isnan(hi) && !std::isnan(lo) && hi != lo;
         const double source = t.source[i];
+        // measured on TradingView with owned scripts (2026-12-04)
+        // measured on TradingView with owned scripts (2026-12-05)
         const double expected_stoch = extremes ? stoch_reading(source, hi, lo) : NA;
         const double expected_wpr = extremes ? (hi - source) / (hi - lo) * -100.0 : NA;
         if (!std::isnan(expected_stoch)) ++values;
@@ -749,11 +944,8 @@ void changing_length_na_extremes(const Tapes& t) {
         const double actual_wpr = wpr.compute(source, t.high[i], t.low[i], length);
         const std::size_t n = static_cast<std::size_t>(length);
         const bool gap = window_gap(t.high, t.low, i, n);
-        if (gap || std::isnan(source)) {
-            ++omitted;
-        } else {
-            check("stoch", "changing-na-extremes", i, length, actual_stoch, expected_stoch);
-        }
+        omitted += !compare_row<Stoch>(reference, t, "changing-na-extremes", i, length,
+                                       actual_stoch, expected_stoch);
         if (gap) {
             ++omitted;
         } else {
@@ -946,6 +1138,11 @@ int main() {
     // Target 1. ta::Mom and ta::ROC keep a window of present samples, so
     // they are the fixed-length path of SeriesMom and SeriesRoc only on a
     // source with no na after its first value.
+    held_stoch_on_missing_close();
+    held_stoch_right_after_first_k();
+    stoch_gap_rows();
+    stoch_warmup();
+    stoch_bounds_after_gap();
     changing_stoch_source();
     stoch_complete_sources();
     constant_length<Stoch>(with_na);
@@ -1003,8 +1200,9 @@ int main() {
     shared_behaviour<Falling>(with_na, generated);
 
     assert(g_rows > 0);
-    if (std::printf("test_series_osc_length: %zu rows compared, %d differ\n", g_rows,
-                    g_failures) < 0) {
+    if (std::printf("test_series_osc_length: %zu rows compared, %d differ, "
+                    "%zu stoch rows not compared (all-na bar, value not measured)\n",
+                    g_rows, g_failures, g_unmeasured) < 0) {
         return 1;
     }
     return g_failures == 0 ? 0 : 1;

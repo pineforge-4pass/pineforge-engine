@@ -151,33 +151,19 @@ bool Crossunder::compute(double a, double b) {
 // --- Stoch ---
 
 Stoch::Stoch(int length)
-    : highest(length), lowest(length) {}
+    : Stoch(length, ExtremeWindow::CallWindow) {}
 
 double Stoch::compute(double src, double high, double low) {
-    double hi = highest.compute(high);
-    double lo = lowest.compute(low);
+    return sample(src, high, low, true);
+}
 
-    if (is_na(hi) || is_na(lo) || is_na(src)) {
-        return na<double>();
-    }
-
-    double range = hi - lo;
-    if (range == 0.0) {
-        // Pine: 100 * (src - lowest) / (highest - lowest) divides by zero on a
-        // flat window; division by zero is na in Pine, and the finding-331 TV
-        // oracle pins exactly this at the first live stochRSI bar of a
-        // range-local security context (single-value window -> hi == lo -> na,
-        // NOT a 50 midpoint: a midpoint would wake %D one bar early and flip
-        // the 2025-04-19 readout).
-        return na<double>();
-    }
-
-    // TradingView: stoch = 100 * (close - lowest) / (highest - lowest) -- the
-    // multiplication FIRST. The round-6 pin-sma-tie2 tape (BINANCE:ETHUSDT.P
-    // 15, 436 stochRSI tie bars) resolves TV's k - d residues under this
-    // order at 364/436 and under (src - lo) / range * 100 at 132/436; the
-    // last-ulp difference is what the chained ta.sma ties are decided on.
-    return 100.0 * (src - lo) / range;
+double Stoch::sample(double src, double high, double low, bool advance) {
+    const double hi = advance ? highest.compute(high) : highest.recompute(high);
+    const double lo = advance ? lowest.compute(low) : lowest.recompute(low);
+    result_.begin_bar(advance);
+    // An all-na bar's value is not measured; keep its existing na result.
+    const bool hold = is_na(src) && !is_na(high) && !is_na(low);
+    return result_.finish(hold, src, hi, lo);
 }
 
 // --- Change ---
@@ -662,21 +648,7 @@ bool Cross::recompute(double a, double b) {
 
 // --- Stoch ---
 double Stoch::recompute(double src, double high, double low) {
-    double hi = highest.recompute(high);
-    double lo = lowest.recompute(low);
-
-    if (is_na(hi) || is_na(lo) || is_na(src)) {
-        return na<double>();
-    }
-
-    double range = hi - lo;
-    if (range == 0.0) return na<double>();  // Pine division by zero (see compute)
-    // TradingView: stoch = 100 * (close - lowest) / (highest - lowest) -- the
-    // multiplication FIRST. The round-6 pin-sma-tie2 tape (BINANCE:ETHUSDT.P
-    // 15, 436 stochRSI tie bars) resolves TV's k - d residues under this
-    // order at 364/436 and under (src - lo) / range * 100 at 132/436; the
-    // last-ulp difference is what the chained ta.sma ties are decided on.
-    return 100.0 * (src - lo) / range;
+    return sample(src, high, low, false);
 }
 
 // --- Change ---
