@@ -792,14 +792,14 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 | `ta.dmi()` | fn | ✅ Runtime | `ta::DMI` class | |
 | `ta.ema()` | fn | ✅ Runtime | `ta::EMA` class | |
 | `ta.falling()` | fn | ✅ Runtime | `ta::Falling` class | |
-| `ta.highest()` | fn | ✅ Runtime | `ta::Highest` class | bar-addressed ring (K = length + 1 slots by `bar_index`, per context — chart and each `request.security`): a call inside an `if` that does not run every bar keeps stale slots, skips never-written ones, na iff `bar_index < length - 1` (NYSE:F 1D pins 39/39, 30/30), read through a cached extremum with an implied bar — a call within `length` bars of the cached bar compares against the cache only and does not rescan the aliased slots (8 tapes, 696/696); every-bar callers unchanged |
-| `ta.highestbars()` | fn | ✅ Runtime | `ta::HighestBars` class | same ring as `ta.highest`; offset = slot distance of the extremum |
+| `ta.highest()` | fn | ✅ Runtime | `ta::Highest` class | Highest of the last `length` present inputs at this call site. An `na` input leaves the window intact. Returns `na` while `bar_index < length - 1` or the window is empty; otherwise it uses the available values (measured on TradingView with owned scripts on 2026-12-03). |
+| `ta.highestbars()` | fn | ✅ Runtime | `ta::HighestBars` class | Uses the `ta.highest()` call window and warmup. The offset is the newest winning call's chart bar minus the current chart bar, including skipped bars; a current high has offset zero (measured on TradingView with owned scripts on 2026-12-03). |
 | `ta.hma()` | fn | ✅ Runtime | `ta::HMA` class | |
 | `ta.kc()` | fn | ✅ Runtime | `ta::KC` class | middle band = `ta::EMA` of the source on every bar (first bar included); bands na until the range EMA has a value; `useTrueRange` is the third constructor argument, `KC(length, mult, use_true_range)` (the technical-indicator corrections) |
 | `ta.kcw()` | fn | ✅ Runtime | `ta::KCW` class | `useTrueRange` is the third constructor argument, `KCW(length, mult, use_true_range)` (the technical-indicator corrections) |
 | `ta.linreg()` | fn | ✅ Runtime | `ta::Linreg` class | |
-| `ta.lowest()` | fn | ✅ Runtime | `ta::Lowest` class | same bar-addressed ring and cached extremum as `ta.highest` (mirror; the 696/696 alias tapes are `ta.lowest(low, 10)`) |
-| `ta.lowestbars()` | fn | ✅ Runtime | `ta::LowestBars` class | same ring as `ta.lowest`; offset = slot distance of the extremum |
+| `ta.lowest()` | fn | ✅ Runtime | `ta::Lowest` class | Lowest of the last `length` present inputs at this call site. An `na` input leaves the window intact. Returns `na` while `bar_index < length - 1` or the window is empty; otherwise it uses the available values (measured on TradingView with owned scripts on 2026-12-03). |
+| `ta.lowestbars()` | fn | ✅ Runtime | `ta::LowestBars` class | Uses the `ta.lowest()` call window and warmup. The offset is the newest winning call's chart bar minus the current chart bar, including skipped bars; a current low has offset zero (measured on TradingView with owned scripts on 2026-12-03). |
 | `ta.macd()` | fn | ✅ Runtime | `ta::MACD` class | |
 | `ta.max()` | fn | ✅ Runtime | `ta::AllTimeMax` class | Single-arg form only |
 | `ta.median()` | fn | ✅ Runtime | `ta::Median` class | |
