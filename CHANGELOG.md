@@ -9,6 +9,7 @@ version number follows semantic versioning over the surfaces the
 
 - The live engine layout stamp `PF_STREAM_ENGINE_LAYOUT_VERSION` advances from 12 to 14: to 13 for exact waypoint execution (#1223) and to 14 for the extreme-window option (#1224). Rebuild live strategy modules against the matching engine headers.
 - API addition: `pineforge::ta::ExtremeWindow`, a construction option of `ta::Highest`, `ta::Lowest`, `ta::HighestBars`, `ta::LowestBars`, `ta::Range`, `ta::Stoch` and `ta::WPR`. `BarRing`, the default, keeps the bar window; `CallWindow` keeps the values of the last `length` calls of one call site. `FirstCallBound` in `pineforge/source/pine_ta_length.hpp`, which builds a fixed-length TA object on the first execution of its call site, builds these objects with `CallWindow`. (#1224)
+- Corpus: 240 TradingView trade lists refreshed (2026-12-05), one kept for a script input the export cannot carry; the parity baseline is re-recorded and the codegen pin moves to `4ee92342` (#1327, #1337).
 
 ### State hashes
 - Historical execution at each OHLC point includes the Pine declaration,
