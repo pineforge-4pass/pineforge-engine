@@ -36734,6 +36734,32 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "marketable",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( default_sized && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "marketable = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "result",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( default_sized && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) ) #1",
+    "if ( finite_positive ( placed_units ) && source_units_exceed_equity ( placed_units , signal , staged_ . syminfo . pointvalue , snapshot . sizing . fx , is_long ? config_ . margin_long : config_ . margin_short , snapshot . sizing . equity ) ) #1",
+    "prior ! = live_by_source_key_ . end ( ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "result = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "result",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -50134,89 +50160,6 @@
   },
   {
    "file": "src/str_utils.cpp",
-   "symbol": "pattern_text",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 2
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "fmt",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "integer",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "fraction",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "result . append ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
-   ],
-   "cls": "append",
-   "spelling": "result + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
    "symbol": "number_style_text",
    "scope": [
     "namespace pineforge #1",
@@ -50343,6 +50286,113 @@
   },
   {
    "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "result = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "pattern_text",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 2
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "fmt",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "integer",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "fraction",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #1",
+    "std :: string pattern_text ( double value , const std :: string & pattern ) #1"
+   ],
+   "cls": "append",
+   "spelling": "result + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
    "symbol": "fmt",
    "scope": [
     "namespace pineforge #1",
@@ -50378,30 +50428,6 @@
    ],
    "cls": "assign",
    "spelling": "fraction = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "result = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/str_utils.cpp",
-   "symbol": "result",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #1",
-    "NumberText render_number_pattern ( double value , std :: uint64_t required , std :: uint64_t places , bool grouping , bool percent ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "result . append ( . . . )",
    "ordinal": 1
   },
   {
