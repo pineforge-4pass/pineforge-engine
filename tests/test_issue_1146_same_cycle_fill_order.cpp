@@ -31,6 +31,8 @@ enum class RowKind {
     MarketPair,
     BoundaryLimitPair,
     BoundaryStopPair,
+    NamedCloses,
+    HeldBracket,
 };
 
 struct ExpectedTrade {
@@ -38,6 +40,8 @@ struct ExpectedTrade {
     std::string exit_id;
     bool is_long;
     double qty;
+    int entry_at_close = -1;
+    int exit_at_close = -1;
 };
 
 struct Row {
@@ -88,6 +92,9 @@ struct Row {
     // Set on a shape that was not measured on TradingView: the row runs and prints what the engine does, and
     // neither its position nor its trades are compared.
     const char* not_compared = nullptr;
+    bool bracket_before_pair = false;
+    bool bracket_stop_marketable = false;
+    bool synthetic_closes = false;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -100,6 +107,7 @@ public:
         cfg.default_qty_type = static_cast<int>(r.default_qty_type);
         cfg.default_qty_value = r.default_qty_value;
         cfg.pyramiding = r.pyramiding;
+        if (r.kind == RowKind::HeldBracket) cfg.close_entries_rule_any = true;
         cfg.commission_type = static_cast<int>(r.commission_type);
         cfg.commission_value = r.commission_value;
         cfg.slippage = r.slippage;
@@ -115,11 +123,45 @@ public:
         }
     }
 
-    void on_source_bar(const Bar&) override {
+    void on_source_bar(const Bar& bar) override {
         const int i = pine_bar_index();
         const std::string tag(r_.tag);
         const bool lot_long = r_.lot_is_long;
         const bool opp_long = !lot_long;
+        if (r_.kind == RowKind::HeldBracket && i <= 2) {
+            if (i == 0) strategy_entry("H", lot_long, kNaN, kNaN, r_.base_qty);
+            if (i == 2) {
+                pos_before = live_position_size();
+                const auto bracket = [&] {
+                    // Both levels are inside the bar. Only the named leg is marketable at its close.
+                    const double edge = r_.bracket_stop_marketable == lot_long ? bar.high : bar.low;
+                    strategy_exit("X", "H", (bar.close + edge) / 2, (bar.close + 3 * edge) / 4);
+                };
+                if (r_.bracket_before_pair) bracket();
+                strategy_entry("S", false, kNaN, kNaN, r_.entry_qty);
+                strategy_entry("B", true, kNaN, kNaN, r_.entry_qty);
+                if (!r_.bracket_before_pair) bracket();
+            }
+            return;
+        }
+        if (r_.kind == RowKind::NamedCloses && i <= 2) {
+            if (i == 0) strategy_entry("A", lot_long, kNaN, kNaN, r_.base_qty);
+            if (i == 1) strategy_entry("B", lot_long, kNaN, kNaN, r_.base2_qty);
+            if (i == 2) {
+                pos_before = live_position_size();
+                const auto turn = [&] { strategy_entry("T", opp_long, kNaN, kNaN, r_.entry_qty); };
+                if (r_.turn_first) turn();
+                if (r_.synthetic_closes) {
+                    strategy_close("A");
+                    strategy_close("B");
+                } else {
+                    strategy_close("A", "", kNaN, kNaN, false, (12ULL << 32) | 5ULL);
+                    strategy_close("B", "", kNaN, kNaN, false, (13ULL << 32) | 5ULL);
+                }
+                if (!r_.turn_first) turn();
+            }
+            return;
+        }
         if (r_.kind == RowKind::BoundaryLimitPair) {
             if (i == 2) {
                 pos_before = live_position_size();
@@ -293,7 +335,8 @@ int run_row(const Row& r) {
     }
 
     const double total_base = r.base_qty + r.base2_qty - r.partial_exit_base_qty;
-    const double expected_before = r.kind == RowKind::MarketPair
+    const double expected_before = r.kind == RowKind::MarketPair || r.kind == RowKind::NamedCloses
+        || r.kind == RowKind::HeldBracket
         ? (total_base > 0.0 ? (r.lot_is_long ? total_base : -total_base) : 0.0)
         : 0.0;
     if (!host.last_error().empty() || !near(host.pos_before, expected_before)
@@ -328,7 +371,11 @@ int run_row(const Row& r) {
             const Trade got = host.get_trade(static_cast<int>(idx));
             const ExpectedTrade& want = r.expected_trades[idx];
             if (got.entry_id != want.entry_id || got.exit_id != want.exit_id
-                || got.is_long != want.is_long || !near(got.qty, want.qty)) {
+                || got.is_long != want.is_long || !near(got.qty, want.qty)
+                || (want.entry_at_close >= 0 && (got.entry_bar_index != want.entry_at_close
+                    || !near(got.entry_price, bars.at(want.entry_at_close).close)))
+                || (want.exit_at_close >= 0 && (got.exit_bar_index != want.exit_at_close
+                    || !near(got.exit_price, bars.at(want.exit_at_close).close)))) {
                 ok = false;
                 break;
             }
@@ -347,10 +394,48 @@ int run_row(const Row& r) {
     }
     return ok ? 0 : 1;
 }
+
+Row two_named_closes(const char* name, bool held_long, bool turn_first, bool synthetic = false) {
+    // measured on TradingView with owned scripts (2026-12-05)
+    Row r{name, "", RowKind::NamedCloses, 2, CommissionType::CASH_PER_ORDER,
+          held_long, false, turn_first, held_long ? -1.0 : 1.0, 1U,
+          {{"A", turn_first ? "T" : "__close__A", held_long, 1.0, 0, 2},
+           {"B", turn_first ? "T" : "__close__B", held_long, 2.0, 1, 2},
+           {"T", "__close__", !held_long, 1.0, 2}}};
+    r.base2_qty = 2.0;
+    r.synthetic_closes = synthetic;
+    return r;
+}
+
+Row held_bracket(const char* name, bool held_long, bool before_pair, bool marketable_stop) {
+    // measured on TradingView with owned scripts (2026-12-05)
+    const bool stop_fills = held_long && !before_pair && marketable_stop;
+    Row r{name, "", RowKind::HeldBracket, 3, CommissionType::CASH_PER_ORDER,
+          held_long, false, false, stop_fills ? 0.0 : 1.0, stop_fills ? 0U : 1U,
+          {{"H", held_long ? "S" : "B", held_long, 1.0, 0, 2},
+           {"B", "S", true, 1.0, 2, 2},
+           {"B", stop_fills ? "X" : "__close__", true, 1.0, 2, stop_fills ? 2 : -1}}};
+    r.bracket_before_pair = before_pair;
+    r.bracket_stop_marketable = marketable_stop;
+    return r;
+}
 } // namespace
 
 int main() {
     const std::vector<Row> rows = {
+        two_named_closes("nc2l_closes_first", true, false),
+        two_named_closes("nc2l_entry_first", true, true),
+        two_named_closes("nc2s_closes_first", false, false),
+        two_named_closes("nc2s_entry_first", false, true),
+        // Source-less synthetic calls (token 0); generated code never takes this path.
+        two_named_closes("nc2l_closes_first_synthetic", true, false, true),
+        two_named_closes("nc2l_entry_first_synthetic", true, true, true),
+        two_named_closes("nc2s_closes_first_synthetic", false, false, true),
+        two_named_closes("nc2s_entry_first_synthetic", false, true, true),
+        held_bracket("long_exit_after_stop", true, false, true),
+        held_bracket("long_exit_after_limit", true, false, false),
+        held_bracket("long_exit_before_stop", true, true, true),
+        held_bracket("short_exit_after_stop", false, false, true),
         // TradingView reading, trades 19-21 (tag t7):
         // long base -> bar 2 close(t7-base), entry(t7-reopen, long), entry(t7-turn, short)
         // -> bar 3 pos=-1, lots=1, closed by strategy_close_all().
@@ -1174,9 +1259,8 @@ int main() {
             r.with_pending_rel_exit_on_turn = true;
             return r;
         }(),
-        // The same calls with the exit given its own quantity of 1. TradingView leaves one unit of the turn open
-        // here (measured on TradingView with owned scripts, 2026-12-05); not asserted in this change, tracked in
-        // #1309. The values below are that reading.
+        // With its own quantity the exit never fills, so one unit of the turn stays open after the reopen
+        // closed the other; measured on TradingView with owned scripts (2026-12-05)
         []() {
             Row r{"boundary_pending_relative_exit_unanchored", "bpxu", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 1.0, 1U,
@@ -1185,7 +1269,6 @@ int main() {
                    {"bpxu-turn", "__close__", true, 1.0}}};
             r.with_pending_rel_exit_on_turn = true;
             r.pending_rel_exit_qty = 1.0;
-            r.not_compared = "relative exit with its own quantity on a turn at the closing print, tracked in #1309";
             return r;
         }(),
         // BOUNDARY (not read; engine main's result): close-all
