@@ -10708,7 +10708,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
         const double required = (charged_held + std::abs(own_units)) * signal * staged_.syminfo.pointvalue
             * snapshot.sizing.fx * margin / 100.0;
-        const bool retains_close = reverses && !market_after_close;
+        // Under process_orders_on_close an explicit reversal placed behind a
+        // whole close of the held side keeps its closing leg when its opening
+        // cannot be funded; the close fills first, so that leg opens the held
+        // units on the entry's side.
+        const bool pooc_closing_leg = market_after_close && reverses && !default_sized
+            && config_.process_orders_on_close && !config_.calc_on_order_fills;
+        const bool retains_close = reverses && (!market_after_close || pooc_closing_leg);
         // The flat/same-side refusal below also owns finite explicit overflow.
         // Default sizing, reversals and nonfinite inputs retain the G fault.
         const bool finite_explicit_rejection = !default_sized && !retains_close
@@ -10729,6 +10735,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             && std::isfinite(funds)
             && required > funds + epsilon) {
             snapshot.affordability_close_only = true;
+            if (pooc_closing_leg) snapshot.projection_affordability_held_qty = held_before_close;
         } else if (!retains_close && margin > 0.0
                    && (!std::isfinite(required) || !std::isfinite(funds)
                        || required > funds + epsilon)) {
@@ -13725,6 +13732,28 @@ bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionCo
         && row.projection_tv_carry_qty == closing_units
         && !row.projection_after_close && !row.close_first_entry && !row.replaced_opening
         && !row.has_full_entry_bracket && row.oca_name.empty() && !row.birth.from_fill();
+}
+
+// Beside the reversal, every live order is a market strategy.close of the held
+// side placed after it on its bar: it waits for the reversal, whose fill
+// cancels it (paired_reversal_parent), so it closes nothing at this open.
+bool only_closes_after(const std::vector<native_order::RequestHandle>& live,
+                       const PlacementTable& placement, native_order::RequestHandle reversal,
+                       const PlacementSnapshot& row) {
+    for (const auto& handle : live) {
+        if (handle == reversal) continue;
+        const auto found = placement.find(handle.incarnation);
+        if (found == placement.end()) return false;
+        const auto& close = found->second;
+        if (close.family != PineOrderFamily::Close || close.paired_reversal_parent != reversal
+            || close.command_ordinal <= row.command_ordinal
+            || close.projection_created_bar != row.projection_created_bar
+            || finite_positive(close.exit_levels.limit) || finite_positive(close.exit_levels.stop)
+            || finite_positive(close.exit_levels.trail_offset)
+            || finite_positive(close.forced_execution_price))
+            return false;
+    }
+    return true;
 }
 } // namespace
 
@@ -20248,10 +20277,15 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         }
         if (affordability_close_only) {
             if (!opposite) {
-                // Only a protective stop that closed the placement position
-                // leaves its closing quantity executable from flat.
+                // Only a protective stop that closed the placement position,
+                // or the close a process_orders_on_close reversal was placed
+                // behind, leaves its closing quantity executable from flat.
+                const bool closing_leg = config_.process_orders_on_close
+                    && facts.position.signed_units == 0.0 && source.projection_after_close
+                    && finite_positive(source.projection_affordability_held_qty);
                 result.units = declined_stop_from_flat(source, facts.position.signed_units, trigger)
-                    ? source.frozen_reversal_transaction : 0.0;
+                    ? source.frozen_reversal_transaction
+                    : (closing_leg ? source.projection_affordability_held_qty : 0.0);
                 return result;
             }
             result.units = keep_mc_close_surplus ? 1.0
@@ -27459,6 +27493,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         bool opposite_entry_waits = false;
         bool whole_market_close_waits = false;
         bool plain_reversal_waits = false;
+        native_order::RequestHandle reversal_handle{};
         // Read only by protective_exit, which the point order gates.
         const bool opposite_entry_pending = point_order && any_live_row(live_handles_, placement_,
             [&](const PlacementSnapshot& row) {
@@ -27483,9 +27518,11 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 && !(point_order && pending.close_first_entry)) {
                 opposite_entry_waits = true;
                 // A point value of 1 keeps the earlier order until it is measured.
-                plain_reversal_waits = point_order && live_handles_.size() == 1
+                plain_reversal_waits = point_order
                     && std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12
-                    && plain_reversal_at_open(pending, context, held_at_open);
+                    && plain_reversal_at_open(pending, context, held_at_open)
+                    && only_closes_after(live_handles_, placement_, handle, pending);
+                if (plain_reversal_waits) reversal_handle = handle;
             }
             const bool market_close = pending.family == PineOrderFamily::Close
                 || pending.family == PineOrderFamily::CloseAll;
@@ -27623,7 +27660,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         if (!(close_margined_units > 0.0)) {
             reversal_fills_first = plain_reversal_waits && !close_call_queued
                 && last_margin_call_script_bar_ != context.script_bar_open_ms
-                && plain_reversal_admitted_at_open(live_handles_.front(), bar, context);
+                && plain_reversal_admitted_at_open(reversal_handle, bar, context);
             if (reversal_fills_first) whole_market_close_waits = true;
             if (protective_whole_waits && !opposite_entry_waits) whole_market_close_waits = true;
             if (PF_RARE(protective_partial_closing > internal::kQtyEpsilon
