@@ -29,6 +29,7 @@ version number follows semantic versioning over the surfaces the
 - Not in this release: three order changes leave merge train 1 as well. They are the open fill-order change (#1287), the same-bar close changes built on it (#1332) and the stop and re-entry cycle change for `calc_on_order_fills` (#1326). None added an entry of its own here or a layout stamp of its own.
 - When a reversal entry and a market close of the held position wait at the same open, TradingView fills the reversal first and closes the held short as one trade; the engine now does the same instead of first taking a one-contract margin call off the short (#1372).
 - With orders processed on the bar's close, a reversal entry placed after a close of the held position keeps its closing part when the account cannot pay for the entry's own quantity: as on TradingView, it now opens the held quantity on the new side instead of being dropped (#1375).
+- When limit orders of one side placed on one bar are re-ranked for a shared fill at the next open, the Pine adapter now keeps its list of working orders in placement order and only the engine's order queue is re-ranked; fills are unchanged (#1366).
 
 ### State hashes
 - Historical execution at each OHLC point includes the Pine declaration,
