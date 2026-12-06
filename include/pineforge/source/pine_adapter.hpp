@@ -2625,6 +2625,7 @@ private:
         bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
     double gain_loss_closed_equity() const;
     bool declined_reversal_at_open(const Bar&) const;
+    bool reversal_precedes_other_orders(native_order::RequestHandle, const PlacementSnapshot&) const;
     bool plain_reversal_admitted_at_open(native_order::RequestHandle, const Bar&,
                                          const NativeDecisionContext&) const;
     bool schedule_margin_call_path(const Bar&, const NativeDecisionContext&);

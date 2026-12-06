@@ -13992,29 +13992,43 @@ bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionCo
         && !row.projection_after_close && !row.close_first_entry && !row.replaced_opening
         && !row.has_full_entry_bracket && row.oca_name.empty() && !row.birth.from_fill();
 }
+} // namespace
 
-// Beside the reversal, every live order is a market strategy.close of the held
-// side placed after it on its bar: it waits for the reversal, whose fill
-// cancels it (paired_reversal_parent), so it closes nothing at this open.
-bool only_closes_after(const std::vector<native_order::RequestHandle>& live,
-                       const PlacementTable& placement, native_order::RequestHandle reversal,
-                       const PlacementSnapshot& row) {
-    for (const auto& handle : live) {
+// A paired close waits for its reversal. A stop or limit issued later for
+// the outgoing position also closes nothing at this open: the admitted market
+// reversal closes its owner first, even if the open reaches the exit price.
+bool PineExecutionAdapter::reversal_precedes_other_orders(
+        native_order::RequestHandle reversal, const PlacementSnapshot& row) const {
+    for (const auto& handle : live_handles_) {
         if (handle == reversal) continue;
-        const auto found = placement.find(handle.incarnation);
-        if (found == placement.end()) return false;
-        const auto& close = found->second;
-        if (close.family != PineOrderFamily::Close || close.paired_reversal_parent != reversal
-            || close.command_ordinal <= row.command_ordinal
-            || close.projection_created_bar != row.projection_created_bar
-            || finite_positive(close.exit_levels.limit) || finite_positive(close.exit_levels.stop)
-            || finite_positive(close.exit_levels.trail_offset)
-            || finite_positive(close.forced_execution_price))
+        const auto found = placement_.find(handle.incarnation);
+        if (found == placement_.end()) return false;
+        const auto& peer = found->second;
+        if ((peer.family == PineOrderFamily::ExitStop || peer.family == PineOrderFamily::ExitLimit)
+            && peer.command_sequence > row.command_sequence
+            && peer.projection_created_bar == row.projection_created_bar
+            && !peer.from_entry.empty() && !peer.pending_bound_exit && !peer.void_issue
+            && !price_present(peer.exit_levels.trail_price)
+            && !price_present(peer.exit_levels.trail_points)
+            && !price_present(peer.exit_levels.trail_offset)
+            && cohort_exposure_for(peer.from_entry) == row.projection_tv_carry_qty) {
+            // A partial reservation can name the id that holds the whole position.
+            const double units = std::isfinite(peer.projection_remaining_qty)
+                ? peer.projection_remaining_qty : peer.requested_qty;
+            const bool covers_position = std::isfinite(units) ? units >= row.projection_tv_carry_qty
+                : (!std::isfinite(peer.qty_percent) || peer.qty_percent >= 100.0);
+            if (covers_position) continue;
+        }
+        if (peer.family != PineOrderFamily::Close || peer.paired_reversal_parent != reversal
+            || peer.command_ordinal <= row.command_ordinal
+            || peer.projection_created_bar != row.projection_created_bar
+            || finite_positive(peer.exit_levels.limit) || finite_positive(peer.exit_levels.stop)
+            || finite_positive(peer.exit_levels.trail_offset)
+            || finite_positive(peer.forced_execution_price))
             return false;
     }
     return true;
 }
-} // namespace
 
 // An entry from flat or one order that turns the whole position at the next
 // open. A separate close can precede the entry, follow it or fill ahead of it.
@@ -25815,7 +25829,7 @@ bool PineExecutionAdapter::declined_reversal_at_open(const Bar& bar) const {
     return false;
 }
 
-// Resolve the lone market entry on the untouched book. Only an opening leg
+// Resolve the market reversal on the untouched book. Only an opening leg
 // that passes its own fill admission can replace the book at this print.
 bool PineExecutionAdapter::plain_reversal_admitted_at_open(
         native_order::RequestHandle handle, const Bar& bar, const NativeDecisionContext& context) const {
@@ -27987,7 +28001,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 plain_reversal_waits = point_order
                     && std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12
                     && plain_reversal_at_open(pending, context, held_at_open)
-                    && only_closes_after(live_handles_, placement_, handle, pending);
+                    && reversal_precedes_other_orders(handle, pending);
                 if (plain_reversal_waits) reversal_handle = handle;
             }
             const bool market_close = pending.family == PineOrderFamily::Close
