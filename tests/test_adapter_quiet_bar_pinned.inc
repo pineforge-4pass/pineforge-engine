@@ -3281,6 +3281,16 @@
 //   Random32/0/0: boundary 0xe4499e4077159d23ull -> 0x1b8cb12f7020eab1ull; trades 0x28c568aab096b3f4ull -> 0x7ba8168197042fd2ull; final 0x3a64ea7812ccfcb0ull -> 0xaa1615d2092adf65ull. No TradingView side: live-handle order after a same-bar limit re-price (#1366); no fill moves
 //   Random35/0/1: boundary 0xd4caa4f8192c7b22ull -> 0x036ebebceef8dfbbull; rows 0xb60bee8924d74e68ull -> 0x798de0206b91df61ull; trades 0xb1e5e7c27da87557ull -> 0xc57a361b1b9363f7ull; final 0x43e77f1f9714395aull -> 0x3092c39c5bff24a7ull. No TradingView side: live-handle order after a same-bar limit re-price (#1366); no fill moves
 //   Random35/0/0: boundary 0xd4caa4f8192c7b22ull -> 0x036ebebceef8dfbbull; trades 0xb1e5e7c27da87557ull -> 0xc57a361b1b9363f7ull; final 0x43e77f1f9714395aull -> 0x3092c39c5bff24a7ull. No TradingView side: live-handle order after a same-bar limit re-price (#1366); no fill moves
+// expectation corrected (#1403, 4 of 276 rows, in Random02 and Random40 without the magnifier), harvested on 958350ed
+// with #1403:
+//   Random02/0/1: boundary 0x952f28655de1389cull -> 0x95013f0e0f27c70cull; rows 0x07cbe7daaf70eb70ull -> 0x89c2e6a7c01ccddeull; trades 0xa5f7b39ac1cff5f9ull -> 0x6bea7daf4c5d3ee0ull; final 0x921747cc44c7b6ddull -> 0x476dd331133bc3a0ull
+//   Random02/0/0: boundary 0x952f28655de1389cull -> 0x95013f0e0f27c70cull; trades 0xa5f7b39ac1cff5f9ull -> 0x6bea7daf4c5d3ee0ull; final 0x921747cc44c7b6ddull -> 0x476dd331133bc3a0ull
+//   Random40/0/1: boundary 0x22be893a0f1a4823ull -> 0x177b76db256247d4ull; rows 0x578b21d31b4e557bull -> 0x6661fcd5063ca14full; trades 0x4e6e4b20553deff4ull -> 0xff5b98d9a9e2f729ull; final 0x5e7027c0f8731ac9ull -> 0xe304ee3fde654a8cull; boundary_count 78 -> 79
+//   Random40/0/0: boundary 0x22be893a0f1a4823ull -> 0x177b76db256247d4ull; trades 0x4e6e4b20553deff4ull -> 0xff5b98d9a9e2f729ull; final 0x5e7027c0f8731ac9ull -> 0xe304ee3fde654a8cull; boundary_count 78 -> 79
+// In each, the first callback that differs is a fill recalculation (Random02 at bar 14, Random40 at bar 13), and its
+// only changed event is the close_all's AcceptedEvent ("__close__", born in that recalculation): before #1403 a
+// market close that waited for the next bar's open, now a stop at 102.75 (Random02) or a limit at 109.5 (Random40),
+// the next point of the bar's path. TradingView reading: #1403, "TradingView: `close_all` closes the remaining contracts within the same bar, at the bar's next price point after the fill."
 constexpr Pinned kPinned[] = {
     {"Quiet", 0, 1, 0x6486974c8aa22a4dull, 0x75fef146c22067f9ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 40, 0},
     {"Quiet", 0, 0, 0x6486974c8aa22a4dull, 0x14650fb0739d0383ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 0, 0},
@@ -3370,8 +3380,8 @@ constexpr Pinned kPinned[] = {
     {"Random01", 0, 0, 0x32cc478895a88d56ull, 0x14650fb0739d0383ull, 0xe6d673a2f0d40429ull, 0x2a3cd16ef0468347ull, 55, 0, 15},
     {"Random01", 1, 1, 0xb7dbacfb266adaf8ull, 0x431c0095d302ea0aull, 0x8b2f1d5ce5ba6fb9ull, 0x5913f7105161ce41ull, 55, 55, 15},
     {"Random01", 1, 0, 0xb7dbacfb266adaf8ull, 0x14650fb0739d0383ull, 0x8b2f1d5ce5ba6fb9ull, 0x5913f7105161ce41ull, 55, 0, 15},
-    {"Random02", 0, 1, 0x952f28655de1389cull, 0x07cbe7daaf70eb70ull, 0xa5f7b39ac1cff5f9ull, 0x921747cc44c7b6ddull, 58, 40, 12},
-    {"Random02", 0, 0, 0x952f28655de1389cull, 0x14650fb0739d0383ull, 0xa5f7b39ac1cff5f9ull, 0x921747cc44c7b6ddull, 58, 0, 12},
+    {"Random02", 0, 1, 0x95013f0e0f27c70cull, 0x89c2e6a7c01ccddeull, 0x6bea7daf4c5d3ee0ull, 0x476dd331133bc3a0ull, 58, 40, 12},
+    {"Random02", 0, 0, 0x95013f0e0f27c70cull, 0x14650fb0739d0383ull, 0x6bea7daf4c5d3ee0ull, 0x476dd331133bc3a0ull, 58, 0, 12},
     {"Random02", 1, 1, 0x283e9a3fa61d7b8aull, 0xb085365d6e69209eull, 0x415e15ff5812aebdull, 0x5a3f386a5714bd12ull, 58, 40, 12},
     {"Random02", 1, 0, 0x283e9a3fa61d7b8aull, 0x14650fb0739d0383ull, 0x415e15ff5812aebdull, 0x5a3f386a5714bd12ull, 58, 0, 12},
     {"Random03", 0, 1, 0xa267e9ea869fccf4ull, 0xce96f7ecbd198e55ull, 0x6ed2b968ae7e07fcull, 0x4c70b716220eafe9ull, 44, 44, 12},
@@ -3522,8 +3532,8 @@ constexpr Pinned kPinned[] = {
     {"Random39", 0, 0, 0x52152ea10835c733ull, 0x14650fb0739d0383ull, 0x99795bc1401f1c7eull, 0xa2e4cec9ed4685e0ull, 44, 0, 19},
     {"Random39", 1, 1, 0xb7868c6a4260348eull, 0xf6bbb2c4130d36dfull, 0x3371a1e4988353e1ull, 0x45276383ae5fc1feull, 44, 44, 19},
     {"Random39", 1, 0, 0xb7868c6a4260348eull, 0x14650fb0739d0383ull, 0x3371a1e4988353e1ull, 0x45276383ae5fc1feull, 44, 0, 19},
-    {"Random40", 0, 1, 0x22be893a0f1a4823ull, 0x578b21d31b4e557bull, 0x4e6e4b20553deff4ull, 0x5e7027c0f8731ac9ull, 78, 53, 18},
-    {"Random40", 0, 0, 0x22be893a0f1a4823ull, 0x14650fb0739d0383ull, 0x4e6e4b20553deff4ull, 0x5e7027c0f8731ac9ull, 78, 0, 18},
+    {"Random40", 0, 1, 0x177b76db256247d4ull, 0x6661fcd5063ca14full, 0xff5b98d9a9e2f729ull, 0xe304ee3fde654a8cull, 79, 53, 18},
+    {"Random40", 0, 0, 0x177b76db256247d4ull, 0x14650fb0739d0383ull, 0xff5b98d9a9e2f729ull, 0xe304ee3fde654a8cull, 79, 0, 18},
     {"Random40", 1, 1, 0x68729a1267ef6af3ull, 0x953dfcc7a685b4d8ull, 0x076dbb882284bf79ull, 0xb188767bb9686c1cull, 79, 53, 19},
     {"Random40", 1, 0, 0x68729a1267ef6af3ull, 0x14650fb0739d0383ull, 0x076dbb882284bf79ull, 0xb188767bb9686c1cull, 79, 0, 19},
     {"Random41", 0, 1, 0x26258c0b3f70bd17ull, 0x1eaf22fc5713e825ull, 0x9520c91295193892ull, 0x4dbb505bf10261f5ull, 49, 40, 5},
