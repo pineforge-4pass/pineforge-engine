@@ -31540,6 +31540,28 @@
    "ordinal": 1
   },
   {
+   "file": "src/session_time.cpp",
+   "symbol": "windows",
+   "scope": [
+    "namespace pineforge #1",
+    "int64_t session_trading_day_open_ms ( int64_t bar_ms , const std :: string & session , const std :: string & tz ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "days",
+   "scope": [
+    "namespace pineforge #1",
+    "int64_t session_trading_day_open_ms ( int64_t bar_ms , const std :: string & session , const std :: string & tz ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: unordered_set < int >",
+   "ordinal": 1
+  },
+  {
    "file": "src/sha256.cpp",
    "symbol": "result",
    "scope": [
