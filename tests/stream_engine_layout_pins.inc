@@ -13,7 +13,7 @@
 // and replace every row below with the table the test prints for the new
 // stamp. The preflight stage abi-pin-guard refuses a change of these rows that
 // does not raise the stamp.
-PF_STREAM_LAYOUT_STAMP(16u)
+PF_STREAM_LAYOUT_STAMP(17u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6456)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1344, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3080, 1)

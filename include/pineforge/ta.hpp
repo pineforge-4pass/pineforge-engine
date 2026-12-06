@@ -20,6 +20,16 @@ enum class ExtremeWindow { BarRing, CallWindow };
 
 namespace detail {
 
+template<class I>
+using ExtremeIntegerResult = std::enable_if_t<
+    std::is_same_v<I, int> || std::is_same_v<I, std::int64_t>, double>;
+
+// An integer's missing value must be recognized before widening it to double.
+template<class I>
+ExtremeIntegerResult<I> extreme_number(I src) noexcept {
+    return is_na(src) ? na<double>() : static_cast<double>(src);
+}
+
 // Store every sample in call order and remember the chart bar of each one.
 class ExtremeCallWindow {
 public:
@@ -295,12 +305,12 @@ public:
     // answers exactly what "live over the non-na members" did.
     // Ties resolve to the OLDEST member (strict comparison, oldest slot first).
     Result update(double src, bool advance, bool want_max);
+    int first_window_bars_back(const Result& r) const;
     WindowCacheStats cache_stats() const { return values_.cache_stats(); }
     std::optional<int> unused_bar_length() const noexcept {
         if (has_written_) return std::nullopt;
         return length_;
     }
-
 private:
     int length_;
     // Unwritten slots read zero; writing na stores that poison explicitly.
@@ -314,7 +324,7 @@ private:
     long long cbar_ = 0;
     // The cache as it stood BEFORE the current bar's first tick, so a
     // recompute() (same bar, advance=false) restores it and re-applies.
-    long long cache_seen_bar_ = -1;
+    long long cache_seen_bar_ = -1, run_first_bar_ = 0;  // run: first bar of consecutive calls
     bool saved_cached_ = false;
     double saved_cval_ = 0.0;
     long long saved_cbar_ = 0;
@@ -509,6 +519,12 @@ public:
     explicit Highest(int length, ExtremeWindow window = ExtremeWindow::BarRing);
     double compute(double src);
     double recompute(double src);
+    template<class I> ::pineforge::detail::ExtremeIntegerResult<I> compute(I src) {
+        return compute(::pineforge::detail::extreme_number(src));
+    }
+    template<class I> ::pineforge::detail::ExtremeIntegerResult<I> recompute(I src) {
+        return recompute(::pineforge::detail::extreme_number(src));
+    }
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, core_);
@@ -528,6 +544,12 @@ public:
     explicit Lowest(int length, ExtremeWindow window = ExtremeWindow::BarRing);
     double compute(double src);
     double recompute(double src);
+    template<class I> ::pineforge::detail::ExtremeIntegerResult<I> compute(I src) {
+        return compute(::pineforge::detail::extreme_number(src));
+    }
+    template<class I> ::pineforge::detail::ExtremeIntegerResult<I> recompute(I src) {
+        return recompute(::pineforge::detail::extreme_number(src));
+    }
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, core_);
