@@ -3818,10 +3818,10 @@ void source::PineStrategyHost::scheduler_update_session_state() {
                 + static_cast<std::int64_t>(script_tf_seconds_) * 1000 >= day->second;
             session_islastbar_regular_ = last;
             session_islastbar_ = last;
-        } else if (session_islastbar_regular_ && session_flag_calendar_) {
-            // A later print at or after the scheduled close can show that
-            // the final slot was skipped. With no such print, keep the
-            // kernel's answer.
+        } else if (session_islastbar_regular_ && session_flag_calendar_
+                   && session_flag_calendar_->windows().size() > 1) {
+            // A single window ends on its last print. With several windows,
+            // a later print can show that a leg's scheduled last slot was skipped.
             if (const auto after = next_session_input(scheduler_, facts)) {
                 const auto slot = detail::run_consumer(*this).script_calendar_interval(
                     facts.script_bar_open_ms);
