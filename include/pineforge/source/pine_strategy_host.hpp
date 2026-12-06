@@ -1417,7 +1417,9 @@ private:
     // progressive feed and the historical lookahead projection builder must
     // agree on this predicate so projected child indexes line up with the
     // per-state feed cursor.
-    bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts) const;
+    // kernel_routing: same_symbol_sites_routable asks on the aggregator's clock.
+    bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts,
+                                             bool kernel_routing = false) const;
     bool security_ema_na_warmup(const SecurityEvalState& state) const;  // seeding of a requested ta.ema
     // The kernel's own step asks this for each completed bar of a site it
     // steps itself (a kernel-routed same-symbol site). The answer is the rule
