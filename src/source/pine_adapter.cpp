@@ -20399,6 +20399,23 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
     if (sequential_pair_member(source)) {
         const bool opposite = facts.position.signed_units != 0.0
             && ((facts.position.signed_units > 0.0) != source.is_long);
+        if (source.sequential_rank == 1 && opposite && *result.units > facts.opposite_book_units
+            && !source.replaced_opening && !source.projection_after_close
+            && source_market_entry(source) && !std::isfinite(source.requested_qty)
+            && config_.pyramiding <= 1
+            && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)) {
+            // A buy that crosses a short, or a sell that crosses a long, opens its
+            // full default size. Otherwise the first entry flattens and the next opens.
+            const auto* pine = pine_view_of(host_);
+            if (pine && pine->pyramid_entries_.size() == 1U) {
+                const auto held = placement_.find(pine->pyramid_entries_.front().entry_incarnation);
+                if (held != placement_.end() && source_market_entry(held->second)
+                    && !std::isfinite(held->second.requested_qty)) {
+                    result.shape = native_order::OpeningShape::ReverseTo;
+                    return result;
+                }
+            }
+        }
         if (source.sequential_rank == 1 && opposite)
             result.units = std::max(std::abs(facts.position.signed_units), *result.units);
         result.shape = native_order::OpeningShape::Transact;
