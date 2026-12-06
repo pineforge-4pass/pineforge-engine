@@ -725,8 +725,8 @@ bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
 int64_t aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                  const std::string& session);
 
-/// The trading-day stamps of a chart on a two-leg session of the recorded window-grid list
-/// (session_grid_policy::windows_anchor_own_grid), from the chart's own bars: what
+/// The trading-day stamps of a chart on a two-leg session of the recorded list, night leg first
+/// (session_grid_policy::night_leg_first), from the chart's own bars: what
 /// BacktestEngine::prepare_chart_day_partition builds the chart's day partition from when the run
 /// has no native daily feed. A trading day opens with a night leg and holds the day leg that
 /// follows it, on whatever date that day leg trades: a night leg before a weekend or a holiday
