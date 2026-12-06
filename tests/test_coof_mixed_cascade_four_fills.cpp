@@ -101,7 +101,7 @@ bool check(const char* name, Shape shape, const std::vector<BarResult>& expected
 
 int main() {
     // TradingView reading (#1393, #1248): an owned script, cof-cascade-b-1206,
-    // captured on TradingView on 2026-12-06 (trade list sha256
+    // recorded on TradingView on 2026-12-06 (trade list sha256
     // 471802cccc49d51bd880e0d786486946087a288b96a2c37f7c40261cf5a948ed), sends
     // each market order after the previous one fills, with
     // calc_on_order_fills. On every cycle one historical bar fills at most four

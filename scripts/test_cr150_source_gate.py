@@ -2193,7 +2193,7 @@ class RealTree(unittest.TestCase):
         # #1359 adds to src/source/pine_security_eval.cpp) and U2068 / U2069
         # (deferred_closes / later, #1292, src/source/pine_adapter.cpp). All remain OPEN.
         # The count follows the regenerated manifest: 1723 -> 1727 (7 sites added by
-        # the T5 changes, 3 removed with their code). They remain OPEN.
+        # the merged changes, 3 removed with their code). They remain OPEN.
         # count follows the regenerated manifest: 1727 -> 1729. The +2 is the gate's
         # own --emit-seed count: U2077 (markets) and U2078 (utc), local lists of
         # the adapter code this change adds to src/source/pine_adapter.cpp, src/source/pine_security_eval.cpp. They remain OPEN.
