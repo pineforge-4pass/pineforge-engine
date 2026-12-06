@@ -5657,12 +5657,16 @@ def _main_run(args, resources) -> int:
     if served_range is None:
         trades_to_write = _filter_trades_to_window(report["trades"], report_window)
     else:
+        # The served range's last bar is a bar TradingView served: an entry on
+        # it is written. A requested end edge before that bar bounds the cut,
+        # half-open.
         served_start, served_end = served_range
         requested_end = run_kwargs.get("ohlcv_end_ms")
-        if requested_end is not None:
-            served_end = min(served_end, int(requested_end))
+        end_exclusive = requested_end is not None and int(requested_end) < served_end
+        if end_exclusive:
+            served_end = int(requested_end)
         trades_to_write = _filter_trades_to_window(
-            report["trades"], (served_start, served_end), end_exclusive=True)
+            report["trades"], (served_start, served_end), end_exclusive=end_exclusive)
     # The trades the verifier grades are the CSV's — run_strategy.py writes
     # no report JSON — and the summary line below counts what was written,
     # the range-end close rows among them.
