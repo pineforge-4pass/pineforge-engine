@@ -620,21 +620,27 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         }
     }
 
-    if (args.is_stream && config_.calc_on_every_history_tick)
+    PineStrategyConfig effective = config_;
+    if (source_configuration_.history_tick_fallback) {
+        effective.calc_on_every_history_tick = true;
+        effective.process_orders_on_close = source_configuration_.declared_close_processing;
+        effective.calc_on_order_fills = source_configuration_.declared_fill_recalculation;
+        effective = apply_overrides(effective, override_);
+    }
+    if (args.is_stream && effective.calc_on_every_history_tick)
         throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
             {{"feature", "calc_on_every_history_tick"}},
             "close-only stream cannot honour compiled declaration: calc_on_every_history_tick");
-    if (args.is_stream && config_.calc_on_order_fills) {
+    if (args.is_stream && effective.calc_on_order_fills) {
         throw coded<std::runtime_error>(
             RunFailureCode::run_mode_unsupported, {{"feature", "stream_calc_on_order_fills"}},
             "native stream requires close-only calculation; calc_on_order_fills is unsupported");
     }
-    if (args.is_stream && (realtime_tail_ || probe_suppress_tail_logic_)) {
+    if (args.is_stream && historical_tail_enabled()) {
         throw coded<std::runtime_error>(
             RunFailureCode::run_mode_unsupported, {{"feature", "stream_probe_overrides"}},
             "native stream cannot use historical probe/tail overrides");
     }
-    PineStrategyConfig effective = config_;
     if (args.overrides_opaque) {
         const auto* overrides = static_cast<const StrategyOverrides*>(args.overrides_opaque);
         effective = apply_overrides(effective, *overrides);
@@ -643,6 +649,8 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         && currency_code_valid(syminfo_.currency)
         && detail::compiled_account_uses_quote(*this, syminfo_.currency);
     const StagedConfiguration staged = staged_configuration();
+    const bool fallback = adapter_.history_tick_falls_back(effective, staged, args, this);
+    if (fallback) effective.calc_on_every_history_tick = false;
     if (!effective.calc_on_every_history_tick && !staged.account_fx_effective_from_ms.empty()
         && effective.calc_on_order_fills)
         throw coded<std::logic_error>(
@@ -740,8 +748,10 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         throw coded<std::logic_error>(std::move(cause),
                                       "Pine native adapter failed to configure projected run spec");
     }
+    if (!source_configuration_.configured)
+        source_configuration_ = {true, false, config_.process_orders_on_close, config_.calc_on_order_fills};
+    source_configuration_.history_tick_fallback = fallback;
     config_ = effective;
-    source_configuration_captured_ = true;
 }
 
 void source::PineStrategyHost::on_native_run_begin() {
@@ -786,6 +796,13 @@ void source::PineStrategyHost::on_native_run_begin() {
     try {
         install_symbol_calendar_metadata();
         scheduler_.run_begin(*this);
+        if (source_configuration_.history_tick_fallback) {
+            try {
+                detail::run_consumer(*this).record_live_run_warning(0, "PF-W1554", "{}");
+            } catch (...) {
+                NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
+            }
+        }
     } catch (const checked_settings::LatchedSettingsFailure& error) {
         rethrow_latched_setting(error);
     } catch (const std::exception& error) {
@@ -1275,7 +1292,12 @@ NativePrecommitVerdict source::PineStrategyHost::validate_execution_precommit(
 void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig& config) {
     guard_native_mutation("configure_pine_strategy");
     admit_strategy_declaration(config);
+    const bool fallback = source_configuration_.history_tick_fallback
+        && native_state().kind == NativeLifecycleKind::Running;
+    if (!fallback)
+        source_configuration_ = {true, false, config.process_orders_on_close, config.calc_on_order_fills};
     config_ = config;
+    if (fallback) config_.calc_on_every_history_tick = false;
     if (config_.backtest_fill_limits_assumption < 0) {
         std::fprintf(stderr,
                      "pineforge: warning: backtest_fill_limits_assumption=%d clamped to 0\n",
@@ -1284,16 +1306,16 @@ void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig&
     }
     adapter_.set_configuration(config_);
     scheduler_.set_source_series_active(config_.src_series_active);
-    source_configuration_captured_ = true;
 }
 
 void source::PineStrategyHost::set_strategy_override(const StrategyOverrides& overrides) {
     guard_native_mutation("set_strategy_override");
+    if (!source_configuration_.configured)
+        source_configuration_ = {true, false, config_.process_orders_on_close, config_.calc_on_order_fills};
     override_ = overrides;
     config_ = apply_overrides(config_, override_);
     adapter_.set_configuration(config_);
     scheduler_.set_source_series_active(config_.src_series_active);
-    source_configuration_captured_ = true;
 }
 
 void source::PineStrategyHost::set_syminfo_session(const std::string& session) {

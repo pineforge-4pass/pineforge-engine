@@ -3502,11 +3502,34 @@ RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
     return make_run_failure(RunFailureCode::engine_invariant, {});
 }
 
-NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
+bool PineExecutionAdapter::history_tick_falls_back(
+        const PineStrategyConfig& config, const StagedConfiguration& staged,
+        const NativeBeginArgs& args, const PineStrategyHost* host) noexcept {
+    if (!config.calc_on_every_history_tick || args.is_stream
+        || config.varip_storage != PineVaripStorage::OutsideStore) return false;
+    const auto has_overrides = [](const StrategyOverrides& o) {
+        return !std::isnan(o.initial_capital) || !std::isnan(o.commission_value)
+            || !std::isnan(o.default_qty_value) || o.pyramiding >= 0 || o.slippage >= 0
+            || o.commission_type >= 0 || o.default_qty_type >= 0
+            || o.process_orders_on_close >= 0 || o.calc_on_order_fills >= 0
+            || o.close_entries_rule >= 0;
+    };
+    const auto* overrides = static_cast<const StrategyOverrides*>(args.overrides_opaque);
+    pf_selected_window_config_v1 window{};
+    return (host && has_overrides(host->override_)) || (overrides && has_overrides(*overrides))
+        || (host && (host->historical_tail_enabled()
+                     || NativeExecutionConsumer::selected_window_pending(*host, &window)))
+        || args.warmup_n != 0 || !staged.account_fx_effective_from_ms.empty();
+}
+
+NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaration,
                                              const StagedConfiguration& staged,
                                              const NativeBeginArgs& args,
                                              NativePathOrder path_order,
                                              std::vector<NativeInstrumentFeed>* instrument_feeds) const {
+    auto config = declaration;
+    if (history_tick_falls_back(config, staged, args, pine_view_of(host_)))
+        config.calc_on_every_history_tick = false;
     NativeRunSpec spec;
     history_coverage_.clear();
     if (run_counter_ == std::numeric_limits<std::uint64_t>::max()) {
@@ -3649,23 +3672,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         if (config.varip_storage != PineVaripStorage::OutsideStore)
             refuse(RunFailureCode::run_mode_unsupported,
                    "calc_on_every_history_tick does not support varip objects in the Store");
-        const auto overrides = [](const StrategyOverrides& o) {
-            return !std::isnan(o.initial_capital) || !std::isnan(o.commission_value)
-                || !std::isnan(o.default_qty_value) || o.pyramiding >= 0 || o.slippage >= 0
-                || o.commission_type >= 0 || o.default_qty_type >= 0
-                || o.process_orders_on_close >= 0 || o.calc_on_order_fills >= 0
-                || o.close_entries_rule >= 0;
-        };
-        pf_selected_window_config_v1 selected{};
-        if ((pine && (pine->realtime_tail() || pine->probe_suppress_tail_logic()
-                      || overrides(pine->override_)
-                      || NativeExecutionConsumer::selected_window_pending(*pine, &selected)))
-            || (args.overrides_opaque && overrides(*static_cast<const StrategyOverrides*>(
-                                                    args.overrides_opaque)))
-            || args.warmup_n != 0 || !staged.account_fx_effective_from_ms.empty())
-            refuse(RunFailureCode::run_mode_unsupported,
-                   "calc_on_every_history_tick requires historical batch without overrides, "
-                   "realtime tail, warmup, selected window or timestamped FX");
         for (const auto& row : history_coverage_) {
             if (!row.reason.empty())
                 refuse(RunFailureCode::run_options_rejected, row.reason, &row);
