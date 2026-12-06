@@ -900,7 +900,7 @@ void close_selection_lookup_growth_and_equivalence() {
                 "the existing find_key hook observes the old triangular family scans");
     }
     // The flat block calls cancel_exit_orders_for_full_close per owner
-    // (pine_adapter.cpp:26328), each visiting every remaining family to remove
+    // (pine_adapter.cpp:26193), each visiting every remaining family to remove
     // its owner's one leg (6547-6551). With one hot member each, the unchecked scanner
     // (pine_adapter.hpp:1394) seeks N+(N-1)+...+1 times, plus one extra seek
     // per matched leg when erasing (1408). The precheck skips disjoint

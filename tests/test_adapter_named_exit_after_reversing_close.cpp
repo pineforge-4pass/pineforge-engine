@@ -247,8 +247,8 @@ Observed observe(const Scenario& spec, const std::vector<Bar>& bars, bool with_c
 void check_old_close(const Scenario& spec, const std::vector<Bar>& bars,
                      const Observed& got, bool with_close) {
     // PineExecutionAdapter::close labels the frozen request "__close__" + id
-    // at src/source/pine_adapter.cpp:10688; the close-on-close batch uses
-    // that same label at src/source/pine_adapter.cpp:9868 and :9920.
+    // at src/source/pine_adapter.cpp:10624; the close-on-close batch uses
+    // that same label at src/source/pine_adapter.cpp:9813 and :9865.
     const std::string close_marker = "__close__";
     int old_rows = 0;
     for (const auto& trade : got.closed_trades) {

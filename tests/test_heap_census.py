@@ -98,7 +98,7 @@ class CensusEvidence(unittest.TestCase):
              "std::allocator<unsigned char> >&, unsigned long&, unsigned long) "
              "(include/pineforge/source/pine_adapter.hpp:1025)"),
             ("L19l", "pineforge::source::PineExecutionAdapter::note_exit_rank_key("
-             "std::__cxx11::basic_string<char> const&) (src/source/pine_adapter.cpp:6339)"),
+             "std::__cxx11::basic_string<char> const&) (src/source/pine_adapter.cpp:6284)"),
             ("L19l", "pineforge::source::PlacementTable::fold_sequence("
              "pineforge::detail::IdPairStore<unsigned long>&, "
              "pineforge::source::PlacementSnapshot const&) (include/pineforge/source/pine_adapter.hpp:864)"),
@@ -124,7 +124,7 @@ class CensusEvidence(unittest.TestCase):
              "std::vector<pineforge::Trade, std::allocator<pineforge::Trade> > const&) const "
              "(src/native_execution_consumer.cpp:11789)"),
             ("L8a/L8c/L18", "pineforge::source::PineExecutionAdapter::set_exit_phase(unsigned long, "
-             "unsigned char) (src/source/pine_adapter.cpp:6437)"),
+             "unsigned char) (src/source/pine_adapter.cpp:6382)"),
             ("L6b-1/L6b-2/L17a", "pineforge::engine_script_run_v20::BacktestEngine::record_equity_point(long) "
              "(include/pineforge/engine.hpp:1386)"),
             ("L6b-3", "pineforge::engine_script_run_v20::NativeExecutionConsumer::record_script_report_point("

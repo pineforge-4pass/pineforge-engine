@@ -384,7 +384,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         script_tf = kwargs.get("script_tf") or input_tf
         # The source adapter retains an explicit equal-duration script
         # spelling when input_tf was detected (D versus 1D, for example).
-        # See src/source/pine_adapter.cpp:2948-2955.
+        # See src/source/pine_adapter.cpp:2893-2900.
         if (not kwargs.get("input_tf") and kwargs.get("script_tf")
                 and _strategy._tf_seconds(input_tf) > 0
                 and _strategy._tf_seconds(input_tf) == _strategy._tf_seconds(script_tf)):

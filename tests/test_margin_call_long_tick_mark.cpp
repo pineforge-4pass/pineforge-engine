@@ -173,13 +173,13 @@ void owed_sale_sized_at_close() {
     // r10 rounds half up to ten significant digits.
     // This explicit quantity is a margin-100 long. At the signal's
     // tick-rounded F=.1, required=T*F=9999.9000048 and
-    // r10(required)=9999.900005 < E. pine_adapter.cpp:7938-7939 forms
+    // r10(required)=9999.900005 < E. pine_adapter.cpp:7883-7884 forms
     // the raw required value from the explicit units and margin;
-    // pine_adapter.cpp:7745-7751 keeps this finite quantity as explicit
+    // pine_adapter.cpp:7690-7696 keeps this finite quantity as explicit
     // fixed units through sizing, and 7883-7907 sends it through source
     // admission. The margin-100 explicit market entry enters the
-    // signal-close scope at pine_adapter.cpp:7964-7970. Its admission at
-    // 7971-7982 rounds .11 to F=.1, passes the money comparison above, and
+    // signal-close scope at pine_adapter.cpp:7909-7915. Its admission at
+    // 7916-7927 rounds .11 to F=.1, passes the money comparison above, and
     // has no-slippage per-unit price at least .1. The generic rejection at
     // 8003-8005 is guarded off for this admitted scope. Thus the entry
     // fills, with equity_at_fill=E.
@@ -187,14 +187,14 @@ void owed_sale_sized_at_close() {
     // below requires entered=T and equity_at_fill=9999.9000055.
     //
     // Bars 0 and 1 are flat at .11, tick .1: bar 0's close is the signal,
-    // bar 1's open fills at F=.1 (pine_adapter.cpp:26963-26967 checks the
+    // bar 1's open fills at F=.1 (pine_adapter.cpp:26828-26832 checks the
     // fill at its price). Every check before bar 2 is at P=.1, where
     // required=r10(T*.1)=9999.900005 against equity=E=9999.9000055 is
     // covered by .0000005, so nothing is sold.
     //
     // Why the call is made at the high and not at the open: the open's
     // check is taken on a copy of the bar whose four prices are its open
-    // (pine_adapter.cpp:23513-23517), so a sale owed after an open call is
+    // (pine_adapter.cpp:23378-23382), so a sale owed after an open call is
     // sized at the open's own tick, the check's price, and could not tell
     // the close from the check. Only the points after the open see the whole
     // bar: the two inside it, before the script (24934-24938; end=3 at
@@ -209,7 +209,7 @@ void owed_sale_sized_at_close() {
     // (pine_strategy_host.cpp:358-361). The Auto path takes the high first
     // only if |high-open| < |open-low| (native_execution_consumer.cpp:541);
     // here 1.80 < 0 is false, so the path is open, low, high, close
-    // (pine_adapter.cpp:19399-19401): .21, .21, 2.01, .21, marked on the
+    // (pine_adapter.cpp:19287-19289): .21, .21, 2.01, .21, marked on the
     // tick as .2, .2, 2, .2 (18336-18342).
     //
     // Open P=.2: T*P=19999.8000096, required=r10(T*P)=19999.80001 (five
@@ -225,7 +225,7 @@ void owed_sale_sized_at_close() {
     // The one re-check at the same P=2 has R1*2=199998.000088,
     // required=r10(R1*2)=199998.0001 and equity=C1+R1*2=199998.0000967, so
     // the same .0000033 is owed. It is divided by the bar close's tick,
-    // round_tick(.21)=.2 (pine_adapter.cpp:19423-19426): .0000033 / .2 / lot
+    // round_tick(.21)=.2 (pine_adapter.cpp:19311-19314): .0000033 / .2 / lot
     // = 16.5 lots (.5 from an integer), floor=16 lots, so 64 lots = .000064
     // are owed, not the 4 lots the check's price gives.
     // Close P=.2, after the script, on R1: R1*.2=19999.8000088,
@@ -238,11 +238,11 @@ void owed_sale_sized_at_close() {
     // equity=C2+R2*.2=19999.8000175: covered, nothing is owed.
     // The whole close is placed on bar 3, after that sale: placed on bar 2
     // it would be resized to the book before a call at the close
-    // (pine_adapter.cpp:25087-25089). Bars 3 and 4 are flat, all four points
+    // (pine_adapter.cpp:24952-24954). Bars 3 and 4 are flat, all four points
     // one price, so their path order cannot matter. Bar 3 is covered at
     // every point on R2, as just above; its script places the close, and
     // bar 4's open executes it before bar 4 can call the book
-    // (pine_adapter.cpp:19387-19398), so no other call occurs.
+    // (pine_adapter.cpp:19275-19286), so no other call occurs.
     LongBook book(9999.9000055, 0.1, 99999.000048);
     book.close_bar = 3;
     const std::vector<Bar> bars = {
