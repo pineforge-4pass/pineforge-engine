@@ -7929,6 +7929,9 @@ endif()
 list(APPEND TEST_SOURCES test_session_window_grid)
 pineforge_add_unit_test(test_session_window_grid)
 
+list(APPEND TEST_SOURCES test_session_grid_anchor_structure)
+pineforge_add_unit_test(test_session_grid_anchor_structure)
+
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_history_tick_adapter test_history_tick_adapter.cpp)
     target_link_libraries(test_history_tick_adapter PRIVATE pineforge)
