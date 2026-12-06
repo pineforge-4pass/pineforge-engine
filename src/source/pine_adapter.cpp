@@ -31460,6 +31460,14 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             const bool nonunit = std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12;
             const bool non_unit_long = long_full_margin && !sibling_book && nonunit;
             // A long opened from flat is checked by its contract deficit (#1234); other non-unit longs keep the reversal rule.
+            const auto fill_shortfall = [&] {
+                const auto money = source_margin_money(event.resolved_price, context.sub_bar_open_ms);
+                // Implementation tolerance for floating-point rounding of the unrounded requirement
+                // and equity. It is not a measured value; a deficit above it is a real shortfall.
+                const double roundoff = 8.0 * std::numeric_limits<double>::epsilon()
+                    * std::max(money.exact_required, std::abs(money.equity));
+                return money.valid && money.exact_required - money.equity > roundoff;
+            };
             const auto reversal_shortfall = [&] {
                 if (!sole_reversing_fill
                     || !std::holds_alternative<native_order::Market>(event.request().trigger)
@@ -31468,12 +31476,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     || !staged_.account_fx_effective_from_ms.empty()
                     || last_margin_call_script_bar_ == context.script_bar_open_ms)
                     return false;
-                const auto money = source_margin_money(event.resolved_price, context.sub_bar_open_ms);
-                // Implementation tolerance for floating-point rounding of the unrounded requirement
-                // and equity. It is not a measured value; a deficit above it is a real shortfall.
-                const double roundoff = 8.0 * std::numeric_limits<double>::epsilon()
-                    * std::max(money.exact_required, std::abs(money.equity));
-                return money.valid && money.exact_required - money.equity > roundoff;
+                return fill_shortfall();
             };
             // "NO call at the fill price on the fill bar" for an inside-bar
             // stop reversal. A stop reached at the opening print gets the open
@@ -31484,6 +31487,13 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && event.raw_price == policy_script_bar_.open;
             const bool stop_turn = finite_positive(event.closed_units)
                 && source_stop_entry(*placement_snapshot);
+            // A market entry that turns a short into this long at the bar's opening print is
+            // checked on its fill money whatever else rests beside it (#1357). A long opened
+            // from flat keeps the rules above.
+            const bool open_turn_shortfall = non_unit_long && finite_positive(event.closed_units)
+                && std::holds_alternative<native_order::Market>(event.request().trigger)
+                && chart_open_fill && staged_.account_fx_effective_from_ms.empty()
+                && last_margin_call_script_bar_ != context.script_bar_open_ms && fill_shortfall();
             // "Margin over equity after the fill (commission counted)": a
             // market entry that opens from flat, including behind a separate
             // close, starts a new book. Use the equity after its own ticket.
@@ -31532,6 +31542,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 // magnifier the check runs at its fill.
                 && (!stop_turn || chart_open_fill || bar_magnifier_)
                 && ((market_after_close && !contract_entry && contract_deficit) || !non_unit_long
+                    || open_turn_shortfall
                     || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
             // A stop that turns the position inside the bar keeps the check at
             // its fill. It is judged on the marked equity at the fill with the
