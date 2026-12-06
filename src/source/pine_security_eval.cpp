@@ -1419,13 +1419,22 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         return;
     }
 
-    // The next input bar's timestamp (0 when unknown) lets a calendar
-    // bucket complete on the period's actual last chart bar -- see
-    // security_next_input_ms_ -- and the calling chart bar's nominal close
-    // (split-feed path, else 0) lets an OTC bucket do so exactly when that
-    // close reaches the period's -- see security_calling_close_ms_.
-    AggregatedBar ab = state.aggregator.feed(
-        input_bar, security_next_input_ms_, security_calling_close_ms_,
+    // The next input's time (0 when unknown) and the calling bar's nominal close (split-feed path,
+    // else 0) end a calendar bucket on its period's last chart bar (security_*_ms_). On a chart
+    // dated by its own bars, a dated day of the symbol calendar ends a "D" bucket on its last whole
+    // slot, and an earlier slot whose next input opens a later dated day leaves it to that input.
+    int64_t next_ms = security_next_input_ms_, close_ms = security_calling_close_ms_;
+    const int64_t width = internal::tf_to_clock_seconds(
+        security_input_tf_.empty() ? input_tf_ : security_input_tf_) * int64_t{1000};
+    const auto* day = bar_dated_days && !close_ms && width > 0 && calendar_period_for(state.tf)
+        == CalendarPeriod::DAY ? symbol_calendar_day(input_bar.timestamp) : nullptr;
+    if (day && (next_ms <= 0 || next_ms >= day->second)) {
+        const bool known = day + 1 != symbol_calendar().data() + symbol_calendar().size();
+        if (input_bar.timestamp + 2 * width <= day->second) next_ms = 0;
+        else if (input_bar.timestamp + width <= day->second && (next_ms > 0 || known))
+            close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
+    }
+    AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms,
         security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf);
     // timeframe.cpp excludes target_seconds >= kSecPerDay from its sub-day
     // session-close rule. A minute-spelled day closes at the day's close,
@@ -1464,28 +1473,22 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         if (pine.heikinashi) apply_ha(ab.bar, /*commit=*/true);
         state.current_bar = ab.bar;
         state.eval_complete_count++;
-        // For a plain request.security whose target TF is strictly finer
-        // than script_tf (publish_gate_tf_seconds > 0), the security's own
-        // aggregator completes multiple times per calling/script bar.
-        // Only the completion whose bucket END lands on a script_tf
-        // boundary is "the last completion of THIS calling bar" — that's
-        // the one a history-offset read (``expr[1]``) should latch as
-        // "confirmed as of the previous calling bar" the NEXT time the
-        // calling script reads it. Suppress ``is_complete`` (so codegen's
-        // gated hist.push() does not fire) for every other, intermediate
-        // completion; the underlying TA state keeps advancing regardless
-        // (compute()/recompute() dispatch is driven by
-        // current_sub_bar_count, not by this flag) — only the exposed
-        // history buffer's advance is gated. eval_complete_count/current_bar
-        // bookkeeping above stays driven by the real completion.
+        // For a plain request.security whose target TF is strictly finer than script_tf
+        // (publish_gate_tf_seconds > 0), the security's own aggregator completes multiple times per
+        // calling/script bar. Only the completion whose bucket END lands on a script_tf boundary is
+        // "the last completion of THIS calling bar" — that's the one a history-offset read
+        // (``expr[1]``) should latch as "confirmed as of the previous calling bar" the NEXT time
+        // the calling script reads it. Suppress ``is_complete`` (so codegen's gated hist.push()
+        // does not fire) for every other, intermediate completion; the underlying TA state keeps
+        // advancing regardless (compute()/recompute() dispatch is driven by current_sub_bar_count,
+        // not by this flag) — only the exposed history buffer's advance is gated.
+        // eval_complete_count/current_bar bookkeeping above stays driven by the real completion.
         bool publish = true;
         if (pine.publish_gate_tf_seconds > 0 && script_tf_seconds_ > 0) {
-            // Merge finer-context history on the event that the calling chart
-            // aggregator actually completes. Unlike a fixed seconds modulus,
-            // this includes session-clipped calling bars.
-            // The requested-context evaluator still runs once
-            // per input update; only its is_complete publication signal is
-            // replaced.
+            // Merge finer-context history on the event that the calling chart aggregator actually
+            // completes. Unlike a fixed seconds modulus, this includes session-clipped calling
+            // bars. The requested-context evaluator still runs once per input update; only its
+            // is_complete publication signal is replaced.
             publish = calling_bar_complete;
         }
         // A boundary emission: the input bar opened a NEW bucket and the
@@ -1503,19 +1506,16 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // sub-bar. Count, real-end and session-close completions carry the
         // input bar's own bucket (the label matches) and are untouched, as
         // is lookahead_off (no peeks: every completion is a new slot).
-        // The emitted bucket is a boundary emission exactly when it is not
-        // the aggregator's CURRENT bucket: a boundary completion hands back
-        // the previous bucket and re-seats the aggregator on the one the
-        // input opened (feed_calendar_mode / feed_ratio_mode), while every
-        // eager completion (count, real end, session close, the calendar
-        // period's last input) leaves the completed bucket current. The
-        // former test compared the label against bar_label_ms(input), which
-        // is the intraday grid open for a fixed-TF bucket but the DAY stamp
-        // for a calendar W / M bucket -- so every weekly completion on its
-        // last daily bar looked like a boundary and committed a phantom copy
-        // of the week as one more requested bar (round 7, family I: the
-        // weekly MACD probe's f_count carry decayed twice per week, hist ties
-        // compared the week with its own copy).
+        // The emitted bucket is a boundary emission exactly when it is not the aggregator's CURRENT
+        // bucket: a boundary completion hands back the previous bucket and re-seats the aggregator
+        // on the one the input opened (feed_calendar_mode / feed_ratio_mode), while every eager
+        // completion (count, real end, session close, the calendar period's last input) leaves the
+        // completed bucket current. The former test compared the label against bar_label_ms(input),
+        // which is the intraday grid open for a fixed-TF bucket but the DAY stamp for a calendar W
+        // / M bucket -- so every weekly completion on its last daily bar looked like a boundary and
+        // committed a phantom copy of the week as one more requested bar (round 7, family I: the
+        // weekly MACD probe's f_count carry decayed twice per week, hist ties compared the week
+        // with its own copy).
         const bool boundary_emission = pine.lookahead_on
             && state.aggregator.is_active()
             && ab.bar.timestamp != state.aggregator.current().timestamp;
