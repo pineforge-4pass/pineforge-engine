@@ -30312,6 +30312,80 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 cohort_exposure_for(placement_snapshot->source_id));
         }
         flush_pending_bracket_legs(event.handle(), false);
+        // #1376: when the stop and the limit of one strategy.exit are both
+        // marketable at the entry bar's open, TradingView fills the stop, with
+        // the script's slippage (measured on TradingView with owned scripts:
+        // stop = limit = P, the entry bar opening at P). The legs bound to a
+        // market entry's opening fill from a flat book are first offered
+        // after this fill at the script bar's open (this fill's own price
+        // carries the entry's slippage), and the kernel breaks a tie at one
+        // cursor oldest request first. Where both legs as submitted sit on
+        // one tick (a sell limit triggers half a tick below it and a sell stop
+        // half a tick above it; buy legs mirrored) and the open is on that
+        // tick, the limit leg is re-queued in place behind its stop leg; every
+        // other pair keeps its submission order.
+        if (context.coordinate.path_phase == NativePathPhase::Open
+            && source_market_entry(*placement_snapshot)
+            && event.cycle_before == 0 && event.closed_units == 0.0
+            && !config_.process_orders_on_close && !config_.calc_on_order_fills
+            && policy_script_bar_valid_ && finite_positive(staged_.syminfo.mintick)) {
+            auto& tie_host = require_host();
+            const auto tie_state = detail::run_state(tie_host);
+            const bool tie_ordinary_path = !tie_state.spec || tie_state.spec->intrabar.is_none();
+            const double tie_open = policy_script_bar_.open;
+            const double tie_tick = staged_.syminfo.mintick;
+            const bool tie_sell = placement_snapshot->is_long;
+            const auto tie_rows = tie_host.native_working_requests();
+            const auto bound_leg = [&](const NativeWorkingRequest& at,
+                                       PineOrderFamily family) -> const PlacementSnapshot* {
+                const auto found = placement_.find(at.definition->handle.incarnation);
+                if (found == placement_.end() || found->second.family != family
+                    || found->second.from_entry != placement_snapshot->source_id
+                    || (found->second.bracket_origin.incarnation != 0
+                        && found->second.bracket_origin != event.handle())) {
+                    return nullptr;
+                }
+                return &found->second;
+            };
+            const auto queue_rank = [](const native_order::RequestDefinition& def) {
+                return def.priority ? def.priority : def.handle.incarnation;
+            };
+            native_order::ReplaceOptions tie_in_place;
+            tie_in_place.keep_handle = true;
+            for (const auto& limit_at : tie_rows) {
+                const auto* limit_leg = tie_ordinary_path
+                    ? bound_leg(limit_at, PineOrderFamily::ExitLimit) : nullptr;
+                const auto* limit_trigger = limit_leg
+                    ? std::get_if<native_order::Limit>(&limit_at.definition->request.trigger)
+                    : nullptr;
+                const auto stop_at = !limit_trigger ? tie_rows.end()
+                    : std::find_if(tie_rows.begin(), tie_rows.end(),
+                        [&](const NativeWorkingRequest& stop_row) {
+                            const auto* stop_leg = bound_leg(stop_row, PineOrderFamily::ExitStop);
+                            return stop_leg && stop_leg->source_id == limit_leg->source_id
+                                && stop_leg->bracket_origin == limit_leg->bracket_origin;
+                        });
+                const auto* stop_trigger = stop_at == tie_rows.end() ? nullptr
+                    : std::get_if<native_order::Stop>(&stop_at->definition->request.trigger);
+                const bool one_tick = limit_trigger && stop_trigger
+                    && std::abs((tie_sell ? stop_trigger->price - limit_trigger->price
+                                          : limit_trigger->price - stop_trigger->price)
+                                - tie_tick) < 0.5 * tie_tick;
+                const bool both_reached = one_tick
+                    && (tie_sell ? tie_open >= limit_trigger->price && tie_open <= stop_trigger->price
+                                 : tie_open <= limit_trigger->price && tie_open >= stop_trigger->price);
+                const bool limit_first = both_reached
+                    && queue_rank(*limit_at.definition) < queue_rank(*stop_at->definition);
+                if (limit_first) {
+                    const native_order::Request limit_request = limit_at.definition->request;
+                    const auto tie_status = tie_host.replace(limit_at.definition->handle,
+                                                             limit_request, tie_in_place).status;
+                    if (tie_status == native_order::ReplaceStatus::Replaced) {
+                        requeue_live(limit_at.definition->handle);
+                    }
+                }
+            }
+        }
         // ab9714be pine_fills.cpp:7652-7672 (finding-347): a leg re-issued for
         // a carried, already opened origin draws on the live position; it is
         // not this parent's pre-armed bracket and never waits for it.
