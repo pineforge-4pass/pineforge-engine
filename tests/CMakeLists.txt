@@ -7946,6 +7946,13 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_same_execution_site COMMAND test_history_tick_adapter same_execution_site)
 endif()
 
+# #1366: two same-side limit orders placed on one bar that both trade at the
+# next open, in TradingView's fill order.
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_same_bar_limit_open_fill_order)
+    pineforge_add_unit_test(test_same_bar_limit_open_fill_order)
+endif()
+
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
 file(GLOB LANE_CMAKE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")
 list(SORT LANE_CMAKE)

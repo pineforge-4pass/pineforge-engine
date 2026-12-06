@@ -3465,6 +3465,9 @@ private:
     void remember_live(const native_order::RequestHandle&, PlacementSnapshot&&);
     void forget_live(const native_order::RequestHandle&) noexcept;
     void requeue_live(const native_order::RequestHandle&);
+    // After a source evaluation, queue this bar's same-side limits by level,
+    // least marketable first, for a shared fill at the next open (#1366).
+    void order_same_bar_limit_levels();
     void clear_live() noexcept;
     void erase_placement(std::uint64_t);
     void count_live(const PlacementSnapshot&, bool adding) noexcept;

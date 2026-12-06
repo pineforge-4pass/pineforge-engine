@@ -3979,6 +3979,7 @@ void source::PineStrategyHost::finish_adapter_evaluation() {
         adapter_.anchor_relative_exits();
     }
     adapter_.order_same_point_entries();
+    adapter_.order_same_bar_limit_levels();
 }
 
 void source::PineStrategyHost::scheduler_publish_suppressed_tail(const Bar& bar) {
