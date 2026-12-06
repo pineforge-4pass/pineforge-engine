@@ -9143,6 +9143,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && detail::margin_rule_switches().close_first_admission;
     native_order::RequestHandle preceding_close_request{};
     double preceding_live_close_qty = 0.0;
+    native_order::RequestHandle preceding_id_close{};
+    double preceding_id_close_qty = 0.0;
     if (source_point) {
         const auto script_bar = source_point->decision.script_bar_open_ms;
         std::uint64_t last_opposite_market_ordinal = 0;
@@ -9204,6 +9206,12 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                     && row.command_ordinal >= last_opposite_market_ordinal
                     && finite_positive(row.projection_remaining_qty)) {
                     preceding_live_close_qty += row.projection_remaining_qty;
+                    if (row.source_id == id && (row.close_first_id.empty() || row.close_first_id == id)
+                        && row.placement_cycle == current_position_cycle_
+                        && row.projection_remaining_qty > preceding_id_close_qty) {
+                        preceding_id_close_qty = row.projection_remaining_qty;
+                        preceding_id_close = handle;
+                    }
                 }
             }
         }
@@ -9723,6 +9731,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
         return;
     }
+    bool needs_close_slot = false;
     if (!same_bar_market_candidate && config_.pyramiding > 0 && current != 0.0
         && ((current > 0.0) == is_long)
         && !(priced && config_.process_orders_on_close
@@ -9735,7 +9744,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // The pyramiding cap: the open close-ledger records and the same-side market
         // entries the bar placed before this one, in place of the cycle's
         // entry count (open_ledger_records).
-        if (const auto records = open_ledger_records(); PF_RARE(records.has_value())) {
+        const auto records = open_ledger_records();
+        if (PF_RARE(records.has_value())) {
             std::size_t pending = 0;
             for (const auto& handle : live_handles_) {
                 const auto placement = placement_.find(handle.incarnation);
@@ -9771,8 +9781,15 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                     if (result.status == native_order::CancelStatus::Cancelled)
                         retire(handle);
                 }
+                return;
             }
-            return;
+            // A prior whole-id close frees one slot when it fills.
+            if (!preceding_id_close.incarnation || close_all_pending_now
+                || config_.process_orders_on_close || config_.calc_on_order_fills
+                || accepted_in_cycle - 1 >= static_cast<std::size_t>(config_.pyramiding)) return;
+            const double id_units = records ? fixture_close_logical_units(id) : cohort_exposure_for(id);
+            if (!(id_units > 0.0) || preceding_id_close_qty + internal::kQtyEpsilon < id_units) return;
+            needs_close_slot = true;
         }
     }
     const auto current_point = source_point;
@@ -10148,6 +10165,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             || (named_close_flattens_same_side
                 && !default_gross_over_cap_candidate)))
         preceding_close_all = preceding_close_request;
+    else if (needs_close_slot)
+        preceding_close_all = preceding_id_close;
     PlacementSnapshot snapshot;
     snapshot.family = PineOrderFamily::Entry;
     snapshot.source_id = id;
@@ -12443,6 +12462,12 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         && std::isnan(effective_qty) && std::isfinite(requested_percent)
         && !immediately;
     const bool pooc_close_basis = config_.process_orders_on_close;
+    const auto close_site_key = [callsite_token]() -> SourceId {
+        return callsite_token == 0 ? SourceId{}
+            : "__pine_close_site__" + std::to_string(callsite_token);
+    };
+    auto staged_reissue = pending_same_bar_commands_.rend();
+    bool limited_reissue = false;
     double frozen_qty = effective_qty;
     if (std::isnan(effective_qty) && (!deferred_percentage || immediately || frozen_same_bar_close
                             || pooc_close_basis)) {
@@ -12453,7 +12478,45 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         const bool ledger_basis = ledger_sized && !config_.process_orders_on_close;
         const double source_basis = ledger_basis
             ? std::min(ledger_units, fallback_basis) : cohort_exposure_for(id);
-        const double script_basis = source_basis > 0.0 ? source_basis : fallback_basis;
+        double script_basis = source_basis > 0.0 ? source_basis : fallback_basis;
+        if (ledger_basis && point && callsite_token != 0 && !config_.calc_on_order_fills) {
+            const auto same_bar_close = [&](const PlacementSnapshot& row) {
+                return row.family == PineOrderFamily::Close && !row.immediately
+                    && row.placement_cycle == current_position_cycle_ && current_evaluation(row)
+                    && row.placement_script_open_ms == bar_key;
+            };
+            const SourceId site_key = close_site_key();
+            const auto& placements = std::as_const(placement_);
+            const auto queued = std::find_if(pending_same_bar_commands_.rbegin(),
+                pending_same_bar_commands_.rend(), [&](const PendingSameBarCommand& call) {
+                    return call.snapshot.frozen_market_targeted_close && call.replacement_key == site_key;
+                });
+            const PlacementSnapshot* prior = nullptr;
+            if (queued != pending_same_bar_commands_.rend()) {
+                prior = &queued->snapshot;
+            } else if (const auto site = live_by_source_key_.find(checked_live_key(site_key));
+                       site != live_by_source_key_.end()) {
+                const auto row = placements.find(site->second.incarnation);
+                if (row != placements.end()) prior = &row->second;
+            }
+            if (prior && same_bar_close(*prior) && prior->source_id == id
+                && (prior->close_first_id.empty() || prior->close_first_id == id)) {
+                // Size the replacement while its old order still claims units.
+                double claimed = pending_same_bar_close_qty_;
+                for (const auto& handle : live_handles_) {
+                    const auto at = placements.find(handle.incarnation);
+                    if (at != placements.end() && same_bar_close(at->second)
+                        && finite_positive(at->second.projection_remaining_qty))
+                        claimed += at->second.projection_remaining_qty;
+                }
+                const double available = fallback_basis - claimed;
+                if (available > internal::kQtyEpsilon && available < script_basis) {
+                    limited_reissue = true;
+                    script_basis = available;
+                    staged_reissue = queued;
+                }
+            }
+        }
         if (pooc_close_basis_count_ == 0 || bar_key != pooc_close_basis_last_bar_) {
             BrokerStateHashSink fold;
             fold.h = pooc_close_basis_digest_;
@@ -12471,7 +12534,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         : cohort_exposure_for(id) > 0.0 ? cohort_exposure_for(id) : std::abs(current);
     const bool closes_full_position = close_basis > 0.0
         && ((std::isfinite(frozen_qty) && frozen_qty >= close_basis - 1e-10)
-            || (std::isnan(effective_qty) && requested_percent >= 100.0 - 1e-9));
+            || (!limited_reissue && std::isnan(effective_qty) && requested_percent >= 100.0 - 1e-9));
     bool reversal_pair = false;
     if (closes_full_position && current != 0.0) {
         const auto opposite_entry = [&](const PlacementSnapshot& candidate) {
@@ -12599,11 +12662,13 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             snapshot.placement_script_open_ms = point->decision.script_bar_open_ms;
             snapshot.placement_sub_open_ms = point->decision.sub_bar_open_ms;
         }
-        const SourceId replacement_key = callsite_token == 0
-            ? SourceId{}
-            : "__pine_close_site__" + std::to_string(callsite_token);
-        pending_write(pending_same_bar_commands_).push_back(
-            {std::move(request), std::move(snapshot), replacement_key, false});
+        PendingSameBarCommand call{std::move(request), std::move(snapshot), close_site_key(), false};
+        if (staged_reissue != pending_same_bar_commands_.rend()) {
+            pending_same_bar_close_qty_ -= staged_reissue->snapshot.requested_qty;
+            pending_write(*staged_reissue) = std::move(call);
+        } else {
+            pending_write(pending_same_bar_commands_).push_back(std::move(call));
+        }
         pending_same_bar_close_qty_ += frozen_qty;
         return;
     }
@@ -12626,8 +12691,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 || !point || (!config_.calc_on_every_history_tick && pending.placement_script_open_ms
                     != point->decision.script_bar_open_ms)) continue;
             if (callsite_token != 0) {
-                const auto prior = live_by_source_key_.find(checked_live_key(
-                    "__pine_close_site__" + std::to_string(callsite_token)));
+                const auto prior = live_by_source_key_.find(checked_live_key(close_site_key()));
                 if (prior != live_by_source_key_.end() && prior->second == handle) continue;
             }
             preceding_fifo_closes.push_back(pending.projection_remaining_qty);
@@ -12745,7 +12809,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     snapshot.family = PineOrderFamily::Close; snapshot.source_id = id;
     snapshot.from_entry = default_fifo_close
         && (!paired_reversal_close || paired_reversal_whole_drop) ? SourceId{} : id;
-    const bool exact_full_dynamic_close = host_sized && std::isnan(qty)
+    const bool exact_full_dynamic_close = host_sized && !limited_reissue && std::isnan(qty)
         && requested_percent >= 100.0;
     snapshot.comment = comment;
     snapshot.requested_qty = exact_full_dynamic_close ? kNaN : frozen_qty;
@@ -12895,9 +12959,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // Only the generated callsite-token form represents source replacement.
     // Independent close statements in one evaluation must coexist (P1/P2).
     const SourceId replacement_key = default_fifo_close
-        ? (callsite_token == 0
-               ? SourceId{}
-               : "__pine_close_site__" + std::to_string(callsite_token))
+        ? close_site_key()
         : (callsite_token == 0 ? SourceId{}
                                : id + "#close#" + std::to_string(callsite_token));
     if (coof_close_next_open) {
