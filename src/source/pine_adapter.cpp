@@ -13325,6 +13325,26 @@ void PineExecutionAdapter::close_all() {
     snapshot.family = PineOrderFamily::CloseAll;
     snapshot.source_id = request.label;
     snapshot.sizing = sizing_snapshot();
+    if (coof_recalc_active_ && !coof_first_open_ && !config_.process_orders_on_close
+        && !coof_context_.driver_statistics.intrabar_path_enabled && point) {
+        int path_index = -1;
+        const double next = coof_next_waypoint(&path_index);
+        if ((path_index == 1 || path_index == 2) && finite_positive(next)) {
+            // Rest the close at the next extreme before the callback's new
+            // bracket legs are submitted. Older exits can still fill on the way.
+            const bool buy = held < 0.0;
+            const double tick = staged_.syminfo.mintick;
+            snapshot.forced_waypoint_print = next;
+            snapshot.forced_execution_price = source_bar_fill_tick(next, tick)
+                + (buy ? 1.0 : -1.0) * config_.slippage * tick;
+            if (!source_same_point(point->price, next, tick)) {
+                const bool falling = next < point->price;
+                request.trigger = falling == buy
+                    ? native_order::Trigger{native_order::Limit{next, true}}
+                    : native_order::Trigger{native_order::Stop{next}};
+            }
+        }
+    }
     // A carried short's follow-up owed to this process_orders_on_close close
     // is booked after the script (book_owed_close_follow_up): the close_all
     // keeps the book the script saw, placed as the transaction that crosses
