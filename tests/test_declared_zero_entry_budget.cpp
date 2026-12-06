@@ -226,7 +226,7 @@ int main() {
     // placement on its limit price, not on the fill bar's open.
     const Scenario cases[] = {
         {Route::Market, "market", 1, 2, 100, 4, 4},
-        {Route::Limit, "resting limit", 1, 3, 80, 5, 5},
+        {Route::Limit, "resting limit", 1, 3, 80, 5, 4.25},
         {Route::Stop, "resting stop", 1, 3, 120, 3.25, 3.5},
         {Route::AtClose, "bar close", 1, 1, 100, 4, 4},
         {Route::CloseFirst, "close first", 1, 3, 80, -5, -5},

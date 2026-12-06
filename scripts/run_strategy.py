@@ -2319,13 +2319,16 @@ class _SinkRows:
         count = 0
         for record in self.sink.records(self.tag):
             row = self.decode(record)
-            value = int(row[time_key])
+            # Only trade and trace rows carry a time; the broker-hash and
+            # equity sinks decode to bare ints and are never windowed.
             if self.window is None:
                 keep = True
-            elif self.end_exclusive:
-                keep = self.window[0] <= value < self.window[1]
             else:
-                keep = self.window[0] <= value <= self.window[1]
+                value = int(row[time_key])
+                if self.end_exclusive:
+                    keep = self.window[0] <= value < self.window[1]
+                else:
+                    keep = self.window[0] <= value <= self.window[1]
             if keep:
                 count += 1
                 yield row
