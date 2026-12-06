@@ -1690,7 +1690,7 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         syminfo_strings={
             k: str(runtime_overrides.get(k))
             for k in ("ticker", "tickerid", "currency", "basecurrency",
-                      "description", "volumetype")
+                      "description", "volumetype", "session_legs")
             if runtime_overrides.get(k)
         } or None,
         syminfo_metadata=syminfo_metadata,

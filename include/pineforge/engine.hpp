@@ -2529,6 +2529,10 @@ public:
     // members (ticker / tickerid / currency / basecurrency / description /
     // volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
+    // "session_legs" takes "leg" when the comma-separated ranges of the
+    // session are separate sessions and "day" (the default) when they make one
+    // trading day; any other value is refused. It goes on to the virtual
+    // set_syminfo_metadata as 1 or 0, for a source layer to keep.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
@@ -2539,6 +2543,11 @@ public:
         if (key == "basecurrency") { syminfo_.basecurrency = value; return true; }
         if (key == "description") { syminfo_.description = value; return true; }
         if (key == "volumetype") { syminfo_.volumetype = value; return true; }
+        if (key == "session_legs") {
+            if (value != "leg" && value != "day") return false;
+            set_syminfo_metadata(key, value == "leg" ? 1.0 : 0.0);
+            return true;
+        }
         return false;
     }
     // Runtime syminfo injection (by design — the engine stores no instrument

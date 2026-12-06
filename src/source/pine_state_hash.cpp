@@ -942,7 +942,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         }
     }
     f.b(stream_mode_);
-    f.i(day_ledger_.current_day); f.i(day_ledger_.last_loss_day); f.i(day_ledger_.consecutive_loss_days);
+    f.i(day_ledger_.current_day); f.i(day_ledger_.cons_loss_leg_key); f.i(day_ledger_.consecutive_loss_days);
     f.i(day_ledger_.intraday_loss_day); f.d(day_ledger_.intraday_start_equity);
     f.d(day_ledger_.intraday_realized); f.u(day_ledger_.observed_applied_ordinal);
     // Decision state only under an intraday loss rule (lane W8A-SIGSTATE-1
@@ -954,6 +954,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     f.i(risk_.intraday_block_day); f.b(risk_.intraday_cancel_pending);
     if (risk_.intraday_reentry_pending) f.b(true);
+    if (risk_.cons_loss_legs) f.b(true);  // folded only when set (#1382): every run without it keeps its digest
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
     if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);
@@ -966,6 +967,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.i(static_cast<std::int64_t>(cap.attachment())); f.i(cap.configuration().limit);
     f.b(cap.configuration().skip_noop_market); f.b(cap.configuration().defer_pooc_close);
     f.b(cap.configuration().count_pooc_full_close);
+    if (cap.configuration().per_session_leg) f.b(true);
     // Which switches the host declared (rule CAP-ON) decides only an active
     // cap's count, so it folds only while one is active.
     if (cap.active()) f.u(cap.declared());
@@ -1202,6 +1204,7 @@ void hash_intent_risk(BrokerStateHashSink& f, const source::PineReplayRiskConfig
     f.i(static_cast<std::int64_t>(risk.cap_attachment)); f.i(risk.cap_configuration.limit);
     f.b(risk.cap_configuration.skip_noop_market); f.b(risk.cap_configuration.defer_pooc_close);
     f.b(risk.cap_configuration.count_pooc_full_close); f.u(risk.cap_declared);
+    if (risk.cap_configuration.per_session_leg) f.b(true);
 }
 
 void hash_intent_interval(BrokerStateHashSink& f, const native_calendar::NativeInterval& interval) {
