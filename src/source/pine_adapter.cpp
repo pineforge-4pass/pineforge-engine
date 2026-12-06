@@ -36047,9 +36047,10 @@ void PineExecutionAdapter::order_same_bar_limit_levels() {
             });
         if (row == working.end()) return;
         const native_order::Request request = row->definition->request;
+        // Only the kernel queue is re-ranked; the adapter's roster
+        // (live_handles_) keeps placement order, so no requeue_live here.
         if (host.replace(handle, request, in_place).status != native_order::ReplaceStatus::Replaced)
             return;
-        requeue_live(handle);
     }
 }
 

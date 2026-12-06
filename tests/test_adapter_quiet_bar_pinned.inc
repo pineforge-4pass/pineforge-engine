@@ -3226,12 +3226,21 @@
 //   Random40/0/1: boundary 0xd485b81375cd20a9ull -> 0x22be893a0f1a4823ull; rows 0x556ded2e861a9c1dull -> 0x578b21d31b4e557bull
 // expectation corrected (6 of 276 rows, in 3 Random scenarios), harvested on 03f33fa1:
 // 6 rows, in Random24, Random32 and Random35 without the magnifier:
-//   Random24/0/1: boundary 0xbef956a6bbe66bc8ull -> 0xa6228bcecd4cb8ddull; rows 0x2b8f738d040ab9c5ull -> 0xd08fb87f19cb1cd6ull; trades 0xcdafd09a1c076093ull -> 0x9bf1bccf565c47f4ull; final 0xd61c88651f06677aull -> 0x9bbf420514a295d6ull. No TradingView side: live-handle order after a same-bar limit re-price (#1366); no fill moves; restored by the follow-up fix
-//   Random24/0/0: boundary 0xbef956a6bbe66bc8ull -> 0xa6228bcecd4cb8ddull; trades 0xcdafd09a1c076093ull -> 0x9bf1bccf565c47f4ull; final 0xd61c88651f06677aull -> 0x9bbf420514a295d6ull. No TradingView side: live-handle order after a same-bar limit re-price (#1366); no fill moves; restored by the follow-up fix
-//   Random32/0/1: boundary 0xe4499e4077159d23ull -> 0x1b8cb12f7020eab1ull; rows 0x9e6c022fd98ae293ull -> 0xc22ce4198100e163ull; trades 0x28c568aab096b3f4ull -> 0x7ba8168197042fd2ull; final 0x3a64ea7812ccfcb0ull -> 0xaa1615d2092adf65ull. No TradingView side: live-handle order after a same-bar limit re-price (#1366); no fill moves; restored by the follow-up fix
-//   Random32/0/0: boundary 0xe4499e4077159d23ull -> 0x1b8cb12f7020eab1ull; trades 0x28c568aab096b3f4ull -> 0x7ba8168197042fd2ull; final 0x3a64ea7812ccfcb0ull -> 0xaa1615d2092adf65ull. No TradingView side: live-handle order after a same-bar limit re-price (#1366); no fill moves; restored by the follow-up fix
+//   Random24/0/1: boundary 0xbef956a6bbe66bc8ull -> 0xa6228bcecd4cb8ddull; rows 0x2b8f738d040ab9c5ull -> 0xd08fb87f19cb1cd6ull; trades 0xcdafd09a1c076093ull -> 0x9bf1bccf565c47f4ull; final 0xd61c88651f06677aull -> 0x9bbf420514a295d6ull. No TradingView side: live-handle order restored; request numbering after an in-place re-price stays (#1366 kernel re-rank)
+//   Random24/0/0: boundary 0xbef956a6bbe66bc8ull -> 0xa6228bcecd4cb8ddull; trades 0xcdafd09a1c076093ull -> 0x9bf1bccf565c47f4ull; final 0xd61c88651f06677aull -> 0x9bbf420514a295d6ull. No TradingView side: live-handle order restored; request numbering after an in-place re-price stays (#1366 kernel re-rank)
+//   Random32/0/1: boundary 0xe4499e4077159d23ull -> 0x1b8cb12f7020eab1ull; rows 0x9e6c022fd98ae293ull -> 0xc22ce4198100e163ull; trades 0x28c568aab096b3f4ull -> 0x7ba8168197042fd2ull; final 0x3a64ea7812ccfcb0ull -> 0xaa1615d2092adf65ull. No TradingView side: live-handle order restored; request numbering after an in-place re-price stays (#1366 kernel re-rank)
+//   Random32/0/0: boundary 0xe4499e4077159d23ull -> 0x1b8cb12f7020eab1ull; trades 0x28c568aab096b3f4ull -> 0x7ba8168197042fd2ull; final 0x3a64ea7812ccfcb0ull -> 0xaa1615d2092adf65ull. No TradingView side: live-handle order restored; request numbering after an in-place re-price stays (#1366 kernel re-rank)
 //   Random35/0/1: harvested with PINEFORGE_QUIET_BAR_HARVEST on this revert. No TradingView side: engine digest on this tree (#1366)
 //   Random35/0/0: harvested with PINEFORGE_QUIET_BAR_HARVEST on this revert. No TradingView side: engine digest on this tree (#1366)
+// expectation corrected (#1366, Random24, Random32 and Random35 without the magnifier): the kernel still re-ranks
+// the limits, but the adapter keeps its working-order list in placement order. The boundary and recorded-row
+// digests include that list. Random35's member-33 digests were measured with percent-limit placement sizing:
+//   Random24/0/1: boundary 0xa6228bcecd4cb8ddull -> 0xff395dbf8d170c8aull; rows 0xd08fb87f19cb1cd6ull -> 0xe7ad6817fcebcb1aull
+//   Random24/0/0: boundary 0xa6228bcecd4cb8ddull -> 0xff395dbf8d170c8aull
+//   Random32/0/1: boundary 0x1b8cb12f7020eab1ull -> 0x3a1044b2d6abb594ull; rows 0xc22ce4198100e163ull -> 0xac571dbd57092bb1ull
+//   Random32/0/0: boundary 0x1b8cb12f7020eab1ull -> 0x3a1044b2d6abb594ull
+//   Random35/0/1: boundary 0x0575d93ac92195c5ull -> 0x309f9614f97772afull; rows 0x3528352ed3573ea6ull -> 0x38fba4e5e6d99903ull (unproven without that sizing)
+//   Random35/0/0: boundary 0x0575d93ac92195c5ull -> 0x309f9614f97772afull (unproven without that sizing)
 // expectation corrected (#1403, 4 of 276 rows, in Random02 and Random40 without the magnifier), harvested on 958350ed
 // with #1403:
 //   Random02/0/1: boundary 0x952f28655de1389cull -> 0x95013f0e0f27c70cull; rows 0x07cbe7daaf70eb70ull -> 0x89c2e6a7c01ccddeull; trades 0xa5f7b39ac1cff5f9ull -> 0x6bea7daf4c5d3ee0ull; final 0x921747cc44c7b6ddull -> 0x476dd331133bc3a0ull
@@ -3419,8 +3428,8 @@ constexpr Pinned kPinned[] = {
     {"Random23", 0, 0, 0xe125bfd873b3548aull, 0x14650fb0739d0383ull, 0xf0e62f804df9e022ull, 0x8460940c29edf892ull, 56, 0, 1},
     {"Random23", 1, 1, 0xfa7a02c1acf3a5e6ull, 0x80bdd327af2d2319ull, 0xf0e62f804df9e022ull, 0x6ad68c37e42fab8dull, 56, 54, 1},
     {"Random23", 1, 0, 0xfa7a02c1acf3a5e6ull, 0x14650fb0739d0383ull, 0xf0e62f804df9e022ull, 0x6ad68c37e42fab8dull, 56, 0, 1},
-    {"Random24", 0, 1, 0xa6228bcecd4cb8ddull, 0xd08fb87f19cb1cd6ull, 0x9bf1bccf565c47f4ull, 0x9bbf420514a295d6ull, 60, 60, 16},
-    {"Random24", 0, 0, 0xa6228bcecd4cb8ddull, 0x14650fb0739d0383ull, 0x9bf1bccf565c47f4ull, 0x9bbf420514a295d6ull, 60, 0, 16},
+    {"Random24", 0, 1, 0xff395dbf8d170c8aull, 0xe7ad6817fcebcb1aull, 0x9bf1bccf565c47f4ull, 0x9bbf420514a295d6ull, 60, 60, 16},
+    {"Random24", 0, 0, 0xff395dbf8d170c8aull, 0x14650fb0739d0383ull, 0x9bf1bccf565c47f4ull, 0x9bbf420514a295d6ull, 60, 0, 16},
     {"Random24", 1, 1, 0x7de8a9a1ba026269ull, 0xf0b70cb63f21d25eull, 0xcdafd09a1c076093ull, 0xde0d7fee36b30f2aull, 60, 60, 16},
     {"Random24", 1, 0, 0x7de8a9a1ba026269ull, 0x14650fb0739d0383ull, 0xcdafd09a1c076093ull, 0xde0d7fee36b30f2aull, 60, 0, 16},
     {"Random25", 0, 1, 0xace1b1d2c916cb4aull, 0xb8931905218de1e8ull, 0x0f04fd051ade0867ull, 0x4fa77136328cc283ull, 44, 44, 9},
@@ -3451,8 +3460,8 @@ constexpr Pinned kPinned[] = {
     {"Random31", 0, 0, 0xbe5f4042fb39e0d5ull, 0x14650fb0739d0383ull, 0xd062b7004cbbebfcull, 0xdaf98144f0f99970ull, 49, 0, 7},
     {"Random31", 1, 1, 0x3d49e9a2f2c74014ull, 0xda6073293d8295b8ull, 0x9699173d7f3da1dfull, 0xe6518f6678cfc624ull, 49, 49, 7},
     {"Random31", 1, 0, 0x3d49e9a2f2c74014ull, 0x14650fb0739d0383ull, 0x9699173d7f3da1dfull, 0xe6518f6678cfc624ull, 49, 0, 7},
-    {"Random32", 0, 1, 0x1b8cb12f7020eab1ull, 0xc22ce4198100e163ull, 0x7ba8168197042fd2ull, 0xaa1615d2092adf65ull, 62, 62, 17},
-    {"Random32", 0, 0, 0x1b8cb12f7020eab1ull, 0x14650fb0739d0383ull, 0x7ba8168197042fd2ull, 0xaa1615d2092adf65ull, 62, 0, 17},
+    {"Random32", 0, 1, 0x3a1044b2d6abb594ull, 0xac571dbd57092bb1ull, 0x7ba8168197042fd2ull, 0xaa1615d2092adf65ull, 62, 62, 17},
+    {"Random32", 0, 0, 0x3a1044b2d6abb594ull, 0x14650fb0739d0383ull, 0x7ba8168197042fd2ull, 0xaa1615d2092adf65ull, 62, 0, 17},
     {"Random32", 1, 1, 0x9de9fd42586c0024ull, 0x1594ce683c042b23ull, 0x31ca7f6e9e28a233ull, 0x62c50c6f08441d7dull, 62, 62, 17},
     {"Random32", 1, 0, 0x9de9fd42586c0024ull, 0x14650fb0739d0383ull, 0x31ca7f6e9e28a233ull, 0x62c50c6f08441d7dull, 62, 0, 17},
     {"Random33", 0, 1, 0xe3162d74633b263dull, 0x2a5b5e053aab95fbull, 0xa9ba7eec074f6f6eull, 0x7adcbb8ea1374643ull, 51, 51, 12},
@@ -3463,8 +3472,8 @@ constexpr Pinned kPinned[] = {
     {"Random34", 0, 0, 0x4ebebfa78d2bdfedull, 0x14650fb0739d0383ull, 0x0055f1963249e696ull, 0x84712b03f8772009ull, 51, 0, 1},
     {"Random34", 1, 1, 0x69226889d91e217cull, 0xce5ae9eaa7c22badull, 0x81535eb933e496e7ull, 0x6ddc7de87e8ca91cull, 51, 51, 1},
     {"Random34", 1, 0, 0x69226889d91e217cull, 0x14650fb0739d0383ull, 0x81535eb933e496e7ull, 0x6ddc7de87e8ca91cull, 51, 0, 1},
-    {"Random35", 0, 1, 0x0575d93ac92195c5ull, 0x3528352ed3573ea6ull, 0xca9d4266c6ef640eull, 0x701226d0ceb4679eull, 63, 63, 20},
-    {"Random35", 0, 0, 0x0575d93ac92195c5ull, 0x14650fb0739d0383ull, 0xca9d4266c6ef640eull, 0x701226d0ceb4679eull, 63, 0, 20},
+    {"Random35", 0, 1, 0x309f9614f97772afull, 0x38fba4e5e6d99903ull, 0xca9d4266c6ef640eull, 0x701226d0ceb4679eull, 63, 63, 20},
+    {"Random35", 0, 0, 0x309f9614f97772afull, 0x14650fb0739d0383ull, 0xca9d4266c6ef640eull, 0x701226d0ceb4679eull, 63, 0, 20},
     {"Random35", 1, 1, 0x5a919e8223a06dbdull, 0x243e2cd433fd7ddeull, 0xc7485b150ea50d95ull, 0x90331557c8403ddbull, 63, 63, 22},
     {"Random35", 1, 0, 0x5a919e8223a06dbdull, 0x14650fb0739d0383ull, 0xc7485b150ea50d95ull, 0x90331557c8403ddbull, 63, 0, 22},
     {"Random36", 0, 1, 0xc51f659746606fcaull, 0xf7598139e1f4a11dull, 0x43a61dbcaddd37f7ull, 0x71aa9c471630a36full, 86, 60, 20},
