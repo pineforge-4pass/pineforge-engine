@@ -10004,8 +10004,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // / 11.74 at the high, and under process_orders_on_close -v3 / -v7 alike
     // -- the order-schedule correction). A fill the adapter forced there still advances
     // (coof_fill_at_second_extreme; the recalculation fill-order correction).
+    // A full mixed cascade moves an add or a reversal to the next open; an
+    // entry from flat keeps its own bar.
     bool coof_market_next_open = parent_depth >= kMarketFillsPerBar
-        || (!priced && mixed_market_cascade_full(/*has_close=*/false));
+        || (!priced && current != 0.0 && mixed_market_cascade_full(/*has_close=*/false));
     bool coof_market_at_second_extreme = false;
     double coof_second_extreme = kNaN;
     if (coof_recalc_active_ && !coof_first_open_ && !coof_lower_path && !priced
