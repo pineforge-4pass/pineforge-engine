@@ -271,7 +271,7 @@ Before relying on the CLI path, probe the library with
 `_runtime_supports_selected_window` (`docker/run_json.py:5130`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
-`capabilities_record` (`docker/selected_window_report.py:756`).
+`capabilities_record` (`docker/selected_window_report.py:762`).
 Require `capabilities.selected_window_wire_version == 1`,
 `capabilities.report_policy == "selected-window/v1"`, `full/v1` in
 `capabilities.report_shapes`, and a
@@ -317,15 +317,15 @@ The policy and report shape follow the [report schema](report-schema.md),
 including its [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md).
 The report carries the window bounds and coverage, feed identity, and requested,
 available, used and trimmed preroll with its timestamps and shortfall, assembled
-by `build_report_window` (`docker/selected_window_report.py:460`). These warm-up
+by `build_report_window` (`docker/selected_window_report.py:466`). These warm-up
 bars precede the window and are counted separately. The lookback declaration
 is `unknown` in this build, so the requested preroll is not a proof of sufficient
 warm-up. The same `report_window` appears at the top level, in `applied_runtime`
 and in `fingerprint.provenance.runtime`, held by
-`check_report_placements` (`docker/selected_window_report.py:707`).
+`check_report_placements` (`docker/selected_window_report.py:713`).
 The selected curve has one anchor at T with initial capital and zero open
 profit, then one point per window script bar, held by
-`check_selected_curve` (`docker/selected_window_report.py:609`).
+`check_selected_curve` (`docker/selected_window_report.py:615`).
 
 An executed success is a complete report with `report_window.applied: true`
 and harness exit status 0. A validation-only plan has `applied: false` and
