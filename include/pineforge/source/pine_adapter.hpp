@@ -189,9 +189,9 @@ struct PineSizingSnapshot {
     double frozen_units = std::numeric_limits<double>::quiet_NaN();
     bool at_fill = false;
     // strategy.equity at `mark`: every open entry fee charged, the cash ones
-    // included, which `equity` restores for the money gates. Recorded only
-    // where a percent-of-equity default quantity converts it -- a cash
-    // commission (default_sizing_reserves_cash_fee); NaN everywhere else.
+    // included, which `equity` restores for the money gates. Recorded at
+    // every mark; a percent-of-equity default quantity converts it under a
+    // cash commission (default_sizing_reserves_cash_fee), one set later too.
     double strategy_equity = std::numeric_limits<double>::quiet_NaN();
     // Captured with the signal, before any deferred submission. Zero is
     // the ordinary chart-close schedule.

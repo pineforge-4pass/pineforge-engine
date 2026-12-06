@@ -1174,6 +1174,41 @@
 // the entry incarnation moving on 6 of them. The new digest is this test's own printout on
 // ed9cd0aa, the same on every later tree through 958350ed; no TradingView-cited row:
 //   Config13: digest 0x92d3e3d909196db2 -> 0x8870069ce2f44ba6
+// digest-only: #1346 percent limit placement sizing, re-landed, with strategy.equity recorded
+// at every sizing mark and folded under a cash commission with a percent-of-equity default
+// quantity. The fold, trade and row counts are unchanged, and every closed trade keeps its
+// times, prices, quantities, P&L and commission (a per-field print of this test against
+// main). The new digest is this test's own printout on the re-land; no TradingView-cited row:
+//   Config04: digest 0x08e8bef5bc8c1aa1 -> 0x24c7d93e91e4f571
+//   ConfigFlags104: digest 0x1fac147996cd9c56 -> 0x2df9e608e4f7fa3f
+//   Config04M: digest 0xb875ece3a1b28276 -> 0x57e32c11f435a7b0
+//   ConfigFlags104M: digest 0x409d33f6725127fb -> 0x95e9b998643c1e01
+//   Config08: digest 0xa461adecd321ff8e -> 0xae0ed706ae62737a
+//   Config08M: digest 0x18010e067cf26ef1 -> 0x9828c7b3118b2fe7
+//   Config09: digest 0x4b675168dd38ccdc -> 0x6aba5044283e96f2
+//   Config09M: digest 0x525f531cc9018dfa -> 0x799f517faa2bdf25
+//   ConfigFlags110: digest 0x270e9f15a0eb3b4e -> 0x4da8a6a616b01671
+//   ConfigFlags110M: digest 0xc6f37d46375d2a81 -> 0xa3f8c335d31f89e1
+//   Config12: digest 0xf6ebb06e5db2d610 -> 0x36e057104dd12161
+//   Config12M: digest 0x6ec919af18934558 -> 0x2d7f24d581f46b67
+//   Config13: digest 0x8870069ce2f44ba6 -> 0x454e64fefba29103
+//   ConfigFlags113: digest 0x936ec8eddf71cd12 -> 0x7a6ba0219da79a64
+//   Config13M: digest 0xa124d52e10127145 -> 0xdcb7e36476ca6375
+//   ConfigFlags113M: digest 0x4643064c22c06bea -> 0x095a5ae7eb6dc041
+//   Config14: digest 0x3cbdd65a867cbed7 -> 0x1592ae66f2ac153e
+//   Config14M: digest 0x9fef85c9a5fe3b94 -> 0x1e99da935b0de775
+//   ConfigFlags116: digest 0x6f8392b9a8229815 -> 0x442e2fbe7e8381a3
+//   ConfigFlags116M: digest 0x456b69cbf6093bd6 -> 0x6e22bb3dcbfd2181
+// expectation corrected (#1346 percent limit placement sizing, re-landed): a resting default
+// percent-of-equity limit entry keeps the size of its call when it fills, adds and reversals
+// too, so these runs' trade quantities, P&L and commission move; trade times, prices, sides
+// and ids are unchanged, and so are the fold, trade and row counts. Each is sized by the
+// measured rule (measured on TradingView with owned scripts, 2026-12-07). The new digest is
+// this test's own printout on the re-land:
+//   Config03: digest 0x4cf5eb748074732f -> 0xc2e147933ffde18b
+//   Config03M: digest 0x8552641aba91d898 -> 0x9a204b11ecc2bb18
+//   ConfigFlags103: digest 0x0f3f822db7a36cca -> 0x7e8c313a124e6d0e
+//   ConfigFlags103M: digest 0x798fe7b60bfd4f9a -> 0x945aa9230e78ea5f
 constexpr Pinned kPinned[] = {
     {"Config01", 0x91d0cf9c873a8ca2ull, 144, 44, 144},
     {"ConfigFlags101", 0xf9842c856459fde8ull, 145, 45, 144},
@@ -1183,14 +1218,14 @@ constexpr Pinned kPinned[] = {
     {"ConfigFlags102", 0xdd582d830ddd9f08ull, 144, 49, 144},
     {"Config02M", 0xac4b1cfc3afb3c43ull, 48, 10, 48},
     {"ConfigFlags102M", 0x682cf7e5ba2762f7ull, 144, 49, 144},
-    {"Config03", 0x4cf5eb748074732full, 144, 55, 144},
-    {"ConfigFlags103", 0x0f3f822db7a36ccaull, 182, 62, 144},
-    {"Config03M", 0x8552641aba91d898ull, 144, 55, 144},
-    {"ConfigFlags103M", 0x798fe7b60bfd4f9aull, 182, 63, 144},
-    {"Config04", 0x08e8bef5bc8c1aa1ull, 144, 21, 144},
-    {"ConfigFlags104", 0x1fac147996cd9c56ull, 48, 14, 48},
-    {"Config04M", 0xb875ece3a1b28276ull, 144, 21, 144},
-    {"ConfigFlags104M", 0x409d33f6725127fbull, 48, 14, 48},
+    {"Config03", 0xc2e147933ffde18bull, 144, 55, 144},
+    {"ConfigFlags103", 0x7e8c313a124e6d0eull, 182, 62, 144},
+    {"Config03M", 0x9a204b11ecc2bb18ull, 144, 55, 144},
+    {"ConfigFlags103M", 0x945aa9230e78ea5full, 182, 63, 144},
+    {"Config04", 0x24c7d93e91e4f571ull, 144, 21, 144},
+    {"ConfigFlags104", 0x2df9e608e4f7fa3full, 48, 14, 48},
+    {"Config04M", 0x57e32c11f435a7b0ull, 144, 21, 144},
+    {"ConfigFlags104M", 0x95e9b998643c1e01ull, 48, 14, 48},
     {"Config05", 0xe83ba37e55ffe6e4ull, 48, 12, 48},
     {"ConfigFlags105", 0x8b82607a5a0a2cdfull, 48, 12, 48},
     {"Config05M", 0x20ab8c67b921ef81ull, 48, 12, 48},
@@ -1203,42 +1238,42 @@ constexpr Pinned kPinned[] = {
     {"ConfigFlags107", 0x5be2ba059bd60e3cull, 48, 21, 48},
     {"Config07M", 0x9db9dd95cc9280fcull, 144, 54, 144},
     {"ConfigFlags107M", 0x9c1e3525f13c3606ull, 48, 22, 48},
-    {"Config08", 0xa461adecd321ff8eull, 48, 12, 48},
+    {"Config08", 0xae0ed706ae62737aull, 48, 12, 48},
     {"ConfigFlags108", 0xba3af38c7c932889ull, 48, 15, 48},
-    {"Config08M", 0x18010e067cf26ef1ull, 48, 12, 48},
+    {"Config08M", 0x9828c7b3118b2fe7ull, 48, 12, 48},
     {"ConfigFlags108M", 0x579862c90ef1d3b1ull, 48, 15, 48},
-    {"Config09", 0x4b675168dd38ccdcull, 144, 66, 144},
+    {"Config09", 0x6aba5044283e96f2ull, 144, 66, 144},
     {"ConfigFlags109", 0xe26d10fc877b1f59ull, 144, 45, 144},
-    {"Config09M", 0x525f531cc9018dfaull, 144, 66, 144},
+    {"Config09M", 0x799f517faa2bdf25ull, 144, 66, 144},
     {"ConfigFlags109M", 0x162f57f314028b63ull, 144, 45, 144},
     {"Config10", 0xe3e9dfd953d03e63ull, 48, 17, 48},
-    {"ConfigFlags110", 0x270e9f15a0eb3b4eull, 48, 12, 48},
+    {"ConfigFlags110", 0x4da8a6a616b01671ull, 48, 12, 48},
     {"Config10M", 0x453a7ce79f75fa6full, 48, 17, 48},
-    {"ConfigFlags110M", 0xc6f37d46375d2a81ull, 48, 12, 48},
+    {"ConfigFlags110M", 0xa3f8c335d31f89e1ull, 48, 12, 48},
     {"Config11", 0x8b8cd01cb0d5d7a7ull, 144, 63, 144},
     {"ConfigFlags111", 0xd26d4964e31995cdull, 48, 20, 48},
     {"Config11M", 0x48eff27d96daddcaull, 144, 63, 144},
     {"ConfigFlags111M", 0x824b45dd8d5b7895ull, 48, 19, 48},
-    {"Config12", 0xf6ebb06e5db2d610ull, 144, 48, 144},
+    {"Config12", 0x36e057104dd12161ull, 144, 48, 144},
     {"ConfigFlags112", 0xedd47fc4d1cc3bedull, 144, 22, 144},
-    {"Config12M", 0x6ec919af18934558ull, 144, 48, 144},
+    {"Config12M", 0x2d7f24d581f46b67ull, 144, 48, 144},
     {"ConfigFlags112M", 0xf9d5e3640b4b39bfull, 144, 22, 144},
-    {"Config13", 0x8870069ce2f44ba6ull, 48, 19, 48},
-    {"ConfigFlags113", 0x936ec8eddf71cd12ull, 48, 19, 48},
-    {"Config13M", 0xa124d52e10127145ull, 48, 19, 48},
-    {"ConfigFlags113M", 0x4643064c22c06beaull, 48, 19, 48},
-    {"Config14", 0x3cbdd65a867cbed7ull, 144, 40, 144},
+    {"Config13", 0x454e64fefba29103ull, 48, 19, 48},
+    {"ConfigFlags113", 0x7a6ba0219da79a64ull, 48, 19, 48},
+    {"Config13M", 0xdcb7e36476ca6375ull, 48, 19, 48},
+    {"ConfigFlags113M", 0x095a5ae7eb6dc041ull, 48, 19, 48},
+    {"Config14", 0x1592ae66f2ac153eull, 144, 40, 144},
     {"ConfigFlags114", 0x42d16e1fc705af73ull, 144, 66, 144},
-    {"Config14M", 0x9fef85c9a5fe3b94ull, 144, 39, 144},
+    {"Config14M", 0x1e99da935b0de775ull, 144, 39, 144},
     {"ConfigFlags114M", 0xc4e1181ca06eaea1ull, 144, 66, 144},
     {"Config15", 0x0c776f3f3c0d9c59ull, 144, 48, 144},
     {"ConfigFlags115", 0x42d67b2efabcb496ull, 48, 6, 48},
     {"Config15M", 0x1ae7200042c01730ull, 144, 48, 144},
     {"ConfigFlags115M", 0x3f3a7c4252b872bcull, 48, 6, 48},
     {"Config16", 0x05a33ac12b42fca9ull, 144, 54, 144},
-    {"ConfigFlags116", 0x6f8392b9a8229815ull, 48, 18, 48},
+    {"ConfigFlags116", 0x442e2fbe7e8381a3ull, 48, 18, 48},
     {"Config16M", 0x82b1b98f29a7ddc4ull, 144, 54, 144},
-    {"ConfigFlags116M", 0x456b69cbf6093bd6ull, 48, 18, 48},
+    {"ConfigFlags116M", 0x6e22bb3dcbfd2181ull, 48, 18, 48},
     {"CloseAllThenEntry", 0xc4c2fd311e2df799ull, 40, 17, 40},
     {"CloseAllThenEntryM", 0x7f6cc636bc55b758ull, 40, 17, 40},
     {"Reversals", 0x37b0a49a0045df2bull, 40, 16, 40},

@@ -160,7 +160,7 @@ void hash_exit_comments(BrokerStateHashSink& f, const source::detail::ExitCommen
     }
 }
 void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& value,
-                    const source::detail::CommandScratchRun* comments = nullptr) {
+                    const source::detail::CommandScratchRun* comments = nullptr, bool fee = true) {
     f.i(static_cast<std::int64_t>(value.family)); f.s(value.source_id); f.s(value.from_entry);
     f.s(value.comment); f.s(value.oca_name); f.i(value.oca_type); f.i(value.qty_type);
     f.d(value.requested_qty); f.d(value.projection_remaining_qty);
@@ -258,10 +258,10 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.d(value.sizing.equity); f.d(value.sizing.price);
     f.d(value.sizing.fx); f.d(value.sizing.mark); f.d(value.sizing.frozen_units);
     f.b(value.sizing.at_fill);
-    // Recorded only under a cash commission with a percent-of-equity default
-    // quantity (the folded run configuration decides), so every other run
-    // keeps its digest (the cash-sizing fee correction).
-    if (!std::isnan(value.sizing.strategy_equity)) f.d(value.sizing.strategy_equity);
+    // Folded only under a cash commission with a percent-of-equity default
+    // quantity (the folded run configuration decides; every mark records it),
+    // so every other run keeps its digest (the cash-sizing fee correction).
+    if (fee && !std::isnan(value.sizing.strategy_equity)) f.d(value.sizing.strategy_equity);
     if (value.sizing.placement_evaluation) {
         f.s("pine-history-placement/v1"); f.u(value.sizing.placement_evaluation);
         f.b(value.history_cancel_close); f.b(value.history_whole_lot_close);
@@ -468,11 +468,11 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     PINEFORGE_BROKER_HASH_OBSERVE(placement_, bracket_families_,
                                 settled_bracket_families_, settled_bracket_digest_);
     f.u(placement_.high_water()); f.u(placement_.erased_rows()); f.u(placement_.erased_digest());
-    f.u(placement_.size());
+    f.u(placement_.size()); const bool fee = default_sizing_reserves_cash_fee();
     const auto* comments = trade_scratch_run_.get();
     for (const auto& row : placement_) {
         PINEFORGE_TAIL_WORK("hash_placements", 1);
-        f.u(row.first); hash_placement(f, row.second, comments);
+        f.u(row.first); hash_placement(f, row.second, comments, fee);
     }
     std::vector<std::uint64_t> live_keys;
     for (const auto& pair : live_by_source_key_) live_keys.push_back(pair.first);
@@ -503,12 +503,12 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     }
     f.u(pending_bracket_legs_.size());
     for (const auto& leg : pending_bracket_legs_) {
-        hash_native_request(f, leg.request); hash_placement(f, leg.snapshot, comments);
+        hash_native_request(f, leg.request); hash_placement(f, leg.snapshot, comments, fee);
         f.s(leg.replacement_key); f.u(leg.family_key);
     }
     f.u(pending_entries_.size());
     for (const auto& entry : pending_entries_) {
-        hash_native_request(f, entry.request); hash_placement(f, entry.snapshot, comments);
+        hash_native_request(f, entry.request); hash_placement(f, entry.snapshot, comments, fee);
         f.s(entry.replacement_key);
         // Folded only when set, so an entry that does not follow a pooc flatten keeps its digest.
         if (entry.follows_pooc_flatten) f.b(entry.follows_pooc_flatten);
@@ -517,26 +517,26 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     }
     f.u(delayed_market_orders_.size());
     for (const auto& order : delayed_market_orders_) {
-        hash_native_request(f, order.request); hash_placement(f, order.snapshot, comments);
+        hash_native_request(f, order.request); hash_placement(f, order.snapshot, comments, fee);
         f.s(order.replacement_key); f.u(order.release_open_epoch);
         f.b(order.execute_at_open);
     }
     f.u(deferred_open_marketable_sells_.size());
     for (const auto& sell : deferred_open_marketable_sells_) {
-        hash_placement(f, sell.snapshot, comments); f.s(sell.replacement_key); f.d(sell.fill_price);
-        f.d(sell.path_position); f.b(sell.open_marketable);
+        hash_placement(f, sell.snapshot, comments, fee); f.s(sell.replacement_key);
+        f.d(sell.fill_price); f.d(sell.path_position); f.b(sell.open_marketable);
     }
     f.u(throttled_reopen_rearm_.size());
-    for (const auto& snapshot : throttled_reopen_rearm_) hash_placement(f, snapshot, comments);
+    for (const auto& snapshot : throttled_reopen_rearm_) hash_placement(f, snapshot, comments, fee);
     f.i(entry_openings_interval_index_); f.i(entry_openings_this_interval_);
     f.u(pending_same_bar_commands_.size());
     for (const auto& command : pending_same_bar_commands_) {
-        hash_native_request(f, command.request); hash_placement(f, command.snapshot, comments);
+        hash_native_request(f, command.request); hash_placement(f, command.snapshot, comments, fee);
         f.s(command.replacement_key); f.b(command.opening);
         if (command.unbatched_request && command.unbatched_snapshot) {
             f.u(0x756e626174636865ULL);
             hash_native_request(f, *command.unbatched_request);
-            hash_placement(f, *command.unbatched_snapshot, comments);
+            hash_placement(f, *command.unbatched_snapshot, comments, fee);
             const auto& context = command.unbatched_context;
             f.d(context.current); f.d(context.limit_price); f.d(context.stop_price);
             f.b(context.default_sized); f.b(context.priced); f.b(context.reverses);
@@ -551,7 +551,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     }
     f.u(source_shadow_pending_.size());
     for (const auto& shadow : source_shadow_pending_) {
-        hash_placement(f, shadow.snapshot, comments); f.s(shadow.label);
+        hash_placement(f, shadow.snapshot, comments, fee); f.s(shadow.label);
     }
     f.d(pending_same_bar_close_qty_);
     f.u(pending_relative_exits_.size());
@@ -623,14 +623,14 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         }
     }
     f.u(pending_coof_requests_.size());
-    for (const auto& pending : pending_coof_requests_) {
-        hash_native_request(f, pending.request); hash_placement(f, pending.snapshot, comments);
-        f.s(pending.replacement_key); f.b(pending.opening); f.u(pending.family_key);
-        f.b(pending.next_open);
+    for (const auto& queued : pending_coof_requests_) {
+        hash_native_request(f, queued.request); hash_placement(f, queued.snapshot, comments, fee);
+        f.s(queued.replacement_key); f.b(queued.opening); f.u(queued.family_key);
+        f.b(queued.next_open);
     }
     f.u(pending_margin_revivals_.size());
-    for (const auto& pending : pending_margin_revivals_) {
-        hash_placement(f, pending.snapshot, comments); f.i(pending.decline_bar);
+    for (const auto& queued : pending_margin_revivals_) {
+        hash_placement(f, queued.snapshot, comments, fee); f.i(queued.decline_bar);
     }
     hash_native_handle_vector(f, live_handles_); hash_native_handle_vector(f, first_open_newborns_);
     // PendingIntentView is a derived read-only alias of live_handles_. Keep

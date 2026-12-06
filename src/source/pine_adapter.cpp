@@ -6592,8 +6592,8 @@ void PineExecutionAdapter::mark_sizing_equity(
         const double mirrored = gain_loss_signal_equity(mark);
         if (std::isfinite(mirrored)) sizing.equity = mirrored;
     }
-    sizing.strategy_equity = default_sizing_reserves_cash_fee()
-        ? strategy_equity_at(mark, fx) : kNaN;
+    // Every mark records it: a fill may size under a cash fee set after the call.
+    sizing.strategy_equity = strategy_equity_at(mark, fx);
 }
 
 void PineExecutionAdapter::record_opening_fee(
