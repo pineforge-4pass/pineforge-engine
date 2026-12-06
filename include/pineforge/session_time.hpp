@@ -151,8 +151,8 @@ int64_t calendar_day_open_local_ms(int64_t bar_ms, const std::string& tz);
 // -------------------------------------------------------------------------
 // time_tradingday built-in
 // -------------------------------------------------------------------------
-// Returns the Unix-ms timestamp of the session-open of the trading day
-// that contains bar_ms.  See implementation for full algorithm + DST notes.
+// Returns 00:00 UTC (Unix ms) of the date of the trading day that holds bar_ms, never the instant
+// that day opens: its session day by the session's windows and day list (see the implementation).
 int64_t session_trading_day_open_ms(int64_t bar_ms,
                                     const std::string& session,
                                     const std::string& tz);
