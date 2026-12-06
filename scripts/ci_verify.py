@@ -808,9 +808,9 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # +28 public rows: verifier 8 + preflight 8 + command-after 8 + report 4; 910 + 28 = 938, 337 + 28 = 365.
 # Scratch attribution: aggregate stays one row; nine individual cases become twelve (+3).
 # Both fixture worlds gain three public Linux rows; pinned populations stay fixed.
-# expectation corrected: Release 943/307 -> 945/309 (full/pinned), for
-# test_entry_runner_explicit and test_entry_runner_all_equity (private tapes).
-RELEASE_MIN_TESTS = 945
+# expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
+# expectation corrected: Release 945 -> 950 -> 952, because five history tick rows and two fallback rows are public.
+RELEASE_MIN_TESTS = 952
 KERNEL_MIN_TESTS = 368
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
@@ -819,7 +819,7 @@ PRIVATE_FIXTURE_PROFILE_FLOORS = {
 
 # The earlier manifest-controls split replaced one public row with four shards (+3
 # registered/run rows in every engine profile, in either fixture world).
-# The absent minimums remain 945 - 309 = 636 and 368 - 31 = 337.
+# The absent minimums are 952 - 309 = 643 and 368 - 31 = 337.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 
@@ -975,7 +975,7 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_native_runtime_ambient',
     'test_native_script_bucket_completions',
     'test_native_settlement_carry',
-    # tests/CMakeLists.txt:8088.
+    # tests/CMakeLists.txt:8193.
     'test_run_json_selected_sink_memory_l9s',
     # tests/CMakeLists.txt:7775 (report-memory bound row).
     'test_report_sink_scratch_curve_resident',

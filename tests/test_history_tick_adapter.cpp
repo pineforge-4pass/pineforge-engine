@@ -1,5 +1,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/detail/udt_graph.hpp>
+#include <pineforge/selected_window.h>
 
 #include <cmath>
 #include <cstdio>
@@ -37,7 +38,7 @@ struct Client : PineStrategyHost {
     struct Read {
         int index, ordinary, persistent;
         double quote, prior, size, average;
-        bool first, last, push;
+        bool first, last, push, fill_recalculation;
     };
     std::vector<Read> reads;
     std::vector<native_order::ExecutionAppliedEvent> fills;
@@ -57,7 +58,8 @@ struct Client : PineStrategyHost {
     void on_source_bar(const Bar& bar) override {
         reads.push_back({pine_bar_index(), ++ordinary, ++persistent, bar.close,
                          source_series("close")[1], signed_position_size(), position_entry_price_,
-                         is_first_tick(), is_last_tick(), history_advances_new_bar()});
+                         is_first_tick(), is_last_tick(), history_advances_new_bar(),
+                         adapter_.fixture_coof_recalc_active()});
         if (place) place(*this, static_cast<int>(reads.size()));
     }
     void walk(const std::vector<Bar>& bars, const char* input = "1",
@@ -93,6 +95,111 @@ void chart_transaction_and_terminal_market() {
             CHECK(r.size == (i < 4 ? 0 : 1));
             if (i >= 4) CHECK(r.average == 104);
         }
+    }
+}
+
+const Bar high_second_bar{100, 106, 90, 102, 10, 0};      // Open -> high -> low -> close.
+const Bar high_third_bar{103, 112, 101, 104, 10, 60000};  // Open -> low -> high -> close.
+
+bool expect_count(const std::string& name, std::size_t got, std::size_t want) {
+    if (got == want) return true;
+    ++failures;
+    std::fprintf(stderr, "NOT COMPARED: %s: expected %zu, got %zu\n", name.c_str(), want, got);
+    return false;
+}
+
+bool stop_fills_match(const PineStrategyConfig& config, const Bar& bar,
+                      const std::vector<std::size_t>& expected) {
+    Client client(config);
+    std::vector<std::size_t> counts;
+    client.place = [&](Client& host, int execution) {
+        if (execution == 1) host.strategy_entry("stop", true, na<double>(), 105, 1);
+        counts.push_back(host.fills.size());
+    };
+    client.walk({bar});
+    CHECK(client.last_error().empty());
+    if (!expect_count("script executions", counts.size(), expected.size())
+        || !expect_count("stop fills", client.fills.size(), 1)) return false;
+    const auto& fill = client.fills.front();
+    return fill.request().label == "stop" && fill.opened_units == 1
+        && fill.interval_open_ms() == bar.timestamp && fill.cursor.point.path_phase == NativePathPhase::High
+        && counts == expected;
+}
+
+void stop_next_crossing() {
+    CHECK(stop_fills_match(history_config(), high_second_bar, {0, 1, 1, 1}));
+    CHECK(stop_fills_match(history_config(), high_third_bar, {0, 0, 1, 1}));
+}
+
+bool market_fill_at(const native_order::ExecutionAppliedEvent& fill, const char* id,
+                    const Bar& bar, NativePathPhase phase, double price) {
+    return fill.request().label == id && fill.opened_units == 1
+        && fill.interval_open_ms() == bar.timestamp && fill.cursor.point.path_phase == phase
+        && fill.resolved_price == price;
+}
+
+void four_entries() {
+    auto config = history_config();
+    config.pyramiding = 4;
+    config.initial_capital = 10000;
+    Client client(config);
+    const char* const ids[]{"first", "second", "third", "fourth"};
+    client.place = [&](Client& host, int execution) {
+        if (host.reads.back().index == 0 && execution <= 4)
+            host.strategy_entry(ids[execution - 1], true, na<double>(), na<double>(), 1);
+    };
+    const auto& first = high_second_bar;
+    const auto& next = high_third_bar;
+    client.walk({first, next});
+    CHECK(client.last_error().empty());
+    if (!expect_count("market entry fills", client.fills.size(), 4)) return;
+    CHECK(market_fill_at(client.fills[0], ids[0], first, NativePathPhase::High, first.high));
+    CHECK(market_fill_at(client.fills[1], ids[1], first, NativePathPhase::Low, first.low));
+    CHECK(market_fill_at(client.fills[2], ids[2], first, NativePathPhase::Close, first.close));
+    CHECK(market_fill_at(client.fills[3], ids[3], next, NativePathPhase::Open, next.open));
+}
+
+void terminal_next_open() {
+    Client client(history_config());
+    client.place = [](Client& host, int execution) {
+        if (host.reads.back().index == 0 && execution == 4)
+            host.strategy_entry("terminal", true, na<double>(), na<double>(), 1);
+    };
+    const auto& next = high_third_bar;
+    client.walk({high_second_bar, next});
+    CHECK(client.last_error().empty());
+    if (!expect_count("terminal entry fills", client.fills.size(), 1)) return;
+    CHECK(market_fill_at(client.fills[0], "terminal", next, NativePathPhase::Open, next.open));
+}
+
+void coof_pooc_count() {
+    const auto matches = [](bool coof, bool pooc) {
+        auto config = history_config();
+        config.calc_on_order_fills = coof;
+        config.process_orders_on_close = pooc;
+        return stop_fills_match(config, high_third_bar, {0, 0, 1, 1});
+    };
+    CHECK(matches(false, false));
+    CHECK(matches(true, false));
+    CHECK(matches(false, true));
+    CHECK(matches(true, true));
+}
+
+void coverage_per_bar() {
+    Client client(history_config());
+    const std::vector<Bar> bars{high_second_bar, high_third_bar};
+    client.walk(bars, "1", "1", false);
+    CHECK(client.last_error().empty());
+    const auto& rows = client.history_tick_coverage();
+    if (!expect_count("chart rows", rows.size(), bars.size())) return;
+    for (const auto& bar : bars) {
+        std::size_t matches = 0;
+        for (const auto& row : rows) {
+            if (row.chart_open_ms != bar.timestamp) continue;
+            ++matches;
+            CHECK(row.bodies == 4);
+        }
+        expect_count("rows for chart open " + std::to_string(bar.timestamp), matches, 1);
     }
 }
 
@@ -186,12 +293,18 @@ void projected_timing() {
             staged.account_fx_effective_from_ms = {0};
             staged.account_fx_per_quote = {2};
         }
-        try {
-            (void)adapter.project(history_config(), staged, args);
-            CHECK(false);
-        } catch (const std::exception& e) {
-            CHECK(classify_run_failure(e).code == RunFailureCode::run_mode_unsupported);
-        }
+        // expectation corrected: refusal -> one execution per bar for the five fallback conditions.
+        auto config = history_config();
+        config.process_orders_on_close = true;
+        config.calc_on_order_fills = option != 2;
+        auto off = config;
+        off.calc_on_every_history_tick = false;
+        const auto expected = adapter.project(off, staged, args);
+        const auto actual = adapter.project(config, staged, args);
+        CHECK(actual.close_execution == expected.close_execution);
+        CHECK(actual.calculation == expected.calculation);
+        CHECK(actual.max_recalculations_per_point == expected.max_recalculations_per_point);
+        CHECK(actual.exact_waypoint_execution == expected.exact_waypoint_execution);
     }
 }
 
@@ -414,6 +527,138 @@ void fifo_site_within_execution() {
     client.walk(chart);
     CHECK(client.last_error().empty() && linked);
 }
+
+const std::vector<Bar> fallback_bars{
+    {100, 103, 95, 101, 10, 0},       // Open -> high -> low -> close.
+    {103, 110, 101, 106, 10, 60000},  // Open -> low -> high -> close.
+    {106, 108, 97, 104, 10, 120000},  // Open -> high -> low -> close.
+    {110, 114, 109, 112, 10, 180000}  // Open -> low -> high -> close.
+};
+
+void compare_fallback(Client& off, Client& actual) {
+    CHECK(off.last_error().empty() && off.last_run_status() == 0);
+    CHECK(actual.last_error().empty() && actual.last_run_status() == 0);
+    const auto* off_warnings = strategy_get_run_warnings(static_cast<BacktestEngine*>(&off));
+    const auto* warnings = strategy_get_run_warnings(static_cast<BacktestEngine*>(&actual));
+    CHECK(off_warnings && std::string(off_warnings) == "[]");
+    CHECK(warnings && std::string(warnings) == R"([{"args":{},"code":"PF-W1554"}])");
+    CHECK(actual.history_tick_coverage().empty());
+    if (!expect_count("script executions", actual.reads.size(), off.reads.size())
+        || !expect_count("applied fills", actual.fills.size(), off.fills.size())) return;
+    for (std::size_t i = 0; i < off.reads.size(); ++i) {
+        const auto& a = actual.reads[i];
+        const auto& b = off.reads[i];
+        CHECK(a.index == b.index && a.quote == b.quote && a.size == b.size);
+        CHECK(a.fill_recalculation == b.fill_recalculation);
+    }
+    for (std::size_t i = 0; i < off.fills.size(); ++i) {
+        const auto& a = actual.fills[i];
+        const auto& b = off.fills[i];
+        CHECK(a.request().label == b.request().label && a.resolved_price == b.resolved_price);
+        CHECK(a.interval_open_ms() == b.interval_open_ms() && a.cursor.point.path_phase == b.cursor.point.path_phase);
+        CHECK(a.opened_units == b.opened_units && a.closed_units == b.closed_units);
+    }
+}
+
+void window_fallback() {
+    auto config = history_config();
+    Client actual(config);
+    config.calc_on_every_history_tick = false;
+    Client off(config);
+    pf_selected_window_config_v1 window{};
+    window.struct_size = sizeof window;
+    window.version = 1;
+    window.start_ms = fallback_bars.front().timestamp;
+    window.end_ms = fallback_bars.back().timestamp + 60000;
+    for (auto* host : {&off, &actual}) {
+        CHECK(strategy_set_selected_window_v1(static_cast<BacktestEngine*>(host), &window) == 0);
+        host->place = [](Client& h, int bar) {
+            if (bar == 1) h.strategy_entry("stop", true, na<double>(), 108, 1);
+            if (bar == 3) h.strategy_close("stop");
+        };
+        host->walk(fallback_bars);
+    }
+    compare_fallback(off, actual);
+    if (!expect_count("reference bars", off.reads.size(), fallback_bars.size())
+        || !expect_count("reference entry and exit", off.fills.size(), 2)) return;
+    for (std::size_t i = 0; i < off.reads.size(); ++i) CHECK(off.reads[i].index == static_cast<int>(i));
+    CHECK(off.fills.front().opened_units > 0 && off.fills.back().closed_units > 0);
+}
+
+void override_fallback_pooc_coof() {
+    auto config = history_config();
+    config.process_orders_on_close = config.calc_on_order_fills = true;
+    Client actual(config);
+    config.calc_on_every_history_tick = false;
+    Client off(config);
+    StrategyOverrides overrides{};
+    overrides.initial_capital = 10000;
+    for (auto* host : {&off, &actual}) {
+        host->set_strategy_override(overrides);
+        host->place = [](Client& h, int) {
+            if (h.reads.back().index == 0) h.strategy_entry("market", true);
+            if (h.reads.back().index == 1) h.strategy_exit("stop", "market", na<double>(), 99);
+        };
+        host->walk(fallback_bars);
+    }
+    compare_fallback(off, actual);
+    if (!expect_count("reference market and stop", off.fills.size(), 2)) return;
+    const auto& market = off.fills.front();
+    CHECK(market.request().label == "market" && market.interval_open_ms() == fallback_bars.front().timestamp
+          && market.resolved_price == fallback_bars.front().close);
+    bool stop_recalculated = false;
+    for (const auto& read : off.reads)
+        if (read.fill_recalculation && read.index == off.fills.back().interval_index()) stop_recalculated = true;
+    CHECK(stop_recalculated);
+}
+
+// Four 1D bars, each at a midnight UTC open: the daily interval opens of the
+// client's default 24x7 session in UTC.
+const std::vector<Bar> daily_bars{
+    {100, 103, 95, 101, 10, 0},          // Thursday 1970-01-01.
+    {103, 110, 101, 106, 10, 86400000},  // Friday 1970-01-02.
+    {106, 108, 97, 104, 10, 172800000},  // Saturday 1970-01-03.
+    {110, 114, 109, 112, 10, 259200000}  // Sunday 1970-01-04.
+};
+
+// Four 1W bars, each at a Monday midnight UTC open: the weekly interval opens
+// of the same 24x7 UTC session.
+const std::vector<Bar> weekly_bars{
+    {100, 103, 95, 101, 10, 345600000},   // Monday 1970-01-05.
+    {103, 110, 101, 106, 10, 950400000},  // Monday 1970-01-12.
+    {106, 108, 97, 104, 10, 1555200000},  // Monday 1970-01-19.
+    {110, 114, 109, 112, 10, 2160000000}  // Monday 1970-01-26.
+};
+
+void calendar_fallback() {
+    // A daily or weekly chart walked on its own bars, with a strategy override:
+    // the run executes once per bar, records PF-W1554 and reports no
+    // history-tick coverage.
+    const auto run_case = [](const std::vector<Bar>& bars, const char* tf) {
+        auto config = history_config();
+        Client actual(config);
+        config.calc_on_every_history_tick = false;
+        Client off(config);
+        StrategyOverrides overrides{};
+        overrides.initial_capital = 10000;
+        for (auto* host : {&off, &actual}) {
+            host->set_strategy_override(overrides);
+            host->place = [](Client& h, int bar) {
+                if (bar == 1) h.strategy_entry("long", true);
+                if (bar == 3) h.strategy_close("long");
+            };
+            host->walk(bars, tf, tf, false);
+        }
+        compare_fallback(off, actual);
+        const std::string name = std::string(tf) + " override";
+        if (!expect_count(name + " reference bars", off.reads.size(), bars.size())
+            || !expect_count(name + " reference entry and exit", off.fills.size(), 2)) return;
+        for (std::size_t i = 0; i < off.reads.size(); ++i) CHECK(off.reads[i].index == static_cast<int>(i));
+        CHECK(off.fills.front().opened_units > 0 && off.fills.back().closed_units > 0);
+    };
+    run_case(daily_bars, "1D");
+    run_case(weekly_bars, "1W");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -422,6 +667,11 @@ int main(int argc, char** argv) {
     if (row == "projection") projected_timing();
     else if (row == "omitted_and_disabled") omitted_and_disabled();
     else if (row == "chart_transaction") chart_transaction_and_terminal_market();
+    else if (row == "stop_next_crossing") stop_next_crossing();
+    else if (row == "four_entries") four_entries();
+    else if (row == "terminal_next_open") terminal_next_open();
+    else if (row == "coof_pooc_count") coof_pooc_count();
+    else if (row == "coverage_per_bar") coverage_per_bar();
     else if (row == "store_admission") store_admission_before_checkpoint();
     else if (row == "quarter_ownership") magnifier_ownership();
     else if (row == "input_admission") incomplete_or_unmeasured_window();
@@ -433,6 +683,9 @@ int main(int argc, char** argv) {
     else if (row == "two_closes") fifo_site_across_executions(false);
     else if (row == "live_site") fifo_site_across_executions(true);
     else if (row == "same_execution_site") fifo_site_within_execution();
+    else if (row == "window_fallback") window_fallback();
+    else if (row == "override_fallback_pooc_coof") override_fallback_pooc_coof();
+    else if (row == "calendar_fallback") calendar_fallback();
     else return 2;
     return failures != 0;
 }

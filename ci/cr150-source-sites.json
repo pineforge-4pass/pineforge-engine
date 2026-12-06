@@ -34059,7 +34059,7 @@
    "symbol": "timezone",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1"
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -34070,7 +34070,7 @@
    "symbol": "session",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1"
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -34081,7 +34081,7 @@
    "symbol": "effective_input",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( ! spec . timeframe_undetected ) #1"
    ],
    "cls": "decl",
@@ -34093,7 +34093,7 @@
    "symbol": "effective_input",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( ! spec . timeframe_undetected ) #1",
     "if ( effective_input . empty ( ) && args . n > = 2 && args . bars ! = nullptr ) #1"
    ],
@@ -34106,7 +34106,7 @@
    "symbol": "timezone",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1"
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1"
    ],
    "cls": "assign",
    "spelling": "timezone = . . .",
@@ -34117,7 +34117,7 @@
    "symbol": "session",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1"
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1"
    ],
    "cls": "assign",
    "spelling": "session = . . .",
@@ -34128,7 +34128,7 @@
    "symbol": "pending",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "struct FeedsBack #1"
    ],
    "cls": "assign",
@@ -34140,7 +34140,7 @@
    "symbol": "standalone",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( config . calc_on_every_history_tick ) #1"
    ],
    "cls": "grow",
@@ -34152,7 +34152,7 @@
    "symbol": "history_coverage_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( config . calc_on_every_history_tick ) #1"
    ],
    "cls": "assign",
@@ -34164,7 +34164,7 @@
    "symbol": "key",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( config . calc_on_every_history_tick ) #1",
     "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1"
    ],
@@ -34177,7 +34177,7 @@
    "symbol": "facts",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( config . calc_on_every_history_tick ) #1",
     "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1"
    ],
@@ -34190,7 +34190,7 @@
    "symbol": "facts",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( config . calc_on_every_history_tick ) #1",
     "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1",
     "if ( at ) #1"
@@ -34204,7 +34204,7 @@
    "symbol": "facts",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( config . calc_on_every_history_tick ) #1",
     "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1",
     "if ( at ) #1"
@@ -34218,7 +34218,7 @@
    "symbol": "facts",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( config . calc_on_every_history_tick ) #1",
     "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1",
     "if ( at ) #1"
@@ -34232,7 +34232,7 @@
    "symbol": "facts",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( config . calc_on_every_history_tick ) #1",
     "const auto refuse = [ & ] ( RunFailureCode code , const std :: string & reason , const HistoryTickCoverage * at = nullptr ) #1"
    ],
@@ -34245,7 +34245,7 @@
    "symbol": "std::to_string",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & config , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
+    "NativeRunSpec PineExecutionAdapter :: project ( const PineStrategyConfig & declaration , const StagedConfiguration & staged , const NativeBeginArgs & args , NativePathOrder path_order , std :: vector < NativeInstrumentFeed > * instrument_feeds ) const #1",
     "if ( ! validation ) #1"
    ],
    "cls": "temp",

@@ -95,7 +95,7 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Three eight-row splits plus four report rows: 910 + 28 = 938, 337 + 28 = 365.
 # Three public Linux scratch cases were added: 941/368 full, 634/337 absent.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-LAB_SHARD_FLOORS = {'release': {False: 636, True: 945},
+LAB_SHARD_FLOORS = {'release': {False: 643, True: 952},  # expectation corrected: 636/945 -> 643/952, because seven public rows register.
                     'kernel': {False: 337, True: 368}}
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
@@ -5247,9 +5247,9 @@ class PrivateFixtureFloors(unittest.TestCase):
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,
-                         {'release': (945, 309), 'kernel': (368, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 945, 'kernel': 368})
-        self.assertEqual(ABSENT_FLOOR, {'release': 636, 'kernel': 337})
+                         {'release': (952, 309), 'kernel': (368, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 952, 'kernel': 368})
+        self.assertEqual(ABSENT_FLOOR, {'release': 643, 'kernel': 337})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -6255,7 +6255,7 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    'RELEASE_MIN_TESTS': 945, 'KERNEL_MIN_TESTS': 368,
+                    'RELEASE_MIN_TESTS': 952, 'KERNEL_MIN_TESTS': 368,
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}
