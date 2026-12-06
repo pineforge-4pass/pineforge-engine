@@ -1,0 +1,49 @@
+//@version=6
+// Diagnostic: how TradingView buckets a requested "1440" series on TAIFEX:TXF1! 15-minute bars (day session
+// 08:45-13:45 and night session 15:00-05:00, Asia/Taipei), across Friday nights, weekends and holiday eves, next to
+// "D" and the chart's time_tradingday. Start-independent: it records only bucket boundaries and the number of chart bars
+// in each closed bucket, never the time a series first takes a value.
+// On every chart bar where a boundary falls, ONE 1-lot long strategy.entry is placed (the next bar closes it by id). The
+// entry id is "<kind>|<chart bar open>|<1440 open>|<1440 close>|<D open>|<time_tradingday>|<chart bars in the bucket
+// that just closed>", times formatted in Asia/Taipei as yyyy-MM-dd HH:mm ("na" when na). <kind> is:
+//   R  the requested "1440" bar changed (its open time differs from the previous chart bar's);
+//   D  the requested "D" bar changed while the "1440" bar did not;
+//   T  time_tradingday changed while neither requested bar did.
+// The counts are those of the kind's own series (the "1440" bucket for R, the "D" bucket for D, the trading day for T).
+// The requested open / close times come from request.security with lookahead on: a bar's open and close times are
+// known when it opens, so they do not look ahead at prices.
+strategy("PF diag txf 1440 buckets", overlay = true, pyramiding = 2, close_entries_rule = "ANY", default_qty_type = strategy.fixed, default_qty_value = 1, initial_capital = 10000000000, margin_long = 0, margin_short = 0, commission_value = 0, slippage = 0, process_orders_on_close = false, calc_on_every_tick = false, calc_on_order_fills = false)
+
+fmt(t) => na(t) ? "na" : str.format_time(t, "yyyy-MM-dd HH:mm", "Asia/Taipei")
+
+[r_open, r_close] = request.security(syminfo.tickerid, "1440", [time, time_close], lookahead = barmerge.lookahead_on)
+d_open = request.security(syminfo.tickerid, "D", time, lookahead = barmerge.lookahead_on)
+
+var int n_r = 0
+var int n_d = 0
+var int n_t = 0
+var string open_id = ""
+
+r_changed = r_open != r_open[1]
+d_changed = d_open != d_open[1]
+t_changed = time_tradingday != time_tradingday[1]
+
+if open_id != ""
+    strategy.close(open_id)
+    open_id := ""
+
+body = fmt(time) + "|" + fmt(r_open) + "|" + fmt(r_close) + "|" + fmt(d_open) + "|" + fmt(time_tradingday)
+string id = na
+if r_changed
+    id := "R|" + body + "|" + str.tostring(n_r)
+else if d_changed
+    id := "D|" + body + "|" + str.tostring(n_d)
+else if t_changed
+    id := "T|" + body + "|" + str.tostring(n_t)
+if not na(id)
+    strategy.entry(id, strategy.long)
+    open_id := id
+
+n_r := r_changed ? 1 : n_r + 1
+n_d := d_changed ? 1 : n_d + 1
+n_t := t_changed ? 1 : n_t + 1
