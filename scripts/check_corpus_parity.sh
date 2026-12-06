@@ -105,8 +105,12 @@ PY="${PYTHON:-python3}"
 # corpus 0a9d7144 re-fetched data/ohlcv_ETH-USDT-USDT_1m.csv from TradingView;
 # it moved the trade outputs of 1 strategies, re-recorded in
 # corpus_parity_baseline.txt.
+# expectation corrected: excellent=310, strong=2 -> excellent=311, strong=1,
+# because na-deep-history-int-na-01 declares its range start (#1344): only
+# its trade output moved (re-recorded in corpus_parity_baseline.txt), and it
+# now grades excellent.
 # scripts/verify_corpus.py prints this line verbatim.
-EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=310, strong=2, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
+EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=311, strong=1, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
 
 log()  { printf '\033[1;34m[corpus-parity]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[corpus-parity]\033[0m %s\n' "$*" >&2; }
