@@ -2192,7 +2192,9 @@ class RealTree(unittest.TestCase):
         # U2067 (origin_key, the key string of the declared series origin that
         # #1359 adds to src/source/pine_security_eval.cpp) and U2068 / U2069
         # (deferred_closes / later, #1292, src/source/pine_adapter.cpp). All remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3
+        # The count follows the regenerated manifest: 1723 -> 1727 (7 sites added by
+        # the T5 changes, 3 removed with their code). They remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
