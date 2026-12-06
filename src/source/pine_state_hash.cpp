@@ -942,7 +942,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         }
     }
     f.b(stream_mode_);
-    f.i(day_ledger_.current_day); f.i(day_ledger_.last_loss_day); f.i(day_ledger_.consecutive_loss_days);
+    f.i(day_ledger_.current_day); f.i(day_ledger_.cons_loss_leg_key); f.i(day_ledger_.consecutive_loss_days);
     f.i(day_ledger_.intraday_loss_day); f.d(day_ledger_.intraday_start_equity);
     f.d(day_ledger_.intraday_realized); f.u(day_ledger_.observed_applied_ordinal);
     // Decision state only under an intraday loss rule (lane W8A-SIGSTATE-1
@@ -954,6 +954,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     f.i(risk_.intraday_block_day); f.b(risk_.intraday_cancel_pending);
     if (risk_.intraday_reentry_pending) f.b(true);
+    if (risk_.cons_loss_legs) f.b(true);  // folded only when set (#1382): every run without it keeps its digest
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
     if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);
