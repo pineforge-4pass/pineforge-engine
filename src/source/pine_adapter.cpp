@@ -10932,7 +10932,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     if (default_sized
         && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && current == 0.0 && finite_positive(limit_price) && std::isnan(stop_price)
-        && finite_positive(snapshot.sizing.mark)) {
+        && finite_positive(snapshot.sizing.mark) && finite_positive(snapshot.sizing.fx)) {
         const double signal = nearest_tick(snapshot.sizing.mark, staged_.syminfo.mintick);
         // Rule 1 for a LIMIT (measured as market or marketable, long): a
         // limit at or through the close is marketable when placed and is
@@ -20171,16 +20171,16 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         // its call sized. One that was marketable at its call keeps the
         // quantity sized on the rounded close, at any fill. One that rested
         // keeps the percentage of the equity at the call over the limit
-        // price, whether it fills at its limit on a touch or at an open
-        // better than its limit. The quantity is rebuilt from what the call
-        // recorded (its equity, its rate, its mark, its frozen quantity and
-        // the limit), so nothing new is stored; the fill-quantity query asks
-        // the same helper under the same conditions. The short side has no
-        // measurement.
+        // price, on a touch or at an open better than its limit; adds and
+        // reversals too (measured on TradingView with owned scripts, 2026-12-07).
+        // A call with no finite mark or rate keeps the size at the fill.
+        // Nothing new is stored; the fill-quantity query asks the same helper
+        // under the same conditions. The short side has no measurement.
         if (source.sizing.at_fill && source.family == PineOrderFamily::Entry
             && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
             && finite_positive(source.exit_levels.limit)
-            && !finite_positive(source.exit_levels.stop)) {
+            && !finite_positive(source.exit_levels.stop)
+            && finite_positive(source.sizing.mark) && finite_positive(source.sizing.fx)) {
             const double placed_units = source_placed_limit_units(
                 source.sizing, source.exit_levels.limit, staged_.syminfo.mintick,
                 source.is_long,
@@ -32852,16 +32852,16 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
         sized = true;
     }
     // Engine issue 1270: a default percent-of-equity LIMIT entry keeps the
-    // quantity its call sized: the close-priced one when it was marketable at
-    // the call, else the one sized on its limit, whatever price it is asked
-    // at (its limit, or an open better than it). This answer and the fill
-    // (resolve_terms, its at-fill branch) ask the same helper under the same
-    // conditions, so they cannot differ.
+    // quantity its call sized at any price it is asked at, on a call with a
+    // finite mark and rate, adds and reversals too (measured on TradingView
+    // with owned scripts, 2026-12-07). This answer and the fill (resolve_terms,
+    // its at-fill branch) ask the same helper alike.
     if (!sized && snapshot.sizing.at_fill && snapshot.family == PineOrderFamily::Entry
         && !snapshot.terms_priced_reverse && !finite_positive(snapshot.requested_qty)
         && owner_->config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && finite_positive(snapshot.exit_levels.limit)
-        && !finite_positive(snapshot.exit_levels.stop)) {
+        && !finite_positive(snapshot.exit_levels.stop)
+        && finite_positive(snapshot.sizing.mark) && finite_positive(snapshot.sizing.fx)) {
         const auto* owner = owner_;
         const double placed_units = source_placed_limit_units(
             snapshot.sizing, snapshot.exit_levels.limit, owner->staged_.syminfo.mintick,
