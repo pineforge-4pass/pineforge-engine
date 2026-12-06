@@ -2194,7 +2194,10 @@ class RealTree(unittest.TestCase):
         # (deferred_closes / later, #1292, src/source/pine_adapter.cpp). All remain OPEN.
         # The count follows the regenerated manifest: 1723 -> 1727 (7 sites added by
         # the T5 changes, 3 removed with their code). They remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3
+        # count follows the regenerated manifest: 1727 -> 1729. The +2 is the gate's
+        # own --emit-seed count: U2077 (markets) and U2078 (utc), local lists of
+        # the adapter code this change adds to src/source/pine_adapter.cpp, src/source/pine_security_eval.cpp. They remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
