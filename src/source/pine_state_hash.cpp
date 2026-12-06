@@ -1343,7 +1343,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.i(override_.default_qty_type); f.i(override_.process_orders_on_close);
     f.i(override_.calc_on_order_fills); f.i(override_.close_entries_rule);
     f.i(source_bar_index_); f.u(source_callback_count_);
-    f.b(source_configuration_captured_); f.b(source_prepare_failed_);
+    f.b(source_configuration_.configured); f.b(source_prepare_failed_);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // v4: the auxiliary feed and its chart ranges never change during a run;
     // their digest is taken when they are set (refresh_aux_security_digest:

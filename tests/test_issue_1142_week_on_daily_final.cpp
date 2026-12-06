@@ -46,12 +46,18 @@ struct Reading {
     std::int64_t day_open;
     double week_close;
     Bar half_hour;
+    double confirmed_close;
 };
 
 struct DailyRequests final : source::PineStrategyHost {
     double week_close = na<double>();
+    double confirmed_close = na<double>();
     Bar half_hour{};
     std::vector<Reading> reads;
+    const char* target = "W";
+    bool ahead = true;
+    bool native = false;
+    CalendarPeriod period = CalendarPeriod::NONE;
 
     DailyRequests() {
         attach_pine_execution_adapter();
@@ -63,17 +69,25 @@ struct DailyRequests final : source::PineStrategyHost {
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, "W", input_tf_, true, false, false);
+        register_security_eval(0, target, input_tf_, ahead, false, false);
         register_security_eval(1, "30", input_tf_, false, false, false);
     }
 
-    void evaluate_security(int id, const Bar& bar, bool) override {
-        if (id == 0) week_close = bar.close;
+    void evaluate_security(int id, const Bar& bar, bool complete) override {
+        if (id == 0) {
+            week_close = bar.close;
+            if (complete) confirmed_close = bar.close;
+        }
         if (id == 1) half_hour = bar;
     }
 
     void on_source_bar(const Bar& bar) override {
-        reads.push_back({bar.timestamp, week_close, half_hour});
+        if (reads.empty() && !security_eval_states_.empty()) {
+            const auto& agg = security_eval_states_.front().aggregator;
+            native = agg.has_native_periods();
+            period = agg.calendar_period();
+        }
+        reads.push_back({bar.timestamp, week_close, half_hour, confirmed_close});
     }
 };
 
@@ -84,10 +98,100 @@ int not_compared(const std::string& reason) {
 }
 
 int check_close(const char* row, std::size_t day, double actual, double expected) {
-    const bool ok = actual == expected;
+    const bool ok = actual == expected || (is_na(expected) && is_na(actual));
     std::printf("%s day=%zu %s close expected=%g actual=%g\n",
                 row, day, ok ? "PASS" : "FAIL", expected, actual);
     return ok ? 0 : 1;
+}
+
+bool aligned(const char* row, const DailyRequests& host, const std::vector<Bar>& chart,
+             CalendarPeriod period) {
+    if (!host.last_error().empty() || host.reads.size() != chart.size()
+        || !host.native || host.period != period) {
+        std::fprintf(stderr, "%s NOT COMPARED: expected %zu chart reads, native=1 period=%d; "
+                     "actual %zu native=%d period=%d error='%s'\n", row, chart.size(),
+                     int(period), host.reads.size(), host.native, int(host.period),
+                     host.last_error().c_str());
+        return false;
+    }
+    for (std::size_t i = 0; i < chart.size(); ++i) {
+        if (host.reads[i].day_open == chart[i].timestamp) continue;
+        std::fprintf(stderr, "%s NOT COMPARED: chart open expected=%lld actual=%lld\n", row,
+                     static_cast<long long>(chart[i].timestamp),
+                     static_cast<long long>(host.reads[i].day_open));
+        return false;
+    }
+    return true;
+}
+
+int short_week(const char* type, bool ahead) {
+    // Each daily stamp is 17:00 New York on the evening before its trading
+    // date. April 11 has a bar; April 18 does not. The next stamp is April 20.
+    constexpr std::int64_t april6 = 1'743'973'200'000;  // 2025-04-06 21:00 UTC
+    std::vector<Bar> chart, quarters;
+    for (const int date : {6, 7, 8, 9, 10, 13, 14, 15, 16, 20, 21}) {
+        const auto stamp = april6 + (date - 6) * day_ms;
+        const double close = 100 + date;
+        chart.push_back({close, close, close, close, 2, stamp});
+        for (const int q : {4, 95})
+            quarters.push_back({close, close, close, close, 1, stamp + q * quarter_ms});
+    }
+    DailyRequests host;
+    host.ahead = ahead;
+    host.set_syminfo_timezone("America/New_York");
+    host.set_syminfo_session("1800-1700");
+    host.set_syminfo_type(type);
+    // Use the ordinary evaluator in both modes so the control observes real
+    // completions as well as the price visible while the week is forming.
+    host.set_syminfo_metadata("historical_security_lookahead_projection", 0);
+    const bool exchange = std::string(type) == "futures";
+    const char* row = ahead ? "short-week-ahead" : exchange ? "short-week-futures" : "short-week-cfd";
+    if (!host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15")) {
+        std::fprintf(stderr, "%s NOT COMPARED: expected accepted quarter-hour feed, got '%s'\n",
+                     row, host.last_error().c_str());
+        return 1;
+    }
+    host.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D");
+    if (!aligned(row, host, chart, CalendarPeriod::WEEK)) return 1;
+    int failures = check_close("full-week", 3, host.reads[3].confirmed_close, na<double>());
+    failures += check_close("full-week", 4, host.reads[4].confirmed_close, 110);
+    failures += check_close(row, 7, host.reads[7].confirmed_close, 110);
+    failures += check_close(row, 8, host.reads[8].confirmed_close, exchange || ahead ? 116 : 110);
+    failures += check_close(row, 9, host.reads[9].confirmed_close, 116);
+    failures += check_close(row, 9, host.reads[9].week_close, ahead ? 120 : 116);
+    return failures;
+}
+
+int sparse_two_day_ratio() {
+    // A two-day duration in minutes uses the fixed ratio grid. Each daily
+    // stamp is a late open. The two sparse minutes do not reach session end.
+    constexpr auto minute = quarter_ms / 15;
+    std::vector<Bar> chart, days;
+    for (int d = 0; d < 3; ++d) {
+        const auto open = monday + d * day_ms + (19 * 60 + 31) * minute;
+        const double price = 10 + d;
+        days.push_back({price, price, price, price, 2, open});
+        for (const int offset : {0, 5})
+            chart.push_back({price, price, price, price, 1, open + offset * minute});
+    }
+    DailyRequests host;
+    host.target = "2880";
+    host.ahead = false;
+    host.set_syminfo_session("1930-1945");
+    host.set_syminfo_type("cfd");
+    const char* row = "sparse-two-day-ratio";
+    if (!host.set_native_security_feed("D", days.data(), static_cast<int>(days.size()))) {
+        std::fprintf(stderr, "%s NOT COMPARED: expected accepted daily feed, got '%s'\n",
+                     row, host.last_error().c_str());
+        return 1;
+    }
+    host.run(chart.data(), static_cast<int>(chart.size()), "1", "1");
+    if (!aligned(row, host, chart, CalendarPeriod::NONE)) return 1;
+    int failures = check_close(row, 1, host.reads[1].week_close, na<double>());
+    failures += check_close(row, 2, host.reads[2].week_close, 10);
+    failures += check_close(row, 3, host.reads[3].week_close, 10);
+    failures += check_close(row, 4, host.reads[4].week_close, 11);
+    return failures;
 }
 
 } // namespace
@@ -137,5 +241,9 @@ int main() {
                     feed.daily[d].close, read.half_hour.close);
         if (!ok) ++failures;
     }
+    failures += short_week("cfd", false);
+    failures += short_week("futures", false);
+    failures += short_week("cfd", true);
+    failures += sparse_two_day_ratio();
     return failures == 0 ? 0 : 1;
 }

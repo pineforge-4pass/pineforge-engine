@@ -10968,7 +10968,7 @@ bool NativeExecutionConsumer::feed_auxiliary_slice(
         engine.security_next_input_ms_ =
             at + 1 < total ? auxiliary_bar(at + 1).timestamp : 0;
         const std::int64_t before = state.eval_complete_count;
-        engine.feed_security_eval_state(state, feed_bar, feed_tf);
+        engine.feed_security_eval_state(state, feed_bar, feed_tf, !subscription.lookahead);
         engine.security_next_input_ms_ = 0;
         if (state.eval_complete_count <= before) continue;
         const bool boundary = state.aggregator.is_active()
@@ -11068,7 +11068,7 @@ bool NativeExecutionConsumer::project_timeframe_subscription(
         }
         engine.security_next_input_ms_ = subscription_next_input_ms(i);
         const std::int64_t before = state.eval_complete_count;
-        engine.feed_security_eval_state(state, input_bars[i]);
+        engine.feed_security_eval_state(state, input_bars[i], !subscription.lookahead);
         if (state.eval_complete_count <= before) continue;
         // A boundary emission hands back the PREVIOUS bucket and re-seats the
         // aggregator on the one this input opened; an eager completion (count,
@@ -11195,7 +11195,7 @@ bool NativeExecutionConsumer::pump_timeframe_subscriptions(
         }
         engine.security_next_input_ms_ = subscription_next_input_ms(index);
         const std::int64_t before = state.eval_complete_count;
-        engine.feed_security_eval_state(state, bar);
+        engine.feed_security_eval_state(state, bar, !subscription.lookahead);
         engine.security_next_input_ms_ = 0;
         if (state.eval_complete_count <= before) {
             if (!delivered) clear_if_gapped(subscription);

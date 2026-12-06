@@ -1432,6 +1432,12 @@ typedef enum pf_fill_qty_partition_e {
  *      With percent-of-equity default sizing, a `strategy.entry` placed flat
  *      with a stop price, no limit and no explicit qty reports its frozen qty
  *      (partition 1) if that qty and @p fill_price are finite and positive.
+ *      With percent-of-equity default sizing, a `strategy.entry` with a limit
+ *      price, no stop and no explicit qty that rests when placed reports its
+ *      placement size, sized on its limit rounded to the tick (buy down, sell
+ *      up), at any @p fill_price: at that limit on a touch, or at a gapped
+ *      better open. One that is marketable when placed reports the size
+ *      frozen at the signal close at any @p fill_price.
  *    - `2` DEFAULT_STOP_PLACEMENT -- reserved for ABI compatibility;
  *      no current route in the native engine writes it.
  *    - `3` AT_FILL -- default sizing at the slipped fill.
@@ -1962,8 +1968,8 @@ PF_API const char* strategy_get_last_error_args(pf_strategy_t s);
 
 /** The warnings of the run whose result @p s currently holds, as ONE canonical
  *  JSON array: UTF-8, keys sorted, no whitespace; each element is an object
- *  with exactly the keys "args" (an object) and "code" (a string matching
- *  `^[a-z][a-z0-9_]{2,47}$`), in the order of the site identity, then the code.
+ *  with exactly the keys "args" (an object) and "code" (a lower snake_case name
+ *  or the catalog code `PF-W1554`), in the order of the site identity, then the code.
  *  `"[]"` when that run recorded no warning, before any run, and after a later
  *  attempt that was refused before it began; a live stream's warnings stay
  *  readable while the stream is live. NULL only when @p s is NULL. A warning

@@ -393,7 +393,7 @@ JSON integer **`1`**, emitted by `_capabilities_main`
 docker/run_json.py:5159 and `bars_bin_version` docker/run_json.py:5170.
 It is added to the base `swr.capabilities_record` document
 (`capabilities_record` docker/run_json.py:5165;
-`capabilities_record` docker/selected_window_report.py:756).
+`capabilities_record` docker/selected_window_report.py:762).
 
 `capabilities.bars_bin_version` does **not** mean selected-window mode accepts
 a `.bin` chart. `capabilities.selected_window_bars_bin_version` is `0` in
@@ -408,8 +408,8 @@ selected-window `.bin` reader lands.
 | Always emits `capabilities.selected_window_bars_bin_version = 0`, including when the borrowed runtime export is absent. | `selected_window_bars_bin_version` docker/run_json.py:5172; `selected_window_bars_bin_version` tests/test_run_json_bin.py:462 |
 
 Version/info surfaces are separate: the C API exposes `pf_version_get`
-include/pineforge/pineforge.h:1994 and `pf_version_string`
-include/pineforge/pineforge.h:2008. The runner's `engine_version`
+include/pineforge/pineforge.h:2000 and `pf_version_string`
+include/pineforge/pineforge.h:2014. The runner's `engine_version`
 docker/run_json.py:2594 collects `version_string`, `major`, `minor`, `patch`,
 `commit_sha`; none of those fields is the binary-input feature indicator
 (`eng` docker/run_json.py:2597; `eng` docker/run_json.py:2608).

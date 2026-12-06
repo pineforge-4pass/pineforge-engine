@@ -2138,6 +2138,8 @@ private:
     friend class PendingIntentView;
     friend class PineStrategyHost;
     friend class PineScheduler;
+    static bool history_tick_falls_back(const PineStrategyConfig&, const StagedConfiguration&,
+                                        const NativeBeginArgs&, const PineStrategyHost*) noexcept;
     friend void ::pineforge::detail::bind_id_pair_scratch_tables(
         PineExecutionAdapter&, const std::shared_ptr<::pineforge::detail::ScratchSlab>&);
     friend void ::pineforge::detail::bind_tree_scratch_tables(
@@ -2739,6 +2741,7 @@ private:
         const native_order::ExecutionAppliedEvent&);
     void stage_flat_children_before_parent(const SourceId&, std::int32_t,
                                            std::int64_t);
+    bool mixed_market_cascade_full(bool has_close) const;
     bool defer_coof_tail() const noexcept;
     bool coof_fill_at_second_extreme() const noexcept;
     bool source_path_uses_high_first(const Bar&) const noexcept;
@@ -3465,6 +3468,9 @@ private:
     void remember_live(const native_order::RequestHandle&, PlacementSnapshot&&);
     void forget_live(const native_order::RequestHandle&) noexcept;
     void requeue_live(const native_order::RequestHandle&);
+    // After a source evaluation, queue this bar's same-side limits by level,
+    // least marketable first, for a shared fill at the next open (#1366).
+    void order_same_bar_limit_levels();
     void clear_live() noexcept;
     void erase_placement(std::uint64_t);
     void count_live(const PlacementSnapshot&, bool adding) noexcept;

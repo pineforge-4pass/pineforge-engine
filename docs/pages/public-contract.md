@@ -184,6 +184,10 @@ site whose requested timeframe is indivisible by its evaluator feed under
 `native_calendar::compatibility`, with `input_tf`, `requested_tf` and integer
 `sec_id` arguments. Compatible pairings, lower-timeframe-array sites and sites
 with no loaded bars remain silent.
+`PF-W1554` has no arguments: when overrides, a realtime or suppressed tail, a
+selected window, warmup, or timestamped account FX disables
+`calc_on_every_history_tick` for a historical run, the engine uses the ordinary
+once-per-bar schedule, including its tail handling, close processing and fill recalculations.
 `currency_conversion_rate_unavailable` names a `request.currency_rate` call
 that was told to ignore an invalid currency and returned `na` because the host
 supplied no rate for it. Its arguments are those of the run failure of the
@@ -262,7 +266,7 @@ is absent. `--tv-compat` selects 15,000 when neither is supplied. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2357`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2363`)
 before creating the strategy.
 
 Before relying on the CLI path, probe the library with
@@ -271,7 +275,7 @@ Before relying on the CLI path, probe the library with
 `_runtime_supports_selected_window` (`docker/run_json.py:5130`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
-`capabilities_record` (`docker/selected_window_report.py:756`).
+`capabilities_record` (`docker/selected_window_report.py:762`).
 Require `capabilities.selected_window_wire_version == 1`,
 `capabilities.report_policy == "selected-window/v1"`, `full/v1` in
 `capabilities.report_shapes`, and a
@@ -317,15 +321,15 @@ The policy and report shape follow the [report schema](report-schema.md),
 including its [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md).
 The report carries the window bounds and coverage, feed identity, and requested,
 available, used and trimmed preroll with its timestamps and shortfall, assembled
-by `build_report_window` (`docker/selected_window_report.py:460`). These warm-up
+by `build_report_window` (`docker/selected_window_report.py:466`). These warm-up
 bars precede the window and are counted separately. The lookback declaration
 is `unknown` in this build, so the requested preroll is not a proof of sufficient
 warm-up. The same `report_window` appears at the top level, in `applied_runtime`
 and in `fingerprint.provenance.runtime`, held by
-`check_report_placements` (`docker/selected_window_report.py:707`).
+`check_report_placements` (`docker/selected_window_report.py:713`).
 The selected curve has one anchor at T with initial capital and zero open
 profit, then one point per window script bar, held by
-`check_selected_curve` (`docker/selected_window_report.py:609`).
+`check_selected_curve` (`docker/selected_window_report.py:615`).
 
 An executed success is a complete report with `report_window.applied: true`
 and harness exit status 0. A validation-only plan has `applied: false` and
