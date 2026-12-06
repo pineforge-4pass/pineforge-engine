@@ -581,6 +581,18 @@ double source_level_on_price_grid(double level, double tick,
     return level;
 }
 
+// A resting limit entry rests on the tick: a buy limit rounds down, a sell
+// limit up (#1302). A level already on the tick keeps its bits; the
+// directional product can sit one binary64 ULP past it (99.99 -> 9999 * 0.01).
+double source_resting_limit_level(double level, double tick, bool is_buy,
+                                  const char* field) {
+    if (!std::isfinite(level) || !finite_positive(tick)
+        || source_bar_fill_tick(level, tick) == level) {
+        return level;
+    }
+    return directional_tick(level, tick, !is_buy, field);
+}
+
 double source_trigger_threshold(double level, double tick,
                                 bool is_buy, bool is_limit,
                                 const char* field = nullptr) {
@@ -9214,6 +9226,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         limit_price, staged_.syminfo.mintick, value_field::entry_limit_price);
     stop_price = source_level_on_price_grid(
         stop_price, staged_.syminfo.mintick, value_field::entry_stop_price);
+    // The native trigger below is that tick's threshold either way; the
+    // stored level and a placement-time size read the rounded limit.
+    const bool resting_limit_entry = finite_positive(limit_price) && std::isnan(stop_price);
+    if (resting_limit_entry) {
+        limit_price = source_resting_limit_level(
+            limit_price, staged_.syminfo.mintick, is_long, value_field::entry_limit_price);
+    }
     const bool pure_stop_entry = std::isnan(limit_price)
         && finite_positive(stop_price);
     if (intraday_loss_orders_blocked()
@@ -9829,6 +9848,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY);
     const bool default_stop_scope = default_stop_freeze
         && config_.default_qty_value <= 100.0;
+    // A default percent-of-equity limit entry is sized at placement on its
+    // rounded limit, and a fill through a gap keeps that size (#1302).
+    const bool default_limit_freeze = default_sized && resting_limit_entry
+        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY);
     double default_stop_sizing_price = kNaN;
     if (default_stop_freeze && finite_positive(staged_.syminfo.mintick)) {
         stop_price = directional_tick(
@@ -10516,6 +10539,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // close's when it was, never the fill's.
         snapshot.sizing.price = default_stop_sizing_price;
     }
+    if (default_limit_freeze) snapshot.sizing.price = limit_price;
     bool pooc_fee_sized = false;
     if (default_sized && finite_positive(snapshot.sizing.price)) {
         if (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
@@ -10532,7 +10556,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
         // ab9714be pine_fills.cpp:7139: non-pure-stop priced entries size at fill time using calc_qty(fill_price)
         snapshot.sizing.at_fill = (config_.calc_on_order_fills && coof_recalc_active_)
-            || (priced && !default_stop_freeze);
+            || (priced && !default_stop_freeze && !default_limit_freeze);
     }
     // Under process_orders_on_close TradingView sizes a default-quantity
     // percent_of_equity MARKET short at its slipped fill -- the close less the
