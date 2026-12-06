@@ -6,19 +6,16 @@
 //   (a) start aggregation at the range start (drop pre-range input bars);
 //   (b) na-warm its embedded ``ta.ema`` per TradingView's *built-in* semantics
 //       — na until ``length`` HTF bars accumulate, then seed with the SMA of
-//       those first ``length`` values, then recurse (NOT the engine's default
-//       src-seed); and
+//       those first ``length`` values, then recurse; and
 //   (c) expose plain security expressions (here the completed HTF close) only
 //       from the first COMPLETED HTF bar at/after the range start.
 //
 // This fixture drives one HTF ("60" aggregated from "15") request.security with
 // an embedded ta.ema(close, 3) end-to-end through the engine and asserts the
-// exact per-completed-bar sequence with the flag ON, then asserts the flag OFF
-// run is byte-identical to the prior src-seed behavior (opt-in / no regression).
+// exact per-completed-bar sequences with the flag on and off. Only the cut
+// changes: the extra close in the untrimmed run participates in its seed.
 //
-// It FAILS without the fix: without the flag machinery the ON run would drop
-// nothing and src-seed the EMA, so both the trimmed-count and the na-warm-seed
-// assertions below would fail.
+// Without the cut, hour zero would enter the seed in the flag-on run too.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -131,9 +128,9 @@ void test_flag_on_na_warm_and_trim() {
                 failures ? "FAIL" : "ok");
 }
 
-void test_flag_off_byte_identical_srcseed() {
+void test_flag_off_keeps_first_hour() {
     int before = failures;
-    RangeStartWarmupHarness strat;  // range-start flag NOT set; explicit opt-out of chart-only EMA default
+    RangeStartWarmupHarness strat;  // no explicit range cut
     strat.set_syminfo_metadata("security_chart_only_range", 0.0);
     auto bars = make_feed();
     strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
@@ -148,28 +145,27 @@ void test_flag_off_byte_identical_srcseed() {
               "flag-off: completed HTF close sequence");
     }
 
-    // Default src-seed EMA: never na; seeds at the first HTF close (999), then
-    //   bar2: 0.5*10  + 0.5*999   = 504.5
-    //   bar3: 0.5*20  + 0.5*504.5 = 262.25
+    // (999+10+20)/3 = 343, then (343+30)/2 = 186.5.
+    // expectation corrected: 999,504.5,262.25,146.125 -> na,na,343,186.5, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
     const double exp_ema[4] = {
-        999.0, 504.5, 262.25,
-        0.5 * 30.0 + 0.5 * 262.25,
+        na<double>(), na<double>(), 343.0, 186.5,
     };
     CHECK(strat.htf_ema_seq.size() == 8, "flag-off: 8 embedded-EMA values");
-    CHECK(!strat.htf_ema_seq.empty() && !is_na(strat.htf_ema_seq.front()),
-          "flag-off: EMA non-na from the first HTF bar (src-seed)");
+    // expectation corrected: numeric -> na, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    CHECK(!strat.htf_ema_seq.empty() && is_na(strat.htf_ema_seq.front()),
+          "flag-off: EMA is na on the first hourly bar");
     for (std::size_t i = 0; i < strat.htf_ema_seq.size() && i < 4; ++i) {
         CHECK(exact_eq(strat.htf_ema_seq[i], exp_ema[i]),
-              "flag-off: EMA src-seed recursion (byte-identical to prior)");
+              "flag-off: EMA includes hour zero in its three-close seed");
     }
 
-    std::printf("test_flag_off_byte_identical_srcseed: %s\n",
+    std::printf("test_flag_off_keeps_first_hour: %s\n",
                 (failures > before) ? "FAIL" : "ok");
 }
 
 int main() {
     test_flag_on_na_warm_and_trim();
-    test_flag_off_byte_identical_srcseed();
+    test_flag_off_keeps_first_hour();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
