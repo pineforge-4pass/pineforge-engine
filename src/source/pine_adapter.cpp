@@ -122,6 +122,7 @@ namespace {
 
 void throw_timeframe_refusal(const NativeRunSpec&, NativeRunSpecValidation);
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr int kMarketFillsPerBar = 4;
 bool source_market_entry(const PlacementSnapshot&) noexcept;
 
 using detail::ExitCommentBook;
@@ -5557,6 +5558,16 @@ bool opening_percent_limit(const PlacementSnapshot& row) noexcept {
 std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_replace(
         native_order::Request request, PlacementSnapshot snapshot, bool opening,
         const SourceId& replacement_key) {
+    if (coof_recalc_active_ && snapshot.family == PineOrderFamily::CloseAll && !snapshot.immediately
+        && mixed_market_cascade_full(/*has_close=*/true)) {
+        if (snapshot.birth.cause() == OrderBirthCause::Unattributed)
+            snapshot.birth = capture_order_birth();
+        request.trigger = native_order::Market{};
+        snapshot.forced_execution_price = snapshot.forced_waypoint_print = kNaN;
+        pending_write(pending_coof_requests_).push_back(
+            {std::move(request), std::move(snapshot), replacement_key, false, 0, true});
+        return std::nullopt;
+    }
     const auto notes = submission_comments(trade_scratch_run_, snapshot);
     // An ordinary entry rests at the bar threshold for its outward tick,
     // whether the requested limit was on that tick or between two ticks.
@@ -8725,6 +8736,30 @@ bool PineExecutionAdapter::immediate_calculation_close(
             || filled->second.family == PineOrderFamily::CloseAll);
 }
 
+bool PineExecutionAdapter::mixed_market_cascade_full(bool has_close) const {
+    if (!coof_recalc_active_ || bar_magnifier_ || coof_context_.driver_statistics.intrabar_path_enabled
+        || detail::run_phase(require_host()) == NativeRunPhase::Realtime || !modeled_input())
+        return false;
+    // A close can interrupt the count of same-side adds. Follow the fill that
+    // placed each order, so one close of several lots counts once and an
+    // unrelated order resting on the same bar does not spend a place.
+    const auto& book = detail::run_consumer(require_host()).request_core();
+    const int bar = coof_context_.coordinate.interval_index;
+    auto ordinal = last_applied_ordinal_;
+    for (int depth = 1; ; ++depth) {
+        const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(
+            book.event_at({book.identity(), ordinal}));
+        if (!fill || fill->interval_index() != bar) return false;
+        has_close = has_close || fill->closed_units != 0.0;
+        if (depth == kMarketFillsPerBar) return has_close;
+        const auto placed = placement_.find(fill->handle().incarnation);
+        if (placed == placement_.end()) return false;
+        const auto& birth = placed->second.birth;
+        if (!birth.from_fill() || birth.bar() != bar) return false;
+        ordinal = birth.last_fill();
+    }
+}
+
 bool PineExecutionAdapter::defer_coof_tail() const noexcept {
     if (!coof_recalc_active_ || coof_first_open_) return false;
     const auto state = detail::run_state(require_host());
@@ -9949,9 +9984,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const auto coof_native_state = detail::run_state(require_host());
     const bool coof_lower_path = coof_native_state.spec
         && coof_native_state.spec->intrabar.lower();
-    // Count only the market entries that led to this add. Two fills at the
-    // same quote can occupy different places in the chain.
-    constexpr int kMarketFillsPerBar = 4;
+    // Consecutive same-side market adds already carry their depth.
     std::uint8_t parent_depth = 0;
     if (coof_recalc_active_ && !priced && current != 0.0 && ((current > 0.0) == is_long)
         && !bar_magnifier_ && !coof_context_.driver_statistics.intrabar_path_enabled
@@ -9971,7 +10004,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // / 11.74 at the high, and under process_orders_on_close -v3 / -v7 alike
     // -- the order-schedule correction). A fill the adapter forced there still advances
     // (coof_fill_at_second_extreme; the recalculation fill-order correction).
-    bool coof_market_next_open = parent_depth >= kMarketFillsPerBar;
+    bool coof_market_next_open = parent_depth >= kMarketFillsPerBar
+        || (!priced && mixed_market_cascade_full(/*has_close=*/false));
     bool coof_market_at_second_extreme = false;
     double coof_second_extreme = kNaN;
     if (coof_recalc_active_ && !coof_first_open_ && !coof_lower_path && !priced
@@ -12737,10 +12771,10 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // the next open; TradingView books it on the fill's own bar at the extreme
     // (lab tv pa2-i4-close-w2-long / -pooc). A fill the adapter forced there
     // still advances (coof_fill_at_second_extreme; the recalculation fill-order correction).
-    bool coof_close_next_open = false;
+    bool coof_close_next_open = !immediately && mixed_market_cascade_full(/*has_close=*/true);
     bool coof_close_at_second_extreme = false;
     bool coof_close_next_sub_bar = false;
-    if (coof_recalc_active_ && !coof_first_open_ && !immediately) {
+    if (coof_recalc_active_ && !coof_first_open_ && !immediately && !coof_close_next_open) {
         const auto state = detail::run_state(require_host());
         const bool lower_path = state.spec && state.spec->intrabar.lower();
         if (!lower_path && coof_fill_at_second_extreme()) {
@@ -12940,7 +12974,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // A market close waiting for the next intrabar open already has its
     // execution point. A chart extreme may be behind that opening.
     if (coof_recalc_active_ && !coof_first_open_ && !immediately
-        && !coof_close_next_sub_bar
+        && !coof_close_next_open && !coof_close_next_sub_bar
         && !finite_positive(coof_close_fill)
         && coof_script_bar_valid_
         && std::holds_alternative<native_order::Market>(request.trigger)) {
