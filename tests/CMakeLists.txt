@@ -286,6 +286,7 @@ set(TEST_SOURCES
     test_native_run_spec
     test_session_day_anchors
     test_time_tradingday
+    test_time_tradingday_calendar
     test_chart_timezone
     test_intraday_rollover_chart_tz
     test_intraday_cap_auto_close

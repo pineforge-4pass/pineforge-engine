@@ -4967,4 +4967,19 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     return prev_open != curr_open;
 }
 
+// A calendar day is named by the exchange-local date it closes on: an open day's
+// session day opens with the first session after the previous open day's, so a
+// night session that opens before exchange holidays belongs to the next open day.
+// No calendar day holding the bar leaves the session string's own trading day.
+std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {
+    const auto* day = symbol_calendar_day(bar_ms);
+    if (day == nullptr)
+        return pineforge::pine_time_tradingday(bar_ms, syminfo_.session, syminfo_.timezone);
+    std::tm local{};
+    pineforge::decompose_ms_local(day->second - 1, syminfo_.timezone, local);
+    const std::int64_t date =
+        native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+    return date * 86400 * 1000;
+}
+
 }  // namespace pineforge
