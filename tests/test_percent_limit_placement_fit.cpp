@@ -10,9 +10,13 @@
 // Every bar and price here is invented; no TradingView value is restated.
 // Each expectation follows from the rule its row comment names, never from
 // what either code path prints. A row's declared percentage is test data.
-// All rows are from flat, at full margin, without commission, and long except H1s. A resting
-// limit filled at an open better than its limit has row H2 here; its other rows are in
-// test_pending_entry_amount.cpp and test_declared_zero_entry_budget.cpp.
+// All rows are at full margin, and every entry is long except H1s and the short base of P2 /
+// P4. The rows before the P rows are from flat
+// and without commission. A resting limit filled at an open better than its limit has row
+// H2 here; its other rows are in test_pending_entry_amount.cpp and
+// test_declared_zero_entry_budget.cpp. The P rows fill a resting limit as a same-side add
+// to, or as a reversal of, an open fixed-size position, with and without a cash commission
+// per order (engine issue 1346).
 
 #include <cmath>
 #include <cstddef>
@@ -201,6 +205,108 @@ int check(const char* row, const Shape& shape, QtyType qty_type, double qty_valu
                 want.qty, strategy.live_position_size());
     return same ? 0 : 1;
 }
+
+// P rows (engine issue 1346): a fixed-size base position "B" is called at the
+// bar-0 close and fills at the bar-1 open 10.00. A default percent-of-equity
+// buy limit "A" at 9.50 is called once at the bar-1 close 10.00, where the
+// base's open profit is 0. Bar 2 rises to 11.00 without touching the limit,
+// so the equity moves between the call and the fill. Bar 3 opens at 11.00
+// and trades down through the limit, which fills at 9.50: a same-side add to
+// a long base, or a reversal of a short one. Everything is closed at the
+// bar-4 close and fills at the bar-5 open 9.60. Capital 10000, tick 0.01,
+// lot 1, pyramiding 2.
+struct Stacked {
+    bool base_long;     // true: A adds to B; false: A reverses B
+    double base_qty;
+    double commission;  // cash per order; 0 for none
+};
+
+struct Leg {
+    bool is_long;
+    int entry_bar;
+    double entry_price;
+    int exit_bar;
+    double exit_price;
+    double qty;
+};
+
+class StackedEntry final : public source::PineStrategyHost {
+public:
+    StackedEntry(const Stacked& shape, double percent) : shape_(shape) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 10'000.0;
+        config.pyramiding = 2;
+        config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+        config.default_qty_value = percent;
+        config.margin_long = config.margin_short = 100.0;
+        config.process_orders_on_close = false;
+        config.calc_on_order_fills = false;
+        config.slippage = 0;
+        if (shape.commission > 0.0) {
+            config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+            config.commission_value = shape.commission;
+        }
+        configure_pine_strategy(config);
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1.0);
+        set_syminfo_metadata("qty_step", 1.0);
+    }
+
+    void on_source_bar(const Bar&) override {
+        const int index = pine_bar_index();
+        if (index == 0) strategy_entry("B", shape_.base_long, market, market, shape_.base_qty);
+        if (index == 1) strategy_entry("A", true, 9.50);
+        if (index == 4) strategy_close_all();
+    }
+
+private:
+    Stacked shape_;
+};
+
+std::vector<Bar> stacked_bars() {
+    return {flat(0, 10.00), flat(1, 10.00), bar(2, 10.00, 11.00, 10.00, 11.00),
+            bar(3, 11.00, 11.00, 9.40, 9.60), flat(4, 9.60), flat(5, 9.60), flat(6, 9.60)};
+}
+
+int check_stacked(const char* row, const Stacked& shape, double percent,
+                  const std::vector<Leg>& want) {
+    StackedEntry strategy(shape, percent);
+    const std::vector<Bar> bars = stacked_bars();
+    strategy.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+    if (strategy.last_run_status() != 0 || !strategy.last_error().empty()) {
+        std::printf("NOT COMPARED %s: status=%d (expected 0) error='%s' (expected empty)\n",
+                    row, strategy.last_run_status(), strategy.last_error().c_str());
+        return 2;
+    }
+    const std::size_t count = strategy.closed_trade_count();
+    bool same = strategy.live_position_size() == 0.0 && count == want.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        const Trade trade = strategy.get_trade(static_cast<int>(i));
+        std::printf("%s trade %zu: long=%d entry_bar=%d exit_bar=%d entry_price=%.17g "
+                    "exit_price=%.17g qty=%.17g\n",
+                    row, i, trade.is_long ? 1 : 0, trade.entry_bar_index, trade.exit_bar_index,
+                    trade.entry_price, trade.exit_price, trade.qty);
+        if (i < want.size()) {
+            const Leg& leg = want[i];
+            same = same && trade.is_long == leg.is_long && trade.entry_bar_index == leg.entry_bar
+                && std::abs(trade.entry_price - leg.entry_price) < 1e-9
+                && trade.exit_bar_index == leg.exit_bar
+                && std::abs(trade.exit_price - leg.exit_price) < 1e-9 && trade.qty == leg.qty;
+        }
+    }
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const Leg& leg = want[i];
+        std::printf("%s expected trade %zu: long=%d entry_bar=%d exit_bar=%d entry_price=%.17g "
+                    "exit_price=%.17g qty=%.17g\n",
+                    row, i, leg.is_long ? 1 : 0, leg.entry_bar, leg.exit_bar, leg.entry_price,
+                    leg.exit_price, leg.qty);
+    }
+    std::printf("%s %s: closed trades=%zu (expected %zu); final position=%g (expected 0)\n",
+                same ? "PASS" : "FAIL", row, count, want.size(), strategy.live_position_size());
+    return same ? 0 : 1;
+}
 } // namespace
 
 int main() {
@@ -318,5 +424,50 @@ int main() {
     // floor(20000 / 9.59) = 2085.
     run(check("H1s", half_tick_limit_shape(false, 9.595, 9.58, 9.60, 9.56, 9.59), percent, 50.0,
               {true, 1, 9.60, 2083.0}));
+
+    // P rows, engine issue 1346. Rule P, measured on TradingView with owned
+    // scripts (2026-12-07, at margin 0, adds and reversals alike): a resting
+    // percent LIMIT entry that fills as a same-side add or as a reversal keeps
+    // the size of its call, floor((pct x strategy.equity at the call - the
+    // cash commission per order) / limit), with the commission taken once,
+    // after the percentage. strategy.equity at the call already holds the
+    // base entry's fee. A reversal's size is the new position's own: the
+    // closed base is not added to it, and its closing leg is its own trade.
+    // These rows apply that rule at full margin, where every size fits.
+    //
+    // P1, an add without commission. At the call the equity is 10000, so A is
+    // floor(5000 / 9.50) = 526. A size taken at the fill would be
+    // floor(4900 / 9.50) = 515 (equity 9800 at 9.50), one taken at the bar-2
+    // close floor(5200 / 9.50) = 547 (equity 10400).
+    run(check_stacked("P1", {true, 400.0, 0.0}, 50.0,
+                      {{true, 1, 10.00, 5, 9.60, 400.0}, {true, 3, 9.50, 5, 9.60, 526.0}}));
+    // P2, a reversal without commission. A is floor(5000 / 9.50) = 526, the
+    // new long's own size; the short base closes at the limit 9.50 on bar 3,
+    // with its 400. A size taken at the fill would be floor(5100 / 9.50) = 536
+    // (equity 10200), one taken at the bar-2 close floor(4800 / 9.50) = 505
+    // (equity 9600); with the closed base added, 926.
+    run(check_stacked("P2", {false, 400.0, 0.0}, 50.0,
+                      {{false, 1, 10.00, 3, 9.50, 400.0}, {true, 3, 9.50, 5, 9.60, 526.0}}));
+    // P3, an add under a cash commission of 25 per order. The base's fee
+    // leaves 9975 at the call, so A is floor((4987.5 - 25) / 9.50) = 522.
+    // Without the commission it would be floor(4987.5 / 9.50) = 525; with the
+    // commission taken twice, floor(4937.5 / 9.50) = 519; sized at the fill,
+    // floor((4887.5 - 25) / 9.50) = 511 (equity 9775). At 50 %,
+    // 50 % x (9975 - 2 x 25) is the same 4962.5: P5 tells that form apart.
+    run(check_stacked("P3", {true, 400.0, 25.0}, 50.0,
+                      {{true, 1, 10.00, 5, 9.60, 400.0}, {true, 3, 9.50, 5, 9.60, 522.0}}));
+    // P4, a reversal under a cash commission of 25 per order. A is
+    // floor((4987.5 - 25) / 9.50) = 522, the new long's own size; the short
+    // base closes at 9.50 on bar 3 with its 400. Sized at the fill it would be
+    // floor((5087.5 - 25) / 9.50) = 532 (equity 10175).
+    run(check_stacked("P4", {false, 400.0, 25.0}, 50.0,
+                      {{false, 1, 10.00, 3, 9.50, 400.0}, {true, 3, 9.50, 5, 9.60, 522.0}}));
+    // P5, the P3 add at 25 %, measured on TradingView with owned scripts at
+    // 25 % (2026-12-07). A is floor((2493.75 - 25) / 9.50) = 259. The form
+    // 25 % x (9975 - 2 x 25) would give floor(2481.25 / 9.50) = 261, the
+    // commission taken twice floor(2443.75 / 9.50) = 257, a size taken at the
+    // fill floor((2443.75 - 25) / 9.50) = 254 (equity 9775).
+    run(check_stacked("P5", {true, 400.0, 25.0}, 25.0,
+                      {{true, 1, 10.00, 5, 9.60, 400.0}, {true, 3, 9.50, 5, 9.60, 259.0}}));
     return status;
 }
