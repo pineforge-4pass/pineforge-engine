@@ -71,6 +71,7 @@ set(TEST_SOURCES
     test_high_value_fractional_money_margin_l4a
     test_integer_short_margin_state_l4a
     test_intraday_cap_auto_close_l4a
+    test_intraday_cap_session_legs
     test_intraday_order_session_day_l4a
     test_intraday_rollover_chart_tz_l4a
     test_margin_admission_gate_l4a
@@ -411,6 +412,7 @@ set(TEST_SOURCES
     test_exit_bracket_pending_entry_leg
     test_exit_refire_after_own_fill
     test_coof_partial_exit_legs
+    test_coof_close_all_recalc_point
     test_exit_reservation_rule
     test_dual_entry_placement_sizing
     test_fams_same_bar_market_tx
@@ -7928,6 +7930,9 @@ endif()
 list(APPEND TEST_SOURCES test_session_window_grid)
 pineforge_add_unit_test(test_session_window_grid)
 
+list(APPEND TEST_SOURCES test_session_grid_anchor_structure)
+pineforge_add_unit_test(test_session_grid_anchor_structure)
+
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_history_tick_adapter test_history_tick_adapter.cpp)
     target_link_libraries(test_history_tick_adapter PRIVATE pineforge)
@@ -7961,6 +7966,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_fallback)
     add_test(NAME test_history_tick_override_fallback_pooc_coof COMMAND test_history_tick_adapter override_fallback_pooc_coof)
     add_test(NAME test_history_tick_calendar_fallback COMMAND test_history_tick_adapter calendar_fallback)
+    add_test(NAME test_history_tick_intraday_market_fill_point
+        COMMAND test_history_tick_adapter intraday_market_fill_point)
 endif()
 
 # #1366: two same-side limit orders placed on one bar that both trade at the

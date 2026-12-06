@@ -671,11 +671,11 @@ int main() {
         // entry run inside a fill recalculation under process_orders_on_close:
         // bar 2 open fill schedules recalculation (src/source/pine_scheduler_native.cpp:885-912,
         // 999-1046), coof_recalc_active_ disables pooc_immediate_fifo so the close stays
-        // pending (src/source/pine_adapter.cpp:11794-11797), place_entry marks
-        // projection_after_close and stages the turn behind the close (:8379-8395,
-        // :9145-9196, :10114-10117), on_applied releases and executes the turn after
-        // the close fills (:27517-27645), and opposite_opening_shape returns Transact
-        // (:18725, :18786-18828).
+        // pending (src/source/pine_adapter.cpp:11949-11953), place_entry marks
+        // projection_after_close and stages the turn behind the close (:8426-8442,
+        // :9192-9243, :10180-10183), on_applied releases and executes the turn after
+        // the close fills (:27880-28022), and opposite_opening_shape returns Transact
+        // (:18962, :19023-19065).
         {"nr-pooc-coof-recalc", "pooc-and-coof-recalc-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, true, 0.0},
         {"nr-pooc-coof-recalc-m", "pooc-and-coof-recalc-short-to-long-not-read-keeps-main",

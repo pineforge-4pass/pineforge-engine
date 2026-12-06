@@ -154,6 +154,12 @@ class InputsRunKwargsTests(unittest.TestCase):
                          {LANE_QTY_STEP_ENV: "0.01"})
         self.assertEqual(kw["syminfo_metadata"], {"mincontract": 0.5})
 
+    def test_session_legs_reaches_the_syminfo_strings(self) -> None:
+        # #1382: runtime_overrides.session_legs goes to strategy_set_syminfo_string
+        # with the other syminfo strings.
+        kw = self.kwargs({"runtime_overrides": {"session_legs": "leg"}}, {})
+        self.assertEqual(kw["syminfo_strings"], {"session_legs": "leg"})
+
 
 class _FakeStrategy:
     calls: list[dict] = []

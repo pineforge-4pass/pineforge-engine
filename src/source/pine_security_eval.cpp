@@ -685,7 +685,7 @@ int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
 }  // namespace source
 
 bool source::PineStrategyHost::security_input_precedes_range_start(
-        const SecurityEvalState& state, int64_t input_ts) const {
+        const SecurityEvalState& state, int64_t input_ts, bool kernel_routing) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     if (pine.series_selected_timeframe) return false;
     if (security_range_start_na_warmup_) {
@@ -783,8 +783,17 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         && (otc ? state.tf == "D" || state.tf == "1D" : requested == CalendarPeriod::WEEK
             || requested == CalendarPeriod::MONTH || (two_leg && (requested != CalendarPeriod::NONE
             || safe_tf_to_clock_seconds(state.tf) > script_tf_seconds_)))) {
+        // A masked overnight D opens at its interval open, before the session-day of the chart's
+        // first bar; the cut keys on that session-day's stamp, on the aggregator's own clock.
+        // Routing keeps the bucket open: the kernel's calendar step completes such a D on the
+        // session's last chart bar, where the Pine drive holds it to the reopen.
+        const bool day_stamp = requested == CalendarPeriod::DAY
+            && !state.aggregator.has_native_periods() && !kernel_routing;
+        static const std::string utc = "UTC";
+        const std::string& atz = tz.empty() ? utc : tz;
         // A metal's D bar is stamped 17:00 ET, an hour before it trades: the covered open.
         const int64_t open = otc ? session_period_open_ms(input_ts, tz, sess, CalendarPeriod::DAY)
+            : day_stamp ? internal::session_day_stamp_open_ms(input_ts, atz, sess)
             : state.aggregator.bucket_open_ms(input_ts);
         return session_covered_instant_ms(open, tz, sess) < security_first_chart_bar_ms_;
     }
@@ -2383,7 +2392,8 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 // have seeded its EMA. A request feed that starts at or after the first chart
 // bar is no such evidence: the cut keeps every requested bar, and the EMA
 // keeps the seed from its first requested value, as every other evaluator's
-// does.
+// does. On an intraday chart, a declared series origin that is the first
+// chart bar is that evidence too, for every fixed request.
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
     const auto& pine = pine_security_state(state.sec_id);
@@ -2432,6 +2442,22 @@ bool source::PineStrategyHost::security_ema_na_warmup(
         return false;
     }
     const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
+    // A fixed request on an intraday chart starts at the first chart bar,
+    // whatever the feed holds before it: no earlier bar is routed to it
+    // (prepare_aux_security_chart_ranges). When the run declares that bar
+    // as its series origin (series_origin_ms), TradingView computed nothing
+    // before it, so its built-in ta.ema warms up on this series as well:
+    // finer than the chart, on its timeframe or coarser, whether or not the
+    // feed traded before that bar.
+    if ((requested_seconds > 0 || requested_seconds == -1)
+        && calendar_period_for(script_tf_) == CalendarPeriod::NONE) {
+        static const std::string origin_key = "series_origin_ms";
+        const double origin = get_syminfo_metadata(origin_key);
+        if (!is_na(origin)
+            && static_cast<int64_t>(std::llround(origin)) == security_first_chart_bar_ms_) {
+            return true;
+        }
+    }
     // The cut asks whether the feed traded since one bucket's nominal open.
     // This asks it of the whole feed: did it trade before the first chart bar?
     return (requested_seconds == -1 || requested_seconds >= script_tf_seconds_)

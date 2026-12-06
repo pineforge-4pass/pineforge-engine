@@ -266,7 +266,7 @@ is absent. `--tv-compat` selects 15,000 when neither is supplied. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2357`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2360`)
 before creating the strategy.
 
 Before relying on the CLI path, probe the library with

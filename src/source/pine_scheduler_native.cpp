@@ -803,6 +803,9 @@ void PineScheduler::history_body(const Bar& working, const NativeDecisionContext
             ~EndHistoryEvaluation() { adapter.end_history_evaluation(); }
         } end{host.adapter_};
         host.scheduler_publish_source_bar(working, first, first);
+        // Issue #1361: before the close, this execution's market orders fill
+        // at its own point.
+        if (!terminal) host.adapter_.execute_history_point_markets(context);
     }
     coverage.observations.push_back({history_point_ordinal_, working.close});
     coverage.bodies = ++history_bodies_;

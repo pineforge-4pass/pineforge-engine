@@ -2,6 +2,7 @@
 
 #include <pineforge/detail/scratch_store.hpp>
 #include <pineforge/detail/feed_projection.hpp>
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_adapter.hpp>
@@ -616,6 +617,8 @@ public:
     // time_close(): a session slot between two feed bars of one session day. False, and nothing
     // installed, for sessions out of order; an empty list removes the calendar. The C ABI carries
     // it as syminfo metadata ("symbol_calendar_*", set_syminfo_metadata), installed at run begin.
+    // Without a calendar day for a bar, a later input at or after the
+    // scheduled close can show that its leg's last slot went unprinted.
     bool set_symbol_calendar(std::vector<std::pair<std::int64_t, std::int64_t>> sessions);
     const std::vector<std::pair<std::int64_t, std::int64_t>>& symbol_calendar() const noexcept {
         return symbol_calendar_;
@@ -1417,7 +1420,9 @@ private:
     // progressive feed and the historical lookahead projection builder must
     // agree on this predicate so projected child indexes line up with the
     // per-state feed cursor.
-    bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts) const;
+    // kernel_routing: same_symbol_sites_routable asks on the aggregator's clock.
+    bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts,
+                                             bool kernel_routing = false) const;
     bool security_ema_na_warmup(const SecurityEvalState& state) const;  // seeding of a requested ta.ema
     // The kernel's own step asks this for each completed bar of a site it
     // steps itself (a kernel-routed same-symbol site). The answer is the rule
@@ -1642,7 +1647,7 @@ protected:
     // them today, their _regular spellings as well, which the last two answer:
     // the plain pair is the chart's session day, widened by the pre- and
     // post-market bars an extended-hours chart holds, the _regular pair the
-    // regular session's day, the kernel's facts as they are.
+    // regular session's day, starting from the kernel's facts.
     // session_ismarket_ is the kernel's in-session fact. A generated chart
     // session.ismarket does not read it: it asks the session calendar at the
     // bar's open (the transpiler's _pf_session_market_ helper, e.g.
@@ -1658,6 +1663,9 @@ protected:
     bool session_islastbar_ = false;
     bool session_isfirstbar_regular_ = false;
     bool session_islastbar_regular_ = false;
+    // The run's syminfo session and timezone, parsed at begin for the flag
+    // lookup. Derived from the run inputs, so it folds into no hash.
+    std::optional<native_calendar::SessionCalendar> session_flag_calendar_;
     // TradingView's session calendar for the chart's symbol
     // (set_symbol_calendar), and the days the C ABI's syminfo metadata has
     // named since the last run began (index -> open / close,
