@@ -2612,6 +2612,10 @@ private:
     void apply_frozen_reversal_close(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
                                      native_order::ExecutionTerms&) const;
     native_order::ExecutionTerms resolve_source_terms(const NativeExecutionTermsFacts&) const;
+    // Issue #1361: fills, at the execution's own point, the market orders a
+    // history-tick execution before the bar's close placed (the scheduler
+    // calls it after that execution's body).
+    void execute_history_point_markets(const NativeDecisionContext&);
     bool frozen_reversal_closes(const PlacementSnapshot&, double signed_units) const noexcept;
     bool sequential_pair_member(const PlacementSnapshot&) const;
     static bool prior_cycle_close_only(const PlacementSnapshot&, double signed_units,
