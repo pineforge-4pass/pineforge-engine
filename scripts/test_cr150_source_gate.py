@@ -2182,7 +2182,10 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1717 -> 1718, because the two-leg trading-day
         # stamps declaration in include/pineforge/timeframe.hpp (U2065) is one new
         # unreviewed group. It remains OPEN: 1717 + 1 = 1718.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1
+        # expectation corrected: 1718 -> 1719, because U2036 adds one
+        # unreviewed group in src/source/magnifier_intrabars.cpp: period_clock,
+        # the history-tick window's period clock string. It remains OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

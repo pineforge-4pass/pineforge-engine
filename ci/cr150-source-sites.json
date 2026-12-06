@@ -32021,6 +32021,29 @@
   },
   {
    "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "period_clock",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1",
+    "std :: string period_clock ( const cal :: Timeframe & tf ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/magnifier_intrabars.cpp",
    "symbol": "tradingview_intrabar_timeframe",
    "scope": [
     "namespace pineforge :: source #1"

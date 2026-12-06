@@ -7945,6 +7945,13 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_two_closes COMMAND test_history_tick_adapter two_closes)
     add_test(NAME test_history_tick_live_site COMMAND test_history_tick_adapter live_site)
     add_test(NAME test_history_tick_same_execution_site COMMAND test_history_tick_adapter same_execution_site)
+    add_test(NAME test_history_tick_daily_chart COMMAND test_history_tick_adapter daily_chart)
+    add_test(NAME test_history_tick_weekly_monthly_chart COMMAND test_history_tick_adapter weekly_monthly_chart)
+    add_test(NAME test_history_tick_daily_chart_misaligned COMMAND test_history_tick_adapter daily_chart_misaligned)
+    add_test(NAME test_history_tick_daily_market_fill_point COMMAND test_history_tick_adapter daily_market_fill_point)
+    add_test(NAME test_history_tick_weekly_market_fill_point COMMAND test_history_tick_adapter weekly_market_fill_point)
+    add_test(NAME test_history_tick_monthly_market_fill_point
+        COMMAND test_history_tick_adapter monthly_market_fill_point)
 endif()
 
 # #1366: two same-side limit orders placed on one bar that both trade at the
