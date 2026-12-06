@@ -26,17 +26,11 @@ public:
 bool check(Amount a) {
     Probe p(a);
     // At the gapped fill, 825 / (80 * 2 * 1) floors to 5 on the quarter
-    // grid; 4.25% of 20,000 = 850, which floors to 5.25 at that fill for the
-    // typed percent amount. The declared default percent is sized at
-    // placement on its limit, 850 / (96 * 2 * 1) = 4.427 floored to 4.25:
-    // measured on TradingView with owned scripts (2026-12-05).
-    // expectation corrected: 5.25 -> 4.25, because a resting limit is sized at
-    // placement on its limit price, not on the fill bar's open.
+    // grid; 4.25% of 20,000 = 850, which floors to 5.25 at that fill.
     const bool complete = p.completed({flat(0, 120), flat(1, 80), flat(2, 80)});
     const auto* fill = p.only_fill("limit");
     const bool units = a == Amount::Fixed || a == Amount::UntypedUnits;
-    const double contracts = a == Amount::DefaultEquity ? 4.25
-        : a == Amount::Equity ? 5.25 : 5;
+    const double contracts = a == Amount::Equity || a == Amount::DefaultEquity ? 5.25 : 5;
     const auto input_matches = [a](double q) {
         return a == Amount::DefaultEquity ? std::isnan(q) : q == operand(a);
     };

@@ -36936,32 +36936,6 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "marketable",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( default_sized && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "marketable = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "result",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( default_sized && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) ) #1",
-    "if ( finite_positive ( placed_units ) && source_units_exceed_equity ( placed_units , signal , staged_ . syminfo . pointvalue , snapshot . sizing . fx , is_long ? config_ . margin_long : config_ . margin_short , snapshot . sizing . equity ) ) #1",
-    "prior ! = live_by_source_key_ . end ( ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "result = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
    "symbol": "result",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",

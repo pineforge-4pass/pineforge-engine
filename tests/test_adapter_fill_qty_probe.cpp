@@ -196,12 +196,7 @@ void a_default_entry_probe_answers_its_booked_quantity() {
                     probe.probed, booked, probe.last_error().empty() ? "" : " (error)");
         CHECK(probe.last_error().empty());
         CHECK(probe.rc == 0);
-        // A percent-of-equity limit asked at its limit answers its placement
-        // size: derived from the measured rule; not measured on TradingView.
-        // The cash rows are sized at the fill.
-        CHECK(probe.partition == (row.type == QtyType::PERCENT_OF_EQUITY
-                                      ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT
-                                      : PF_FILL_QTY_PARTITION_AT_FILL));
+        CHECK(probe.partition == 3);
         CHECK(probe.close_only == 0);
         CHECK(booked > 0.0);
         CHECK(probe.rows().empty());
