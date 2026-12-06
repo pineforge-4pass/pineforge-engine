@@ -18,11 +18,16 @@
 //   - entry rows: two strategy.order limit entries from flat, A (more
 //     marketable, qty 2) and B (less marketable, qty 5), both lots closed
 //     together by strategy.close_all, first in first out;
-//   - exit row: one long market entry of 3, then two strategy.exit
-//     sell-limit legs of that position, X2 (less marketable, qty 2) placed
-//     first and X1 (more marketable, qty 1) second, which together close it.
-//     Exit legs placed the other way round (the more marketable first) are
-//     not reordered yet, so they have no row here (part of #1366).
+//   - exit rows: one market entry of 3, then two strategy.exit limit legs of
+//     that position, X1 (more marketable, qty 1) and X2 (less marketable,
+//     qty 2), which together close it.
+//   The exit rows follow two TradingView exports of owned diagnostic
+//   scripts. Long exit rows: shapes E and F of the fixture above, two
+//   sell-limit exit legs of one long, where the higher sell limit fills
+//   first. Short exit rows: a second capture (2026-12-06) of two buy-limit
+//   exit legs of one short, the lower placed first (72 shapes) or the
+//   higher placed first (72 shapes); in all 144 the lower buy limit fills
+//   first, both legs at the next open.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -238,6 +243,30 @@ int main() {
                 {"A", "", false, 2.0, 101.0, 101.0},
             },
         },
+        // Long 3 from 100; sell limits at close 100: X1 at 99.50 (qty 1)
+        // placed first, X2 at 100.20 (qty 2) placed second; bar 2 opens at
+        // 101: X2, the higher, closes 2 first, then X1 closes 1, both at 101.
+        {
+            "long_position_limit_exits_second_placed_fills_first",
+            RowKind::ExitPair,
+            true,
+            {
+                {"P", "X2", true, 2.0, 100.0, 101.0},
+                {"P", "X1", true, 1.0, 100.0, 101.0},
+            },
+        },
+        // Short 3 from 100; buy limits at close 100: X1 at 100.50 (qty 1)
+        // placed first, X2 at 99.80 (qty 2) placed second; bar 2 opens at
+        // 99: X2, the lower, closes 2 first, then X1 closes 1, both at 99.
+        {
+            "short_position_limit_exits_second_placed_fills_first",
+            RowKind::ExitPair,
+            false,
+            {
+                {"P", "X2", false, 2.0, 100.0, 99.0},
+                {"P", "X1", false, 1.0, 100.0, 99.0},
+            },
+        },
         // The other placement: the less marketable limit placed first.
         // Buy limits at close 100: B at 99.80 (qty 5) placed first, A at
         // 100.50 (qty 2) placed second; bar 2 opens at 99: B, the lower,
@@ -275,6 +304,19 @@ int main() {
             {
                 {"P", "X2", true, 2.0, 100.0, 101.0},
                 {"P", "X1", true, 1.0, 100.0, 101.0},
+            },
+            true,
+        },
+        // Short 3 from 100; buy limits at close 100: X2 at 99.80 (qty 2)
+        // placed first, X1 at 100.50 (qty 1) placed second; bar 2 opens at
+        // 99: X2, the lower, closes 2 first, then X1 closes 1, both at 99.
+        {
+            "short_position_limit_exits_lower_placed_first_fills_first",
+            RowKind::ExitPair,
+            false,
+            {
+                {"P", "X2", false, 2.0, 100.0, 99.0},
+                {"P", "X1", false, 1.0, 100.0, 99.0},
             },
             true,
         },
