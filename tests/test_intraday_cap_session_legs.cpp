@@ -83,6 +83,10 @@ bool expect_last(const Script& script, const char* row, int count, int entry, in
     return false;
 }
 
+// No TradingView side: engine opt-in rows. The four rows below pin what the
+// engine does with the session_legs setting; TradingView's count for this
+// rule per session leg is not measured.
+
 // Two night round trips cost four fills. The day round trip costs two, so a
 // shared count latches while flat at 09:30. Per leg the 11:15 short is fill
 // three; its bracket cannot fill until the low reaches 98 at 02:00.
