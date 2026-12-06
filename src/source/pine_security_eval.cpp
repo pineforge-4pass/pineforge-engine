@@ -685,7 +685,7 @@ int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
 }  // namespace source
 
 bool source::PineStrategyHost::security_input_precedes_range_start(
-        const SecurityEvalState& state, int64_t input_ts) const {
+        const SecurityEvalState& state, int64_t input_ts, bool kernel_routing) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     if (pine.series_selected_timeframe) return false;
     if (security_range_start_na_warmup_) {
@@ -783,8 +783,17 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         && (otc ? state.tf == "D" || state.tf == "1D" : requested == CalendarPeriod::WEEK
             || requested == CalendarPeriod::MONTH || (two_leg && (requested != CalendarPeriod::NONE
             || safe_tf_to_clock_seconds(state.tf) > script_tf_seconds_)))) {
+        // A masked overnight D opens at its interval open, before the session-day of the chart's
+        // first bar; the cut keys on that session-day's stamp, on the aggregator's own clock.
+        // Routing keeps the bucket open: the kernel's calendar step completes such a D on the
+        // session's last chart bar, where the Pine drive holds it to the reopen.
+        const bool day_stamp = requested == CalendarPeriod::DAY
+            && !state.aggregator.has_native_periods() && !kernel_routing;
+        static const std::string utc = "UTC";
+        const std::string& atz = tz.empty() ? utc : tz;
         // A metal's D bar is stamped 17:00 ET, an hour before it trades: the covered open.
         const int64_t open = otc ? session_period_open_ms(input_ts, tz, sess, CalendarPeriod::DAY)
+            : day_stamp ? internal::session_day_stamp_open_ms(input_ts, atz, sess)
             : state.aggregator.bucket_open_ms(input_ts);
         return session_covered_instant_ms(open, tz, sess) < security_first_chart_bar_ms_;
     }

@@ -832,9 +832,8 @@ static int64_t session_period_first_day(int64_t d, const std::string& session,
     return td - (g.tm_mday - 1) - shift;
 }
 
-int64_t session_period_open_ms(int64_t ms, const std::string& tz,
-                               const std::string& session,
-                               CalendarPeriod period) {
+static int64_t period_open_ms(int64_t ms, const std::string& tz, const std::string& session,
+                              CalendarPeriod period, bool use_interval_open) {
     if (period == CalendarPeriod::NONE) return ms;
     // Under the chart's native daily partition the D bar opens at its native
     // stamp (time("D") on the Mon 05-26 17:00 CT reopen reads Sun 05-25
@@ -849,7 +848,7 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
             return p->month_open[idx];
         }
     }
-    if (period == CalendarPeriod::DAY) {
+    if (period == CalendarPeriod::DAY && use_interval_open) {
         if (const auto open = masked_overnight_day_open(ms, tz, session)) return *open;
     }
     // The period's bar opens where its first session-day's D bar does: the
@@ -857,6 +856,17 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
     const int64_t d = calendar_session_day(ms, tz, session);
     return session_day_stamp_real_ms(session_period_first_day(d, session, period),
                                      tz, session);
+}
+
+int64_t session_period_open_ms(int64_t ms, const std::string& tz,
+                               const std::string& session,
+                               CalendarPeriod period) {
+    return period_open_ms(ms, tz, session, period, true);
+}
+
+int64_t internal::session_day_stamp_open_ms(int64_t ms, const std::string& tz,
+                                            const std::string& session) {
+    return period_open_ms(ms, tz, session, CalendarPeriod::DAY, false);
 }
 
 /// Epoch day of the first session-day of the W/M period FOLLOWING the one
