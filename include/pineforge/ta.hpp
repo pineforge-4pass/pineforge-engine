@@ -20,6 +20,16 @@ enum class ExtremeWindow { BarRing, CallWindow };
 
 namespace detail {
 
+template<class I>
+using ExtremeIntegerResult = std::enable_if_t<
+    std::is_same_v<I, int> || std::is_same_v<I, std::int64_t>, double>;
+
+// An integer's missing value must be recognized before widening it to double.
+template<class I>
+ExtremeIntegerResult<I> extreme_number(I src) noexcept {
+    return is_na(src) ? na<double>() : static_cast<double>(src);
+}
+
 // Store every sample in call order and remember the chart bar of each one.
 class ExtremeCallWindow {
 public:
@@ -509,6 +519,12 @@ public:
     explicit Highest(int length, ExtremeWindow window = ExtremeWindow::BarRing);
     double compute(double src);
     double recompute(double src);
+    template<class I> ::pineforge::detail::ExtremeIntegerResult<I> compute(I src) {
+        return compute(::pineforge::detail::extreme_number(src));
+    }
+    template<class I> ::pineforge::detail::ExtremeIntegerResult<I> recompute(I src) {
+        return recompute(::pineforge::detail::extreme_number(src));
+    }
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, core_);
@@ -528,6 +544,12 @@ public:
     explicit Lowest(int length, ExtremeWindow window = ExtremeWindow::BarRing);
     double compute(double src);
     double recompute(double src);
+    template<class I> ::pineforge::detail::ExtremeIntegerResult<I> compute(I src) {
+        return compute(::pineforge::detail::extreme_number(src));
+    }
+    template<class I> ::pineforge::detail::ExtremeIntegerResult<I> recompute(I src) {
+        return recompute(::pineforge::detail::extreme_number(src));
+    }
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, core_);
