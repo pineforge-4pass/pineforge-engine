@@ -16,6 +16,9 @@ version number follows semantic versioning over the surfaces the
 - Margin call at a reversal's fill: when a market order turns a short into a full-margin long at a bar's opening print on a contract whose point value is not 1, and the fill leaves the account short of the long's margin, TradingView closes part of the long by a margin call at that fill price (one contract when the shortfall is under one contract's margin), and the engine now takes the same slice there, also when other orders rest beside the reversal (#1357).
 - The corpus grader (`scripts/verify_corpus.py`) pairs entries opened on one bar, in one direction and at one price by quantity before list order: the engine entry with the same quantity first, then the nearest quantity. The nearest price still decides first.
 - A `strategy.exit` placed with its market entry, whose stop and limit fall on the same tick, now fills the stop, with the script's slippage, when the entry's bar opens on that tick; it used to fill the limit at its level. This is measured on TradingView on both sides with an owned script (2026-12-06). Every other bracket keeps its order. Unchanged in these modes; not measured: `process_orders_on_close`, `calc_on_order_fills`, an intrabar feed, a working priced entry, an exit placed on an earlier bar waiting for this entry. (#1376)
+- `strategy.risk.max_cons_loss_days` can count each session leg as its own day, as TradingView does on TAIFEX futures (`1500-0500,0845-1345`): a run that sets the syminfo string `session_legs` to `leg` (`strategy_set_syminfo_string`, or `runtime_overrides.session_legs` through `scripts/run_strategy.py`) makes the night leg and the day leg of one trading day two days for that rule, and a leg's closed trades decide whether it is a losing day. Without the key, or with `day`, the rule keeps the trading day, as do the intraday-loss rule and every other daily rule but the filled-order cap of the next entry. (#1382)
+- `strategy.risk.max_intraday_filled_orders` counts each session leg as its own day under the same setting: with `session_legs` set to `leg`, the night leg and the day leg of one trading day each start a new count, and a night leg that crosses midnight keeps one count. This is an engine opt-in; TradingView's count for this rule per session leg is not measured. Without the key, or with `day`, the cap keeps the trading day. (#1364)
+- ABI: the C ABI is unchanged. In the public C++ headers, `PineRiskState` gains `cons_loss_legs` (#1382), `CapConfiguration`, which `IntradayCap` holds, gains `per_session_leg` (#1364), and `SourceDayLedger::last_loss_day`, which nothing set, is renamed `cons_loss_leg_key` (#1382).
 - Not in this release: the session calendar change for `request.security` (#1293: per-leg intraday buckets and next-day assignment for a session with a night leg, a requested bucket the chart starts inside, and the last chart slot at a dated session close) leaves merge train 1. It added no entry of its own here and no layout stamp of its own: the stamp stays 16 for #1339 and #1262.
 - Not in this release: three order changes leave merge train 1 as well. They are the open fill-order change (#1287), the same-bar close changes built on it (#1332) and the stop and re-entry cycle change for `calc_on_order_fills` (#1326). None added an entry of its own here or a layout stamp of its own.
 - When a reversal entry and a market close of the held position wait at the same open, TradingView fills the reversal first and closes the held short as one trade; the engine now does the same instead of first taking a one-contract margin call off the short (#1372).
@@ -29,6 +32,13 @@ version number follows semantic versioning over the surfaces the
 - Setting `NativeRunSpec::exact_waypoint_execution` to `true` includes it in
   the native spec digest and continuation hash. Omitting it or setting it to
   `false` adds no bytes to either hash. (#1223)
+- The source state hash folds the session-leg key of the consecutive-loss
+  count in the place of a day-ledger field that was never set. Unless the run
+  sets `session_legs` to `leg`, the key stays unset and the hash keeps its
+  bytes; with it, the key changes at each session leg. (#1382)
+- The source state hash folds the filled-order cap's session-leg setting only
+  when the run sets `session_legs` to `leg`; otherwise it keeps its bytes.
+  (#1364)
 
 ## 1.15.0 — 2026-12-02
 
