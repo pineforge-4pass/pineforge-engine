@@ -16769,27 +16769,39 @@ void PineExecutionAdapter::materialize_pending_bracket_legs(
         materialize_retained = one_family && !foreign && exact_child
             && live_handles_.size() == 1 && live_handles_.front() == event.handle();
     }
-    if (retained_parent && !materialize_retained) {
-        for (auto& leg : pending_bracket_legs_) {
-            if (leg.snapshot.from_entry == parent->source_id)
-                leg.snapshot.defer_until_post_parent_calculation = true;
-        }
-    }
+    // If the replacement stop fills at its placement close, its calculation
+    // has already run. Give brackets reissued after that stop to the ordinary
+    // close pass, which tests the close price, not the earlier high or low.
+    const bool recreated_stop = parent && source_stop_entry(*parent)
+        && (retained_parent || parent->recreated_after_named_cancelled_entry_incarnation != 0);
+    const auto* point = recreated_stop ? detail::callback_point(require_host()) : nullptr;
+    const bool filled_at_placement_close = point && config_.process_orders_on_close
+        && !config_.calc_on_order_fills && !config_.calc_on_every_history_tick
+        && parent->projection_created_bar == projection_bar_index(point->decision)
+        && (point->decision.coordinate.provenance == NativePriceProvenance::AfterCalculationClose
+            || (point->decision.coordinate.provenance == NativePriceProvenance::Calculation
+                && std::isfinite(parent->forced_execution_price)));
     std::vector<PendingBracketLeg> ready;
     for (auto it = pending_bracket_legs_.begin(); it != pending_bracket_legs_.end();) {
-        const bool matches_parent = it->snapshot.from_entry.empty()
-            || (parent && it->snapshot.from_entry == parent->source_id);
+        auto& leg = it->snapshot;
+        const bool named_parent = parent && leg.from_entry == parent->source_id;
+        const bool reissued_at_close = filled_at_placement_close && named_parent
+            && leg.projection_created_bar == parent->projection_created_bar
+            && leg.command_sequence > parent->command_sequence
+            && (leg.family == PineOrderFamily::ExitLimit || leg.family == PineOrderFamily::ExitStop);
+        const bool matches_parent = leg.from_entry.empty() || named_parent;
         const bool selected = retained_parent
-            ? (materialize_retained && it->family_key == retained_family
-               && it->snapshot.from_entry == parent->source_id)
-            : (!it->snapshot.defer_until_post_parent_calculation
-               && (it->snapshot.bracket_origin == event.handle()
-                   || (it->snapshot.bracket_origin.incarnation == 0 && matches_parent)));
-        if (selected) {
-            pending_write(it->snapshot).bracket_origin = event.handle();
+            ? (named_parent && materialize_retained && it->family_key == retained_family)
+            : (!leg.defer_until_post_parent_calculation
+               && (leg.bracket_origin == event.handle()
+                   || (leg.bracket_origin.incarnation == 0 && matches_parent)));
+        if (reissued_at_close || selected) {
+            pending_write(leg).bracket_origin = event.handle();
             ready.push_back(std::move(*it));
             it = pending_write(pending_bracket_legs_).erase(it);
         } else {
+            if (retained_parent && !materialize_retained && named_parent)
+                leg.defer_until_post_parent_calculation = true;
             ++it;
         }
     }
