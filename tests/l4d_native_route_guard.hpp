@@ -452,7 +452,7 @@ using L4dPendingOrder = source::L4dPendingOrder;
 using L4dShortSeedRole = source::L4dShortSeedRole;
 
 inline bool placement_at_entry_capacity(const L4dPendingOrder& order) noexcept {
-    // The adapter exports this bit (src/source/pine_adapter.cpp:28873; src/source/pine_strategy_host.cpp:1734).
+    // The adapter exports this bit (src/source/pine_adapter.cpp:29390; src/source/pine_strategy_host.cpp:1734).
     return order.over_pyramiding_cap_at_placement;
 }
 

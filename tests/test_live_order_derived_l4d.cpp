@@ -133,7 +133,7 @@ void test_explicit_bracket() {
 // ---------------------------------------------------------------------------
 // B. DEFAULT percent_of_equity <= 100 pure STOP entry placed from flat:
 // expectation corrected: partition 2 -> 1, because the shipped engine returns
-// FROZEN_PLACEMENT (1) for this stop (src/source/pine_adapter.cpp:28654-28657). The header
+// FROZEN_PLACEMENT (1) for this stop (src/source/pine_adapter.cpp:29171-29174). The header
 // documents 1 and reserves code 2 (include/pineforge/pineforge.h:1405-1409). The snapshot is
 // qty = floor_step(equity * pct / tick(level)) = floor(10000 / 101) = 99
 // (default_stop_placement_qty, engine_strategy_commands.cpp). A non-positive
