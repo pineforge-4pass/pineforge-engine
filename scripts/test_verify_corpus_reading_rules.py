@@ -10,8 +10,8 @@ from posixpath import normpath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from verify_corpus import (
-    _ohlcv_span_ms, analyze_strategy, detect_parity_profile, distinct_entry_fill_keys,
-    parse_dt, parse_trades, tv_tzinfo,
+    TradePair, _ohlcv_span_ms, align_by_time, analyze_strategy, detect_parity_profile,
+    distinct_entry_fill_keys, parse_dt, parse_trades, percentile, tv_tzinfo,
 )
 
 
@@ -52,11 +52,12 @@ def probe(files):
     return MemoryPath(root, {root / name: contents for name, contents in files.items()})
 
 
-def trade_tape(*trades):
+def trade_tape(*trades, currency=""):
+    suffix = f" {currency}" if currency else ""
     tape = StringIO()
     writer = csv.writer(tape)
-    writer.writerow(("Trade #", "Type", "Date and time", "Price", "Qty",
-                     "Net PnL", "Signal", "Engine entry incarnation"))
+    writer.writerow(("Trade #", "Type", "Date and time", "Price" + suffix, "Qty",
+                     "Net PnL" + suffix, "Signal", "Engine entry incarnation"))
     for n, (entry, exit_time, qty, signal, identity) in enumerate(trades, 1):
         writer.writerow((n, "Entry long", entry, 100, qty, 0, signal, identity))
         writer.writerow((n, "Exit long", exit_time, 101, qty, qty, "close", ""))
@@ -93,6 +94,31 @@ def grade_history(bars, *, reference=None, coverage=True):
     if not coverage:
         files.pop("engine_history_tick_coverage.json")
     return analyze_strategy(probe(files))
+
+
+# Independent entries on one bar at one price: TradingView tells them apart by
+# Signal, the engine by incarnation. Every lot earns 1 per unit.
+EQUAL_LOTS = ([(5.0, 5.0), (2.0, 2.0)], 0, 0, [0.0, 0.0], [0.0, 0.0], 0.0, 0.0, True, "excellent")
+
+
+def same_bar_tape(quantities, *, tv, currency=""):
+    return trade_tape(*(("2025-01-01 00:00", "2025-01-01 00:15", qty,
+                         f"L{qty}" if tv else "", "" if tv else str(n))
+                        for n, qty in enumerate(quantities, 1)), currency=currency)
+
+
+def grade_same_bar_lots(tv_qty, engine_qty, *, currency=""):
+    return analyze_strategy(probe({
+        "inputs.json": '{"tv_trades_csv_tz":"utc"}',
+        "tv_trades.csv": same_bar_tape(tv_qty, tv=True, currency=currency),
+        "engine_trades.csv": same_bar_tape(engine_qty, tv=False),
+    }))
+
+
+def lot_grade(result):
+    return ([(t.qty, e.qty) for t, e in result.matched], result.count_abs_delta,
+            result.distinct_entry_mismatches, result.qty_deltas, result.pnl_deltas,
+            percentile(result.qty_deltas, 0.90), result.pnl_p90, result.pnl_ok, result.label)
 
 
 class ReadingRulesTests(unittest.TestCase):
@@ -279,6 +305,33 @@ class ReadingRulesTests(unittest.TestCase):
                                   result.count_abs_delta, result.distinct_entry_mismatches),
                                  counts)
                 self.assertEqual(distinct_entry_fill_keys(tv), keys)
+
+    def test_same_bar_lots_listed_alike_pair_equal_quantities(self):
+        self.assertEqual(lot_grade(grade_same_bar_lots((5, 2), (5, 2))), EQUAL_LOTS)
+
+    def test_same_bar_lots_listed_crosswise_pair_by_quantity(self):
+        crossed = lot_grade(grade_same_bar_lots((5, 2), (2, 5)))
+        self.assertEqual(crossed, EQUAL_LOTS)
+        self.assertEqual(crossed, lot_grade(grade_same_bar_lots((5, 2), (5, 2))))
+
+    def test_same_bar_lots_at_two_prices_pair_by_price_first(self):
+        def lot(price, qty):
+            return TradePair("long", 0, price, 900, price + 1, qty, qty)
+
+        tv = [lot(100, 5), lot(100.1, 2)]
+        engine = [lot(100.1, 5), lot(100, 2)]
+        self.assertEqual(align_by_time(tv, engine), [(tv[0], engine[1]), (tv[1], engine[0])])
+
+    def test_price_currency_label_is_not_read(self):
+        parsed, graded = {}, {}
+        for currency in ("NONE", "USD"):
+            root = probe({"tv_trades.csv": same_bar_tape((5, 2), tv=True, currency=currency)})
+            parsed[currency] = parse_trades(root / "tv_trades.csv", tz=timezone.utc)
+            graded[currency] = lot_grade(grade_same_bar_lots((5, 2), (2, 5), currency=currency))
+        self.assertEqual([(t.qty, t.entry_price, t.exit_price, t.pnl) for t in parsed["NONE"]],
+                         [(5.0, 100.0, 101.0, 5.0), (2.0, 100.0, 101.0, 2.0)])
+        self.assertEqual(parsed["NONE"], parsed["USD"])
+        self.assertEqual(graded["NONE"], graded["USD"])
 
     def test_historical_epoch_milliseconds_are_not_scaled_as_seconds(self):
         interval = 15 * 60
