@@ -81,7 +81,8 @@ static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
 // expectation corrected: 109840 -> 109936, because SymInfo's price tick table (#1189, 48 bytes) grows both the engine base and the adapter it holds.
 // expectation corrected: 109936 -> 110024, because the history-tick execution state of #1223 grows PineStrategyHost by 88 bytes, the adapter's 56 included.
 // expectation corrected: 110024 -> 110048, because the second auxiliary feed (#1339) adds a shared_ptr (16 bytes) and a flag (1 byte and 7 of padding) to PineStrategyHost; computed from the member layout, to be confirmed by the first compile.
-static_assert(sizeof(Host) == 110048, "PineStrategyHost size changed; measure and pin the final layout");
+// expectation corrected: 110048 -> 110160, because the parsed session calendar of #1391 (the scheduled last-slot check of islastbar_regular) adds 112 bytes to PineStrategyHost; it is declared after the adapter, so no pinned offset moves.
+static_assert(sizeof(Host) == 110160, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
@@ -168,7 +169,7 @@ int main() {
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
     pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90864);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110048);
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110160);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
