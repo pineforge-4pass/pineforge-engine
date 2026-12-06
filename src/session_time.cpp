@@ -2204,12 +2204,42 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
         return utc_day_open_ms(bar_ms);
     }
 
+    // The bar's trading day as a date stamp: 00:00 UTC of its date, never the
+    // instant that day opens. The trading day is the session day the day-list
+    // predicate gives the bar (local_time_in_session_days over session_day_list):
+    // a window's session day is the day it opens, but the day it ends for a
+    // window that ends at or before its start, past midnight, so
+    // "1500-0500,0845-1345" puts Monday's 15:00 bar and Tuesday's 03:00 bar on
+    // Tuesday. A bar no window holds keeps its own local date, as
+    // session_in_premarket and session_in_postmarket read it. A session day off
+    // the list names the next listed day: a session of several windows and no
+    // list trades Monday to Friday, so its Friday night session is Monday's.
+    // Exchange holidays are not modelled.
+    std::string windows;
+    std::unordered_set<int> days;
+    session_day_list(session, windows, days);
     std::tm local{};
     decompose_ms_local(bar_ms, tz, local);
-    const int64_t day = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
-    const int64_t minute = day * 1440 + session_start_min;
-    const int64_t open = wall_minute_ms(minute, tz);
-    return bar_ms >= open ? open : wall_minute_ms(minute - 1440, tz);
+    const int64_t today = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+    // A date's weekday as the day list numbers it, 1 = Sunday (1970-01-01 was a Thursday).
+    const auto weekday = [](int64_t d) { return static_cast<int>(((d + 4) % 7 + 7) % 7) + 1; };
+    const auto listed = [&](int64_t d) { return days.empty() || days.count(weekday(d)) != 0; };
+    // A window that holds the bar gives it a session day within a day of its
+    // date; a listed one wins over one off the list.
+    int64_t trading_day = today;
+    bool held = false;
+    for (int64_t candidate = today - 1; candidate <= today + 1; ++candidate) {
+        if (local_time_in_session_days(windows, local, {weekday(candidate)})
+            && (!held || listed(candidate))) {
+            trading_day = candidate;
+            held = true;
+            if (listed(candidate))
+                break;
+        }
+    }
+    for (int step = 0; step < 7 && !listed(trading_day); ++step)
+        ++trading_day;
+    return calendar_boundary_ms_from_seconds(trading_day * kSecPerDay);
 }
 
 } // namespace pineforge
