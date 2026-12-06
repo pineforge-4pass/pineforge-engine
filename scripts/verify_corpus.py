@@ -1158,19 +1158,22 @@ def entry_price_gate(tv_entry_price: Fraction | float) -> Fraction | float:
 
 def align_by_time(tv: list[TradePair], eng: list[TradePair]) -> list[tuple[TradePair, TradePair]]:
     """Pair entries at the same time and in the same direction, in TV order.
-    Among unused rows inside the price gate, take the nearest price, then list order.
+    Among unused rows inside the price gate, take the nearest price; among equal
+    price gaps, the equal quantity, then the nearest quantity, then list order.
     """
     matched: list[tuple[TradePair, TradePair]] = []
     used_eng: set[int] = set()
     j_start = 0
     for tv_t in tv:
         tv_quote = _decimal_entry_price(tv_t.entry_price)
+        # Quantities are compared as printed, like prices.
+        tv_qty = _decimal_entry_price(tv_t.qty)
         price_limit = entry_price_gate(tv_quote)
         # Advance the engine cursor to the first plausibly-matching candidate.
         while j_start < len(eng) and eng[j_start].entry_time < tv_t.entry_time:
             j_start += 1
         best_j = -1
-        best_price_gap = None
+        best_gaps = None
         for j in range(j_start, len(eng)):
             if j in used_eng:
                 continue
@@ -1182,8 +1185,9 @@ def align_by_time(tv: list[TradePair], eng: list[TradePair]) -> list[tuple[Trade
             price_gap = abs(_decimal_entry_price(e.entry_price) - tv_quote)
             if price_gap > price_limit:
                 continue
-            if best_price_gap is None or price_gap < best_price_gap:
-                best_price_gap = price_gap
+            gaps = (price_gap, abs(_decimal_entry_price(e.qty) - tv_qty))
+            if best_gaps is None or gaps < best_gaps:
+                best_gaps = gaps
                 best_j = j
         if best_j >= 0:
             matched.append((tv_t, eng[best_j]))
