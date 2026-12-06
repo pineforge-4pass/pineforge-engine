@@ -2179,7 +2179,10 @@ class RealTree(unittest.TestCase):
         # stop re-entry groups (U2026-U2028), the 19 fill-order groups (U2030-U2044,
         # U2046-U2049) and the fill-order change's site_key declaration (U2045).
         # U2029 stays: 1706 + 1 + 10 = 1717.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23
+        # expectation corrected: 1717 -> 1718, because the two-leg trading-day
+        # stamps declaration in include/pineforge/timeframe.hpp (U2065) is one new
+        # unreviewed group. It remains OPEN: 1717 + 1 = 1718.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
