@@ -7950,6 +7950,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_weekly_market_fill_point COMMAND test_history_tick_adapter weekly_market_fill_point)
     add_test(NAME test_history_tick_monthly_market_fill_point
         COMMAND test_history_tick_adapter monthly_market_fill_point)
+    add_test(NAME test_history_tick_intraday_market_fill_point
+        COMMAND test_history_tick_adapter intraday_market_fill_point)
 endif()
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
