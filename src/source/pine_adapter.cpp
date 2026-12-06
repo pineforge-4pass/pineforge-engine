@@ -3365,6 +3365,52 @@ void PineExecutionAdapter::end_history_evaluation() noexcept {
     pending_same_bar_close_qty_ = 0.0;
     source_batch_mutated_ = false;
 }
+
+// Issue #1361: on a chart walked on its own bars without the magnifier, a
+// market order a history-tick execution placed before the bar's close fills
+// at that execution's own point, as TradingView fills it (measured with owned
+// scripts, 2026-12-07, 1-minute). The birth gate holds an order born at this
+// point to the bar's next point, so it is executed here, once the execution
+// has returned, at this point's cursor; resolve_source_terms prices it at the
+// execution's quote (#1354, #1356). An exit waiting for such a fill is
+// released one point earlier than before. Unchanged, not measured:
+// calc_on_order_fills, process_orders_on_close, the magnifier, a chart other
+// than its input's timeframe, and an order from the close execution, which
+// fills at the next bar's open. The two switches are read as declared: under
+// calc_on_every_history_tick, set_configuration clears both in config_.
+void PineExecutionAdapter::execute_history_point_markets(const NativeDecisionContext& context) {
+    if (!config_.calc_on_every_history_tick || history_declared_coof_
+        || history_declared_pooc_ || history_evaluation_ == 0)
+        return;
+    const auto phase = context.coordinate.path_phase;
+    if (phase != NativePathPhase::Open && phase != NativePathPhase::High
+        && phase != NativePathPhase::Low)
+        return;
+    const auto host_state = detail::run_state(require_host());
+    if (!host_state.spec || !host_state.spec->intrabar.is_none()) return;
+    const auto chart = native_calendar::parse_timeframe(host_state.spec->script_tf);
+    const auto input = native_calendar::parse_timeframe(host_state.spec->input_tf);
+    if (!chart || !input || input->unit() != chart->unit() || input->count() != chart->count())
+        return;
+    std::vector<native_order::RequestHandle> markets;
+    for (const auto& handle : live_handles_) {
+        const auto found = placement_.find(handle.incarnation);
+        if (found == placement_.end()) continue;
+        const auto& row = found->second;
+        if ((row.family == PineOrderFamily::Entry || row.family == PineOrderFamily::Order
+             || row.family == PineOrderFamily::Close || row.family == PineOrderFamily::CloseAll)
+            && !row.immediately && current_evaluation(row)
+            && row.placement_script_open_ms == last_broker_open_ms_) {
+            markets.push_back(handle);
+        }
+    }
+    // Only a market order accepted in this execution, with nothing to wait
+    // for, is executed (validate_current_execution); a stop, a limit or a
+    // waiting order is refused unchanged and keeps its place in the book.
+    for (const auto& handle : markets)
+        (void)require_host().execute_current({handle, NativeCurrentPriceRule::NearestTick});
+}
+
 void PineExecutionAdapter::set_begin_mode(bool is_stream, bool bar_magnifier) noexcept {
     stream_mode_ = is_stream;
     bar_magnifier_ = bar_magnifier;
