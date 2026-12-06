@@ -44,7 +44,7 @@ endif()
 ALLOWED_TEST_PROPERTIES = frozenset({
     # TIMEOUT is parsed here for ownership diagnostics, then rejected by the
     # cross-file no-time-limit rule after all lane syntax has been checked.
-    "LABELS", "SKIP_RETURN_CODE", "TIMEOUT", "RUN_SERIAL", "DEPENDS",
+    "LABELS", "SKIP_RETURN_CODE", "TIMEOUT", "RUN_SERIAL", "DEPENDS", "COST",
 })
 REFUSED_TEST_PROPERTIES = frozenset({
     "ENVIRONMENT", "WORKING_DIRECTORY", "ENVIRONMENT_MODIFICATION",

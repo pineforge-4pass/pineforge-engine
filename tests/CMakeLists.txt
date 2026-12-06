@@ -2366,19 +2366,24 @@ add_test(NAME test_selected_window_plan_python
 # environment must provide it, and a missing pytest fails these rows.
 add_test(NAME test_run_json_selected_window
     COMMAND ${Python3_EXECUTABLE} -B -m pytest -p no:cacheprovider ${PROJECT_SOURCE_DIR}/tests/test_run_json_selected_window.py
+        --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_selected_window
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 add_test(NAME test_run_json_nonfinite_report
     COMMAND ${Python3_EXECUTABLE} -B -m pytest -p no:cacheprovider ${PROJECT_SOURCE_DIR}/tests/test_run_json_nonfinite_report.py
+        --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_nonfinite_report
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 add_test(NAME test_run_json_post_execution
     COMMAND ${Python3_EXECUTABLE} -B -m pytest -p no:cacheprovider ${PROJECT_SOURCE_DIR}/tests/test_run_json_post_execution.py
+        --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_post_execution
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 add_test(NAME test_series_origin_run_json
     COMMAND ${Python3_EXECUTABLE} -B -m pytest -p no:cacheprovider ${PROJECT_SOURCE_DIR}/tests/test_series_origin_run_json.py
+        --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_series_origin_run_json
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 
 add_test(NAME test_compile_inventory_pipeline
     COMMAND ${Python3_EXECUTABLE} -B -m pytest -p no:cacheprovider ${PROJECT_SOURCE_DIR}/tests/test_compile_inventory_pipeline.py ${PROJECT_SOURCE_DIR}/tests/test_entrypoint_build_only.py
+        --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_compile_inventory_pipeline
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 
 # Opt-in supervised report channel and compile-step limits: real-process rows (Linux only,
@@ -2388,6 +2393,7 @@ add_test(NAME test_compile_inventory_pipeline
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME test_report_channel_contract COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
             ${PROJECT_SOURCE_DIR}/tests/report_channel/test_contract.py
+            --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_report_channel_contract
             -k "not assertions_reject_removed_pipe_deadline"
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     # The mutation control has its own row and RUNS every time. Its mutant removes the supervisor's
@@ -2398,11 +2404,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "PINEFORGE_REPORT_TEST_MUTATION_CONTROL_AFTER_STALL_ITERATIONS=80"
             ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
             ${PROJECT_SOURCE_DIR}/tests/report_channel/test_contract.py
+            --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_report_channel_mutation_control
             -k "assertions_reject_removed_pipe_deadline"
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test_report_channel_mutation_control PROPERTIES LABELS "report-channel")
     add_test(NAME test_report_channel_deadlines COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
             ${PROJECT_SOURCE_DIR}/tests/report_channel_deadlines/test_deadlines.py
+            --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_report_channel_deadlines
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test_report_channel_contract PROPERTIES LABELS "report-channel")
     set_tests_properties(test_report_channel_deadlines PROPERTIES LABELS "report-channel" RUN_SERIAL TRUE)
@@ -2411,6 +2419,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "PINEFORGE_ENTRYPOINT_TEST_ARCHIVE=$<TARGET_FILE:pineforge>"
                 ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
                 ${PROJECT_SOURCE_DIR}/tests/entrypoint_limits/test_compile_limits.py
+                --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_entrypoint_compile_limits
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
         set_tests_properties(test_entrypoint_compile_limits PROPERTIES LABELS "report-channel")
     endif()
@@ -3240,7 +3249,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
         PREFIX "" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/run_json_stdout")
     add_test(NAME test_run_json_stdout_contract
         COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
-            ${PROJECT_SOURCE_DIR}/tests/test_run_json_stdout.py)
+            ${PROJECT_SOURCE_DIR}/tests/test_run_json_stdout.py
+            --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_stdout_contract)
     set_property(TEST test_run_json_stdout_contract APPEND PROPERTY ENVIRONMENT
         "PINEFORGE_STDOUT_STRATEGY_SO=$<TARGET_FILE:run_json_stdout_strategy>")
 endif()
@@ -7782,12 +7792,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME test_jailed_temp_files_witness
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/run_pytest_no_skips.py
             --artifacts ${CMAKE_CURRENT_BINARY_DIR}/pytest-no-skips/test_jailed_temp_files_witness
-            -- -q -p no:cacheprovider
+            -- --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_jailed_temp_files_witness
+            -q -p no:cacheprovider
             ${PROJECT_SOURCE_DIR}/tests/test_jailed_temp_files_witness.py)
     add_test(NAME test_parity_jailed_adapter
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/run_pytest_no_skips.py
             --artifacts ${CMAKE_CURRENT_BINARY_DIR}/pytest-no-skips/test_parity_jailed_adapter
-            -- -q -p no:cacheprovider
+            -- --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_parity_jailed_adapter
+            -q -p no:cacheprovider
             ${PROJECT_SOURCE_DIR}/tests/test_parity_jailed_adapter.py)
 endif()
 
@@ -7947,6 +7959,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_same_execution_site COMMAND test_history_tick_adapter same_execution_site)
 endif()
 
+# pytest makes only the last part of a --basetemp path.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp")
+
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
 file(GLOB LANE_CMAKE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")
 list(SORT LANE_CMAKE)
@@ -8086,7 +8101,8 @@ endif()
 add_test(NAME test_run_json_sink_l9a
     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/run_pytest_no_skips.py
         --artifacts ${CMAKE_CURRENT_BINARY_DIR}/pytest-no-skips/test_run_json_sink_l9a
-        -- -q -p no:cacheprovider
+        -- --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_sink_l9a
+        -q -p no:cacheprovider
         ${PROJECT_SOURCE_DIR}/tests/test_run_json_sink.py -k "not native and not corpus")
 # --- lane run-json-sink-full-output end ---
 
@@ -8161,6 +8177,7 @@ if(TARGET report_sink_l6b1_strategy AND TARGET outputs_fixture_strategy
     add_test(NAME test_run_json_sink_summary_l9b_native
         COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
             ${PROJECT_SOURCE_DIR}/tests/test_run_json_sink_summary.py
+            --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_sink_summary_l9b_native
             -k "native and not corpus")
     set_property(TEST test_run_json_sink_summary_l9b_native APPEND PROPERTY ENVIRONMENT
         "PINEFORGE_L9B_STRATEGY_SO=$<TARGET_FILE:report_sink_l6b1_strategy>"
@@ -8179,13 +8196,15 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS
     add_test(NAME test_run_json_selected_sink_native_l9s
         COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
             ${PROJECT_SOURCE_DIR}/tests/test_run_json_selected_sink.py
+            --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_selected_sink_native_l9s
             -k "native and not corpus")
     set_property(TEST test_run_json_selected_sink_native_l9s APPEND PROPERTY ENVIRONMENT
         "PINEFORGE_L9S_STRATEGY_SO=$<TARGET_FILE:report_sink_l6b1_strategy>"
         "PINEFORGE_L9S_PLANNER_SO=$<TARGET_FILE:pineforge_window_plan>")
     add_test(NAME test_run_json_selected_sink_memory_l9s
         COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
-            ${PROJECT_SOURCE_DIR}/tests/test_run_json_selected_sink_memory.py)
+            ${PROJECT_SOURCE_DIR}/tests/test_run_json_selected_sink_memory.py
+            --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_selected_sink_memory_l9s)
     set_property(TEST test_run_json_selected_sink_memory_l9s APPEND PROPERTY ENVIRONMENT
         "PINEFORGE_L9S_STRATEGY_SO=$<TARGET_FILE:report_sink_l6b1_strategy>"
         "PINEFORGE_L9S_PLANNER_SO=$<TARGET_FILE:pineforge_window_plan>")
@@ -8609,6 +8628,7 @@ if(UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
             "PINEFORGE_OUTPUT_SERIES_SO=$<TARGET_FILE:outputs_series_fixture_strategy>"
             ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
             ${PROJECT_SOURCE_DIR}/docker/run_json_window_budget_test.py
+            --basetemp ${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp/test_run_json_output_series_parameter
             -k "declared_series_determine_real_run_window_bound or operator_limit_fails_typed_through_real_cli or cli_option_accepts_the_edge_and_default_remains_unlimited")
 endif()
 # --- lane outputs-series-limit end ---
