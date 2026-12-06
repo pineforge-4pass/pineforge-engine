@@ -361,9 +361,68 @@ void test_split_feed_publishes_before_the_chart_body() {
 }
 #endif
 
+class CalendarCloseReads : public pineforge::source::PineStrategyHost {
+public:
+    double visible = na<double>();
+    std::vector<double> reads;
+    CalendarCloseReads(const char* tf, const std::string& chart) {
+        register_security_eval(0, tf, chart, false, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool complete) override {
+        if (complete) visible = bar.close;
+    }
+    void on_source_bar(const Bar&) override { reads.push_back(visible); }
+};
+
+bool calendar_slot_delivery(const char* session, int minutes, int leg_open,
+                            int calendar_close, int last_print, const char* tf,
+                            bool on_last, bool with_reopen = true) {
+    const auto day = utc_ms(2025, 4, 7, 0);
+    const auto night = utc_ms(2025, 4, 6, 15);
+    const auto reopen = utc_ms(2025, 4, 7, 15);
+    const std::string chart = std::to_string(minutes);
+    CalendarCloseReads h(tf, chart);
+    h.set_syminfo_timezone("UTC");
+    h.set_syminfo_session(session);
+    h.set_syminfo_type("futures");
+    if (!h.set_symbol_calendar({{night, day + calendar_close * kMinute},
+                                {reopen, utc_ms(2025, 4, 8, 13, 46)}})) return false;
+    std::vector<Bar> bars{bar_at(night, 20), bar_at(night + minutes * kMinute, 23)};
+    for (int m = leg_open; m <= last_print; m += minutes)
+        bars.push_back(bar_at(day + m * kMinute, 1000 + m));
+    const auto last = bars.size() - 1;
+    const double final_close = bars[last].close;
+    if (with_reopen) bars.push_back(bar_at(reopen, 3000));
+    h.run(bars.data(), static_cast<int>(bars.size()), chart, chart);
+    if (!h.last_error().empty() || h.reads.size() != bars.size()) {
+        std::printf("NOT COMPARED: %zu chart reads, expected %zu; %s\n",
+                    h.reads.size(), bars.size(), h.last_error().c_str());
+        return false;
+    }
+    const double prior = h.reads[last - 1];
+    const bool held = is_na(prior) ? is_na(h.reads[last]) : h.reads[last] == prior;
+    return prior != final_close && (on_last ? h.reads[last] == final_close : held)
+        && (!with_reopen || h.reads[last + 1] == final_close);
+}
+
+void test_calendar_last_chart_slot() {
+    const char* windows = "1500-0500,0845-1346:23456";
+    // measured on TradingView with owned scripts (2026-12-03)
+    CHECK(calendar_slot_delivery(windows, 15, 525, 826, 795, "D", false));
+    // A different chart step and a different closing window.
+    CHECK(calendar_slot_delivery("1500-0500,0907-1414:23456", 20, 547, 854, 807, "D", false));
+    // engine behaviour kept
+    CHECK(calendar_slot_delivery(windows, 15, 525, 826, 810, "D", true));
+    // engine behaviour kept
+    CHECK(calendar_slot_delivery(windows, 15, 525, 826, 810, "60", true));
+    // The calendar shortens this day; the noon bar ends the last full slot.
+    CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", true, false));
+}
+
 }  // namespace
 
 int main() {
+    test_calendar_last_chart_slot();
     test_chart_close_completes_thin_hour();
     test_early_close_completes_on_exchange_only();
     test_early_close_completes_singleton_bucket();

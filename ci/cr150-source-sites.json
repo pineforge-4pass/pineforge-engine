@@ -14122,6 +14122,17 @@
    "ordinal": 1
   },
   {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "two_leg_trading_day_stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #3"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
    "file": "include/pineforge/trade_ledger.hpp",
    "symbol": "<temp:const_iterator>",
    "scope": [
@@ -15789,6 +15800,17 @@
    ],
    "cls": "grow",
    "spelling": "stamps . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_aux_security.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "void BacktestEngine :: prepare_chart_day_partition ( const Bar * input_bars , int n_input ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < int64_t >",
    "ordinal": 1
   },
   {
@@ -52577,6 +52599,40 @@
    ],
    "cls": "grow",
    "spelling": "heap_close . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: vector < int64_t > internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: vector < int64_t > internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "stamps . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: vector < int64_t > internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "stamps . push_back ( . . . )",
    "ordinal": 1
   },
   {

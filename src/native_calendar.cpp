@@ -904,11 +904,11 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
         ? fixed_grid_window(cal, day, ms) : EpochSpan{};
     const bool from_window = grid_window.end_ms > grid_window.start_ms;
     const int64_t grid = from_window ? grid_window.start_ms : stamp - leads.grid_ms;
-    const int64_t grid_at = from_window ? std::min(ms, grid_window.end_ms - 1) : ms;
-    const int64_t idx = floor_div(grid_at - grid, bucket);
+    const int64_t last_open = session_grid_policy::last_cell_open(grid, grid_window.end_ms, bucket);
+    const int64_t idx = floor_div((from_window ? std::min(ms, last_open) : ms) - grid, bucket);
     int64_t offset = 0, open = 0, raw_end = 0;
     if (!mul_ok(idx, bucket, offset) || !add_ok(grid, offset, open)) return std::nullopt;
-    if (from_window && bucket >= grid_window.end_ms - open) raw_end = grid_window.end_ms;
+    if (from_window && open == last_open) raw_end = grid_window.end_ms;
     else if (!add_ok(open, bucket, raw_end)) return std::nullopt;
     const bool led = (leads.stamp_ms != 0 || leads.grid_ms != 0) && stamp <= ms && ms < next_stamp;
     const int64_t cell_open = led ? std::max(open, stamp) : open;

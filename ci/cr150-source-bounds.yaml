@@ -394,7 +394,11 @@ ceilings:
   # fill-order change), the 19 fill-order groups (U2030-U2044, U2046-U2049) and
   # the site_key declaration of the fill-order change (U2045). U2029 stays:
   # 1527 + 0 + 10 = 1537. pending-flat-memory stays 180.
-  unreviewed: 1537
+  # expectation corrected: 1537 -> 1538, because the chart-dated trading days of
+  # #1284 add one group: the declaration of internal::two_leg_trading_day_stamps
+  # in include/pineforge/timeframe.hpp (U2065), which returns the stamps by
+  # value. It remains OPEN. pending-flat-memory stays 180.
+  unreviewed: 1538
   pending-flat-memory: 180
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
@@ -933,6 +937,7 @@ entries:
   - {id: "U0479", file: "include/pineforge/timeframe.hpp", symbol: "session", ops: ["assign", "decl"], container: "std::string", owner: "calendar-time", phase: "unclassified", state: "unreviewed", line: 285}
   - {id: "U0480", file: "include/pineforge/timeframe.hpp", symbol: "stamps", ops: ["decl"], container: "std::vector<int64_t>", owner: "calendar-time", phase: "unclassified", state: "unreviewed", line: 286}
   - {id: "U0482", file: "include/pineforge/timeframe.hpp", symbol: "trade_instants", ops: ["decl"], container: "std::vector<int64_t>", owner: "calendar-time", phase: "unclassified", state: "unreviewed", line: 526}
+  - {id: "U2065", file: "include/pineforge/timeframe.hpp", symbol: "two_leg_trading_day_stamps", ops: ["decl"], container: "std::vector<int64_t>", owner: "calendar-time", phase: "unclassified", state: "unreviewed", line: 736}
   - {id: "U0483", file: "include/pineforge/timeframe.hpp", symbol: "tz", ops: ["decl"], container: "std::string", owner: "calendar-time", phase: "unclassified", state: "unreviewed", line: 284}
   - {id: "U0487", file: "src/broker_state_hash_internal.hpp", symbol: "keys", ops: ["decl", "grow"], container: "std::vector<uint64_t>", owner: "native-kernel", phase: "unclassified", state: "unreviewed", line: 32}
   - {id: "U0488", file: "src/broker_state_hash_internal.hpp", symbol: "v", ops: ["decl"], container: "std::vector<std::pair<std::string, double>>", owner: "native-kernel", phase: "unclassified", state: "unreviewed", line: 22}
@@ -1623,7 +1628,7 @@ entries:
   - {id: "U1179", file: "src/timeframe.cpp", symbol: "native_stamps_", ops: ["assign"], container: "unresolved by the index: native_stamps_ = ...", owner: "calendar-time", phase: "unclassified", state: "unreviewed", note: "The partition takes the supplied stamps after computing the last stamp's exclusive bound.", line: 2068}
   - {id: "U1506", file: "src/timeframe.cpp", symbol: "opens", ops: ["decl"], container: "std::vector<int>", owner: "calendar-time", phase: "unclassified", state: "unreviewed", note: "Census review 10-26 (c171d), class: scratch of one call. Local in SessionDaySchedule::parse_many (more than 8 windows only): 2 x the windows of ONE session string, an input value; freed on return; nothing is retained across bars. Bound not argued, so OPEN.", line: 2245}
   - {id: "U1180", file: "src/timeframe.cpp", symbol: "s", ops: ["decl"], container: "std::string", owner: "calendar-time", phase: "unclassified", state: "unreviewed", line: 566}
-  - {id: "U1181", file: "src/timeframe.cpp", symbol: "stamps", ops: ["assign", "decl"], container: "std::vector<int64_t>", owner: "calendar-time", phase: "unclassified", state: "unreviewed", note: "Partition setup still copies every supplied native daily stamp into p.stamps; only the overload signature changed. Resident owning storage remains O(input daily stamps), independent of the three projection cache budgets. Other declaration sites are retained.", line: 886}
+  - {id: "U1181", file: "src/timeframe.cpp", symbol: "stamps", ops: ["assign", "decl", "grow"], container: "std::vector<int64_t>", owner: "calendar-time", phase: "unclassified", state: "unreviewed", note: "Partition setup still copies every supplied native daily stamp into p.stamps; only the overload signature changed. Resident owning storage remains O(input daily stamps), independent of the three projection cache budgets. Other declaration sites are retained.", line: 886}
   - {id: "U1507", file: "src/timeframe.cpp", symbol: "starts", ops: ["decl"], container: "std::vector<int>", owner: "calendar-time", phase: "unclassified", state: "unreviewed", note: "Census review 10-26 (c171d), class: scratch of one call. Local in SessionDaySchedule::parse_many (more than 8 windows only): sized by the number of windows in ONE session string, an input value; freed on return; nothing is retained across bars. Bound not argued, so OPEN.", line: 2210}
   - {id: "U1183", file: "src/timeframe.cpp", symbol: "trade_instants", ops: ["decl"], container: "std::vector<int64_t>", owner: "calendar-time", phase: "unclassified", state: "unreviewed", line: 2024}
   - {id: "U1184", file: "src/timeframe.cpp", symbol: "tz", ops: ["assign", "decl"], container: "std::string", owner: "calendar-time", phase: "unclassified", state: "unreviewed", note: "Each of the eight thread-local wall-minute cache slots owns one timezone string (the Slot member tz of session_wall_minute_ms); a miss copies the input spelling, and the slot count does not bound its bytes. Partition setup also copies the caller timezone into one p.tz string in the explicit-cache overload (`p.tz` src/timeframe.cpp:884). Payload length follows the input string, with no proved byte cap. OPEN.", line: 215}
