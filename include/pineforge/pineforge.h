@@ -1962,8 +1962,8 @@ PF_API const char* strategy_get_last_error_args(pf_strategy_t s);
 
 /** The warnings of the run whose result @p s currently holds, as ONE canonical
  *  JSON array: UTF-8, keys sorted, no whitespace; each element is an object
- *  with exactly the keys "args" (an object) and "code" (a string matching
- *  `^[a-z][a-z0-9_]{2,47}$`), in the order of the site identity, then the code.
+ *  with exactly the keys "args" (an object) and "code" (a lower snake_case name
+ *  or the catalog code `PF-W1554`), in the order of the site identity, then the code.
  *  `"[]"` when that run recorded no warning, before any run, and after a later
  *  attempt that was refused before it began; a live stream's warnings stay
  *  readable while the stream is live. NULL only when @p s is NULL. A warning

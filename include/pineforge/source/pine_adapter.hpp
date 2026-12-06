@@ -2138,6 +2138,8 @@ private:
     friend class PendingIntentView;
     friend class PineStrategyHost;
     friend class PineScheduler;
+    static bool history_tick_falls_back(const PineStrategyConfig&, const StagedConfiguration&,
+                                        const NativeBeginArgs&, const PineStrategyHost*) noexcept;
     friend void ::pineforge::detail::bind_id_pair_scratch_tables(
         PineExecutionAdapter&, const std::shared_ptr<::pineforge::detail::ScratchSlab>&);
     friend void ::pineforge::detail::bind_tree_scratch_tables(

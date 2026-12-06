@@ -184,6 +184,10 @@ site whose requested timeframe is indivisible by its evaluator feed under
 `native_calendar::compatibility`, with `input_tf`, `requested_tf` and integer
 `sec_id` arguments. Compatible pairings, lower-timeframe-array sites and sites
 with no loaded bars remain silent.
+`PF-W1554` has no arguments: when overrides, a realtime or suppressed tail, a
+selected window, warmup, or timestamped account FX disables
+`calc_on_every_history_tick` for a historical run, the engine uses the ordinary
+once-per-bar schedule, including its tail handling, close processing and fill recalculations.
 `currency_conversion_rate_unavailable` names a `request.currency_rate` call
 that was told to ignore an invalid currency and returned `na` because the host
 supplied no rate for it. Its arguments are those of the run failure of the
