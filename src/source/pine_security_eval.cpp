@@ -767,22 +767,22 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         }
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // R19 OTC daily pins: a historical intraday chart beginning mid-session has no partial first D
-    // bar in request.security, even with only the chart feed: XAUUSD from Apr1 00:00Z reads D
-    // time/close as na that day and ATR14[1] first numeric Apr23. An OTC W/M needs trading-history
-    // evidence to retain a holiday-open period; native/aux feeds keep their existing rules.
-    // Measured on TradingView with owned scripts (2026-12-04, 12-05) on a future, a stock and a
-    // crypto pair: no D/W/M or coarser bucket open at the first chart bar is in the series. Not
-    // measured, so not cut as before: one session window across midnight (1700-1700, 1700-1600).
+    // A single-feed intraday chart's series holds no bucket open at its first bar: an OTC D (R19,
+    // XAUUSD from Apr1 00:00Z); measured on TradingView with owned scripts (2026-12-04, 12-05): a
+    // W/M (a future, a stock, a crypto pair), or a D or coarser one on a two-leg session; no other.
     const std::string &tz = syminfo_.timezone, &sess = syminfo_.session;
     const bool otc = syminfo_.type == "forex" || syminfo_.type == "cfd";
     const bool overnight = sess.size() > 8 && sess[4] == '-' && sess.find(',') == sess.npos
         && sess.compare(5, 4, sess, 0, 4) <= 0 && sess.compare(5, 4, "0000") != 0;
+    const bool two_leg = sess.size() > 18 && sess[9] == ',' && (sess.size() < 20 || sess[19] == ':')
+        && (sess.compare(5, 4, sess, 0, 4) <= 0 || sess.compare(15, 4, sess, 10, 4) <= 0);
+    const auto requested = calendar_period_for(state.tf);
     if (!aux_security_feed_enabled() && native_security_feeds_.empty() && script_tf_seconds_ > 0
         && security_first_chart_bar_ms_ > 0 && (otc || (state.feed_count == 0 && !overnight))
         && script_tf_seconds_ < 86400 && !pine.lower_tf_requested && !pine.lower_tf_array_requested
-        && (otc ? state.tf == "D" || state.tf == "1D" : calendar_period_for(state.tf)
-            != CalendarPeriod::NONE || safe_tf_to_clock_seconds(state.tf) > script_tf_seconds_)) {
+        && (otc ? state.tf == "D" || state.tf == "1D" : requested == CalendarPeriod::WEEK
+            || requested == CalendarPeriod::MONTH || (two_leg && (requested != CalendarPeriod::NONE
+            || safe_tf_to_clock_seconds(state.tf) > script_tf_seconds_)))) {
         // A metal's D bar is stamped 17:00 ET, an hour before it trades: the covered open.
         const int64_t open = otc ? session_period_open_ms(input_ts, tz, sess, CalendarPeriod::DAY)
             : state.aggregator.bucket_open_ms(input_ts);
@@ -804,7 +804,7 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     // nominal open precedes the first chart bar is dropped iff the feed
     // traded between that open and the first chart bar. A finer-than-chart
     // evaluator is never cut (its slice begins at the first chart bar), and a
-    // single-feed run is cut above (an OTC W/M or one overnight window: no cut).
+    // single-feed run is cut above (only the measured shapes named there).
     if (security_first_chart_bar_ms_ <= 0 || !aux_security_feed_enabled()
         || pine.lower_tf_requested || pine.lower_tf_array_requested
         || script_tf_seconds_ <= 0) {
