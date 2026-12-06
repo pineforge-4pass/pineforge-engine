@@ -2123,6 +2123,7 @@ constexpr Trade kGroups_trades[] = {
 //   5125697900456140010ull -> 15811550898784070071ull
 //   14649272716500212315ull -> 7518066987285278690ull
 //   8217882536285449369ull -> 16300073900614754075ull
+// expectation corrected (kGroupsMag_rows, kGroupsMag_final, kGroupsMag_trades): engine commit 874624f6 (PR #1355, issue #1262) books a resting entry at its level when a later bar-magnifier sample crosses it inside the bar, as TradingView does on that leg (tests/test_intraday_loss_synth_fill_point.cpp rows pb and pbx). Entry A's buy limit, placed on bar 25 and crossed inside bar 30 by a later sample, now fills at its level as with the magnifier off: the two trades it closes there (the sixth and seventh) exit at that level, rows 30 to 39 and the final hash move from that bar on, and the receipt cursors (at_bar, folded) and the other seven trades did not move; the new values are this row's observed values from its failure print, the same observe() the harvest switch prints.
 constexpr std::uint64_t kGroupsMag_rows[] = {
     13854895877588515602ull, 14831837351548701806ull, 12053487640535027823ull, 1555744490471571184ull,
     7170377173560261164ull, 7144230143223102560ull, 14964246674430773207ull, 13598895668353893383ull,
@@ -2131,9 +2132,9 @@ constexpr std::uint64_t kGroupsMag_rows[] = {
     4481544076799646955ull, 15446310770425521709ull, 11866314043628767996ull, 15862773271066987992ull,
     12929877587869719944ull, 5365911618273747611ull, 14345104831663074014ull, 2479266635078949598ull,
     17097981582010106394ull, 1978228146556782740ull, 3973959747092572418ull, 11263495943975400552ull,
-    10920933977926438316ull, 14376003076130705734ull, 10204288134430730155ull, 11765104681816695245ull,
-    9605286563064655210ull, 8719387650545884066ull, 7926033367275131283ull, 4944811319999135097ull,
-    11983229609260328239ull, 8186225312426093376ull, 14703611351311077209ull, 5197875674269287588ull,
+    10920933977926438316ull, 14376003076130705734ull, 11148963984603579016ull, 4875050849815105925ull,
+    1478639959400601938ull, 1365747173709303706ull, 8759900941049946523ull, 6076221355604017617ull,
+    7334804063169529887ull, 783477269237489180ull, 7446560652443130525ull, 17357801721442002848ull,
 };
 constexpr std::uint64_t kGroupsMag_at_bar[] = {
     4ull, 0ull, 9ull, 0ull,
@@ -2206,15 +2207,15 @@ constexpr std::uint64_t kGroupsMag_folded[] = {
 // expectation corrected (INT26 v19 hash re-pin): kGroupsMag_final 16431710829567235323ull -> 7247005295497143736ull [H-THIN], because the integrated tree's picks move v19 hash values inside the unreleased epoch: R5 lane H-THIN's hash step (the Pine host's excursion model leaves the source-layer fold, E19; a FIFO exit reserves its own entry's quantity, P10), R5 lane PAR-ORDERS-2's new transient coof_fill_forced_ fold and R5 lane PAR-MARGIN-2's post-fill margin waypoint and R5 lane PAR-CASHFEE's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since PAR-ORDERS' re-pin (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the receipt bars, folded counts and trades did not move.
 // expectation corrected (global exit children): kGroupsMag_final 8643042297986607011ull -> 8217882536285449369ull, because the source adapter's state now folds TradingView's entry-id table once it holds two entry ids or its peak passes 13 keys (TradingView's global exit children, pineforge-source-adapter/v4); the trades did not move; harvested with PINEFORGE_P4_HARVEST against main 700c5d24 (every old pin reproduced) and this tree
 // expectation corrected (WIN-CX exit-scratch re-pin): kGroupsMag_final 8217882536285449369ull -> 16300073900614754075ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
-constexpr std::uint64_t kGroupsMag_final = 5197875674269287588ull;
+constexpr std::uint64_t kGroupsMag_final = 17357801721442002848ull;
 constexpr Trade kGroupsMag_trades[] = {
     {1736121840000LL, 1736122020000LL, 102.25, 100.75, 1, 0},
     {1736122020000LL, 1736122500000LL, 100.25, 100.5, 2, 0},
     {1736122500000LL, 1736122800000LL, 100, 102.5, 1, 0},
     {1736122500000LL, 1736122980000LL, 100, 101, 1, 0},
     {1736122680000LL, 1736122980000LL, 101, 101, 2, 0},
-    {1736123280000LL, 1736123400000LL, 102.25, 100.5, 1, 0},
-    {1736123280000LL, 1736123400000LL, 102.75, 100.5, 1, 0},
+    {1736123280000LL, 1736123400000LL, 102.25, 100.75, 1, 0},
+    {1736123280000LL, 1736123400000LL, 102.75, 100.75, 1, 0},
     {1736123280000LL, 1736123460000LL, 102.75, 100.75, 1, 0},
     {1736123940000LL, 1736123940000LL, 100.5, 100.75, 2, 1},
 };
@@ -3207,6 +3208,32 @@ std::vector<Expected> expected() {
     };
 }
 
+// On a failure the log shows each observed value beside its pin: every list
+// entry that differs (index, observed, pinned), the final hash, and both
+// trade lists in full when they differ.
+void print_list(const char* field, const std::vector<std::uint64_t>& got,
+                const std::vector<std::uint64_t>& want) {
+    std::fprintf(stderr, "  %s: observed %zu values, pinned %zu\n", field, got.size(),
+                 want.size());
+    for (std::size_t i = 0; i < got.size() || i < want.size(); ++i) {
+        if (i < got.size() && i < want.size() && got[i] == want[i]) continue;
+        std::fprintf(stderr, "    %s[%zu] observed %lluull%s, pinned %lluull%s\n", field, i,
+                     i < got.size() ? static_cast<unsigned long long>(got[i]) : 0ull,
+                     i < got.size() ? "" : " (none)",
+                     i < want.size() ? static_cast<unsigned long long>(want[i]) : 0ull,
+                     i < want.size() ? "" : " (none)");
+    }
+}
+
+void print_trades(const char* label, const std::vector<Trade>& values) {
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const Trade& t = values[i];
+        std::fprintf(stderr, "    %s[%zu] {%lldLL, %lldLL, %.17g, %.17g, %.17g, %d}\n", label, i,
+                     static_cast<long long>(t.entry_time), static_cast<long long>(t.exit_time),
+                     t.entry_price, t.exit_price, t.qty, t.open_at_end);
+    }
+}
+
 void check_pinned(const Expected& want) {
     const Observed got = observe(want.scenario, want.magnifier);
     const auto before = failures;
@@ -3218,6 +3245,18 @@ void check_pinned(const Expected& want) {
     if (failures != before) {
         std::fprintf(stderr, "  scenario %s, magnifier %s\n", name_of(want.scenario),
                      want.magnifier ? "on" : "off");
+        print_list("rows", got.rows, want.rows);
+        print_list("at_bar", got.at_bar, want.at_bar);
+        print_list("folded", got.folded, want.folded);
+        std::fprintf(stderr, "  final_hash: observed %lluull, pinned %lluull\n",
+                     static_cast<unsigned long long>(got.final_hash),
+                     static_cast<unsigned long long>(want.final_hash));
+        std::fprintf(stderr, "  trades: observed %zu, pinned %zu%s\n", got.trades.size(),
+                     want.trades.size(), got.trades == want.trades ? ", equal" : "");
+        if (!(got.trades == want.trades)) {
+            print_trades("observed", got.trades);
+            print_trades("pinned", want.trades);
+        }
     }
 }
 
