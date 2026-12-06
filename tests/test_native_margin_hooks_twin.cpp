@@ -174,7 +174,7 @@ struct TvNativeHost final : Host {
     void on_native_margin_call(const no::MarginCallEvent& event) override {
         margin_calls.push_back(event);
     }
-    // MG-B: pine_adapter.cpp:11379-11387. The requirement is money, and this
+    // MG-B: pine_adapter.cpp:11671-11679. The requirement is money, and this
     // broker keeps money to ten significant digits whenever a lot is worth
     // less than one unit of account.
     std::optional<NativeMarginDecision> resolve_margin_requirement(
@@ -187,7 +187,7 @@ struct TvNativeHost final : Host {
         decision.equity = view.equity;
         return decision;
     }
-    // MG-F / MG-G: pine_adapter.cpp:11393-11421, on the kernel's own facts.
+    // MG-F / MG-G: pine_adapter.cpp:11685-11713, on the kernel's own facts.
     std::optional<double> resolve_margin_call_units(
             const NativeMarginCallView& view) const override {
         const double unit_margin = view.mark * fraction();
@@ -215,7 +215,7 @@ struct TvNativeHost final : Host {
         units = std::min(book, units);
         return units > 1e-10 && std::isfinite(units) ? units : 0.0;
     }
-    // MG-H: pine_adapter.cpp:11476-11485. The slice fires at the waypoint the
+    // MG-H: pine_adapter.cpp:11768-11777. The slice fires at the waypoint the
     // kernel rested it on; the booked price is that fire price on the tick
     // ladder plus the EXIT side's own market slippage.
     no::ExecutionTerms resolve_execution_terms(
