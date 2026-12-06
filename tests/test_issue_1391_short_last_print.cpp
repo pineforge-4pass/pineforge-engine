@@ -41,7 +41,7 @@ struct Flags {
     bool first_regular, last_regular, last;
 };
 
-class Script final : public source::PineStrategyHost {
+class Script : public source::PineStrategyHost {
 public:
     explicit Script(const char* session, bool trade = false) : trade_(trade) {
         source::PineStrategyConfig config{};
@@ -235,6 +235,61 @@ bool batch_end_flags() {
     return check_flags(row, script, bars.size(), {kDayOpen}, {kShortPrint});
 }
 
+bool one_window_early_close_orders() {
+    constexpr char row[] = "one_window_early_close_orders";
+    static constexpr auto thursday = stamp(2, 1245);
+    constexpr auto monday = stamp(6, 930);
+    struct Week : Script {
+        using Script::Script;
+        double held = 0;
+
+        void on_source_bar(const Bar& bar) override {
+            Script::on_source_bar(bar);
+            if (bar.timestamp != thursday) return;
+            held = live_position_size();
+            if (!session_islastbar_regular_) return;
+            strategy_close("", "", na<double>(), na<double>(), true);
+            strategy_entry("next", true, na<double>(), na<double>(), 1);
+        }
+    } script(kDaySession, true);
+
+    std::vector<Bar> bars;
+    append_slots(bars, stamp(0, 930), stamp(0, 1600));
+    append_slots(bars, stamp(1, 930), stamp(1, 1600));
+    append_slots(bars, stamp(2, 930), stamp(2, 1300));
+    bars.back() = {120, 127, 118, 124, 1, thursday};
+    bars.push_back({128, 131, 126, 130, 1, monday});
+    run_aligned(row, script, bars, 67);
+    if (script.held != 1) {
+        std::cerr << "ROW " << row << " NOT COMPARED: expected 1 unit before the close, actual "
+                  << script.held << '\n';
+        return false;
+    }
+    if (!script.seen[bars.size() - 2].last_regular) {
+        std::cerr << "ROW " << row << " FAIL: Thursday 12:45 last regular expected 1, actual 0\n";
+        return false;
+    }
+    if (script.trade_count() != 1 || script.report_trade_count() != 2) {
+        std::cerr << "ROW " << row << " NOT COMPARED: expected 1 closed and 2 report trades, got "
+                  << script.trade_count() << " and " << script.report_trade_count() << '\n';
+        return false;
+    }
+    const auto closed = script.get_trade(0);
+    const auto next = script.get_report_trade(1);
+    if (closed.entry_id != "entry" || closed.exit_time != thursday || closed.exit_price != 124
+        || next.entry_id != "next" || next.entry_time != monday || next.entry_price != 128
+        || !next.open_at_end) {
+        std::cerr << "ROW " << row << " FAIL: expected entry closed at " << thursday
+                  << "/124 and next opened at " << monday << "/128; got " << closed.entry_id
+                  << ' ' << closed.exit_time << '/' << closed.exit_price
+                  << " and " << next.entry_id << ' ' << next.entry_time << '/' << next.entry_price
+                  << ", open at end " << next.open_at_end << '\n';
+        return false;
+    }
+    std::cout << "ROW " << row << " PASS\n";
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -245,5 +300,6 @@ int main() {
     ok &= one_leg_flags();
     ok &= early_close_flags();
     ok &= batch_end_flags();
+    ok &= one_window_early_close_orders();
     return ok ? 0 : 1;
 }

@@ -17,9 +17,8 @@
 //    (PineStrategyHost::set_symbol_calendar, xc-cal-xau15's) every cell is
 //    TradingView's; without it the host reads the feed's next bar, and the
 //    holiday and 17:00 ET cells part.
-// 2. xc-flags-aapl15-thanksgiving: with the calendar installed every cell is
-//    TradingView's. Without it the early last print's flags part: the host
-//    cannot tell an undeclared early close from an unprinted scheduled slot.
+// 2. xc-flags-aapl15-thanksgiving: the stored TradingView export marks the 12:45 bar
+//    as the last regular bar on the early close. The feed and the installed calendar agree.
 // 3. Tapes of time() / time_close() with bars_back on
 //    OANDA:XAUUSD 15 (tests/fixtures/time_bars_back, te-time-bb-*-xau15):
 //    with the calendar none of their cells parts, where the feed parts on 484.
@@ -353,8 +352,10 @@ void test_aapl_early_close() {
     }
     std::printf("  %-30s %5d cells: feed %d differ (%d at early print), calendar %d differ\n",
                 slug, without.cells, without.differ, without.parted_at_early_print, with.differ);
-    CHECK(without.differ == 1);
-    CHECK(without.parted_at_early_print == 1);
+    // expectation corrected: 1 -> 0 for both counts, because the single window follows the feed.
+    // Before skipped slots cleared the flag, every cell matched the export without a calendar.
+    CHECK(without.differ == 0);
+    CHECK(without.parted_at_early_print == 0);
     CHECK(with.differ == 0);
 }
 
