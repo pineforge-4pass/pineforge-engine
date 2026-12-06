@@ -3382,7 +3382,8 @@ const char* instrument_feed_field_name(NativeRunSpecField field) noexcept {
     }
 }
 
-RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
+static RunFailureValue run_spec_field_failure(NativeRunSpecField field,
+                                              const char*& name) noexcept {
     using F = NativeRunSpecField;
     const char* symbol = nullptr;
     const char* setting = nullptr;
@@ -3403,6 +3404,7 @@ RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
     case F::AccountFx: symbol = "account_fx"; break;
     case F::PriceTick: symbol = "price_tick"; break;
     case F::QuantityGrid:
+        name = nullptr;
         return make_run_failure(RunFailureCode::lot_grid_rejected, {});
     case F::InitialCapital: setting = "initial_capital"; break;
     case F::SlippageTicks: setting = "slippage_ticks"; break;
@@ -3468,6 +3470,7 @@ RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
     case F::EventRetention:
         break;
     }
+    name = symbol ? symbol : setting ? setting : option ? option : feed;
     try {
         if (symbol) {
             return make_run_failure(RunFailureCode::symbol_metadata_rejected,
@@ -3489,6 +3492,11 @@ RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
         return RunFailureValue{RunFailureCode::out_of_memory, nullptr};
     }
     return make_run_failure(RunFailureCode::engine_invariant, {});
+}
+
+RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
+    const char* name = nullptr;
+    return run_spec_field_failure(field, name);
 }
 
 bool PineExecutionAdapter::history_tick_falls_back(
@@ -3857,9 +3865,11 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
         : native_bar_views_v1::normalize_native_run_spec(spec, {});
     if (!validation) {
         throw_timeframe_refusal(spec, validation);
-        throw coded<std::logic_error>(run_spec_field_failure(validation.field),
-                                      "Pine adapter produced invalid native run spec field "
-                                      + std::to_string(static_cast<unsigned>(validation.field)));
+        const char* name = nullptr;
+        auto failure = run_spec_field_failure(validation.field, name);
+        const auto label = name ? name : std::to_string(static_cast<unsigned>(validation.field));
+        throw coded<std::logic_error>(
+            std::move(failure), "Pine adapter produced invalid native run spec field " + label);
     }
     // Projection owns only the standalone exit service. Trade and dependency
     // workspaces are installed once by the admitted run's consumer/host setup.
