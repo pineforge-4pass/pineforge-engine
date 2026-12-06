@@ -164,9 +164,12 @@ void four_entries() {
     client.walk({first, next});
     CHECK(client.last_error().empty());
     if (!expect_count("market entry fills", client.fills.size(), 4)) return;
-    CHECK(market_fill_at(client.fills[0], ids[0], first, NativePathPhase::High, first.high));
-    CHECK(market_fill_at(client.fills[1], ids[1], first, NativePathPhase::Low, first.low));
-    CHECK(market_fill_at(client.fills[2], ids[2], first, NativePathPhase::Close, first.close));
+    // Measured on TradingView with owned scripts (2026-12-07), 1-minute: each
+    // history-tick execution fills at its own tick; the close run fills at the
+    // next bar's open (#1356). The first bar walks open, high, low, close.
+    CHECK(market_fill_at(client.fills[0], ids[0], first, NativePathPhase::Open, first.open));
+    CHECK(market_fill_at(client.fills[1], ids[1], first, NativePathPhase::High, first.high));
+    CHECK(market_fill_at(client.fills[2], ids[2], first, NativePathPhase::Low, first.low));
     CHECK(market_fill_at(client.fills[3], ids[3], next, NativePathPhase::Open, next.open));
 }
 
