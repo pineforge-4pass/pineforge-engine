@@ -407,7 +407,12 @@ ceilings:
   # this merge add no group: the index files the candidates of #1370 and the sort
   # key of #1401 by name under U0819 and U1480 (their notes say what they are),
   # and the pending_write grow of #1393 under U1577. pending-flat-memory stays 180.
-  unreviewed: 1540
+  # expectation corrected: 1540 -> 1543, because #1359 and #1292 add three groups:
+  # origin_key, the key string of the declared series origin in
+  # src/source/pine_security_eval.cpp (U2067), and deferred_closes and later in
+  # src/source/pine_adapter.cpp (U2068, U2069). They remain OPEN.
+  # pending-flat-memory stays 180.
+  unreviewed: 1543
   pending-flat-memory: 180
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
@@ -2237,3 +2242,6 @@ entries:
   - {id: "U2062", file: "src/aux_finer_feed.cpp", symbol: "timeframe_", ops: ["assign"], container: "unresolved by the index: timeframe_ = ...", owner: "engine-core", phase: "unclassified", state: "unreviewed", note: "install stores the feed's timeframe text after its checks pass.", line: 78}
   - {id: "U2063", file: "src/source/pine_aux_finer_security.cpp", symbol: "feed", ops: ["alloc"], container: "unresolved by the index: make_shared", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "set_aux_security_finer_feed allocates one AuxFinerFeed for each non-empty feed it installs; a refused feed is released, an accepted one replaces the host's previous feed.", line: 35}
   - {id: "U2066", file: "src/source/pine_adapter.cpp", symbol: "trade_scratch_run_", ops: ["alloc"], container: "unresolved by the index: make_shared", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "on_applied allocates `trade_scratch_run_` (src/source/pine_adapter.cpp:29849) while it is still empty, when a limit exit fills at the opening price of a bar without a magnifier, history ticks, fill recalculation or close processing; its open_limits then mark the trades those fills closed.", line: 29849}
+  - {id: "U2067", file: "src/source/pine_security_eval.cpp", symbol: "origin_key", ops: ["decl"], container: "std::string", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 2445}
+  - {id: "U2068", file: "src/source/pine_adapter.cpp", symbol: "deferred_closes", ops: ["decl", "grow"], container: "std::vector<DeferredClose>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 18861}
+  - {id: "U2069", file: "src/source/pine_adapter.cpp", symbol: "later", ops: ["assign", "decl", "grow"], container: "std::vector<Later>", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 11162}
