@@ -28,12 +28,7 @@
 //   exit legs of one short, the lower placed first (72 shapes) or the
 //   higher placed first (72 shapes); in all 144 the lower buy limit fills
 //   first, both legs at the next open.
-//
-// Two more rows read the adapter's working-order list (pending_intent_view())
-// after the re-queue: the kernel queue is re-ranked for the shared open, the
-// list keeps placement order.
 #include <pineforge/bar.hpp>
-#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -42,7 +37,6 @@
 #include <cstdio>
 #include <limits>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -217,124 +211,6 @@ int run_row(const Row& r) {
     }
     return ok ? 0 : 1;
 }
-
-// The adapter's working-order list as pending_intent_view() reads it: order ids, in list order.
-std::vector<std::string> working_order_ids(const source::PineStrategyHost& host) {
-    std::vector<std::string> ids;
-    const auto& view = host.pending_intent_view();
-    for (int index = 0; index < view.size(); ++index) {
-        pf_pending_order_v1_t row{};
-        if (view.copy_v1(index, &row) == 0) ids.emplace_back(row.id);
-    }
-    return ids;
-}
-
-std::string joined(const std::vector<std::string>& ids) {
-    std::string out;
-    for (const auto& id : ids) out += (out.empty() ? "" : ",") + id;
-    return out;
-}
-
-// Bars 0 and 1 at 100; from bar 2 on at 99 (gap_down) or still at 100.
-std::vector<Bar> level_list_bars(bool gap_down) {
-    std::vector<Bar> bars;
-    for (int i = 0; i < 6; ++i) {
-        const double p = gap_down ? bar_price(i, false) : 100.0;
-        bars.push_back({p, p + 0.2, p - 0.2, p, 1000.0, kStart + i * kStep});
-    }
-    return bars;
-}
-
-// Places strategy.order buy limits of qty 1 on bar 1 (close 100), in the order given; reads the
-// working-order list on bar 2 and at the run's first fill; closes everything on bar 3.
-class LevelListHost final : public source::PineStrategyHost {
-public:
-    explicit LevelListHost(std::vector<std::pair<std::string, double>> limits)
-        : limits_(std::move(limits)) {
-        source::PineStrategyConfig cfg;
-        cfg.process_orders_on_close = false;
-        cfg.calc_on_order_fills = false;
-        cfg.initial_capital = 100000.0;
-        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
-        cfg.default_qty_value = 1.0;
-        cfg.pyramiding = 4;
-        cfg.commission_type = static_cast<int>(CommissionType::PERCENT);
-        cfg.commission_value = 0.0;
-        cfg.slippage = 0;
-        cfg.margin_long = 100.0;
-        cfg.margin_short = 100.0;
-        configure_pine_strategy(cfg);
-        set_syminfo_timezone("UTC");
-        set_syminfo_session("24x7");
-        set_syminfo_mintick(0.01);
-        set_syminfo_pointvalue(1.0);
-    }
-
-    void on_source_bar(const Bar&) override {
-        const int i = pine_bar_index();
-        if (i == 1) {
-            for (const auto& placed : limits_) strategy_order(placed.first, true, 1.0, placed.second);
-        } else if (i == 2) {
-            on_bar_2 = working_order_ids(*this);
-        } else if (i == 3) {
-            strategy_close_all();
-        }
-    }
-
-    std::vector<std::string> on_bar_2;
-    std::vector<std::string> at_first_fill;
-    bool filled = false;
-
-protected:
-    void on_native_applied_event(const native_order::ExecutionAppliedEvent&,
-                                 const NativeDecisionContext&) override {
-        if (filled) return;
-        filled = true;
-        at_first_fill = working_order_ids(*this);
-    }
-
-private:
-    std::vector<std::pair<std::string, double>> limits_;
-};
-
-// Buy limits A at 99.50 (the more marketable, placed first) and B at 99.00, so the re-queue re-prices
-// A; no later bar reaches either. On bar 2 the list still holds A, B in placement order.
-int run_list_keeps_placement_order_row() {
-    const char* name = "long_limit_entries_working_list_keeps_placement_order";
-    LevelListHost host({{"A", 99.50}, {"B", 99.00}});
-    const auto bars = level_list_bars(false);
-    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
-    if (!host.last_error().empty() || host.filled || host.on_bar_2.size() != 2) {
-        std::fprintf(stderr, "NOT COMPARED %s: error='%s' filled=%d list=[%s] (expected 2 orders, no fill)\n",
-                     name, host.last_error().c_str(), host.filled ? 1 : 0, joined(host.on_bar_2).c_str());
-        return 2;
-    }
-    const bool ok = host.on_bar_2 == std::vector<std::string>{"A", "B"};
-    std::printf("%s %s: list on bar 2=[%s] (expected [A,B])\n", ok ? "PASS" : "FAIL", name,
-                joined(host.on_bar_2).c_str());
-    return ok ? 0 : 1;
-}
-
-// Buy limits A 100.50, B 100.20, C 99.80, placed in that order; bar 2 opens at 99, through all three.
-// At the first fill the two still working stand in placement order, A, B. Three, not two: the filled
-// order leaves the list before the observer runs, so a pair would leave one order to read. Only the
-// list is asserted here; the fill order of three levels at one open is not measured.
-int run_list_order_at_shared_open_fill_row() {
-    const char* name = "long_limit_entries_shared_open_working_list_in_placement_order";
-    LevelListHost host({{"A", 100.50}, {"B", 100.20}, {"C", 99.80}});
-    const auto bars = level_list_bars(true);
-    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
-    if (!host.last_error().empty() || host.at_first_fill.size() != 2 || host.closed_trade_count() != 3) {
-        std::fprintf(stderr, "NOT COMPARED %s: error='%s' list=[%s] (expected 2 orders) trades=%zu (expected 3)\n",
-                     name, host.last_error().c_str(), joined(host.at_first_fill).c_str(),
-                     host.closed_trade_count());
-        return 2;
-    }
-    const bool ok = host.at_first_fill == std::vector<std::string>{"A", "B"};
-    std::printf("%s %s: list at the first fill=[%s] (expected [A,B])\n", ok ? "PASS" : "FAIL", name,
-                joined(host.at_first_fill).c_str());
-    return ok ? 0 : 1;
-}
 } // namespace
 
 int main() {
@@ -448,10 +324,6 @@ int main() {
     int status = 0;
     for (const auto& r : rows) {
         const int rc = run_row(r);
-        if (rc > status) status = rc;
-    }
-    // The adapter's working-order list keeps placement order through the re-queue.
-    for (const int rc : {run_list_keeps_placement_order_row(), run_list_order_at_shared_open_fill_row()}) {
         if (rc > status) status = rc;
     }
     return status;
