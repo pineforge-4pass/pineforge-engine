@@ -2,6 +2,7 @@
 
 #include <pineforge/source/pine_adapter.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -35,6 +36,12 @@ struct ExitCommentBook {
 
 struct CommandScratchRun {
     ExitCommentBook exit_comments;
+    // Consecutive closed rows from limit fills at one opening print, from
+    // the applied receipts. Indices are global even after a ledger seal.
+    struct OpenLimitFills {
+        std::uint64_t point = 0;
+        std::size_t first = 0, end = 0;
+    } open_limits;
 };
 
 } // namespace pineforge::source::detail
