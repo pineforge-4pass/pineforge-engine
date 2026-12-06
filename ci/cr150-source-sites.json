@@ -45518,6 +45518,29 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "candidates",
+   "scope": [
+    "namespace pineforge :: source #6",
+    "void PineExecutionAdapter :: order_same_bar_limit_levels ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Candidate >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "candidates",
+   "scope": [
+    "namespace pineforge :: source #6",
+    "void PineExecutionAdapter :: order_same_bar_limit_levels ( ) #1",
+    "for ( const auto & handle : live_handles_ ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "candidates . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "closes",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -45855,6 +45878,18 @@
    "scope": [
     "namespace pineforge :: source #6",
     "void PineExecutionAdapter :: requeue_live ( const native_order :: RequestHandle & handle ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "pending_write . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "pending_write",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "std :: optional < native_order :: RequestHandle > PineExecutionAdapter :: submit_or_replace ( native_order :: Request request , PlacementSnapshot snapshot , bool opening , const SourceId & replacement_key ) #1",
+    "if ( coof_recalc_active_ && snapshot . family = = PineOrderFamily :: CloseAll && ! snapshot . immediately && mixed_market_cascade_full ( true ) ) #1"
    ],
    "cls": "grow",
    "spelling": "pending_write . push_back ( . . . )",
@@ -46463,6 +46498,19 @@
    ],
    "cls": "grow",
    "spelling": "previous_day . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "trade_scratch_run_",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: on_applied ( const native_order :: ExecutionAppliedEvent & event , const NativeDecisionContext & context ) #1",
+    "if ( placement_snapshot && event . closed_trade_count > 0 ) #1",
+    "if ( placement_snapshot -> family = = PineOrderFamily :: ExitLimit && std :: holds_alternative < native_order :: Limit > ( event . request ( ) . trigger ) && event . cursor . point . path_phase = = NativePathPhase :: Open && event . cursor . t = = 0 . 0 && ! bar_magnifier_ && ! config_ . calc_on_every_history_tick && ! config_ . calc_on_order_fills && ! config_ . process_orders_on_close ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
    "ordinal": 1
   },
   {
@@ -49728,6 +49776,19 @@
    ],
    "cls": "decl",
    "spelling": "SourceId",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "key",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: optional < std :: size_t > source :: PineStrategyHost :: sort_same_bar_exit_trades ( TradeLedger & trades , source :: PineExecutionAdapter & adapter ) #1",
+    "if ( end - start > 1 ) #1",
+    "+ + index ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "key = . . .",
    "ordinal": 1
   },
   {

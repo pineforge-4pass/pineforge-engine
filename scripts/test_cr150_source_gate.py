@@ -2185,7 +2185,10 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1718 -> 1719, because U2036 adds one
         # unreviewed group in src/source/magnifier_intrabars.cpp: period_clock,
         # the history-tick window's period clock string. It remains OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1
+        # expectation corrected: 1719 -> 1720, because the opening limit exit
+        # fills of #1401 allocate one detail::CommandScratchRun for
+        # trade_scratch_run_ in src/source/pine_adapter.cpp (U2066). It remains OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
