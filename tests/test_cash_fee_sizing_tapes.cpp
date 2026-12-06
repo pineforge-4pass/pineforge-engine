@@ -439,16 +439,23 @@ struct PinnedRow {
 // The adapter's rows on each margin-100 tape, pinned (a RECORDED divergence).
 // Re-pinned for #1324 (opening-book margin checks): a market entry opened
 // from flat at the bar's open is checked at its fill on the equity after its
-// own paid ticket, so Q1's cash fee now calls a sliver of Q1 at its fill price
-// on the fill bar, booked as TradingView books its first Q1 trade, and Q1
-// closes the rest, 53.1148. That call's ticket lowers the equity every later
-// default quantity takes its percentage of: R1 51.5748 -> 51.0232, T1
-// 58.1887 -> 57.5529, T2's calls 0.0372, 2.1676, 3.5308 -> 0.0228, 2.2132,
-// 3.3084 and its close 51.8243 -> 51.3797, U1 54.0841 -> 53.4551. After the
-// fill the adapter's margin equity still adds a cash entry fee back
-// (MarkedEquityBeforeOpenCommission), so it books neither the second call
-// TradingView takes on Q1's fill bar nor TradingView's call on R1's fill bar,
-// and T2's calls still differ from TradingView's.
+// own paid ticket. Each re-pinned row and its TradingView side:
+// - Q1 __margin_call__ (new row): TradingView side = the tape's first Q1
+//   trade, its fill-bar margin call; check_margin_tape checks it field for
+//   field.
+// - Q1 __close__ 53.1156 -> 53.1148: TradingView side = the tape's Q1 trades;
+//   Q1's total equals their sum (checked). TradingView takes a second
+//   fill-bar call on Q1 that the adapter does not book: after the fill its
+//   margin equity adds a cash entry fee back
+//   (MarkedEquityBeforeOpenCommission).
+// - R1 51.5748 -> 51.0232, T1 58.1887 -> 57.5529, T2's calls 0.0372, 2.1676,
+//   3.5308 -> 0.0228, 2.2132, 3.3084, T2's close 51.8243 -> 51.3797, U1
+//   54.0841 -> 53.4551: no TradingView side: adapter-only pins, not compared
+//   with the tape, because the margin equity above already parts from
+//   TradingView's (the adapter does not book TradingView's call on R1's fill
+//   bar, and T2's calls differ from TradingView's); they moved only because
+//   Q1's call ticket lowers the equity every later default quantity takes its
+//   percentage of.
 const PinnedRow kOrderMarginRows[] = {
     {"P1", "__close__", true, 1743588900000LL, 1880.02, 1743596100000LL, 1865.26, 52.6587},
     {"Q1", "__margin_call__", true, 1743675300000LL, 1811.58, 1743675300000LL, 1811.58, 0.0008},
