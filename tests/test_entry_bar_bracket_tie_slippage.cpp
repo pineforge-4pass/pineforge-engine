@@ -9,8 +9,10 @@
  * long stop at P (reached at a price <= P) and a long limit at P (reached at
  * a price >= P) are both marketable there, and only one of them can fill.
  * In that tie TradingView fills the stop, with the script's slippage, so the
- * exit and its comment are the stop leg's (measured on TradingView with owned
- * scripts).
+ * exit and its comment are the stop leg's (measured on TradingView on both
+ * sides with an owned script, 2026-12-06). A strategy.exit stop that fills on
+ * its entry bar gets the script's slippage on TradingView, on both sides
+ * (measured with owned scripts, 2026-12-06).
  *
  * The tie rows use two tick sizes and two slippages, so no expectation can
  * key on one tick or one slippage. The other rows pin the neighbouring cases
@@ -19,7 +21,8 @@
  * tick grid that the engine's tick rounding does not tie, and levels apart.
  *
  * Unchanged in these modes; not measured: process_orders_on_close,
- * calc_on_order_fills, an intrabar feed, a working priced entry.
+ * calc_on_order_fills, an intrabar feed, a working priced entry, an exit
+ * placed on an earlier bar waiting for this entry.
  */
 
 #include <cmath>
@@ -89,7 +92,7 @@ Bar mk(double o, double h, double l, double c, int64_t ts) {
 
 // R1. #1376: when the stop and the limit of one strategy.exit are both
 // marketable at the entry bar's open, TradingView fills the stop, with the
-// script's slippage (measured on TradingView with owned scripts).
+// script's slippage (measured on TradingView with an owned script, 2026-12-06).
 // Mintick 1, slippage 2, P = 1400, stop = limit = 1400; bar 1 opens at 1400.
 // Entry 1400 + 2 ticks = 1402; exit on the entry bar at 1400 - 2 ticks = 1398.
 static void test_entry_bar_tie_whole_tick_fills_stop() {
@@ -111,7 +114,7 @@ static void test_entry_bar_tie_whole_tick_fills_stop() {
 
 // R2. #1376: when the stop and the limit of one strategy.exit are both
 // marketable at the entry bar's open, TradingView fills the stop, with the
-// script's slippage (measured on TradingView with owned scripts).
+// script's slippage (measured on TradingView with an owned script, 2026-12-06).
 // Mintick 0.25, slippage 3, P = 5012.50, stop = limit = 5012.50; bar 1 opens
 // at P. Entry 5012.50 + 0.75 = 5013.25; exit 5012.50 - 0.75 = 5011.75.
 static void test_entry_bar_tie_quarter_tick_fills_stop() {
@@ -133,7 +136,8 @@ static void test_entry_bar_tie_quarter_tick_fills_stop() {
 
 // K1. #1376: when the entry bar opens above the level of both legs, only the
 // limit is marketable at the open, and TradingView fills it there, at the
-// open, without slippage (measured on TradingView with owned scripts).
+// open, without slippage (measured on TradingView with an owned script,
+// 2026-12-06).
 // Mintick 1, slippage 2, P = 1505, stop = limit = 1505; bar 1 is 1510 flat.
 // Entry 1510 + 2 ticks = 1512; exit on the entry bar at the open, 1510.
 static void test_entry_bar_open_above_level_fills_limit() {
@@ -155,7 +159,8 @@ static void test_entry_bar_open_above_level_fills_limit() {
 
 // K2. The tie rows' first bars with a stop-only exit at 1400: the stop is
 // marketable at the entry bar's open and fills there with the script's
-// slippage, 1400 - 2 ticks = 1398.
+// slippage, 1400 - 2 ticks = 1398. No TradingView side: scope guard; passes
+// with and without the #1376 change.
 static void test_entry_bar_stop_only_slips_at_open() {
     std::printf("test_entry_bar_stop_only_slips_at_open\n");
     EntryBarBracketHost host(1.0, 2, /*limit=*/kNaN, /*stop=*/1400.0);
@@ -174,7 +179,8 @@ static void test_entry_bar_stop_only_slips_at_open() {
 }
 
 // K3. The tie rows' first bars with a limit-only exit at 1400: the limit is
-// marketable at the entry bar's open and fills at 1400, never slipped.
+// marketable at the entry bar's open and fills at 1400, never slipped. No
+// TradingView side: scope guard; passes with and without the #1376 change.
 static void test_entry_bar_limit_only_fills_at_level() {
     std::printf("test_entry_bar_limit_only_fills_at_level\n");
     EntryBarBracketHost host(1.0, 2, /*limit=*/1400.0, /*stop=*/kNaN);
@@ -197,8 +203,8 @@ static void test_entry_bar_limit_only_fills_at_level() {
 // levels as given (neither is within 0.01 of a whole tick), then rounds the
 // sell limit up to tick 1401 and the sell stop down to tick 1400. The open
 // 1400 reaches the stop only, so after the engine's tick rounding this is
-// not R1's tie: the stop fills alone at the open less 2 ticks, 1398, with or
-// without #1376's change. Not measured on TradingView.
+// not R1's tie: the stop fills alone at the open less 2 ticks, 1398. No
+// TradingView side: scope guard; passes with and without the #1376 change.
 static void test_entry_bar_off_grid_levels_fill_stop() {
     std::printf("test_entry_bar_off_grid_levels_fill_stop\n");
     EntryBarBracketHost host(1.0, 2, /*limit=*/1400.4, /*stop=*/1400.2);
@@ -219,8 +225,8 @@ static void test_entry_bar_off_grid_levels_fill_stop() {
 // K4. Levels apart: stop 1395 below the open and limit 1410 above it, bar 1
 // 1400/1412/1390/1405. The open reaches neither leg. The open is nearer the
 // low, so the bar moves to its low first and crosses the stop, which fills
-// at its level less 2 ticks, 1393. No tie, so #1376's change leaves it as it
-// was. Not measured on TradingView.
+// at its level less 2 ticks, 1393. No tie. No TradingView side: scope guard;
+// passes with and without the #1376 change.
 static void test_entry_bar_levels_apart_fill_stop_on_path() {
     std::printf("test_entry_bar_levels_apart_fill_stop_on_path\n");
     EntryBarBracketHost host(1.0, 2, /*limit=*/1410.0, /*stop=*/1395.0);
@@ -265,11 +271,11 @@ public:
 }  // namespace
 
 // E4. A working priced entry: R1's levels and bars, with the entry a buy limit
-// at P = 1400 instead of a market order. This mode is unchanged by #1376 and
-// not measured on TradingView. Bar 1 opens at the limit, so the entry fills
-// at the open, 1400, never slipped. Its exit legs wait for that fill and are
-// then placed in call order, limit first; both are reached at 1400, the
-// older limit leg fills, at 1400.
+// at P = 1400 instead of a market order. No TradingView side: scope guard;
+// passes with and without the #1376 change. Bar 1 opens at the limit, so the
+// entry fills at the open, 1400, never slipped. Its exit legs wait for that
+// fill and are then placed in call order, limit first; both are reached at
+// 1400, the older limit leg fills, at 1400.
 static void test_entry_bar_priced_entry_keeps_order() {
     std::printf("test_entry_bar_priced_entry_keeps_order\n");
     PricedEntryBracketHost host(1.0, 2, /*level=*/1400.0);
