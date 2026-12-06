@@ -12,8 +12,13 @@
 //     exit filled; it fills at the next point of the path, the bar's high;
 //   - "bar close only" (calc_on_order_fills off): every gained limit or
 //     moved stop first applies on the next bar.
-// The two "after stop reissue" rows are not measured: they move the same
-// shapes one bar later, after the stops were issued again at a bar close.
+// The two "after stop reissue" rows (the same shapes one bar later, after
+// the stops were issued again at a bar close) match a second TradingView
+// export (2026-12-06) of an owned diagnostic script with these three legs
+// on a 15-minute chart: after such a reissue, once the first exit has
+// filled, the second still gains its limit and fills at it on a later bar,
+// or at the bar's high when that bar's path passes it; the runner's stop
+// then moves up.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
