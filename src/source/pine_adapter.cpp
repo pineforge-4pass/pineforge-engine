@@ -35145,6 +35145,126 @@ void PineExecutionAdapter::requeue_live(const native_order::RequestHandle& handl
     assert_live_counts();
 }
 
+// #1366: limit orders of one side placed on one bar that all trade at the
+// next bar's open. TradingView fills them least marketable level first, the
+// lowest buy limit and the highest sell limit, whatever the placement order,
+// entries and strategy.exit limit legs alike (measured on a TradingView export
+// of an owned diagnostic script, tests/fixtures/limit_open_order_tv/). The
+// kernel breaks a tie at one cursor oldest request first, so after a source
+// evaluation this queues those limits by level: from the first one out of
+// order on, each is re-priced in place (ReplaceOptions::keep_handle), which
+// keeps its handle and ranks it newest. Two different levels share a fill
+// point only where a print gaps through both, the open; equal levels keep
+// their placement order, so a touch inside the bar fills as before. Only
+// plain absolute limits without an OCA group, all entries or all exit legs of
+// one side, that are the newest working requests, so no other order changes
+// its place; never under process_orders_on_close, calc_on_order_fills,
+// history ticks or the bar magnifier.
+void PineExecutionAdapter::order_same_bar_limit_levels() {
+    if (!host_ || live_handles_.size() < 2 || config_.process_orders_on_close
+        || config_.calc_on_order_fills || coof_recalc_active_
+        || config_.calc_on_every_history_tick || bar_magnifier_) {
+        return;
+    }
+    auto& host = require_host();
+    const auto point = detail::callback_point(host);
+    if (!point) return;
+    const int bar = projection_bar_index(point->decision);
+    const std::int64_t script_open_ms = point->decision.script_bar_open_ms;
+    const double held = detail::run_position(host).signed_units;
+    struct Candidate {
+        native_order::RequestHandle handle;
+        double level = 0.0;
+        std::uint64_t queue = 0;
+    };
+    std::vector<Candidate> candidates;
+    bool buy = false;
+    bool exit_legs = false;
+    for (const auto& handle : live_handles_) {
+        const auto found = placement_.find(handle.incarnation);
+        if (found == placement_.end()) continue;
+        const auto& row = found->second;
+        if (row.projection_created_bar != bar || row.placement_script_open_ms != script_open_ms
+            || !current_evaluation(row)) {
+            continue;
+        }
+        const bool exit_leg = row.family == PineOrderFamily::ExitLimit;
+        if (!exit_leg && row.family != PineOrderFamily::Entry
+            && row.family != PineOrderFamily::Order) {
+            continue;
+        }
+        if (!finite_positive(row.exit_levels.limit) || price_present(row.exit_levels.stop)
+            || price_present(row.exit_levels.trail_points)
+            || price_present(row.exit_levels.trail_price)
+            || price_present(row.exit_levels.trail_offset)
+            || price_present(row.exit_levels.profit_ticks)
+            || price_present(row.exit_levels.loss_ticks)
+            || !row.oca_name.empty() || row.oca_type != 0) {
+            continue;
+        }
+        if (exit_leg && held == 0.0) return;
+        const bool row_buy = exit_leg ? held < 0.0 : row.is_long;
+        if (!candidates.empty() && (row_buy != buy || exit_leg != exit_legs)) return;
+        buy = row_buy;
+        exit_legs = exit_leg;
+        candidates.push_back({handle, 0.0, 0});
+    }
+    if (candidates.size() < 2) return;
+    const auto working = host.native_working_requests();
+    std::uint64_t newest_other = 0;
+    for (const auto& request : working) {
+        const auto& def = *request.definition;
+        const std::uint64_t queue = def.priority != 0 ? def.priority : def.handle.incarnation;
+        const auto candidate = std::find_if(candidates.begin(), candidates.end(),
+            [&](const Candidate& c) { return c.handle == def.handle; });
+        if (candidate == candidates.end()) {
+            newest_other = std::max(newest_other, queue);
+            continue;
+        }
+        const auto* limit = std::get_if<native_order::Limit>(&def.request.trigger);
+        if (!limit || !finite_positive(limit->price)
+            || !std::holds_alternative<native_order::Absolute>(def.request.anchor)) {
+            return;
+        }
+        candidate->level = limit->price;
+        candidate->queue = queue;
+    }
+    for (const auto& candidate : candidates) {
+        if (candidate.queue == 0 || candidate.queue <= newest_other) return;
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& left, const Candidate& right) {
+                  return left.queue < right.queue;
+              });
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [buy](const Candidate& left, const Candidate& right) {
+                         return buy ? left.level < right.level : left.level > right.level;
+                     });
+    std::size_t first = candidates.size();
+    std::uint64_t highest = 0;
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+        if (candidates[index].queue < highest) {
+            first = index;
+            break;
+        }
+        highest = candidates[index].queue;
+    }
+    native_order::ReplaceOptions in_place;
+    in_place.keep_handle = true;
+    for (std::size_t index = first; index < candidates.size(); ++index) {
+        const auto& handle = candidates[index].handle;
+        const auto row = std::find_if(working.begin(), working.end(),
+            [&](const NativeWorkingRequest& request) {
+                return request.definition->handle == handle;
+            });
+        if (row == working.end()) return;
+        const native_order::Request request = row->definition->request;
+        if (host.replace(handle, request, in_place).status != native_order::ReplaceStatus::Replaced)
+            return;
+        requeue_live(handle);
+    }
+}
+
 void PineExecutionAdapter::clear_live() noexcept {
     pending_write(live_handles_).clear();
     for (auto& count : retired_row_scratch_.live_families) count = 0;
