@@ -25839,15 +25839,15 @@ void PineExecutionAdapter::observe_intraday_cap(
         if (const auto broker = pine_host->scheduler_.broker_bar(*pine_host, context))
             prices = *broker;
     }
+    const bool close_point = (context.coordinate.path_phase == NativePathPhase::None || context.coordinate.path_phase == NativePathPhase::Close) && config_.process_orders_on_close;
+    const double cap_fill = close_point ? prices.close : event.resolved_price, cap_tick = staged_.syminfo.mintick;
+    // A fill on an off-grid open's tick is a fill at the open: TradingView closes it at its entry price (#1364).
+    const double cap_open = !close_point && finite_positive(cap_tick) && std::isfinite(cap_fill) && std::isfinite(prices.open)
+        && std::floor(cap_fill / cap_tick + 0.5) == std::floor(prices.open / cap_tick + 0.5) ? cap_fill : prices.open;
     const auto decision = cap.post_dispatch(admission, calculation, attempt,
         position.signed_units > 0.0 ? compat::pine::Side::Long
-        : (position.signed_units < 0.0 ? compat::pine::Side::Short
-                                       : compat::pine::Side::Flat),
-        current_position_cycle_,
-        {((context.coordinate.path_phase == NativePathPhase::None || context.coordinate.path_phase == NativePathPhase::Close)
-          && config_.process_orders_on_close)
-             ? prices.close : event.resolved_price,
-         prices.open, prices.high, prices.low});
+        : (position.signed_units < 0.0 ? compat::pine::Side::Short : compat::pine::Side::Flat),
+        current_position_cycle_, {cap_fill, cap_open, prices.high, prices.low});
     if (const auto* now = std::get_if<compat::pine::CloseNow>(&decision)) {
         execute_cap_close_now(*now);
     }
