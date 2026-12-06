@@ -4597,7 +4597,7 @@ constructor/member cut has since landed: `engine.hpp` has **zero** references to
 `CapAttachment`, `OrderPriority` or `IntradayCap`. `NativeStrategyHost` is
 zero-argument (`native_host.hpp:865`); the `CapAttachment` constructor belongs
 to `source::PineStrategyHost` (`pine_strategy_host.hpp:430-433`), and the cap
-type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:89`).
+type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:90`).
 
 Nor is there a build-level one. The two source sets are disjoint:
 `PINEFORGE_SOURCE_LAYER_SOURCES` (`CMakeLists.txt:92`) holds all six

@@ -32,6 +32,7 @@ struct CapConfiguration {
     bool skip_noop_market = false;
     bool defer_pooc_close = false;
     bool count_pooc_full_close = false;
+    bool per_session_leg = false;
 };
 struct CapClock {
     int64_t timestamp = 0;
@@ -133,6 +134,8 @@ public:
         } else if (key == "intraday_cap_count_pooc_full_close_fills") {
             configuration_.count_pooc_full_close = enabled;
             declared_ |= kDeclaredCountPoocFullClose;
+        } else if (key == "session_legs") {
+            configuration_.per_session_leg = enabled;
         }
     }
     // A Pine script's own intraday filled-order cap statement (reaching here
@@ -203,14 +206,14 @@ public:
     }
     Placement placement(const CapClock& clock) {
         if (!active()) return Placement::Allow;
-        budget_.enter_day(risk_day(clock));
+        budget_.enter_day(filled_order_day(clock));
         return budget_.latched() ? Placement::Deny : Placement::Allow;
     }
     void decline(uint64_t incarnation) { budget_.decline(incarnation); }
     AttemptOrigin origin(const CapClock& clock, const Calculation& c,
                          uint64_t incarnation, uint64_t latest_fill) const {
         return configuration_.count_pooc_full_close
-            && budget_.can_inherit(risk_day(clock), c.bar, incarnation, latest_fill)
+            && budget_.can_inherit(filled_order_day(clock), c.bar, incarnation, latest_fill)
             ? AttemptOrigin::CloseQuotaBeneficiary : AttemptOrigin::Independent;
     }
     Admission pre_dispatch(const CapClock& clock, const Calculation& context,
@@ -223,7 +226,7 @@ public:
             decline(attempt.incarnation);
             return {Dispatch::Decline, std::nullopt};
         }
-        const auto day = risk_day(clock);
+        const auto day = filled_order_day(clock);
         const auto result = budget_.admit_matched_attempt(
             day, configuration_.limit, context.bar,
             configuration_.count_pooc_full_close ? attempt.incarnation : 0,
@@ -255,7 +258,7 @@ public:
             if (!selected || candidate.created_seq < selected->created_seq)
                 selected = &candidate;
         }
-        budget_.count_committed_close(risk_day(clock), configuration_.limit,
+        budget_.count_committed_close(filled_order_day(clock), configuration_.limit,
             fill, c.bar, selected ? selected->incarnation : 0);
     }
     CloseDecision post_dispatch(const Admission& admission, const Calculation& c,
@@ -305,6 +308,12 @@ private:
             digits = digits * 10 + (text[i] - '0');
         }
         return digits / 100 < 24 && digits % 100 < 60 ? digits / 100 * 60 + digits % 100 : -1;
+    }
+    // The day the filled-order cap counts (#1364): the trading day, or each
+    // session leg when the run sets "session_legs" to "leg".
+    OrderRiskDay filled_order_day(const CapClock& clock) const {
+        return {session_day_key(clock.timestamp, clock.session, clock.timezone,
+                                configuration_.per_session_leg)};
     }
     static bool ordinary(const Calculation& c) {
         return c.process_on_close && !c.calc_on_fills && !c.magnifier
