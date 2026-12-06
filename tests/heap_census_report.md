@@ -79,7 +79,7 @@ include/pineforge/source/pine_adapter.hpp:2518 and :2519; `trade_exit_phase_` in
 include/pineforge/source/pine_adapter.hpp:2734; `exit_rank_keys_` in
 include/pineforge/source/pine_adapter.hpp:2740; `cohorts_` in
 include/pineforge/native_order.hpp:2318; N-day stamp arrays in
-include/pineforge/timeframe.hpp:555 and :556.
+include/pineforge/timeframe.hpp:565 and :566.
 
 ## Q9 bytes per additional distinct entry id
 
@@ -224,7 +224,7 @@ The source read behind the replacement keys is:
 | L19h | `BracketRoster` methods; `PlacementTable::try_emplace`/`replace` with an unsigned 64-bit vector element | include/pineforge/source/pine_adapter.hpp:772 and :790 |
 | L19l | `cohort_for`, `CohortFacts`, `CohortRoster`, `note_exit_rank_key`, `fold_sequence`, `IdPairStore`; signed consumed-cycle entries under `on_applied` | src/source/pine_adapter.cpp:3021, :6355, :24439; include/pineforge/source/pine_adapter.hpp:865 |
 | L19i | `NativeExecutionConsumer::begin_timeframe_subscriptions` | src/native_execution_consumer.cpp:9397, assign at :9444 |
-| L19k | `tradingview_multi_day_stamps`, `TimeframeAggregator::set_native_periods` | src/source/pine_strategy_host.cpp:1560; src/timeframe.cpp:1769 |
+| L19k | `tradingview_multi_day_stamps`, `TimeframeAggregator::set_native_periods` | src/source/pine_strategy_host.cpp:1560; src/timeframe.cpp:1779 |
 | L3/L4 | `PineScheduler::capture_begin`, `native_module::run_batch`; `script_bucket_completions`, `PineScheduler::run_begin` | src/source/pine_scheduler_native.cpp:19 and :176; include/pineforge/native_module.hpp:229; src/native_execution_consumer.cpp:9049 |
 | L15/L16 | `PineStrategyHost::set_symbol_feed`, `tradingview_magnifier_bars` | src/source/pine_security_eval.cpp:1347; src/source/magnifier_intrabars.cpp:73 |
 | L7/L8 | `compute_equity_stats`; `Trade`, `record_close_trade`, `closed_rows_digest`, `set_exit_phase` | src/engine_metrics.cpp:316; src/engine_orders.cpp:217; src/native_execution_consumer.cpp:11921; src/source/pine_adapter.cpp:6446 |

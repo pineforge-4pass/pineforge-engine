@@ -1435,7 +1435,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
     }
     AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms,
-        security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf);
+        security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf,
+        state.aggregator.native_period_confirmation(
+            state.tf, state.evaluator_input_tf, !pine.lookahead_on));
     // timeframe.cpp excludes target_seconds >= kSecPerDay from its sub-day
     // session-close rule. A minute-spelled day closes at the day's close,
     // deliberately not at an intermediate session window's close.

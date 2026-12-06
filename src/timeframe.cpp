@@ -1374,6 +1374,7 @@ struct FeedState {
     // RATIO: the late day opens the intraday grid starts from
     // (TimeframeAggregator::set_native_day_opens); null: none.
     const std::vector<int64_t>* late_opens = nullptr;
+    NativeCloseConfirmation confirmation{};
 };
 
 void feed_reset_current(FeedState s, const Bar& bar) {
@@ -1757,6 +1758,15 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         // 12:00 CT pause or split it from the 17:00 reopen, where TradingView
         // keeps one daily bar (lab tv esd pin, 2026-09-05).
         complete = s.agg->period_changes(input_bar.timestamp, *next_input_ms);
+        if (complete && s.agg->requires_native_period_close(s.confirmation)) {
+            // Stamps tell us which input was last. A missing session does not
+            // shorten the scheduled period of an instrument that trades OTC.
+            NativeDayPartitionScope scheduled(nullptr);
+            const auto close = calling_close_ms ? *calling_close_ms : s.confirmation.daily_input
+                ? session_period_close_ms(input_bar.timestamp, atz, asess, CalendarPeriod::DAY)
+                : calendar_sum(input_bar.timestamp, input_seconds * 1000);
+            complete = close >= nominal_close();
+        }
     } else if (weeks > 1) {
         // Only the final week's close can seal this group. With an installed
         // partition and a known successor, its stamps have precedence above.
@@ -1925,12 +1935,13 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
 
 AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
                                         int64_t next_input,
-                                        int64_t calling_close) {
+                                        int64_t calling_close,
+                                        const NativeCloseConfirmation& confirmation) {
     const auto next_input_ms = known_timestamp(next_input);
     const auto calling_close_ms = known_timestamp(calling_close);
     FeedState s{current_bar_, observed_first_ms_, sub_bar_count_, current_emitted_complete_,
                 last_completed_bar_, has_completed_,
-                &anchor_tz_, &anchor_session_, this, &native_late_opens_};
+                &anchor_tz_, &anchor_session_, this, &native_late_opens_, confirmation};
     switch (mode_) {
         case Mode::PASSTHROUGH:
             return feed_passthrough_mode(input_bar, s);
@@ -1953,30 +1964,31 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
 namespace native_calendar { inline namespace native_calendar_v2 { const SessionCalendar* kept_calendar(std::string_view, std::string_view); } }
 AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, int64_t next_input_ms,
                                         int64_t calling_close_ms, const std::string& input_tf,
-                                        const std::string& target_tf) {
+                                        const std::string& target_tf,
+                                        const NativeCloseConfirmation& confirmation) {
     if (mode_ != Mode::CALENDAR || has_native_periods()) {
-        return feed(input_bar, next_input_ms, calling_close_ms);
+        return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
     }
     const auto input = native_calendar::parse_timeframe(input_tf);
     const auto target = native_calendar::parse_timeframe(target_tf);
     // One period from fixed-duration bars keeps the existing path and its last-traded-bar close.
     if (!input || !target || !target->is_calendar()
         || (input_seconds_ > 0 && target->count() == 1)) {
-        return feed(input_bar, next_input_ms, calling_close_ms);
+        return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
     }
     const auto* calendar = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
-    if (!calendar) return feed(input_bar, next_input_ms, calling_close_ms);
+    if (!calendar) return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
     const int64_t instant = session_covered_instant_ms(
         input_bar.timestamp, anchor_tz_, anchor_session_);
     const auto input_interval = native_calendar::interval_containing(*calendar, *input, instant);
     const auto target_interval = native_calendar::interval_containing(
         *calendar, *target, *input, instant);
     if (!input_interval || !target_interval) {
-        return feed(input_bar, next_input_ms, calling_close_ms);
+        return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
     }
     FeedState s{current_bar_, observed_first_ms_, sub_bar_count_, current_emitted_complete_,
                 last_completed_bar_, has_completed_,
-                &anchor_tz_, &anchor_session_, this, &native_late_opens_};
+                &anchor_tz_, &anchor_session_, this, &native_late_opens_, confirmation};
     return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_,
                               known_timestamp(next_input_ms), known_timestamp(calling_close_ms),
                               &*target_interval, input_interval->last_traded_close_ms);
