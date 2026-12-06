@@ -294,6 +294,7 @@ void projected_timing() {
             staged.account_fx_per_quote = {2};
         }
         // expectation corrected: refusal -> one execution per bar for the five fallback conditions.
+        // No TradingView side: engine fallback policy; the reference is the same run without the flag.
         auto config = history_config();
         config.process_orders_on_close = true;
         config.calc_on_order_fills = option != 2;
@@ -528,6 +529,8 @@ void fifo_site_within_execution() {
     CHECK(client.last_error().empty() && linked);
 }
 
+// No TradingView side for the fallback rows below (window, override and calendar fallbacks):
+// engine fallback policy; the reference is the same run without the flag, plus the PF-W1554 warning.
 const std::vector<Bar> fallback_bars{
     {100, 103, 95, 101, 10, 0},       // Open -> high -> low -> close.
     {103, 110, 101, 106, 10, 60000},  // Open -> low -> high -> close.
