@@ -29577,6 +29577,20 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         note_exit_rank_key(placement_snapshot->source_id);
     }
     if (placement_snapshot && event.closed_trade_count > 0) {
+        if (placement_snapshot->family == PineOrderFamily::ExitLimit
+            && std::holds_alternative<native_order::Limit>(event.request().trigger)
+            && event.cursor.point.path_phase == NativePathPhase::Open && event.cursor.t == 0.0
+            && !bar_magnifier_ && !config_.calc_on_every_history_tick
+            && !config_.calc_on_order_fills && !config_.process_orders_on_close) {
+            if (!trade_scratch_run_)
+                trade_scratch_run_ = std::make_shared<detail::CommandScratchRun>();
+            auto& fills = trade_scratch_run_->open_limits;
+            if (fills.point != event.cursor.point.ordinal || fills.end != event.first_trade_index) {
+                fills.point = event.cursor.point.ordinal;
+                fills.first = event.first_trade_index;
+            }
+            fills.end = event.first_trade_index + event.closed_trade_count;
+        }
         for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
             const std::size_t index = event.first_trade_index + i;
             set_exit_phase(index, static_cast<std::uint8_t>(context.coordinate.path_phase));
@@ -35145,21 +35159,19 @@ void PineExecutionAdapter::requeue_live(const native_order::RequestHandle& handl
     assert_live_counts();
 }
 
-// #1366: limit entries of one side placed on one bar that all trade at the
+// #1366: limit orders of one side placed on one bar that all trade at the
 // next bar's open. TradingView fills them least marketable level first, the
-// lowest buy limit and the highest sell limit, whatever the placement order
-// (measured on a TradingView export of an owned diagnostic script,
-// tests/fixtures/limit_open_order_tv/). strategy.exit limit legs follow the
-// same rule there but are not reordered here yet: a bar with such a leg keeps
-// its placement order (part of #1366). The
+// lowest buy limit and the highest sell limit, whatever the placement order,
+// entries and strategy.exit limit legs alike (measured on a TradingView export
+// of an owned diagnostic script, tests/fixtures/limit_open_order_tv/). The
 // kernel breaks a tie at one cursor oldest request first, so after a source
 // evaluation this queues those limits by level: from the first one out of
 // order on, each is re-priced in place (ReplaceOptions::keep_handle), which
 // keeps its handle and ranks it newest. Two different levels share a fill
 // point only where a print gaps through both, the open; equal levels keep
 // their placement order, so a touch inside the bar fills as before. Only
-// plain absolute limit entries without an OCA group, all of one side, that
-// are the newest working requests, so no other order changes
+// plain absolute limits without an OCA group, all entries or all exit legs of
+// one side, that are the newest working requests, so no other order changes
 // its place; never under process_orders_on_close, calc_on_order_fills,
 // history ticks or the bar magnifier.
 void PineExecutionAdapter::order_same_bar_limit_levels() {
@@ -35173,6 +35185,7 @@ void PineExecutionAdapter::order_same_bar_limit_levels() {
     if (!point) return;
     const int bar = projection_bar_index(point->decision);
     const std::int64_t script_open_ms = point->decision.script_bar_open_ms;
+    const double held = detail::run_position(host).signed_units;
     struct Candidate {
         native_order::RequestHandle handle;
         double level = 0.0;
@@ -35180,6 +35193,7 @@ void PineExecutionAdapter::order_same_bar_limit_levels() {
     };
     std::vector<Candidate> candidates;
     bool buy = false;
+    bool exit_legs = false;
     for (const auto& handle : live_handles_) {
         const auto found = placement_.find(handle.incarnation);
         if (found == placement_.end()) continue;
@@ -35202,9 +35216,11 @@ void PineExecutionAdapter::order_same_bar_limit_levels() {
             || !row.oca_name.empty() || row.oca_type != 0) {
             continue;
         }
-        if (exit_leg) return;
-        if (!candidates.empty() && row.is_long != buy) return;
-        buy = row.is_long;
+        if (exit_leg && held == 0.0) return;
+        const bool row_buy = exit_leg ? held < 0.0 : row.is_long;
+        if (!candidates.empty() && (row_buy != buy || exit_leg != exit_legs)) return;
+        buy = row_buy;
+        exit_legs = exit_leg;
         candidates.push_back({handle, 0.0, 0});
     }
     if (candidates.size() < 2) return;
