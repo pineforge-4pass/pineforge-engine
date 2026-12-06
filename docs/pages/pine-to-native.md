@@ -656,7 +656,7 @@ rows of that array.
 
 Pine has no word for *why* a row closed. The native row does:
 `closed_trade_close_cause` engine.hpp:2386 (C:
-`strategy_closed_trade_close_cause` pineforge.h:1614) distinguishes a script
+`strategy_closed_trade_close_cause` pineforge.h:1620) distinguishes a script
 close, a liquidation, a risk flatten and the range end — the kernel states the
 last three itself. The bracket-leg cause (`2`) is the kernel's too for a close
 its owner's fill armed — a `WaitForApplied` owner relation with an intent that
