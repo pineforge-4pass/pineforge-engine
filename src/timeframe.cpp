@@ -2,6 +2,7 @@
 #include <pineforge/session_time.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
+#include "native_calendar_memo.hpp"
 #include "session_grid_policy.hpp"
 #include "runtime_ambient.hpp"
 #include <cctype>
@@ -773,8 +774,21 @@ int64_t session_trading_day_index(int64_t ms, const std::string& tz,
 }
 } // namespace internal
 
-int64_t session_day_index(int64_t ms, const std::string& tz,
-                          const std::string& session) {
+// An overnight day can start several civil dates before its final window.
+// Use its interval open for both grouping and labelling the unstamped series.
+static std::optional<int64_t> masked_overnight_day_open(int64_t ms, const std::string& tz,
+                                                        const std::string& session) {
+    const auto* calendar = native_calendar::window_mask_calendar(session, tz);
+    if (!calendar || !native_calendar::extends_past_midnight(*calendar)) return std::nullopt;
+    static const auto daily = *native_calendar::parse_timeframe("D");
+    auto& memo = native_calendar::window_calendar_memo(*calendar);
+    if (const auto interval = native_calendar::interval_containing(*calendar, daily, ms, memo))
+        return interval->open_ms;
+    return std::nullopt;
+}
+
+static int64_t partition_day_index(int64_t ms, const std::string& tz,
+                                   const std::string& session, bool use_interval_open) {
     // Under the chart's native daily partition the ordinal is the period's
     // TRADE day -- the session-day of its last chart bar -- so the merged
     // Memorial-Day bar (Sun 17:00 CT through Tue 16:00) is one day for
@@ -784,7 +798,16 @@ int64_t session_day_index(int64_t ms, const std::string& tz,
         const int k = native_day_partition_index(*p, ms);
         if (k >= 0) return p->trade_day[static_cast<std::size_t>(k)];
     }
+    if (use_interval_open) {
+        if (const auto open = masked_overnight_day_open(ms, tz, session))
+            return session_day_index_nominal(*open, tz, session);
+    }
     return session_day_index_nominal(ms, tz, session);
+}
+
+int64_t session_day_index(int64_t ms, const std::string& tz,
+                          const std::string& session) {
+    return partition_day_index(ms, tz, session, true);
 }
 
 /// Epoch day (days since 1970-01-01) of the first session-day of the
@@ -825,6 +848,9 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
             if (period == CalendarPeriod::WEEK) return p->week_open[idx];
             return p->month_open[idx];
         }
+    }
+    if (period == CalendarPeriod::DAY) {
+        if (const auto open = masked_overnight_day_open(ms, tz, session)) return *open;
     }
     // The period's bar opens where its first session-day's D bar does: the
     // day stamp (the session open on every session but 1800-1700).
@@ -1211,6 +1237,10 @@ TimeframeAggregator::TimeframeAggregator(const std::string& target_tf,
     : TimeframeAggregator(target_tf, input_tf) {
     anchor_tz_ = tz.empty() ? "UTC" : tz;
     anchor_session_ = session;
+    if (cal_period_ == CalendarPeriod::DAY) {
+        if (const auto* cal = native_calendar::window_mask_calendar(anchor_session_, anchor_tz_))
+            (void)native_calendar::window_calendar_memo(*cal);
+    }
 }
 
 void TimeframeAggregator::reset_current(const Bar& bar) {
@@ -1352,7 +1382,7 @@ struct WeekGroup {
 
 WeekGroup week_group(int64_t ms, const std::string& tz, const std::string& session,
                      int weeks) {
-    const int64_t day = session_day_index(ms, tz, session);
+    const int64_t day = partition_day_index(ms, tz, session, false);
     const int64_t width = static_cast<int64_t>(weeks) * 7;
     const int64_t offset = day + session_trading_date_shift_days(session) + 3;
     const int64_t first = day - (offset % width + width) % width;
@@ -1375,6 +1405,7 @@ struct FeedState {
     // (TimeframeAggregator::set_native_day_opens); null: none.
     const std::vector<int64_t>* late_opens = nullptr;
     NativeCloseConfirmation confirmation{};
+    std::optional<int64_t> period_open = std::nullopt;
 };
 
 void feed_reset_current(FeedState s, const Bar& bar) {
@@ -1388,7 +1419,8 @@ void feed_reset_current(FeedState s, const Bar& bar) {
     // 17:00 chart bar on TV; keeping 17:04 here moved every entry / exit
     // booked on that bar four minutes late and broke trade identity.
     // Gap-free feeds are untouched: their first sub-bar IS the bucket open.
-    if (s.agg) s.current_bar.timestamp = s.agg->bar_label_ms(bar.timestamp);
+    if (s.period_open) s.current_bar.timestamp = *s.period_open;
+    else if (s.agg) s.current_bar.timestamp = s.agg->bar_label_ms(bar.timestamp);
     s.current_emitted_complete = false;
 }
 
@@ -1656,7 +1688,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // actual first input, rather than a compatibility bar label in a session
     // gap, with these bounds.
     const auto in_interval = [&](int64_t stamp) {
-        const int64_t instant = session_covered_instant_ms(stamp, atz, asess);
+        const int64_t instant = s.period_open ? stamp : session_covered_instant_ms(stamp, atz, asess);
         return interval->open_ms <= instant && instant < interval->next_period_open_ms;
     };
     // Prefer an explicit target interval. Otherwise the aggregator compares
@@ -1972,23 +2004,34 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, int64_t next_input
     const auto input = native_calendar::parse_timeframe(input_tf);
     const auto target = native_calendar::parse_timeframe(target_tf);
     // One period from fixed-duration bars keeps the existing path and its last-traded-bar close.
-    if (!input || !target || !target->is_calendar()
-        || (input_seconds_ > 0 && target->count() == 1)) {
+    // A daily period with a multi-window mask takes its bounds from the calendar instead.
+    if (!input || !target || !target->is_calendar()) {
         return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
     }
-    const auto* calendar = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
+    const bool single_period = input_seconds_ > 0 && target->count() == 1;
+    const native_calendar::SessionCalendar* calendar;
+    if (single_period) {
+        if (!input->is_fixed() || target->unit() != native_calendar::TimeframeUnit::Day)
+            return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
+        calendar = native_calendar::window_mask_calendar(anchor_session_, anchor_tz_);
+    } else {
+        calendar = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
+    }
     if (!calendar) return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
-    const int64_t instant = session_covered_instant_ms(
+    const int64_t instant = single_period ? input_bar.timestamp : session_covered_instant_ms(
         input_bar.timestamp, anchor_tz_, anchor_session_);
-    const auto input_interval = native_calendar::interval_containing(*calendar, *input, instant);
-    const auto target_interval = native_calendar::interval_containing(
-        *calendar, *target, *input, instant);
+    auto* memo = single_period ? &native_calendar::window_calendar_memo(*calendar) : nullptr;
+    const auto input_interval = memo ? native_calendar::interval_containing(*calendar, *input, instant, *memo)
+                                     : native_calendar::interval_containing(*calendar, *input, instant);
+    const auto target_interval = memo ? native_calendar::interval_containing(*calendar, *target, *input, instant, *memo)
+                                      : native_calendar::interval_containing(*calendar, *target, *input, instant);
     if (!input_interval || !target_interval) {
         return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
     }
     FeedState s{current_bar_, observed_first_ms_, sub_bar_count_, current_emitted_complete_,
                 last_completed_bar_, has_completed_,
                 &anchor_tz_, &anchor_session_, this, &native_late_opens_, confirmation};
+    if (single_period) s.period_open = target_interval->open_ms;
     return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_,
                               known_timestamp(next_input_ms), known_timestamp(calling_close_ms),
                               &*target_interval, input_interval->last_traded_close_ms);
@@ -2146,6 +2189,11 @@ bool TimeframeAggregator::period_changes(int64_t prev_ms, int64_t curr_ms) const
     if (mode_ != Mode::CALENDAR) return false;
     if (native_stamps_.empty() && !native_source_
         && !(cal_period_ == CalendarPeriod::WEEK && ratio_ > 1)) {
+        if (cal_period_ == CalendarPeriod::DAY) {
+            const auto* cal = native_calendar::window_mask_calendar(anchor_session_, anchor_tz_);
+            if (cal && native_calendar::extends_past_midnight(*cal))
+                return bucket_open_ms(prev_ms) != bucket_open_ms(curr_ms);
+        }
         return crosses_boundary(prev_ms, curr_ms, cal_period_, anchor_tz_,
                                 anchor_session_);
     }

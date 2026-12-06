@@ -554,6 +554,10 @@ void warm_symbol_clock(int64_t first, const std::string& tz, const std::string& 
     // so that a new cache entry is not attributed to an aggregator allocation.
     for (int i = 0; i < 16; ++i)
         (void)session_period_close_ms(first + i * kMsPerDay, tz, session, CalendarPeriod::DAY);
+    // A daily aggregator binds the session-day memo that native_calendar.cpp's
+    // thread-local calendar cache keeps for a multi-window weekday mask. Bind
+    // it here too, so that it is not attributed to an aggregator allocation.
+    (void)TimeframeAggregator("D", "1", tz, session);
 }
 
 void aggregator_native_capacity_copy_and_release_census() {
