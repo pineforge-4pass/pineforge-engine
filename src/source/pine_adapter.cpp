@@ -25964,6 +25964,14 @@ void PineExecutionAdapter::observe_intraday_cap(
         if (const auto broker = pine_host->scheduler_.broker_bar(*pine_host, context))
             prices = *broker;
     }
+    // A market buy booked on the opening tick can round one ULP above the
+    // feed's open. Compare the same print on both sides before choosing a high.
+    if (admission.trigger && attempt.kind == compat::pine::OrderKind::Market
+        && event.opened_units > 0.0 && event.cursor.point.path_phase == NativePathPhase::Open
+        && context.sub_index == 0
+        && source_same_point(event.resolved_price, prices.open, staged_.syminfo.mintick)) {
+        prices.open = event.resolved_price;
+    }
     const auto decision = cap.post_dispatch(admission, calculation, attempt,
         position.signed_units > 0.0 ? compat::pine::Side::Long
         : (position.signed_units < 0.0 ? compat::pine::Side::Short
@@ -27394,9 +27402,16 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
     pooc_open_script_bar_ = context.script_bar_open_ms;
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
-    day_ledger_.current_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
-    if (day_ledger_.intraday_loss_day != day_ledger_.current_day) {
-        if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()
+    const auto clock = cap_clock(context);
+    day_ledger_.current_day = compat::pine::IntradayCap::risk_day(clock).key;
+    const bool new_day = day_ledger_.intraday_loss_day != day_ledger_.current_day;
+    // A traded day leg with no closes breaks a streak of losing nights. Its
+    // open does not change the equity mark used by the intraday cash-loss cap.
+    const auto leg = risk_.max_cons_loss_days > 0
+        ? compat::pine::IntradayCap::split_session(clock) : std::nullopt;
+    const auto previous_period = leg ? day_ledger_.last_loss_day : day_ledger_.intraday_loss_day;
+    if (leg ? leg->key != previous_period : new_day) {
+        if (previous_period != std::numeric_limits<std::int64_t>::min()
             && std::isfinite(day_ledger_.intraday_realized)) {
             if (day_ledger_.intraday_realized < 0.0) {
                 if (day_ledger_.consecutive_loss_days
@@ -27413,10 +27428,13 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 day_ledger_.consecutive_loss_days = 0;
             }
         }
+        day_ledger_.intraday_realized = 0.0;
+    }
+    day_ledger_.last_loss_day = leg ? leg->key : std::numeric_limits<std::int64_t>::min();
+    if (new_day) {
         day_ledger_.intraday_loss_day = day_ledger_.current_day;
         day_ledger_.intraday_start_equity = require_host().native_marked_equity(bar.open);
         day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
-        day_ledger_.intraday_realized = 0.0;
     }
     if (risk_.intraday_reentry_pending && context.opens_session_day && context.sub_index == 0
         && day_ledger_.current_day != risk_.intraday_block_day) {
@@ -37228,6 +37246,30 @@ bool PineExecutionAdapter::cap_first_bar_adverse(
 } // namespace pineforge::source
 
 namespace pineforge::compat::pine {
+
+std::optional<OrderRiskDay> IntradayCap::split_session(const CapClock& clock) {
+    if (clock.session.find(',') == std::string::npos) return std::nullopt;
+    const auto calendar = native_calendar::parse_session(clock.session, clock.timezone);
+    if (!calendar || calendar->windows().size() != 2) return std::nullopt;
+    const auto& a = calendar->windows()[0];
+    const auto& b = calendar->windows()[1];
+    const auto& night = a.wraps() ? a : b;
+    const auto& day = a.wraps() ? b : a;
+    if (!night.wraps() || day.wraps() || day.full_day()
+        || night.end_minutes() >= day.start_minutes() || day.end_minutes() >= night.start_minutes())
+        return std::nullopt;
+
+    // Each leg starts at its exchange-local open. Keep the same key across
+    // midnight in the night leg, and through each break until the next open.
+    std::tm local{};
+    decompose_ms_local(clock.timestamp, clock.timezone, local);
+    const int minute = local.tm_hour * 60 + local.tm_min;
+    const auto date = native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1,
+                                                         local.tm_mday);
+    if (minute < day.start_minutes()) return OrderRiskDay{(date - 1) * 1440 + night.start_minutes()};
+    return OrderRiskDay{date * 1440 + (minute < night.start_minutes() ? day.start_minutes()
+                                                                      : night.start_minutes())};
+}
 
 std::int64_t IntradayCap::exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone) {
     const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);

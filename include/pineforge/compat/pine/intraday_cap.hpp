@@ -171,16 +171,21 @@ public:
         }
         return {exchange_day_key(clock.timestamp, clock.timezone)};
     }
+    static std::optional<OrderRiskDay> split_session(const CapClock& clock);
+    static OrderRiskDay fill_session(const CapClock& clock) {
+        if (const auto leg = split_session(clock)) return *leg;
+        return risk_day(clock);
+    }
     Placement placement(const CapClock& clock) {
         if (!active()) return Placement::Allow;
-        budget_.enter_day(risk_day(clock));
+        budget_.enter_day(fill_session(clock));
         return budget_.latched() ? Placement::Deny : Placement::Allow;
     }
     void decline(uint64_t incarnation) { budget_.decline(incarnation); }
     AttemptOrigin origin(const CapClock& clock, const Calculation& c,
                          uint64_t incarnation, uint64_t latest_fill) const {
         return configuration_.count_pooc_full_close
-            && budget_.can_inherit(risk_day(clock), c.bar, incarnation, latest_fill)
+            && budget_.can_inherit(fill_session(clock), c.bar, incarnation, latest_fill)
             ? AttemptOrigin::CloseQuotaBeneficiary : AttemptOrigin::Independent;
     }
     Admission pre_dispatch(const CapClock& clock, const Calculation& context,
@@ -193,7 +198,7 @@ public:
             decline(attempt.incarnation);
             return {Dispatch::Decline, std::nullopt};
         }
-        const auto day = risk_day(clock);
+        const auto day = fill_session(clock);
         const auto result = budget_.admit_matched_attempt(
             day, configuration_.limit, context.bar,
             configuration_.count_pooc_full_close ? attempt.incarnation : 0,
@@ -225,7 +230,7 @@ public:
             if (!selected || candidate.created_seq < selected->created_seq)
                 selected = &candidate;
         }
-        budget_.count_committed_close(risk_day(clock), configuration_.limit,
+        budget_.count_committed_close(fill_session(clock), configuration_.limit,
             fill, c.bar, selected ? selected->incarnation : 0);
     }
     CloseDecision post_dispatch(const Admission& admission, const Calculation& c,

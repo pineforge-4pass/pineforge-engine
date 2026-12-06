@@ -164,6 +164,8 @@ int main() {
 
 namespace {
 // Fill cap hit by a market buy at the open; flatten at the opening print.
+// Source of the expected close: a TradingView run of this shape (fill cap reached by a market buy
+// filled at the open) books the forced close at that open, not at the high. The prices here are synthetic.
 // The first entry and its close spend two fills. The third fill buys at the
 // next open (booked one ULP above the on-tick open), so the forced sale is at that open, not the high.
 bool check_market_buy_at_open() {
