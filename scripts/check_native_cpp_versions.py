@@ -169,6 +169,10 @@ BAR_VIEW_READS = {
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
     ),
     'src/source/pine_security_eval.cpp': (
+        # pine_feed_security_eval_state, chart-dated days: asks only whether a bound
+        # "D" feed holds bars (none: a two-leg session's trading days are dated by the
+        # chart's own bars); it reads no bar and no close.
+        'return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });',
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
         # set (src/engine_aux_security.cpp:293), at least 0 on this route

@@ -20,6 +20,7 @@
 #include "pine_run_failure.hpp"
 #include "pine_value_admit_decl.hpp"
 #include "pine_value_admit_risk.hpp"
+#include "command_scratch_run.hpp"
 #include "pine_command_scratch_production.hpp"
 #include "exit_scratch_versions_production.hpp"
 
@@ -620,21 +621,27 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         }
     }
 
-    if (args.is_stream && config_.calc_on_every_history_tick)
+    PineStrategyConfig effective = config_;
+    if (source_configuration_.history_tick_fallback) {
+        effective.calc_on_every_history_tick = true;
+        effective.process_orders_on_close = source_configuration_.declared_close_processing;
+        effective.calc_on_order_fills = source_configuration_.declared_fill_recalculation;
+        effective = apply_overrides(effective, override_);
+    }
+    if (args.is_stream && effective.calc_on_every_history_tick)
         throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
             {{"feature", "calc_on_every_history_tick"}},
             "close-only stream cannot honour compiled declaration: calc_on_every_history_tick");
-    if (args.is_stream && config_.calc_on_order_fills) {
+    if (args.is_stream && effective.calc_on_order_fills) {
         throw coded<std::runtime_error>(
             RunFailureCode::run_mode_unsupported, {{"feature", "stream_calc_on_order_fills"}},
             "native stream requires close-only calculation; calc_on_order_fills is unsupported");
     }
-    if (args.is_stream && (realtime_tail_ || probe_suppress_tail_logic_)) {
+    if (args.is_stream && historical_tail_enabled()) {
         throw coded<std::runtime_error>(
             RunFailureCode::run_mode_unsupported, {{"feature", "stream_probe_overrides"}},
             "native stream cannot use historical probe/tail overrides");
     }
-    PineStrategyConfig effective = config_;
     if (args.overrides_opaque) {
         const auto* overrides = static_cast<const StrategyOverrides*>(args.overrides_opaque);
         effective = apply_overrides(effective, *overrides);
@@ -643,6 +650,8 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         && currency_code_valid(syminfo_.currency)
         && detail::compiled_account_uses_quote(*this, syminfo_.currency);
     const StagedConfiguration staged = staged_configuration();
+    const bool fallback = adapter_.history_tick_falls_back(effective, staged, args, this);
+    if (fallback) effective.calc_on_every_history_tick = false;
     if (!effective.calc_on_every_history_tick && !staged.account_fx_effective_from_ms.empty()
         && effective.calc_on_order_fills)
         throw coded<std::logic_error>(
@@ -740,8 +749,10 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         throw coded<std::logic_error>(std::move(cause),
                                       "Pine native adapter failed to configure projected run spec");
     }
+    if (!source_configuration_.configured)
+        source_configuration_ = {true, false, config_.process_orders_on_close, config_.calc_on_order_fills};
+    source_configuration_.history_tick_fallback = fallback;
     config_ = effective;
-    source_configuration_captured_ = true;
 }
 
 void source::PineStrategyHost::on_native_run_begin() {
@@ -778,8 +789,7 @@ void source::PineStrategyHost::on_native_run_begin() {
     session_isfirstbar_regular_ = false;
     session_islastbar_regular_ = false;
     source_prepare_failed_ = false;
-    // Generated configure_security_evaluators() registers this run's foreign
-    // sites again inside run_begin; a run that configures none has none.
+    // run_begin registers this run's foreign sites in configure_security_evaluators().
     foreign_security_sites_.clear();
     foreign_security_series_.clear();
     foreign_input_index_ = -1;
@@ -787,13 +797,21 @@ void source::PineStrategyHost::on_native_run_begin() {
     try {
         install_symbol_calendar_metadata();
         scheduler_.run_begin(*this);
+        if (source_configuration_.history_tick_fallback) {
+            try {
+                detail::run_consumer(*this).record_live_run_warning(0, "PF-W1554", "{}");
+            } catch (...) {
+                NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
+            }
+        }
     } catch (const checked_settings::LatchedSettingsFailure& error) {
         rethrow_latched_setting(error);
     } catch (const std::exception& error) {
         const auto failure = classify_run_failure(error);
-        // Refuse invalid settings and unsupported selected charts before pumping input.
-        if (adapter_.stream_mode_ || failure.code == RunFailureCode::window_mode_unsupported
-            || failure.code == RunFailureCode::setting_rejected) throw;
+        if (adapter_.stream_mode_ || failure.code == RunFailureCode::setting_rejected
+            || failure.code == RunFailureCode::window_mode_unsupported
+            || failure.code == RunFailureCode::window_calendar_unsupported
+            || failure.code == RunFailureCode::window_boundary_unaligned) throw;
         source_prepare_failed_ = true;
         note_run_failure(*this, std::string(error.what()), failure);
     } catch (...) {
@@ -1275,7 +1293,12 @@ NativePrecommitVerdict source::PineStrategyHost::validate_execution_precommit(
 void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig& config) {
     guard_native_mutation("configure_pine_strategy");
     admit_strategy_declaration(config);
+    const bool fallback = source_configuration_.history_tick_fallback
+        && native_state().kind == NativeLifecycleKind::Running;
+    if (!fallback)
+        source_configuration_ = {true, false, config.process_orders_on_close, config.calc_on_order_fills};
     config_ = config;
+    if (fallback) config_.calc_on_every_history_tick = false;
     if (config_.backtest_fill_limits_assumption < 0) {
         std::fprintf(stderr,
                      "pineforge: warning: backtest_fill_limits_assumption=%d clamped to 0\n",
@@ -1284,16 +1307,16 @@ void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig&
     }
     adapter_.set_configuration(config_);
     scheduler_.set_source_series_active(config_.src_series_active);
-    source_configuration_captured_ = true;
 }
 
 void source::PineStrategyHost::set_strategy_override(const StrategyOverrides& overrides) {
     guard_native_mutation("set_strategy_override");
+    if (!source_configuration_.configured)
+        source_configuration_ = {true, false, config_.process_orders_on_close, config_.calc_on_order_fills};
     override_ = overrides;
     config_ = apply_overrides(config_, override_);
     adapter_.set_configuration(config_);
     scheduler_.set_source_series_active(config_.src_series_active);
-    source_configuration_captured_ = true;
 }
 
 void source::PineStrategyHost::set_syminfo_session(const std::string& session) {
@@ -3596,31 +3619,49 @@ std::optional<std::size_t> source::PineStrategyHost::sort_same_bar_exit_trades(
     }
     if (end - start > 1) {
         // ab9714be pine_scheduler.cpp:262-283 and pine_fills.cpp:3710-3730:
-        // fills on the bar OPEN precede intrabar fills chronologically. Sibling
-        // bracket exits that fill within the same phase tie-break by command
-        // sequence (test_l10m_corpus_parity.cpp).
-        const auto less = [&](std::size_t ia, std::size_t ib) {
-            ++adapter.exit_group_work_.comparisons; const bool open_a = adapter.is_open_phase_exit(ia);
-            const bool open_b = adapter.is_open_phase_exit(ib);
-            if (open_a != open_b) return open_a;
-            const auto sa = adapter.command_sequence_for_exit(trades[ia].exit_id, trades[ia].entry_id);
-            const auto sb = adapter.command_sequence_for_exit(trades[ib].exit_id, trades[ib].entry_id);
-            return sa < sb;
+        // fills on the bar OPEN precede intrabar fills. Keep the fill order of
+        // limit legs of one entry at one opening print (#1366). Other points
+        // still use command sequence, including intrabar exits in this group.
+        const auto* fills = adapter.trade_scratch_run_
+            ? &adapter.trade_scratch_run_->open_limits : nullptr;
+        bool keep_open_fill_order = fills && fills->first <= start && start + 1 < fills->end
+            && adapter.is_open_phase_exit(start);
+        if (keep_open_fill_order) {
+            const auto first = trades.numeric_at(start);
+            for (std::size_t i = start + 1; i < end; ++i) {
+                if (!adapter.is_open_phase_exit(i)) continue;
+                const auto row = trades.numeric_at(i);
+                if (i >= fills->end || row.entry_incarnation != first.entry_incarnation
+                    || row.exit_price != first.exit_price) {
+                    keep_open_fill_order = false;
+                    break;
+                }
+            }
+        }
+        const auto sort_key = [&](std::size_t source, std::uint8_t phase) -> TradeScratchKey {
+            const bool open = phase == static_cast<std::uint8_t>(NativePathPhase::Open);
+            std::uint64_t sequence = 0;
+            if (!open || !keep_open_fill_order) {
+                const auto row = trades[source];
+                sequence = adapter.command_sequence_for_exit(row.exit_id, row.entry_id);
+            }
+            return {scratch_sort, open ? 0U : 1U, sequence, source};
         };
         const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
         bool ordered = true;
-        for (std::size_t index = start + 1; index < end; ++index)
-            if (less(index, index - 1)) { ordered = false; break; }
+        auto previous = sort_key(start, adapter.exit_phase_value(start));
+        for (std::size_t index = start + 1; index < end; ++index) {
+            const auto key = sort_key(index, adapter.exit_phase_value(index));
+            ++adapter.exit_group_work_.comparisons;
+            if (key < previous) { ordered = false; break; }
+            previous = key;
+        }
         if (ordered) { adapter.certify_exit_group(trades, start); return std::nullopt; }
         auto& scratch = trade_scratch(); adapter.certify_exit_group(trades, start, false);
         const auto scratch_before = scratch.stats(); TradeScratchTransaction transaction(scratch);
         for (std::size_t source = start; source < end; ++source) {
             const auto phase = adapter.exit_phase_value(source);
-            const auto sequence = adapter.command_sequence_for_exit(
-                trades[source].exit_id, trades[source].entry_id);
-            scratch_put(scratch,
-                {scratch_sort, adapter.is_open_phase_exit(source) ? 0U : 1U, sequence, source},
-                scratch_bytes(&phase, sizeof phase));
+            scratch_put(scratch, sort_key(source, phase), scratch_bytes(&phase, sizeof phase));
         }
         std::size_t target = start;
         // source is the last key word, so ties retain their original order.
@@ -3979,6 +4020,7 @@ void source::PineStrategyHost::finish_adapter_evaluation() {
         adapter_.anchor_relative_exits();
     }
     adapter_.order_same_point_entries();
+    adapter_.order_same_bar_limit_levels();
 }
 
 void source::PineStrategyHost::scheduler_publish_suppressed_tail(const Bar& bar) {

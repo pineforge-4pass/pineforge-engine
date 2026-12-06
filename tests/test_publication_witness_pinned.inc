@@ -1167,6 +1167,13 @@
 //   Storm18: digest 0xceeb062387779a6d -> 0xbe9f1eed2c9e956c
 //   Storm23: digest 0x53d8e780c5b8ed03 -> 0xd9458ac015a7ded4
 // Regenerated from engine output at 6777f061; moved by #1355 (engine train merge 874624f6); no TradingView-cited row.
+// digest-only: #1370 same-bar limit levels (ed9cd0aa; the table still matched at its parent
+// f4ed6bd7). Traced with this test's measurement mode (-DPINEFORGE_D2D_PUBLICATION_DUMP) on both
+// trees: the first change is the recorded broker-state hash at bar row 29; folds, trades and rows
+// are unchanged, and all 19 closed trades keep their times, prices, quantities and P&L, with only
+// the entry incarnation moving on 6 of them. The new digest is this test's own printout on
+// ed9cd0aa, the same on every later tree through 958350ed; no TradingView-cited row:
+//   Config13: digest 0x92d3e3d909196db2 -> 0x8870069ce2f44ba6
 constexpr Pinned kPinned[] = {
     {"Config01", 0x91d0cf9c873a8ca2ull, 144, 44, 144},
     {"ConfigFlags101", 0xf9842c856459fde8ull, 145, 45, 144},
@@ -1216,7 +1223,7 @@ constexpr Pinned kPinned[] = {
     {"ConfigFlags112", 0xedd47fc4d1cc3bedull, 144, 22, 144},
     {"Config12M", 0x6ec919af18934558ull, 144, 48, 144},
     {"ConfigFlags112M", 0xf9d5e3640b4b39bfull, 144, 22, 144},
-    {"Config13", 0x92d3e3d909196db2ull, 48, 19, 48},
+    {"Config13", 0x8870069ce2f44ba6ull, 48, 19, 48},
     {"ConfigFlags113", 0x936ec8eddf71cd12ull, 48, 19, 48},
     {"Config13M", 0xa124d52e10127145ull, 48, 19, 48},
     {"ConfigFlags113M", 0x4643064c22c06beaull, 48, 19, 48},

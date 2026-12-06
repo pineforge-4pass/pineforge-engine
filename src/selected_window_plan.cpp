@@ -436,18 +436,18 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
 }
 
 SelectedRetainedCount retained_refusal(SelectedPlanStatus status, const char* option) {
-    SelectedRetainedCount refused;
-    refused.status = status;
-    refused.option = option;
-    return refused;
+    return {status, option};
 }
 
-// A refusal of the shared admission, boundary check or row walk, in the count's
-// two-field form.
+// Keep the planner's own boundary values when returning a count refusal.
 SelectedRetainedCount retained_refusal(const SelectedPrimaryPlan& refused_plan) {
     SelectedRetainedCount refused;
     refused.status = refused_plan.status;
     refused.option = refused_plan.option;
+    refused.bound = refused_plan.bound;
+    refused.value_ms = refused_plan.value_ms;
+    refused.previous_boundary_ms = refused_plan.previous_boundary_ms;
+    refused.next_boundary_ms = refused_plan.next_boundary_ms;
     return refused;
 }
 

@@ -363,6 +363,11 @@ private:
 
 // ─── TimeframeAggregator ───────────────────────────────────────────────────────
 
+struct NativeCloseConfirmation {
+    bool confirm = false;
+    bool daily_input = false;
+};
+
 class TimeframeAggregator {
 public:
     /// Default: passthrough mode (no aggregation).
@@ -431,16 +436,21 @@ public:
     /// close (session_period_last_traded_close_ms); with 0 it waits, as
     /// before. Exchange kinds (early_close_completes) ignore the hint: the
     /// actual last bar completes the period either way.
+    /// With a native partition, `confirmation` can require the scheduled close
+    /// there too: the calling close, else a daily input's session close, else the bar's end.
     AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms,
-                       int64_t calling_close_ms);
+                       int64_t calling_close_ms,
+                       const NativeCloseConfirmation& confirmation = {});
 
     /// Internal evaluator entry: retain the parsed input and target periods
     /// where the feed above cannot state them: an input with no fixed duration
     /// (a month) or a target that is a calendar multiple. One period from
     /// fixed-duration bars, and an installed native partition, keep that feed.
+    /// Either path uses the same confirmation value.
     AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms,
                        int64_t calling_close_ms, const std::string& input_tf,
-                       const std::string& target_tf);
+                       const std::string& target_tf,
+                       const NativeCloseConfirmation& confirmation = {});
 
     bool supports_fixed_completion() const;
     void observe_fixed(FixedPeriodClock&, const Bar&) const;
@@ -622,12 +632,25 @@ public:
     /// pin, ledger log-20260905t034240z-30be11fe, 2026-09-05). The engine
     /// sets it from syminfo.type (BacktestEngine::
     /// session_template_knows_early_close: false for forex / cfd / crypto).
-    /// Read only by the CALENDAR next-input-bar rule without a native
-    /// partition: ""/"24x7" sessions never reach that rule, the nominal
-    /// rules are untouched, and an installed native period partition
-    /// (set_native_periods) stays authoritative either way.
+    /// Native stamps still decide which inputs belong to the period.
+    /// A confirmed request can also require the scheduled close at that
+    /// boundary by supplying confirmation to feed(). Projected series and
+    /// counted trading days keep using the last input before the next stamp.
     void set_early_close_completes(bool on) { early_close_completes_ = on; }
     bool early_close_completes() const { return early_close_completes_; }
+
+    NativeCloseConfirmation native_period_confirmation(
+            const std::string& target, const std::string& input, bool confirmed) const {
+        return {
+            confirmed && mode_ == Mode::CALENDAR
+                && (cal_period_ != CalendarPeriod::DAY || target == "D" || target == "1D"),
+            input == "D" || input == "1D"
+        };
+    }
+    bool requires_native_period_close(const NativeCloseConfirmation& c) const {
+        return c.confirm && !early_close_completes()
+            && (!native_stamps_.empty() || native_source_ != nullptr);
+    }
 
     /// CALENDAR: whether `prev_ms` and `curr_ms` lie in different periods
     /// of this aggregator -- different native periods / W-M groups when
@@ -724,6 +747,17 @@ bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
 /// bucket it drops or keeps is the bucket the aggregator builds, also on a clock-change date.
 int64_t aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                  const std::string& session);
+
+/// The trading-day stamps of a chart on a two-leg session of the recorded list, night leg first
+/// (session_grid_policy::night_leg_first), from the chart's own bars: what
+/// BacktestEngine::prepare_chart_day_partition builds the chart's day partition from when the run
+/// has no native daily feed. A trading day opens with a night leg and holds the day leg that
+/// follows it, on whatever date that day leg trades: a night leg before a weekend or a holiday
+/// belongs to the next trading day. A day leg with no night leg before it opens its own trading
+/// day. Each stamp is its session-day's day stamp, so no stamp is a late open; one more stamp,
+/// the next session-day's, bounds the chart's last trading day. Empty on every other session.
+std::vector<int64_t> two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
+                                                const Bar* bars, int n);
 } // namespace internal
 
 } // namespace pineforge

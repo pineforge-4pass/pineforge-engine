@@ -549,12 +549,27 @@
 //   chains seed 3351330: 2759418038614498470ull -> 7944641276066221271ull (45 trades, 301 commands, 354 rows placed -> 49 trades, 316 commands, 349 rows placed)
 //   chains seed 3560788: 12230891639422690187ull -> 8528154465985737637ull (61 trades, 363 commands, 426 rows placed -> 61 trades, 366 commands, 411 rows placed)
 //   chains seed 3770246: 17709499046001609036ull -> 5886900236838808582ull (63 trades, 346 commands, 364 rows placed -> 73 trades, 345 commands, 307 rows placed)
+// expectation corrected (#1366 and #1393, kTranscriptDigests, 3 of 108 values), harvested with PINEFORGE_V19E_HARVEST:
+// every other row is retained byte for byte. No TradingView side: this table is the engine's own transcript; each
+// changed row follows its member's own TradingView reading, named below with the first event that differs.
+//   reversals seed 314187: 14091190204876426274ull -> 10532018226361300416ull
+//     #1393 (calc_on_order_fills cascades that mix a close with entries): on a historical bar whose cascade already
+//     holds four fills, one of them the reversal's close, the recalculation after the "o" fill places a market add
+//     "B" on the side of the position. Before #1393 that add rested on the same bar at the bar's threshold; it now
+//     waits for the next open, and the transcript diverges from that row. TradingView reading: #1393's first
+//     strategy, where a close plus three re-entries fill on one bar and the fourth re-entry fills on the next.
+//   reversals seed 523645: 14039441771294993667ull -> 9261212811871081174ull
+//   reversals seed 2618225: 3671302620296151212ull -> 8415544522500129536ull
+//     #1366 (same-side limit orders placed on one bar): a sell limit "S" and the less marketable sell limit "o" are
+//     placed on one bar; at the next bar "S" is re-priced in place behind "o", which adds one replacement row to the
+//     transcript. No fill, fill price or fill order moves. TradingView reading: tests/fixtures/limit_open_order_tv/,
+//     where limit orders that trade at one open fill least marketable first.
 constexpr std::uint64_t kTranscriptDigests[] = {
     15940146080492946418ull,  // reversals seed 104729, 111 trades, 388 commands, 429 rows placed
     9591748745479354768ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
-    14091190204876426274ull,  // reversals seed 314187, 260 trades, 772 commands, 785 rows placed
+    10532018226361300416ull,  // reversals seed 314187, 254 trades, 759 commands, 781 rows placed
     18227804134068960668ull,  // reversals seed 418916, 102 trades, 374 commands, 361 rows placed
-    14039441771294993667ull,  // reversals seed 523645, 101 trades, 422 commands, 379 rows placed
+    9261212811871081174ull,  // reversals seed 523645, 101 trades, 422 commands, 380 rows placed
     16406548483396985596ull,  // reversals seed 628374, 133 trades, 411 commands, 404 rows placed
     2255124945305405094ull,  // reversals seed 733103, 136 trades, 382 commands, 406 rows placed
     9502117750668351073ull,  // reversals seed 837832, 88 trades, 401 commands, 368 rows placed
@@ -574,7 +589,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     6755612848758393647ull,  // reversals seed 2304038, 162 trades, 409 commands, 437 rows placed
     3115728790113585356ull,  // reversals seed 2408767, 138 trades, 418 commands, 419 rows placed
     7093898180937550550ull,  // reversals seed 2513496, 103 trades, 396 commands, 385 rows placed
-    3671302620296151212ull,  // reversals seed 2618225, 103 trades, 422 commands, 398 rows placed
+    8415544522500129536ull,  // reversals seed 2618225, 103 trades, 422 commands, 399 rows placed
     2546469377429772736ull,  // reversals seed 2722954, 136 trades, 388 commands, 436 rows placed
     11406439758950114475ull,  // reversals seed 2827683, 45 trades, 340 commands, 197 rows placed
     17170023618775694055ull,  // reversals seed 2932412, 90 trades, 366 commands, 328 rows placed

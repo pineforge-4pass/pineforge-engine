@@ -1710,11 +1710,11 @@ protected:
     // native bar of a completed bucket where a feed serves the timeframe,
     // and dispatch the completed bucket. Publication at the last contributing
     // input is the consumer's; a source host composes its own step.
-    void feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar);
+    void feed_security_eval_state(SecurityEvalState&, const Bar& input_bar, bool confirmed = false);
     // An auxiliary series resolves intervals in the timeframe of its own
     // contributing bars, independently of the primary input's timeframe.
     void feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
-                                  const std::string& feed_tf);
+                                  const std::string& feed_tf, bool confirmed = false);
     bool native_fixed_security_clock(const SecurityEvalState&) const;
     std::optional<AggregatedBar> next_native_fixed_security_bar(
         SecurityEvalState&, int64_t horizon_ms, int64_t input_ms = 0, int64_t next_input_ms = 0);
