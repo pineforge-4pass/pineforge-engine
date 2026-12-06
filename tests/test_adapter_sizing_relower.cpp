@@ -331,7 +331,7 @@ NativeRunSpec core_spec(const Account& account, const char* key) {
     spec.slippage_ticks = static_cast<std::uint32_t>(account.slippage < 0 ? 0 : account.slippage);
     spec.fee_kind = NativeFeeKind::Percent;
     // The adapter stages TradingView's commission straight through
-    // (src/source/pine_adapter.cpp:1393-1394): fee_value is a PERCENT.
+    // (src/source/pine_adapter.cpp:1448-1449): fee_value is a PERCENT.
     spec.fee_value = account.fee_percent;
     // The Pine run leaves the price grid at None: the source owns every
     // booked price.  That is exactly why the sizing price needs
@@ -604,8 +604,8 @@ void a_default_sized_reversal_keeps_both_rows() {
 //
 // The core resolves a ScopeFraction as units = scope * fraction, one binary64
 // multiplication.  TradingView resolves basis * percent / 100.0
-// (src/source/pine_adapter.cpp:2490) and then applies its own percentage-exit
-// quantizer (:2495-2510, with a +1e-6 floor and a keep-one-lot rule).  The two
+// (src/source/pine_adapter.cpp:2545) and then applies its own percentage-exit
+// quantizer (:2550-2565, with a +1e-6 floor and a keep-one-lot rule).  The two
 // agree on the integer lot below and disagree on a fractional basis, so the
 // percentage exits are NOT re-lowered.
 void a_fifty_percent_exit_with_siblings_is_not_representable() {
