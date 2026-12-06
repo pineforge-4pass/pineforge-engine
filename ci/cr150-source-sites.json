@@ -36976,6 +36976,50 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "later",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( preceding_close_all . incarnation ! = 0 ) #1",
+    "if ( config_ . close_entries_rule_any && close_all_precedes && ! priced && snapshot . projection_after_close && current ! = 0 . 0 && ( ( current > 0 . 0 ) ! = is_long ) && std :: holds_alternative < native_order :: Market > ( request . trigger ) ) #1",
+    "if ( close_ordinal ! = 0 && replaced_ordinal ! = 0 && replaced_ordinal < close_ordinal ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Later >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "later",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( preceding_close_all . incarnation ! = 0 ) #1",
+    "if ( config_ . close_entries_rule_any && close_all_precedes && ! priced && snapshot . projection_after_close && current ! = 0 . 0 && ( ( current > 0 . 0 ) ! = is_long ) && std :: holds_alternative < native_order :: Market > ( request . trigger ) ) #1",
+    "if ( close_ordinal ! = 0 && replaced_ordinal ! = 0 && replaced_ordinal < close_ordinal ) #1",
+    "for ( const auto & handle : live_handles_ ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "later . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "result",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( preceding_close_all . incarnation ! = 0 ) #1",
+    "if ( config_ . close_entries_rule_any && close_all_precedes && ! priced && snapshot . projection_after_close && current ! = 0 . 0 && ( ( current > 0 . 0 ) ! = is_long ) && std :: holds_alternative < native_order :: Market > ( request . trigger ) ) #1",
+    "if ( close_ordinal ! = 0 && replaced_ordinal ! = 0 && replaced_ordinal < close_ordinal ) #1",
+    "for ( const auto & moved : later ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "result = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "pending_write",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -40278,6 +40322,20 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "later",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: flush_pending_same_bar_commands ( bool flat_pair_follows , bool invalidate_batch ) #1",
+    "+ + i ) #1",
+    "else #1",
+    "else #1"
+   ],
+   "cls": "assign",
+   "spelling": "later = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "pending",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -40863,6 +40921,29 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "replacement_key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order ( const SourceId & id , bool is_long , double qty , double limit_price , double stop_price , const std :: string & oca_name , int oca_type , const std :: string & comment ) #1",
+    "struct DeferredClose #1"
+   ],
+   "cls": "decl",
+   "spelling": "SourceId",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "deferred_closes",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order ( const SourceId & id , bool is_long , double qty , double limit_price , double stop_price , const std :: string & oca_name , int oca_type , const std :: string & comment ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < DeferredClose >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "replaced_close_all",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -40982,6 +41063,90 @@
    ],
    "cls": "grow",
    "spelling": "delayed_market_orders_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "handles",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order ( const SourceId & id , bool is_long , double qty , double limit_price , double stop_price , const std :: string & oca_name , int oca_type , const std :: string & comment ) #1",
+    "if ( config_ . close_entries_rule_any && std :: holds_alternative < native_order :: Market > ( request . trigger ) ) #1",
+    "if ( position ! = 0 . 0 && ( ( position > 0 . 0 ) ! = is_long ) && point ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "handles = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "replacement_key",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order ( const SourceId & id , bool is_long , double qty , double limit_price , double stop_price , const std :: string & oca_name , int oca_type , const std :: string & comment ) #1",
+    "if ( config_ . close_entries_rule_any && std :: holds_alternative < native_order :: Market > ( request . trigger ) ) #1",
+    "if ( position ! = 0 . 0 && ( ( position > 0 . 0 ) ! = is_long ) && point ) #1",
+    "for ( const auto & handle : handles ) #1",
+    "if ( close . close_callsite_token ! = 0 ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "replacement_key = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order ( const SourceId & id , bool is_long , double qty , double limit_price , double stop_price , const std :: string & oca_name , int oca_type , const std :: string & comment ) #1",
+    "if ( config_ . close_entries_rule_any && std :: holds_alternative < native_order :: Market > ( request . trigger ) ) #1",
+    "if ( position ! = 0 . 0 && ( ( position > 0 . 0 ) ! = is_long ) && point ) #1",
+    "for ( const auto & handle : handles ) #1",
+    "if ( close . close_callsite_token ! = 0 ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "cancelled",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order ( const SourceId & id , bool is_long , double qty , double limit_price , double stop_price , const std :: string & oca_name , int oca_type , const std :: string & comment ) #1",
+    "if ( config_ . close_entries_rule_any && std :: holds_alternative < native_order :: Market > ( request . trigger ) ) #1",
+    "if ( position ! = 0 . 0 && ( ( position > 0 . 0 ) ! = is_long ) && point ) #1",
+    "for ( const auto & handle : handles ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "cancelled = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "deferred_closes",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order ( const SourceId & id , bool is_long , double qty , double limit_price , double stop_price , const std :: string & oca_name , int oca_type , const std :: string & comment ) #1",
+    "if ( config_ . close_entries_rule_any && std :: holds_alternative < native_order :: Market > ( request . trigger ) ) #1",
+    "if ( position ! = 0 . 0 && ( ( position > 0 . 0 ) ! = is_long ) && point ) #1",
+    "for ( const auto & handle : handles ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "deferred_closes . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "pending_write",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order ( const SourceId & id , bool is_long , double qty , double limit_price , double stop_price , const std :: string & oca_name , int oca_type , const std :: string & comment ) #1",
+    "for ( auto & deferred : deferred_closes ) #1",
+    "if ( ! resubmitted ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "pending_write . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -48584,6 +48749,18 @@
     "namespace pineforge #2",
     "bool source :: PineStrategyHost :: security_ema_na_warmup ( const SecurityEvalState & state ) const #1",
     "if ( chart_only_range && ! security_chart_only_range_ ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_security_eval.cpp",
+   "symbol": "origin_key",
+   "scope": [
+    "namespace pineforge #2",
+    "bool source :: PineStrategyHost :: security_ema_na_warmup ( const SecurityEvalState & state ) const #1",
+    "if ( ( requested_seconds > 0 || requested_seconds = = - 1 ) && calendar_period_for ( script_tf_ ) = = CalendarPeriod :: NONE ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
