@@ -323,11 +323,11 @@ bool day_allowed(const SessionCalendar& cal, const CivilDate& trading_date) {
 }
 
 bool masks_window_opens(const SessionCalendar& cal) {
-    const auto& windows = cal.windows();
-    if (windows.size() < 2 || cal.day_mask() == 0xFE) return false;
+    const auto& declared_windows = cal.windows();
+    if (declared_windows.size() < 2 || cal.day_mask() == 0xFE) return false;
     // Touching or overlapping declarations can spell a single continuous
     // session. A separate leg starts after an uncovered minute inside the cycle.
-    for (const auto& w : windows) {
+    for (const auto& w : declared_windows) {
         if (w.start_minutes() == cal.origin_minutes()) continue;
         const int before = (w.start_minutes() + 1439) % 1440;
         const auto covers = [before](const SessionWindow& other) {
@@ -336,7 +336,7 @@ bool masks_window_opens(const SessionCalendar& cal) {
             return other.full_day() || (other.wraps() ? after_open || before_close
                                                       : after_open && before_close);
         };
-        if (std::none_of(windows.begin(), windows.end(), covers)) return true;
+        if (std::none_of(declared_windows.begin(), declared_windows.end(), covers)) return true;
     }
     return false;
 }
