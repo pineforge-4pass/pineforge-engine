@@ -31,10 +31,11 @@
  * 2. Two tapes at default 100 % with margin 100 / 100 (pcf-*-p100-m100): the
  *    quantity the adapter sizes is TradingView's (the first scenario books
  *    TradingView's trade; the second scenario's quantity is the sum of
- *    TradingView's pieces), but TradingView then margin-calls a sliver of that
- *    long on its own entry bar, fired by the order's cash fee, and the adapter
- *    does not (its margin equity restores a cash entry fee,
- *    NativeMarginEquityBasis::MarkedEquityBeforeOpenCommission). This is a
+ *    TradingView's pieces), and since #1324 the adapter books, field for
+ *    field, the first margin call TradingView takes on that long's own entry
+ *    bar (fired by the order's cash fee), but not the second call TradingView
+ *    takes on that bar (after the fill its margin equity restores a cash entry
+ *    fee, NativeMarginEquityBasis::MarkedEquityBeforeOpenCommission). This is a
  *    RECORDED divergence, not a sizing question: the adapter's rows are pinned
  *    exactly, so the tapes fail loudly the day the margin equity changes and
  *    must be re-pinned deliberately.
@@ -436,23 +437,29 @@ struct PinnedRow {
 };
 
 // The adapter's rows on each margin-100 tape, pinned (a RECORDED divergence).
-// Re-pinned deliberately by lane W13-ENG-MARGIN-OPP's rule CP (a harvest at
-// each of its commits moves these rows at CP's alone): T2's short, reversed
-// into at 1590.36, owes a call at its fill bar's close, now taken there after
-// the script -- 2.1676 at 1594.01 on that bar, where the adapter took 2.1648
-// at the next bar's 1594.00 -- and the rows after it follow (T2's 3.542 call
-// 3.5308, its close 51.8159 -> 51.8243, U1 54.084 -> 54.0841). TradingView
-// takes neither: 1.2424 at 1594.81 on the fill bar and 5.8736 at 1621.14.
+// Re-pinned for #1324 (opening-book margin checks): a market entry opened
+// from flat at the bar's open is checked at its fill on the equity after its
+// own paid ticket, so Q1's cash fee now calls a sliver of Q1 at its fill price
+// on the fill bar, booked as TradingView books its first Q1 trade, and Q1
+// closes the rest, 53.1148. That call's ticket lowers the equity every later
+// default quantity takes its percentage of: R1 51.5748 -> 51.0232, T1
+// 58.1887 -> 57.5529, T2's calls 0.0372, 2.1676, 3.5308 -> 0.0228, 2.2132,
+// 3.3084 and its close 51.8243 -> 51.3797, U1 54.0841 -> 53.4551. After the
+// fill the adapter's margin equity still adds a cash entry fee back
+// (MarkedEquityBeforeOpenCommission), so it books neither the second call
+// TradingView takes on Q1's fill bar nor TradingView's call on R1's fill bar,
+// and T2's calls still differ from TradingView's.
 const PinnedRow kOrderMarginRows[] = {
     {"P1", "__close__", true, 1743588900000LL, 1880.02, 1743596100000LL, 1865.26, 52.6587},
-    {"Q1", "__close__", true, 1743675300000LL, 1811.58, 1743682500000LL, 1797.78, 53.1156},
-    {"R1", "__close__", false, 1743761700000LL, 1812.69, 1743768900000LL, 1780.11, 51.5748},
-    {"T1", "T2", true, 1744280100000LL, 1601.17, 1744281900000LL, 1590.36, 58.1887},
-    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744281900000LL, 1594.81, 0.0372},
-    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744281900000LL, 1594.01, 2.1676},
-    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744286400000LL, 1621.14, 3.5308},
-    {"T2", "__close__", false, 1744281900000LL, 1590.36, 1744287300000LL, 1595.90, 51.8243},
-    {"U1", "__close__", true, 1744452900000LL, 1592.65, 1744460100000LL, 1596.00, 54.0841},
+    {"Q1", "__margin_call__", true, 1743675300000LL, 1811.58, 1743675300000LL, 1811.58, 0.0008},
+    {"Q1", "__close__", true, 1743675300000LL, 1811.58, 1743682500000LL, 1797.78, 53.1148},
+    {"R1", "__close__", false, 1743761700000LL, 1812.69, 1743768900000LL, 1780.11, 51.0232},
+    {"T1", "T2", true, 1744280100000LL, 1601.17, 1744281900000LL, 1590.36, 57.5529},
+    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744281900000LL, 1594.81, 0.0228},
+    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744281900000LL, 1594.01, 2.2132},
+    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744286400000LL, 1621.14, 3.3084},
+    {"T2", "__close__", false, 1744281900000LL, 1590.36, 1744287300000LL, 1595.90, 51.3797},
+    {"U1", "__close__", true, 1744452900000LL, 1592.65, 1744460100000LL, 1596.00, 53.4551},
 };
 
 void check_margin_tape(const Tape& tape, const PinnedRow* pinned, std::size_t pinned_count) {
@@ -465,8 +472,8 @@ void check_margin_tape(const Tape& tape, const PinnedRow* pinned, std::size_t pi
     CHECK(books_tape_trade(engine[0], tv[0]));
     // Q1: TradingView fills the quantity the adapter sizes, then margin-calls
     // a sliver of it at the fill bar's open (the order's own cash fee took the
-    // equity under the 100 % requirement); the adapter's margin equity restores
-    // that fee and books none.
+    // equity under the 100 % requirement) and calls again later on that bar.
+    // Since #1324 the adapter books the first call and not the second.
     double tv_q1 = 0.0;
     int tv_q1_margin_calls = 0;
     for (const auto& t : tv) {
@@ -474,9 +481,20 @@ void check_margin_tape(const Tape& tape, const PinnedRow* pinned, std::size_t pi
         tv_q1 += t.qty;
         if (t.exit_signal == "Margin call" && t.exit_ms == t.entry_ms) ++tv_q1_margin_calls;
     }
-    CHECK(engine.size() > 1 && engine[1].entry_id == "Q1" && same(engine[1].qty, tv_q1));
+    // Since #1324 the engine books TradingView's first fill-bar margin call on
+    // Q1 field for field, and Q1's total still equals TradingView's. The
+    // second fill-bar margin call TradingView takes on Q1 is not booked: a
+    // recorded divergence, tracked as an engine issue.
+    double engine_q1 = 0.0;
+    for (const auto& e : engine) {
+        if (e.entry_id == "Q1") engine_q1 += e.qty;
+    }
+    CHECK(same(engine_q1, tv_q1));
+    CHECK(engine.size() > 1 && tv.size() > 1 && books_tape_trade(engine[1], tv[1]));
     CHECK(tv_q1_margin_calls >= 1);
-    CHECK(engine.size() > 1 && engine[1].exit_id == "__close__");
+    // The adapter's Q1 rows since #1324: the call at the fill price, then the close.
+    CHECK(engine.size() > 2 && engine[1].exit_id == "__margin_call__"
+          && engine[2].exit_id == "__close__");
     // The adapter's rows, pinned: the day its margin equity charges the cash
     // entry fee they move, and this tape is re-pinned deliberately.
     for (std::size_t i = 0; i < pinned_count && i < engine.size(); ++i) {
