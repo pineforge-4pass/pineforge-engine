@@ -2309,8 +2309,9 @@ def _harness_sink_trade(record) -> dict:
 class _SinkRows:
     """Repeatable rows backed by the verified sink, with no retained history."""
 
-    def __init__(self, sink, tag, decode, window=None):
-        self.sink, self.tag, self.decode, self.window = sink, tag, decode, window
+    def __init__(self, sink, tag, decode, window=None, end_exclusive=False):
+        self.sink, self.tag, self.decode = sink, tag, decode
+        self.window, self.end_exclusive = window, end_exclusive
         self._length = sink.counts.get(tag, 0) if window is None else None
 
     def __iter__(self):
@@ -2318,8 +2319,14 @@ class _SinkRows:
         count = 0
         for record in self.sink.records(self.tag):
             row = self.decode(record)
-            if (self.window is None
-                    or self.window[0] <= int(row[time_key]) <= self.window[1]):
+            value = int(row[time_key])
+            if self.window is None:
+                keep = True
+            elif self.end_exclusive:
+                keep = self.window[0] <= value < self.window[1]
+            else:
+                keep = self.window[0] <= value <= self.window[1]
+            if keep:
                 count += 1
                 yield row
         self._length = count
@@ -3804,8 +3811,9 @@ def _load_window_ms(csv_path: Path) -> tuple[int, int]:
 
 
 def _filter_trades_to_window(trades: list[dict] | _SinkRows,
-                             window: tuple[int, int] | None) -> list[dict] | _SinkRows:
-    """Keep trades whose entry (fill) time lies inside ``window`` (inclusive).
+                             window: tuple[int, int] | None,
+                             *, end_exclusive: bool = False) -> list[dict] | _SinkRows:
+    """Keep trades whose entry (fill) time lies inside ``window``.
 
     main() hands it the REPORT window. With a TV tape in use that is
     ``[first TV entry - one feed bar interval, last TV entry]`` — the bound
@@ -3816,13 +3824,20 @@ def _filter_trades_to_window(trades: list[dict] | _SinkRows,
     itself, which TV did not report, lies before the bound on every gap
     tape and stays out; on a gapless feed the signal bar is one interval
     before the first entry and its fills are reported exactly as before.
-    An explicit --emit-window-ohlcv / reference-feed window reports what it
-    gates."""
+    A tape whose inputs.json records the chart range TradingView served is cut at
+    that range instead (_tv_served_range_ms), with its requested end edge
+    excluded. An explicit --emit-window-ohlcv / reference-feed window reports
+    what it gates."""
     if window is None:
         return trades
     if isinstance(trades, _SinkRows):
-        return _SinkRows(trades.sink, trades.tag, trades.decode, window)
+        return _SinkRows(trades.sink, trades.tag, trades.decode, window, end_exclusive)
     start_ms, end_ms = window
+    if end_exclusive:
+        return [
+            t for t in trades
+            if start_ms <= int(t["entry_time"]) < end_ms
+        ]
     return [
         t for t in trades
         if start_ms <= int(t["entry_time"]) <= end_ms
@@ -4044,7 +4059,10 @@ def _load_tv_range_end(strategy_dir: Path, meta: dict) -> tuple[int, str] | None
     and the four other near-range-end closed probes in that shard were
     byte-identical either way. Trades
     ENTERED after TV's last entry are still dropped by
-    _filter_trades_to_window; the range end only decides which bars the
+    _filter_trades_to_window, unless inputs.json records the chart range
+    TradingView served and they entered before its requested end edge
+    (_tv_served_range_ms);
+    the range end only decides which bars the
     strategy computes on and where a position still open at the end is
     marked.
 
@@ -4365,6 +4383,31 @@ def _load_tv_entry_span(strategy_dir: Path, meta: dict) -> tuple[int, int] | Non
     if not entries:
         return None
     return min(entries), max(entries)
+
+
+def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
+    """The chart range TradingView served for the tape, inclusive UTC epoch
+    ms: inputs.json ``tv_served_range_ms`` (``{"from", "to"}``), the record
+    the grader reads under the same rule (scripts/verify_corpus.py
+    _tv_served_range_ms). None when none is recorded.
+
+    With a TV tape in use, main() writes every engine trade that entered
+    from this range's start through the bar before its requested end, so the
+    grader can count one TradingView never had there, before TV's first entry
+    or after its last. Without the record, trades are written from TV's first
+    entry less one bar interval through its last entry (_tv_entry_emit_window),
+    as before. Neither the engine's gate nor the re-run from the signal bar
+    (_entered_before_tv) reads it.
+    A malformed record raises ValueError, and main() refuses the run."""
+    if "tv_served_range_ms" not in meta:
+        return None
+    span = meta["tv_served_range_ms"]
+    if isinstance(span, dict):
+        lo, hi = span.get("from"), span.get("to")
+        if type(lo) is int and type(hi) is int and lo <= hi:
+            return lo, hi
+    raise ValueError("tv_served_range_ms requires integer from <= to "
+                     f"in UTC milliseconds; got {span!r}")
 
 
 def _feed_timestamps(csv_path: Path, *, ohlcv_start_ms: int | None = None,
@@ -5365,6 +5408,10 @@ def _main_run(args, resources) -> int:
     origin_declared = False
     tv_first_bar: tuple[int, str] | None = None
     feed_ts: list[int] = []
+    # The chart range TradingView served, when inputs.json records it: with a
+    # tape in use, the trades written are those entered before its requested
+    # end edge (_tv_served_range_ms) instead of those inside report_window.
+    served_range: tuple[int, int] | None = None
     if args.no_trim_output:
         pass
     elif args.emit_window_ohlcv is not None:
@@ -5426,6 +5473,15 @@ def _main_run(args, resources) -> int:
             if signal_start - bar_interval_ms > feed_ts[0]:
                 signal_start_ms = signal_start
         print(f"  emit-window: {_describe_tv_entry_window(tv_window)}")
+        try:
+            served_range = _tv_served_range_ms(params)
+        except ValueError as error:
+            sys.exit(f"error: refused {error}")
+        if served_range is not None:
+            print(f"  served-range: entries written from {_fmt_utc_ms(served_range[0])} "
+                  f"to {_fmt_utc_ms(served_range[1])}, the chart range TradingView "
+                  "served (inputs.json tv_served_range_ms), with the entry end exclusive "
+                  "and in place of TV's entry span")
     trade_start_ms = None
     if emit_window is not None and not args.allow_trading_before_window:
         if tv_window_used or args.disable_trading_before_window:
@@ -5625,7 +5681,19 @@ def _main_run(args, resources) -> int:
         print(f"  magnifier: report-only native chart quote {quote_status}; "
               f"sha256 {run_kwargs.get('report_terminal_quote_source_sha256', '')}")
     raw_trade_count = len(report["trades"])
-    trades_to_write = _filter_trades_to_window(report["trades"], report_window)
+    if served_range is None:
+        trades_to_write = _filter_trades_to_window(report["trades"], report_window)
+    else:
+        # The served range's last bar is a bar TradingView served: an entry on
+        # it is written. A requested end edge before that bar bounds the cut,
+        # half-open.
+        served_start, served_end = served_range
+        requested_end = run_kwargs.get("ohlcv_end_ms")
+        end_exclusive = requested_end is not None and int(requested_end) < served_end
+        if end_exclusive:
+            served_end = int(requested_end)
+        trades_to_write = _filter_trades_to_window(
+            report["trades"], (served_start, served_end), end_exclusive=end_exclusive)
     # The trades the verifier grades are the CSV's — run_strategy.py writes
     # no report JSON — and the summary line below counts what was written,
     # the range-end close rows among them.
