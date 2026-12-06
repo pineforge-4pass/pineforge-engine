@@ -75,6 +75,18 @@
 namespace pineforge::native_calendar {
 inline namespace native_calendar_v2 {
 
+// Borrow the thread's cached calendar for multiple windows with a restricted weekday mask, else null.
+const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone);
+
+// Whether any window in the origin-to-origin cycle extends onto the following civil date.
+inline bool extends_past_midnight(const SessionCalendar& calendar) noexcept {
+    for (const auto& w : calendar.windows())
+        if (w.start_minutes() < calendar.origin_minutes() || (w.wraps() && w.end_minutes() != 0) ||
+            (w.full_day() && w.start_minutes() != 0))
+            return true;
+    return false;
+}
+
 class SessionDayMemo {
 public:
     // Defined in native_calendar.cpp, the only translation unit that reads it.
@@ -127,6 +139,9 @@ private:
     const SessionCalendar* calendar_ = nullptr;
     std::unique_ptr<State> state_;
 };
+
+// The memo owned by the matching window_mask_calendar cache entry.
+SessionDayMemo& window_calendar_memo(const SessionCalendar& calendar);
 
 // An upper bound on the spans of one session day of `calendar`, a function of
 // the calendar value alone: a day merges at most one span per declared window
