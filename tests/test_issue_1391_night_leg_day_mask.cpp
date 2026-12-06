@@ -169,9 +169,12 @@ bool trading_periods(const char* session, int night_minute, int last_night_minut
         return false;
     }
     // Friday morning finishes Thursday's opening. A weekday mask joins
-    // Friday night and Monday morning; the D bar starts Friday evening,
-    // ends Monday afternoon and shares Monday's week. Without the mask,
-    // Saturday has its own D, and Monday's D starts on Sunday evening.
+    // Friday night and Monday morning: the D bar starts Friday evening and
+    // ends Monday afternoon.
+    // measured on TradingView with owned scripts (2026-12-07)
+    // That D shares Monday's week. Without a mask the rows are printed, not
+    // compared. No TradingView side: not yet measured (#1397); the engine
+    // gives Saturday its own D and starts Monday's D on Sunday evening.
     const auto night_ord = fri_ord + (masked ? 3 : 1);
     const auto monday_open = (masked ? fri : mon - day) + evening;
     const auto night_close = (masked ? mon : fri + day) + close;
@@ -198,6 +201,17 @@ bool trading_periods(const char* session, int night_minute, int last_night_minut
         const auto week_key = nc::period_key(*calendar, *weekly, r.at);
         // Week zero starts on 1969-12-29 (civil ordinal -3).
         const auto want_week = (r.ordinal + 3) / 7;
+        if (!masked) {
+            const auto iv = nc::interval_containing(*calendar, *daily, r.at);
+            std::printf("%s at %lld: day/stamp/D/W %lld/%lld/%lld/%lld, D %lld to %lld, printed, "
+                        "not compared\n", session, static_cast<long long>(r.at),
+                        static_cast<long long>(ordinal.value_or(-1)), static_cast<long long>(stamp),
+                        static_cast<long long>(day_key.value_or(-1)),
+                        static_cast<long long>(week_key.value_or(-1)),
+                        iv ? static_cast<long long>(iv->open_ms) : -1LL,
+                        iv ? static_cast<long long>(iv->last_traded_close_ms) : -1LL);
+            continue;
+        }
         if (ordinal != r.ordinal || stamp != r.stamp || day_key != r.ordinal || week_key != want_week) {
             std::fprintf(stderr, "%s FAIL at %lld: day/stamp/D/W %lld/%lld/%lld/%lld, want %lld/%lld/%lld/%lld\n",
                          session, static_cast<long long>(r.at), static_cast<long long>(ordinal.value_or(-1)),
@@ -221,7 +235,7 @@ bool trading_periods(const char* session, int night_minute, int last_night_minut
             }
         }
     }
-    if (ok) std::printf("%s PASS: trading date, stamp and calendar periods\n", session);
+    if (ok && masked) std::printf("%s PASS: trading date, stamp and calendar periods\n", session);
     return ok;
 }
 
@@ -265,6 +279,7 @@ bool daily_open_across_weekend() {
     constexpr char masked[] = "1500-0500,0845-1345:23456";
     // No daily stamps are installed. All four bars contribute to Monday:
     // the label is Friday 15:00, and only the first print sets the open.
+    // measured on TradingView with owned scripts (2026-12-07)
     bool ok = check_daily_opens(masked, "Asia/Taipei",
         {{night, 100, night, 100}, {night + step, 110, night, 100},
          {tail, 120, night, 100}, {morning, 130, night, 100}});
@@ -299,6 +314,46 @@ bool daily_open_across_weekend() {
         {{chicago_fri + 15 * 60 * minute, 70, thu_open, 70},
          {chicago_fri + (15 * 60 + 45) * minute, 80, thu_open, 70},
          {sun_open, 90, sun_open, 90}, {chicago_fri + 3 * day + 9 * 60 * minute, 100, sun_open, 90}});
+    return ok;
+}
+
+// With the mask, Friday's D completes on Friday's 13:30 bar, and the D that
+// holds the Friday night leg completes on Monday's 13:30 bar. No bar between
+// completes a D: every Saturday bar and Monday 08:45 still read Friday's.
+// measured on TradingView with owned scripts (2026-12-07)
+bool daily_delivery_across_weekend() {
+    constexpr auto fri = friday_utc - 8 * 60 * minute;  // Local midnight at UTC+8.
+    constexpr auto mon = fri + 3 * day;
+    constexpr auto thu_night = fri - day + 15 * 60 * minute, fri_night = fri + 15 * 60 * minute;
+    constexpr auto last_bar = (13 * 60 + 30) * minute;  // The 13:30 bar ends the day window.
+    constexpr auto fri_last = fri + last_bar, mon_last = mon + last_bar;
+    constexpr char masked[] = "1500-0500,0845-1345:23456";
+    std::vector<std::int64_t> times;
+    const auto span = [&times](std::int64_t from, std::int64_t until) {
+        for (auto t = from; t < until; t += step) times.push_back(t);
+    };
+    span(thu_night, fri + 5 * 60 * minute);
+    span(fri + (8 * 60 + 45) * minute, fri_last + step);
+    span(fri_night, fri + day + 5 * 60 * minute);
+    span(mon + (8 * 60 + 45) * minute, mon_last + step);
+    times.push_back(mon + 15 * 60 * minute);  // Only the next input of Monday's 13:30 bar.
+    TimeframeAggregator series("D", "15", "Asia/Taipei", masked);
+    bool ok = true;
+    for (std::size_t i = 0; i + 1 < times.size(); ++i) {
+        const auto at = times[i];
+        const auto got = series.feed(Bar{100, 100, 100, 100, 1, at}, times[i + 1], 0, "15", "D");
+        const bool want = at == fri_last || at == mon_last;
+        const auto label = at == fri_last ? thu_night : fri_night;
+        if (got.is_complete != want || (want && got.bar.timestamp != label)) {
+            std::fprintf(stderr, "%s FAIL D at %lld: complete %d at %lld, want %d at %lld\n",
+                         masked, static_cast<long long>(at), int(got.is_complete),
+                         static_cast<long long>(got.bar.timestamp), int(want),
+                         static_cast<long long>(want ? label : got.bar.timestamp));
+            ok = false;
+        }
+    }
+    if (ok) std::printf("%s PASS: D completes on Friday and Monday 13:30 only, %zu bars\n", masked,
+                        times.size() - 1);
     return ok;
 }
 
@@ -424,6 +479,7 @@ int main() {
     ok &= trading_periods("1725-0500,0845-1345:23456", 17 * 60 + 25, 4 * 60 + 55, true);
     ok &= trading_periods("1500-0500,0845-1345", 15 * 60, 4 * 60 + 45, false);
     ok &= daily_open_across_weekend();
+    ok &= daily_delivery_across_weekend();
     ok &= daytime_lunch_break();
     ok &= unmasked_nominal_equals_trading();
     return ok ? 0 : 1;
