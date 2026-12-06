@@ -16030,12 +16030,30 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 }
                 return origin_leg_consumed(family_key, family, origin);
             };
+            const auto adding_limit_after_partial_fill = [&] {
+                if (!config_.calc_on_order_fills || family != PineOrderFamily::ExitLimit
+                    || !finite_positive(stop_price) || has_trail_request
+                    || !std::isnan(profit_ticks) || !std::isnan(loss_ticks)) return false;
+                // Replacing a working stop retires its old request, but does
+                // not spend the exit's unit. Its new limit can use that unit
+                // after another exit has filled on this opening.
+                return any_live_row(live_handles_, placement_, [&](const PlacementSnapshot& row) {
+                    return row.family == PineOrderFamily::ExitStop && row.source_id == exit_id
+                        && row.from_entry == from_entry && row.bracket_origin == origin
+                        && finite_positive(row.requested_qty) && finite_positive(row.exit_levels.stop)
+                        && !row.legs.dormant() && !withdrawn(row.legs);
+                }) && std::any_of(bracket_families_.begin(), bracket_families_.end(),
+                    [&](const auto& other) {
+                        return other.first != family_key && other.second.filled_on(origin.incarnation);
+                    });
+            };
             // A spent kind never re-arms on the same opening. A partial call
             // also arms no new kind for an opening whose bracket was spent;
             // only a full-residual call can introduce an unspent kind there.
             if (origin.incarnation != 0 && !has_live_leg && !origin_is_pending(origin)
                 && (!origin_opened || consumed_origin_leg()
-                    || (partial_reissue && consumed_origin(origin)))) {
+                    || (partial_reissue && consumed_origin(origin)
+                        && !adding_limit_after_partial_fill()))) {
                 continue;
             }
             native_order::Owner owner = !void_issue && origin_opened
