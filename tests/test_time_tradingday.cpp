@@ -1,15 +1,18 @@
 // tests/test_time_tradingday.cpp
-// Unit tests for pine_time_tradingday().
+// Unit tests for pine_time_tradingday(): 00:00 UTC of the date of the bar's
+// trading day, the session day the session's windows and day list give it.
 //
 // Covers:
 //   1. UTC + 24/7 session (empty string) — falls back to UTC midnight
 //   2. UTC + "0000-2400" (explicit 24/7) — same fallback
 //   3. America/New_York + "0930-1600" (NYSE RTH)
 //      a. Bar at 14:00 ET (inside session day)
-//      b. Bar at 08:00 ET (before session open — yesterday's trading day)
+//      b. Bar at 08:00 ET (before the session — its own date)
 //   4. America/Havana + "0900-1700" (DST spring-forward edge case)
 //   5. Pacific/Lord_Howe + "1000-1600" (half-hour DST edge case)
 //   6. Empty session string — falls back to UTC midnight (with warning)
+//   7. Asia/Taipei + "1500-0500,0845-1345" (a night session is the next
+//      day's, and Friday's night session is Monday's)
 
 #include <cstdio>
 #include <string>
@@ -79,18 +82,19 @@ static void test_nyse_rth_bar_inside_session() {
     // Bar at 14:00 ET = 18:00 UTC.
     int64_t bar = utc_ms(2024, 3, 15, 18, 0, 0);
     int64_t td  = pine_time_tradingday(bar, "0930-1600", "America/New_York");
-    // Expected: 2024-03-15 09:30 ET = 13:30 UTC
-    int64_t expected = utc_ms(2024, 3, 15, 13, 30, 0);
+    // Expected: 00:00 UTC of the trading day's date, 2024-03-15 (not the 09:30 ET open)
+    int64_t expected = utc_ms(2024, 3, 15, 0, 0, 0);
     CHECK(td == expected);
 }
 
-static void test_nyse_rth_bar_before_session_open() {
-    std::printf("test_nyse_rth_bar_before_session_open (bar before open → yesterday)\n");
-    // 2024-03-15 Friday, bar at 08:00 ET = 12:00 UTC (before 09:30 open)
+static void test_nyse_rth_bar_before_session_own_date() {
+    std::printf("test_nyse_rth_bar_before_session_own_date (bar before the session keeps its date)\n");
+    // 2024-03-15 Friday, bar at 08:00 ET = 12:00 UTC (before 09:30 open). No window
+    // holds it, so it keeps its own local date, as the pre-market predicate reads it.
     int64_t bar = utc_ms(2024, 3, 15, 12, 0, 0);
     int64_t td  = pine_time_tradingday(bar, "0930-1600", "America/New_York");
-    // Expected: 2024-03-14 09:30 ET = 13:30 UTC (Thursday)
-    int64_t expected = utc_ms(2024, 3, 14, 13, 30, 0);
+    // Expected: 2024-03-15 00:00 UTC (Friday), not Thursday's trading day
+    int64_t expected = utc_ms(2024, 3, 15, 0, 0, 0);
     CHECK(td == expected);
 }
 
@@ -101,16 +105,17 @@ static void test_nyse_rth_dst_transition_bar() {
     // Bar at 15:00 EDT (19:00 UTC) — inside session.
     int64_t bar = utc_ms(2024, 3, 10, 19, 0, 0);
     int64_t td  = pine_time_tradingday(bar, "0930-1600", "America/New_York");
-    // Expected: 2024-03-10 09:30 EDT = 13:30 UTC
-    int64_t expected = utc_ms(2024, 3, 10, 13, 30, 0);
+    // Expected: 00:00 UTC of the switch date, 2024-03-10 (not the 09:30 EDT open)
+    int64_t expected = utc_ms(2024, 3, 10, 0, 0, 0);
     CHECK(td == expected);
-    // 00:30 was still on EST; 09:30 on the same date was already on EDT.
-    CHECK(session_trading_day_open_ms(bar, "0030-1600", "America/New_York")
-          == utc_ms(2024, 3, 10, 5, 30, 0));
-    // Monday 00:30 EDT is before the new session. Subtracting 24 elapsed
-    // hours would land on *Saturday* 23:30 EST and skip Sunday's open.
+    // A window that opens at 00:30, still on EST, holds the 15:00 EDT bar on
+    // the same date.
+    CHECK(session_trading_day_open_ms(bar, "0030-1600", "America/New_York") == expected);
+    // Monday 00:30 EDT (04:30 UTC) is before the session and keeps its own
+    // date, Monday, read at the EDT offset. At the EST offset it would read
+    // Sunday 23:30 and name Sunday.
     CHECK(session_trading_day_open_ms(utc_ms(2024, 3, 11, 4, 30, 0),
-                                      "0930-1600", "America/New_York") == expected);
+                                      "0930-1600", "America/New_York") == utc_ms(2024, 3, 11, 0, 0, 0));
 }
 
 static void test_havana_dst_spring_forward() {
@@ -123,17 +128,9 @@ static void test_havana_dst_spring_forward() {
     // Bar at 14:30 UTC = 10:30 CDT on 2024-03-10.
     int64_t bar = utc_ms(2024, 3, 10, 14, 30, 0);
     int64_t td  = pine_time_tradingday(bar, "0900-1700", "America/Havana");
-    // We don't assert an exact value here because the DST fallback is
-    // implementation-defined (midnight + 1h or + 2h as available).
-    // We assert: result is positive and within reasonable range of the day.
-    int64_t day_utc_midnight = utc_ms(2024, 3, 10, 0, 0, 0);
-    CHECK(td > 0);
-    // Should be within 24 h of the expected UTC midnight of that day
-    int64_t diff = td - day_utc_midnight;
-    // Allow ±2h offset from what would be the ideal session-open timestamp
-    // plus 4h UTC offset (session 09:00 Cuba + ~4-5h = 13:00-14:00 UTC)
-    CHECK(diff >= -7200LL * 1000 && diff <= 90000LL * 1000);
-    (void)td;
+    // The trading day is the date whose local midnight does not exist: the
+    // value is its 00:00 UTC, with no local midnight to resolve.
+    CHECK(td == utc_ms(2024, 3, 10, 0, 0, 0));
 }
 
 static void test_lord_howe_dst() {
@@ -144,11 +141,13 @@ static void test_lord_howe_dst() {
     // 2024-06-15 (winter, UTC+10:30): bar at 00:00 UTC = 10:30 local.
     int64_t bar = utc_ms(2024, 6, 15, 0, 0, 0);  // 10:30 local LHI
     int64_t td  = pine_time_tradingday(bar, "1000-1600", "Australia/Lord_Howe");
-    // Bar local time = 10:30 → after 10:00 session open.
-    // Local midnight of 2024-06-15 in LHI = 2024-06-14 13:30 UTC.
-    // Session open at 10:00 local = local midnight + 10 h = 2024-06-14 23:30 UTC.
-    int64_t expected = utc_ms(2024, 6, 14, 23, 30, 0);
+    // Bar local time = 10:30 → inside the 10:00-16:00 session of 2024-06-15.
+    int64_t expected = utc_ms(2024, 6, 15, 0, 0, 0);
     CHECK(td == expected);
+    // 2024-06-14 13:45 UTC = 00:15 local on 2024-06-15 at UTC+10:30, before the
+    // session: its own date. A whole-hour UTC+10 would read 23:45 on 2024-06-14.
+    CHECK(pine_time_tradingday(utc_ms(2024, 6, 14, 13, 45, 0), "1000-1600", "Australia/Lord_Howe")
+          == expected);
 }
 
 static void test_empty_session_fallback() {
@@ -158,6 +157,36 @@ static void test_empty_session_fallback() {
     int64_t td  = pine_time_tradingday(bar, "", "America/New_York");
     int64_t expected = utc_ms(2024, 9, 5, 0, 0, 0);
     CHECK(td == expected);
+}
+
+// TradingView's time_tradingday on TAIFEX 15-minute bars (Asia/Taipei, UTC+8;
+// day session 08:45-13:45, night session 15:00-05:00), from
+// tests/fixtures/time_tradingday_tv/tv_trades.csv: each entry's Signal is
+// "R|<chart bar open>|<1440 open>|<1440 close>|<D open>|<time_tradingday>|<n>",
+// times in Asia/Taipei, and every time_tradingday is 08:00 Asia/Taipei, 00:00
+// UTC of a date. The night session belongs to the day it ends on, and a session
+// of two windows trades Monday to Friday, so Friday's night session is Monday's.
+// The export has no T row (time_tradingday changing between two R rows), so a
+// night's 03:00 bar reads the value of that night's 15:00 row.
+static void test_taifex_night_session_trading_day() {
+    std::printf("test_taifex_night_session_trading_day\n");
+    for (const char* session : {"1500-0500,0845-1345", "1500-0500,0845-1345:23456"}) {
+        // Row R|2026-09-21 08:45|...|2026-09-21 08:00: Monday's day session.
+        CHECK(pine_time_tradingday(utc_ms(2026, 9, 21, 0, 45, 0), session, "Asia/Taipei")
+              == utc_ms(2026, 9, 21, 0, 0, 0));
+        // Row R|2026-09-21 15:00|...|2026-09-22 08:00: Monday's night session is Tuesday's.
+        CHECK(pine_time_tradingday(utc_ms(2026, 9, 21, 7, 0, 0), session, "Asia/Taipei")
+              == utc_ms(2026, 9, 22, 0, 0, 0));
+        // Tuesday 2026-09-22 03:00, the same night past midnight.
+        CHECK(pine_time_tradingday(utc_ms(2026, 9, 21, 19, 0, 0), session, "Asia/Taipei")
+              == utc_ms(2026, 9, 22, 0, 0, 0));
+        // Row R|2026-10-02 15:00|...|2026-10-05 08:00: Friday's night session is Monday's.
+        CHECK(pine_time_tradingday(utc_ms(2026, 10, 2, 7, 0, 0), session, "Asia/Taipei")
+              == utc_ms(2026, 10, 5, 0, 0, 0));
+        // Saturday 2026-10-03 03:00, the same night past midnight.
+        CHECK(pine_time_tradingday(utc_ms(2026, 10, 2, 19, 0, 0), session, "Asia/Taipei")
+              == utc_ms(2026, 10, 5, 0, 0, 0));
+    }
 }
 
 static void test_hhmm_to_minutes_valid() {
@@ -182,11 +211,12 @@ int main() {
     test_utc_allday_empty_session();
     test_utc_allday_explicit_session();
     test_nyse_rth_bar_inside_session();
-    test_nyse_rth_bar_before_session_open();
+    test_nyse_rth_bar_before_session_own_date();
     test_nyse_rth_dst_transition_bar();
     test_havana_dst_spring_forward();
     test_lord_howe_dst();
     test_empty_session_fallback();
+    test_taifex_night_session_trading_day();
     test_hhmm_to_minutes_valid();
     test_hhmm_to_minutes_invalid();
 
