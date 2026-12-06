@@ -177,7 +177,7 @@ class ServedRangePoolTests(unittest.TestCase):
         self.assertEqual((r.eng_count, r.eng_gate_count, r.count_abs_delta),
                          (3, 3, 1))
 
-    def test_served_end_bar_drops_engine_entry(self):
+    def test_served_end_bar_engine_entry_is_an_extra(self):
         to_minute = 24 * 60
         bars = range(0, to_minute + 15, 15)
         span = served_range_ms(0, to_minute)
@@ -187,11 +187,13 @@ class ServedRangePoolTests(unittest.TestCase):
             bars=bars,
             served_range_ms=span,
         )
+        # expectation corrected: (2, 2, 2, 0, True) -> (2, 3, 3, 1, False), because the
+        # served range includes its last bar: an engine entry there is an extra.
         self.assertEqual((r.tv_count, r.eng_count, r.eng_gate_count,
                           r.count_abs_delta, r.count_ok),
-                         (2, 2, 2, 0, True))
+                         (2, 3, 3, 1, False))
 
-    def test_served_end_bar_drops_tradingview_entry(self):
+    def test_served_end_bar_tradingview_entry_is_missing(self):
         to_minute = 24 * 60
         bars = range(0, to_minute + 15, 15)
         span = served_range_ms(0, to_minute)
@@ -201,9 +203,23 @@ class ServedRangePoolTests(unittest.TestCase):
             bars=bars,
             served_range_ms=span,
         )
+        # expectation corrected: (2, 2, 2, 0, True) -> (3, 3, 2, 1, False), because the
+        # served range includes its last bar: a TradingView entry there is a missing trade.
         self.assertEqual((r.tv_count, r.tv_gate_count, r.eng_count,
                           r.count_abs_delta, r.count_ok),
-                         (2, 2, 2, 0, True))
+                         (3, 3, 2, 1, False))
+
+    def test_pair_on_served_end_bar_is_matched_and_covered(self):
+        to_minute = 24 * 60
+        both = [trade(0), trade(12 * 60), trade(to_minute)]
+        bars = range(0, to_minute + 15, 15)
+        r = analyze(both, both, bars=bars, served_range_ms=served_range_ms(0, to_minute))
+        unrecorded = analyze(both, both, bars=bars)
+        self.assertEqual((r.matched_count, r.gating_matched_count, r.tv_count, r.eng_count),
+                         (3, 3, 3, 3))
+        self.assertEqual((r.count_ok, r.coverage_ok), (True, True))
+        self.assertEqual((r.coverage, r.coverage_tv_count),
+                         (unrecorded.coverage, unrecorded.coverage_tv_count))
 
     def test_entry_before_served_end_stays_an_extra(self):
         to_minute = 24 * 60
@@ -239,6 +255,13 @@ class ServedRangePoolTests(unittest.TestCase):
     def test_tv_entry_after_the_last_pair_hour_is_missing(self):
         # Two hours after the last pair, inside a served range that runs a day past it.
         self.assert_missing_counts(self.last_match + 120, served=(-30, self.last_match + 24 * 60))
+
+    def test_tv_entry_after_the_last_pair_hour_lowers_coverage(self):
+        span = served_range_ms(-30, self.last_match + 24 * 60)
+        r = analyze([*self.tv, trade(self.last_match + 120)], self.tv, served_range_ms=span)
+        self.assertEqual((r.tv_count, r.matched_count, r.count_abs_delta), (3, 2, 1))
+        self.assertEqual((r.coverage_tv_count, r.unmatched_total, r.coverage, r.coverage_ok),
+                         (3, 1, 2 / 3, False))
 
     def test_served_range_preserves_entry_exit_pairs(self):
         # The two leading entries are fifteen minutes apart: no match, even with W.

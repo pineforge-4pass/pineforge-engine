@@ -1006,11 +1006,12 @@ SERVED_TAPE = [
 
 
 class ServedRangeCutTests(unittest.TestCase):
-    """main() writes engine trades from the chart range's start through the
-    bar before its requested end (inputs.json ``tv_served_range_ms``, the
-    record the grader reads), so the grader can count one TradingView never
-    had. Without the record the cut stays at TV's entries: from the first
-    entry less one bar interval through the last entry."""
+    """main() writes engine trades from the chart range's start through its
+    last bar (inputs.json ``tv_served_range_ms``, the record the grader
+    reads), or through the bar before the requested end when that end comes
+    first, so the grader can count one TradingView never had. Without the
+    record the cut stays at TV's entries: from the first entry less one bar
+    interval through the last entry."""
 
     SERVED = {"tv_served_range_ms": {"from": SERVED_FROM, "to": TV_LAST_BAR}}
 
@@ -1049,21 +1050,36 @@ class ServedRangeCutTests(unittest.TestCase):
                 else:
                     self.assertNotIn("served-range:", printed)
 
-    def test_engine_entry_at_served_end_is_not_written(self) -> None:
-        entries = [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]
-        trades = [
-            _trade(t, t + FIFTEEN_MIN, 2290.0, 2310.5, 0.1, open_at_end=False)
-            for t in entries
-        ]
+    def _written_entries(self, served_to: int, entries: list[int]) -> list[str]:
+        trades = [_trade(t, t + FIFTEEN_MIN, 2290.0, 2310.5, 0.1, open_at_end=False)
+                  for t in entries]
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            feed, out = self._reference(d, self.SERVED)
+            served = {"tv_served_range_ms": {"from": SERVED_FROM, "to": served_to}}
+            feed, out = self._reference(d, served)
             _run_main(d, feed, out, trades)
-            self.assertEqual(
-                [r["Date and time"] for r in _csv_trades(out)
-                 if r["Type"] == "Entry long"],
-                ["2026-04-30 23:45"],
-            )
+            return [r["Date and time"] for r in _csv_trades(out) if r["Type"] == "Entry long"]
+
+    def test_engine_entry_at_served_end_is_written(self) -> None:
+        # expectation corrected: ["2026-04-30 23:45"] -> ["2026-05-01 00:00", "2026-04-30 23:45"],
+        # because the served range includes its last bar, which is also the requested end here.
+        self.assertEqual(self._written_entries(TV_LAST_BAR, [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]),
+                         ["2026-05-01 00:00", "2026-04-30 23:45"])
+
+    def test_engine_entry_at_served_end_before_requested_end_is_written(self) -> None:
+        # The served range ends an hour before TV's range end, which bounds the feed.
+        served_to = TV_LAST_BAR - 4 * FIFTEEN_MIN
+        entries = [served_to - FIFTEEN_MIN, served_to, served_to + FIFTEEN_MIN]
+        self.assertEqual(self._written_entries(served_to, entries),
+                         ["2026-04-30 23:00", "2026-04-30 22:45"])
+        self.assertEqual(_FakeStrategy.calls[0]["ohlcv_end_ms"], TV_LAST_BAR)
+
+    def test_engine_entry_at_requested_end_before_served_end_is_not_written(self) -> None:
+        # The served range ends an hour after TV's range end: that end edge bounds the cut.
+        entries = [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]
+        self.assertEqual(self._written_entries(TV_LAST_BAR + 4 * FIFTEEN_MIN, entries),
+                         ["2026-04-30 23:45"])
+        self.assertEqual(_FakeStrategy.calls[0]["ohlcv_end_ms"], TV_LAST_BAR)
 
     def test_a_malformed_served_range_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
