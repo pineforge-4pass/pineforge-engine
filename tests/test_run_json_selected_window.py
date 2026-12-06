@@ -536,8 +536,10 @@ class PlanRefusalTests(unittest.TestCase):
         self.assertIsNone(self.refusal())
 
     def test_request_invalid_by_option(self):
-        self.check(self.refusal(status=1, option="script_tf"), "window_request_invalid",
-                   {"option": "script_tf"})
+        # expectation corrected: window_request_invalid -> window_mode_unsupported, because the
+        # planner's script_tf refusal is a well-formed chart token it does not plan.
+        self.check(self.refusal(status=1, option="script_tf"), "window_mode_unsupported",
+                   {"capability": "selected_window_chart_timeframe", "timeframe": "1"})
         self.check(self.refusal(status=1, option="input_tf"), "window_request_invalid",
                    {"option": "input_tf"})
         self.check(self.refusal(status=1, option="fed_start_ms"), "window_range_invalid",

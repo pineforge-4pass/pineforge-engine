@@ -127,13 +127,11 @@ SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
 // timezone and timeframe grammar and the pairing, exactly as the planner
 // admits them; T and E each equal to the nominal open of the native script
 // interval that holds them; then the rows (strictly increasing, each < E).
-// Nothing snaps a boundary. A refusal sets `status` and `option` with the
-// planner's names for the same fault (script_tf, input_tf, start_ms, end_ms,
-// rows, timezone, engine_timezone, session, calendar, timeframes) and leaves
-// script_bars zero; a group that would hold rows on both sides of T is
-// CalendarUnsupported on start_ms. Allocation failure behaves as in the
-// planner: std::bad_alloc propagates and any other native calendar exception
-// becomes a status.
+// A refusal keeps the planner's status and option and leaves script_bars zero.
+// When a boundary is unaligned, its index, value and adjacent boundaries come
+// from the planner. No boundary snaps. A group with rows on both sides of T
+// is CalendarUnsupported on start_ms. As in the planner, std::bad_alloc
+// propagates and other native calendar exceptions become a status.
 struct SelectedRetainedRequest {
     std::int64_t start_ms, end_ms;
     std::string input_tf, script_tf, chart_timezone, engine_timezone, session;
@@ -143,6 +141,8 @@ struct SelectedRetainedCount {
     SelectedPlanStatus status = SelectedPlanStatus::InternalError;
     std::string option;
     std::uint64_t script_bars = 0;
+    int bound = -1; // Same index as SelectedPrimaryPlan; -1 means no bound.
+    std::int64_t value_ms = 0, previous_boundary_ms = 0, next_boundary_ms = 0;
 };
 SelectedRetainedCount count_selected_retained_primary(const Bar* rows, std::size_t count,
                                                       const SelectedRetainedRequest& request);

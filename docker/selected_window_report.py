@@ -278,7 +278,8 @@ def refusal_for_plan(plan: Mapping[str, Any], request: WindowRequest, *, timezon
                      session: Optional[str]) -> Optional[SelectedWindowError]:
     """None for planner status 0 (Ok), else the typed error for the planner's refusal:
 
-      1 RequestInvalid        script_tf / input_tf  -> window_request_invalid{option}
+      1 RequestInvalid        script_tf             -> window_mode_unsupported{capability, timeframe}
+                              input_tf              -> window_request_invalid{option}
                               start_ms / end_ms / fed_start_ms -> window_range_invalid
                               preroll_bars          -> window_preroll_out_of_range{requested}
                               any other option (rows, ...) -> harness_internal_error
@@ -296,7 +297,12 @@ def refusal_for_plan(plan: Mapping[str, Any], request: WindowRequest, *, timezon
         return None
     option = plan.get("option")
     if status == 1:
-        if option in ("script_tf", "input_tf"):
+        if option == "script_tf":
+            # A well-formed chart token the planner does not plan (it plans only the
+            # intraday tokens): the same unsupported mode the engine reports at run begin.
+            return _error("window_mode_unsupported", capability="selected_window_chart_timeframe",
+                          timeframe=request.script_tf)
+        if option == "input_tf":
             return _invalid(option)
         if option in ("start_ms", "end_ms", "fed_start_ms"):
             return _error("window_range_invalid", start_ms=request.start_ms,

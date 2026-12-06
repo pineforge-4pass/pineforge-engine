@@ -393,7 +393,7 @@ JSON integer **`1`**, emitted by `_capabilities_main`
 docker/run_json.py:5159 and `bars_bin_version` docker/run_json.py:5170.
 It is added to the base `swr.capabilities_record` document
 (`capabilities_record` docker/run_json.py:5165;
-`capabilities_record` docker/selected_window_report.py:756).
+`capabilities_record` docker/selected_window_report.py:762).
 
 `capabilities.bars_bin_version` does **not** mean selected-window mode accepts
 a `.bin` chart. `capabilities.selected_window_bars_bin_version` is `0` in
