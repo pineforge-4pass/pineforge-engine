@@ -1640,14 +1640,14 @@ struct OpenEntryFeeFact {
 
 struct SourceDayLedger {
     std::int64_t current_day = std::numeric_limits<std::int64_t>::min();
-    std::int64_t last_loss_day = std::numeric_limits<std::int64_t>::min();
+    std::int64_t cons_loss_leg_key = std::numeric_limits<std::int64_t>::min();  // the session-leg key the consecutive-loss count settles on, set only where the run says the session's ranges are separate sessions (#1382)
     int consecutive_loss_days = 0;
     std::int64_t intraday_loss_day = std::numeric_limits<std::int64_t>::min();
     double intraday_start_equity = std::numeric_limits<double>::quiet_NaN();
     // The script bar whose open captured intraday_start_equity: fills at that
     // open point precede the day.
     std::int64_t intraday_start_script_bar = std::numeric_limits<std::int64_t>::min();
-    double intraday_realized = 0.0;
+    double intraday_realized = 0.0;  // closed trades of the consecutive-loss count's leg: the trading day, or one session leg (#1382)
     std::uint64_t observed_applied_ordinal = 0;
 };
 
@@ -1659,6 +1659,7 @@ struct PineRiskState {
     double max_intraday_loss = 0.0;
     bool max_intraday_loss_percent = false;
     double max_position_size = 0.0;
+    bool cons_loss_legs = false;  // max_cons_loss_days counts each comma range of the session as its own day (#1382)
     bool halted = false;
     // Runtime facts belong to the source policy, not to the generic
     // settlement kernel.  They are updated from public native projections at
@@ -2007,6 +2008,10 @@ public:
 
     void set_risk_direction(int direction) noexcept;
     void set_risk_max_cons_loss_days(int value) noexcept;
+    // Whether the comma-separated ranges of the session are separate sessions, so that
+    // max_cons_loss_days counts each as its own day (syminfo "session_legs", #1382).
+    void set_risk_cons_loss_legs(bool legs) noexcept { risk_.cons_loss_legs = legs; }
+    bool risk_cons_loss_legs() const noexcept { return risk_.cons_loss_legs; }
     void set_risk_max_drawdown(double value, bool percent) noexcept;
     void set_risk_max_intraday_loss(double value, bool percent) noexcept;
     void set_risk_max_position_size(double value) noexcept;
