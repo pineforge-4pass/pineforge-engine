@@ -2937,6 +2937,32 @@ private:
         const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
     void apply_reversal_gap_bracket_policy(
         const Bar&, const NativeDecisionContext&, bool defer_trails = false);
+    struct OpeningStopFill {
+        native_order::RequestHandle handle;
+        native_order::Group group;
+        double signed_units, price;
+    };
+    // Only the matching print can consume these facts. The next open replaces
+    // its identity before matching; none carries a decision to another bar.
+    struct OpeningPrint {
+        std::uint64_t ordinal = 0, reversal = 0, reversal_point = 0;
+        double previous_close = std::numeric_limits<double>::quiet_NaN();
+        std::vector<native_order::DefinitionRef> return_entries;
+        std::vector<OpeningStopFill> stops;
+        bool is_return(const native_order::RequestDefinition& order) const {
+            return std::any_of(return_entries.begin(), return_entries.end(), [&](const auto& entry) {
+                return entry->birth.acceptance_ordinal == order.birth.acceptance_ordinal;
+            });
+        }
+    };
+    bool at_opening_print(const NativeCoordinate&) const;
+    bool has_queued_open_return(bool reversal_is_buy) const;
+    NativePrecommitVerdict precommit_verdict(const NativePrecommitView&) const;
+    bool crossed_open_stop(const PlacementSnapshot&, const native_order::Request&, bool buy,
+                           double print, int bar) const;
+    void order_open_stop_reversals(double print, const NativeDecisionContext&);
+    void remember_crossed_stops(const NativePrecommitView&) const;
+    void fill_crossed_stops(const std::vector<OpeningStopFill>&);
     void reaccept_gapped_bracket_behind_same_id_add(
         const Bar&, const NativeDecisionContext&);
     void order_open_marketable_limit_entries(const Bar&, const NativeDecisionContext&);
@@ -2977,9 +3003,9 @@ private:
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
     // trade_scratch_run_ owns the holder for pending exit-leg comments; its type is retained only for layout.
-    // dependency_scratch_run_ stays retired and empty.
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
-    mutable std::shared_ptr<detail::CommandScratchRun> dependency_scratch_run_;
+    // The opening print and its dependent fills use the old dependency scratch slot.
+    std::shared_ptr<OpeningPrint> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;
     // Run-result evidence, not executable state. Only the scheduler advances
     // an observation row; the matching book never reads its prices or counts.
