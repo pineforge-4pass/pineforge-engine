@@ -20,6 +20,7 @@
 #include "pine_run_failure.hpp"
 #include "pine_value_admit_decl.hpp"
 #include "pine_value_admit_risk.hpp"
+#include "command_scratch_run.hpp"
 #include "pine_command_scratch_production.hpp"
 #include "exit_scratch_versions_production.hpp"
 
@@ -3618,31 +3619,49 @@ std::optional<std::size_t> source::PineStrategyHost::sort_same_bar_exit_trades(
     }
     if (end - start > 1) {
         // ab9714be pine_scheduler.cpp:262-283 and pine_fills.cpp:3710-3730:
-        // fills on the bar OPEN precede intrabar fills chronologically. Sibling
-        // bracket exits that fill within the same phase tie-break by command
-        // sequence (test_l10m_corpus_parity.cpp).
-        const auto less = [&](std::size_t ia, std::size_t ib) {
-            ++adapter.exit_group_work_.comparisons; const bool open_a = adapter.is_open_phase_exit(ia);
-            const bool open_b = adapter.is_open_phase_exit(ib);
-            if (open_a != open_b) return open_a;
-            const auto sa = adapter.command_sequence_for_exit(trades[ia].exit_id, trades[ia].entry_id);
-            const auto sb = adapter.command_sequence_for_exit(trades[ib].exit_id, trades[ib].entry_id);
-            return sa < sb;
+        // fills on the bar OPEN precede intrabar fills. Keep the fill order of
+        // limit legs of one entry at one opening print (#1366). Other points
+        // still use command sequence, including intrabar exits in this group.
+        const auto* fills = adapter.trade_scratch_run_
+            ? &adapter.trade_scratch_run_->open_limits : nullptr;
+        bool keep_open_fill_order = fills && fills->first <= start && start + 1 < fills->end
+            && adapter.is_open_phase_exit(start);
+        if (keep_open_fill_order) {
+            const auto first = trades.numeric_at(start);
+            for (std::size_t i = start + 1; i < end; ++i) {
+                if (!adapter.is_open_phase_exit(i)) continue;
+                const auto row = trades.numeric_at(i);
+                if (i >= fills->end || row.entry_incarnation != first.entry_incarnation
+                    || row.exit_price != first.exit_price) {
+                    keep_open_fill_order = false;
+                    break;
+                }
+            }
+        }
+        const auto sort_key = [&](std::size_t source, std::uint8_t phase) -> TradeScratchKey {
+            const bool open = phase == static_cast<std::uint8_t>(NativePathPhase::Open);
+            std::uint64_t sequence = 0;
+            if (!open || !keep_open_fill_order) {
+                const auto row = trades[source];
+                sequence = adapter.command_sequence_for_exit(row.exit_id, row.entry_id);
+            }
+            return {scratch_sort, open ? 0U : 1U, sequence, source};
         };
         const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
         bool ordered = true;
-        for (std::size_t index = start + 1; index < end; ++index)
-            if (less(index, index - 1)) { ordered = false; break; }
+        auto previous = sort_key(start, adapter.exit_phase_value(start));
+        for (std::size_t index = start + 1; index < end; ++index) {
+            const auto key = sort_key(index, adapter.exit_phase_value(index));
+            ++adapter.exit_group_work_.comparisons;
+            if (key < previous) { ordered = false; break; }
+            previous = key;
+        }
         if (ordered) { adapter.certify_exit_group(trades, start); return std::nullopt; }
         auto& scratch = trade_scratch(); adapter.certify_exit_group(trades, start, false);
         const auto scratch_before = scratch.stats(); TradeScratchTransaction transaction(scratch);
         for (std::size_t source = start; source < end; ++source) {
             const auto phase = adapter.exit_phase_value(source);
-            const auto sequence = adapter.command_sequence_for_exit(
-                trades[source].exit_id, trades[source].entry_id);
-            scratch_put(scratch,
-                {scratch_sort, adapter.is_open_phase_exit(source) ? 0U : 1U, sequence, source},
-                scratch_bytes(&phase, sizeof phase));
+            scratch_put(scratch, sort_key(source, phase), scratch_bytes(&phase, sizeof phase));
         }
         std::size_t target = start;
         // source is the last key word, so ties retain their original order.
