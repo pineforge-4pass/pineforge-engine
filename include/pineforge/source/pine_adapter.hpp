@@ -2741,6 +2741,7 @@ private:
         const native_order::ExecutionAppliedEvent&);
     void stage_flat_children_before_parent(const SourceId&, std::int32_t,
                                            std::int64_t);
+    bool mixed_market_cascade_full(bool has_close) const;
     bool defer_coof_tail() const noexcept;
     bool coof_fill_at_second_extreme() const noexcept;
     bool source_path_uses_high_first(const Bar&) const noexcept;
