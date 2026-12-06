@@ -33963,6 +33963,30 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "markets",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: execute_history_point_markets ( const NativeDecisionContext & context ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < native_order :: RequestHandle >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "markets",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: execute_history_point_markets ( const NativeDecisionContext & context ) #1",
+    "for ( const auto & handle : live_handles_ ) #1",
+    "if ( ( row . family = = PineOrderFamily :: Entry || row . family = = PineOrderFamily :: Order || row . family = = PineOrderFamily :: Close || row . family = = PineOrderFamily :: CloseAll ) && ! row . immediately && current_evaluation ( row ) && row . placement_script_open_ms = = last_broker_open_ms_ ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "markets . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "timezone",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -35956,6 +35980,17 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "markets",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: note_exit_rank_transients ( ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "markets = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "bucket",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -36814,7 +36849,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( default_sized && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) ) #1"
+    "if ( default_sized && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) && finite_positive ( snapshot . sizing . fx ) ) #1"
    ],
    "cls": "assign",
    "spelling": "marketable = . . .",
@@ -36826,7 +36861,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( default_sized && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) ) #1",
+    "if ( default_sized && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) && finite_positive ( snapshot . sizing . fx ) ) #1",
     "if ( finite_positive ( placed_units ) && source_units_exceed_equity ( placed_units , signal , staged_ . syminfo . pointvalue , snapshot . sizing . fx , is_long ? config_ . margin_long : config_ . margin_short , snapshot . sizing . equity ) ) #1",
     "prior ! = live_by_source_key_ . end ( ) ) #1"
    ],
@@ -47785,6 +47820,18 @@
    ],
    "cls": "temp",
    "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_security_eval.cpp",
+   "symbol": "utc",
+   "scope": [
+    "namespace pineforge #1",
+    "bool source :: PineStrategyHost :: security_input_precedes_range_start ( const SecurityEvalState & state , int64_t input_ts , bool kernel_routing ) const #1",
+    "if ( ! aux_security_feed_enabled ( ) && native_security_feeds_ . empty ( ) && script_tf_seconds_ > 0 && security_first_chart_bar_ms_ > 0 && ( otc || ( state . feed_count = = 0 && ! overnight ) ) && script_tf_seconds_ < 86400 && ! pine . lower_tf_requested && ! pine . lower_tf_array_requested && ( otc ? state . tf = = || state . tf = = : requested = = CalendarPeriod :: WEEK || requested = = CalendarPeriod :: MONTH || ( two_leg && ( requested ! = CalendarPeriod :: NONE || safe_tf_to_clock_seconds ( state . tf ) > script_tf_seconds_ ) ) ) ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
    "ordinal": 1
   },
   {
