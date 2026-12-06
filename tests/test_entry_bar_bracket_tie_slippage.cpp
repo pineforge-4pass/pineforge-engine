@@ -238,6 +238,55 @@ static void test_entry_bar_levels_apart_fill_stop_on_path() {
     CHECK(near(host.get_trade(0).exit_price, 1393.0));
 }
 
+namespace {
+
+// R1's script with the entry priced: a buy limit at the given level, and the
+// strategy.exit placed in the same run while that limit still works.
+class PricedEntryBracketHost : public pineforge::source::PineStrategyHost {
+public:
+    double level_;
+    PricedEntryBracketHost(double mintick, int slippage, double level) : level_(level) {
+        initial_capital_ = 1'000'000;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1.0;
+        slippage_ = slippage;
+        commission_value_ = 0;
+        pyramiding_ = 1;
+        syminfo_mintick_ = mintick;
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("Long", true, /*limit=*/level_, kNaN, 1.0, "enter");
+            strategy_exit("LongX", "Long", /*limit=*/level_, /*stop=*/level_);
+        }
+    }
+};
+
+}  // namespace
+
+// E4. A working priced entry: R1's levels and bars, with the entry a buy limit
+// at P = 1400 instead of a market order. This mode is unchanged by #1376 and
+// not measured on TradingView. Bar 1 opens at the limit, so the entry fills
+// at the open, 1400, never slipped. Its exit legs wait for that fill and are
+// then placed in call order, limit first; both are reached at 1400, the
+// older limit leg fills, at 1400.
+static void test_entry_bar_priced_entry_keeps_order() {
+    std::printf("test_entry_bar_priced_entry_keeps_order\n");
+    PricedEntryBracketHost host(1.0, 2, /*level=*/1400.0);
+    Bar bars[3] = {
+        mk(1398, 1401, 1397, 1400, 900'000),    // bar0: signal, closes at 1400
+        mk(1400, 1405, 1400, 1403, 1'800'000),  // bar1: opens at the entry limit
+        mk(1403, 1404, 1402, 1403, 2'700'000),  // bar2: settle
+    };
+    host.run(bars, 3);
+    CHECK(host.trade_count() == 1);
+    if (host.trade_count() < 1) return;
+    CHECK(host.get_trade(0).entry_bar_index == 1);
+    CHECK(near(host.get_trade(0).entry_price, 1400.0));
+    CHECK(host.get_trade(0).exit_bar_index == 1);
+    CHECK(near(host.get_trade(0).exit_price, 1400.0));
+}
+
 int main() {
     test_entry_bar_tie_whole_tick_fills_stop();
     test_entry_bar_tie_quarter_tick_fills_stop();
@@ -246,6 +295,7 @@ int main() {
     test_entry_bar_limit_only_fills_at_level();
     test_entry_bar_off_grid_levels_fill_stop();
     test_entry_bar_levels_apart_fill_stop_on_path();
+    test_entry_bar_priced_entry_keeps_order();
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }
