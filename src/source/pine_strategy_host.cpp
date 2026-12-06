@@ -778,8 +778,7 @@ void source::PineStrategyHost::on_native_run_begin() {
     session_isfirstbar_regular_ = false;
     session_islastbar_regular_ = false;
     source_prepare_failed_ = false;
-    // Generated configure_security_evaluators() registers this run's foreign
-    // sites again inside run_begin; a run that configures none has none.
+    // run_begin registers this run's foreign sites in configure_security_evaluators().
     foreign_security_sites_.clear();
     foreign_security_series_.clear();
     foreign_input_index_ = -1;
@@ -791,9 +790,10 @@ void source::PineStrategyHost::on_native_run_begin() {
         rethrow_latched_setting(error);
     } catch (const std::exception& error) {
         const auto failure = classify_run_failure(error);
-        // Refuse invalid settings and unsupported selected charts before pumping input.
-        if (adapter_.stream_mode_ || failure.code == RunFailureCode::window_mode_unsupported
-            || failure.code == RunFailureCode::setting_rejected) throw;
+        if (adapter_.stream_mode_ || failure.code == RunFailureCode::setting_rejected
+            || failure.code == RunFailureCode::window_mode_unsupported
+            || failure.code == RunFailureCode::window_calendar_unsupported
+            || failure.code == RunFailureCode::window_boundary_unaligned) throw;
         source_prepare_failed_ = true;
         note_run_failure(*this, std::string(error.what()), failure);
     } catch (...) {
