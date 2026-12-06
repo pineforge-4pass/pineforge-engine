@@ -19543,7 +19543,20 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         const bool armed_pure_limit_entry = source.family == PineOrderFamily::Entry
             && !finite_positive(source.exit_levels.stop);
         if (std::holds_alternative<native_order::StopLimit>(trigger) && !armed_pure_limit_entry) {
-            const double limit = std::get<native_order::StopLimit>(trigger).limit;
+            const auto& armed = std::get<native_order::StopLimit>(trigger);
+            const double limit = armed.limit;
+            // For an exit limit the stop can be the chart extreme at which it becomes live.
+            // If it fills right there, book the print; a later crossing still books its level.
+            const auto phase = facts.cursor.point.path_phase;
+            if (source.family == PineOrderFamily::ExitLimit && source.birth.from_fill()
+                && source.birth.bar() == facts.cursor.point.interval_index
+                && facts.cursor.point.provenance == NativePriceProvenance::Confirmed
+                && (phase == NativePathPhase::High || phase == NativePathPhase::Low)
+                && facts.cursor.t == 1.0 && facts.raw_price == armed.stop
+                && facts.price_kind == native_order::NativeCandidatePriceKind::PointPrice) {
+                const double print = owner_tick_fill(facts.raw_price);
+                if (facts.is_buy ? print <= limit : print >= limit) return print;
+            }
             // Issue #1191: a stop-limit activation fill rounds in the plain
             // stop's adverse direction (buy UP, sell DOWN) with no slippage,
             // never crossing the limit (a TradingView run of a stop-limit
