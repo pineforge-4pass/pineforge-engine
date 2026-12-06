@@ -1,6 +1,6 @@
-// TradingView's session calendar for the chart's symbol (R5 lane XAU-CAL),
-// against TradingView's own tapes (tests/fixtures/symbol_calendar, `lab tv
-// --no-note` exports of the lane's synthetic scripts; the README names each).
+// TradingView's session calendar for the chart's symbol, against its own
+// tapes (tests/fixtures/symbol_calendar, `lab tv --no-note` exports of
+// synthetic scripts; the README names each).
 //
 // TradingView reads the bar after the current one from its calendar for the
 // symbol, not from the chart's bars: time("", "", -1), time_close("", -1),
@@ -17,15 +17,14 @@
 //    (PineStrategyHost::set_symbol_calendar, xc-cal-xau15's) every cell is
 //    TradingView's; without it the host reads the feed's next bar, and the
 //    holiday and 17:00 ET cells part.
-// 2. xc-flags-aapl15-thanksgiving: NASDAQ:AAPL's feed holds exactly its
-//    calendar's sessions (xc-cal-aapl15 over 2025-04 .. 2026-05, as NYSE:F's
-//    and NSE:NIFTY's do), so every cell is TradingView's with the calendar and
-//    without it: a lane like it is given none and stays feed-based.
-// 3. Lane TAIL-E's tapes of time() / time_close() with bars_back on
+// 2. xc-flags-aapl15-thanksgiving: with the calendar installed every cell is
+//    TradingView's. Without it the early last print's flags part: the host
+//    cannot tell an undeclared early close from an unprinted scheduled slot.
+// 3. Tapes of time() / time_close() with bars_back on
 //    OANDA:XAUUSD 15 (tests/fixtures/time_bars_back, te-time-bb-*-xau15):
 //    with the calendar none of their cells parts, where the feed parts on 484.
 // 4. The C ABI carries the calendar as syminfo metadata ("symbol_calendar_*",
-//    scripts/run_strategy.py): installed at the run's begin it answers as the
+//    scripts/run_strategy.py): installed at the run's begin it behaves as the
 //    setter does, a day missing fails the run naming it, and days out of order
 //    are refused. The days a run begins with are consumed, so a reused host's
 //    next announcement starts from none; a day key whose index is no decimal
@@ -244,6 +243,7 @@ private:
 struct Outcome {
     int cells = 0;
     int differ = 0;
+    int parted_at_early_print = 0;
     std::string error;
 };
 
@@ -253,7 +253,7 @@ struct Outcome {
 // is installed through the setter, or with `metadata` as the C ABI carries it.
 Outcome replay(const std::string& dir, const std::string& slug, const std::string& last_of,
                Probe probe, const char* session, const char* timezone, const Sessions* calendar,
-               bool metadata = false, int show = 4) {
+               bool metadata = false, int show = 4, std::int64_t early_last_print = 0) {
     Outcome out;
     const auto tape = read_tape(dir, slug);
     const auto chart = last_of == slug ? tape : read_tape(dir, last_of);
@@ -288,6 +288,8 @@ Outcome replay(const std::string& dir, const std::string& slug, const std::strin
             ++out.cells;
             if (got->second[k] == want[k]) continue;
             ++out.differ;
+            if (early_last_print != 0 && probe == Probe::Flags && ts == early_last_print && k == 6)
+                ++out.parted_at_early_print;
             if (out.differ <= show)
                 std::printf("    %s bar %s field %zu: TradingView %s, host %s\n", slug.c_str(),
                             want[0].c_str(), k, want[k].c_str(), got->second[k].c_str());
@@ -323,20 +325,36 @@ void test_xau_flags() {
     CHECK(feed_differ > 0);
 }
 
-void test_aapl_stays_feed_based() {
+void test_aapl_early_close() {
     scenario = "NASDAQ:AAPL flags";
     const Sessions calendar = read_calendar("xc-cal-aapl15");
-    CHECK(calendar.size() == 275);
     const std::string dir = PINEFORGE_SYMBOL_CALENDAR_FIXTURE_DIR;
     const char* slug = "xc-flags-aapl15-thanksgiving";
+    if (calendar.size() != 275) {
+        std::printf("  NOT COMPARED %s: expected 275 calendar sessions, actual %zu\n",
+                    slug, calendar.size());
+        CHECK(false);
+        return;
+    }
+    // 12:45 New York is the last print before the calendar's 13:00 close.
+    const auto early_last_print = utc_ms(2025, 11, 28, 17, 45);
     const Outcome without = replay(dir, slug, slug, Probe::Flags, "0930-1600", "America/New_York",
-                                   nullptr);
+                                   nullptr, false, 4, early_last_print);
     const Outcome with = replay(dir, slug, slug, Probe::Flags, "0930-1600", "America/New_York",
                                 &calendar);
-    std::printf("  %-30s %5d cells: feed %d differ, calendar %d differ\n", slug, without.cells,
-                without.differ, with.differ);
-    CHECK(without.cells > 0);
-    CHECK(without.differ == 0);
+    if (without.cells != with.cells || with.cells == 0
+        || !without.error.empty() || !with.error.empty()) {
+        std::printf("  NOT COMPARED %s: expected equal nonzero cells and no errors; "
+                    "actual feed %d, calendar %d, errors '%s'/'%s'\n",
+                    slug, without.cells, with.cells,
+                    without.error.c_str(), with.error.c_str());
+        CHECK(false);
+        return;
+    }
+    std::printf("  %-30s %5d cells: feed %d differ (%d at early print), calendar %d differ\n",
+                slug, without.cells, without.differ, without.parted_at_early_print, with.differ);
+    CHECK(without.differ == 1);
+    CHECK(without.parted_at_early_print == 1);
     CHECK(with.differ == 0);
 }
 
@@ -499,7 +517,7 @@ void test_weekly_and_monthly_charts() {
 int main() {
     std::printf("TradingView's symbol calendar: the bar after the current one\n");
     test_xau_flags();
-    test_aapl_stays_feed_based();
+    test_aapl_early_close();
     test_time_bars_back_tapes();
     test_metadata_transport();
     test_metadata_per_run();
