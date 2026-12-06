@@ -347,6 +347,12 @@ class VerificationResult:
     trim_bars: int = 0
     warmup_bars: int = 0
     bounds: tuple[int, int] | None = None
+    # Where the common comparison window starts (_common_window_ms):
+    # "served_range" at the start of the range TradingView served, as the
+    # reference records it (tv_served_range_ms); "first_match" at the first
+    # pair's entry, the fallback without a recorded range. None when nothing
+    # paired and the two lists are compared whole.
+    common_window_start: str | None = None
     count_ok: bool = False
     entry_ok: bool = False
     exit_ok: bool = False
@@ -436,6 +442,7 @@ class VerificationResult:
             "no_aligned_trades": self.no_aligned_trades,
             "notes": self.notes,
             "eng_common_window_trimmed_count": self.eng_common_window_trimmed_count,
+            "common_window_start": self.common_window_start,
         }
 
 
@@ -1184,18 +1191,53 @@ def align_by_time(tv: list[TradePair], eng: list[TradePair]) -> list[tuple[Trade
     return matched
 
 
+def _common_window_ms(
+    matched: list[tuple[TradePair, TradePair]],
+    served_range_ms: tuple[int, int] | None = None,
+) -> tuple[int, int, str]:
+    """The common comparison window bounds in UTC ms, and its start.
+
+    Without a recorded served range the window runs from the first pair's
+    entry through one hour after the last pair's entry, and its start is
+    ``first_match``. A recorded served range (_tv_served_range_ms) is the
+    run TradingView made, so the window covers all of it, its last bar too:
+    a trade either side entered there is compared even before the first pair
+    or after the last pair's hour. A pair before the recorded start keeps its
+    place; the window then starts at that pair. trim_to_common_match_window
+    ends the window at the served range's last bar, inclusive.
+    """
+    lo = min(t.entry_time for t, _ in matched) * 1000
+    hi = (max(max(t.entry_time, e.entry_time) for t, e in matched)
+          + MATCH_WINDOW_SECONDS) * 1000
+    if served_range_ms is None:
+        return lo, hi, "first_match"
+    served_lo, served_hi = served_range_ms
+    start = "served_range" if served_lo <= lo else "first_match"
+    return min(lo, served_lo), max(hi, served_hi), start
+
+
 def trim_to_common_match_window(
     tv: list[TradePair],
     eng: list[TradePair],
     matched: list[tuple[TradePair, TradePair]],
+    served_range_ms: tuple[int, int] | None = None,
 ) -> tuple[list[TradePair], list[TradePair]]:
-    """Keep entries from the first pair through one hour after the last, inclusive."""
+    """Keep entries inside the common comparison window (_common_window_ms).
+
+    A recorded served range ends at its ``to`` bar, the last bar TradingView
+    served, inclusive on both sides. Range-end marks have already been
+    removed from both lists before this function and remain paired separately.
+    """
     if not matched:
         return tv, eng
-    lo = min(t.entry_time for t, _ in matched)
-    hi = max(max(t.entry_time, e.entry_time) for t, e in matched) + MATCH_WINDOW_SECONDS
-    tv_trim = [t for t in tv if lo <= t.entry_time <= hi]
-    eng_trim = [e for e in eng if lo <= e.entry_time <= hi]
+    lo, hi, _ = _common_window_ms(matched, served_range_ms)
+    if served_range_ms is None:
+        tv_trim = [t for t in tv if lo <= t.entry_time * 1000 <= hi]
+        eng_trim = [e for e in eng if lo <= e.entry_time * 1000 <= hi]
+    else:
+        served_hi = served_range_ms[1]
+        tv_trim = [t for t in tv if lo <= t.entry_time * 1000 <= served_hi]
+        eng_trim = [e for e in eng if lo <= e.entry_time * 1000 <= served_hi]
     return tv_trim, eng_trim
 
 
@@ -1481,18 +1523,17 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # open at the range's end are its trailing edge, and a TV trade closed
     # between the last interior match and those lots stays in the window,
     # unmatched, as it did when the marks paired through the matcher.
-    tv_cmp, eng_cmp = trim_to_common_match_window(tv, eng, matched + mark_pairs)
-    matched = align_by_time(tv_cmp, eng_cmp)
-
-    # Restore clipped entries only to the engine count. Keep the common-window
-    # lists for pairing, identity checks and the FIFO exit schedule.
-    served_extras = []
+    # The range TradingView served, when the reference records it, is in the
+    # window too (_common_window_ms): an engine trade there that TradingView
+    # never had counts as an extra, and a TradingView trade there that the
+    # engine never had counts as missing, before the first pair as well. Its
+    # last bar is in the window on both sides (trim_to_common_match_window).
+    window_pairs = matched + mark_pairs
     served_range = _tv_served_range_ms(meta)
-    if served_range is not None and len(eng_cmp) < len(eng):
-        kept_ids = {id(e) for e in eng_cmp}
-        lo_ms, hi_ms = served_range
-        served_extras = [e for e in eng if id(e) not in kept_ids
-                         and lo_ms <= e.entry_time * 1000 <= hi_ms]
+    window_start = (_common_window_ms(window_pairs, served_range)[2]
+                    if window_pairs else None)
+    tv_cmp, eng_cmp = trim_to_common_match_window(tv, eng, window_pairs, served_range)
+    matched = align_by_time(tv_cmp, eng_cmp)
 
     # Optional interior trim: drop edge / warmup bars from the headline stats.
     trim_bars = int(meta.get("trim_bars", 0) or 0)
@@ -1534,6 +1575,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             trim_bars=trim_bars,
             warmup_bars=warmup_bars,
             bounds=bounds,
+            common_window_start=window_start,
             coverage_tv_count=closed_tv,
             unmatched_total=closed_tv,
             unmatched_in_window=max(tv_gate_n, eng_gate_n),
@@ -1574,8 +1616,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     gate_marks = _split_interior(mark_pairs)
     n_gate_marks = len(gate_marks)
     tv_gate_n = len(tv_gate) + n_gate_marks
-    eng_gate_n = (len(eng_gate) + n_gate_marks
-                  + sum(is_interior(e.entry_time * 1000, bounds) for e in served_extras))
+    eng_gate_n = len(eng_gate) + n_gate_marks
 
     net_count_abs_delta = abs(tv_gate_n - eng_gate_n)
     # Each unmatched gated trade counts, even when the two list sizes agree.
@@ -1744,7 +1785,9 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
 
     # Coverage: matched fraction of ALL closed TV trades (interior-trimmed when
     # declared), NOT of the self-selected common match window — the
-    # anti-window-collapse gate.
+    # anti-window-collapse gate. A recorded served range is not self-selected:
+    # the window covers that whole range, so coverage reads the windowed list
+    # the matcher paired, and a pair on the range's last bar is in both counts.
     # VARIANT: drop STILL-OPEN TV trades from the coverage denominator ONLY
     # when they are UNMATCHED (no engine trade opened at that entry). A matched
     # open row (engine opened AND closed the position for real past window) is
@@ -1753,13 +1796,14 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     _matched_tv_ids = {id(t) for t, _ in matched}
     def _is_dropped_open(t):
         return t.open_mark and id(t) not in _matched_tv_ids
+    tv_cov_pool = tv if served_range is None else tv_cmp
     if bounds is not None:
-        tv_cov_denom = [t for t in tv
+        tv_cov_denom = [t for t in tv_cov_pool
                         if is_interior(t.entry_time * 1000, bounds) and not _is_dropped_open(t)]
         cov_matched = count_matched_n
         cov_denom_n = len(tv_cov_denom) + n_gate_marks
     else:
-        tv_cov_denom = [t for t in tv if not _is_dropped_open(t)]
+        tv_cov_denom = [t for t in tv_cov_pool if not _is_dropped_open(t)]
         cov_matched = len(matched) + len(mark_pairs)
         cov_denom_n = len(tv_cov_denom) + len(mark_pairs)
     unmatched_total = max(cov_denom_n - cov_matched, 0)
@@ -1828,7 +1872,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         tv_path=tv_path,
         eng_path=eng_path,
         tv_count=len(tv_cmp) + len(mark_pairs),
-        eng_count=len(eng_cmp) + len(mark_pairs) + len(served_extras),
+        eng_count=len(eng_cmp) + len(mark_pairs),
         tv_raw_count=len(tv) + len(mark_pairs),
         eng_raw_count=len(eng) + len(mark_pairs),
         matched_count=len(matched) + len(mark_pairs),
@@ -1848,6 +1892,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         trim_bars=trim_bars,
         warmup_bars=warmup_bars,
         bounds=bounds,
+        common_window_start=window_start,
         count_ok=count_ok,
         entry_ok=entry_ok,
         exit_ok=exit_ok,
