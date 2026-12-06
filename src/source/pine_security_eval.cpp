@@ -2383,7 +2383,8 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 // have seeded its EMA. A request feed that starts at or after the first chart
 // bar is no such evidence: the cut keeps every requested bar, and the EMA
 // keeps the seed from its first requested value, as every other evaluator's
-// does.
+// does. On an intraday chart, a declared series origin that is the first
+// chart bar is that evidence too, for every fixed request.
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
     const auto& pine = pine_security_state(state.sec_id);
@@ -2432,6 +2433,22 @@ bool source::PineStrategyHost::security_ema_na_warmup(
         return false;
     }
     const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
+    // A fixed request on an intraday chart starts at the first chart bar,
+    // whatever the feed holds before it: no earlier bar is routed to it
+    // (prepare_aux_security_chart_ranges). When the run declares that bar
+    // as its series origin (series_origin_ms), TradingView computed nothing
+    // before it, so its built-in ta.ema warms up on this series as well:
+    // finer than the chart, on its timeframe or coarser, whether or not the
+    // feed traded before that bar.
+    if ((requested_seconds > 0 || requested_seconds == -1)
+        && calendar_period_for(script_tf_) == CalendarPeriod::NONE) {
+        static const std::string origin_key = "series_origin_ms";
+        const double origin = get_syminfo_metadata(origin_key);
+        if (!is_na(origin)
+            && static_cast<int64_t>(std::llround(origin)) == security_first_chart_bar_ms_) {
+            return true;
+        }
+    }
     // The cut asks whether the feed traded since one bucket's nominal open.
     // This asks it of the whole feed: did it trade before the first chart bar?
     return (requested_seconds == -1 || requested_seconds >= script_tf_seconds_)

@@ -2188,7 +2188,11 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1719 -> 1720, because the opening limit exit
         # fills of #1401 allocate one detail::CommandScratchRun for
         # trade_scratch_run_ in src/source/pine_adapter.cpp (U2066). It remains OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1
+        # expectation corrected: 1720 -> 1723, the gate's own --emit-seed count:
+        # U2067 (origin_key, the key string of the declared series origin that
+        # #1359 adds to src/source/pine_security_eval.cpp) and U2068 / U2069
+        # (deferred_closes / later, #1292, src/source/pine_adapter.cpp). All remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

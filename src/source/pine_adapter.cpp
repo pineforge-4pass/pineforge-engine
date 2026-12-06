@@ -10983,6 +10983,118 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 return prior.replacement_key == id
                     && prior.snapshot.paired_reversal_parent == preceding_close_all;
             });
+        // Under close_entries_rule = "ANY" a market entry issued after a whole
+        // close transacts its own units against the held position
+        // (opposite_opening_shape). When the close_all re-queued this id's
+        // live market entry behind itself (close_all(), #1052), a later call
+        // of the id on the same bar replaces that order where its first call
+        // stood in the calculation, ahead of the close_all: the replacement
+        // fills first, as that transaction, the close_all closes what it
+        // leaves, and no copy of the entry waits behind the close to open.
+        if (config_.close_entries_rule_any && close_all_precedes && !priced
+            && snapshot.projection_after_close
+            && current != 0.0 && ((current > 0.0) != is_long)
+            && std::holds_alternative<native_order::Market>(request.trigger)) {
+            const auto& placements = std::as_const(placement_);
+            const auto close_row = placements.find(preceding_close_all.incarnation);
+            const std::uint64_t close_ordinal = close_row != placements.end()
+                    && close_row->second.family == PineOrderFamily::CloseAll
+                ? close_row->second.command_ordinal : 0;
+            // The place of the order this call replaces: the entry the
+            // close_all re-queued, or the replacement an earlier call left
+            // live ahead of that close_all.
+            std::uint64_t replaced_ordinal = 0;
+            if (queued != pending_entries_.end()) {
+                if (queued->snapshot.is_long == is_long
+                    && std::holds_alternative<native_order::Market>(queued->request.trigger)) {
+                    replaced_ordinal = queued->snapshot.command_ordinal;
+                }
+            } else if (const auto prior = live_by_source_key_.find(checked_live_key(id));
+                       prior != live_by_source_key_.end()) {
+                const auto row = placements.find(prior->second.incarnation);
+                if (row != placements.end() && row->second.opening
+                    && row->second.family == PineOrderFamily::Entry
+                    && !finite_positive(row->second.exit_levels.limit)
+                    && !finite_positive(row->second.exit_levels.stop)
+                    && row->second.is_long == is_long
+                    && row->second.projection_after_close
+                    && row->second.paired_reversal_parent.incarnation == 0
+                    && current_evaluation(row->second)
+                    && row->second.placement_script_open_ms
+                        == current_point->decision.script_bar_open_ms) {
+                    replaced_ordinal = row->second.command_ordinal;
+                }
+            }
+            if (close_ordinal != 0 && replaced_ordinal != 0 && replaced_ordinal < close_ordinal) {
+                if (queued != pending_entries_.end())
+                    pending_write(pending_entries_).erase(queued);
+                snapshot.paired_reversal_parent = {};
+                snapshot.command_ordinal = replaced_ordinal;
+                const auto accepted = submit_or_replace(
+                    std::move(request), std::move(snapshot), true, id);
+                if (!accepted) return;
+                // The kernel fills one point's requests oldest first and the
+                // replacement is its newest. Every request the calculation
+                // issued after the replaced order (the close_all and what
+                // followed it) is re-priced in place, in its own order, so
+                // each stands behind the replacement again. Only the order
+                // changes: handles, trigger state and bindings are kept.
+                auto& native_host = require_host();
+                const auto working = native_host.native_working_requests();
+                struct Later {
+                    native_order::RequestHandle handle;
+                    native_order::Request request;
+                    std::uint64_t queue = 0;
+                };
+                std::vector<Later> later;
+                for (const auto& handle : live_handles_) {
+                    if (handle == *accepted) continue;
+                    const auto row = placements.find(handle.incarnation);
+                    if (row == placements.end()
+                        || row->second.command_ordinal <= replaced_ordinal) {
+                        continue;
+                    }
+                    const auto live = std::find_if(working.begin(), working.end(),
+                        [&](const NativeWorkingRequest& candidate) {
+                            return candidate.definition->handle == handle;
+                        });
+                    if (live == working.end()) continue;
+                    const auto& definition = *live->definition;
+                    later.push_back({handle, definition.request,
+                        definition.priority != 0 ? definition.priority
+                                                 : definition.handle.incarnation});
+                }
+                std::stable_sort(later.begin(), later.end(),
+                    [](const Later& left, const Later& right) {
+                        return left.queue < right.queue;
+                    });
+                native_order::ReplaceOptions in_place;
+                in_place.keep_handle = true;
+                in_place.retain_trigger_state = true;
+                in_place.keep_binding = detail::carry_reissue_bindings();
+                // All or nothing. A request can only be sent to the back, a
+                // refused replace leaves its target where it stood, and the
+                // host has no dry run, so a move cannot be taken back once a
+                // later one is refused. The first replace is therefore the
+                // check: refused, nothing has moved and the queue is as it was.
+                // A refusal after a move, of a request the kernel holds as
+                // accepted, is a broken invariant: the run fails rather than
+                // go on with the order half changed.
+                bool any_moved = false;
+                for (const auto& moved : later) {
+                    const auto result = native_host.replace(
+                        moved.handle, moved.request, in_place);
+                    if (result.status != native_order::ReplaceStatus::Replaced) {
+                        if (!any_moved) break;
+                        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                            "Pine entry re-order refused after its first move");
+                    }
+                    requeue_live(moved.handle);
+                    any_moved = true;
+                }
+                return;
+            }
+        }
         if (queued != pending_entries_.end()) {
             if (!close_all_precedes && !priced
                 && std::holds_alternative<native_order::Market>(queued->request.trigger)) {
@@ -18632,6 +18744,12 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     }
     require_cohort_ticket(&id);
     reroute_fixed_entries_before_request();
+    struct DeferredClose {
+        native_order::Request request;
+        PlacementSnapshot snapshot;
+        SourceId replacement_key;
+    };
+    std::vector<DeferredClose> deferred_closes;
     // Under process_orders_on_close with pyramiding=0, flush a queued POOC
     // close whose closed entry's exit was cancelled ahead of a following
     // opposite explicit-qty market strategy.order so both execute in script
@@ -18861,7 +18979,52 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
                                           broker_open_epoch_ + 1U});
         return;
     }
+    // Under close_entries_rule = "ANY", an opposite strategy.order() consumes its own net units before a close of the still-open named lots.
+    if (config_.close_entries_rule_any
+        && std::holds_alternative<native_order::Market>(request.trigger)) {
+        const double position = detail::run_position(require_host()).signed_units;
+        const auto point = detail::callback_point(require_host());
+        if (position != 0.0 && ((position > 0.0) != is_long) && point) {
+            const auto handles = live_handles_;
+            auto& consumer = detail::run_consumer(require_host());
+            for (const auto& handle : handles) {
+                const auto found = placement_.find(handle.incarnation);
+                if (found == placement_.end()) continue;
+                const auto& close = found->second;
+                if (close.family != PineOrderFamily::Close || close.immediately
+                    || close.placement_cycle != current_position_cycle_
+                    || close.placement_script_open_ms
+                        != point->decision.script_bar_open_ms) {
+                    continue;
+                }
+                const auto* live = consumer.request_core().find_live(handle);
+                if (!live) continue;
+                DeferredClose deferred{live->request(), close, {}};
+                if (close.close_callsite_token != 0) {
+                    deferred.replacement_key = close.source_id + "#close#"
+                        + std::to_string(close.close_callsite_token);
+                }
+                const auto cancelled = require_host().cancel(handle);
+                if (cancelled.status != native_order::CancelStatus::Cancelled) continue;
+                retire(handle);
+                deferred_closes.push_back(std::move(deferred));
+            }
+        }
+    }
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), true, id);
+    for (auto& deferred : deferred_closes) {
+        // A close the kernel does not take back is kept the way close() keeps
+        // its own refused close: the source row stays observable, never a
+        // second executable request.
+        const PlacementSnapshot deferred_row = deferred.snapshot;
+        const auto resubmitted = submit_or_replace(std::move(deferred.request),
+                                                   std::move(deferred.snapshot), false,
+                                                   deferred.replacement_key);
+        if (!resubmitted) {
+            pending_write(source_shadow_pending_).push_back(
+                {deferred_row, "__close__" + deferred_row.source_id});
+        }
+    }
     if (!accepted) return;
     const auto entry = placement_.find(accepted->incarnation);
     if (entry == placement_.end()) return;
