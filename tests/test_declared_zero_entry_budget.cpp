@@ -218,6 +218,12 @@ int main() {
     // quarters. A percent stop freezes at its stop (at the signal if already
     // marketable); a cash stop spends its budget at the fill. The deferred
     // sell must spend one of its contracts closing the intervening long.
+    // A cash limit spends its budget at the gapped fill, 800 / (80 * 2) = 5.
+    // A percent limit is sized at placement on its limit,
+    // 800 / (90 * 2) = 4.444 floored to 4.25:
+    // measured on TradingView with owned scripts (2026-12-05).
+    // expectation corrected: 5 -> 4.25, because a resting limit is sized at
+    // placement on its limit price, not on the fill bar's open.
     const Scenario cases[] = {
         {Route::Market, "market", 1, 2, 100, 4, 4},
         {Route::Limit, "resting limit", 1, 3, 80, 5, 5},

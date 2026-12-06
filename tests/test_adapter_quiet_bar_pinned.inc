@@ -3224,6 +3224,35 @@
 // Random40 keeps its trades, final hash and counts. Harvested on 3ce2df70:
 //   Random40/0/0: boundary 0xd485b81375cd20a9ull -> 0x22be893a0f1a4823ull
 //   Random40/0/1: boundary 0xd485b81375cd20a9ull -> 0x22be893a0f1a4823ull; rows 0x556ded2e861a9c1dull -> 0x578b21d31b4e557bull
+// expectation corrected (percent-of-equity limit entry placement, 26 of 276 rows, in 8 Random scenarios), because a
+// default percent-of-equity limit entry is now sized when it is placed and is refused when its margin does not fit:
+// the 8 scenarios that draw such entries move; every row without one keeps its values. Harvested on df72f2dc:
+//   Random05/1/1: boundary 0x6562d991af526476ull -> 0xcef712daca1ed258ull; rows 0x63ad7f98d0a534d3ull -> 0x8baf91dea5e69551ull; trades 0xc83a1288cfd7ee4dull -> 0xb5ab74b956e1a07cull; final 0x18948c466bd6251dull -> 0x7cc3221caaf204a5ull
+//   Random05/1/0: boundary 0x6562d991af526476ull -> 0xcef712daca1ed258ull; trades 0xc83a1288cfd7ee4dull -> 0xb5ab74b956e1a07cull; final 0x18948c466bd6251dull -> 0x7cc3221caaf204a5ull
+//   Random06/0/1: boundary 0x73a975a4262656beull -> 0xeb37070b2e63e33cull; rows 0xc3cf048e5535c0c6ull -> 0x766a85f0629cbfc6ull; trades 0xbc46145106f7e14eull -> 0x544905a34b9c8421ull; final 0x7234d071d9cbe177ull -> 0x434ef345baf31396ull
+//   Random06/0/0: boundary 0x73a975a4262656beull -> 0xeb37070b2e63e33cull; trades 0xbc46145106f7e14eull -> 0x544905a34b9c8421ull; final 0x7234d071d9cbe177ull -> 0x434ef345baf31396ull
+//   Random06/1/1: boundary 0x1053de9305c9e2b2ull -> 0x7df3bba4d8f9d0b2ull; rows 0xe88d69dea1984148ull -> 0xc70cfb7d51f05b43ull; trades 0xc558d6097c848feeull -> 0x8d8f1dfcd9ac3218ull; final 0x9ab8fc6cd51ef732ull -> 0x38bbc9951e2ca7fbull
+//   Random06/1/0: boundary 0x1053de9305c9e2b2ull -> 0x7df3bba4d8f9d0b2ull; trades 0xc558d6097c848feeull -> 0x8d8f1dfcd9ac3218ull; final 0x9ab8fc6cd51ef732ull -> 0x38bbc9951e2ca7fbull
+//   Random07/1/1: boundary 0x6d81274c2ebccb3cull -> 0x3fa123f122cadbd9ull; rows 0x2e5e70480b678127ull -> 0x2e9c254ed4a81407ull; trades 0x9cbc1f07c0648d08ull -> 0xf8701fffeda6246full; final 0xfffd217b5dd07e8full -> 0xf585d3e7d42c58c5ull
+//   Random07/1/0: boundary 0x6d81274c2ebccb3cull -> 0x3fa123f122cadbd9ull; trades 0x9cbc1f07c0648d08ull -> 0xf8701fffeda6246full; final 0xfffd217b5dd07e8full -> 0xf585d3e7d42c58c5ull
+//   Random17/1/1: boundary 0x1b6f03964513efeaull -> 0x38c93b16c6e77c50ull; rows 0x8f7d63e1df3e4958ull -> 0xb00167684580593eull; trades 0x5814b347681cd974ull -> 0x5623bca3a48908d6ull; final 0x043c8999558fd2a6ull -> 0x303b91c4545c7588ull
+//   Random17/1/0: boundary 0x1b6f03964513efeaull -> 0x38c93b16c6e77c50ull; trades 0x5814b347681cd974ull -> 0x5623bca3a48908d6ull; final 0x043c8999558fd2a6ull -> 0x303b91c4545c7588ull
+//   Random20/0/1: boundary 0xad76c0ada2904c75ull -> 0x8d2d18958389e313ull; rows 0x902ad349aba90711ull -> 0x933d35348cac1202ull; trades 0xe6b286a12f3f76f6ull -> 0x0edb91440d1ab0ffull; final 0xfaee6839e6cfee89ull -> 0x589517c6591149b3ull
+//   Random20/0/0: boundary 0xad76c0ada2904c75ull -> 0x8d2d18958389e313ull; trades 0xe6b286a12f3f76f6ull -> 0x0edb91440d1ab0ffull; final 0xfaee6839e6cfee89ull -> 0x589517c6591149b3ull
+//   Random20/1/1: boundary 0x676e7b93b68b2abaull -> 0x4b010ca2d53914e4ull; rows 0xadc01fe3c97c8835ull -> 0x8b73953f9cd324d5ull; trades 0x4d4d1c29dbd12e9bull -> 0x3a7ae3edd732511eull; final 0x41fb5c9efcd3fc61ull -> 0xd4592a53edbd8d2eull
+//   Random20/1/0: boundary 0x676e7b93b68b2abaull -> 0x4b010ca2d53914e4ull; trades 0x4d4d1c29dbd12e9bull -> 0x3a7ae3edd732511eull; final 0x41fb5c9efcd3fc61ull -> 0xd4592a53edbd8d2eull
+//   Random35/0/1: boundary 0xd4caa4f8192c7b22ull -> 0xc9bffea72f5ea5a2ull; rows 0xb60bee8924d74e68ull -> 0xac6a3dc4279c4552ull; trades 0xb1e5e7c27da87557ull -> 0x1b1a6736bdb8e6f0ull; final 0x43e77f1f9714395aull -> 0x3b88e20833cdcf10ull
+//   Random35/0/0: boundary 0xd4caa4f8192c7b22ull -> 0xc9bffea72f5ea5a2ull; trades 0xb1e5e7c27da87557ull -> 0x1b1a6736bdb8e6f0ull; final 0x43e77f1f9714395aull -> 0x3b88e20833cdcf10ull
+//   Random35/1/1: boundary 0x5a919e8223a06dbdull -> 0x107ba97810da6b1eull; rows 0x243e2cd433fd7ddeull -> 0xa62b5f57c4278e17ull; trades 0xc7485b150ea50d95ull -> 0xcc6af214547892baull; final 0x90331557c8403ddbull -> 0x7bda7194aa00b3b9ull
+//   Random35/1/0: boundary 0x5a919e8223a06dbdull -> 0x107ba97810da6b1eull; trades 0xc7485b150ea50d95ull -> 0xcc6af214547892baull; final 0x90331557c8403ddbull -> 0x7bda7194aa00b3b9ull
+//   Random38/0/1: boundary 0xb7a0f610f3589171ull -> 0x6a04e180b26cd1fdull; rows 0xc6838937cca3f022ull -> 0x2f304317e9cd04f9ull; trades 0x54a52d324e3f9a97ull -> 0x82cef38d4688f0b7ull; final 0x92a7d2b3be6abbfbull -> 0xe8d1cb1bb623a046ull; trade_count 9 -> 8
+//   Random38/0/0: boundary 0xb7a0f610f3589171ull -> 0x6a04e180b26cd1fdull; trades 0x54a52d324e3f9a97ull -> 0x82cef38d4688f0b7ull; final 0x92a7d2b3be6abbfbull -> 0xe8d1cb1bb623a046ull; trade_count 9 -> 8
+//   Random38/1/1: boundary 0x3b4ea21dbe6bdbe4ull -> 0x71ae99b1abd35d1full; rows 0xe376f27c8e137de9ull -> 0x86854b71cae0e65bull; trades 0x1078dcc02e5a14b5ull -> 0x388f5037a9d0796aull; final 0xac95184cb8af02e7ull -> 0x31c76a530bd09989ull; trade_count 9 -> 8
+//   Random38/1/0: boundary 0x3b4ea21dbe6bdbe4ull -> 0x71ae99b1abd35d1full; trades 0x1078dcc02e5a14b5ull -> 0x388f5037a9d0796aull; final 0xac95184cb8af02e7ull -> 0x31c76a530bd09989ull; trade_count 9 -> 8
+//   Random39/0/1: boundary 0x6c549d523776d365ull -> 0x52152ea10835c733ull; rows 0xaaf77178e66ef7d8ull -> 0x1116d75acf35601full; trades 0xc193386eb35a8e65ull -> 0x99795bc1401f1c7eull; final 0xdd0bbbec6bd7758full -> 0xa2e4cec9ed4685e0ull
+//   Random39/0/0: boundary 0x6c549d523776d365ull -> 0x52152ea10835c733ull; trades 0xc193386eb35a8e65ull -> 0x99795bc1401f1c7eull; final 0xdd0bbbec6bd7758full -> 0xa2e4cec9ed4685e0ull
+//   Random39/1/1: boundary 0x9ea0cce2dba85c05ull -> 0x04d661a7ec8a8bfbull; rows 0x518228cee780597full -> 0xe8475dde61365742ull; trades 0xeea051f0749b0428ull -> 0xf0e5648b31a0aadeull; final 0xfe62f4616d9ffc7cull -> 0xc2db45844d2b2514ull
+//   Random39/1/0: boundary 0x9ea0cce2dba85c05ull -> 0x04d661a7ec8a8bfbull; trades 0xeea051f0749b0428ull -> 0xf0e5648b31a0aadeull; final 0xfe62f4616d9ffc7cull -> 0xc2db45844d2b2514ull
 constexpr Pinned kPinned[] = {
     {"Quiet", 0, 1, 0x6486974c8aa22a4dull, 0x75fef146c22067f9ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 40, 0},
     {"Quiet", 0, 0, 0x6486974c8aa22a4dull, 0x14650fb0739d0383ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 0, 0},
