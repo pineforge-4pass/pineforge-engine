@@ -49,12 +49,14 @@ class FillCapEntryPriceStrategy final : public source::PineStrategyHost {
 public:
     explicit FillCapEntryPriceStrategy(bool is_long) : is_long_(is_long) {
         attach_pine_execution_adapter();
-        initial_capital_ = 1000000.0;
-        default_qty_type_ = QtyType::FIXED;
-        default_qty_value_ = 1.0;
-        commission_value_ = 0.0;
-        slippage_ = 0;
-        pyramiding_ = 4;
+        source::PineStrategyConfig cfg;
+        cfg.initial_capital = 1000000.0;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1.0;
+        cfg.commission_value = 0.0;
+        cfg.slippage = 0;
+        cfg.pyramiding = 4;
+        configure_pine_strategy(cfg);
         set_syminfo_mintick(kTick);
     }
 
