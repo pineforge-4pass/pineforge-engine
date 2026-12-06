@@ -56,6 +56,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import run_strategy
@@ -1259,6 +1260,176 @@ class ServedRangeRequestFeedTests(unittest.TestCase):
                 self.assertEqual(served.chart[-1], to)
                 self.assertEqual([served.report[key] for key in identities],
                                  [whole.report[key] for key in identities])
+
+
+class ServedRangeGateTests(unittest.TestCase):
+    FRIDAY_OPEN = _utc_ms(2025, 2, 7, 14, 30)
+    MONDAY_OPEN = _utc_ms(2025, 2, 10, 14, 30)
+    FRIDAY_CLOSE = FRIDAY_OPEN + 25 * FIFTEEN_MIN
+    RANGE_START = FRIDAY_CLOSE - FIFTEEN_MIN
+    FIRST_ENTRY = MONDAY_OPEN + 10 * FIFTEEN_MIN
+    SIGNAL_START = FIRST_ENTRY - FIFTEEN_MIN
+    EXIT = FIRST_ENTRY + 2 * FIFTEEN_MIN
+    STAMPS = [
+        _utc_ms(2025, 2, day, 14, 30) + i * FIFTEEN_MIN
+        for day in (7, 10) for i in range(26)
+    ]
+    SERVED = {"tv_served_range_ms": {"from": RANGE_START, "to": EXIT}}
+    EARLY_ORDER_NOTICE = (
+        "  emit-window: this window may hide an order placed before it opens; "
+        "an earlier start can come from inputs.json tv_served_range_ms or "
+        "metrics.json rangeProvenance.returnedRange.from."
+    )
+
+    def _window_from(
+        self, range_start: int, *, first_computed_ms: int | None = None,
+    ) -> run_strategy.TvEntryWindow:
+        return run_strategy._tv_entry_emit_window(
+            self.STAMPS, self.FIRST_ENTRY, self.FIRST_ENTRY, FIFTEEN_MIN,
+            first_computed_ms, tv_served_range_ms=(range_start, self.EXIT))
+
+    def _reference(
+        self, d: Path, inputs: dict, *, first_computed_ms: int | None = None,
+    ) -> tuple[Path, Path]:
+        feed = d / "feed.csv"
+        feed.write_text("timestamp,open,high,low,close,volume\n"
+                        + "".join(f"{ts},10,10,10,10,1\n" for ts in self.STAMPS),
+                        encoding="utf-8")
+        rows = [
+            (1, kind, datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M"), "", "10")
+            for kind, ts in (("Exit long", self.EXIT), ("Entry long", self.FIRST_ENTRY))
+        ]
+        _write_tape(d / "tv_trades.csv", rows)
+        (d / "inputs.json").write_text(json.dumps({
+            "ohlcv_csv": feed.name, "tv_trades_csv_tz": "utc", **inputs,
+        }), encoding="utf-8")
+        if first_computed_ms is not None:
+            _write_metrics(d / "metrics.json", {"rangeProvenance": {
+                "returnedRange": {"from": first_computed_ms, "to": self.EXIT},
+            }})
+        return feed, d / "engine_trades.csv"
+
+    def test_served_range_admits_the_friday_order_bar(self) -> None:
+        default = run_strategy._tv_entry_emit_window(
+            self.STAMPS, self.FIRST_ENTRY, self.FIRST_ENTRY, FIFTEEN_MIN)
+        self.assertEqual(default.start_ms, self.SIGNAL_START)
+        self.assertGreater(default.start_ms, self.FRIDAY_CLOSE)
+        served = self._window_from(self.RANGE_START)
+        self.assertEqual(served.start_ms, self.RANGE_START)
+        self.assertLessEqual(served.start_ms, self.FRIDAY_CLOSE)
+
+    def test_later_served_start_keeps_the_signal_start(self) -> None:
+        self.assertEqual(self._window_from(self.FIRST_ENTRY).start_ms, self.SIGNAL_START)
+
+    def test_served_start_between_sessions_uses_the_next_bar(self) -> None:
+        weekend = _utc_ms(2025, 2, 8, 12, 0)
+        self.assertEqual(self._window_from(weekend).start_ms, self.MONDAY_OPEN)
+
+    def test_served_start_before_the_feed_uses_its_first_bar(self) -> None:
+        self.assertEqual(self._window_from(self.FRIDAY_OPEN - FIFTEEN_MIN).start_ms,
+                         self.FRIDAY_OPEN)
+
+    def test_both_records_can_only_widen_the_gate(self) -> None:
+        for first_computed, served, start in (
+            (self.FRIDAY_OPEN, self.FRIDAY_OPEN, self.FRIDAY_OPEN),
+            (self.FRIDAY_OPEN, self.RANGE_START, self.FRIDAY_OPEN),
+            (self.MONDAY_OPEN, self.RANGE_START, self.RANGE_START),
+        ):
+            with self.subTest(first_computed=first_computed, served=served):
+                self.assertEqual(
+                    self._window_from(served, first_computed_ms=first_computed).start_ms, start)
+
+    def test_main_opens_and_logs_the_served_range_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(d, self.SERVED)
+            printed = _run_main(d, feed, out, [])
+        self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], self.RANGE_START,
+                         "trade_start_time_ms should open at the served range start")
+        start = run_strategy._fmt_utc_ms(self.RANGE_START)
+        report_start = run_strategy._fmt_utc_ms(self.SIGNAL_START)
+        report_end = run_strategy._fmt_utc_ms(self.FIRST_ENTRY)
+        self.assertIn(
+            f"  emit-window: start {start} = the first loaded bar at or after "
+            f"TV's served range start; entries reported from {report_start} to {report_end}",
+            printed)
+        self.assertNotIn("may hide an order", printed)
+
+    def test_notice_depends_on_whether_the_first_computed_bar_opens_the_gate(self) -> None:
+        for first_computed, start, notice in (
+            (None, self.SIGNAL_START, [self.EARLY_ORDER_NOTICE]),
+            (self.RANGE_START, self.SIGNAL_START, [self.EARLY_ORDER_NOTICE]),
+            (self.FRIDAY_OPEN, self.FRIDAY_OPEN, []),
+        ):
+            with self.subTest(first_computed=first_computed), \
+                    tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feed, out = self._reference(d, {}, first_computed_ms=first_computed)
+                printed = _run_main(d, feed, out, [])
+                self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], start)
+                self.assertEqual(
+                    [line for line in printed.splitlines() if "may hide an order" in line],
+                    notice)
+
+    def test_served_gate_writes_the_early_entry_in_one_run(self) -> None:
+        early = _trade(self.FRIDAY_CLOSE, self.FIRST_ENTRY, 10.0, 10.0, 1.0,
+                       open_at_end=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(d, self.SERVED)
+            _run_main(d, feed, out, [early])
+            entries = [r["Date and time"] for r in _csv_trades(out)
+                       if r["Type"] == "Entry long"]
+        self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
+                         [self.RANGE_START], "expected one run from the served range start")
+        entry_stamp = datetime.fromtimestamp(self.FRIDAY_CLOSE / 1000, tz=timezone.utc)
+        self.assertEqual(entries, [entry_stamp.strftime("%Y-%m-%d %H:%M")])
+
+    def test_first_computed_bar_gate_still_retries_from_signal_start(self) -> None:
+        early = _trade(self.FRIDAY_CLOSE, self.FIRST_ENTRY, 10.0, 10.0, 1.0,
+                       open_at_end=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(d, self.SERVED, first_computed_ms=self.FRIDAY_OPEN)
+            _run_main(d, feed, out, [early])
+        self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
+                         [self.FRIDAY_OPEN, self.SIGNAL_START])
+
+    def test_jailed_command_uses_the_same_gate_start(self) -> None:
+        import run_parity_jailed
+
+        for inputs, start in ((self.SERVED, self.RANGE_START), ({}, self.SIGNAL_START)):
+            with self.subTest(served=bool(inputs)), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                self._reference(d, inputs)
+                (d / "generated.cpp").touch()
+                (d / "strategy.so").touch()
+                work = d / "run"
+                work.mkdir()
+                case = run_parity_jailed._case_metadata(d)
+                try:
+                    request = run_parity_jailed._prepare(
+                        case, work, SimpleNamespace(run_json=d / "run_json.py"))
+                    gate = request.argv[request.argv.index("--trade-start-ms") + 1]
+                    self.assertEqual(gate, str(start),
+                                     "jailed --trade-start-ms should use the shared start")
+                    self.assertIsNone(request.signal_start)
+                finally:
+                    work.chmod(0o755)
+
+    def test_main_refuses_a_malformed_served_range_before_building_the_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(
+                d, {"tv_served_range_ms": {"from": self.EXIT, "to": self.RANGE_START}})
+            with mock.patch.object(
+                    run_strategy, "_tv_entry_emit_window",
+                    side_effect=AssertionError(
+                        "malformed tv_served_range_ms reached window construction")):
+                with self.assertRaisesRegex(SystemExit, "refused tv_served_range_ms"):
+                    _run_main(d, feed, out, [])
+            self.assertEqual(_FakeStrategy.calls, [])
 
 
 if __name__ == "__main__":
