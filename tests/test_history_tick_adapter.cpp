@@ -414,6 +414,177 @@ void fifo_site_within_execution() {
     client.walk(chart);
     CHECK(client.last_error().empty() && linked);
 }
+
+// The prices of `chart`, one bar at each open of `opens`.
+std::vector<Bar> chart_at(const std::vector<std::int64_t>& opens) {
+    std::vector<Bar> bars;
+    for (std::size_t k = 0; k < opens.size() && k < chart.size(); ++k) {
+        bars.push_back(chart[k]);
+        bars.back().timestamp = opens[k];
+    }
+    return bars;
+}
+
+// A daily, weekly or monthly chart walked on its own bars, without the
+// magnifier: each bar is one interval of the session calendar and runs the
+// script four times, at its open, high, low and close, as on a minute chart.
+// Measured on TradingView with owned scripts (2026-12-05, UTC): an owned
+// synthetic history-tick script, long and short mirror, ran at each bar's
+// open, high, low and close on 1D charts of crypto 24/7 (BTCUSDT, ETHUSDT.P)
+// and CME futures (ES1!), and on 1W and 1M charts of crypto 24/7 (BTCUSDT)
+// and CME futures (ES1!).
+void calendar_chart_executions(const char* session, const char* zone, const char* tf,
+                               const std::vector<std::int64_t>& opens) {
+    const auto bars = chart_at(opens);
+    const std::size_t n = bars.size();
+    Client client(history_config());
+    client.set_syminfo_session(session);
+    client.set_syminfo_timezone(zone);
+    client.walk(bars, tf, tf, false);
+    CHECK(client.last_error().empty());
+    const auto& coverage = client.history_tick_coverage();
+    CHECK(n == 3 && client.reads.size() == 4 * n && coverage.size() == n);
+    if (n != 3 || client.reads.size() != 4 * n || coverage.size() != n) return;
+    for (std::size_t i = 0; i < 4 * n; ++i) {
+        const auto& r = client.reads[i];
+        const auto& b = bars[i / 4];
+        const double points[]{b.open, b.high, b.low, b.close};
+        const int bar = static_cast<int>(i / 4), execution = static_cast<int>(i);
+        CHECK(r.index == bar && r.quote == points[i % 4]);
+        // `ordinary` is a var counter, rolled back before each run (one step
+        // per bar), and `persistent` a varip counter, kept across runs (one
+        // step per run): both are instances of the history-tick class.
+        CHECK(r.ordinary == 11 + bar && r.persistent == 11 + execution);
+        CHECK(r.first == (i % 4 == 0) && r.last == (i % 4 == 3) && r.push);
+        CHECK(i < 4 ? std::isnan(r.prior) : r.prior == bars[i / 4 - 1].close);
+    }
+    // The coverage records: engine records with no TradingView side.
+    for (std::size_t k = 0; k < n; ++k) {
+        const auto& row = coverage[k];
+        CHECK(row.reason.empty() && row.path_kind == "chart OHLC only");
+        CHECK(row.required_points == 4 && row.actual_points == 4 && row.bodies == 4);
+        CHECK(row.required_input_clock == tf && row.actual_input_clock == tf);
+        CHECK(row.chart_open_ms == bars[k].timestamp && row.chart_end_ms);
+        if (!row.chart_end_ms) continue;
+        // The input reaches the interval's last traded close, not a fixed length.
+        CHECK(row.available_to_ms == row.chart_end_ms && *row.chart_end_ms > bars[k].timestamp);
+        if (k + 1 < n) CHECK(*row.chart_end_ms <= bars[k + 1].timestamp);
+    }
+}
+
+constexpr std::int64_t kHourMs = 3600000, kDayMs = 24 * kHourMs;
+// The CME session that closes on 7 Jan 2025 opens on 6 Jan at 17:00 CST, 23:00 UTC.
+constexpr std::int64_t kCmeOpen = 1736204400000LL;
+// 6 Jan 2025 00:00 UTC, a Monday.
+constexpr std::int64_t kUtcOpen = 1736121600000LL;
+
+void daily_chart() {
+    calendar_chart_executions("1700-1600", "America/Chicago", "1D",
+                              {kCmeOpen, kCmeOpen + kDayMs, kCmeOpen + 2 * kDayMs});
+    calendar_chart_executions("24x7", "UTC", "1D",
+                              {kUtcOpen, kUtcOpen + kDayMs, kUtcOpen + 2 * kDayMs});
+}
+
+void weekly_monthly_chart() {
+    // A week opens with the session of its Monday: on Sunday at 17:00 CST, or
+    // on Monday at 00:00 UTC.
+    constexpr std::int64_t week = 7 * kDayMs, cme_week = kCmeOpen - kDayMs;
+    calendar_chart_executions("1700-1600", "America/Chicago", "1W",
+                              {cme_week, cme_week + week, cme_week + 2 * week});
+    calendar_chart_executions("24x7", "UTC", "1W",
+                              {kUtcOpen, kUtcOpen + week, kUtcOpen + 2 * week});
+    // A month opens with the session of its first date: 1 Jan, 1 Feb and
+    // 1 Mar 2025 at 00:00 UTC, or at 17:00 CST the evening before.
+    const std::vector<std::int64_t> months{1735689600000LL, 1738368000000LL, 1740787200000LL};
+    calendar_chart_executions("24x7", "UTC", "1M", months);
+    calendar_chart_executions("1700-1600", "America/Chicago", "1M",
+                              {months[0] - kHourMs, months[1] - kHourMs, months[2] - kHourMs});
+}
+
+// Without a fixed length each input bar must still be exactly one chart
+// interval: a bar that does not open its session day, or two bars inside one
+// day, refuse the run before it executes. This row has no TradingView side:
+// it checks the engine's own refusal of such input and the coverage record
+// that names it.
+void daily_chart_misaligned() {
+    struct Feed {
+        const char* session;
+        const char* zone;
+        std::vector<std::int64_t> opens;
+    };
+    const Feed feeds[]{
+        {"1700-1600", "America/Chicago",
+         {kCmeOpen + kHourMs, kCmeOpen + kDayMs + kHourMs, kCmeOpen + 2 * kDayMs + kHourMs}},
+        {"24x7", "UTC", {kUtcOpen, kUtcOpen + 12 * kHourMs, kUtcOpen + kDayMs}}};
+    for (const auto& feed : feeds) {
+        const auto bars = chart_at(feed.opens);
+        Client client(history_config());
+        client.set_syminfo_session(feed.session);
+        client.set_syminfo_timezone(feed.zone);
+        client.walk(bars, "1D", "1D", false);
+        CHECK(run_failure_value_of(client).code == RunFailureCode::run_options_rejected);
+        CHECK(client.reads.empty() && client.snapshots == 0);
+        CHECK(client.last_error().find("misaligned chart input") != std::string::npos);
+        // The coverage record of the refusal: an engine record with no
+        // TradingView side.
+        const auto& coverage = client.history_tick_coverage();
+        CHECK(!coverage.empty() && coverage.front().reason == "misaligned chart input");
+    }
+}
+
+// Market entries placed by executions 1 to 4 (bar 0's open, high, low and
+// close; the bars walk high first), then a close_all placed by execution 5
+// (bar 1's open): the five fill prices, in order.
+void market_fill_points(const char* session, const char* zone, const char* tf,
+                        const std::vector<std::int64_t>& opens, const std::vector<double>& want) {
+    auto config = history_config();
+    config.pyramiding = 4;
+    config.slippage = 0;
+    Client client(config);
+    client.set_syminfo_session(session);
+    client.set_syminfo_timezone(zone);
+    client.place = [](Client& h, int execution) {
+        const char* ids[]{"open", "high", "low", "close"};
+        if (execution <= 4) h.strategy_entry(ids[execution - 1], true);
+        if (execution == 5) h.strategy_close_all();
+    };
+    const auto bars = chart_at(opens);
+    client.walk(bars, tf, tf, false);
+    CHECK(client.last_error().empty() && client.fills.size() == want.size());
+    for (std::size_t i = 0; i < client.fills.size() && i < want.size(); ++i)
+        CHECK(client.fills[i].resolved_price == want[i]);
+}
+
+// On a daily, weekly or monthly chart TradingView fills a market order at the
+// point of the execution that placed it; one from the close execution fills at
+// the next bar's open. Measured on TradingView with owned scripts (2026-12-05,
+// UTC): an owned synthetic history-tick script (calc_on_every_history_tick =
+// true, market entries on a bar's emulated ticks, then close_all), long and
+// short mirror. Read on these charts, every cycle at the placement point:
+// - 1D on a 24x7 UTC calendar: crypto 24/7 (BTCUSDT, ETHUSDT.P);
+// - 1D on the 1700-1600 America/Chicago calendar: CME futures (ES1!);
+// - 1W and 1M: crypto 24/7 (BTCUSDT), asserted below on a 24x7 UTC
+//   calendar, and CME futures (ES1!).
+const std::vector<double> kAtPlacementPoint{100, 102, 96, 104, 104};
+
+void daily_market_fill_point() {
+    market_fill_points("24x7", "UTC", "1D", {kUtcOpen, kUtcOpen + kDayMs, kUtcOpen + 2 * kDayMs},
+                       kAtPlacementPoint);
+    market_fill_points("1700-1600", "America/Chicago", "1D",
+                       {kCmeOpen, kCmeOpen + kDayMs, kCmeOpen + 2 * kDayMs}, kAtPlacementPoint);
+}
+
+void weekly_market_fill_point() {
+    constexpr std::int64_t week = 7 * kDayMs;
+    market_fill_points("24x7", "UTC", "1W", {kUtcOpen, kUtcOpen + week, kUtcOpen + 2 * week},
+                       kAtPlacementPoint);
+}
+
+void monthly_market_fill_point() {
+    // 1 Jan, 1 Feb and 1 Mar 2025 at 00:00 UTC.
+    market_fill_points("24x7", "UTC", "1M", {1735689600000LL, 1738368000000LL, 1740787200000LL},
+                       kAtPlacementPoint);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -433,6 +604,12 @@ int main(int argc, char** argv) {
     else if (row == "two_closes") fifo_site_across_executions(false);
     else if (row == "live_site") fifo_site_across_executions(true);
     else if (row == "same_execution_site") fifo_site_within_execution();
+    else if (row == "daily_chart") daily_chart();
+    else if (row == "weekly_monthly_chart") weekly_monthly_chart();
+    else if (row == "daily_chart_misaligned") daily_chart_misaligned();
+    else if (row == "daily_market_fill_point") daily_market_fill_point();
+    else if (row == "weekly_market_fill_point") weekly_market_fill_point();
+    else if (row == "monthly_market_fill_point") monthly_market_fill_point();
     else return 2;
     return failures != 0;
 }
