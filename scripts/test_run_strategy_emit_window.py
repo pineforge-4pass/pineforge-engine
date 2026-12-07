@@ -605,10 +605,12 @@ class TvFirstBarTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             self.assertIsNone(run_strategy._tv_first_bar(d, {}))
+            # expectation corrected: a returned range start of 0 is the
+            # epoch, a time, not None (tests/test_tv_first_bar_epoch.py).
             for metrics in (browser, {"rangeProvenance": {"returnedRange": None}},
                             {"rangeProvenance": {"returnedRange": {"from": True}}},
                             {"rangeProvenance": {"returnedRange": {"from": "1743465600000"}}},
-                            {"rangeProvenance": {"returnedRange": {"from": 0}}}, []):
+                            []):
                 with self.subTest(metrics=metrics):
                     (d / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
                     self.assertIsNone(run_strategy._tv_first_bar(d, {}))

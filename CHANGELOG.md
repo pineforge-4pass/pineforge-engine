@@ -7,6 +7,12 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A chart whose history starts before 1970 keeps TradingView's first computed bar.
+  `scripts/run_strategy.py` read a recorded first bar before 1970 (a negative UTC millisecond
+  value) as absent; it now reads it as a time, as it reads one after 1970. The run declares that
+  bar as its `series_origin_ms`, and a run whose feed starts on it opens its trading window
+  there, so an order placed before TradingView's first entry is live as it was on TradingView.
+  A first bar recorded as 0, the epoch, is read as a time too. (#1450)
 - On a session with two legs that each start their own intraday grid (a night leg across midnight,
   then a day leg), a `request.security` timeframe of `"1440"` now closes one requested bar per leg,
   as TradingView does: the night leg and the day leg each close their own bar. Before, one
