@@ -31300,6 +31300,41 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "windows",
+   "scope": [
+    "namespace pineforge #1",
+    "static void check_session_argument ( const std :: string & session , const std :: string & tz ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "end",
+   "scope": [
+    "namespace pineforge #1",
+    "static void check_session_argument ( const std :: string & session , const std :: string & tz ) #1",
+    "while ( pos < windows . size ( ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "end = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "win",
+   "scope": [
+    "namespace pineforge #1",
+    "static void check_session_argument ( const std :: string & session , const std :: string & tz ) #1",
+    "while ( pos < windows . size ( ) ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "kNoSession",
    "scope": [
     "namespace pineforge #1",
@@ -31945,7 +31980,7 @@
     "if ( ! b || b -> last_traded_close_ms < = first -> timestamp || b -> next_period_open_ms < = first -> timestamp ) #1"
    ],
    "cls": "grow",
-   "spelling": "result . push_back ( . . . )",
+   "spelling": "result . emplace_back ( . . . )",
    "ordinal": 1
   },
   {
