@@ -124,6 +124,7 @@ bool check_flags(const char* row, const Script& script, std::size_t count,
 bool short_day_flags() {
     // 08:45 is the first of 19 prints. 13:15 ends at 13:30; the unprinted
     // 13:30–13:45 slot alone could carry either last flag.
+    // No TradingView side: synthetic bars, an engine control.
     constexpr char row[] = "short_day_flags";
     std::vector<Bar> bars;
     append_slots(bars, kDayOpen, kShortPrint + 15 * kMinute);
@@ -138,6 +139,7 @@ bool short_day_stop() {
     // cannot fill during the flat day, so it should fill at the 17:25 gap
     // open of 100. If the 13:15 print is flagged, its limit-only reissue
     // drops the stop and the stop placed again at 17:25 fills at 17:40 at 96.
+    // No TradingView side: synthetic bars, an engine control.
     constexpr char row[] = "short_day_stop";
     std::vector<Bar> bars{flat(kSeed)};
     append_slots(bars, kDayOpen, kShortPrint + 15 * kMinute);
@@ -173,6 +175,7 @@ bool short_day_stop() {
 bool full_day_flags() {
     // The complete 08:45–13:45 leg has 20 slots. First is 08:45; only the
     // 13:30–13:45 slot reaches the close before the night open.
+    // No TradingView side: synthetic bars, an engine control.
     constexpr char row[] = "full_day_flags";
     std::vector<Bar> bars;
     append_slots(bars, kDayOpen, stamp(1, 1345));
@@ -186,6 +189,7 @@ bool full_night_flags() {
     // From 17:25 to 05:00 there are 46 full slots and a 5-minute slot at
     // 04:55. First is 17:25; the 04:55 slot closes the leg. Supply the
     // following night open so the result does not depend on the batch end.
+    // No TradingView side: synthetic bars, an engine control.
     constexpr char row[] = "full_night_flags";
     std::vector<Bar> bars;
     append_slots(bars, stamp(0, 1725), stamp(1, 500));
@@ -197,6 +201,7 @@ bool full_night_flags() {
 
 bool one_leg_flags() {
     // Each 09:30–16:00 day has 26 slots, first at 09:30 and last at 15:45.
+    // No TradingView side: synthetic bars, an engine control.
     constexpr char row[] = "one_leg_flags";
     std::vector<Bar> bars;
     append_slots(bars, stamp(0, 930), stamp(0, 1600));
@@ -210,6 +215,7 @@ bool one_leg_flags() {
 bool early_close_flags() {
     // An installed 09:30–13:00 day has 14 slots. First is 09:30 and last
     // is 12:45, even though the nominal 09:30–16:00 session has more slots.
+    // No TradingView side: synthetic bars, an engine control.
     constexpr char row[] = "early_close_flags";
     std::vector<Bar> bars;
     append_slots(bars, stamp(0, 930), stamp(0, 1300));
@@ -227,6 +233,7 @@ bool early_close_flags() {
 bool batch_end_flags() {
     // The batch ends with the 19th print at 13:15. Without a later print,
     // 08:45 stays first and 13:15 carries both batch-end last flags.
+    // No TradingView side: synthetic bars, an engine control.
     constexpr char row[] = "batch_end_flags";
     std::vector<Bar> bars;
     append_slots(bars, kDayOpen, kShortPrint + 15 * kMinute);
@@ -236,6 +243,8 @@ bool batch_end_flags() {
 }
 
 bool one_window_early_close_orders() {
+    // TradingView export (stored, 2026-12-06): on a 09:30–13:00 half day it
+    // flags the 12:45 bar as the last regular bar.
     constexpr char row[] = "one_window_early_close_orders";
     static constexpr auto thursday = stamp(2, 1245);
     constexpr auto monday = stamp(6, 930);

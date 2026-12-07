@@ -100,20 +100,18 @@ bool check(const char* name, Shape shape, const std::vector<BarResult>& expected
 }  // namespace
 
 int main() {
-    // TradingView reading (#1393, #1248): an owned script, cof-cascade-b-1206,
-    // recorded on TradingView on 2026-12-06 (trade list sha256
-    // 471802cccc49d51bd880e0d786486946087a288b96a2c37f7c40261cf5a948ed), sends
-    // each market order after the previous one fills, with
-    // calc_on_order_fills. On every cycle one historical bar fills at most four
-    // of them, closes and entries alike, and the fifth fills at the next bar's
-    // open: C E E E then E E E, C E C E then C E C, and seven entries from flat
-    // as four then three. Each row below follows from that rule for its own
-    // number of orders.
+    // TradingView reading (#1393, #1248): measured on TradingView with an owned
+    // script (2026-12-06) that sends each market order after the previous one
+    // fills, with calc_on_order_fills. On every cycle one historical bar fills
+    // at most four of them, closes and entries alike, and the fifth fills at
+    // the next bar's open: C E E E then E E E, C E C E then C E C, and seven
+    // entries from flat as four then three. Each row below follows from that
+    // rule for its own number of orders.
 
     // Four unit entries then two make six longs. Bar 3 requests one close.
     // At bar 4's open it closes all six trades in one fill, leaving three
     // fills for entries. The fourth entry is already working for bar 5.
-    // TradingView: cof-cascade-b-1206 (2026-12-06), C E E E then E.
+    // TradingView (owned script, 2026-12-06): C E E E then E.
     const bool close_all = check("entries after a whole close", Shape::CloseAll,
         {{"", 0, 0}, {"EEEE", 4, 0}, {"EE", 6, 0}, {"", 6, 0}, {"CEEE", 3, 6}, {"E", 4, 6}});
 
@@ -121,13 +119,13 @@ int main() {
     // entry on bar 3 book two trades and leave one short. Its waiting close
     // books trade three on bar 4, which issues no orders. Stopping re-entry
     // after three closed trades also lets a broken same-bar loop finish.
-    // TradingView: cof-cascade-b-1206 (2026-12-06), C E C E then C.
+    // TradingView (owned script, 2026-12-06): C E C E then C.
     const bool alternate = check("alternating close and entry", Shape::Alternate,
         {{"", 0, 0}, {"E", -1, 0}, {"", -1, 0}, {"CECE", -1, 2}, {"C", 0, 3}});
 
     // One signal starts six unit entries. Four fit on the first fill bar,
     // two on the next, leaving six longs and no closed trades.
-    // TradingView: cof-cascade-b-1206 (2026-12-06), four entries then the rest.
+    // TradingView (owned script, 2026-12-06): four entries then the rest.
     const bool entries = check("entries only", Shape::Entries,
         {{"", 0, 0}, {"EEEE", 4, 0}, {"EE", 6, 0}});
     return close_all && alternate && entries ? 0 : 1;
