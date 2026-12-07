@@ -29663,6 +29663,28 @@ void PineExecutionAdapter::fill_pooc_close_exits(
         closing_long ? PositionSide::LONG : PositionSide::SHORT);
     const double tick = staged_.syminfo.mintick;
     const double close_tick = source_bar_fill_tick(raw_close, tick);
+    // The explicit-zero trail's sibling stop (exit(): placed when a trail
+    // whose offset floors to zero ticks is already armed at its placement
+    // print and the call names no stop) has no stop level of its own: it
+    // rests at the carried best, where the zero offset puts the trail's
+    // stop. Placed by this calculation, it is the trail re-issued at this
+    // close; when the close's tick reaches the activation, that stop is at
+    // or past the close, and TradingView fills the re-issued trail at this
+    // close rather than at the next bar's open. Every other stop leg is
+    // decided on its own level.
+    const auto close_pass_stop_level = [&](const PlacementSnapshot& row) {
+        const bool zero_trail_sibling = row.family == PineOrderFamily::ExitStop
+            && !price_present(row.exit_levels.stop)
+            && finite_positive(row.trail_activation_level)
+            && std::isfinite(row.exit_levels.trail_offset)
+            && std::floor(row.exit_levels.trail_offset) == 0.0;
+        if (!zero_trail_sibling || !source_trail_reached_at(
+                raw_close, row.trail_activation_level, tick, !closing_long)) {
+            return row.exit_levels.stop;
+        }
+        return closing_long ? std::max(close_tick, row.trail_activation_level)
+                            : std::min(close_tick, row.trail_activation_level);
+    };
     struct Group {
         std::uint64_t stop = 0;
         std::uint64_t stop_snapshot = 0;
@@ -29707,7 +29729,7 @@ void PineExecutionAdapter::fill_pooc_close_exits(
             }
         }
         const bool stop_leg = row.family == PineOrderFamily::ExitStop;
-        const double level = stop_leg ? row.exit_levels.stop : row.exit_levels.limit;
+        const double level = stop_leg ? close_pass_stop_level(row) : row.exit_levels.limit;
         if (!finite_positive(level)) continue;
         const detail::ExitScratchPairText key(row.source_id, row.from_entry);
         // Each opening has a separate bracket, including when several are
@@ -29736,7 +29758,7 @@ void PineExecutionAdapter::fill_pooc_close_exits(
         const double live_signed = detail::run_position(require_host()).signed_units;
         if (live_signed == 0.0 || (live_signed > 0.0) != closing_long) break;
         const double stop_level = group.stop != 0
-            ? versions.placement(group.stop_snapshot).exit_levels.stop : kNaN;
+            ? close_pass_stop_level(versions.placement(group.stop_snapshot)) : kNaN;
         const double limit_level = group.limit != 0
             ? versions.placement(group.limit_snapshot).exit_levels.limit : kNaN;
         const bool fill_stop = group.stop != 0
