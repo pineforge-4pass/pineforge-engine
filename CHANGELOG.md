@@ -7,6 +7,13 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
+  profit, which is charged an entry's commission when the entry fills, as TradingView does. The
+  day an entry fills with a commission loses that commission, and the day its trade closes books
+  the rest of the trade. On daily bars one losing round trip (entry at one open, close at the
+  next) is two losing days, so `max_cons_loss_days(2)` stops the strategy after it. Previously
+  the entry day counted as flat and such a strategy kept entering. Runs without commission are
+  unchanged. (#1449)
 - A chart whose history starts before 1970 keeps TradingView's first computed bar.
   `scripts/run_strategy.py` read a recorded first bar before 1970 (a negative UTC millisecond
   value) as absent; it now reads it as a time, as it reads one after 1970. The run declares that
