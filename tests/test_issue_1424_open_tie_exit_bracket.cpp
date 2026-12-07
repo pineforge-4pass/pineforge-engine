@@ -1,3 +1,10 @@
+// #1431 (part of #1424): an exit whose limit and stop both equal the opening print of the bar on which
+// its entry filled. The rule, measured on TradingView with owned scripts (2026-12-06; recorded in engine
+// #1376): after a long market entry at the open, when the exit's stop and limit are both touched at that
+// open, the stop fills first, with the script's slippage.
+// The bars below are built here, not read from a chart. Row 1 is the rule instance. Rows 5-9 are
+// controls: brackets that are not a tie keep their prices. Rows 2-4 (a limit or stop entry, and the
+// short side) are HELD: the measurement covers a long market entry only, so they return with one.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -131,14 +138,11 @@ bool check(const Row& row) {
 
 int main() {
     const Row rows[]{
+        // Rule instance: the tie at the opening print; the stop fills first.
         // Buy 100 + 2. Both sells touch 100: the stop sells at 100 - 2.
         {"1 market buy tie", Entry::Market, true, 100, 100, 102, 2, "stop", 98},
-        // Buy limit 101 improves to 100 without slippage. The tied stop sells at 100 - 2.
-        {"2 limit buy tie", Entry::Limit, true, 100, 100, 100, 2, "stop", 98},
-        // Buy stop 100 triggers at 100 and buys at 102. The tied sell stop slips to 98.
-        {"3 stop buy tie", Entry::Stop, true, 100, 100, 102, 2, "stop", 98},
-        // Sell 100 - 2. Both buys touch 100: the stop buys at 100 + 2.
-        {"4 market sell tie", Entry::Market, false, 100, 100, 98, 2, "stop", 102},
+        // Rows 2-4 are HELD (see the head of this file).
+        // Controls (not rule instances): no tie at the open; each bracket keeps its price.
         // Buy at 102. Bar 2 spans 99..101; only bar 3 reaches the limit at 104.
         {"5 bracket waits", Entry::Market, true, 104, 98, 102, 3, "limit", 104},
         // Buy at 102. Only the limit is reached at 100; no slippage on the sale.

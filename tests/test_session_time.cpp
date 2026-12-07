@@ -509,6 +509,9 @@ static void test_session_argument_refusals() {
         }
         return false;
     };
+    // Rule instances, measured on TradingView with owned scripts (2026-12-07; the table in issue #1432):
+    // forms b, c and d stop the run on bar 0 with TradingView's text (the refusals below), and forms a
+    // and e run (the two-window list and the trailing comma, after them).
     const char* space = "0930-1200 1300-1600";
     const char* space_error = "bad session - 0930-1200 1300-1600";
     CHECK(refuses(space, space_error));
@@ -521,6 +524,8 @@ static void test_session_argument_refusals() {
     CHECK(pine_time_close(bar, "15", both, "UTC", "15") == bar + 15 * minute);
     CHECK(is_na(pine_time(bar, "15", "0930-1200,", "UTC", "15")));
     CHECK(pine_time(morning, "15", "0930-1200,", "UTC", "15") == morning);
+    // Keep rows (engine controls, not TradingView measurements): an unchecked clock (0060), a 24x7 entry
+    // inside a list, session.ismarket on a refused text and day suffixes read as they did before the check.
     CHECK(pine_time(morning, "D", "0060-1200", "UTC", "15") == midnight + 60 * minute);
     CHECK(is_na(pine_time(bar, "15", "0930-1200,24x7", "UTC", "15")));
     CHECK(pine_time(morning, "15", "0930-1200,24x7", "UTC", "15") == morning);

@@ -1,7 +1,7 @@
 // A reversal and its outgoing short's bracket share a signal bar. Calling
 // the outgoing short instead of the incoming long changes the profit carried
 // into the next short and can hide that short's entry-bar margin call.
-// Reversal first, the later bracket never fills: measured on TradingView with owned scripts, 2026-12-07.
+// Reversal first, the later bracket never fills: measured on TradingView with owned scripts (2026-12-07).
 // R1 encodes an inferred path: the two books diverge at the reversal, then the open-time check reads the
 // diverged balance and admits a later market entry that the corrected balance refuses. It is a made-up row
 // and does not reproduce the strategy reported in issue #1422.
@@ -333,11 +333,16 @@ int main() {
     // its 1010 cost and gives up one. Nine longs earning 16 leave 1149;
     // ten would leave 1165. Nine shorts need 1107 at 123, with marked
     // funds of 1095 and 1111 respectively.
+    // Rule instance: C1, a market reversal beside the outgoing short's later bracket.
     check("C1 short after a reversal beside the outgoing bracket", 1015.0 * kPoint, true, false, 1);
+    // Controls (not rule instances): C2-C4 have no reversal.
     check("C2 short from flat with a deficit at the high", 1149.0 * kPoint, false, false, 1);
     check("C3 short from flat funded through the high", 1165.0 * kPoint, false, false, 0);
     check("C4 full-margin long funded through the low", 1149.0 * kPoint, false, true, 0);
     const GapRow gaps[] = {
+        // Rule instances: V1, V2, V3a, V3b and V4b place the reversal before the outgoing position's
+        // bracket, the measured order, with one variation each. Control (not a rule instance): V4a,
+        // whose old side meets margin through the gap even on the base.
         // At 102 the old short is under margin; the three-unit reversal is funded.
         {"V1 explicit reversal", false, 100, 100, 0, kNaN, 3, 102, 10, 3},
         {"V2 percent commission", false, 100, 100, 0.1, kNaN, kNaN, 101, 10, 10},

@@ -672,17 +672,8 @@ void daily_chart_misaligned() {
     }
 }
 
-void daily_chart_outside_session() {
-    // January 6–8: 17:00 in New York is 22:00 UTC, right at the start of the break.
-    constexpr auto at_break = kUtcOpen + 22 * kHourMs;
-    calendar_chart_executions("1800-1700", "America/New_York", "1D",
-                              {at_break, at_break + kDayMs, at_break + 2 * kDayMs});
-
-    // In Kolkata the regular open is 03:45 UTC. Tuesday's only bar opens nine hours later.
-    constexpr auto regular = kUtcOpen + 3 * kHourMs + 45 * 60000;
-    calendar_chart_executions("0915-1530", "Asia/Kolkata", "1D",
-                              {regular, regular + kDayMs + 9 * kHourMs, regular + 2 * kDayMs});
-}
+// HELD (#1430): a daily chart bar outside the declared session has no dated TradingView measurement yet,
+// so its rows are not asserted here; they return with one.
 
 // Market entries placed by executions 1 to 4 (bar 0's open, high, low and
 // close; the bars walk high first), then a close_all placed by execution 5
@@ -907,7 +898,6 @@ int main(int argc, char** argv) {
     else if (row == "daily_chart") daily_chart();
     else if (row == "weekly_monthly_chart") weekly_monthly_chart();
     else if (row == "daily_chart_misaligned") daily_chart_misaligned();
-    else if (row == "off_session") daily_chart_outside_session();
     else if (row == "daily_market_fill_point") daily_market_fill_point();
     else if (row == "weekly_market_fill_point") weekly_market_fill_point();
     else if (row == "monthly_market_fill_point") monthly_market_fill_point();

@@ -105,7 +105,7 @@ bool check_market_buy_at_open();
 
 int main() {
     bool ok = true;
-    // Single-window control: three round trips spend all six fills; midnight
+    // Control (not a rule instance): single-window; three round trips spend all six fills; midnight
     // cannot admit X. The next evening renews the budget, so D fills. A/B/C
     // lost 18 in the first session and D lost 6 in the second: the streak
     // blocks Y even with a fresh budget on the third evening.
@@ -123,9 +123,10 @@ int main() {
 }
 
 namespace {
-// Fill cap hit by a market buy at the open; flatten at the opening print.
-// Source of the expected close: a TradingView run of this shape (fill cap reached by a market buy
-// filled at the open) books the forced close at that open, not at the high. The prices here are synthetic.
+// Rule instance: fill cap hit by a market buy at the open; flatten at the opening print.
+// The rule, measured on TradingView with owned scripts (2026-12-05): a run of this shape (fill cap reached
+// by a market buy filled at the open) books the forced close at that open, not at the high. The prices
+// here are synthetic.
 // The first entry and its close spend two fills. The third fill buys at the
 // next open (booked one ULP above the on-tick open), so the forced sale is at that open, not the high.
 bool check_market_buy_at_open() {
