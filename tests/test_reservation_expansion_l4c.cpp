@@ -4,6 +4,7 @@
 #include "oracle_fixture_config_shim.hpp"
 
 #include <pineforge/reservation_expansion.hpp>
+#include <pineforge/compat/pine/reservation_expansion.hpp>
 
 #include <cmath>
 #include <cstdio>
@@ -129,11 +130,77 @@ void public_projection_contract() {
     }
     CHECK(found);
 }
+
+// Ported from the retired test_reservation_expansion.cpp (the value parts of
+// capture_and_committed_growth, closure_is_causal, attempts_and_retirement and
+// cycle_retirement_and_dormancy): a capture is made once, growth needs the
+// captured cycle and side before and after the fill, and the first later
+// admission closes the population for good.
+void capture_closure_and_growth_bounds() {
+    ReservationExpansion expansion;
+    bool rejected = false;
+    try { expansion.close_population(0); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
+    expansion.capture(50, 7, PositionSide::LONG, 10);
+    rejected = false;
+    try { expansion.capture(50, 8, PositionSide::LONG, 10); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
+    CHECK(expansion.capture()->position_cycle == 7);
+    double qty = 10;
+    expansion.grow(qty, 8, PositionSide::LONG, 20, 8, PositionSide::LONG, 22, 1e-9);
+    CHECK(qty == 10);
+    expansion.grow(qty, 7, PositionSide::FLAT, 0, 8, PositionSide::LONG, 2, 1e-9);
+    CHECK(qty == 10);
+    expansion.close_population(51);
+    expansion.close_population(53);
+    CHECK(expansion.capture()->first_later_admission.has_value());
+    CHECK(*expansion.capture()->first_later_admission == 51);
+}
+
+// Ported from the retired test_reservation_expansion.cpp (the selection parts
+// of target_death_and_recapture and historical_quantity_and_selection): a full
+// global exit selects the same-bar market adds only when every candidate
+// qualifies, and admits growth only when it reserves the whole position.
+void selection_exclusions() {
+    compat::pine::ReservationGrowthCandidate clean;
+    clean.incarnation = 41;
+    clean.market_entry = true;
+    clean.is_long = true;
+    clean.created_position_side = PositionSide::LONG;
+    clean.created_bar = 3;
+    const double near_full = 100.0 - 0x1p-31;  // 2 to the power -31 below 100
+    CHECK(compat::pine::select_reservation_growth_sources(
+              {clean}, "", true, false, near_full, 3, PositionSide::LONG).size() == 1);
+    CHECK(compat::pine::select_reservation_growth_sources(
+              {clean}, "", false, false, 100.0, 3, PositionSide::LONG).empty());
+    auto at_capacity = clean;
+    at_capacity.at_entry_capacity = true;
+    auto short_request = clean;
+    short_request.is_long = false;
+    auto earlier_bar = clean;
+    earlier_bar.created_bar = 2;
+    for (const auto& excluded : {at_capacity, short_request, earlier_bar}) {
+        CHECK(compat::pine::select_reservation_growth_sources(
+                  {excluded}, "", true, false, 100.0, 3, PositionSide::LONG).empty());
+    }
+    auto priced = clean;
+    priced.incarnation = 42;
+    priced.market_entry = false;
+    CHECK(compat::pine::select_reservation_growth_sources(
+              {clean, priced}, "", true, false, 100.0, 3, PositionSide::LONG).empty());
+    const std::vector<std::uint64_t> selected{41};
+    CHECK(!compat::pine::admits_reservation_expansion(selected, true, 6.0, 10.0));
+    CHECK(!compat::pine::admits_reservation_expansion(selected, false, 6.0, 10.0));
+}
 } // namespace
 
 int main() {
     generic_capture_contract();
     public_projection_contract();
+    capture_closure_and_growth_bounds();
+    selection_exclusions();
     std::printf("reservation expansion: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
