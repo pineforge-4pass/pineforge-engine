@@ -11366,6 +11366,17 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         snapshot.frozen_market_instruction = true;
         snapshot.frozen_market_own_units = own_units;
         snapshot.frozen_market_transaction_units = transaction;
+        // A staged entry is submitted only when the batch flushes, but the
+        // order exists from its call: it carries the side of the position it
+        // was placed under and a provisional sequence above every submitted
+        // one, unique per command. Every path out of the batch clears that
+        // sequence (the unbatched copy above never holds it), so the
+        // submission numbers the entry as it always did.
+        snapshot.projection_position_side = current > 0.0
+            ? static_cast<std::int32_t>(PositionSide::LONG)
+            : (current < 0.0 ? static_cast<std::int32_t>(PositionSide::SHORT)
+                             : static_cast<std::int32_t>(PositionSide::FLAT));
+        snapshot.source_sequence = source_sequence_ + 1U + snapshot.command_ordinal;
         auto existing = std::find_if(pending_same_bar_commands_.begin(),
             pending_same_bar_commands_.end(), [&](const PendingSameBarCommand& pending) {
                 return !pending.snapshot.frozen_market_targeted_close
@@ -11519,6 +11530,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 snapshot.frozen_market_instruction = true;
                 snapshot.frozen_market_own_units = own_units;
                 snapshot.frozen_market_transaction_units = transaction;
+                // Staged as in the fixed batch above: the side it was placed
+                // under and a provisional sequence that leaves with the batch.
+                snapshot.projection_position_side = current > 0.0
+                    ? static_cast<std::int32_t>(PositionSide::LONG)
+                    : (current < 0.0 ? static_cast<std::int32_t>(PositionSide::SHORT)
+                                     : static_cast<std::int32_t>(PositionSide::FLAT));
+                snapshot.source_sequence = source_sequence_ + 1U + snapshot.command_ordinal;
                 auto existing = std::find_if(pending_same_bar_commands_.begin(),
                     pending_same_bar_commands_.end(), [&](const PendingSameBarCommand& row) {
                         return !row.snapshot.frozen_market_targeted_close
@@ -12600,6 +12618,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                     if (!replaced_reversal) {
                         it->snapshot.paired_reversal_parent = *accepted;
                         it->snapshot.market_admission = {};
+                        // Out of the batch: drop the provisional sequence.
+                        it->snapshot.source_sequence = 0;
                         pending_write(pending_entries_).push_back({std::move(it->request), std::move(it->snapshot), it->replacement_key});
                     }
                     it = pending_write(pending_same_bar_commands_).erase(it);
@@ -12960,6 +12980,12 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         snapshot.frozen_market_transaction_units = frozen_qty;
         snapshot.frozen_market_targeted_close = true;
         snapshot.frozen_market_target_was_long = current > 0.0;
+        // The staged close carries the side of the position it targets from
+        // its call; the flush stamps the side again when it submits the close.
+        snapshot.projection_position_side = current > 0.0
+            ? static_cast<std::int32_t>(PositionSide::LONG)
+            : (current < 0.0 ? static_cast<std::int32_t>(PositionSide::SHORT)
+                             : static_cast<std::int32_t>(PositionSide::FLAT));
         snapshot.birth = capture_order_birth();
         snapshot.sizing = sizing_snapshot();
         // ab9714be pine_orders.cpp:599-601: exit/close orders bind owner to active position_cycle_seq_
@@ -13374,6 +13400,7 @@ void PineExecutionAdapter::close_all() {
         pending_write(pending_same_bar_commands_).clear();
         for (auto& command : queued) {
             command.snapshot.frozen_market_instruction = false;
+            command.snapshot.source_sequence = 0; // out of the batch
             (void)submit_or_replace(std::move(command.request), std::move(command.snapshot),
                                     true, command.replacement_key);
         }
@@ -13542,6 +13569,8 @@ void PineExecutionAdapter::close_all() {
                     if (!replaced_reversal) {
                         it->snapshot.paired_reversal_parent = *accepted;
                         it->snapshot.market_admission = {};
+                        // Out of the batch: drop the provisional sequence.
+                        it->snapshot.source_sequence = 0;
                         pending_write(pending_entries_).push_back({std::move(it->request), std::move(it->snapshot), it->replacement_key});
                     }
                     it = pending_write(pending_same_bar_commands_).erase(it);
@@ -17580,6 +17609,7 @@ void PineExecutionAdapter::reroute_fixed_entries_before_request(bool invalidate_
             submit_entry_with_policy(std::move(command.request), std::move(command.snapshot),
                                      command.replacement_key, context);
         } else {
+            command.snapshot.source_sequence = 0; // out of the batch
             (void)submit_or_replace(std::move(command.request), std::move(command.snapshot),
                                     command.opening, command.replacement_key);
         }
@@ -17606,6 +17636,9 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
     reroute_incomplete_fixed_batch(invalidate_batch);
     std::vector<PendingSameBarCommand> queued;
     queued.swap(pending_write(pending_same_bar_commands_));
+    // Out of the batch: each staged entry drops its provisional sequence, so
+    // the submissions below number the commands as they always did.
+    for (auto& command : queued) command.snapshot.source_sequence = 0;
     // The queue's storage goes back to the member when the flush ends (its
     // commands, submitted, are destroyed as before), so the next bar's
     // commands do not allocate it again -- unless a command was queued
@@ -34370,9 +34403,11 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     out->signal_close_mc_entry_incarnation = snapshot.signal_close_mc_entry_incarnation;
     out->signal_close_mc_fill_seq = snapshot.signal_close_mc_fill_seq;
     out->signal_close_mc_remaining_qty = snapshot.signal_close_mc_remaining_qty;
-    out->requested_partial = (!snapshot.opening && std::isfinite(snapshot.qty_percent)
-        && snapshot.qty_percent < 100.0) || (!snapshot.opening
-        && std::isfinite(snapshot.requested_qty)) ? 1U : 0U;
+    // Partial means the order's own share covers less than its basis: the
+    // stored share is the reservation once a basis exists, else the request.
+    // Requested units alone do not make a request partial.
+    out->requested_partial = !snapshot.opening && std::isfinite(snapshot.qty_percent)
+        && snapshot.qty_percent < 100.0 ? 1U : 0U;
     out->full_percent_exit_request = !snapshot.opening && !std::isfinite(snapshot.requested_qty)
         && (!std::isfinite(snapshot.qty_percent) || snapshot.qty_percent == 100.0) ? 1U : 0U;
     out->pooc_global_full_exit_dynamic_qty = snapshot.pooc_global_full_exit_dynamic_qty ? 1U : 0U;
@@ -34419,7 +34454,9 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     out->birth_last_fill = snapshot.birth.last_fill();
     out->birth_evaluation_ordinal = snapshot.birth.evaluation_ordinal();
     out->pine_birth_reach = static_cast<std::int32_t>(snapshot.birth_reach);
-    out->pine_frozen_market_instruction_kind = snapshot.frozen_market_instruction ? 1U : 0U;
+    // The active instruction's own role: TargetedClose (2) or Transaction (1).
+    out->pine_frozen_market_instruction_kind = snapshot.frozen_market_instruction
+        ? (snapshot.frozen_market_targeted_close ? 2U : 1U) : 0U;
     out->pine_frozen_market_instruction_own_units = snapshot.frozen_market_own_units;
     out->pine_frozen_market_instruction_transaction_units =
         snapshot.frozen_market_transaction_units;
@@ -34437,7 +34474,11 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     const double exposure = snapshot.from_entry.empty() ? 0.0
         : owner_->cohort_exposure_for(snapshot.from_entry);
     out->quantity_reservation_present = snapshot.deferred_cohort && exposure > 0.0 ? 1U : 0U;
-    out->quantity_reservation_units = out->quantity_reservation_present ? exposure : 0.0;
+    // The units this order reserved itself against the entry's exposure. A full
+    // exit not yet given a quantity of its own owns the whole exposure.
+    const double own_reserved = std::isfinite(snapshot.projection_remaining_qty)
+        ? snapshot.projection_remaining_qty : exposure;
+    out->quantity_reservation_units = out->quantity_reservation_present ? own_reserved : 0.0;
     out->quantity_reservation_basis_units = out->quantity_reservation_present ? exposure : 0.0;
     out->leg_activation_present = snapshot.leg_activation.bounds() ? 1U : 0U;
     out->leg_activation_owner_cycle = snapshot.leg_activation.bounds()
