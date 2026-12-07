@@ -113,8 +113,14 @@ PY="${PYTHON:-python3}"
 # because na-deep-history-int-na-01 declares its range start (#1344): only
 # its trade output moved (re-recorded in corpus_parity_baseline.txt), and it
 # now grades excellent.
+# expectation corrected: excellent=308, strong=4 -> excellent=310, strong=2,
+# because a stop entry with an explicit quantity that fills into its own side
+# after its opposite position was closed keeps its reversal carry (#1435):
+# only the trade outputs of order-opposite-entry-close-same-pass-01 and
+# pyramid-flip-stop-pyramiding-2-01 moved (re-recorded in
+# corpus_parity_baseline.txt).
 # scripts/verify_corpus.py prints this line verbatim.
-EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=308, strong=4, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
+EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=310, strong=2, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
 
 log()  { printf '\033[1;34m[corpus-parity]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[corpus-parity]\033[0m %s\n' "$*" >&2; }
