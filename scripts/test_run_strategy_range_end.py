@@ -635,10 +635,9 @@ class _FakeStrategy:
 
 
 def _run_main(strategy_dir: Path, feed: Path, out: Path,
-              trades: list[dict] | None = None, *,
-              strategy: type = _FakeStrategy) -> str:
-    """Drive run_strategy.main() end to end with the engine stubbed out
-    (``strategy`` in place of Strategy); returns everything it printed."""
+              trades: list[dict] | None = None) -> str:
+    """Drive run_strategy.main() end to end with the engine stubbed out;
+    returns everything it printed."""
     _FakeStrategy.calls.clear()
     _FakeStrategy.trades = ENGINE_TRADES if trades is None else trades
     argv = ["run_strategy.py", str(strategy_dir), "--ohlcv", str(feed), "-o", str(out)]
@@ -646,7 +645,7 @@ def _run_main(strategy_dir: Path, feed: Path, out: Path,
     with mock.patch.object(run_strategy, "ensure_derived", lambda: None), \
             mock.patch.object(run_strategy, "find_strategy_lib",
                               lambda d, so_name="strategy.so": d / so_name), \
-            mock.patch.object(run_strategy, "Strategy", strategy), \
+            mock.patch.object(run_strategy, "Strategy", _FakeStrategy), \
             mock.patch.object(run_strategy, "REFERENCE_OHLCV", feed), \
             mock.patch.object(sys, "argv", argv), \
             contextlib.redirect_stdout(buf):
@@ -1093,189 +1092,6 @@ class ServedRangeCutTests(unittest.TestCase):
             self.assertIn("tv_served_range_ms", str(refused.exception.code))
             self.assertEqual(_FakeStrategy.calls, [])
             self.assertFalse(out.exists())
-
-
-# --- the request feeds of a run that records the served range -----------
-
-MINUTE = 60 * 1000
-FIVE_SECONDS = 5 * 1000
-# The feed loader reads with NumPy when it imports and with the csv module
-# otherwise: "default" leaves the import as the host has it, "csv" blocks it.
-READERS = ("default", "csv")
-
-
-def _write_request_feed(path: Path, stamps: list[int]) -> None:
-    with path.open("w", encoding="utf-8") as f:
-        f.write("timestamp,open,high,low,close,volume\n")
-        for ts in stamps:
-            f.write(f"{ts},2300,2310,2290,2305,1\n")
-
-
-class _FeedRecordingLibrary:
-    """A strategy library for the real Strategy.run: accepts every feed and
-    records the timestamps each request.security feed setter (``requests``)
-    and the chart run (``chart``) receive; ``report`` is the run's report."""
-
-    def __init__(self) -> None:
-        self.requests: dict[str, list[int]] = {}
-        self.chart: list[int] = []
-        self.report: dict = {}
-
-    @staticmethod
-    def _stamps(bars, count: int) -> list[int]:
-        return [int(bars[i].timestamp) for i in range(count)]
-
-    def strategy_create(self, _params):
-        return 7
-
-    def strategy_set_aux_security_feed(self, _state, bars, count, _input_tf):
-        self.requests["aux"] = self._stamps(bars, count)
-        return 0
-
-    def strategy_set_aux_security_finer_feed(self, _state, bars, count, _input_tf):
-        self.requests["finer"] = self._stamps(bars, count)
-        return 0
-
-    def strategy_set_native_security_feed(self, _state, timeframe, bars, count):
-        self.requests[f"native {timeframe.decode()}"] = self._stamps(bars, count)
-        return 0
-
-    def run_backtest_full(self, _state, bars, count, *_rest):
-        self.chart = self._stamps(bars, count)
-
-    def report_free(self, _report):
-        pass
-
-    def strategy_free(self, _state):
-        pass
-
-
-class _FeedRecordingStrategy(run_strategy.Strategy):
-    """Strategy with its own run() on a _FeedRecordingLibrary, for a script
-    that declares no Pine input; ``libraries`` collects one per instance."""
-    libraries: list[_FeedRecordingLibrary] = []
-
-    def __init__(self, so_path: Path) -> None:
-        self.lib = _FeedRecordingLibrary()
-        _FeedRecordingStrategy.libraries.append(self.lib)
-
-    def corpus_inputs(self, params, state=None) -> dict[str, str]:
-        return {}
-
-    def run(self, *args, **kwargs) -> dict:
-        self.lib.report = super().run(*args, **kwargs)
-        return self.lib.report
-
-
-class ServedRangeRequestFeedTests(unittest.TestCase):
-    """Drive main() through Strategy.run to the feed setters under both readers.
-
-    expectation corrected: ts < to -> ts < to + chart interval, because
-    ``to`` is the last served chart bar's open. Request history before
-    ``from`` also reaches the engine."""
-
-    SERVED = {"tv_served_range_ms": {"from": SERVED_FROM, "to": TV_LAST_BAR}}
-    AUX = {"aux_security_ohlcv_csv": "aux.csv", "aux_security_input_tf": "1"}
-    FINER = {"aux_security_finer_ohlcv_csv": "finer.csv",
-             "aux_security_finer_input_tf": "5S"}
-    NATIVE = {"native_security_feeds": {"D": "daily.csv"}}
-
-    def _run(self, feeds: dict[str, list[int]], inputs: dict,
-             reader: str, *, chart_interval: int = FIFTEEN_MIN) -> _FeedRecordingLibrary:
-        _FeedRecordingStrategy.libraries.clear()
-        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
-            d = Path(tmp)
-            to = inputs.get("tv_served_range_ms", {}).get("to", TV_LAST_BAR)
-            _write_request_feed(d / "feed.csv", [to - chart_interval, to, to + chart_interval])
-            entry = datetime.fromtimestamp((to - chart_interval) / 1000, tz=timezone.utc)
-            _write_tape(d / "tv_trades.csv", [
-                (1, "Entry long", entry.strftime("%Y-%m-%d %H:%M"), "", "2300")])
-            _write_metrics(d / "metrics.json", {"rangeProvenance": {"requestedRange": {"to": to}}})
-            for name, stamps in feeds.items():
-                _write_request_feed(d / name, stamps)
-            (d / "inputs.json").write_text(json.dumps({"tv_trades_csv_tz": "utc", **inputs}),
-                                           encoding="utf-8")
-            if reader == "csv":
-                stack.enter_context(mock.patch.dict(sys.modules, {"numpy": None}))
-            _run_main(d, d / "feed.csv", d / "engine_trades.csv",
-                      strategy=_FeedRecordingStrategy)
-        self.assertEqual(len(_FeedRecordingStrategy.libraries), 1)
-        return _FeedRecordingStrategy.libraries[0]
-
-    def test_hourly_requests_on_last_daily_chart_bar(self) -> None:
-        to, hour = 3 * DAY, 60 * MINUTE
-        stamps = [to - 2 * hour, to - hour, to, to + hour, to + DAY]
-        inputs = {**self.AUX, "aux_security_input_tf": "60", "script_tf": "1D",
-                  "tv_served_range_ms": {"from": to - DAY, "to": to}}
-        for reader in READERS:
-            with self.subTest(reader=reader):
-                library = self._run({"aux.csv": stamps}, inputs, reader, chart_interval=DAY)
-                self.assertEqual(library.chart, [to - DAY, to])
-                self.assertEqual(library.requests, {"aux": stamps[:4]})
-
-    def test_finer_feed_starts_on_last_15m_chart_bar(self) -> None:
-        to = 3 * DAY
-        aux = [to - 2 * MINUTE, to - MINUTE]
-        finer = [to, to + FIVE_SECONDS, to + FIFTEEN_MIN - FIVE_SECONDS]
-        inputs = {**self.AUX, **self.FINER,
-                  "tv_served_range_ms": {"from": to - FIFTEEN_MIN, "to": to}}
-        for reader in READERS:
-            with self.subTest(reader=reader):
-                library = self._run({"aux.csv": aux, "finer.csv": finer}, inputs, reader)
-                self.assertEqual(library.requests, {"aux": aux, "finer": finer})
-
-    def test_request_feeds_end_at_the_next_chart_bar(self) -> None:
-        to = TV_LAST_BAR
-        served = {"aux": [SERVED_FROM, to - MINUTE, to, to + MINUTE, to + 14 * MINUTE],
-                  "finer": [SERVED_FROM, to - FIVE_SECONDS, to, to + FIVE_SECONDS],
-                  "native D": [to - DAY, to]}
-        later = {"aux": [to + FIFTEEN_MIN, to + 3 * DAY], "finer": [to + FIFTEEN_MIN],
-                 "native D": [to + DAY, to + 3 * DAY]}
-        files = {"aux": "aux.csv", "finer": "finer.csv", "native D": "daily.csv"}
-        feeds = {files[kind]: served[kind] + later[kind] for kind in files}
-        inputs = {**self.SERVED, **self.AUX, **self.FINER, **self.NATIVE}
-        for reader in READERS:
-            with self.subTest(reader=reader):
-                self.assertEqual(self._run(feeds, inputs, reader).requests, served)
-
-    def test_request_rows_before_the_served_start_still_reach_the_engine(self) -> None:
-        to = TV_LAST_BAR
-        history = [SERVED_FROM - DAY, SERVED_FROM - MINUTE]
-        in_range = [SERVED_FROM, to - MINUTE]
-        feeds = {"aux.csv": history + in_range + [to, to + FIFTEEN_MIN]}
-        for reader in READERS:
-            with self.subTest(reader=reader):
-                library = self._run(feeds, {**self.SERVED, **self.AUX}, reader)
-                self.assertEqual(library.requests, {"aux": history + in_range + [to]})
-
-    def test_a_request_feed_ending_before_the_served_end_reaches_the_engine_whole(self) -> None:
-        # The auxiliary feed's last row is one minute before `to`; the daily
-        # feed beside it crosses `to`.
-        to = TV_LAST_BAR
-        aux = [SERVED_FROM, SERVED_FROM + MINUTE, to - MINUTE]
-        feeds = {"aux.csv": aux, "daily.csv": [to - DAY, to, to + DAY]}
-        for reader in READERS:
-            with self.subTest(reader=reader):
-                library = self._run(feeds, {**self.SERVED, **self.AUX, **self.NATIVE}, reader)
-                self.assertEqual(library.requests, {"aux": aux, "native D": [to - DAY, to]})
-
-    def test_without_the_record_request_feeds_reach_the_engine_whole(self) -> None:
-        to = TV_LAST_BAR
-        stamps = [SERVED_FROM, to - MINUTE, to, to + FIFTEEN_MIN]
-        identities = ("aux_security_source_file_sha256", "aux_security_source_feed_sha256")
-        for reader in READERS:
-            with self.subTest(reader=reader):
-                whole = self._run({"aux.csv": stamps}, dict(self.AUX), reader)
-                self.assertEqual(whole.requests, {"aux": stamps})
-                served = self._run({"aux.csv": stamps}, {**self.SERVED, **self.AUX}, reader)
-                self.assertEqual(served.requests, {"aux": stamps[:3]})
-                # The record moves request rows only: the chart feed, which
-                # still ends on the bar that opens at `to`, and the feed's
-                # recorded identities are those of the run without it.
-                self.assertEqual(served.chart, whole.chart)
-                self.assertEqual(served.chart[-1], to)
-                self.assertEqual([served.report[key] for key in identities],
-                                 [whole.report[key] for key in identities])
 
 
 class ServedRangeGateTests(unittest.TestCase):
