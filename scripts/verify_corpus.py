@@ -1208,14 +1208,39 @@ def _qty_within_tolerance(
     return False
 
 
+def _unequal_entry_groups(
+    tv: Iterable[TradePair],
+    eng: Iterable[TradePair],
+) -> set[tuple[str, int]]:
+    """Return the same-bar entry groups, keyed by (direction, entry time),
+    in which the two sides hold a different number of entries."""
+    tv_counts = Counter((t.direction, t.entry_time) for t in tv)
+    eng_counts = Counter((e.direction, e.entry_time) for e in eng)
+    return {
+        key
+        for key in tv_counts.keys() | eng_counts.keys()
+        if tv_counts[key] != eng_counts[key]
+    }
+
+
 def _find_qty_mismatches(
     pairs: list[tuple[TradePair, TradePair]],
     *,
     qty_step: Decimal | None = None,
+    unequal_groups: set[tuple[str, int]] | frozenset[tuple[str, int]] = frozenset(),
 ) -> list[dict[str, float | int]]:
-    """Return quantity mismatches for matched pairs after consolidation."""
+    """Return quantity mismatches for matched pairs after consolidation.
+
+    A pair counts only when its same-bar entry group (direction, entry time)
+    holds the same number of entries on both sides. In a group whose counts
+    differ, the entries left over already count as unmatched, and the pairing
+    may have joined entries of different sizes, so a quantity difference
+    there is not a mismatch of one trade.
+    """
     mismatches: list[dict[str, float | int]] = []
     for idx, (tv_trade, eng_trade) in enumerate(pairs):
+        if (tv_trade.direction, tv_trade.entry_time) in unequal_groups:
+            continue
         if not _qty_within_tolerance(
             tv_trade.qty, eng_trade.qty, qty_step=qty_step
         ):
@@ -1907,9 +1932,15 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     cov_strong    = coverage >= COVERAGE_STRONG
     cov_moderate  = coverage >= COVERAGE_MODERATE
 
+    # Quantities are compared only in same-bar groups with as many entries on
+    # each side; the gated pools and the mark pairs make up those groups.
     qty_mismatches = _find_qty_mismatches(
         gating_matched + gate_marks,
         qty_step=_declared_qty_step(meta),
+        unequal_groups=_unequal_entry_groups(
+            tv_gate + [t for t, _ in gate_marks],
+            eng_gate + [e for _, e in gate_marks],
+        ),
     )
     qty_mismatch_count = len(qty_mismatches)
     qty_ok = qty_mismatch_count == 0
