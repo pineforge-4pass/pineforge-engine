@@ -7,6 +7,13 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- On a session with two legs that each start their own intraday grid (a night leg across midnight,
+  then a day leg), a `request.security` timeframe of `"1440"` now closes one requested bar per leg,
+  as TradingView does: the night leg and the day leg each close their own bar. Before, one
+  requested bar covered the whole session day, so a series counted in requested bars filled half
+  as fast. `timeframe.change("1440")` now also changes at the day leg's first bar. Sessions whose
+  legs do not start their own grid (one leg, or a midday break), timeframes shorter than a day,
+  timeframes in minutes longer than a day and `"D"` requests are unchanged. (#1383)
 - With `process_orders_on_close` and pyramiding 0, an opposite `strategy.entry` with an explicit
   fixed `qty`, called after a same-bar `strategy.close` of one lot while a lot opened by
   `strategy.order` is still open, now reverses as it does with the default quantity: it closes the

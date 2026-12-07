@@ -354,7 +354,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     if (bucket_sec <= 0) return {{0, 0}, ms, ms, ms};
     const int64_t bucket_ms = bucket_sec * 1000;
     const int stamp_minutes = session_day_stamp_offset_minutes(session);
-    const bool window_grid = bucket_sec < kSecPerDay &&
+    const bool window_grid = bucket_sec <= kSecPerDay &&
         session_grid_policy::windows_anchor_own_grid(session);
     const bool dated = !civil && !window_grid && !is_utc_tz(tz);
     const int64_t clock = calendar_sum(calendar_clock_ms(ms, tz, !dated), -int64_t{60000} * stamp_minutes);
