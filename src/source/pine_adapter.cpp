@@ -826,23 +826,23 @@ bool source_limit_marketable(bool is_long, double limit, double close) noexcept 
         && (is_long ? limit >= close : limit <= close);
 }
 
-// The quantity a default percent-of-equity pure LIMIT entry keeps from its
-// call (engine issue 1270):
-//  - marketable at its call: the frozen close-priced quantity;
-//  - resting: the percentage of the call's equity over the limit, which
-//    `units_at` converts.
-// The fill price is not read: a resting order keeps this quantity at its
-// limit on a touch and at an open better than its limit alike. The fill and
-// the fill-quantity query both ask here, so the two cannot differ.
+// A marketable buy keeps its size from the close. A resting buy, or a
+// resting sell that fills above its rounded limit, uses the call's equity
+// and the rounded limit. Other sells keep the size calculated at the fill.
 // A resting limit between two ticks is sized on the tick in its own
 // direction, a buy limit down and a sell limit up (`tick` is the symbol's):
 // measured on TradingView with owned scripts (2026-12-05).
 template <typename UnitsAt>
 double source_placed_limit_units(const PineSizingSnapshot& sizing, double limit, double tick,
-                                 bool is_long, UnitsAt&& units_at) {
-    if (source_limit_marketable(is_long, limit, sizing.mark)) return sizing.frozen_units;
+                                 bool is_long, double fill_price, UnitsAt&& units_at) {
+    if (source_limit_marketable(is_long, limit, sizing.mark))
+        return is_long ? sizing.frozen_units : kNaN;
     PineSizingSnapshot placed = sizing;
     placed.price = source_entry_limit_on_tick(limit, tick, is_long);
+    if (!is_long && (!finite_positive(fill_price)
+        || nearest_tick(fill_price, tick) <= nearest_tick(placed.price, tick))) {
+        return kNaN;
+    }
     return units_at(placed);
 }
 
@@ -11051,8 +11051,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // rejected call leaves no order of that id: a single call is gone, and a
     // call repeated on a later bar is checked again at that bar's close. An
     // accepted order keeps this quantity when it fills, at its limit or at
-    // an open better than it (resolve_terms). Only a long entry is checked;
-    // a short entry keeps the existing sizing.
+    // an open better than it (resolve_terms). Only a long entry is checked
+    // for affordability here.
     if (default_sized && is_long
         && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && current == 0.0 && finite_positive(limit_price) && std::isnan(stop_price)
@@ -20639,16 +20639,16 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         // reversals too (measured on TradingView with owned scripts, 2026-12-07).
         // A call with no finite mark or rate keeps the size at the fill.
         // Nothing new is stored; the fill-quantity query asks the same helper
-        // under the same conditions. Only a long entry keeps its call's size;
-        // a short entry keeps the existing sizing, at the fill.
-        if (source.sizing.at_fill && source.family == PineOrderFamily::Entry && source.is_long
+        // under the same conditions. A resting sell that gaps above its limit
+        // also keeps the quantity sized on the rounded limit at its call.
+        if (source.sizing.at_fill && source.family == PineOrderFamily::Entry
             && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
             && finite_positive(source.exit_levels.limit)
             && !finite_positive(source.exit_levels.stop)
             && finite_positive(source.sizing.mark) && finite_positive(source.sizing.fx)) {
             const double placed_units = source_placed_limit_units(
                 source.sizing, source.exit_levels.limit, staged_.syminfo.mintick,
-                source.is_long,
+                source.is_long, result.resolved_price,
                 [this](const PineSizingSnapshot& placed) {
                     return resting_limit_sizing_units(placed);
                 });
@@ -33945,13 +33945,13 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
         *partition = 1;
         sized = true;
     }
-    // Engine issue 1270: a default percent-of-equity LIMIT entry keeps the
+    // Engine issue 1270: a default percent-of-equity buy limit keeps the
     // quantity its call sized at any price it is asked at, on a call with a
     // finite mark and rate, adds and reversals too (measured on TradingView
     // with owned scripts, 2026-12-07). This answer and the fill (resolve_terms,
-    // its at-fill branch) ask the same helper alike, for a long entry only.
-    if (!sized && snapshot.sizing.at_fill && snapshot.family == PineOrderFamily::Entry
-        && snapshot.is_long
+    // its at-fill branch) use the same rule for buys and for gapped sells.
+    if (!sized && snapshot.sizing.at_fill
+        && snapshot.family == PineOrderFamily::Entry
         && !snapshot.terms_priced_reverse && !finite_positive(snapshot.requested_qty)
         && owner_->config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && finite_positive(snapshot.exit_levels.limit)
@@ -33960,7 +33960,7 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
         const auto* owner = owner_;
         const double placed_units = source_placed_limit_units(
             snapshot.sizing, snapshot.exit_levels.limit, owner->staged_.syminfo.mintick,
-            snapshot.is_long,
+            snapshot.is_long, sized_price,
             [owner](const PineSizingSnapshot& placed) {
                 return owner->resting_limit_sizing_units(placed);
             });
