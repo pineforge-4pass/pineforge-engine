@@ -114,6 +114,12 @@ constexpr std::int64_t kMonday = 1736121600000LL;
 // Friday's open followed by a bar on Saturday (not a session day) at the open
 // time, and a bar at Monday's open. Before #1451 the run was refused with
 // "misaligned chart input".
+// Measured on TradingView (trade lists exported 2026-12-07 14:07 UTC): two
+// history-tick scripts on a daily market whose bars include weekend sessions
+// and a session-day bar stamped in the afternoon; with each bar run as
+// served, the engine matched every TradingView trade. The bars here are
+// synthetic, and the row ends asserted below are engine records with no
+// TradingView side.
 void daily_as_served() {
     const auto bars = bars_at({kMonday + 2 * kDayMs + 9 * kHourMs,
                                kMonday + 3 * kDayMs + 13 * kHourMs,
@@ -141,7 +147,9 @@ void intraday_as_served() {
 }
 
 // Two input bars inside one calendar day of a daily chart, 24x7 UTC, run as
-// two chart bars as served: no merge, no refusal.
+// two chart bars as served: no merge, no refusal. Engine-pinned (not
+// TV-measured): no TradingView reading has two bars in one calendar day;
+// synthetic, it follows the daily rule above.
 void same_day_as_served() {
     const auto bars = bars_at({kMonday, kMonday + 12 * kHourMs, kMonday + kDayMs});
     const auto coverage = runs_as_served("24x7", "UTC", "1D", bars);

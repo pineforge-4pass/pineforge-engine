@@ -349,8 +349,10 @@ int main() {
         {"V4b half margin", false, 100, 50, 0, kNaN, kNaN, 138, 10, 10},
         // A stop of the short re-placed on the turn's bar before the turn, and
         // reached by the opening print, takes the whole short at the turn's
-        // price; no call is due. TradingView measures this order state the same
-        // way on a script that issues its exit on every bar.
+        // price; no call is due. Engine-pinned (not TV-measured): no
+        // TradingView list has this shape, an explicit funded turn beside a
+        // re-placed stop of the short that the opening print reaches. The
+        // row pins today's engine.
         {"N earlier bracket", false, 100, 100, 0, kNaN, 3, 102, 10, 3, true},
     };
     for (const auto& row : gaps) check_gap(row);

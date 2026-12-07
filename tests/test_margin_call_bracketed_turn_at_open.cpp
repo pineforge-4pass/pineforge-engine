@@ -31,11 +31,23 @@
  *     20004. The short needs 50 * 101 * 4 = 20200 there, and so does the
  *     long after the turn: 196 short, under one contract's margin of
  *     101 * 4 = 404, so a call takes 1 contract.
- * TradingView fills the turn first: the short closes whole, 50 at 101 (by
- * the turn, by its own stop at that print, or by its close). It then calls 1
- * contract of the LONG at 101, and the long goes on with 49. Calling the
- * short before the turn instead slices the short and leaves an uncalled long
- * of 50.
+ * The rows expect the turn first: the short closes whole, 50 at 101 (by the
+ * turn, by its own stop at that print, or by its close). Then 1 contract of
+ * the LONG is called at 101, and the long goes on with 49. Calling the short
+ * before the turn instead slices the short and leaves an uncalled long of 50.
+ * Three TradingView trade lists of a futures chart, held in the project's
+ * evidence outside this repository, show that order; the sizes and prices
+ * above are this test's own:
+ *   - B1 (TV-measured): a short whose bracket the opening print does not
+ *     reach, turned by a bracketed market long; the short closes whole, 1
+ *     contract of the long is called, the rest go on.
+ *   - R4a (TV-measured): the short's stop equals the opening print; the
+ *     short closes whole, 1 contract of the long is called, the rest go on.
+ *   - R4b (TV-measured): a close of the short placed after the turn on the
+ *     turn's bar; the short closes whole, 1 contract of the long is called,
+ *     the rest go on.
+ *   - B2: engine-pinned (not TV-measured): every measured turn carries a
+ *     bracket; the row pins that the plain turn keeps the same order.
  *
  * C2: the short's limit, 102, is placed on the signal bar before the turn,
  * above the market, so the opening print 101 reaches it. Today the open's
@@ -285,7 +297,9 @@ void mirror_row(const char* row) {
 }  // namespace
 
 int main() {
+    // B1, R4a and R4b: TV-measured (see the header).
     turn_row("B1 bracketed turn closes the short whole, then calls the long", Shape::Bracketed);
+    // B2: engine-pinned (not TV-measured); no measured turn lacks a bracket.
     turn_row("B2 plain turn closes the short whole, then calls the long", Shape::Plain);
     turn_row("R4a the short's stop at the opening print does not hold the turn back",
              Shape::StopAtOpen);
