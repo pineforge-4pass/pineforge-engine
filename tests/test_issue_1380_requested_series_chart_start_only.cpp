@@ -105,7 +105,7 @@ private:
 };
 
 bool run(const char* row, Requests& h, const Feeds& f, bool finer, bool daily,
-         const char* windows = session) {
+         const char* windows = session, const char* chart_tf = "15") {
     h.set_syminfo_timezone("UTC");
     h.set_syminfo_session(windows);
     h.set_syminfo_type("futures");
@@ -117,7 +117,7 @@ bool run(const char* row, Requests& h, const Feeds& f, bool finer, bool daily,
         || (daily && !h.set_native_security_feed("D", f.daily.data(), static_cast<int>(f.daily.size())))) {
         std::fprintf(stderr, "NOT COMPARED %s: expected accepted feeds, got %s\n", row, h.last_error().c_str());
     } else {
-        h.run(f.chart.data(), static_cast<int>(f.chart.size()), "15", "15");
+        h.run(f.chart.data(), static_cast<int>(f.chart.size()), chart_tf, chart_tf);
         if (h.last_error().empty() && h.reads.size() == f.chart.size()) {
             for (std::size_t k = 0; k < f.chart.size(); ++k) {
                 if (h.reads[k].time == f.chart[k].timestamp) continue;
@@ -383,6 +383,48 @@ void one_leg_grids() {
         first("one-leg nominal four-hour EMA", nominal, H, &Value::ema, 498, 129, 49);
     }
 }
+// The first requested close of a site seeds its ta.ema with that close: the
+// EMA reads the close itself, at requested slot 0.
+void seeded(const char* row, const Requests& h, Site id) {
+    for (std::size_t k = 0; k < h.reads.size(); ++k) {
+        const Value& v = h.reads[k].sites[id];
+        if (is_na(v.close)) continue;
+        expect(row, k, v.ema, v.close);
+        expect(row, k, v.index, 0);
+        return;
+    }
+    std::fprintf(stderr, "NOT COMPARED %s: no requested close in %zu chart reads\n",
+                 row, h.reads.size());
+    ++failures;
+}
+
+// A daily chart: one candle per trading day from day zero, stamped at its
+// night open, with day n's close 100 + n. The chart-start rules were measured
+// on intraday charts only; a daily chart keeps the earlier rules.
+// No TradingView side: a daily chart keeps the behaviour it had before them.
+void daily_chart() {
+    const auto daily_chart_feeds = [](bool history) {
+        Feeds f = make_feeds(night(0), history);
+        f.chart.clear();
+        f.daily.clear();
+        for (int n = 0; n <= last_day; ++n) f.chart.push_back(candle(night(n), 100 + n, 1140));
+        return f;
+    };
+    // The five-minute feed also holds day -400's prints, before the chart.
+    // A four-hour request is finer than the chart and takes the auxiliary
+    // route; its ta.ema seeds from its first requested close.
+    Requests finer;
+    if (run("daily chart finer request", finer, daily_chart_feeds(true), true, false,
+            session, "D"))
+        seeded("daily chart four-hour EMA seed", finer, H);
+    // The five-minute feed starts with the chart. A weekly request is the
+    // chart's daily bars aggregated (the native route); its ta.ema seeds from
+    // its first requested close.
+    Requests weekly;
+    if (run("daily chart weekly request", weekly, daily_chart_feeds(false), true, false,
+            session, "D"))
+        seeded("daily chart weekly EMA seed", weekly, W);
+}
 }  // namespace
 
 int main() {
@@ -390,5 +432,6 @@ int main() {
     aligned_start();
     controls();
     one_leg_grids();
+    daily_chart();
     return failures == 0 ? 0 : 1;
 }

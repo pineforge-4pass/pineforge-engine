@@ -232,11 +232,12 @@ static void test_evening_intrabar_array() {
 }  // namespace
 
 int main() {
-    // expectation corrected: midnight -> evening; finite EMA -> na; next-day
-    // entry -> none, because the 18 pre-chart hours are not inputs (#1380).
-    // Only 24 of the 26 hours have completed at the first chart close.
-    test_hourly_date_start("evening session", evening, origin - hour, evening,
-                           na<double>(), -1);
+    // Eighteen hourly closes of 16 precede the evening open. Eight closes of
+    // 32 finish the seed; the remaining sixteen move it toward 32.
+    const double seed = (18 * prior_close + 8 * chart_close) / 26;
+    const double at_close = chart_close - (chart_close - seed) * std::pow(25.0 / 27, 16);
+    test_hourly_date_start("evening session", evening, origin - hour, origin,
+                           at_close, evening + day);
     test_hourly_date_start("midnight session", origin, origin - hour, origin,
                            na<double>(), -1);
     test_hourly_date_start("no earlier hours", evening, evening, evening,
