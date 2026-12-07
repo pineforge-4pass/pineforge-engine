@@ -1,7 +1,7 @@
 // #1431 (part of #1424): an exit whose limit and stop both equal the opening print of the bar on which
-// its entry filled. The rule, measured on TradingView with owned scripts (2026-12-06; recorded in engine
-// #1376): after a long market entry at the open, when the exit's stop and limit are both touched at that
-// open, the stop fills first, with the script's slippage.
+// its entry filled. The rule, measured on TradingView with owned scripts (2026-12-07),
+// calc_on_order_fills on: after a long market entry at the open, when the exit's stop and limit are
+// both touched at that open, the stop fills first, with the script's slippage.
 // The bars below are built here, not read from a chart. Row 1 is the rule instance. Rows 5-9 are
 // controls: brackets that are not a tie keep their prices. Rows 2-4 (a limit or stop entry, and the
 // short side) are HELD: the measurement covers a long market entry only, so they return with one.
