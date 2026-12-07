@@ -26361,6 +26361,14 @@ void PineExecutionAdapter::observe_intraday_cap(
         if (const auto broker = pine_host->scheduler_.broker_bar(*pine_host, context))
             prices = *broker;
     }
+    // A market buy booked on the opening tick can round one ULP above the
+    // feed's open. Compare the same print on both sides before choosing a high.
+    if (admission.trigger && attempt.kind == compat::pine::OrderKind::Market
+        && event.opened_units > 0.0 && event.cursor.point.path_phase == NativePathPhase::Open
+        && context.sub_index == 0
+        && source_same_point(event.resolved_price, prices.open, staged_.syminfo.mintick)) {
+        prices.open = event.resolved_price;
+    }
     const auto decision = cap.post_dispatch(admission, calculation, attempt,
         position.signed_units > 0.0 ? compat::pine::Side::Long
         : (position.signed_units < 0.0 ? compat::pine::Side::Short
