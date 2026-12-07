@@ -48784,6 +48784,42 @@
    "ordinal": 1
   },
   {
+   "file": "src/source/pine_security_eval.cpp",
+   "symbol": "chart_only_key",
+   "scope": [
+    "namespace pineforge #2",
+    "bool source :: PineStrategyHost :: security_ema_na_warmup ( const SecurityEvalState & state ) const #1",
+    "if ( chart_only_range && ! security_chart_only_range_ ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_security_eval.cpp",
+   "symbol": "range_start_key",
+   "scope": [
+    "namespace pineforge #2",
+    "bool source :: PineStrategyHost :: security_ema_na_warmup ( const SecurityEvalState & state ) const #1",
+    "if ( chart_only_range && ! security_chart_only_range_ ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_security_eval.cpp",
+   "symbol": "origin_key",
+   "scope": [
+    "namespace pineforge #2",
+    "bool source :: PineStrategyHost :: security_ema_na_warmup ( const SecurityEvalState & state ) const #1",
+    "if ( ( requested_seconds > 0 || requested_seconds = = - 1 ) && calendar_period_for ( script_tf_ ) = = CalendarPeriod :: NONE ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
    "file": "src/source/pine_state_hash.cpp",
    "symbol": "page",
    "scope": [
