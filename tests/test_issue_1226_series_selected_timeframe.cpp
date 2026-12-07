@@ -190,14 +190,17 @@ void registered_rows() {
     const History& marked = chart.requests[0];
     const History& fixed = chart.requests[1];
     const History& twice = chart.requests[2];
-    if (ready(r1, chart, start)) first_open(r1, marked, first);
-    if (ready(r2, chart, start)) values(r2, marked, first, {8, 12, 22, 31, 39.5});
+    // expectation corrected: start-8h -> start; 8,12,22,31,39.5 -> 32,36,42,
+    // because selected requests cannot consume the two pre-chart closes (#1380).
+    if (ready(r1, chart, start)) first_open(r1, marked, start);
+    if (ready(r2, chart, start)) values(r2, marked, start, {32, 36, 42});
     if (ready(r3, chart, start)) {
         first_open(r3, fixed, start);
         values(r3, fixed, start, {na<double>(), na<double>(), 40});
     }
     if (ready(r6, chart, start)) {
-        first_open(r6, twice, first);
+        // expectation corrected: start-8h -> start, because marking twice still uses the chart start (#1380).
+        first_open(r6, twice, start);
         if (count_for(r6, twice.bars.size(), marked.bars.size())) {
             for (std::size_t i = 0; i < marked.bars.size(); ++i)
                 value_at(r6, twice.bars[i], marked.bars[i].open, marked.bars[i].value);

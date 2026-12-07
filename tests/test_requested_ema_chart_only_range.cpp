@@ -9,9 +9,8 @@
 // first-value seed answers a number on bars where TradingView answers na.
 //
 // The run states that it is such a window with the syminfo metadata key
-// "security_chart_only_range" (a value above 0). The adapter reads no feed bar
-// to decide it. The rule holds only while no request feed is attached; a run
-// with a request feed keeps the answer its feed gives it, whatever the key.
+// "security_chart_only_range" (a value above 0). That declaration affects
+// neither the seed nor the number of closes needed for a fixed request.
 //
 // The scripts the rows stand for, on a 15-minute chart with no request feed:
 //   R1  e = request.security(syminfo.tickerid, "D", ta.ema(close, 3))
@@ -26,15 +25,14 @@
 //       negation on every chart bar is equal between the two runs
 //   R6  finer request under series_origin_ms alone: a "5" request inside
 //       ta.ema(close, 3) on a 15-minute chart fed by 5-minute bars with
-//       series_origin_ms equal to the first bar warms up as na first (unlike
-//       security_chart_only_range, which keeps the first-value seed)
+//       series_origin_ms equal to the first bar gives the same warm-up as
+//       security_chart_only_range on the same five-minute closes
 //   R7  finer request whose first bucket opened before the range start under
 //       series_origin_ms alone: a "10" request inside ta.ema(close, 3) on a
 //       15-minute 24x7 UTC chart fed by 5-minute bars starting at 00:15 UTC
 //       with series_origin_ms equal to that first chart bar cuts the 00:10
 //       bucket and warms up from the 00:20 bucket (unlike
-//       security_chart_only_range, which keeps the 00:10 bucket and seeds
-//       from its close)
+//       security_chart_only_range, which keeps the 00:10 bucket in its seed)
 //
 // Invented bars. Every bar of one requested bar carries one price, so the
 // requested close is that price.
@@ -43,9 +41,9 @@
 // test_security_range_start_na_warmup and has no row here):
 //   the origin declared and the range-start flag written 0, the new key
 //     absent (what the reference driver writes when a request feed is
-//     attached or the feed does not start on the origin): the first-value seed
+//     attached or the feed does not start on the origin): the same warm-up
 //   a request feed attached that starts three days after the first chart
-//     bar, with the key on and off: the first-value seed both times
+//     bar, with the key on and off: the same warm-up both times
 //   a request finer than the chart, with the key on and off: the same
 //     readings both times
 
@@ -83,7 +81,6 @@ constexpr std::int64_t kDay = 1440 * kMinute;
 constexpr int kSessionBars = 26;
 constexpr const char* kRangeKey = "security_chart_only_range";
 constexpr const char* kWarmUp = "na for length - 1 requested bars, then their simple average";
-constexpr const char* kFirstValue = "seeded with the first requested close";
 
 // Unix ms of a UTC civil date-time (days_from_civil).
 std::int64_t utc_ms(int y, int m, int d, int h = 0, int mi = 0) {
@@ -219,9 +216,7 @@ std::vector<Bar> daily_shape_chart() {
 // Requested daily closes 64, 96, 32, 80, 48 give ta.ema(close, 3), with
 // alpha = 2 / (3 + 1) = 0.5 and every value an exact double:
 //   warm-up            na, na, (64 + 96 + 32) / 3 = 64, 72, 60
-//   first-value seed   64, 80, 56, 68, 58
 const double kDailyWarmUp[5] = {na<double>(), na<double>(), 64.0, 72.0, 60.0};
-const double kDailyFirstValue[5] = {64.0, 80.0, 56.0, 68.0, 58.0};
 
 // R1. A daily request on a session-bound 15-minute chart.
 void test_daily_request_warms_up() {
@@ -463,11 +458,7 @@ void test_origin_matches_chart_only_key() {
 //     evaluator under security_range_start_na_warmup_, finer requests
 //     included, so ta.ema(close, 3) over 64, 96, 32, 80, 48 reads na, na, 64,
 //     72, 60;
-//   - by contrast, the security_chart_only_range branch in
-//     PineStrategyHost::security_ema_na_warmup
-//     (src/source/pine_security_eval.cpp) warms only chart-timeframe-or-coarser
-//     evaluators (300 < 900 -> false), so the same bars keep the first-value
-//     seed: 64, 80, 56, 68, 58.
+//   - the chart-only key delivers the same closes and therefore the same EMA.
 void test_origin_finer_request_warms_up() {
     const char* row = "R6 origin finer request";
     const int before = failures;
@@ -488,7 +479,8 @@ void test_origin_finer_request_warms_up() {
         run_chart_only(by_key, bars, kStock, {{kRangeKey, 1.0}}, "15", "5"),
         row);
     check_series(by_origin, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
-    check_series(by_key, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
+    // expectation corrected: 64,80,56,68,58 -> na,na,64,72,60, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    check_series(by_key, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
     std::printf("test_origin_finer_request_warms_up: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
@@ -510,8 +502,7 @@ void test_origin_finer_request_warms_up() {
 //     (src/source/pine_security_eval.cpp) warms the kept series (64, 96, 32,
 //     80, 48) as na, na, 64, 72, 60;
 //   - by contrast, security_chart_only_range leaves the 00:10 bucket in place
-//     and keeps the first-value seed over 40, 64, 96, 32, 80, 48:
-//     40, 52, 74, 53, 66.5, 57.25.
+//     and includes its close of 40 in the first three values.
 void test_origin_finer_request_cuts_first_bucket() {
     const char* row = "R7 origin finer request bucket cut";
     const int before = failures;
@@ -568,18 +559,18 @@ void test_origin_finer_request_cuts_first_bucket() {
     }
 
     const double want_key_close[6] = {40.0, 64.0, 96.0, 32.0, 80.0, 48.0};
-    const double want_key_ema[6] = {40.0, 52.0, 74.0, 53.0, 66.5, 57.25};
+    // (40+64+96)/3 seeds the third bar. Each later step averages that EMA and the next close.
+    // expectation corrected: 40,52,74,53,66.5,57.25 -> na,na,200/3,148/3,194/3,169/3, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    const double want_key_ema[6] = {na<double>(), na<double>(), 200.0/3, 148.0/3, 194.0/3, 169.0/3};
     CHECK(by_key.closes.size() == 6u, row,
           "without series_origin_ms the straddling 00:10 bucket also completes");
-    check_series(by_key, row, want_key_close, want_key_ema, 6, kFirstValue);
+    check_series(by_key, row, want_key_close, want_key_ema, 6, kWarmUp);
     std::printf("test_origin_finer_request_cuts_first_bucket: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
-// Control. Explicit opt-out of the chart-only requested EMA default: the
-// series origin, the range-start flag as 0, and security_chart_only_range as 0.
-// The requested EMA keeps the first-value seed.
-void test_undeclared_run_keeps_first_value_seed() {
+// Control. Clearing both range flags does not change the requested EMA seed.
+void test_cleared_range_flags_keep_warmup() {
     const char* row = "control: origin declared, flag written 0, chart-only opt-out 0";
     const int before = failures;
     const auto chart = daily_shape_chart();
@@ -589,8 +580,9 @@ void test_undeclared_run_keeps_first_value_seed() {
         {{"series_origin_ms", static_cast<double>(chart.front().timestamp)},
          {"security_range_start_na_warmup", 0.0},
          {kRangeKey, 0.0}}), row);
-    check_series(h, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
-    std::printf("test_undeclared_run_keeps_first_value_seed: %s\n",
+    // expectation corrected: 64,80,56,68,58 -> na,na,64,72,60, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
+    std::printf("test_cleared_range_flags_keep_warmup: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
@@ -601,8 +593,7 @@ void test_undeclared_run_keeps_first_value_seed() {
 // each of the last two chart bars. Every minute but the day's last carries
 // the chart close plus 1 (81, then 49), a price the chart never holds; the
 // last minute carries the chart close.
-// Expected: one requested bar per chart bar, and ta.ema(close, 3) seeded with
-// the first requested close: 64, 80, 56, 68, 58.
+// Expected: one requested bar per chart bar; the first three closes seed the EMA at 64.
 // A reading of 81 or 49 on a bar still in progress can only come out of the
 // request feed. When the run gives no such reading the row says NOT COMPARED
 // for that part and does not count it.
@@ -639,7 +630,8 @@ void test_request_feed_ignores_key() {
               MagnifierDistribution::ENDPOINTS);
         expect_success(h.last_error(), row);
         CHECK(h.closes.size() == chart.size(), row, "one requested bar per chart bar");
-        check_series(h, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
+        // expectation corrected: 64,80,56,68,58 -> na,na,64,72,60, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
         std::size_t from_feed = 0;
         for (const double reading : h.partial_closes) {
             if (reading == 81.0 || reading == 49.0) ++from_feed;
@@ -653,7 +645,7 @@ void test_request_feed_ignores_key() {
     std::printf("test_request_feed_ignores_key: %s\n", failures > before ? "FAIL" : "ok");
 }
 
-// Control. A request finer than the chart is outside the rule: with the key on
+// Control. A request finer than the chart is independent of the key: with it on
 // it reads what it reads with the key off, error text included. When neither
 // run completes a requested bar the row says NOT COMPARED and counts nothing.
 void test_finer_request_unmoved() {
@@ -691,7 +683,7 @@ int main() {
     test_origin_matches_chart_only_key();
     test_origin_finer_request_warms_up();
     test_origin_finer_request_cuts_first_bucket();
-    test_undeclared_run_keeps_first_value_seed();
+    test_cleared_range_flags_keep_warmup();
     test_request_feed_ignores_key();
     test_finer_request_unmoved();
     if (failures) {

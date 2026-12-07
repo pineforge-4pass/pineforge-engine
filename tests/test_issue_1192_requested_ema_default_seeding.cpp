@@ -18,7 +18,7 @@
 //          at open 109.0). The site stays kernel-routed: the running spec
 //          names its one series and the kernel's series answers in a chart bar.
 //   Row D: inside evaluate_security of that kernel-routed site,
-//          ta::ema_na_warmup_flag() is on on an undeclared run, and off with
+//          ta::ema_na_warmup_flag() is on on an undeclared run and with
 //          security_chart_only_range = 0 or security_range_start_na_warmup = 0
 //          declared.
 //   Row C: the chart's own ta.ema is what it was, with chart_ema_na_warmup
@@ -36,9 +36,8 @@
 //          3-bar SMA) produces byte-identical orders and fills across
 //          undeclared, opt-out (security_chart_only_range = 0), and explicit
 //          on (security_chart_only_range = 1) runs.
-//   Row 3: explicit opt-out (security_chart_only_range = 0) retains the
-//          first-value seed ({100, 100, 112, 106, 107.5}) and enters at bar 19
-//          (04:45 UTC) at open 109.0.
+//   Row 3: security_chart_only_range = 0 gives the same hourly EMA as row 1
+//          and the same entry on bar 18 at 108.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/na.hpp>
@@ -494,8 +493,7 @@ void test_row1_undeclared_matches_chart_ema_seeding() {
 }
 
 // Row D (RED before the fix): the seeding default in force while the kernel's
-// own step evaluates the request. On for an undeclared run; off when the run
-// declares 0 for either seeding key.
+// own step evaluates the request. It is on with or without either range key.
 void test_rowD_evaluation_reads_the_seeding_default() {
     const char* row = "Row D seeding default inside the evaluation";
     const int before = failures;
@@ -521,8 +519,9 @@ void test_rowD_evaluation_reads_the_seeding_default() {
           "security_chart_only_range = 0: the site is kernel-routed");
     CHECK(chart_only_off.eval_flags.size() == 5u, row,
           "security_chart_only_range = 0: five hourly evaluations");
-    CHECK(count_flags(chart_only_off.eval_flags, 0) == chart_only_off.eval_flags.size(), row,
-          "security_chart_only_range = 0: ta::ema_na_warmup_flag() is off inside every evaluation");
+    // expectation corrected: 0 -> 1, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    CHECK(count_flags(chart_only_off.eval_flags, 1) == chart_only_off.eval_flags.size(), row,
+          "security_chart_only_range = 0: requested warm-up is on inside every evaluation");
 
     SeedingProbeHost range_start_off;
     configure_crypto_host(range_start_off, {{"security_range_start_na_warmup", 0.0}});
@@ -533,9 +532,9 @@ void test_rowD_evaluation_reads_the_seeding_default() {
           "security_range_start_na_warmup = 0: the site is kernel-routed");
     CHECK(range_start_off.eval_flags.size() == 5u, row,
           "security_range_start_na_warmup = 0: five hourly evaluations");
-    CHECK(count_flags(range_start_off.eval_flags, 0) == range_start_off.eval_flags.size(), row,
-          "security_range_start_na_warmup = 0: ta::ema_na_warmup_flag() is off inside every "
-          "evaluation");
+    // expectation corrected: 0 -> 1, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    CHECK(count_flags(range_start_off.eval_flags, 1) == range_start_off.eval_flags.size(), row,
+          "security_range_start_na_warmup = 0: requested warm-up is on inside every evaluation");
 
     CHECK(!ta::ema_na_warmup_flag(), row, "the thread's value is as it was after the runs");
     std::printf("test_rowD_evaluation_reads_the_seeding_default: %s\n",
@@ -674,7 +673,7 @@ void test_rowN_nested_run_restores_the_default() {
               "leg 1: after both runs the thread's value is the prior value");
     }
     {
-        // Leg 2: the outer run declares both of its values off.
+        // Leg 2: both range and chart keys are zero in the outer run.
         SeedingProbeHost outer;
         configure_crypto_host(outer, {{"chart_ema_na_warmup", 0.0},
                                       {"security_chart_only_range", 0.0}});
@@ -690,8 +689,9 @@ void test_rowN_nested_run_restores_the_default() {
               "leg 2: the outer chart bar reads its own value before and after the inner run");
         CHECK(outer.chart_flags.size() == 21u && count_flags(outer.chart_flags, 0) == 21u, row,
               "leg 2: every outer chart bar reads the outer chart's value");
-        CHECK(outer.eval_flags.size() == 5u && count_flags(outer.eval_flags, 0) == 5u, row,
-              "leg 2: the outer run's evaluations read off on both sides of the inner run");
+        // expectation corrected: 0 -> 1, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        CHECK(outer.eval_flags.size() == 5u && count_flags(outer.eval_flags, 1) == 5u, row,
+              "leg 2: the outer request reads on on both sides of the inner run");
         CHECK(!ta::ema_na_warmup_flag(), row,
               "leg 2: after both runs the thread's value is the prior value");
         // Not a check: what the inner run's evaluations read under an outer
@@ -846,10 +846,9 @@ void test_row2_control_non_ema_byte_identical() {
                 failures > before ? "FAIL" : "ok");
 }
 
-// Row 3: explicit opt-out (security_chart_only_range = 0) still gives the
-// first-value seed for requested ta.ema while leaving chart ta.ema unchanged.
-void test_row3_explicit_opt_out_first_value_seed() {
-    const char* row = "Row 3 explicit opt-out first-value seed";
+// Row 3: explicitly clearing the range key gives the same EMA and crossover as row 1.
+void test_row3_zero_range_key() {
+    const char* row = "Row 3 zero range key";
     const int before = failures;
     const auto bars = make_synthetic_15m_feed();
     const std::int64_t t0 = bars.front().timestamp;
@@ -859,11 +858,12 @@ void test_row3_explicit_opt_out_first_value_seed() {
     strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(strat.last_error().empty(), row, "explicit opt-out run succeeds");
 
-    const double want_first_value[5] = {100.0, 100.0, 112.0, 106.0, 107.5};
+    // expectation corrected: 100,100,112,106,107.5 -> na,na,108,104,106.5, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    const double want_ema[5] = {na<double>(), na<double>(), 108.0, 104.0, 106.5};
     CHECK(strat.htf_emas.size() == 5u, row, "5 completed hourly bars under opt-out");
     for (std::size_t i = 0; i < 5u && i < strat.htf_emas.size(); ++i) {
-        CHECK(exact_eq(strat.htf_emas[i], want_first_value[i]), row,
-              "explicit opt-out retains first-value seed sequence");
+        CHECK(exact_eq(strat.htf_emas[i], want_ema[i]), row,
+              "the zero range key retains the requested warm-up sequence");
     }
 
     CHECK(strat.local_on_chart.size() == 21u, row, "21 chart local EMA values recorded");
@@ -874,22 +874,26 @@ void test_row3_explicit_opt_out_first_value_seed() {
               row, "chart EMA keeps SimpleAverage seeding under security opt-out");
     }
     for (std::size_t b = 15; b <= 18 && b < strat.higher_on_chart.size(); ++b) {
-        CHECK(exact_eq(strat.higher_on_chart[b], 106.0), row,
-              "Hour 3 first-value EMA (106.0) carried across 03:45..04:30");
+        // expectation corrected: 106 -> 104, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        CHECK(exact_eq(strat.higher_on_chart[b], 104.0), row,
+              "the fourth hourly value is carried across chart bars 15 through 18");
     }
     CHECK(strat.orders.size() == 1u, row, "exactly one long entry order queued");
     CHECK(strat.fills.size() == 1u, row, "exactly one long entry fill executed");
     if (!strat.orders.empty()) {
-        CHECK(strat.orders[0].signal_bar_ms == t0 + 18 * kQuarter, row,
-              "under first-value seed crossover fires on bar 18 (04:30 UTC)");
+        // expectation corrected: signal bar 18 -> 17, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        CHECK(strat.orders[0].signal_bar_ms == t0 + 17 * kQuarter, row,
+              "the crossover fires on chart bar 17");
     }
     if (!strat.fills.empty()) {
-        CHECK(strat.fills[0].fill_bar_ms == t0 + 19 * kQuarter, row,
-              "under first-value seed entry fills on bar 19 (04:45 UTC)");
-        CHECK(exact_eq(strat.fills[0].fill_price, 109.0), row,
-              "under first-value seed entry fills at bar 19 open price 109.0");
+        // expectation corrected: fill bar 19 -> 18, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        CHECK(strat.fills[0].fill_bar_ms == t0 + 18 * kQuarter, row,
+              "the order fills on chart bar 18");
+        // expectation corrected: fill price 109 -> 108, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        CHECK(exact_eq(strat.fills[0].fill_price, 108.0), row,
+              "the entry uses the open of chart bar 18");
     }
-    std::printf("test_row3_explicit_opt_out_first_value_seed: %s\n",
+    std::printf("test_row3_zero_range_key: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
@@ -918,7 +922,7 @@ int main(int argc, char** argv) {
     test_rowT_throwing_evaluation_restores_the_default();
     test_rowN_nested_run_restores_the_default();
     test_row2_control_non_ema_byte_identical();
-    test_row3_explicit_opt_out_first_value_seed();
+    test_row3_zero_range_key();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

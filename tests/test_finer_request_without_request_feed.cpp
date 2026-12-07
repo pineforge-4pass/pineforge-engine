@@ -1,20 +1,14 @@
 // test_finer_request_without_request_feed -- a request.security finer than
 // the chart, on a run with no request feed attached, is served from the
-// run's own input bars and its ta.ema keeps the seed from its first value.
+// run's own input bars and its ta.ema warms up on the requested closes.
 //
 // Target (one): what a plain request.security whose timeframe is finer than
 // the chart's does today when the host attaches no request feed and the run's
 // input is finer than the chart: the requested bars it is evaluated on and
 // the seed of a ta.ema inside it.
 //
-// The requested-EMA rule gives a requested ta.ema TradingView's warm-up (na
-// for length - 1 requested bars, then their simple average) only where the
-// adapter starts the requested series itself: a request feed is attached and
-// holds a bar before the run's first chart bar, and the requested timeframe
-// is the chart's or coarser. This run has no request feed and its request is
-// finer than the chart, so the row pins the other side of the rule: every
-// requested bar is evaluated, from the input's first bar, and the EMA reads a
-// number from the first requested bar on.
+// Every requested bar is evaluated from the input's first bar. Each of the
+// first three five-minute closes counts once, even inside the same chart bar.
 //
 // The script the row stands for, on a 15-minute chart built by the engine
 // from a 1-minute input, with nothing else attached, both requests with
@@ -33,9 +27,7 @@
 //
 // Expected, on requested bars 1 .. 12: bar n opens 5 * (n - 1) minutes after
 // the input's first bar and closes at 10 * n, and ta.ema(close, 3) is the
-// first close on bar 1 and halfway between the close and the previous value
-// after it (alpha = 2 / (3 + 1) = 0.5): 10, 15, 22.5, 31.25, 40.625, ...
-// Every value is an exact double. The warm-up would read na, na, 20, 30, ...
+// mean of 10, 20 and 30 on bar 3. With alpha = 0.5 it then rises by 10 each bar.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -140,11 +132,10 @@ void test_finer_request_on_minute_input() {
           "the 15-minute chart has one bar per fifteen input minutes");
 
     CHECK(h.closes.size() >= kCheckedBars, "twelve requested bars complete");
-    double want_ema = 0.0;
     for (std::size_t i = 0; i < kCheckedBars && i < h.closes.size(); ++i) {
         const double want_close = 10.0 * static_cast<double>(i + 1);
-        // The first requested close, then halfway to each later close.
-        want_ema = i == 0 ? want_close : want_ema + 0.5 * (want_close - want_ema);
+        // expectation corrected: 10,15,22.5,... -> na,na,20,30,..., because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        const double want_ema = i < 2 ? na<double>() : 10.0 * static_cast<double>(i);
         // The requested series is every 5-minute bar from the input's first
         // bar: none is left out and none is held back to a chart bar.
         CHECK(h.opens[i] == first + static_cast<std::int64_t>(i) * 5 * kMinute,
@@ -153,8 +144,7 @@ void test_finer_request_on_minute_input() {
               "requested bar n closes at 10 * n");
         if (!same_value(h.emas[i], want_ema)) {
             std::printf("FAIL: finer request, no request feed: requested bar %zu: "
-                        "ta.ema(close, 3) reads %.17g, want %.17g (the first requested close, "
-                        "then the recursion)\n", i + 1, h.emas[i], want_ema);
+                        "ta.ema(close, 3) reads %.17g, want %.17g\n", i + 1, h.emas[i], want_ema);
             ++failures;
         }
     }
