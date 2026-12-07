@@ -8,6 +8,10 @@ version number follows semantic versioning over the surfaces the
 ## Unreleased (1.16.0)
 
 - Resting limit entries crossed between bar samples fill at their tick: buys round down and sells up.
+- `strategy.risk.max_cons_loss_days` and `strategy.risk.max_intraday_filled_orders` now count each
+  leg by default on the recorded futures sessions: 15:00 or 17:25 to 05:00, followed by 08:45 to
+  13:45 or 13:46. The night leg keeps one count across midnight. Other sessions still default to
+  the trading day. Set `session_legs` to `day` or `leg` to override either default.
 - With `calc_on_every_history_tick` and no bar magnifier, a daily, weekly or monthly chart walked
   on its own bars now runs a bar outside the declared session at its open, high, low and close.
   Previously that bar refused the run with "history tick chart interval unavailable". (#1426)

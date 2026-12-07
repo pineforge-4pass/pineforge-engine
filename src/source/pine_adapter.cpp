@@ -16715,8 +16715,8 @@ void PineExecutionAdapter::flush_pending_bracket_legs(
     // (src/source/pine_strategy_commands.cpp:481-482,
     // src/source/pine_strategy_commands.cpp:2627-2648). This route carries the
     // same fact on the snapshot's source sequence, which a re-issued bracket
-    // inherits (src/source/pine_adapter.cpp:6601) and the book walk already
-    // ranks on (src/source/pine_adapter.cpp:11288).
+    // inherits (src/source/pine_adapter.cpp:6407) and the book walk already
+    // ranks on (src/source/pine_adapter.cpp:26629).
     const auto parent_precedes_leg
         = [](const PlacementSnapshot& leg, const PlacementSnapshot& parent) {
         return parent.source_sequence < leg.source_sequence;
@@ -16895,7 +16895,7 @@ void PineExecutionAdapter::flush_pending_bracket_legs(
     // the leg, so the leg settles with the position open ahead of the body. A
     // leg whose parent entry was the fill that opened the position has already
     // had that parent's calculation, so the walk also satisfies the deferred
-    // post-parent-calculation parking flag (pine_adapter.cpp:7393).
+    // post-parent-calculation parking flag (pine_adapter.cpp:8552).
     const auto parent_walks_first
         = [&](const PlacementSnapshot& leg) {
         if (!pre_script_drain) return false;
