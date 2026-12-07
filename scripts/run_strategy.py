@@ -3062,9 +3062,9 @@ class Strategy:
         feed this run installs -- the auxiliary feed, the finer auxiliary feed
         and each native feed -- before that timestamp: only the rows stamped
         earlier reach the engine (_load_aux_bars_snapshot), with no start
-        bound. For a recorded served range, main() passes the last chart
-        bar's open plus one chart interval (just the open if the duration
-        is unknown). Each feed's identities still cover the whole file.
+        bound. main() passes the end of the chart range TradingView served
+        (_tv_served_range_ms). The chart feed is not affected, and each feed's
+        recorded identities stay those of the whole file.
 
         ``ohlcv_tail_bar`` (when given) is one ``(timestamp, open, high,
         low, close, volume)`` input bar appended after the loaded bars when it
@@ -4435,10 +4435,10 @@ def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
     the signal bar does not read it.
     Its ``to`` bounds the feed when neither an explicit bound nor a metrics
     end applies.
-    Request feeds keep rows before ``from`` and through the chart bar
-    opening at ``to``. Their exclusive cutoff is ``to`` plus the chart
-    interval, or ``to`` itself if the duration is unknown. The chart feed
-    keeps its own bound (_apply_range_end_regime).
+    Every request.security feed the run hands the engine ends before ``to``
+    (Strategy.run's ``request_feed_before_ms``), where TradingView's request
+    data ends; rows before ``from`` stay, and the chart feed keeps its own
+    bound (_apply_range_end_regime).
     A malformed record raises ValueError, and main() refuses the run."""
     if "tv_served_range_ms" not in meta:
         return None
@@ -5472,10 +5472,11 @@ def _main_run(args, resources) -> int:
     origin_declared = False
     tv_first_bar: tuple[int, str] | None = None
     feed_ts: list[int] = []
-    # With a tape in use, the served range replaces report_window for
-    # trade output. Its last chart bar also bounds the request feeds.
+    # The chart range TradingView served, when inputs.json records it: with a
+    # tape in use, the trades written are those entered before its requested
+    # end edge (_tv_served_range_ms) instead of those inside report_window,
+    # and every request feed the engine is handed ends before its `to`.
     served_range: tuple[int, int] | None = None
-    request_bound = {}
     if args.no_trim_output:
         pass
     elif args.emit_window_ohlcv is not None:
@@ -5501,8 +5502,13 @@ def _main_run(args, resources) -> int:
     # ignores aux bars labelled past the last chart bar
     # (engine_aux_security.cpp tail prefilter; test_aux_security_feed pins
     # the 15m/1m shape), so the chart's last bar keeps its full slice and
-    # no chart bar is lost. A recorded served range also bounds the request
-    # feeds, using the chart interval before any magnifier substitution.
+    # no chart bar is lost. A tape whose inputs.json records the chart range
+    # TradingView served (_tv_served_range_ms) is the exception: every
+    # request feed the engine is handed -- auxiliary, finer auxiliary, native
+    # -- then ends before that range's `to` (Strategy.run's
+    # request_feed_before_ms), where TradingView's request data ends, so no
+    # request series advances on the chart bar that opens at `to`. Rows
+    # before the range's start stay; the chart feed keeps the bound above.
     if tv_window_used:
         try:
             served_range = _tv_served_range_ms(params)
@@ -5529,11 +5535,6 @@ def _main_run(args, resources) -> int:
         bar_interval_ms = _infer_bar_interval_ms(ohlcv_path)
         chart_tf = run_kwargs.get("script_tf") or run_kwargs.get("input_tf")
         chart_interval_ms = _tf_seconds(chart_tf) * 1000 if chart_tf else bar_interval_ms
-        if served_range is not None:
-            # A nonpositive duration (e.g. a calendar month) has no fixed
-            # interval to add; keep the existing exclusive cutoff at `to`.
-            before_ms = served_range[1] + max(0, chart_interval_ms)
-            request_bound = {"request_feed_before_ms": before_ms}
         tv_window = _tv_entry_emit_window(
             feed_ts, tv_span[0], tv_span[1], bar_interval_ms,
             None if tv_first_bar is None else tv_first_bar[0],
@@ -5680,6 +5681,10 @@ def _main_run(args, resources) -> int:
             run_ohlcv, run_kwargs = plan.ohlcv_path, plan.run_kwargs
             magnified_feed = plan.status == "declared"
             print(f"  magnifier: {plan.status}: {plan.detail}")
+        # Only a run that records the served range ends its request feeds,
+        # so only that run passes the keyword.
+        request_bound = ({} if served_range is None
+                         else {"request_feed_before_ms": served_range[1]})
 
         def run_engine(start_ms):
             result = strat.run(run_ohlcv, params=params,
@@ -5722,7 +5727,7 @@ def _main_run(args, resources) -> int:
         print(f"  series-origin: {origin_plan.detail}")
         if served_range is not None and has_request_feed:
             print(f"  served-range: request feed rows stamped from "
-                  f"{_fmt_utc_ms(before_ms)} on are not handed to the engine")
+                  f"{_fmt_utc_ms(served_range[1])} on are not handed to the engine")
     if args.runner == "docker" and origin_declared:
         print("note: --runner docker does not apply the declared series origin (the image "
               "takes it only with the request.security warm-up); use --runner ctypes",
