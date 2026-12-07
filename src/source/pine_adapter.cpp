@@ -9975,6 +9975,17 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     }
     if (default_sized && reverses && is_long && current_point) {
         std::vector<native_order::RequestHandle> superseded_buy_replacements;
+        // A replacement whose own predecessor was a replacement too: the
+        // request ends a replace chain of two or more links, i.e. its id was
+        // re-issued again after its own replacement. The kernel names the
+        // chain's first request (root) on every successor, so this reads the
+        // live request alone.
+        const auto replaces_a_replacement = [&](const native_order::RequestHandle& handle) {
+            const auto* live
+                = detail::run_consumer(require_host()).request_core().find_live(handle);
+            return live && live->definition->predecessor && live->definition->root
+                && *live->definition->root != *live->definition->predecessor;
+        };
         for (const auto& handle : live_handles_) {
             const auto pending = placement_.find(handle.incarnation);
             if (pending == placement_.end()) continue;
@@ -9984,11 +9995,18 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             // replacement of a market order (a plain transaction at the
             // fill). Cancelling it here would leave no predecessor, and the
             // call would reverse in full.
+            // A prior of another id that ends a replace chain of two or more
+            // links (its id called three times or more on this bar) is not
+            // superseded either: this call queues behind it as the bar's next
+            // entry (the sequential pair below), so that id's order closes
+            // the held side first and this call opens after it, as
+            // TradingView books such a bar.
             if (prior.family == PineOrderFamily::Entry && prior.opening && prior.is_long
                 && prior.source_id != id
                 && prior.replaced_opening && prior.replacement_predecessor_market
                 && current_evaluation(prior)
-                && prior.placement_script_open_ms == current_point->decision.script_bar_open_ms) {
+                && prior.placement_script_open_ms == current_point->decision.script_bar_open_ms
+                && !replaces_a_replacement(handle)) {
                 superseded_buy_replacements.push_back(handle);
             }
         }
@@ -31732,15 +31750,19 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                                       : event.resolved_price <= rearm->exit_levels.limit)
                     && event.resolved_price != rearm->exit_levels.limit;
                 // #1446: the re-issue keeps the bracket's legs in the queue
-                // order they had before it. It replaces the take-profit and
-                // stop legs with newer requests, while a leg whose definition
-                // is unchanged (a trail with the same activation) stays where
-                // it was, and the kernel breaks a tie at one cursor oldest
-                // request first. At an opening gap that passes both the
-                // take-profit and the zero-offset trail's activation the trail
-                // then filled first, at the open less the slippage, where
-                // TradingView fills the take-profit at the open. Record each
-                // leg's place before the re-issue; it is restored below.
+                // order they had before it when the bracket's trail has an
+                // offset that floors to zero ticks. It replaces the
+                // take-profit and stop legs with newer requests, while a leg
+                // whose definition is unchanged (a trail with the same
+                // activation) stays where it was, and the kernel breaks a tie
+                // at one cursor oldest request first. At an opening gap that
+                // passes both the take-profit and the zero-offset trail's
+                // activation the trail then filled first, at the open less
+                // the slippage, where TradingView fills the take-profit at the
+                // open. Record each leg's place before the re-issue; it is
+                // restored below. A bracket whose trail omits the offset or
+                // has an offset of a tick or more keeps the order the re-issue
+                // leaves, as every other bracket does.
                 auto& reissue_host = require_host();
                 const auto reissue_rank = [](const native_order::RequestDefinition& def) {
                     return def.priority ? def.priority : def.handle.incarnation;
@@ -31759,11 +31781,17 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     return bracket_leg ? &row : nullptr;
                 };
                 std::vector<std::pair<std::uint64_t, std::uint64_t>> placed_before;
+                bool zero_offset_trail = false;
                 for (const auto& at : reissue_host.native_working_requests()) {
-                    if (reissued_leg(*at.definition)) {
-                        placed_before.emplace_back(at.definition->handle.incarnation,
-                                                   reissue_rank(*at.definition));
-                    }
+                    const auto* row = reissued_leg(*at.definition);
+                    if (!row) continue;
+                    placed_before.emplace_back(at.definition->handle.incarnation,
+                                               reissue_rank(*at.definition));
+                    // exit()'s own zero-distance test of a trail leg.
+                    zero_offset_trail = zero_offset_trail
+                        || (row->family == PineOrderFamily::ExitTrail
+                            && std::isfinite(row->exit_levels.trail_offset)
+                            && std::floor(row->exit_levels.trail_offset) == 0.0);
                 }
                 ExitCommentCall call(trade_scratch_run_, placement_comments(trade_scratch_run_, *rearm));
                 exit_with_reservation_sequence(
@@ -31803,14 +31831,17 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     return std::nullopt;
                 };
                 std::vector<ReissuedLeg> booked;
-                for (const auto& at : reissue_host.native_working_requests()) {
-                    const auto* row = reissued_leg(*at.definition);
-                    if (!row) continue;
-                    auto place = place_before(at.definition->handle.incarnation);
-                    if (!place && row->projection_predecessor != 0)
-                        place = place_before(row->projection_predecessor);
-                    booked.push_back({place.value_or(std::numeric_limits<std::uint64_t>::max()),
-                                      reissue_rank(*at.definition), at.definition});
+                if (zero_offset_trail) {
+                    for (const auto& at : reissue_host.native_working_requests()) {
+                        const auto* row = reissued_leg(*at.definition);
+                        if (!row) continue;
+                        auto place = place_before(at.definition->handle.incarnation);
+                        if (!place && row->projection_predecessor != 0)
+                            place = place_before(row->projection_predecessor);
+                        booked.push_back(
+                            {place.value_or(std::numeric_limits<std::uint64_t>::max()),
+                             reissue_rank(*at.definition), at.definition});
+                    }
                 }
                 std::stable_sort(booked.begin(), booked.end(),
                                  [](const ReissuedLeg& left, const ReissuedLeg& right) {
