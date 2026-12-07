@@ -119,6 +119,8 @@ int main() {
     // The first projected day contains the -1h and 0h children: open 10, close 21.
     // expectation corrected: (80,83) -> (10,21) and reads 83,83 -> 21,21, because #1380:
     // no requested bar comes from before the chart's first bar (the native daily bar stamped at -24h).
+    // The daily first bucket: TradingView emits no requested daily bar whose period began before
+    // the chart's first bar, measured on TradingView with owned scripts (2026-12-07).
     failures += check("native-day-spans-zero", "UTC", {-hour, 0, hour},
                       {{-hour, 10, 21, true}, {hour, 90, 94, false}}, {21, 21, 94},
                       {{80, 84, 79, 83, 7, -day}, {90, 95, 89, 94, 8, hour}});

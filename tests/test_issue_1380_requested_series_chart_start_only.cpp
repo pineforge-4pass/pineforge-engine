@@ -20,6 +20,23 @@ constexpr const char* frames[] = {"240", "D", "W", "M"};
 const double absent = na<double>();
 int failures = 0;
 
+// TradingView side of these rows (#1380, #1390), by class:
+// - Daily, weekly and monthly first bucket: TradingView emits no requested
+//   daily, weekly or monthly bar whose period began before the chart's first
+//   bar; the first one is the first whole period after it. Measured on
+//   TradingView with owned scripts (2026-12-07), on a 15-minute futures chart
+//   with a night and a day leg whose first bar is a day leg.
+// - Four-hour first cell: four-hour requests keep their existing first-cell
+//   behaviour.
+// - Warm-up: rows marked "warm-up" are instances of the requested ta.ema
+//   warm-up measured on TradingView with owned scripts (2026-12-07): na until
+//   the length-th requested close, then their mean (see
+//   test_finer_request_ema_series_origin). ta.atr and ta.rsi keep their own
+//   warm-up; their rows move only with the first bucket.
+// - Rows marked "no TradingView side" pin engine-only plumbing: feed layouts,
+//   the two-leg grid anchoring of session_grid_policy, official-close bounds
+//   and equality between inputs.
+
 // Trading day zero is Tuesday. Every Monday's night leg trades on Friday
 // night; it and Monday morning are one daily candle. There are no holidays.
 Millis date(int n) {
@@ -155,23 +172,28 @@ void partial_start() {
     first("daily EMA with 400 earlier days", split, D, &Value::ema, end_day(50), 125.5, 49);
     expect("daily EMA held after completion", end_day(50) + 1,
            split.reads[end_day(50) + 1].sites[D].ema, 125.5);
-    // 2. The missing 08:45 cell is never counted. One 240 completes on
-    // Tuesday (12:45-13:45), then six per day (4 night + 2 morning).
-    // Cell 50 ends 16 chart bars into day 9: (100 + 6*(101+...+108) + 109)/50.
-    first("four-hour EMA", split, H, &Value::ema, end_day(8) + 16, 104.5, 49);
+    // 2. Main keeps the partial 08:45 cell. Two 240 cells complete on
+    // Tuesday (08:45-12:45 and 12:45-13:45), then six per day.
+    // The fiftieth close is at end_day(8):
+    // (2*100 + 6*(101+...+108))/50 = 104.32.
+    // Warm-up, four-hour first cell as on main.
+    first("four-hour EMA", split, H, &Value::ema, end_day(8), 104.32, 49);
     // The same first 50 daily closes with just the daily feed installed.
+    // Warm-up, on the daily first bucket.
     if (run("native daily only", native_only, f, false, true))
         first("native daily EMA", native_only, D, &Value::ema, end_day(50), 125.5, 49);
     // A daily file starting at the chart's first print cannot redate the
     // missing night leg. The finer feed still has pre-chart history. The
     // first full daily, weekly and monthly closes are still 101, 108, 137.
+    // Each timeframe's first bucket; the clipped stamp has no TradingView side.
     Feeds clipped = f;
     clipped.daily.erase(clipped.daily.begin(), clipped.daily.begin() + 400);
     clipped.daily.front().timestamp = clipped.chart.front().timestamp;
     Requests clipped_daily;
     if (run("truncated daily partition", clipped_daily, clipped, true, true)) {
-        // The clipped daily stamp also cannot move the day leg's 240 grid.
-        first("truncated four-hour EMA", clipped_daily, H, &Value::ema, end_day(8) + 16, 104.5, 49);
+        // The clipped daily stamp leaves main's four-hour first cell in place.
+        // Warm-up, four-hour first cell as on main; the grid has no TradingView side.
+        first("truncated four-hour EMA", clipped_daily, H, &Value::ema, end_day(8), 104.32, 49);
         first("truncated first day", clipped_daily, D, &Value::close, end_day(1), 101, 0);
         first("truncated first week", clipped_daily, W, &Value::close, end_day(8), 108, 0);
         first("truncated first month", clipped_daily, M, &Value::close, end_day(37), 137, 0);
@@ -180,6 +202,7 @@ void partial_start() {
     // 5 and 8, daily: the partial Tuesday and its overnight open are absent.
     // The 14th whole day has TR 2 throughout; 14 positive changes give RSI 100
     // one day later. The 50th close above supplies EMA at index 49.
+    // The daily first bucket.
     first("first daily close", split, D, &Value::close, end_day(1), 101, 0);
     first("first daily index", split, D, &Value::index, end_day(1), 0, 0);
     expect("first daily open", end_day(1), split.reads[end_day(1)].sites[D].time, night(1));
@@ -187,20 +210,24 @@ void partial_start() {
     first("daily RSI", split, D, &Value::rsi, end_day(15), 100, 14);
     // 5 and 8, weekly: the first Friday is day 3, still in the partial week.
     // The next Friday (day 8) closes the first full Monday-Friday week.
+    // The weekly first bucket.
     first("first weekly close", split, W, &Value::close, end_day(8), 108, 0);
     first("first weekly index", split, W, &Value::index, end_day(8), 0, 0);
     expect("first weekly open", end_day(8), split.reads[end_day(8)].sites[W].time, night(4));
     // 8, monthly: January is partial. February has 20 weekdays, day 18
     // through day 37 inclusive. Its final close is 137, in requested slot 0.
+    // The monthly first bucket.
     first("first monthly close", split, M, &Value::close, end_day(37), 137, 0);
     first("first monthly index", split, M, &Value::index, end_day(37), 0, 0);
     expect("first monthly open", end_day(37), split.reads[end_day(37)].sites[M].time, night(18));
     // 8, weekly ATR: (Friday+1) - (Monday-1) = 6, also the true range
     // across consecutive weeks. Friday number 14 is day 8 + 13*5 = 73.
+    // The weekly first bucket.
     first("weekly ATR", split, W, &Value::atr, end_day(73), 6, 13);
 
     // 6. Both inputs contain exactly the same candles after the cut. Each
     // chart close therefore sees the same slot, OHLC-derived values and na.
+    // No TradingView side: equality between inputs.
     for (int id = 0; id < site_count; ++id) {
         for (auto field : {&Value::index, &Value::time, &Value::close,
                            &Value::ema, &Value::atr, &Value::rsi}) {
@@ -210,25 +237,26 @@ void partial_start() {
         }
     }
 
-    // Day first, with the weekday mask: the 08:45 cell predates the chart.
-    // One close of 100, six each of 101..108, then 109 give 5225/50 = 104.5
-    // at index 49 on read 18+8*76+16 = 642. A 09:00 grid counts 100 twice.
+    // Day first, with the weekday mask: main's 09:00 grid counts 100 twice.
+    // Two closes of 100 and six each of 101..108 give
+    // (2*100 + 6*(101+...+108))/50 = 104.32 at index 49 on read end_day(8).
+    // Warm-up, four-hour first cell as on main.
     {
         Requests day_first;
         const char* row = "day-first masked four-hour EMA";
         if (run(row, day_first, clipped, true, true, "0845-1345,1500-0500:23456"))
-            first(row, day_first, H, &Value::ema, end_day(8) + 16, 104.5, 49);
+            first(row, day_first, H, &Value::ema, end_day(8), 104.32, 49);
     }
 
-    // Night first, without a mask: no extra bars trade. The day leg still
-    // contributes only its 12:45-13:45 cell on day zero. At read 626 there are
-    // 1+8*6 closes, not 50. Read 642 adds 109: (100+6*836+109)/50 = 104.5
-    // at index 49. Shifting the grid to 09:00 adds a second day-zero close.
+    // Night first, without a mask: main's 09:00 grid adds a second day-zero
+    // close. At end_day(8) there are 2+8*6 closes:
+    // (2*100 + 6*(101+...+108))/50 = 104.32 at index 49.
+    // Warm-up, four-hour first cell as on main.
     {
         Requests unmasked;
         const char* row = "night-first unmasked four-hour EMA";
         if (run(row, unmasked, clipped, true, true, "1500-0500,0845-1345"))
-            first(row, unmasked, H, &Value::ema, end_day(8) + 16, 104.5, 49);
+            first(row, unmasked, H, &Value::ema, end_day(8), 104.32, 49);
     }
 }
 
@@ -236,6 +264,7 @@ void aligned_start() {
     // 3. Both request feeds start at the chart's first night open. The
     // first 50 complete daily closes are 100..149; 50*76-1 chart bars read
     // na and the fiftieth final bar reads their mean, 124.5.
+    // Warm-up; no partial bucket here.
     const Feeds f = make_feeds(night(0), false);
     Requests h;
     if (run("feeds start with chart", h, f, true, true))
@@ -243,6 +272,7 @@ void aligned_start() {
 
     // 8, control: Friday's night open starts Monday's trading day and the
     // whole week. Its fifth day closes at 108 on chart bar 5*76-1.
+    // The weekly first bucket: a whole first week is the first one emitted.
     const Feeds week = make_feeds(night(4), true);
     Requests on_open;
     if (run("week starts with chart", on_open, week, true, true))
@@ -253,6 +283,7 @@ void controls() {
     // 4. The chart starts a whole trading day before the finer feed. There
     // are no five-minute inputs on day zero. The first available full daily
     // candle closes at 101, the second at 102; the missing day is not a slot.
+    // No TradingView side for the late feed layout; the EMA row is warm-up.
     Feeds later = make_feeds(night(0), false);
     later.finer.erase(later.finer.begin(), later.finer.begin() + 76 * 3);
     Requests h;
@@ -267,6 +298,7 @@ void controls() {
     // 7. A one-window, non-overnight D is outside the single-feed cut.
     // The first chart bar is 09:15 of a 09:00-10:00 session. Three chart
     // bars complete its partial daily candle at 09:45, with close 12.
+    // No TradingView side: unchanged from main.
     Feeds one;
     one.finer.push_back(candle(monday - 7 * day, 9000, 5));
     for (int d = 0; d < 2; ++d) {
@@ -285,6 +317,7 @@ void controls() {
     // An official bar stamped before 09:15 cannot supply its 9000 close
     // to the kept bucket. The following day's stamp is in range and its
     // official close of 42, distinct from the chart close of 16, must win.
+    // No TradingView side: official-close bounds.
     one.daily = {candle(monday + 540 * minute, 9000, 60),
                  candle(monday + day + 540 * minute, 42, 60)};
     Requests official;
@@ -326,6 +359,7 @@ void one_leg_grids() {
     // 09:00: the 12:45 candle closes the first four hours at 116 (read 15).
     // Day zero ends at 119. Days 1..24 close at 115+d and 119+d, so slot 49
     // reads (25*234 + 2*(1+...+24) + 1)/50 = 129.02 on read 18+24*20 = 498.
+    // Warm-up, four-hour first cell as on main; the stamp has no TradingView side.
     PartitionRequests shifted;
     if (run("one-leg clipped daily feed", shifted, clipped, true, true, window)) {
         expect("one-leg daily stamp count", 0, shifted.day_stamps.size(), days);
@@ -339,6 +373,7 @@ void one_leg_grids() {
     // four hours end at 12:45 (read 14, close 115); the day ends at 13:45
     // (read 18, close 119). Two closes per day give (25*234+2*300)/50 = 129
     // at index 49 on read 498, with no extra unit from a shifted first close.
+    // No TradingView side: a guard; its EMA row is warm-up.
     PartitionRequests nominal;
     if (run("one-leg nominal calendar", nominal, one, true, false, window)) {
         expect("one-leg nominal stamp count", 0, nominal.day_stamps.size(), 0);
