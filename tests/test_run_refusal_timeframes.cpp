@@ -179,13 +179,13 @@ const Refusal refusals[] = {
     },
     {
         "sample_refusal_precedes_timeframe_pairing", "2", "15", true, 120000,
-        "Pine adapter produced invalid native run spec field 30",
+        "Pine adapter produced invalid native run spec field intrabar_samples",
         R"({"option":"intrabar_samples"})",
         1, MagnifierDistribution::ENDPOINTS, false
     },
     {
         "distribution_refusal_precedes_timeframe_pairing", "2", "15", true, 120000,
-        "Pine adapter produced invalid native run spec field 31",
+        "Pine adapter produced invalid native run spec field intrabar_distribution",
         R"({"option":"intrabar_distribution"})",
         4, static_cast<MagnifierDistribution>(99), false
     }
