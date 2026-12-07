@@ -14413,6 +14413,27 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                                profit_ticks, loss_ticks, command_sequence)) {
         return;
     }
+    // At the opening entry fill a bracket with both prices exactly on the
+    // raw print fills its stop first. Compare the script's operands before
+    // rounding or resolving tick distances; the booked entry can be slipped.
+    const bool stop_first_at_open = [&] {
+        if (!coof_first_open_ || !coof_script_bar_valid_ || !finite_positive(stop_price)
+            || stop_price != coof_script_bar_.open || limit_price != stop_price
+            || has_trail_request || !std::isnan(trail_offset) || !std::isnan(profit_ticks)
+            || !std::isnan(loss_ticks) || only_opening || prearm_rearm || materializing_relative_)
+            return false;
+        const auto* spec = detail::run_spec(require_host());
+        if (!spec || !spec->intrabar.is_none()) return false;
+        const auto& book = detail::run_consumer(require_host()).request_core();
+        const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(
+            book.event_at({book.identity(), last_applied_ordinal_}));
+        if (!fill || fill->raw_price != stop_price || fill->closed_units != 0.0
+            || fill->opened_units == 0.0 || fill->opened_units != physical.signed_units)
+            return false;
+        const auto parent = placement_.find(fill->handle().incarnation);
+        return parent != placement_.end() && parent->second.family == PineOrderFamily::Entry
+            && (from_entry.empty() || parent->second.source_id == from_entry);
+    }();
     double entry_price = require_host().position_avg_price();
     const double tick = staged_.syminfo.mintick;
     bool parent_long = physical.signed_units > 0.0;
@@ -15287,7 +15308,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         bool defer_marketable_coof_stop = false;
         // A stop reached at the point its recalculating fill ended the leg on:
         // executed there, so never staged behind the recalculation.
-        bool coof_stop_at_leg_end = false;
+        bool coof_stop_at_leg_end = stop_first_at_open && family == PineOrderFamily::ExitStop;
         bool coof_limit_waypoint_qualified = false;
         double coof_limit_waypoint_price = kNaN;
         double coof_stop_waypoint_price = kNaN;
@@ -16198,10 +16219,13 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         || (cycle_cohort != cohorts_by_id_.end()
             && !cycle_cohort->second.opened.empty());
     bool placed_absolute_leg = false;
-    if (finite_non_negative(limit_price)) {
+    const auto submit_limit = [&] {
         submit_leg(PineOrderFamily::ExitLimit, native_order::Limit{
             exit_limit_trigger(limit_price, tick, exit_is_buy)});
         placed_absolute_leg = true;
+    };
+    if (finite_non_negative(limit_price)) {
+        if (!stop_first_at_open) submit_limit();
     } else if (std::isfinite(limit_price) && limit_price < 0.0
                && physical.signed_units > 0.0 && from_entry_filled_this_cycle) {
         // Sell limit < 0 is always marketable; A43 still refuses negatives.
@@ -16230,6 +16254,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         submit_leg(PineOrderFamily::ExitStop, native_order::Stop{native_stop});
         placed_absolute_leg = true;
     }
+    if (stop_first_at_open) submit_limit();
     bool trail_one_shot = false;
     if (has_trail_request && finite_positive(trail_price)) {
         // The legacy broker compares trail activation against tick-quantized
