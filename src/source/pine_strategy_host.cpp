@@ -3838,6 +3838,53 @@ void source::PineStrategyHost::scheduler_update_session_state() {
             }
         }
     }
+    // TradingView's session_legs metadata identifies the symbols whose
+    // comma-separated ranges are separate regular sessions. The kernel facts
+    // intentionally remain session-day facts, so refine only the adapter view
+    // for those symbols. The span boundaries come from the same parsed
+    // calendar that supplies session.islastbar's scheduled-slot check above.
+    if (facts.in_session && adapter_.risk_cons_loss_legs() && session_flag_calendar_
+        && session_flag_calendar_->windows().size() > 1) {
+        const auto span_index = [](const native_calendar::NativeSessionDay& day,
+                                   std::int64_t at) -> std::optional<std::size_t> {
+            for (std::size_t i = 0; i < day.spans.size(); ++i) {
+                if (day.spans[i].first <= at && at < day.spans[i].second) return i;
+            }
+            return std::nullopt;
+        };
+        const auto day = native_calendar::session_day_at(
+            *session_flag_calendar_, facts.script_interval.eligible_open_ms);
+        if (day) {
+            const auto current = span_index(*day, facts.script_interval.eligible_open_ms);
+            if (current) {
+                const auto& span = day->spans[*current];
+                bool opens_leg = facts.opens_session_day
+                    || facts.script_interval.eligible_open_ms == span.first;
+                if (!opens_leg) {
+                    if (const auto before = scheduler_.last_published_script_open()) {
+                        const auto before_day =
+                            native_calendar::session_day_at(*session_flag_calendar_, *before);
+                        const auto previous = before_day
+                            ? span_index(*before_day, *before) : std::nullopt;
+                        opens_leg = before_day && before_day->ordinal == day->ordinal
+                            && (!previous || *previous != *current);
+                    }
+                }
+                if (opens_leg) {
+                    session_isfirstbar_regular_ = true;
+                    session_isfirstbar_ = true;
+                }
+                // A chart passthrough's bar interval is its stamp alone, so
+                // the bar's close is read from its calendar slot.
+                const auto slot = detail::run_consumer(*this).script_calendar_interval(
+                    facts.script_bar_open_ms);
+                if (slot && slot->last_traded_close_ms == span.second) {
+                    session_islastbar_regular_ = true;
+                    session_islastbar_ = true;
+                }
+            }
+        }
+    }
     update_extended_session_day(facts);
 }
 
