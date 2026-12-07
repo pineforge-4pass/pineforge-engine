@@ -5196,6 +5196,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'native-c-surface-tests', 'native-x86-release-tests', 'kernel-residuals-tests',
             'retired-test-sources-tests',
             'corpus-parity-identity-tests',
+            'verify-corpus-metrics-tests', 'verify-corpus-money-tests',
             'corpus-parity-subset-cover-tests', 'corpus-sha-validation-tests',
             'corpus-gitlink-result-tests', 'corpus-file-digest-tests',
             'corpus-admission-variant-tests', 'report-schema-key-tests',
@@ -5227,8 +5228,11 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # expectation corrected: 75 -> 77, 69 -> 70, 5 -> 6 and 67 -> 68,
             # because retired-test-sources runs in full/fast and
             # retired-test-sources-tests runs in full/slow.
-            self.assertEqual(len(expected) + 1, 77)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)
+            # expectation corrected: 77 -> 79 and 70 -> 72 (68 -> 70 off Linux),
+            # because verify-corpus-metrics-tests and verify-corpus-money-tests
+            # run in the full and fast tiers.
+            self.assertEqual(len(expected) + 1, 79)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 72)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5237,7 +5241,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 68)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
