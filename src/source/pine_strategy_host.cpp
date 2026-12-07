@@ -795,6 +795,10 @@ void source::PineStrategyHost::on_native_run_begin() {
     foreign_input_index_ = -1;
     reset_request_delivery_state();
     try {
+        // The run spec has installed both syminfo fields. Replace the
+        // previous run's calendar before the first session flag is read.
+        session_flag_calendar_ =
+            native_calendar::parse_session(syminfo_.session, syminfo_.timezone);
         install_symbol_calendar_metadata();
         scheduler_.run_begin(*this);
         if (source_configuration_.history_tick_fallback) {
@@ -1635,6 +1639,16 @@ void source::PineStrategyHost::attach_pine_execution_adapter() {
 
 void source::PineStrategyHost::set_syminfo_metadata(
         const std::string& key, double value) {
+    // #1382: "session_legs" from set_syminfo_string, 1 for "leg" and 0 for "day":
+    // whether the comma-separated ranges of the session are separate sessions.
+    // The adapter keeps it (risk_cons_loss_legs); the metadata store never does.
+    // #1364: the filled-order cap counts per session leg under the same value.
+    if (key == "session_legs") {
+        guard_native_mutation("set_syminfo_metadata");
+        adapter_.set_risk_cons_loss_legs(value == 1.0);
+        adapter_.cap.metadata(key, value);
+        return;
+    }
     if (key == "report_terminal_quote_time_ms") {
         if (NativeExecutionConsumer::selected_query_closed(*this)) {
             throw SelectedWindowQueryAfterSeal();
@@ -3067,7 +3081,8 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         if (otc_daily_pins && (state.tf == "D" || state.tf == "1D")) return false;
         // The native subscription has no chart range cut. Keep the site on
         // this host when its first input belongs to an absent requested bar.
-        if (security_input_precedes_range_start(state, security_first_chart_bar_ms_))
+        // It asks on the aggregator's clock: a masked overnight D stays here.
+        if (security_input_precedes_range_start(state, security_first_chart_bar_ms_, true))
             return false;
         // TradingView's N-day bars restart every year and count the symbol's
         // trading dates (make_multi_day_period_source); the kernel's are a
@@ -3715,18 +3730,59 @@ std::optional<std::size_t> source::PineStrategyHost::sort_same_bar_exit_trades(
     return std::nullopt;
 }
 
+namespace {
+
+std::optional<Bar> next_session_input(const PineScheduler& scheduler,
+                                     const NativeDecisionContext& facts) {
+    // The next script bar opens at or after this one's interval end: an
+    // aggregated bucket's, or -- a FeedTolerant chart bar's interval being its
+    // label alone -- the instant after the label.
+    const auto at = facts.script_bar_open_ms;
+    const auto next_open = std::max(at + 1, facts.script_interval.next_period_open_ms);
+    return scheduler.retained_input_from(facts.coordinate.input_interval_index, next_open);
+}
+
+bool skipped_scheduled_last_slot(const native_calendar::NativeInterval& slot,
+                                 const NativeDecisionContext& facts, std::int64_t step,
+                                 const native_calendar::SessionCalendar& calendar,
+                                 std::int64_t next_input) {
+    const auto at = facts.script_bar_open_ms;
+    const auto close = slot.last_traded_close_ms;
+    if (close <= at) return false;
+
+    // A raw chart can have its own grid: an hourly extended-hours chart,
+    // for example, prints at 15:00 on a regular session anchored at 09:30.
+    const bool raw_off_grid = facts.script_interval.next_period_open_ms == at
+        && at != slot.open_ms && at != slot.eligible_open_ms;
+    // A fixed input's next eligible instant skips a scheduled break.
+    if (!raw_off_grid && slot.next_input_open_ms > close) return false;
+
+    // At a 24-hour session boundary trading can continue straight into the
+    // next day. Read the scheduled span even when there is no gap. For a
+    // raw chart off the regular grid, the bar's own open + step is its end.
+    const auto instant = raw_off_grid ? at : close - 1;
+    const auto day = native_calendar::session_day_at(calendar, instant);
+    return day && std::any_of(day->spans.begin(), day->spans.end(), [&](const auto& span) {
+        return span.first <= instant && instant < span.second && next_input >= span.second
+            && (raw_off_grid ? span.second - at > step : close < span.second);
+    });
+}
+
+}  // namespace
+
 void source::PineStrategyHost::scheduler_update_session_state() {
-    // session_ismarket_ and the _regular pair are the kernel's session-day
+    // session_ismarket_ and the _regular pair start from the kernel's session-day
     // facts of this script bar, selected before the source callback reads
-    // them (the kernel session-day integration). The rule the session-day rule established here -- TradingView
-    // ends a session at the session DAY, the flag belonging to the last chart
-    // bar whose successor is out of session or on another session day,
-    // isfirstbar its dual; the `lab tv` tapes in tests/fixtures/session_islastbar
-    // give it bar for bar -- is the kernel's generic reading of the run's
-    // calendar and input (NativeDecisionContext, market_driver.hpp), so every
-    // driving path reads the same regular day by construction. The plain pair
-    // starts from it; the chart's day an extended-hours chart widens it to is
-    // Pine's own, below (update_extended_session_day).
+    // them (the kernel session-day integration). The session-day rule gives
+    // the starting answer -- TradingView ends a session at the session DAY,
+    // the flag belonging to the last chart bar whose successor is out of
+    // session or on another session day, isfirstbar its dual; the `lab tv`
+    // tapes in tests/fixtures/session_islastbar give it bar for bar. This is
+    // the kernel's generic reading of the run's calendar and input
+    // (NativeDecisionContext, market_driver.hpp), so every driving path reads
+    // the same regular day by construction. The plain pair starts from it;
+    // the chart's day an extended-hours chart widens it to is Pine's own,
+    // below (update_extended_session_day).
     //
     // Pine's live-probe protocol (set_realtime_tail) stays too: its batch's
     // final bar is the still-forming realtime bar, so that bar closes its
@@ -3735,9 +3791,9 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     // one on every other bar.
     //
     // A fill recalculation can publish the script bar before its close.
-    // For the chart's session flags, update_extended_session_day therefore
-    // uses the callback's input index to look for the first later input
-    // at or after the script interval's end, strictly after its open.
+    // For the chart's session flags, next_session_input therefore uses the
+    // callback's input index to look for the first later input at or after
+    // the script interval's end, strictly after its open.
     // It does not use the number of published bars as an input cursor.
     const NativeCurrentPointView* point = detail::callback_point(*this);
     if (!point) return;
@@ -3762,6 +3818,20 @@ void source::PineStrategyHost::scheduler_update_session_state() {
                 + static_cast<std::int64_t>(script_tf_seconds_) * 1000 >= day->second;
             session_islastbar_regular_ = last;
             session_islastbar_ = last;
+        } else if (session_islastbar_regular_ && session_flag_calendar_
+                   && session_flag_calendar_->windows().size() > 1) {
+            // A single window ends on its last print. With several windows,
+            // a later print can show that a leg's scheduled last slot was skipped.
+            if (const auto after = next_session_input(scheduler_, facts)) {
+                const auto slot = detail::run_consumer(*this).script_calendar_interval(
+                    facts.script_bar_open_ms);
+                const auto step = static_cast<std::int64_t>(script_tf_seconds_) * 1000;
+                if (slot && skipped_scheduled_last_slot(
+                        *slot, facts, step, *session_flag_calendar_, after->timestamp)) {
+                    session_islastbar_regular_ = false;
+                    session_islastbar_ = false;
+                }
+            }
         }
     }
     update_extended_session_day(facts);
@@ -3774,8 +3844,8 @@ void source::PineStrategyHost::scheduler_update_session_state() {
 // extended hours isfirstbar is the 04:00 bar and islastbar the 19:00 one,
 // isfirstbar_regular 10:00 and islastbar_regular 15:00
 // (tests/fixtures/session_windows). A chart without extended hours holds no
-// pre- or post-market bar, so there the pairs are one. The regular day is the
-// kernel's session-day facts; pre- and post-market are session.ispremarket /
+// pre- or post-market bar, so there the pairs are one. The regular day starts
+// from the kernel's session-day facts; pre- and post-market are session.ispremarket /
 // ispostmarket's windows (session_time.hpp), which exist only on a session
 // day that opens and closes on one date, the date the chart's day is keyed
 // to. A bar neither in session nor pre- or post-market is in no chart day.
@@ -3795,7 +3865,7 @@ void source::PineStrategyHost::update_extended_session_day(const NativeDecisionC
     const std::int64_t at = facts.script_bar_open_ms;
     const bool regular = facts.in_session;
     // A regular bar that neither opens nor closes the regular day is inside
-    // it, and so inside the chart's: the kernel's answer stands.
+    // it, and so inside the chart's: its regular flags stand.
     if (regular && !facts.opens_session_day && !session_islastbar_regular_) return;
     const auto pre = [&](std::int64_t ms) {
         return pineforge::session_in_premarket(session, tz, ms, script_tf_);
@@ -3816,14 +3886,9 @@ void source::PineStrategyHost::update_extended_session_day(const NativeDecisionC
             && same_day(ms);
     };
     const std::optional<std::int64_t> before = scheduler_.last_published_script_open();
-    // The next script bar opens at or after this one's interval end: an
-    // aggregated bucket's, or -- a FeedTolerant chart bar's interval being its
-    // label alone -- the instant after the label.
-    const std::int64_t next_open = std::max(at + 1, facts.script_interval.next_period_open_ms);
     std::optional<std::int64_t> after;
     bool known_after = false;
-    if (const auto bar = scheduler_.retained_input_from(facts.coordinate.input_interval_index,
-                                                        next_open)) {
+    if (const auto bar = next_session_input(scheduler_, facts)) {
         after = bar->timestamp;
         known_after = true;
     }

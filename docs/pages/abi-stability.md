@@ -171,7 +171,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:4843`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:4908`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 evaluated time. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -593,6 +593,13 @@ above names.
 of calls, which changes its declaration. The stamp rises for this declaration
 although no measured size or offset moves: the pins for 17 differ from those
 for 16 only in their stamp row.
+
+`PF_STREAM_ENGINE_LAYOUT_VERSION` is 18 for the multi-window weekday mask in
+#1391. `native_calendar::SessionDay` keeps the nominal date of a session day
+under such a mask, and `native_calendar::SessionDayMemo::State`, whose day
+slots hold a `SessionDay`, changes with it. The stamp rises for these
+declarations although no measured size or offset moves: the pins for 18
+differ from those for 17 only in their stamp row.
 
 | Matrix role | Internal identity |
 | --- | --- |

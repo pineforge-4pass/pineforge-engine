@@ -1,0 +1,5 @@
+﻿Trade number,Type,Date and time,Signal,Price TWD,Size (qty),Size (value),Net PnL TWD,Return %,Commission TWD,Favorable excursion TWD,Favorable excursion %,Adverse excursion TWD,Adverse excursion %,Cumulative PnL TWD,Cumulative PnL %,Duration (bars)
+1,Exit long,2026-09-21 21:15,XN1,48269,1,9653600,-1800,-0.02,2000,0,0.00,-1000,-0.01,-1800,0.00,0
+1,Entry long,2026-09-21 21:15,N1,48268,1,9653600,-1800,-0.02,2000,0,0.00,-1000,-0.01,-1800,0.00,0
+2,Exit long,2026-09-22 09:30,XD1,48640,1,9727800,-1800,-0.02,2000,0,0.00,-26800,-0.28,-3600,0.00,1
+2,Entry long,2026-09-22 09:15,D1,48639,1,9727800,-1800,-0.02,2000,0,0.00,-26800,-0.28,-3600,0.00,1
