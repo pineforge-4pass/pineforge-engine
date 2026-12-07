@@ -1235,6 +1235,24 @@
 //   ConfigFlags114M: digest 0xc4e1181ca06eaea1 -> 0xe852c70bc4b1be0a
 //   ConfigFlags116: digest 0x6f8392b9a8229815 -> 0x442e2fbe7e8381a3
 //   ConfigFlags116M: digest 0x456b69cbf6093bd6 -> 0x6e22bb3dcbfd2181
+// expectation corrected (#1265 own-price limit, 14 of 156 rows, each a magnifier run), because
+// #1265 fills an inside-bar order's limit and an exit limit at their own price. Digest-only:
+// folds, trades and rows unchanged (this test's own printout on fb0e7ccb with #1265, by a
+// print-only patch that is not in this tree):
+//   ConfigFlags108M: digest 0x579862c90ef1d3b1 -> 0xd3992b27e81557d5
+//   ConfigFlags109M: digest 0x100bcd9beb726507 -> 0xae7c05b9c902fc28
+//   Storm24M: digest 0x2d2e5b3ab5e71773 -> 0xccd15f18595424dd
+//   Legs01M: digest 0xae6188690092c63b -> 0xe4c78e1b0d30bb3e
+//   Legs02M: digest 0x2674e148e3b8b9da -> 0x3c9191ee597862c9
+//   Legs03M: digest 0x36001efd1180cddd -> 0xf24bf028decc9c8b
+//   Legs04M: digest 0xebc2b9d65a3d1d88 -> 0xe40c0a6ee7df8fb6
+//   Legs05M: digest 0x0388ab3176136791 -> 0xbfd198d802206929
+//   Legs06M: digest 0x6df5a68cf0bb0d17 -> 0xfbbd4f6f93d2afd5
+//   TwoEntriesM: digest 0xe520754312addc19 -> 0x61ae6eb96f086264
+//   PyramidLotsM: digest 0xab3af9978ae4d7ce -> 0xcee08b34e1d5a612
+//   LegBesideCloseM: digest 0xc735e8207c025ec6 -> 0x6b85f993b91ff717
+//   TwoLegsOnlyM: digest 0x221d45dd620edc0c -> 0xd47541cdfd511659
+//   LegsApartM: digest 0xd75fa81acf9a8d0d -> 0x70e1002346327a97
 constexpr Pinned kPinned[] = {
     {"Config01", 0x91d0cf9c873a8ca2ull, 144, 44, 144},
     {"ConfigFlags101", 0x1118fb33af275b3cull, 145, 45, 144},
@@ -1267,11 +1285,11 @@ constexpr Pinned kPinned[] = {
     {"Config08", 0xae0ed706ae62737aull, 48, 12, 48},
     {"ConfigFlags108", 0xba3af38c7c932889ull, 48, 15, 48},
     {"Config08M", 0x9828c7b3118b2fe7ull, 48, 12, 48},
-    {"ConfigFlags108M", 0x579862c90ef1d3b1ull, 48, 15, 48},
+    {"ConfigFlags108M", 0xd3992b27e81557d5ull, 48, 15, 48},
     {"Config09", 0x6aba5044283e96f2ull, 144, 66, 144},
     {"ConfigFlags109", 0x3c2c11e266d7569eull, 144, 45, 144},
     {"Config09M", 0x799f517faa2bdf25ull, 144, 66, 144},
-    {"ConfigFlags109M", 0x100bcd9beb726507ull, 144, 45, 144},
+    {"ConfigFlags109M", 0xae7c05b9c902fc28ull, 144, 45, 144},
     {"Config10", 0xe3e9dfd953d03e63ull, 48, 17, 48},
     {"ConfigFlags110", 0x4da8a6a616b01671ull, 48, 12, 48},
     {"Config10M", 0x453a7ce79f75fa6full, 48, 17, 48},
@@ -1357,39 +1375,39 @@ constexpr Pinned kPinned[] = {
     {"Storm23", 0xd9458ac015a7ded4ull, 86, 27, 54},
     {"Storm23M", 0x1d42fd79535023eaull, 86, 27, 54},
     {"Storm24", 0xb2433eafdebc73ceull, 54, 24, 54},
-    {"Storm24M", 0x2d2e5b3ab5e71773ull, 54, 24, 54},
+    {"Storm24M", 0xccd15f18595424ddull, 54, 24, 54},
     {"Legs01", 0xde4b621c597ab1e5ull, 30, 6, 30},
-    {"Legs01M", 0xae6188690092c63bull, 30, 6, 30},
+    {"Legs01M", 0xe4c78e1b0d30bb3eull, 30, 6, 30},
     {"LegsStops01", 0x9df05e6c55d7f773ull, 30, 6, 30},
     {"LegsStops01M", 0x35b4aabce5b007bbull, 30, 6, 30},
     {"Legs02", 0x48ee5c879a297102ull, 30, 6, 30},
-    {"Legs02M", 0x2674e148e3b8b9daull, 30, 6, 30},
+    {"Legs02M", 0x3c9191ee597862c9ull, 30, 6, 30},
     {"LegsStops02", 0xf6c8db84f06fe580ull, 30, 6, 30},
     {"LegsStops02M", 0xe5dd82129bfe96c0ull, 30, 6, 30},
     {"Legs03", 0x3a8792fad29eefa4ull, 30, 6, 30},
-    {"Legs03M", 0x36001efd1180cdddull, 30, 6, 30},
+    {"Legs03M", 0xf24bf028decc9c8bull, 30, 6, 30},
     {"LegsStops03", 0xdb58ce5dca3e4606ull, 30, 6, 30},
     {"LegsStops03M", 0xe2c22b7532dcaec9ull, 30, 6, 30},
     {"Legs04", 0x76473f0dcd2f2718ull, 30, 6, 30},
-    {"Legs04M", 0xebc2b9d65a3d1d88ull, 30, 6, 30},
+    {"Legs04M", 0xe40c0a6ee7df8fb6ull, 30, 6, 30},
     {"LegsStops04", 0xead86a6a0c41a265ull, 30, 6, 30},
     {"LegsStops04M", 0x1544caf08fe68efcull, 30, 6, 30},
     {"Legs05", 0xba1900c8bbeba72eull, 30, 6, 30},
-    {"Legs05M", 0x0388ab3176136791ull, 30, 6, 30},
+    {"Legs05M", 0xbfd198d802206929ull, 30, 6, 30},
     {"LegsStops05", 0x47cc011b5671076eull, 30, 6, 30},
     {"LegsStops05M", 0xf90c6d0a2e0b50e3ull, 30, 6, 30},
     {"Legs06", 0x5ada400a6a11d7bdull, 30, 6, 30},
-    {"Legs06M", 0x6df5a68cf0bb0d17ull, 30, 6, 30},
+    {"Legs06M", 0xfbbd4f6f93d2afd5ull, 30, 6, 30},
     {"LegsStops06", 0x268574ebb994589dull, 30, 6, 30},
     {"LegsStops06M", 0xae3e42a66cc763f4ull, 30, 6, 30},
     {"TwoEntries", 0xc64cddfc896cf666ull, 30, 2, 30},
-    {"TwoEntriesM", 0xe520754312addc19ull, 30, 2, 30},
+    {"TwoEntriesM", 0x61ae6eb96f086264ull, 30, 2, 30},
     {"PyramidLots", 0x2ba48dadb95d9ebdull, 30, 2, 30},
-    {"PyramidLotsM", 0xab3af9978ae4d7ceull, 30, 2, 30},
+    {"PyramidLotsM", 0xcee08b34e1d5a612ull, 30, 2, 30},
     {"LegBesideClose", 0xb01f94b9505de87eull, 30, 2, 30},
-    {"LegBesideCloseM", 0xc735e8207c025ec6ull, 30, 2, 30},
+    {"LegBesideCloseM", 0x6b85f993b91ff717ull, 30, 2, 30},
     {"TwoLegsOnly", 0x3037de6aa6e65203ull, 30, 2, 30},
-    {"TwoLegsOnlyM", 0x221d45dd620edc0cull, 30, 2, 30},
+    {"TwoLegsOnlyM", 0xd47541cdfd511659ull, 30, 2, 30},
     {"LegsApart", 0x51667501cd03bda1ull, 30, 2, 30},
-    {"LegsApartM", 0xd75fa81acf9a8d0dull, 30, 2, 30},
+    {"LegsApartM", 0x70e1002346327a97ull, 30, 2, 30},
 };
