@@ -19667,13 +19667,35 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         && finite_positive(source.exit_levels.limit)
         && (source.family == PineOrderFamily::ExitLimit
             || (source.family == PineOrderFamily::Order && !has_stop_level));
+    // An exit limit armed on this bar by its entry's fill is crossed on the
+    // path only when that fill left the price short of the limit. One the
+    // fill already put past its limit is marketable at once: no later sample
+    // crosses it, so it keeps the sample quote.
+    const auto armed_past_limit = [&]() {
+        if (source.family != PineOrderFamily::ExitLimit || source.from_entry.empty())
+            return false;
+        const auto* pine = pine_view_of(&require_host());
+        if (!pine) return false;
+        const PyramidEntry* newest = nullptr;
+        for (const auto& lot : pine->pyramid_entries_) {
+            if (lot.entry_id == source.from_entry
+                && (!newest || lot.entry_incarnation > newest->entry_incarnation)) {
+                newest = &lot;
+            }
+        }
+        if (!newest || newest->entry_bar_index != facts.cursor.point.interval_index)
+            return false;
+        const double armed_limit = source.exit_levels.limit;
+        return facts.is_buy ? newest->price < armed_limit : newest->price > armed_limit;
+    };
     const bool sampled_limit_cross = sampled_limit_kind
         && facts.cursor.point.distribution_point > 0 && facts.trigger_level
         && facts.price_kind != native_order::NativeCandidatePriceKind::CurrentQuote
         && !limit_opened_past
         && policy_script_bar_valid_
         && policy_script_bar_.low < source.exit_levels.limit
-        && source.exit_levels.limit < policy_script_bar_.high;
+        && source.exit_levels.limit < policy_script_bar_.high
+        && !armed_past_limit();
     const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open
         || sampled_entry_cross || sampled_limit_cross;
     const bool source_gap_point = !non_open
