@@ -293,18 +293,28 @@ void aligned_start() {
 
 void controls() {
     // 4. The chart starts a whole trading day before the finer feed. There
-    // are no five-minute inputs on day zero. The first available full daily
-    // candle closes at 101, the second at 102; the missing day is not a slot.
+    // are no five-minute inputs on day zero, so day zero's chart bars fill its
+    // daily candle: the daily closes are 100 (day zero), 101, 102, ...
     // No TradingView side for the late feed layout; the EMA row is warm-up.
     Feeds later = make_feeds(night(0), false);
     later.finer.erase(later.finer.begin(), later.finer.begin() + 76 * 3);
     Requests h;
     if (run("later finer feed", h, later, true, false)) {
-        first("late first daily close", h, D, &Value::close, 2 * 76 - 1, 101, 0);
-        // Day zero has no requested close; days 1..50 close at 101..150.
+        // expectation corrected: first daily close 101 at chart bar 2 * 76 - 1 -> 100 (index 0)
+        // by chart bar 76, because the chart bars before a late feed fill a coarser request's
+        // bucket whatever the feed's timeframe. Chart bar 75 is not read: whether day zero
+        // completes on its own last chart bar or on day one's first belongs to the completion
+        // rule, not to this row.
+        for (std::size_t k = 0; k < 75; ++k)
+            if (!expect("late first daily close", k, h.reads[k].sites[D].close, absent)) break;
+        expect("late first daily close", 76, h.reads[76].sites[D].close, 100);
+        expect("late first daily close", 76, h.reads[76].sites[D].index, 0);
+        // Days 0..49 close at 100..149.
         // expectation corrected: 101 at index 0 -> 125.5 at index 49, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-        first("late first daily EMA", h, D, &Value::ema, 51 * 76 - 1, 125.5, 49);
-        expect("late second daily close", 3 * 76 - 1, h.reads[3 * 76 - 1].sites[D].close, 102);
+        // expectation corrected: 125.5 at chart bar 51 * 76 - 1 -> 124.5 at chart bar
+        // 50 * 76 - 1, because day zero's chart bars now make the first requested daily bar.
+        first("late first daily EMA", h, D, &Value::ema, 50 * 76 - 1, 124.5, 49);
+        expect("late day-two daily close", 3 * 76 - 1, h.reads[3 * 76 - 1].sites[D].close, 102);
     }
 
     // 7. A one-window, non-overnight D is outside the single-feed cut.

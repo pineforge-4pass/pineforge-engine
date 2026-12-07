@@ -52,12 +52,16 @@
 //   C6  R1's chart with a feed that covers chart bars 1, 2, 4, 5 and 6 and
 //       has no bar for chart bar 3. The chart supplies the third close, 32,
 //       so the request has the same six bars and EMA values as R1.
-//   C8  shaped tape, request "60", coarser than the chart, the feed covers
-//       chart bars 5 to 8: one requested bar, the second hour, built from the
-//       feed's bars, and none for the first hour. The rule is the chart's own
-//       timeframe and does not feed a coarser request. On a 5-second feed a
-//       coarser request takes the chart bar into its bucket (the 60, 240 and
-//       D rows below); this row pins that other feed timeframes keep this result.
+//   C8  shaped chart, request "60", coarser than the chart, a 5-minute feed
+//       that covers chart bars 5 to 8: two requested bars. The first hour is
+//       built from chart bars 1 to 4, the second from the feed's bars. A
+//       request coarser than the chart, with lookahead off, takes every chart
+//       bar before the feed's first bar into its bucket, whatever the feed's
+//       timeframe: the 60, 240 and D rows below show it on a 5-second feed,
+//       the last rows on a 1-minute and a 1-second feed, each beside a full
+//       feed of the same timeframe as its control. TradingView builds a
+//       coarser request from its own history, which reaches back to the
+//       chart's first bar; the feed's timeframe plays no part there.
 //
 // The rows whose expectation was corrected for #1380 are instances of the
 // requested ta.ema warm-up measured on TradingView with owned scripts
@@ -89,7 +93,8 @@ int failures = 0;
     } \
 } while (0)
 
-constexpr std::int64_t kMinute = 60'000;
+constexpr std::int64_t kSecond = 1'000;
+constexpr std::int64_t kMinute = 60 * kSecond;
 constexpr std::int64_t kFeedBar = 5 * kMinute;
 constexpr std::int64_t kChartBar = 15 * kMinute;
 constexpr std::int64_t kHour = 60 * kMinute;
@@ -339,7 +344,7 @@ void row_chart_bar_without_feed_bars() {
     finish(row, before);
 }
 
-// C8: a request coarser than the chart is not in the rule.
+// C8: a request coarser than the chart, on a 5-minute feed that starts late.
 void row_coarser_request() {
     const char* row = "C8 coarser request";
     const int before = failures;
@@ -349,12 +354,15 @@ void row_coarser_request() {
           "the request feed starts with the fifth chart bar");
     RequestHost h("60");
     run_request(row, h, chart, feed);
-    CHECK(h.bars.size() == 1, row, "one requested hour bar, the second hour");
+    // expectation corrected: one requested bar (the second hour) -> two (the first hour from
+    // chart bars 1 to 4, then the second hour), because a coarser request takes the chart bars
+    // before a late feed into its bucket whatever the feed's timeframe.
+    CHECK(h.bars.size() == 2, row, "two requested hour bars, the first from the chart bars");
+    const Bar first_hour{100.0, 130.0, 70.0, 118.0, 100.0, first_bar_ms()};
     const Bar second_hour{118.0, 140.0, 99.0, 106.0, 260.0, first_bar_ms() + kHour};
-    if (h.bars.size() == 1) expect_bar(row, "the second hour bar", h.bars[0], second_hour);
-    for (const Bar& bar : h.bars) {
-        CHECK(bar.timestamp >= feed.front().timestamp, row,
-              "no requested bar opens before the request feed's first bar");
+    if (h.bars.size() == 2) {
+        expect_bar(row, "the first hour bar", h.bars[0], first_hour);
+        expect_bar(row, "the second hour bar", h.bars[1], second_hour);
     }
     finish(row, before);
 }
@@ -461,6 +469,42 @@ void row_coarser_lookahead_on(const CoarserTape& hour) {
     finish(row, before);
 }
 
+// The chart's bars as a request feed of another timeframe, `step` ms per bar,
+// from chart bar `from` on. Each chart bar's first feed bar carries its open,
+// high, low and close, and the rest stay at the close. Every volume is a
+// multiple of one eighth, so a chart bar's feed bars add up to its volume
+// exactly at any step.
+std::vector<Bar> feed_at_step(const std::vector<Bar>& chart, std::size_t from,
+                              std::int64_t step) {
+    const std::int64_t count = kChartBar / step;
+    constexpr double rest = 0.125;
+    std::vector<Bar> feed;
+    feed.reserve((chart.size() - from) * static_cast<std::size_t>(count));
+    for (std::size_t i = from; i < chart.size(); ++i) {
+        Bar first = chart[i];
+        first.volume -= rest * static_cast<double>(count - 1);
+        feed.push_back(first);
+        for (auto dt = step; dt < kChartBar; dt += step)
+            feed.push_back({first.close, first.close, first.close, first.close, rest,
+                            first.timestamp + dt});
+    }
+    return feed;
+}
+
+// A coarser request on a feed of another timeframe, from chart bar `from` on.
+// From the first chart bar (from = 0, the control) no chart bar lies before the
+// feed. From a later one, the chart bars before the feed go into the requested
+// bucket. Either way the requested buckets are those of the full 5-second feed.
+void row_coarser_feed_at(const char* row, const char* tf, const std::vector<Bar>& chart,
+                         const RequestHost& five_second, const char* feed_tf,
+                         std::int64_t step, std::size_t from) {
+    const int before = failures;
+    RequestHost h(tf);
+    run_request(row, h, chart, feed_at_step(chart, from, step), feed_tf);
+    expect_buckets(row, h, five_second.bars, five_second.emas);
+    finish(row, before);
+}
+
 }  // namespace
 
 int main() {
@@ -483,6 +527,17 @@ int main() {
     row_coarser_late_feed("D starts inside second day", day, 97);
     row_coarser_late_feed("D starts at second day", day, 96);
     row_coarser_lookahead_on(hour);
+    row_coarser_feed_at("60 full 1-minute feed", hour.tf, hour.chart, hour.full, "1",
+                        kMinute, 0);
+    row_coarser_feed_at("60 1-minute feed starts inside second hour", hour.tf, hour.chart,
+                        hour.full, "1", kMinute, 5);
+    row_coarser_feed_at("D full 1-minute feed", day.tf, day.chart, day.full, "1", kMinute, 0);
+    row_coarser_feed_at("D 1-minute feed starts inside second day", day.tf, day.chart,
+                        day.full, "1", kMinute, 97);
+    row_coarser_feed_at("60 full 1-second feed", hour.tf, hour.chart, hour.full, "1S",
+                        kSecond, 0);
+    row_coarser_feed_at("60 1-second feed starts inside second hour", hour.tf, hour.chart,
+                        hour.full, "1S", kSecond, 5);
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
