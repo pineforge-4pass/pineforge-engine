@@ -26,6 +26,11 @@ version number follows semantic versioning over the surfaces the
   lots that close leaves and opens its own quantity on the other side, as TradingView does. Before,
   it transacted only its own quantity and could leave the position flat. (#1155)
 - Resting limit entries crossed between bar samples fill at their tick: buys round down and sells up.
+- Under `process_orders_on_close`, an order the script places on the final bar of a backtest's
+  range is no longer filled at that bar's close, as on TradingView, which has no later bar or pass
+  to fill it. The position the order would close stays open and is marked at the range end as
+  before, and the position it would open does not exist. Streams and the live runner's tail are
+  unchanged.
 - With `calc_on_every_history_tick` and no bar magnifier, a daily, weekly or monthly chart walked
   on its own bars now runs a bar outside the declared session at its open, high, low and close.
   Previously that bar refused the run with "history tick chart interval unavailable". (#1426)

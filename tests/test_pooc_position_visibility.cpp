@@ -383,10 +383,12 @@ static void test_G6_pooc_next_bar_reads_flat() {
     CHECK(near(p.pos_on_next_bar, 0.0));   // bar2 sees post-close FLAT
 }
 
-// G7 — post-run read after a close on the LAST bar must return the real
-// (flat) position, not the frozen snapshot (guards the flush-time clear).
+// G7 — post-run read after a close placed on the LAST bar. Under
+// process_orders_on_close an order the script places on the final bar of the
+// range is not filled there (TradingView has no later bar or pass to fill it),
+// so the long stays open and the real position is 1.
 static void test_G7_pooc_post_run_read_is_real() {
-    std::printf("G7: POOC — post-run read after last-bar close_all is FLAT\n");
+    std::printf("G7: POOC — post-run read after last-bar close_all is still LONG\n");
     class Strat : public pineforge::source::PineStrategyHost {
     public:
         Strat() {
@@ -403,7 +405,7 @@ static void test_G7_pooc_post_run_read_is_real() {
     Strat s;
     Bar bars2[2] = { mk(100, 600'000), mk(100, 1'200'000) };  // close on last bar
     s.run(bars2, 2);
-    CHECK(near(s.ssize(), 0.0));   // post-run: real flat (RED-if-broken: 1.0 frozen)
+    CHECK(near(s.ssize(), 1.0));   // post-run: the last bar's close_all is not filled
 }
 
 int main() {

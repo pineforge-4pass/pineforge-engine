@@ -1235,6 +1235,19 @@
 //   ConfigFlags114M: digest 0xc4e1181ca06eaea1 -> 0xe852c70bc4b1be0a
 //   ConfigFlags116: digest 0x6f8392b9a8229815 -> 0x442e2fbe7e8381a3
 //   ConfigFlags116M: digest 0x456b69cbf6093bd6 -> 0x6e22bb3dcbfd2181
+// Final-bar rule: under process_orders_on_close an order placed on the final bar of the range is
+// not filled (TradingView has no later bar or pass to fill it). Re-harvested on this tree with
+// PINEFORGE_D2D_PUBLICATION_HARVEST: 8 of 156 runs move and every other row is unchanged:
+//   ConfigFlags103: digest 0x830ca5c3d0e02b11 -> 0x0b422b686cfc28f2, folds 182 -> 181,
+//     trades 62 -> 61
+//   ConfigFlags103M: digest 0x945aa9230e78ea5f -> 0xdb7366227abbd380, folds 182 -> 181,
+//     trades 63 -> 62
+//   CloseOrderAdds: digest 0xda11eff6b8fdc53f -> 0x423c5c7c4a23c063, trades 22 -> 21
+//   CloseOrderAddsM: digest 0xf92b42ebf3163574 -> 0x2e02337c6a5ffb4b, trades 22 -> 21
+//   Storm06: digest 0x9de0694b080d499a -> 0xc35b5b05596e6b70, trades 13 -> 12
+//   Storm06M: digest 0xae666507ca0441cf -> 0x8444ec2afee97e88, trades 13 -> 12
+//   Storm21: digest 0x01cd45282c2f40f5 -> 0xa89a13fab81f7c5b (digest only)
+//   Storm21M: digest 0x37c7afe5233436bb -> 0x18a9e66029442085 (digest only)
 constexpr Pinned kPinned[] = {
     {"Config01", 0x91d0cf9c873a8ca2ull, 144, 44, 144},
     {"ConfigFlags101", 0x1118fb33af275b3cull, 145, 45, 144},
@@ -1245,9 +1258,9 @@ constexpr Pinned kPinned[] = {
     {"Config02M", 0xac4b1cfc3afb3c43ull, 48, 10, 48},
     {"ConfigFlags102M", 0x682cf7e5ba2762f7ull, 144, 49, 144},
     {"Config03", 0x0f48090250e60846ull, 144, 55, 144},
-    {"ConfigFlags103", 0x830ca5c3d0e02b11ull, 182, 62, 144},
+    {"ConfigFlags103", 0x0b422b686cfc28f2ull, 181, 61, 144},
     {"Config03M", 0xad3344de3bc0848eull, 144, 55, 144},
-    {"ConfigFlags103M", 0x945aa9230e78ea5full, 182, 63, 144},
+    {"ConfigFlags103M", 0xdb7366227abbd380ull, 181, 62, 144},
     {"Config04", 0x24c7d93e91e4f571ull, 144, 21, 144},
     {"ConfigFlags104", 0x2df9e608e4f7fa3full, 48, 14, 48},
     {"Config04M", 0x57e32c11f435a7b0ull, 144, 21, 144},
@@ -1306,8 +1319,8 @@ constexpr Pinned kPinned[] = {
     {"ReversalsM", 0x796c05e8b049aea2ull, 40, 16, 40},
     {"SameBarBatch", 0x93557c6acf2f8963ull, 36, 25, 36},
     {"SameBarBatchM", 0x848f119f4167b755ull, 36, 25, 36},
-    {"CloseOrderAdds", 0xda11eff6b8fdc53full, 36, 22, 36},
-    {"CloseOrderAddsM", 0xf92b42ebf3163574ull, 36, 22, 36},
+    {"CloseOrderAdds", 0x423c5c7c4a23c063ull, 36, 21, 36},
+    {"CloseOrderAddsM", 0x2e02337c6a5ffb4bull, 36, 21, 36},
     {"DelayedStops", 0xe9c70b798dc4311dull, 66, 20, 40},
     {"DelayedStopsM", 0x5b6996d421e056c7ull, 66, 20, 40},
     {"Storm01", 0xa97a1b2e6bf71c57ull, 43, 13, 43},
@@ -1320,8 +1333,8 @@ constexpr Pinned kPinned[] = {
     {"Storm04M", 0x11c66d45db8126ddull, 54, 24, 54},
     {"Storm05", 0xf252ee217a8e9d1full, 81, 17, 53},
     {"Storm05M", 0x93f3325869419542ull, 81, 17, 53},
-    {"Storm06", 0x9de0694b080d499aull, 40, 13, 40},
-    {"Storm06M", 0xae666507ca0441cfull, 40, 13, 40},
+    {"Storm06", 0xc35b5b05596e6b70ull, 40, 12, 40},
+    {"Storm06M", 0x8444ec2afee97e88ull, 40, 12, 40},
     {"Storm07", 0x4bc13a87ab40ae23ull, 55, 13, 55},
     {"Storm07M", 0x2f4ca553cd68b6e8ull, 55, 13, 55},
     {"Storm08", 0x2c920b2f2eb9d270ull, 82, 15, 58},
@@ -1350,8 +1363,8 @@ constexpr Pinned kPinned[] = {
     {"Storm19M", 0x2ab1957a49106bccull, 82, 21, 49},
     {"Storm20", 0x2ac84947a647dadbull, 44, 11, 42},
     {"Storm20M", 0xbbd0bb06997960ceull, 43, 10, 42},
-    {"Storm21", 0x01cd45282c2f40f5ull, 47, 14, 47},
-    {"Storm21M", 0x37c7afe5233436bbull, 47, 14, 47},
+    {"Storm21", 0xa89a13fab81f7c5bull, 47, 14, 47},
+    {"Storm21M", 0x18a9e66029442085ull, 47, 14, 47},
     {"Storm22", 0x8ef0d07b693be355ull, 76, 18, 50},
     {"Storm22M", 0x93491793c14eb9caull, 74, 17, 50},
     {"Storm23", 0xd9458ac015a7ded4ull, 86, 27, 54},

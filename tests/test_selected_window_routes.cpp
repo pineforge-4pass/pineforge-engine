@@ -1264,10 +1264,11 @@ void row_pine_tf_preroll() {
         // The pair is placed once at the window's first Open and fills there (row 30's
         // open, 103.75). The submit-only pass re-submits it in source order with the later
         // opposite call as a full reversal, so the long is closed at that same fill and a
-        // short is opened; the short is closed by the last window bar's close_all at that
-        // bar's close under process_orders_on_close (row 59's close, 107.5, on the 0.01
-        // tick). Every fill of a chart bar is dated at its open (T, and 00:45 for the
-        // close). Two net deltas from the flat state would leave no short.
+        // short is opened. The last window bar is the range end: its close_all is not
+        // filled there under process_orders_on_close, so the short stays open and the
+        // range-end mark books it at that bar (row 59's close, 107.5, on the 0.01 tick).
+        // Every row of a chart bar is dated at its open (T, and 00:45 for the mark). Two
+        // net deltas from the flat state would leave no short.
         CHECK(report.raw.trades_len == 2);
         int longs = 0;
         int shorts = 0;
@@ -1276,7 +1277,7 @@ void row_pine_tf_preroll() {
             const TradeC& row = report.raw.trades[index];
             CHECK(row.entry_time == t_ms);
             CHECK(row.entry_price == bars[30].open);
-            CHECK(row.open_at_end == 0);
+            CHECK(row.open_at_end == (row.is_long ? 0 : 1));
             if (row.is_long) {
                 ++longs;
                 CHECK(row.exit_time == t_ms);

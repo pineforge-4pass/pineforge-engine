@@ -1289,6 +1289,25 @@ std::optional<double> source::PineStrategyHost::resolve_anchored_level(
 
 NativePrecommitVerdict source::PineStrategyHost::validate_execution_precommit(
         const NativePrecommitView& view) const {
+    // TradingView fills nothing the script placed at the close of the final
+    // bar of the range: no later bar and no later pass is left to fill it, so
+    // the position such an order would close stays open and the range-end
+    // mark books it, and the position it would open does not exist (recorded
+    // TradingView trade list of a parity probe: no fill on the final bar).
+    // That close is the point process_orders_on_close adds after the bar's
+    // calculation. A stream, the live tail and the live probe run past their
+    // last bar or skip its calculation, and keep their fills. Margin-call and
+    // risk-rule closes are the engine's, not the script's, and keep theirs.
+    if (view.cursor.point.provenance == NativePriceProvenance::AfterCalculationClose
+        && scheduler_.terminal_source_bar() && !scheduler_.retains_stream()
+        && !realtime_tail_ && !probe_suppress_tail_logic_) {
+        const auto placed = adapter_.placement_.find(view.target.incarnation);
+        if (placed != adapter_.placement_.end()
+            && placed->second.family != PineOrderFamily::Margin
+            && placed->second.family != PineOrderFamily::Risk) {
+            return NativePrecommitVerdict::Refuse;
+        }
+    }
     const auto verdict = adapter_.validate_precommit(view);
     precommit_held_units_ = std::abs(detail::run_position(*this).signed_units);
     return verdict;
