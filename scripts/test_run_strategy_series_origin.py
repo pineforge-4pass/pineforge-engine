@@ -203,11 +203,15 @@ class DeclaredOriginTests(unittest.TestCase):
         printed, calls, feed = self._run(first)
         self.assertEqual(len(calls), 1)
         metadata = _metadata(calls[0])
-        # The origin is the reference's bar: not the feed's first bar, not the
-        # bar the trading window opens on.
+        # The origin is the reference's bar, not the feed's first bar. Here the
+        # trading window opens on that bar too (_tv_open_start); the origin still
+        # comes from the record, as the feed that starts after it shows below.
         self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
-        self.assertEqual(calls[0]["trade_start_time_ms"], ENTRY - MIN15)
-        self.assertNotEqual(metadata.get(ORIGIN_KEY), calls[0]["trade_start_time_ms"])
+        # expectation corrected: ENTRY - MIN15 -> ORIGIN, because _tv_open_start opens
+        # the first run on TV's first computed bar when it is loaded.
+        self.assertEqual(calls[0]["trade_start_time_ms"], ORIGIN)
+        # expectation corrected: assertNotEqual -> assertEqual, for the same reason.
+        self.assertEqual(metadata.get(ORIGIN_KEY), calls[0]["trade_start_time_ms"])
         self.assertNotEqual(metadata.get(ORIGIN_KEY), first)
         # The feed is handed over whole: nothing trims it to the origin.
         self.assertEqual(calls[0]["bars_csv"], feed)
@@ -224,7 +228,9 @@ class DeclaredOriginTests(unittest.TestCase):
         # The reference's bar is declared as it is, earlier than the feed.
         self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
         self.assertLess(metadata.get(ORIGIN_KEY, first), first)
-        self.assertEqual(calls[0]["trade_start_time_ms"], ENTRY - MIN15)
+        # expectation corrected: ENTRY - MIN15 -> first, because _tv_open_start opens the
+        # first run on the first loaded bar after TV's first computed bar.
+        self.assertEqual(calls[0]["trade_start_time_ms"], first)
         self.assertEqual(calls[0]["bars_csv"], feed)
         self.assertIsNone(calls[0].get("ohlcv_start_ms"))
         line = _origin_line(printed)
