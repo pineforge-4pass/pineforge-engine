@@ -1640,7 +1640,8 @@ struct OpenEntryFeeFact {
 
 struct SourceDayLedger {
     std::int64_t current_day = std::numeric_limits<std::int64_t>::min();
-    std::int64_t cons_loss_leg_key = std::numeric_limits<std::int64_t>::min();  // the session-leg key the consecutive-loss count settles on, set only where the run says the session's ranges are separate sessions (#1382)
+    // Unset when consecutive losses are counted over the whole trading day.
+    std::int64_t cons_loss_leg_key = std::numeric_limits<std::int64_t>::min();
     int consecutive_loss_days = 0;
     std::int64_t intraday_loss_day = std::numeric_limits<std::int64_t>::min();
     double intraday_start_equity = std::numeric_limits<double>::quiet_NaN();
@@ -1659,7 +1660,7 @@ struct PineRiskState {
     double max_intraday_loss = 0.0;
     bool max_intraday_loss_percent = false;
     double max_position_size = 0.0;
-    bool cons_loss_legs = false;  // max_cons_loss_days counts each comma range of the session as its own day (#1382)
+    bool cons_loss_legs = false;  // Explicit request to count losses per session leg.
     bool halted = false;
     // Runtime facts belong to the source policy, not to the generic
     // settlement kernel.  They are updated from public native projections at
@@ -2008,10 +2009,11 @@ public:
 
     void set_risk_direction(int direction) noexcept;
     void set_risk_max_cons_loss_days(int value) noexcept;
-    // Whether the comma-separated ranges of the session are separate sessions, so that
-    // max_cons_loss_days counts each as its own day (syminfo "session_legs", #1382).
+    // The explicit setting applies even before the script declares a loss limit.
     void set_risk_cons_loss_legs(bool legs) noexcept { risk_.cons_loss_legs = legs; }
-    bool risk_cons_loss_legs() const noexcept { return risk_.cons_loss_legs; }
+    bool risk_cons_loss_legs() const noexcept {
+        return risk_.cons_loss_legs || (risk_.max_cons_loss_days > 0 && cap.default_session_legs());
+    }
     void set_risk_max_drawdown(double value, bool percent) noexcept;
     void set_risk_max_intraday_loss(double value, bool percent) noexcept;
     void set_risk_max_position_size(double value) noexcept;

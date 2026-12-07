@@ -2530,10 +2530,10 @@ public:
     // members (ticker / tickerid / currency / basecurrency / description /
     // volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
-    // "session_legs" takes "leg" when the comma-separated ranges of the
-    // session are separate sessions and "day" (the default) when they make one
-    // trading day; any other value is refused. It goes on to the virtual
-    // set_syminfo_metadata as 1 or 0, for a source layer to keep.
+    // "session_legs" takes "leg" for each session range or "day" for the whole trading day.
+    // The loss streak and filled-order cap default to "leg" on the recorded night-first
+    // two-leg futures sessions and to "day" otherwise. Other values are refused.
+    // The virtual set_syminfo_metadata receives 1 for "leg" or 0 for "day".
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;

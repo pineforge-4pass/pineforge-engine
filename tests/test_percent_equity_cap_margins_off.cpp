@@ -177,7 +177,7 @@ public:
         if (bar_index_ == 3
             && (sequence_ == Sequence::AddAndLaterClose
                 || sequence_ == Sequence::AddAndSameBarClose)) {
-            // pine_adapter.cpp:9502-9508, in the 100-percent run:
+            // pine_adapter.cpp:9504-9510, in the 100-percent run:
             // 9502: quantity omitted; 9503: percent-of-equity declaration.
             // 9504: declared 100; the comparison run declares 150 instead.
             // 9505: no fill recalculation and no process_orders_on_close.
@@ -186,7 +186,7 @@ public:
             CHECK(signed_position_size() != 0.0);
             CHECK((signed_position_size() > 0.0) == is_long_);
             strategy_entry("add", is_long_);
-            // pine_adapter.cpp:10478-10495, in the 100-percent run:
+            // pine_adapter.cpp:10480-10497, in the 100-percent run:
             // 10478: no fill recalculation or process_orders_on_close.
             // 10479: the add above is staged; 10483: no opposite entry exists.
             // 10486: percent-of-equity; 10487: declared 100, versus 150.
@@ -200,7 +200,7 @@ public:
             strategy_close("entry");
 
         if (sequence_ == Sequence::ReversalAndClose && bar_index_ == 3) {
-            // pine_adapter.cpp:10511-10560, in the 100-percent run:
+            // pine_adapter.cpp:10513-10562, in the 100-percent run:
             // 10511-10512: FIFO close, quantity and percentage both omitted.
             // 10516: the bar-1 position is live.
             // 10522: an opening entry; 10523: opposite to the live position.

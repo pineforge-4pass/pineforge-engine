@@ -75,9 +75,9 @@ Relevant declarations in the merged tree: `trades_` in include/pineforge/engine.
 src/native_execution_consumer.hpp:1937; `events_` in
 include/pineforge/source/market_admission.hpp:213; `OriginRoster` in
 include/pineforge/source/pine_adapter.hpp:935; the per-id cohort members in
-include/pineforge/source/pine_adapter.hpp:2523 and :2524; `trade_exit_phase_` in
-include/pineforge/source/pine_adapter.hpp:2743; `exit_rank_keys_` in
-include/pineforge/source/pine_adapter.hpp:2749; `cohorts_` in
+include/pineforge/source/pine_adapter.hpp:2525 and :2524; `trade_exit_phase_` in
+include/pineforge/source/pine_adapter.hpp:2745; `exit_rank_keys_` in
+include/pineforge/source/pine_adapter.hpp:2751; `cohorts_` in
 include/pineforge/native_order.hpp:2318; N-day stamp arrays in
 include/pineforge/timeframe.hpp:565 and :566.
 
@@ -125,7 +125,7 @@ still have to be counted on the lab. The table inventory deliberately does
 not add a fabricated B/id total.
 
 One source-level qualification: `note_exit_rank_key` in
-src/source/pine_adapter.cpp:6389 returns once the table exceeds 26 keys. The
+src/source/pine_adapter.cpp:6391 returns once the table exceeds 26 keys. The
 check is at :6392 and the append at :6397, so this particular table saturates
 at 27 at the brief's base. DESIGN's F3 inventory groups it with per-distinct-id
 tables. This lane changes neither the bound nor the contract; CORE-TOP/L19l
@@ -222,12 +222,12 @@ The source read behind the replacement keys is:
 | L19d | `OriginRoster::push_back` | include/pineforge/source/pine_adapter.hpp:941 |
 | L19e | `Journal::append`, `Journal::reserve`, `Journal::next_sequence`, `CommandObservation` | src/source/market_admission.cpp:144, :125, :117 and :177 |
 | L19h | `BracketRoster` methods; `PlacementTable::try_emplace`/`replace` with an unsigned 64-bit vector element | include/pineforge/source/pine_adapter.hpp:772 and :790 |
-| L19l | `cohort_for`, `CohortFacts`, `CohortRoster`, `note_exit_rank_key`, `fold_sequence`, `IdPairStore`; signed consumed-cycle entries under `on_applied` | src/source/pine_adapter.cpp:3021, :6402, :24789; include/pineforge/source/pine_adapter.hpp:865 |
+| L19l | `cohort_for`, `CohortFacts`, `CohortRoster`, `note_exit_rank_key`, `fold_sequence`, `IdPairStore`; signed consumed-cycle entries under `on_applied` | src/source/pine_adapter.cpp:3022, :6402, :24789; include/pineforge/source/pine_adapter.hpp:865 |
 | L19i | `NativeExecutionConsumer::begin_timeframe_subscriptions` | src/native_execution_consumer.cpp:9397, assign at :9444 |
 | L19k | `tradingview_multi_day_stamps`, `TimeframeAggregator::set_native_periods` | src/source/pine_strategy_host.cpp:1560; src/timeframe.cpp:1779 |
 | L3/L4 | `PineScheduler::capture_begin`, `native_module::run_batch`; `script_bucket_completions`, `PineScheduler::run_begin` | src/source/pine_scheduler_native.cpp:19 and :176; include/pineforge/native_module.hpp:229; src/native_execution_consumer.cpp:9049 |
 | L15/L16 | `PineStrategyHost::set_symbol_feed`, `tradingview_magnifier_bars` | src/source/pine_security_eval.cpp:1347; src/source/magnifier_intrabars.cpp:73 |
-| L7/L8 | `compute_equity_stats`; `Trade`, `record_close_trade`, `closed_rows_digest`, `set_exit_phase` | src/engine_metrics.cpp:316; src/engine_orders.cpp:217; src/native_execution_consumer.cpp:11921; src/source/pine_adapter.cpp:6493 |
+| L7/L8 | `compute_equity_stats`; `Trade`, `record_close_trade`, `closed_rows_digest`, `set_exit_phase` | src/engine_metrics.cpp:316; src/engine_orders.cpp:217; src/native_execution_consumer.cpp:11921; src/source/pine_adapter.cpp:6495 |
 | L6b | `record_equity_point`; `record_script_report_point`, `scheduler_record_broker_hash`, `output_bar`, `record_output_event`, `trace`, `intern_trace_name`, `fill_trace_section` | include/pineforge/engine.hpp:1381; src/native_execution_consumer.cpp:8972; src/source/pine_strategy_host.cpp:2795; src/engine_report.cpp:436, :489, :30, :20 and :242 |
 | L9/L17 | `fill_metrics_section`, `fill_trades_section`, `capture_presentation` | src/engine_report.cpp:192 and :103; src/native_execution_consumer.cpp:12447 |
 
@@ -279,8 +279,8 @@ both measured Q9 cells remain OPEN for CORE-TOP.
 
 The merge of `refs/heads/pf/cr150-p00-contracts` at
 `23834ffa4cc83cb56fca2581ad2cb91c74a5d7c3` keeps its complete test-registration
-prefix, now ending at tests/CMakeLists.txt:7114. The current L0b Python row
-is at tests/CMakeLists.txt:7124 and its guarded native row at :7128, with its existing
+prefix, now ending at tests/CMakeLists.txt:7115. The current L0b Python row
+is at tests/CMakeLists.txt:7125 and its guarded native row at :7128, with its existing
 dynamic-loader link and executable-export settings. The private-fixture
 evidence line at :3267 and its supporting lines 3235, 3263, 3287 and 3293-3294
 were re-read in the merged file and retain their original content.
@@ -298,9 +298,9 @@ merged-head re-proof.
 
 The merge of `refs/heads/pf/cr150-p00-contracts` at
 `94647174962941ab8b199cc49720c0dfc63b700d` preserves the full integration
-registration prefix, now through tests/CMakeLists.txt:7117, including the
+registration prefix, now through tests/CMakeLists.txt:7118, including the
 `test_trade_percent_prefix` registration on that line. After the later metric
-rows, the unchanged L0b block's current Python row is at tests/CMakeLists.txt:7124,
+rows, the unchanged L0b block's current Python row is at tests/CMakeLists.txt:7125,
 source-layer guard at :7126 and native registration at :7128. Its loader linkage
 and executable exports remain at :7129 and :7130. The evidence condition at :3267 and supporting
 lines 3235, 3263, 3287 and 3293-3294 were re-read and are unchanged.
@@ -319,7 +319,7 @@ a verification verdict for this merge.
 
 Merged `refs/heads/pf/cr150-p00-contracts` at
 `69fdd0e0172d89481c724867f1b12a1db7f5a66b`. Its complete registration prefix
-through tests/CMakeLists.txt:7121 is preserved, including the point-source and
+through tests/CMakeLists.txt:7122 is preserved, including the point-source and
 trade-stat accumulator rows. L0b follows at :7124 and :7128 with its original
 guard and linker settings. Pinned line :3267 and all supporting evidence
 lines were re-read unchanged. Only registrations and shifted documentation

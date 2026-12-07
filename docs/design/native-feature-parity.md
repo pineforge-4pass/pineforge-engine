@@ -755,9 +755,9 @@ rule (L8b) is the opposite on purpose — one rule for every kind. Rule 2's test
 applies literally: the mask cannot be justified without the word
 "TradingView". And what the adapter keeps is not a duplicate of the kernel
 mechanism that a re-lowering would delete: `source_trigger_threshold`
-(pine_adapter.cpp:585), `source_level_on_price_grid` (:568) and the
-`nearest_tick` (pine_adapter.cpp:435) / `source_bar_fill_tick` (:456) /
-`directional_tick` (:488) spellings are a *different* rule — a half-tick threshold per order kind with
+(pine_adapter.cpp:586), `source_level_on_price_grid` (:569) and the
+`nearest_tick` (pine_adapter.cpp:436) / `source_bar_fill_tick` (:457) /
+`directional_tick` (:489) spellings are a *different* rule — a half-tick threshold per order kind with
 the fill booked elsewhere (E7) — which is why re-lowering moves outcomes
 instead of preserving them.
 
@@ -1101,9 +1101,9 @@ key, since replaced by the walk of the retained rows, `placement_`
 pine_state_hash.cpp:473) — one per accepted request, cleared only by
 `reset_for_run` pine_adapter.cpp:3036 — and reflected the whole admission
 journal (since replaced by a running digest of its events, `admission_journal`
-pine_state_hash.cpp:1014). `PineScheduler::hash_state` pine_state_hash.cpp:1093
+pine_state_hash.cpp:1012). `PineScheduler::hash_state` pine_state_hash.cpp:1091
 re-folded the consumed source prefix too (`consumed`
-pine_state_hash.cpp:1105). Measured with recording on and off, in two
+pine_state_hash.cpp:1103). Measured with recording on and off, in two
 shapes:
 
 - the audit's order-and-cancel probe (one `strategy_order` accepted and
@@ -1689,7 +1689,7 @@ the rule gives 9.9 + 9.89).
 | P1 | **Epoch bumps** move the frozen C++ ABI fixtures and the settlement ABI checker `CLAUDE.md` names; a neutral-refactor worker may not edit frozen headers | Bump lanes are not neutral-refactor lanes; the brief lists the header extension (§3.1 c) | F O S |
 | P2 | **Stale fence.** `CLAUDE.md` names "measured sources" `engine_strategy_commands.cpp`, `engine_fills.cpp`, `engine_risk.cpp`, `engine_market_admission.cpp`; none exists in `src/` at `73817c1` (only `engine_orders.cpp` and `engine_run.cpp` do) | Done: `CLAUDE.md` now names the post-R4-C measured sources (`src/native_execution_consumer.cpp`, `src/native_order.cpp`, `src/engine_execution.cpp`, `src/engine_orders.cpp`, `src/engine_run.cpp`, `src/engine_path_resolve.cpp`, `src/source/*`) | F |
 | P3 | **Corpus gate state.** S's audit found `scripts/run_corpus.sh` stopping at the corpus strategy compile: committed `generated.cpp` files no longer match the engine (8/8 drifted from the pinned codegen commit under `VERIFY=1 ONLY=validation/analyzer scripts/regen_corpus_cpp.sh`) | §3.1 a relies on that script. Re-pin the engine / codegen corpus tuple before L1. Not re-verified in this merge (no builds were run). Resolved since: the corpus was re-pinned (the submodule is at `b40aa8e`) and the sweep runs on `main` | S (single-source) |
-| P4 | **Hash compatibility.** The source hash covers hundreds of adapter and scheduler fields (`PineExecutionAdapter::hash_state` pine_state_hash.cpp:395, `PineScheduler::hash_state` pine_state_hash.cpp:1093); L4 / L9 add hashed state, L12 removes some | A hash mismatch is a diagnostic until the trade diff is known, never a reason to relax parity (S). Open: does the campaign gate compare broker-state hashes across releases, or only trades (O)? → Q3 | O S |
+| P4 | **Hash compatibility.** The source hash covers hundreds of adapter and scheduler fields (`PineExecutionAdapter::hash_state` pine_state_hash.cpp:395, `PineScheduler::hash_state` pine_state_hash.cpp:1091); L4 / L9 add hashed state, L12 removes some | A hash mismatch is a diagnostic until the trade diff is known, never a reason to relax parity (S). Open: does the campaign gate compare broker-state hashes across releases, or only trades (O)? → Q3 | O S |
 | P5 | **Test asymmetry:** 430 adapter test files vs 14 native when this plan was written (on this tree 486 `tests/*.cpp` name `source::PineStrategyHost`, 128 `NativeStrategyHost`) | native-only tests in every lane (§3.1 b) | O |
 | P6 | **Stream vs batch.** The stream refuses monthly input, mixed modes, in-session gaps, security feeds and source setters, and tick input under an FX curve (any non-empty curve until the FX stream audit) (`native-engine.md`, "Stream limitations (current)") | L5 and L6 must state which refusals are generic and which are deliberate source limits | S |
 | P7 | **C ABI variant growth** | §2.iii hardening rules | S |
@@ -1819,7 +1819,7 @@ std::optional<Bar> current_partial_bar() const;                                 
 Callback chronology contract (the normative part of the lane; F P4.1 + O G8):
 
 1. At one point: match and settle → `on_native_applied` per applied event, FIFO (rule already at `on_native_applied` native-engine.md:1750-1751) → with `BarCloseAndFills`, one recalculation at the fill cursor (reason `OrderFill`), driven from the existing notification drain (native_execution_consumer.cpp:8941-8961) under its re-entrancy guard, bounded by `max_recalculations_per_point`. S would run it *before* the drain; not chosen, the drain order is frozen (E4).
-2. Requests born in any of these callbacks follow the existing birth rule: eligible on the unconsumed rest of the bar (`born_on_remaining_path` native_execution_consumer.cpp:7305). The adapter's COOF deferral (`pending_coof_requests_` pine_adapter.hpp:3078, element type `PendingCoofRequest` pine_adapter.hpp:2369) is calibrated against that rule.
+2. Requests born in any of these callbacks follow the existing birth rule: eligible on the unconsumed rest of the bar (`born_on_remaining_path` native_execution_consumer.cpp:7305). The adapter's COOF deferral (`pending_coof_requests_` pine_adapter.hpp:3080, element type `PendingCoofRequest` pine_adapter.hpp:2371) is calibrated against that rule.
 3. `EveryModeledPoint`: a calculation at each magnifier sample / observed print, in batch as well as stream (every delivery loop asks the per-point guard `recalculate_at_point` native_execution_consumer.hpp:1564-1569, whose body is `recalculate_at_modeled_point` native_execution_consumer.cpp:8795). `on_native_tick` stays the observation hook (S).
 4. `current_partial_bar()` derives from the driver points already recorded (`record_driver` native_execution_consumer.cpp:3795); valid in bar-open, applied and tick callbacks.
 5. The kernel never attempts language-state rollback; that stays Pine's (`snapshot_coof_script_state` pine_scheduler_native.cpp:104, `restore_coof_script_state` :122, `commit_coof_script_state` :139) (O).

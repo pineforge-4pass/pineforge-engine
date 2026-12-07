@@ -1705,9 +1705,9 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  name: "ticker", "tickerid", "currency", "basecurrency", "description",
  *  "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
- *  "session_legs" takes "leg" when the comma-separated ranges of the session
- *  are separate sessions and "day" (the default) when they make one trading
- *  day; any other value of it returns -1. */
+ *  "session_legs" takes "leg" for each session range or "day" for the whole trading day.
+ *  The loss streak and filled-order cap default to "leg" on the recorded night-first two-leg
+ *  futures sessions and to "day" otherwise. Any other value returns -1. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 

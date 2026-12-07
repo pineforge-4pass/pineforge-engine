@@ -32,7 +32,7 @@ struct CapConfiguration {
     bool skip_noop_market = false;
     bool defer_pooc_close = false;
     bool count_pooc_full_close = false;
-    bool per_session_leg = false;
+    bool per_session_leg = false;  // The effective choice after the session is known.
 };
 struct CapClock {
     int64_t timestamp = 0;
@@ -136,6 +136,7 @@ public:
             declared_ |= kDeclaredCountPoocFullClose;
         } else if (key == "session_legs") {
             configuration_.per_session_leg = enabled;
+            declared_ |= kDeclaredSessionLegs;
         }
     }
     // A Pine script's own intraday filled-order cap statement (reaching here
@@ -151,6 +152,22 @@ public:
             configuration_.count_pooc_full_close = true;
     }
     std::uint8_t declared() const { return declared_; }
+    // Replay keeps the whole declaration byte. The count switches keep their original hash bits.
+    static std::uint8_t count_switches(std::uint8_t declared) noexcept {
+        return declared & ~kDeclaredSessionLegs;
+    }
+    void set_session_default(bool legs) noexcept {
+        if (!(declared_ & kDeclaredSessionLegs)) configuration_.per_session_leg = legs;
+    }
+    bool default_session_legs() const noexcept {
+        return !(declared_ & kDeclaredSessionLegs) && configuration_.per_session_leg;
+    }
+    // An explicit leg always folded. The session default matters only under a filled-order cap.
+    static bool fold_session_legs(const CapConfiguration& config, std::uint8_t declared,
+                                  CapAttachment attachment) noexcept {
+        return config.per_session_leg && ((declared & kDeclaredSessionLegs)
+            || (attachment != CapAttachment::None && config.limit > 0));
+    }
     // Selected-window replay seam (Pine compatibility, not a kernel policy):
     // writes back exactly the three configuration-owner fields and nothing
     // else. It is not attach(), adopt_script_count() or operator=(int), and it
@@ -175,16 +192,9 @@ public:
         }
         return {exchange_day_key(clock.timestamp, clock.timezone)};
     }
-    // The day key of the consecutive-loss count (#1382). With `legs` false it
-    // is the trading day's key, the one risk_day gives. With `legs` true the
-    // run says the comma-separated ranges before any ':' mask of `session` are
-    // separate sessions (TAIFEX "1500-0500,0845-1345": a night leg, then a day
-    // leg): each range is a leg, and the key is constant inside a leg and
-    // different between legs and between trading days. Each range after the
-    // first adds the trading-day index of the timestamp moved back by the
-    // minutes from the first range's open to its own, so the sum steps once at
-    // every range's open. `session` is read through a view and indices: the
-    // helper allocates nothing.
+    // Both risk counts use the trading day unless legs are selected. Each range after the
+    // first adds a trading-day index shifted to that range's open. The sum steps at each open
+    // and stays constant across midnight inside an overnight range.
     static std::int64_t session_day_key(std::int64_t timestamp, const std::string& session,
                                         const std::string& timezone, bool legs) {
         if (!has_timed_session(session)) return exchange_day_key(timestamp, timezone);
@@ -309,8 +319,7 @@ private:
         }
         return digits / 100 < 24 && digits % 100 < 60 ? digits / 100 * 60 + digits % 100 : -1;
     }
-    // The day the filled-order cap counts (#1364): the trading day, or each
-    // session leg when the run sets "session_legs" to "leg".
+    // The filled-order budget and the consecutive-loss count use the same leg boundaries.
     OrderRiskDay filled_order_day(const CapClock& clock) const {
         return {session_day_key(clock.timestamp, clock.session, clock.timezone,
                                 configuration_.per_session_leg)};
@@ -322,6 +331,7 @@ private:
     static constexpr std::uint8_t kDeclaredSkipNoopMarket = 1;
     static constexpr std::uint8_t kDeclaredDeferPoocClose = 2;
     static constexpr std::uint8_t kDeclaredCountPoocFullClose = 4;
+    static constexpr std::uint8_t kDeclaredSessionLegs = 8;
     CapAttachment attachment_;
     CapConfiguration configuration_;
     std::uint8_t declared_ = 0;

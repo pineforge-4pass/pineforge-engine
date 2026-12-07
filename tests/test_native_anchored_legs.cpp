@@ -1067,10 +1067,10 @@ void facts_resolve_at_the_arm() {
 // tree's parent 3f6fd57 before this lane. Times are compared by bar index.
 //
 // Adapter policy copied verbatim as TEST policy (never kernel options):
-//   directional_tick          src/source/pine_adapter.cpp:297-301
+//   directional_tick          src/source/pine_adapter.cpp:298-302
 //   source_bar_fill_tick / nearest_tick are not needed on these on-grid levels
-//   source_trigger_threshold  src/source/pine_adapter.cpp:328-375
-//   the fill booking          src/source/pine_adapter.cpp:9971-9990 (an
+//   source_trigger_threshold  src/source/pine_adapter.cpp:329-376
+//   the fill booking          src/source/pine_adapter.cpp:9973-9992 (an
 //                             ExitLimit books directional_tick(resolved,
 //                             !is_buy) clamped to its level; an ExitStop /
 //                             ExitTrail books directional_tick(resolved,
@@ -1080,21 +1080,21 @@ namespace twin_policy {
 
 bool finite_positive(double v) { return std::isfinite(v) && v > 0.0; }
 
-// src/source/pine_adapter.cpp:297-301
+// src/source/pine_adapter.cpp:298-302
 double directional_tick(double value, double tick, bool upward) noexcept {
     if (!std::isfinite(value) || !finite_positive(tick)) return value;
     const double scaled = value / tick;
     return (upward ? std::ceil(scaled - 1e-9) : std::floor(scaled + 1e-9)) * tick;
 }
 
-// src/source/pine_adapter.cpp:280-289 (source_bar_fill_tick), needed by the
+// src/source/pine_adapter.cpp:281-290 (source_bar_fill_tick), needed by the
 // threshold's on-grid test below.
 double source_bar_fill_tick(double price, double tick) noexcept {
     if (!std::isfinite(price) || !finite_positive(tick)) return price;
     return std::floor(price / tick + 0.5) * tick;
 }
 
-// src/source/pine_adapter.cpp:328-375
+// src/source/pine_adapter.cpp:329-376
 double source_trigger_threshold(double level, double tick, bool is_buy, bool is_limit) noexcept {
     if (!std::isfinite(level) || !finite_positive(tick)) return level;
     if (level <= 0.0) return 0.0;
@@ -1263,9 +1263,9 @@ private:
     }
 
     // The adapter's fill booking: an exit crossed intrabar at a half-tick
-    // threshold books the grid level (pine_adapter.cpp:9971-9990); the
+    // threshold books the grid level (pine_adapter.cpp:9973-9992); the
     // explicit-zero trail books the next open (resolve_terms
-    // explicit_zero_trail, pine_adapter.cpp:9521-9531 and its
+    // explicit_zero_trail, pine_adapter.cpp:9523-9533 and its
     // zero_trail_policy_price).
     no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
         no::ExecutionTerms terms{facts.default_resolved_price, std::nullopt,

@@ -201,7 +201,7 @@ def per_user_bytes(inputs: Mapping) -> dict[str, int]:
         "orderedFold": ordered_fold_bytes(q, length),
         "successorRoots": _mul(16, roots),
         # Certified EngineRecorded stock-source profile ONLY: its owners
-        # build vectors, never external_openings (pine_adapter.cpp:7030,
+        # build vectors, never external_openings (pine_adapter.cpp:7032,
         # :7037, :9724). Generic C++ external readbacks are excluded.
         # Each admitted external freeze would instead retain 8*N bytes;
         # N>=2 has 16*N sort peak, plus all other simultaneously retained

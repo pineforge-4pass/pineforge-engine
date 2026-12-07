@@ -107,7 +107,7 @@ int main() {
         // the level (away from the position's favour). Every number is exact in binary64:
         // 100 units from 1.00 with a 12.5 cap put the level at 1.00 + 12.5 / 100 = 1.125,
         // which is 1.125 / 0.25 = 4.5 ticks of 0.25. source_bar_fill_tick
-        // (src/source/pine_adapter.cpp:417) rounds with floor(value / tick + 0.5), so the
+        // (src/source/pine_adapter.cpp:418) rounds with floor(value / tick + 0.5), so the
         // fill tick is floor(4.5 + 0.5) = 5 ticks = 1.25, which reaches the cap: the exit is
         // at 1.25.
         {"short_closes_at_tick_past_half_tick_level", false, 1.125, CloseCause::RiskLimit, 1, 1.25,

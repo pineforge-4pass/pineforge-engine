@@ -769,19 +769,19 @@ void configuration_is_validated() {
 //
 //     Itemized differences, each a named TradingView quirk:
 //       * MG14 (day key): TV keys the day on chart_day_key, the composite
-//         mday*100+month of the chart timezone (pine_adapter.cpp:11461-11485).
+//         mday*100+month of the chart timezone (pine_adapter.cpp:11463-11487).
 //         The kernel keys on the calendar day ordinal of the spec timezone.
 //         Same boundary here, different key.
 //       * MG12 (cancel-pending): TV's forced close also latches
 //         intraday_cancel_pending and withdraws the working orders
-//         (pine_adapter.cpp:12556-12565). The kernel blocks openings and
+//         (pine_adapter.cpp:12558-12567). The kernel blocks openings and
 //         leaves every working order where it is.
 //       * MG12 (fill pricing and comment): TV submits its Flatten with
 //         NearestTick pricing and the legacy comment "Close Position (Max
 //         intraday Loss)"; the kernel books AsPresented at the evaluation
 //         point under its own engine-owned label.
 //       * MG12 (threshold epsilon): TV compares loss + 1e-9*max(1,|limit|)
-//         >= limit (pine_adapter.cpp:11607-11609); the kernel compares
+//         >= limit (pine_adapter.cpp:11609-11611); the kernel compares
 //         exactly. Both fire at -1200 against 1000.
 //       * MG12 (unbooked closing fill): TV excludes the closing fill's own
 //         realized P&L at its own tick; the kernel marks equity as it stands.

@@ -11,6 +11,7 @@
 #include "../engine_internal.hpp"
 #include "../engine_value_invalid.hpp"
 #include "../native_execution_consumer.hpp"
+#include "../session_grid_policy.hpp"
 #include <pineforge/compat/pine/trail_ticks.hpp>
 #include "../timezone.hpp"
 #include "pine_host_reads.hpp"
@@ -3390,6 +3391,7 @@ void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) n
 }
 void PineExecutionAdapter::set_staged_configuration(const StagedConfiguration& staged) {
     staged_ = staged;
+    cap.set_session_default(session_grid_policy::night_leg_first(staged_.syminfo.session));
     const auto& grid = staged_.quantity_grid;
     lot_grid_pinned_ = grid && *grid > 0.0 && decimal_grid_exponent(*grid).has_value();
     staged_scopes_.positive_grid = grid && *grid > 0.0;
@@ -27969,16 +27971,13 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
     pooc_open_script_bar_ = context.script_bar_open_ms;
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
-    day_ledger_.current_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
-    // #1382: where the run says the session's ranges are separate sessions (syminfo "session_legs" = "leg"),
-    // TradingView counts max_cons_loss_days per session leg (measured on a TradingView export of an owned
-    // diagnostic script, tests/fixtures/cons_loss_days_session_leg_tv/): intraday_realized sums one leg, keyed
-    // by cons_loss_leg_key. Otherwise the key keeps its default and the leg is the trading day.
+    const auto clock = cap_clock(context);
+    day_ledger_.current_day = compat::pine::IntradayCap::risk_day(clock).key;
+    // Only the loss streak settles at a leg boundary. Intraday loss still uses current_day.
     std::int64_t cons_loss_leg = std::numeric_limits<std::int64_t>::min();
-    if (risk_.cons_loss_legs) {
-        const auto leg_clock = cap_clock(context);
+    if (risk_cons_loss_legs()) {
         cons_loss_leg = compat::pine::IntradayCap::session_day_key(
-            leg_clock.timestamp, leg_clock.session, leg_clock.timezone, true);
+            clock.timestamp, clock.session, clock.timezone, true);
     }
     if (day_ledger_.intraday_loss_day != day_ledger_.current_day
         || day_ledger_.cons_loss_leg_key != cons_loss_leg) {
