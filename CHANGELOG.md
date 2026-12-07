@@ -65,6 +65,11 @@ version number follows semantic versioning over the surfaces the
   entries. The end-of-range position row is written only when the tape's range metadata
   (`rangeMode`, `openTradeNumbers`) says the tape has one. A tape's last trade row, the fallback
   when no range is recorded, still bounds the feed inclusively. (#1456)
+- A stop `strategy.entry` that reverses the held position now keeps the order of the script's
+  calls against the held position's `strategy.exit` legs that the same bar's script placed after
+  it. Where the entry and such a leg are reached at one point of a bar, the entry fills first, as
+  TradingView fills them. Previously the entry, which is submitted after the script has run, sat
+  behind those legs, so the leg closed the position first and the entry then opened from flat.
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books
