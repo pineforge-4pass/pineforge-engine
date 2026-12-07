@@ -7,6 +7,17 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- At an opening print that reaches a held position's own whole `strategy.exit` stop, while a
+  `strategy.entry` stop or limit order of the other side waits, the exit now fills first, whole, at
+  that print, and no margin call is taken on the position before it, as TradingView does. Before,
+  any waiting opposite entry held the exit back, and the open's own margin check called a slice of
+  the position first. A waiting opposite market entry keeps the earlier order: the call comes
+  first, and a declined turn still suspends the position's brackets.
+- A long `strategy.entry` stop order placed while short that fills from flat at a bar's opening
+  print (the short closed by its own stop at that print) is now checked for margin at its fill
+  when the symbol's point value is not 1, as a market entry placed while short is: it opens with
+  its placed size (the short's size plus its own) and the margin call takes the excess there, on
+  that bar. Before, no check ran at that fill and the long was held.
 - A full-margin market entry at a non-unit point value that opens from flat at the next bar's open
   is now checked at its fill when the run has slippage too: when the slipped fill and its commission
   leave the position short of margin, the margin call takes the shortfall on that bar, as without

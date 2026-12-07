@@ -28242,10 +28242,10 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         int opposite_entry_count = 0;
         const PlacementSnapshot* turn_entry = nullptr;
         native_order::RequestHandle turn_handle{};
-        // Read only by protective_exit, which the point order gates.
+        // Read only by protective_exit, which the point order gates. Market entries only.
         const bool opposite_entry_pending = point_order && any_live_row(live_handles_, placement_,
             [&](const PlacementSnapshot& row) {
-                return row.opening && (row.family == PineOrderFamily::Entry
+                return row.opening && (source_market_entry(row)
                                        || row.family == PineOrderFamily::Order)
                     && row.projection_created_bar < projection_bar_index(context)
                     && row.is_long != held_long_at_open && !row.close_first_entry;
@@ -28280,10 +28280,10 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
             }
             const bool market_close = pending.family == PineOrderFamily::Close
                 || pending.family == PineOrderFamily::CloseAll;
-            // An opposite opening waiting at this open may be declined there,
-            // which kills the position's brackets (dormant until a margin
+            // An opposite market opening waiting at this open may be declined
+            // there, which kills the position's brackets (dormant until a margin
             // call revives them: test_bracket_lifecycle_declined_reversal_l4c
-            // CASCADE); with one waiting no exit is taken to fill first.
+            // CASCADE). A waiting stop or limit entry does not hold exits back.
             const bool protective_exit = point_order && !opposite_entry_pending
                 && (pending.family == PineOrderFamily::ExitStop
                     || pending.family == PineOrderFamily::ExitLimit)
@@ -28472,12 +28472,12 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         // first, as before, which no tape decides yet.
         bool open_exit_fills_first = false;
         bool reversal_fills_first = false;
+        const bool exit_beside_entry = protective_whole_waits && opposite_entry_waits;
         if (!(close_margined_units > 0.0)) {
             reversal_fills_first = plain_reversal_waits && !close_call_queued
                 && last_margin_call_script_bar_ != context.script_bar_open_ms
                 && plain_reversal_admitted_at_open(reversal_handle, bar, context);
-            if (reversal_fills_first) whole_market_close_waits = true;
-            if (protective_whole_waits && !opposite_entry_waits) whole_market_close_waits = true;
+            if (reversal_fills_first || protective_whole_waits) whole_market_close_waits = true;
             if (PF_RARE(protective_partial_closing > internal::kQtyEpsilon
                         && !whole_market_close_waits)) {
                 const auto at_open = source_margin_money(opening_mark, context.sub_bar_open_ms);
@@ -28530,8 +28530,8 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         // suffix: a restored bracket at an earlier level wins naturally, while
         // an unprotected position can take a second slice at the adverse
         // extreme on the same bar.
-        // Quiet: only a live opening reversal entry can be declined.
-        const bool declined_reversal = !reversal_fills_first
+        // Quiet: only a live opening reversal entry can be declined; none beside a whole exit.
+        const bool declined_reversal = !reversal_fills_first && !exit_beside_entry
             && !skip_quiet(QuietHook::DeclinedReversalAtOpen,
                            !any_live_row(live_handles_, placement_, opening_reversal_entry))
             && declined_reversal_at_open(bar);
@@ -32651,9 +32651,8 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && source_stop_entry(*placement_snapshot);
             // A market entry that turns a short into this long at the bar's opening print is
             // checked on its fill money whatever else rests beside it (#1357), also when the
-            // short's own stop took the short at that print just before it: the entry was
-            // placed while short and fills from flat. A long placed from flat keeps the rules
-            // above.
+            // short's own stop took the short there first (placed while short, it fills from flat);
+            // so is a stop entry placed while short. A long placed from flat keeps the rules above.
             const bool turned_short = finite_positive(event.closed_units)
                 || (event.cycle_before == 0 && placement_snapshot->reverse_to
                     && placement_snapshot->projection_position_side
@@ -32661,7 +32660,8 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     && !placement_snapshot->projection_after_close
                     && !placement_snapshot->close_first_entry);
             const bool open_turn_shortfall = non_unit_long && turned_short
-                && std::holds_alternative<native_order::Market>(event.request().trigger)
+                && (std::holds_alternative<native_order::Market>(event.request().trigger)
+                    || (event.closed_units == 0.0 && source_stop_entry(*placement_snapshot)))
                 && chart_open_fill && staged_.account_fx_effective_from_ms.empty()
                 && last_margin_call_script_bar_ != context.script_bar_open_ms && fill_shortfall();
             // "Margin over equity after the fill (commission counted)": a
