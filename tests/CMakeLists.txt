@@ -7971,6 +7971,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_calendar_fallback COMMAND test_history_tick_adapter calendar_fallback)
     add_test(NAME test_history_tick_intraday_market_fill_point
         COMMAND test_history_tick_adapter intraday_market_fill_point)
+    # Issue #1451: same-timeframe input runs as served, one chart bar per input bar.
+    add_executable(test_history_tick_same_timeframe test_history_tick_same_timeframe.cpp)
+    target_link_libraries(test_history_tick_same_timeframe PRIVATE pineforge)
+    target_compile_options(test_history_tick_same_timeframe PRIVATE -ffp-contract=off)
+    add_test(NAME test_history_tick_daily_bars_as_served
+        COMMAND test_history_tick_same_timeframe daily_as_served)
+    add_test(NAME test_history_tick_intraday_bars_as_served
+        COMMAND test_history_tick_same_timeframe intraday_as_served)
+    add_test(NAME test_history_tick_same_day_bars_as_served
+        COMMAND test_history_tick_same_timeframe same_day_as_served)
 endif()
 
 # #1366: two same-side limit orders placed on one bar that both trade at the
