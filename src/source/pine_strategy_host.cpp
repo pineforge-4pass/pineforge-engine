@@ -2697,7 +2697,10 @@ void source::PineRuntimeSecurityCursor::feed(
         const std::function<void()>& begin_chart) {
     PineStrategyHost* const owner = request_owner_
         && request_owner_->request_cursor_is_current(*this) ? request_owner_ : nullptr;
-    if (owner && event.bar.timestamp < owner->security_first_chart_bar_ms_) return;
+    // A cursor with no host keeps the chart-start rules.
+    const bool chart_start = request_owner_ == nullptr
+        || request_owner_->chart_takes_pre_chart_rules();
+    if (owner && chart_start && event.bar.timestamp < owner->security_first_chart_bar_ms_) return;
     const auto range_warmup = [&] {
         return owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe;
     };
@@ -2719,6 +2722,10 @@ void source::PineRuntimeSecurityCursor::feed(
     };
     const auto deliver_one = [&](const Bar& bar, bool complete) {
         if (owner == nullptr) {
+            if (!chart_start) {
+                deliver(bar, complete);
+                return;
+            }
             internal::AmbientEmaSeedingScope warmup(nullptr,
                 PineStrategyHost::security_ema_na_warmup(series_selected_timeframe) || ta::ema_na_warmup_flag());
             deliver(bar, complete);
@@ -2763,7 +2770,8 @@ void source::PineRuntimeSecurityCursor::feed(
             PineRequestDeliveryScope delivery_scope(*owner, *this, facts, bar.timestamp);
             internal::AmbientEmaSeedingScope warmup(
                 NativeExecutionConsumer::bound(*owner).pump_ambient(),
-                PineStrategyHost::security_ema_na_warmup(series_selected_timeframe));
+                chart_start ? PineStrategyHost::security_ema_na_warmup(series_selected_timeframe)
+                    : range_warmup());
             deliver(bar, complete);
         } catch (...) {
             selected_request_available = previous_selected;
@@ -2926,7 +2934,9 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     init_security_eval_states_for_run(security_input_tf_);
     reset_request_delivery_state();
     prepare_native_security_feeds(
-        bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()), security_first_chart_bar_ms_);
+        bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()),
+        chart_takes_pre_chart_rules() ? std::optional<int64_t>(security_first_chart_bar_ms_)
+                                      : std::nullopt);
     // An N-day request's bars are TradingView's (make_multi_day_period_source),
     // its aggregator's period partition: the calendar aggregator split them
     // into single days. The partition is generated from the chart's and the
@@ -3045,7 +3055,8 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // A run with a chart day partition keeps its sites on this host's own
     // drive: the partition is in force while a site of the chart's own symbol
     // runs (dispatch_pine_request), and the kernel's step opens no such scope.
-    if (!chart_day_partition_.empty() || request_feed_precedes_chart()) return false;
+    if (!chart_day_partition_.empty()
+        || (chart_takes_pre_chart_rules() && request_feed_precedes_chart())) return false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) return false;
 #endif

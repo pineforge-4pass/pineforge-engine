@@ -208,7 +208,6 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
                 chart_period);
             // The earlier part of this UTC date can belong to the previous
             // session. It is history for finer requests on chart bar zero.
-            // Only the portion at or after the chart start can reach a request.
             if (aux_timestamp < first_request_timestamp || period_key > last_chart_key
                 || (aux_timestamp >= first_chart_timestamp && period_key < first_chart_key)) {
                 continue;
@@ -296,13 +295,16 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     }
     // Earlier inputs belong to each selected timeframe's history. Feed them
     // in time order before publishing even the first native chart value.
-    // This interval starts at the first chart input.
-    if (idx == 0 && security_first_chart_bar_ms_ < calling_bar->timestamp
+    // On a chart that takes the chart-start rules, this interval starts at the
+    // first chart input.
+    const bool chart_start = chart_takes_pre_chart_rules();
+    if (idx == 0 && (!chart_start || security_first_chart_bar_ms_ < calling_bar->timestamp)
         && std::any_of(pine_security_states_.begin(), pine_security_states_.end(),
             [](const auto& entry) { return entry.second.series_selected_timeframe; })) {
         const auto next = security_next_input_ms_;
-        auto it = std::lower_bound(aux_security_bars_.begin(), aux_security_bars_.end(),
-            security_first_chart_bar_ms_, [](const Bar& b, int64_t t) { return b.timestamp < t; });
+        auto it = !chart_start ? aux_security_bars_.begin()
+            : std::lower_bound(aux_security_bars_.begin(), aux_security_bars_.end(),
+                security_first_chart_bar_ms_, [](const Bar& b, int64_t t) { return b.timestamp < t; });
         for (; it != aux_security_bars_.end() && it->timestamp < calling_bar->timestamp; ++it) {
             security_next_input_ms_ = it + 1 == aux_security_bars_.end() ? 0 : (it + 1)->timestamp;
             for (auto& state : security_eval_states_)
@@ -375,7 +377,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         pine.last_published_label = calling_bar->timestamp;
         internal::AmbientEmaSeedingScope warmup_scope(
             NativeExecutionConsumer::bound(*this).pump_ambient(),
-            security_ema_na_warmup(pine.series_selected_timeframe));
+            security_ema_na_warmup(state));
         dispatch_pine_request(state, *calling_bar, true,
                               state.eval_complete_count - 1, true);
     }
@@ -434,7 +436,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             if (uses_native_chart[state_index]) continue;
             PineSecurityEvalState& pine = pine_security_state(state.sec_id);
             if (i < chart_begin) {
-                if (aux_bar.timestamp < security_first_chart_bar_ms_) continue;
+                if (chart_start && aux_bar.timestamp < security_first_chart_bar_ms_) continue;
                 // A marked request has already consumed these earlier inputs.
                 if (pine.series_selected_timeframe) continue;
                 const int seconds = state.tf.empty() ? 0 : internal::tf_to_clock_seconds(state.tf);
@@ -473,7 +475,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                             pine.last_published_label = tail.bar.timestamp;
                             internal::AmbientEmaSeedingScope tail_warmup_scope(
                                 NativeExecutionConsumer::bound(*this).pump_ambient(),
-                                security_ema_na_warmup(pine.series_selected_timeframe));
+                                security_ema_na_warmup(state));
                             const std::uint64_t prior_caller =
                                 pine.last_request_delivery.caller;
                             PineRequestCallerScope tail_scope(
@@ -550,7 +552,8 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         if (!pine.lower_tf_array_requested) continue;
         internal::AmbientEmaSeedingScope warmup_scope(
             NativeExecutionConsumer::bound(*this).pump_ambient(),
-            security_ema_na_warmup(pine.series_selected_timeframe));
+            chart_start ? security_ema_na_warmup(pine.series_selected_timeframe)
+                : security_range_start_na_warmup_);
         int aggregate_ratio = pine.lower_tf_emulation
             ? 1 : pine.lower_tf_input_aggregation_ratio;
         if (aggregate_ratio < 1) aggregate_ratio = 1;
