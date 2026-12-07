@@ -8,7 +8,8 @@
 // run's first chart bar and has no bar before its first one. What shows the
 // longer history is the request feed, by holding bars before the first chart
 // bar. It is the evidence the adapter already asks for before it leaves a
-// requested bar out at the start of a run.
+// requested bar out at the start of a run. That warm-up applies on 15-minute
+// and 5-minute charts; see the last paragraph of this comment.
 //
 // A request feed that starts after the first chart bar shows no such history.
 // The adapter then keeps every requested bar, and the EMA over them has to
@@ -27,6 +28,11 @@
 // seeded with the first close (alpha = 2 / (3 + 1) = 0.5):
 //   64, 80, 56, 68, 58, 85
 // The warm-up would read na, na, (64 + 96 + 32) / 3 = 64, 72, 60, 86.
+//
+// No TradingView side: a value no one measured. The chart is daily, and the
+// request chart-start rules, the requested ta.ema warm-up among them, were
+// measured on 15-minute and 5-minute charts only (chart_takes_pre_chart_rules).
+// A daily chart keeps the earlier feed-layout seed, and no dated capture covers it.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

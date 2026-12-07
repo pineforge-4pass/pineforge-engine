@@ -16,6 +16,11 @@
 // changes: the extra close in the untrimmed run participates in its seed.
 //
 // Without the cut, hour zero would enter the seed in the flag-on run too.
+//
+// The rows whose expectation was corrected for #1380 are instances of the
+// requested ta.ema warm-up measured on TradingView with owned scripts
+// (2026-12-07): na until the length-th requested close, then their mean (see
+// test_finer_request_ema_series_origin).
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

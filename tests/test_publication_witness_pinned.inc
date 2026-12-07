@@ -1197,6 +1197,44 @@
 // not traced row by row). Counts: Storm05 folds 80 -> 81; Storm05M folds 82 -> 81, trades
 // 18 -> 17; Storm19 folds 82 -> 83, trades 21 -> 22; Storm19M folds 83 -> 82, trades 22 -> 21;
 // the other four keep their folds and trades, and every row keeps its rows count.
+// digest-only: #1346, a default percent-of-equity limit entry for a long position is sized
+// when it is placed, is refused there when its margin does not fit, and keeps that size when
+// it fills; a short entry keeps the existing sizing. 34 runs move; folds, trades and rows
+// unchanged. No TradingView side: engine digest; no TradingView-cited row:
+//   ConfigFlags101: digest 0xf9842c856459fde8 -> 0x1118fb33af275b3c
+//   ConfigFlags101M: digest 0x25c5f7a826c9410d -> 0x36cc8911f18f43f2
+//   Config03: digest 0x4cf5eb748074732f -> 0x0f48090250e60846
+//   ConfigFlags103: digest 0x741f44a59ce98015 -> 0x830ca5c3d0e02b11
+//   Config03M: digest 0x8552641aba91d898 -> 0xad3344de3bc0848e
+//   ConfigFlags103M: digest 0x798fe7b60bfd4f9a -> 0x945aa9230e78ea5f
+//   Config04: digest 0x08e8bef5bc8c1aa1 -> 0x24c7d93e91e4f571
+//   ConfigFlags104: digest 0x1fac147996cd9c56 -> 0x2df9e608e4f7fa3f
+//   Config04M: digest 0xb875ece3a1b28276 -> 0x57e32c11f435a7b0
+//   ConfigFlags104M: digest 0x409d33f6725127fb -> 0x95e9b998643c1e01
+//   Config07: digest 0xa81130331003a2c4 -> 0x3b9e04d4dfdc426e
+//   ConfigFlags107: digest 0x5be2ba059bd60e3c -> 0xa6fa49538cf648d6
+//   Config07M: digest 0x9db9dd95cc9280fc -> 0x9457c1845c878223
+//   ConfigFlags107M: digest 0x9c1e3525f13c3606 -> 0xdd0912e3eab61fe6
+//   Config08: digest 0xa461adecd321ff8e -> 0xae0ed706ae62737a
+//   Config08M: digest 0x18010e067cf26ef1 -> 0x9828c7b3118b2fe7
+//   Config09: digest 0x4b675168dd38ccdc -> 0x6aba5044283e96f2
+//   ConfigFlags109: digest 0xe26d10fc877b1f59 -> 0x3c2c11e266d7569e
+//   Config09M: digest 0x525f531cc9018dfa -> 0x799f517faa2bdf25
+//   ConfigFlags109M: digest 0x162f57f314028b63 -> 0x100bcd9beb726507
+//   ConfigFlags110: digest 0x270e9f15a0eb3b4e -> 0x4da8a6a616b01671
+//   ConfigFlags110M: digest 0xc6f37d46375d2a81 -> 0xa3f8c335d31f89e1
+//   Config12: digest 0xf6ebb06e5db2d610 -> 0x36e057104dd12161
+//   Config12M: digest 0x6ec919af18934558 -> 0x2d7f24d581f46b67
+//   Config13: digest 0x8870069ce2f44ba6 -> 0x454e64fefba29103
+//   ConfigFlags113: digest 0x936ec8eddf71cd12 -> 0x7a6ba0219da79a64
+//   Config13M: digest 0xa124d52e10127145 -> 0xdcb7e36476ca6375
+//   ConfigFlags113M: digest 0x4643064c22c06bea -> 0x095a5ae7eb6dc041
+//   Config14: digest 0x3cbdd65a867cbed7 -> 0x1592ae66f2ac153e
+//   ConfigFlags114: digest 0x42d16e1fc705af73 -> 0xc20e2dedfea4cbae
+//   Config14M: digest 0x9fef85c9a5fe3b94 -> 0x1e99da935b0de775
+//   ConfigFlags114M: digest 0xc4e1181ca06eaea1 -> 0xe852c70bc4b1be0a
+//   ConfigFlags116: digest 0x6f8392b9a8229815 -> 0x442e2fbe7e8381a3
+//   ConfigFlags116M: digest 0x456b69cbf6093bd6 -> 0x6e22bb3dcbfd2181
 constexpr Pinned kPinned[] = {
     {"Config01", 0x91d0cf9c873a8ca2ull, 144, 44, 144},
     {"ConfigFlags101", 0x1118fb33af275b3cull, 145, 45, 144},

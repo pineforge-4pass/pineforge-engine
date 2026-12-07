@@ -47,6 +47,9 @@
 // is exactly its fifteen minutes: open 10 * n + 14, high 10 * n + 14, low
 // 10 * n, close 10 * n, volume 15. The request feed starts with the first
 // chart bar, so the requested ta.ema warms up from its first three closes.
+// That warm-up is an instance of the requested ta.ema warm-up measured on
+// TradingView with owned scripts (2026-12-07): na until the length-th
+// requested close, then their mean (see test_finer_request_ema_series_origin).
 //
 // Expected on chart bar n = 1 .. 8, in both runs:
 //   counter          n:   1, 2, 3, 4, 5, 6, 7, 8

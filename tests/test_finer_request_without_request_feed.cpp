@@ -28,6 +28,11 @@
 // Expected, on requested bars 1 .. 12: bar n opens 5 * (n - 1) minutes after
 // the input's first bar and closes at 10 * n, and ta.ema(close, 3) is the
 // mean of 10, 20 and 30 on bar 3. With alpha = 0.5 it then rises by 10 each bar.
+//
+// The row whose expectation was corrected for #1380 is an instance of the
+// requested ta.ema warm-up measured on TradingView with owned scripts
+// (2026-12-07): na until the length-th requested close, then their mean (see
+// test_finer_request_ema_series_origin).
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

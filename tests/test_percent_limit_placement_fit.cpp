@@ -474,26 +474,26 @@ int main() {
     // closed base is not added to it, and its closing leg is its own trade.
     // These rows apply that rule at full margin, where every size fits.
     //
-    // P1, rule P (measured on TradingView with owned scripts, 2026-12-07, at
-    // margin 0; applied here at full margin), an add without commission. At
-    // the call the equity is 10000, so A is
+    // P1, a rule instance, not a measured row: rule P (measured on TradingView
+    // with owned scripts, 2026-12-07, at margin 0) applied here at full margin,
+    // to an add without commission. At the call the equity is 10000, so A is
     // floor(5000 / 9.50) = 526. A size taken at the fill would be
     // floor(4900 / 9.50) = 515 (equity 9800 at 9.50), one taken at the bar-2
     // close floor(5200 / 9.50) = 547 (equity 10400).
     run(check_stacked("P1", {true, 400.0, 0.0}, 50.0,
                       {{true, 1, 10.00, 5, 9.60, 400.0}, {true, 3, 9.50, 5, 9.60, 526.0}}));
-    // P2, rule P (measured on TradingView with owned scripts, 2026-12-07, at
-    // margin 0; applied here at full margin), a reversal without commission.
-    // A is floor(5000 / 9.50) = 526, the
+    // P2, a rule instance, not a measured row: rule P (measured on TradingView
+    // with owned scripts, 2026-12-07, at margin 0) applied here at full margin,
+    // to a reversal without commission. A is floor(5000 / 9.50) = 526, the
     // new long's own size; the short base closes at the limit 9.50 on bar 3,
     // with its 400. A size taken at the fill would be floor(5100 / 9.50) = 536
     // (equity 10200), one taken at the bar-2 close floor(4800 / 9.50) = 505
     // (equity 9600); with the closed base added, 926.
     run(check_stacked("P2", {false, 400.0, 0.0}, 50.0,
                       {{false, 1, 10.00, 3, 9.50, 400.0}, {true, 3, 9.50, 5, 9.60, 526.0}}));
-    // P3, rule P (measured on TradingView with owned scripts, 2026-12-07, at
-    // margin 0; applied here at full margin), an add under a cash commission
-    // of 25 per order. The base's fee
+    // P3, a rule instance, not a measured row: rule P (measured on TradingView
+    // with owned scripts, 2026-12-07, at margin 0) applied here at full margin,
+    // to an add under a cash commission of 25 per order. The base's fee
     // leaves 9975 at the call, so A is floor((4987.5 - 25) / 9.50) = 522.
     // Without the commission it would be floor(4987.5 / 9.50) = 525; with the
     // commission taken twice, floor(4937.5 / 9.50) = 519; sized at the fill,
@@ -501,16 +501,17 @@ int main() {
     // 50 % x (9975 - 2 x 25) is the same 4962.5: P5 tells that form apart.
     run(check_stacked("P3", {true, 400.0, 25.0}, 50.0,
                       {{true, 1, 10.00, 5, 9.60, 400.0}, {true, 3, 9.50, 5, 9.60, 522.0}}));
-    // P4, rule P (measured on TradingView with owned scripts, 2026-12-07, at
-    // margin 0; applied here at full margin), a reversal under a cash
-    // commission of 25 per order. A is
+    // P4, a rule instance, not a measured row: rule P (measured on TradingView
+    // with owned scripts, 2026-12-07, at margin 0) applied here at full margin,
+    // to a reversal under a cash commission of 25 per order. A is
     // floor((4987.5 - 25) / 9.50) = 522, the new long's own size; the short
     // base closes at 9.50 on bar 3 with its 400. Sized at the fill it would be
     // floor((5087.5 - 25) / 9.50) = 532 (equity 10175).
     run(check_stacked("P4", {false, 400.0, 25.0}, 50.0,
                       {{false, 1, 10.00, 3, 9.50, 400.0}, {true, 3, 9.50, 5, 9.60, 522.0}}));
-    // P5, the P3 add at 25 %, measured on TradingView with owned scripts at
-    // 25 % (2026-12-07). A is floor((2493.75 - 25) / 9.50) = 259. The form
+    // P5, a rule instance, not a measured row: rule P (measured on TradingView
+    // with owned scripts at 25 %, 2026-12-07) applied here at full margin, to
+    // the P3 add at 25 %. A is floor((2493.75 - 25) / 9.50) = 259. The form
     // 25 % x (9975 - 2 x 25) would give floor(2481.25 / 9.50) = 261, the
     // commission taken twice floor(2443.75 / 9.50) = 257, a size taken at the
     // fill floor((2443.75 - 25) / 9.50) = 254 (equity 9775).

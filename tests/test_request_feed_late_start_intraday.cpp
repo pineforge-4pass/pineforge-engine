@@ -58,6 +58,11 @@
 //       timeframe and does not feed a coarser request. On a 5-second feed a
 //       coarser request takes the chart bar into its bucket (the 60, 240 and
 //       D rows below); this row pins that other feed timeframes keep this result.
+//
+// The rows whose expectation was corrected for #1380 are instances of the
+// requested ta.ema warm-up measured on TradingView with owned scripts
+// (2026-12-07): na until the length-th requested close, then their mean (see
+// test_finer_request_ema_series_origin).
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

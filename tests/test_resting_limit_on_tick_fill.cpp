@@ -194,56 +194,82 @@ int main() {
     const Row rows[] = {
         // Buy 100.04 rests at 100.00. The close and next open are both 100.035 (print 100.05).
         // H equals the raw limit; H -> L crosses the working tick and books 100, not L=99.90.
+        // No TradingView side: an engine-only row on both paths. Its deciding quotes (100.035,
+        // and H on the raw limit 100.04) are off the 0.05 grid, and off-grid quotes have no
+        // TradingView side.
         {"i1302_buy_sample_cross", Kind::Entry, true, 100.04,
          {bar(0, 101, 102, 100.03, 100.035), bar(1, 100.035, 100.04, 99.90, 100.01)}, 1, 100},
         // Sell 99.96 rests at 100.00. Close = open = 99.965 (print 99.95); L equals the raw
         // limit. L -> H crosses the working tick, so the sale brings 100, not H=100.10.
+        // No TradingView side: an engine-only row on both paths. Its deciding quotes (99.965,
+        // and L on the raw limit 99.96) are off the 0.05 grid, and off-grid quotes have no
+        // TradingView side.
         {"i1302_sell_sample_cross", Kind::Entry, false, 99.96,
          {bar(0, 99, 99.97, 98, 99.965), bar(1, 99.965, 100.10, 99.96, 99.99)}, 1, 100},
         // Each chart bar has two minutes. The first buy fills at 101 on the way to 100.03.
         // Its refill at 100.04 rests at 100.00. Neither minute reaches it (100.03 prints
         // 100.05); it can first fill at the following chart open, 100.00, on bar 2.
+        // No TradingView side: an engine-only row. The deciding minute low 100.03 is off the
+        // 0.05 grid, and no capture exists on this lower (bar magnifier) path.
         {"i1360_buy_refill_waits", Kind::Refill, true, 100.04,
          {bar(0, 103, 104, 102, 103), bar(1, 103, 104, 102, 103),
           bar(2, 102, 102.2, 100.03, 101), bar(3, 101, 102, 100.5, 101),
           bar(4, 100, 101, 99, 100), bar(5, 100, 101, 99, 100)}, 2, 100},
         // The first sale fills at 99 on the way to 99.97. The refill at 99.96 needs 100.00;
         // 99.97 prints 99.95, and the second minute stays below it. Bar 2 opens at 100.00.
+        // No TradingView side: an engine-only row. The deciding minute high 99.97 is off the
+        // 0.05 grid, and no capture exists on this lower (bar magnifier) path.
         {"i1360_sell_refill_waits", Kind::Refill, false, 99.96,
          {bar(0, 97, 98, 96, 97), bar(1, 97, 98, 96, 97),
           bar(2, 98, 99.97, 97.8, 99), bar(3, 99, 99.5, 98, 99),
           bar(4, 100, 101, 99, 100), bar(5, 100, 101, 99, 100)}, 2, 100},
         // An on-grid buy strategy.order limit crossed by a later sample keeps that sample's price.
+        // No TradingView side: a boundary control on synthesized samples; it keeps the existing
+        // sample-quote booking of a strategy.order limit, which this change leaves alone.
         {"boundary_order_keeps_sample_quote", Kind::Order, true, 80,
          {bar(0, 100, 101, 99, 100), bar(1, 100, 103, 70, 97)}, 1, 70,
          0.05, true},
         // An on-grid sell exit limit crossed by a later sample keeps that sample's price.
+        // No TradingView side: a boundary control on synthesized samples; it keeps the existing
+        // sample-quote booking of a strategy.exit limit, which this change leaves alone.
         {"boundary_exit_keeps_sample_quote", Kind::Exit, false, 120,
          {bar(0, 100, 101, 99, 100), bar(1, 100, 102, 98, 101),
           bar(2, 101, 130, 99, 104)}, 2, 130, 0.05, true},
         // An entry limit on the same sampled shape still books its own level.
+        // No TradingView side: a boundary control on synthesized samples. The limit is on the
+        // grid, so this change leaves the entry's existing level booking as is.
         {"boundary_entry_keeps_level", Kind::Entry, true, 80,
          {bar(0, 100, 101, 99, 100), bar(1, 100, 103, 70, 97)}, 1, 80,
          0.05, true},
         // The rise from 98 to 110.01 crosses 103 before the buy stop opens at 105.
         // The sell exit is already executable when armed. H and C are separate samples;
         // both print 110.00, so there is no later cross of 103 to book.
+        // No TradingView side: a negative control on synthesized samples. A strategy.exit limit
+        // keeps its existing booking under this change; the row guards that 103 is not booked.
         {"i1265_negative_exit_armed_through", Kind::PrearmedExit, false, 103,
          {bar(0, 100, 101, 99, 100), bar(1, 100, 110.01, 98, 110), bar(2, 110, 111, 109, 110)},
          1, 110},
         // At the signal 99.97 (prints 99.95), only the buy at 100.10 is executable.
         // The earlier sell at 99.96 needs 100.00. No pair is ranked at that signal.
         // The next open first reaches both at 100: the original queue sells, then buys.
+        // No TradingView side: an engine-only row. Its signal 99.97 is off the 0.05 grid, and
+        // off-grid quotes have no TradingView side.
         {"same_point_sell_waits_for_its_tick", Kind::Pair, false, 99.96,
          {bar(0, 99.8, 100, 99.7, 99.97), bar(1, 100, 101, 99, 100)}, 1, 100},
         // The native buy threshold admits the existing binary64 product for a grid limit:
         // on H=102 -> L=99, 99.99 books exactly 9999 * 0.01, including its last bit.
+        // No TradingView side: an engine-only negative. The limit is on the grid; the row pins
+        // the binary64 bits it books, which no TradingView export shows.
         {"i1302_negative_on_grid_bits", Kind::Entry, true, 99.99,
          {bar(0, 101, 102, 100, 101), bar(1, 101, 102, 99, 100)}, 1, 9999 * 0.01, 0.01},
         // The first quote after placement is 99.50, better than the working buy at 100.00.
+        // No TradingView side: a control. The open is below both the raw limit and the working
+        // tick, so the existing open-price booking of a gap holds; this change must not move it.
         {"i1302_negative_gap_open", Kind::Entry, true, 100.03,
          {bar(0, 101, 102, 100.5, 101), bar(1, 99.5, 101, 99, 100)}, 1, 99.5},
         // Both lows exceed 100.03. The resting order still reports its operand, 100.03.
+        // No TradingView side: an engine-only negative. The pending order view is an engine
+        // surface; the row checks that it reports the script's operand, not the working tick.
         {"i1302_negative_pending_operand", Kind::Mirror, true, 100.03,
          {bar(0, 101, 102, 100.5, 101), bar(1, 101, 102, 100.5, 101)}, -1, none},
     };

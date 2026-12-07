@@ -236,12 +236,23 @@ int main() {
     // 32 finish the seed; the remaining sixteen move it toward 32.
     const double seed = (18 * prior_close + 8 * chart_close) / 26;
     const double at_close = chart_close - (chart_close - seed) * std::pow(25.0 / 27, 16);
+    // The EMA rows count requested closes as the requested ta.ema warm-up does: na
+    // until the length-th requested close, then their mean (see
+    // test_finer_request_ema_series_origin).
+    // No TradingView side: values no one measured. The chart is daily, and the request
+    // chart-start rules, that warm-up among them, were measured on 15-minute and
+    // 5-minute charts only (chart_takes_pre_chart_rules). No dated capture covers these
+    // EMA and entry rows, or the first requested hour of a 60-minute request on a
+    // daily chart.
     test_hourly_date_start("evening session", evening, origin - hour, origin,
                            at_close, evening + day);
     test_hourly_date_start("midnight session", origin, origin - hour, origin,
                            na<double>(), -1);
     test_hourly_date_start("no earlier hours", evening, evening, evening,
                            na<double>(), -1);
+    // No TradingView side: values no one measured. These rows run on a daily chart too
+    // (the finer requests, the second-bar entry, the daily and weekly cut and the
+    // evening intrabar array), and no dated capture covers them.
     test_finer_request("60");
     test_finer_request("15");
     test_second_bar_entry(Feed::auxiliary, "daily with auxiliary bars");

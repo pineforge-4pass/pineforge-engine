@@ -118,26 +118,39 @@ bool check(const Row& row, const char* variant = "") {
 
 int main() {
     const Row rows[] = {
-        // #1346, measured on TradingView: resting limit entries at 25% of equity under a
-        // 0.1% commission, 49 fills (26 adds, 23 reversals). Every quantity equals
-        // floor(pct x call-bar equity / (limit x 1.001)) to the quantity step; the form
-        // without the commission term matches none of them.
+        // #1346: a resting limit entry at 25% of equity under a 0.1% commission, filled as a
+        // same-side add. The expected quantity is floor(pct x call-bar equity / (limit x 1.001))
+        // to the quantity step; the form without the commission term gives another quantity.
+        // No TradingView side: no dated capture with owned scripts exists for this
+        // commission form, so the value is the #1346 rule, not a measured one.
         {"percent add", true, 25, CommissionType::PERCENT, 0.1, capital, 100.1},
-        // #1346, measured on TradingView: resting limit entries at 3.5% of equity under a
-        // 0.1% commission, 349 fills (181 adds, 168 reversals). Every quantity equals the
-        // same commission form; the form without the commission term matches none.
+        // #1346: a resting limit entry at 3.5% of equity under a 0.1% commission, filled as a
+        // reversal. The expected quantity is the same commission form; the form without the
+        // commission term gives another quantity.
+        // No TradingView side: no dated capture with owned scripts exists for this
+        // commission form, so the value is the #1346 rule, not a measured one.
         {"percent reversal", false, 3.5, CommissionType::PERCENT, 0.1, capital, 100.1},
-        // #1346, measured on TradingView: resting limit entries at 25% of equity under a
-        // 2.5% commission, 278 fills (146 adds, 132 reversals). Every quantity equals
-        // floor(pct x call-bar equity / (limit x 1.025)); the form without it matches none.
+        // #1346: a resting limit entry at 25% of equity under a 2.5% commission, filled as a
+        // same-side add. The expected quantity is floor(pct x call-bar equity / (limit x 1.025));
+        // the form without the commission term gives another quantity.
+        // No TradingView side: no dated capture with owned scripts exists for this
+        // commission form, so the value is the #1346 rule, not a measured one.
         {"higher percent add", true, 25, CommissionType::PERCENT, 2.5, capital, 102.5},
-        // #1346, measured on TradingView: cash per contract 1 at 100% of equity, 112 limit
-        // fills. Every quantity equals floor(pct x call-bar equity / (limit + 1)); the base
-        // already sized this case so, and the ticket already paid 100.
+        // #1346: cash per contract 1 at 100% of equity, filled as a same-side add. The
+        // expected quantity is floor(pct x call-bar equity / (limit + 1)); the base already
+        // sized this case so, and the ticket already paid 100.
+        // No TradingView side: no dated capture with owned scripts exists for this
+        // commission form, so the value is the #1346 rule, not a measured one.
         {"cash per contract", true, 100, CommissionType::CASH_PER_CONTRACT, 1, capital - 100, 101},
-        // #1346: no commission is the measured percent form at a zero rate,
-        // pct x call-bar equity / limit; the base already sized this case so.
+        // #1346, no commission. No TradingView side: a derived row; the expected value,
+        // pct x call-bar equity / limit, follows from the percent form above at a zero
+        // rate and from rule P without a commission (measured on TradingView with owned
+        // scripts, 2026-12-07, at margin 0, adds and reversals alike: the P rows of
+        // test_percent_limit_placement_fit.cpp). The base already sized this case so.
         {"no commission", true, 25, CommissionType::PERCENT, 0, capital, 100},
+        // No TradingView side: a host-only fee switch; TradingView fixes the
+        // commission for the run, so a fee changed while the order rests has no
+        // TradingView counterpart.
         // The base pays 1% on 100 units at 110: 100,110 - 110 leaves 100,000.
         // The fee rises to 2.5% while the order rests. Default sizing reserves
         // the run's 1%: 25% of 100,000 is 25,000, and 25,000 / 101 floors to
@@ -149,6 +162,8 @@ int main() {
     for (const auto& row : rows) {
         ok &= check(row);
         if (row.kind == CommissionType::PERCENT && row.fee > 0 && row.change_bar < 0) {
+            // No TradingView side: a host-only fee switch from a free cash ticket to
+            // a percent fee at bar 1; TradingView fixes the commission for the run.
             // expectation corrected: 249 -> 250, 34 -> 35 and 243 -> 250,
             // because these setups switch from a free cash ticket to percent
             // before the call, but the run has no percent fee to reserve.

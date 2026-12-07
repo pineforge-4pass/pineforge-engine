@@ -3246,7 +3246,7 @@
 // long position is now sized when it is placed, is refused there when its margin does not fit, and keeps that size when
 // it fills; a short entry keeps the existing sizing. The 4 scenarios that draw such a long entry move, and in each the
 // first change follows one, at its size (Random06, Random20) or at its call (Random35, Random38). Every other row
-// keeps its values:
+// keeps its values. No TradingView side: engine digest and count on this tree (#1346):
 //   Random06/0/1: boundary 0x73a975a4262656beull -> 0xce7e2d22983910eeull; rows 0xc3cf048e5535c0c6ull -> 0xf2cc28c30d5f42d3ull; trades 0xbc46145106f7e14eull -> 0x21c4e43b921f408cull; final 0x7234d071d9cbe177ull -> 0x6a533fdd1ca60a73ull
 //   Random06/0/0: boundary 0x73a975a4262656beull -> 0xce7e2d22983910eeull; trades 0xbc46145106f7e14eull -> 0x21c4e43b921f408cull; final 0x7234d071d9cbe177ull -> 0x6a533fdd1ca60a73ull
 //   Random06/1/1: boundary 0xddf70039557aedf2ull -> 0x29f53eac7ed4fe56ull; rows 0x59e06506446f8ad6ull -> 0xc3c9993165d43638ull; trades 0x9b39b4ca32605ce2ull -> 0x946e78fe5c74ff1dull; final 0xcdf3a1f59cce8750ull -> 0xf8cdd2c89e367935ull

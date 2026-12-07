@@ -192,20 +192,30 @@ void registered_rows() {
     const History& twice = chart.requests[2];
     // expectation corrected: start-8h -> start; 8,12,22,31,39.5 -> 32,36,42,
     // because selected requests cannot consume the two pre-chart closes (#1380).
+    // No TradingView side: values no one measured. No dated capture covers where the
+    // series of a request whose timeframe is chosen per bar starts, or the EMA it then
+    // seeds from its first value.
     if (ready(r1, chart, start)) first_open(r1, marked, start);
     if (ready(r2, chart, start)) values(r2, marked, start, {32, 36, 42});
+    // No TradingView side: values no one measured. The chart is 60-minute, outside the
+    // 15-minute and 5-minute charts the request chart-start rules were measured on, and
+    // no dated capture covers this fixed request's history.
     if (ready(r3, chart, start)) {
         first_open(r3, fixed, start);
         values(r3, fixed, start, {na<double>(), na<double>(), 40});
     }
     if (ready(r6, chart, start)) {
         // expectation corrected: start-8h -> start, because marking twice still uses the chart start (#1380).
+        // No TradingView side: an engine control. Marking a request twice is an engine
+        // registration call; the row checks that it reads as the request marked once.
         first_open(r6, twice, start);
         if (count_for(r6, twice.bars.size(), marked.bars.size())) {
             for (std::size_t i = 0; i < marked.bars.size(); ++i)
                 value_at(r6, twice.bars[i], marked.bars[i].open, marked.bars[i].value);
         }
     }
+    // No TradingView side: values no one measured. No dated capture covers the first
+    // intrabar array of a request on a 60-minute chart.
     if (ready(r7, chart, start) && count_for(r7, chart.first_array.size(), 4)) {
         expect(r7, "first requested intrabar", chart.first_intrabar, start);
         for (std::size_t i = 0; i < chart.first_array.size(); ++i)
@@ -217,6 +227,9 @@ void runtime_rows() {
     RuntimeRequests chart;
     const auto bars = feed(first, hour);
     chart.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    // No TradingView side: values no one measured. No dated capture covers the history
+    // of a request whose timeframe is chosen at run time, marked or by default, on a
+    // 60-minute chart.
     if (ready(r4, chart, first)) {
         first_open(r4, chart.marked_history, first);
         values(r4, chart.marked_history, first, {8, 12, 22, 31, 39.5});
@@ -231,6 +244,8 @@ void unknown_number() {
     UnknownRequest chart;
     const auto bars = feed(start, hour);
     chart.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    // No TradingView side: an engine error path. An unknown request number is an engine
+    // registration failure; the rows check the run stops with that error.
     expect(r6, "first chart open after error", chart.first_chart, -1);
     expect(r6, "error code", static_cast<int>(run_failure_value_of(chart).code),
            static_cast<int>(RunFailureCode::request_unsupported));

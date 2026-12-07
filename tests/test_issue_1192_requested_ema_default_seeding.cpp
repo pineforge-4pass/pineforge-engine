@@ -38,6 +38,12 @@
 //          on (security_chart_only_range = 1) runs.
 //   Row 3: security_chart_only_range = 0 gives the same hourly EMA as row 1
 //          and the same entry on bar 18 at 108.
+//
+// The Row D and Row N flag rows whose expectation was corrected for #1380
+// read ta::ema_na_warmup_flag(): no TradingView side, an internal flag. It
+// turns on the requested ta.ema warm-up measured on TradingView with owned
+// scripts (2026-12-07): na until the length-th requested close, then their
+// mean (see test_finer_request_ema_series_origin).
 
 #include <pineforge/engine.hpp>
 #include <pineforge/na.hpp>

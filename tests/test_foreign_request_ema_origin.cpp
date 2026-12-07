@@ -48,6 +48,9 @@ bool check(bool origin) {
     }
     // The foreign request has three closes: (6+12+30)/3 = 16, with or without an origin.
     // expectation corrected: 6,9,19.5 -> na,na,16, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    // This is an instance of the requested ta.ema warm-up measured on TradingView with
+    // owned scripts (2026-12-07): na until the length-th requested close, then their mean
+    // (see test_finer_request_ema_series_origin).
     const double expected[] = {na<double>(), na<double>(), 16.0};
     for (int i = 0; i < 3; ++i) {
         const double got = host.values[i];

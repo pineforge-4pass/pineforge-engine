@@ -8,6 +8,11 @@
 // the simple average of the first length values, then the recursion. The
 // first-value seed answers a number on bars where TradingView answers na.
 //
+// The rows whose expectation was corrected for #1380 are instances of the
+// requested ta.ema warm-up measured on TradingView with owned scripts
+// (2026-12-07): na until the length-th requested close, then their mean (see
+// test_finer_request_ema_series_origin).
+//
 // The run states that it is such a window with the syminfo metadata key
 // "security_chart_only_range" (a value above 0). That declaration affects
 // neither the seed nor the number of closes needed for a fixed request.
