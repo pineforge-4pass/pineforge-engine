@@ -7,6 +7,11 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- With `process_orders_on_close` and pyramiding 0, an opposite `strategy.entry` with an explicit
+  fixed `qty`, called after a same-bar `strategy.close` of one lot while a lot opened by
+  `strategy.order` is still open, now reverses as it does with the default quantity: it closes the
+  lots that close leaves and opens its own quantity on the other side, as TradingView does. Before,
+  it transacted only its own quantity and could leave the position flat. (#1155)
 - Resting limit entries crossed between bar samples fill at their tick: buys round down and sells up.
 - With `calc_on_every_history_tick` and no bar magnifier, a daily, weekly or monthly chart walked
   on its own bars now runs a bar outside the declared session at its open, high, low and close.

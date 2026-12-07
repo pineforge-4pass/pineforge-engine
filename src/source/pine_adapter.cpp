@@ -21234,6 +21234,15 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
             [&](const PendingRelativeExit& rel_exit) {
                 return rel_exit.from_entry == source.source_id;
             });
+    // #1155: under process_orders_on_close with pyramiding 0, an explicit
+    // fixed-quantity turn placed after a named close of an open lot reverses
+    // the lots that close leaves, a strategy.order lot included, as the
+    // default quantity does: TradingView closes those lots and opens the
+    // turn's own units.
+    const bool explicit_fixed_turn_after_close = config_.process_orders_on_close
+        && config_.pyramiding == 0 && source.close_first_entry
+        && std::isfinite(source.requested_qty)
+        && (source.qty_type < 0 || source.qty_type == static_cast<int>(QtyType::FIXED));
     const bool read_reversal_shape = non_stop_entry
         && !config_.close_entries_rule_any
         && !(bar_magnifier_ && config_.calc_on_order_fills)
@@ -21247,7 +21256,8 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
         && (source.close_first_entry || source.history_whole_lot_close
             || (source.command_sequence != 0
                 && source.command_sequence == whole_lot_qty_close_entry_seq_))
-        && !(source_close_precedes && open_lots_include_raw_order());
+        && !(source_close_precedes && !explicit_fixed_turn_after_close
+             && open_lots_include_raw_order());
     if ((source_close_precedes && !read_reversal_shape) || replacement_transaction)
         return native_order::OpeningShape::Transact;
     return closes_only
