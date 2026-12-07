@@ -31,6 +31,9 @@ version number follows semantic versioning over the surfaces the
   to fill it. The position the order would close stays open and is marked at the range end as
   before, and the position it would open does not exist. Streams and the live runner's tail are
   unchanged.
+- After a run ends, the position a script reads is the real book, not a view kept from the last
+  bar. A close that fills at its call under `process_orders_on_close` still keeps the script's
+  view of the position from before the close for the rest of that bar while the run is going.
 - With `calc_on_every_history_tick` and no bar magnifier, a daily, weekly or monthly chart walked
   on its own bars now runs a bar outside the declared session at its open, high, low and close.
   Previously that bar refused the run with "history tick chart interval unavailable". (#1426)
