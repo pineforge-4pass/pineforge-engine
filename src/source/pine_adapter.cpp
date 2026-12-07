@@ -31731,6 +31731,40 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     && (long_position ? event.resolved_price >= rearm->exit_levels.limit
                                       : event.resolved_price <= rearm->exit_levels.limit)
                     && event.resolved_price != rearm->exit_levels.limit;
+                // #1446: the re-issue keeps the bracket's legs in the queue
+                // order they had before it. It replaces the take-profit and
+                // stop legs with newer requests, while a leg whose definition
+                // is unchanged (a trail with the same activation) stays where
+                // it was, and the kernel breaks a tie at one cursor oldest
+                // request first. At an opening gap that passes both the
+                // take-profit and the zero-offset trail's activation the trail
+                // then filled first, at the open less the slippage, where
+                // TradingView fills the take-profit at the open. Record each
+                // leg's place before the re-issue; it is restored below.
+                auto& reissue_host = require_host();
+                const auto reissue_rank = [](const native_order::RequestDefinition& def) {
+                    return def.priority ? def.priority : def.handle.incarnation;
+                };
+                const auto reissued_leg = [&](const native_order::RequestDefinition& def)
+                        -> const PlacementSnapshot* {
+                    const auto found = placement_.find(def.handle.incarnation);
+                    if (found == placement_.end()) return nullptr;
+                    const auto& row = found->second;
+                    const bool bracket_leg = (row.family == PineOrderFamily::ExitLimit
+                                              || row.family == PineOrderFamily::ExitStop
+                                              || row.family == PineOrderFamily::ExitTrail)
+                        && row.source_id == rearm->source_id
+                        && row.from_entry == rearm->from_entry
+                        && row.per_entry_origin == 0 && matches_opening(row);
+                    return bracket_leg ? &row : nullptr;
+                };
+                std::vector<std::pair<std::uint64_t, std::uint64_t>> placed_before;
+                for (const auto& at : reissue_host.native_working_requests()) {
+                    if (reissued_leg(*at.definition)) {
+                        placed_before.emplace_back(at.definition->handle.incarnation,
+                                                   reissue_rank(*at.definition));
+                    }
+                }
                 ExitCommentCall call(trade_scratch_run_, placement_comments(trade_scratch_run_, *rearm));
                 exit_with_reservation_sequence(
                     rearm->source_id, rearm->from_entry,
@@ -31746,6 +31780,69 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     0, /*prearm_rearm=*/!source_market_entry(*placement_snapshot)
                         || rearm->projection_position_side == static_cast<std::int32_t>(
                             long_position ? PositionSide::LONG : PositionSide::SHORT));
+                // A leg's place is the one it held before the re-issue or, for
+                // a successor the re-issue made, its predecessor's; a leg the
+                // re-issue added comes last. Walking the legs in that order,
+                // from the first one that stands ahead of a leg placed before
+                // it, each is re-priced in place (ReplaceOptions::keep_handle),
+                // which keeps its handle and ranks it newest. Only a leg born
+                // after this fill moves: one this fill's callback submitted or
+                // replaced, or the anchored child this fill armed, restated as
+                // the close a fill callback submits (its AfterArmPrint is that
+                // callback-born rule). So no leg's first eligible print
+                // changes, and a leg placed before the fill keeps its place.
+                struct ReissuedLeg {
+                    std::uint64_t place = 0;
+                    std::uint64_t rank = 0;
+                    native_order::DefinitionRef definition;
+                };
+                const auto place_before = [&](std::uint64_t incarnation)
+                        -> std::optional<std::uint64_t> {
+                    for (const auto& [placed, rank] : placed_before)
+                        if (placed == incarnation) return rank;
+                    return std::nullopt;
+                };
+                std::vector<ReissuedLeg> booked;
+                for (const auto& at : reissue_host.native_working_requests()) {
+                    const auto* row = reissued_leg(*at.definition);
+                    if (!row) continue;
+                    auto place = place_before(at.definition->handle.incarnation);
+                    if (!place && row->projection_predecessor != 0)
+                        place = place_before(row->projection_predecessor);
+                    booked.push_back({place.value_or(std::numeric_limits<std::uint64_t>::max()),
+                                      reissue_rank(*at.definition), at.definition});
+                }
+                std::stable_sort(booked.begin(), booked.end(),
+                                 [](const ReissuedLeg& left, const ReissuedLeg& right) {
+                                     return left.place != right.place ? left.place < right.place
+                                                                      : left.rank < right.rank;
+                                 });
+                native_order::ReplaceOptions keep_order;
+                keep_order.keep_handle = true;
+                keep_order.keep_binding = true;
+                keep_order.retain_trigger_state = true;
+                std::uint64_t newest = 0;
+                bool behind = false;
+                for (const auto& leg : booked) {
+                    behind = behind || leg.rank < newest;
+                    if (!behind) {
+                        newest = leg.rank;
+                        continue;
+                    }
+                    const auto& def = *leg.definition;
+                    native_order::Request request = def.request;
+                    const auto* wait = std::get_if<native_order::WaitForApplied>(&request.owner);
+                    const bool armed_by_fill = wait && wait->parent == event.handle()
+                        && wait->first_match == native_order::NativeArmFirstMatch::AfterArmPrint
+                        && wait->scope == native_order::NativeArmScope::Book;
+                    if (wait ? !armed_by_fill : def.birth.acceptance_ordinal < event.ordinal)
+                        continue;
+                    if (armed_by_fill) request.owner = native_order::Independent{};
+                    if (reissue_host.replace(def.handle, request, keep_order).status
+                            == native_order::ReplaceStatus::Replaced) {
+                        requeue_live(def.handle);
+                    }
+                }
             }
         }
         if (event.closed_units > 0.0 && event.opened_units > 0.0
