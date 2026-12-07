@@ -1640,14 +1640,14 @@ struct OpenEntryFeeFact {
 
 struct SourceDayLedger {
     std::int64_t current_day = std::numeric_limits<std::int64_t>::min();
-    std::int64_t last_loss_day = std::numeric_limits<std::int64_t>::min();
+    std::int64_t cons_loss_leg_key = std::numeric_limits<std::int64_t>::min();  // the session-leg key the consecutive-loss count settles on, set only where the run says the session's ranges are separate sessions (#1382)
     int consecutive_loss_days = 0;
     std::int64_t intraday_loss_day = std::numeric_limits<std::int64_t>::min();
     double intraday_start_equity = std::numeric_limits<double>::quiet_NaN();
     // The script bar whose open captured intraday_start_equity: fills at that
     // open point precede the day.
     std::int64_t intraday_start_script_bar = std::numeric_limits<std::int64_t>::min();
-    double intraday_realized = 0.0;
+    double intraday_realized = 0.0;  // closed trades of the consecutive-loss count's leg: the trading day, or one session leg (#1382)
     std::uint64_t observed_applied_ordinal = 0;
 };
 
@@ -1659,6 +1659,7 @@ struct PineRiskState {
     double max_intraday_loss = 0.0;
     bool max_intraday_loss_percent = false;
     double max_position_size = 0.0;
+    bool cons_loss_legs = false;  // max_cons_loss_days counts each comma range of the session as its own day (#1382)
     bool halted = false;
     // Runtime facts belong to the source policy, not to the generic
     // settlement kernel.  They are updated from public native projections at
@@ -2007,6 +2008,10 @@ public:
 
     void set_risk_direction(int direction) noexcept;
     void set_risk_max_cons_loss_days(int value) noexcept;
+    // Whether the comma-separated ranges of the session are separate sessions, so that
+    // max_cons_loss_days counts each as its own day (syminfo "session_legs", #1382).
+    void set_risk_cons_loss_legs(bool legs) noexcept { risk_.cons_loss_legs = legs; }
+    bool risk_cons_loss_legs() const noexcept { return risk_.cons_loss_legs; }
     void set_risk_max_drawdown(double value, bool percent) noexcept;
     void set_risk_max_intraday_loss(double value, bool percent) noexcept;
     void set_risk_max_position_size(double value) noexcept;
@@ -2607,6 +2612,10 @@ private:
     void apply_frozen_reversal_close(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
                                      native_order::ExecutionTerms&) const;
     native_order::ExecutionTerms resolve_source_terms(const NativeExecutionTermsFacts&) const;
+    // Issue #1361: fills, at the execution's own point, the market orders a
+    // history-tick execution before the bar's close placed (the scheduler
+    // calls it after that execution's body).
+    void execute_history_point_markets(const NativeDecisionContext&);
     bool frozen_reversal_closes(const PlacementSnapshot&, double signed_units) const noexcept;
     bool sequential_pair_member(const PlacementSnapshot&) const;
     static bool prior_cycle_close_only(const PlacementSnapshot&, double signed_units,
@@ -2932,6 +2941,32 @@ private:
         const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
     void apply_reversal_gap_bracket_policy(
         const Bar&, const NativeDecisionContext&, bool defer_trails = false);
+    struct OpeningStopFill {
+        native_order::RequestHandle handle;
+        native_order::Group group;
+        double signed_units, price;
+    };
+    // Only the matching print can consume these facts. The next open replaces
+    // its identity before matching; none carries a decision to another bar.
+    struct OpeningPrint {
+        std::uint64_t ordinal = 0, reversal = 0, reversal_point = 0;
+        double previous_close = std::numeric_limits<double>::quiet_NaN();
+        std::vector<native_order::DefinitionRef> return_entries;
+        std::vector<OpeningStopFill> stops;
+        bool is_return(const native_order::RequestDefinition& order) const {
+            return std::any_of(return_entries.begin(), return_entries.end(), [&](const auto& entry) {
+                return entry->birth.acceptance_ordinal == order.birth.acceptance_ordinal;
+            });
+        }
+    };
+    bool at_opening_print(const NativeCoordinate&) const;
+    bool has_queued_open_return(bool reversal_is_buy) const;
+    NativePrecommitVerdict precommit_verdict(const NativePrecommitView&) const;
+    bool crossed_open_stop(const PlacementSnapshot&, const native_order::Request&, bool buy,
+                           double print, int bar) const;
+    void order_open_stop_reversals(double print, const NativeDecisionContext&);
+    void remember_crossed_stops(const NativePrecommitView&) const;
+    void fill_crossed_stops(const std::vector<OpeningStopFill>&);
     void reaccept_gapped_bracket_behind_same_id_add(
         const Bar&, const NativeDecisionContext&);
     void order_open_marketable_limit_entries(const Bar&, const NativeDecisionContext&);
@@ -2972,9 +3007,9 @@ private:
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
     // trade_scratch_run_ owns the holder for pending exit-leg comments; its type is retained only for layout.
-    // dependency_scratch_run_ stays retired and empty.
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
-    mutable std::shared_ptr<detail::CommandScratchRun> dependency_scratch_run_;
+    // The opening print and its dependent fills use the old dependency scratch slot.
+    std::shared_ptr<OpeningPrint> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;
     // Run-result evidence, not executable state. Only the scheduler advances
     // an observation row; the matching book never reads its prices or counts.

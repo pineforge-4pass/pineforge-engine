@@ -19,11 +19,6 @@ struct BarResult {
     std::size_t closed = 0;
 };
 
-// An expected row of kObserved marks a bar whose fills, position and closed
-// trades are printed and not compared. No TradingView side: not yet measured
-// on an owned script (#1393).
-const BarResult kObserved{"observed only", no_price, 0};
-
 class Cascade final : public source::PineStrategyHost {
 public:
     Cascade(Shape shape, std::size_t n) : results(n), shape_(shape) {
@@ -85,17 +80,9 @@ bool check(const char* name, Shape shape, const std::vector<BarResult>& expected
         return false;
     }
     bool ok = true;
-    std::size_t compared = 0;
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& got = strategy.results[i];
         const auto& want = expected[i];
-        if (want.fills == kObserved.fills) {
-            std::printf("OBSERVED [%s] bar %zu: fills/position/closed '%s'/%.0f/%zu (not compared;"
-                        " No TradingView side: not yet measured on an owned script, #1393)\n",
-                        name, i, got.fills.c_str(), got.position, got.closed);
-            continue;
-        }
-        ++compared;
         if (std::isnan(got.position)) {
             std::fprintf(stderr, "NOT COMPARED [%s] bar %zu: expected a closing calculation, got none\n",
                          name, i);
@@ -107,34 +94,39 @@ bool check(const char* name, Shape shape, const std::vector<BarResult>& expected
             ok = false;
         }
     }
-    if (ok) std::printf("PASS [%s]: fills, position and closed trades on %zu of %zu bars\n", name, compared,
-                        bars.size());
+    if (ok) std::printf("PASS [%s]: fills, position and closed trades on %zu bars\n", name, bars.size());
     return ok;
 }
 }  // namespace
 
 int main() {
-    // One signal starts six unit entries; bar 3 requests one close of them all
-    // and bar 4 starts four more. Bars 1 to 5 (how many entries each bar fills,
-    // the close at bar 4's open and the entries around it) are printed, not
-    // compared. No TradingView side: not yet measured on an owned script
-    // (#1393).
+    // TradingView reading (#1393, #1248): measured on TradingView with an owned
+    // script (2026-12-06) that sends each market order after the previous one
+    // fills, with calc_on_order_fills. On every cycle one historical bar fills
+    // at most four of them, closes and entries alike, and the fifth fills at
+    // the next bar's open: C E E E then E E E, C E C E then C E C, and seven
+    // entries from flat as four then three. Each row below follows from that
+    // rule for its own number of orders.
+
+    // Four unit entries then two make six longs. Bar 3 requests one close.
+    // At bar 4's open it closes all six trades in one fill, leaving three
+    // fills for entries. The fourth entry is already working for bar 5.
+    // TradingView (owned script, 2026-12-06): C E E E then E.
     const bool close_all = check("entries after a whole close", Shape::CloseAll,
-        {{"", 0, 0}, kObserved, kObserved, kObserved, kObserved, kObserved});
+        {{"", 0, 0}, {"EEEE", 4, 0}, {"EE", 6, 0}, {"", 6, 0}, {"CEEE", 3, 6}, {"E", 4, 6}});
 
-    // Bar 1 opens one short; bar 2 asks to close it. Bars 3 and 4 (the
-    // closes and entries that follow, and the close that waits for bar 4) are
-    // printed, not compared. No TradingView side: not yet measured on an owned
-    // script (#1393). Stopping re-entry after three closed trades also lets a
-    // broken same-bar loop finish.
+    // Bar 1 opens one short; bar 2 asks to close it. Close, entry, close,
+    // entry on bar 3 book two trades and leave one short. Its waiting close
+    // books trade three on bar 4, which issues no orders. Stopping re-entry
+    // after three closed trades also lets a broken same-bar loop finish.
+    // TradingView (owned script, 2026-12-06): C E C E then C.
     const bool alternate = check("alternating close and entry", Shape::Alternate,
-        {{"", 0, 0}, {"E", -1, 0}, {"", -1, 0}, kObserved, kObserved});
+        {{"", 0, 0}, {"E", -1, 0}, {"", -1, 0}, {"CECE", -1, 2}, {"C", 0, 3}});
 
-    // One signal starts six unit entries. Bars 1 and 2 (how many of them fill
-    // on the first fill bar and how many on the next) are printed, not
-    // compared. No TradingView side: not yet measured on an owned script
-    // (#1393).
+    // One signal starts six unit entries. Four fit on the first fill bar,
+    // two on the next, leaving six longs and no closed trades.
+    // TradingView (owned script, 2026-12-06): four entries then the rest.
     const bool entries = check("entries only", Shape::Entries,
-        {{"", 0, 0}, kObserved, kObserved});
+        {{"", 0, 0}, {"EEEE", 4, 0}, {"EE", 6, 0}});
     return close_all && alternate && entries ? 0 : 1;
 }

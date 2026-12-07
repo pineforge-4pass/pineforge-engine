@@ -144,6 +144,7 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 //   last_traded_close_ms - 1ms — not to each timestamp's weekday. Sunday
 //   18:00 of an 1800-1700 session with mask :23456 (Mon-Fri) is therefore
 //   Monday's session, not a Sunday reject.
+//   With multiple windows, the mask instead tests the civil day each window opens.
 //
 // Normalized schedule: the first declared start O fixes civil cycles
 // [O(date), O(date+1)). Recurring instances of every window (including wrap
@@ -156,6 +157,7 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // windows cannot change the union, while changing the first window can
 // change origin and trading-date assignment.
 //
+// Except for the masked multi-window case below:
 // Trading date is the civil date of the final nominal UNMASKED recurring
 // coverage endpoint minus one instant, computed in civil minutes before
 // weekday masks and before UTC DST-gap collapse. A rejected mask or empty
@@ -165,6 +167,8 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // no membership or synthesis; D/W/M bounds still contain the query
 // (open <= query < next_period_open). A DST gap that maps both ends of one
 // instance to the same epoch omits that instance only.
+// For masked multi-window cycles extending past midnight, a masked nominal date
+// rolls to the next allowed trading date; D/W/M intervals include all its cycles.
 //
 // The trading-day origin is that first-window start. The fixed grid can use
 // an earlier stamp; for 1800-1700 the fixed stamp is 17:00 (see NativeInterval).

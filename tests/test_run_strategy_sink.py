@@ -516,7 +516,7 @@ def test_cli_rerun_uses_fresh_sinks_and_closes_both(
                         lambda *_args: (bars.T0 + 240000, bars.T0 + 300000))
     monkeypatch.setattr(rs, "_apply_range_end_regime", lambda *_args: "fixture")
     monkeypatch.setattr(rs, "_tv_first_bar", lambda *_args: (bars.T0, "fixture"))
-    def window(feed, first, last, interval, tv_first=None):
+    def window(feed, first, last, interval, tv_first=None, *, tv_served_range_ms=None):
         return rs.TvEntryWindow(
             bars.T0 if tv_first is not None else bars.T0 + 180000,
             last, bars.T0 + 120000, first, first, first - interval,

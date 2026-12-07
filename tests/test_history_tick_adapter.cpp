@@ -27,6 +27,10 @@ PineStrategyConfig history_config() {
 const std::vector<Bar> chart{{100, 102, 96, 99, 10, 0},
                              {104, 106, 98, 103, 10, 60000},
                              {110, 112, 101, 108, 10, 120000}};
+// The prices of `chart` on a 15-minute chart: one bar every 15 minutes from 00:00 UTC.
+const std::vector<Bar> quarter_chart{{100, 102, 96, 99, 10, 0},
+                                     {104, 106, 98, 103, 10, 900000},
+                                     {110, 112, 101, 108, 10, 1800000}};
 
 struct Client : PineStrategyHost {
     explicit Client(PineStrategyConfig config) {
@@ -67,6 +71,13 @@ struct Client : PineStrategyHost {
         run(bars.data(), static_cast<int>(bars.size()), input, script, magnify);
     }
 };
+
+// `quarter_chart` walked on its own bars: input and script "15", a 24x7 UTC calendar, no magnifier.
+void walk_quarter_chart(Client& client) {
+    client.set_syminfo_session("24x7");
+    client.set_syminfo_timezone("UTC");
+    client.walk(quarter_chart, "15", "15");
+}
 
 void chart_transaction_and_terminal_market() {
     for (bool pooc : {false, true}) {
@@ -153,9 +164,12 @@ void four_entries() {
     client.walk({first, next});
     CHECK(client.last_error().empty());
     if (!expect_count("market entry fills", client.fills.size(), 4)) return;
-    CHECK(market_fill_at(client.fills[0], ids[0], first, NativePathPhase::High, first.high));
-    CHECK(market_fill_at(client.fills[1], ids[1], first, NativePathPhase::Low, first.low));
-    CHECK(market_fill_at(client.fills[2], ids[2], first, NativePathPhase::Close, first.close));
+    // Measured on TradingView with owned scripts (2026-12-07), 1-minute: each
+    // history-tick execution fills at its own tick; the close run fills at the
+    // next bar's open (#1356). The first bar walks open, high, low, close.
+    CHECK(market_fill_at(client.fills[0], ids[0], first, NativePathPhase::Open, first.open));
+    CHECK(market_fill_at(client.fills[1], ids[1], first, NativePathPhase::High, first.high));
+    CHECK(market_fill_at(client.fills[2], ids[2], first, NativePathPhase::Low, first.low));
     CHECK(market_fill_at(client.fills[3], ids[3], next, NativePathPhase::Open, next.open));
 }
 
@@ -390,6 +404,9 @@ void incomplete_or_unmeasured_window() {
 }
 
 enum class Close { EmptyId, FullPercent, PartialWithCap, ReissuedExit, Immediately };
+// Measured on TradingView with owned scripts (2026-12-01, UTC) on a 15-minute
+// 24x7 UTC chart (BTCUSDT): a market order a history-tick execution placed
+// before the bar's close fills at that execution's point.
 void close_timing(Close form) {
     auto config = history_config();
     config.process_orders_on_close = true;
@@ -429,18 +446,25 @@ void close_timing(Close form) {
         CHECK(h.physical_position().signed_units == (immediate ? 0 : short_side ? -4 : 4));
         if (!immediate) h.freeze_view();
     };
-    client.walk(chart);
+    walk_quarter_chart(client);
     CHECK(client.last_error().empty());
     CHECK(client.fills.size() == 2 && client.reads.size() == 12);
     if (client.fills.size() != 2 || client.reads.size() != 12) return;
     const auto& fill = client.fills[1];
     CHECK(fill.closed_units == (form == Close::PartialWithCap ? 1 : 4));
-    CHECK(fill.resolved_price == (short_side || immediate ? 106 : 98));
+    // expectation corrected (#1356): 98 -> 106 for the empty-id, full-percent and partial closes, because
+    // execution 6's close now fills at that execution's point. The reissued stop exit and the immediate close
+    // keep 106: engine records with no TradingView side.
+    CHECK(fill.resolved_price == 106);
     CHECK(fill.cursor.point.path_phase == (immediate ? NativePathPhase::High : NativePathPhase::Low));
     CHECK(client.reads[6].size == (form == Close::PartialWithCap ? 3 : 0));
-    CHECK(client.reads[6].average == (form == Close::PartialWithCap ? 102 : 0));
+    // expectation corrected (#1356): 102 -> 100, because execution 1's entry now fills at that execution's point.
+    CHECK(client.reads[6].average == (form == Close::PartialWithCap ? 100 : 0));
 }
 
+// Measured on TradingView with owned scripts (2026-12-01, UTC) on a 15-minute
+// 24x7 UTC chart (BTCUSDT): a market order a history-tick execution placed
+// before the bar's close fills at that execution's point.
 void fifo_site_across_executions(bool waiting) {
     auto config = history_config();
     config.pyramiding = 6;
@@ -498,13 +522,15 @@ void fifo_site_across_executions(bool waiting) {
             h.strategy_close("old", "", absent, absent, false, 7);
         }
     };
-    client.walk(chart);
+    walk_quarter_chart(client);
     CHECK(client.last_error().empty());
     CHECK(client.fills.size() == (waiting ? 5U : 6U));
     if (client.fills.size() != (waiting ? 5U : 6U)) return;
-    if (!waiting) CHECK(client.fills[3].resolved_price == 106 && client.fills[3].closed_units == 3);
+    // expectation corrected (#1356): 106 -> 104, because execution 5's close now fills at that execution's point.
+    if (!waiting) CHECK(client.fills[3].resolved_price == 104 && client.fills[3].closed_units == 3);
     const auto& b = client.fills[waiting ? 3 : 4];
-    CHECK(b.resolved_price == 103 && b.closed_units == 4);
+    // expectation corrected (#1356): 103 -> 98, because execution 7's close now fills at that execution's point.
+    CHECK(b.resolved_price == 98 && b.closed_units == 4);
     CHECK(client.fills.back().closed_units == 2);
     CHECK(client.get_trade(0).entry_id == "old" && client.get_trade(0).qty == 2);
 }
@@ -669,16 +695,20 @@ void market_fill_points(const char* session, const char* zone, const char* tf,
         CHECK(client.fills[i].resolved_price == want[i]);
 }
 
-// On a daily, weekly or monthly chart TradingView fills a market order at the
-// point of the execution that placed it; one from the close execution fills at
-// the next bar's open. Measured on TradingView with owned scripts (2026-12-05,
-// UTC): an owned synthetic history-tick script (calc_on_every_history_tick =
-// true, market entries on a bar's emulated ticks, then close_all), long and
-// short mirror. Read on these charts, every cycle at the placement point:
+// On an intraday, daily, weekly or monthly chart walked on its own bars,
+// TradingView fills a market order at the point of the execution that placed
+// it; one from the close execution fills at the next bar's open. Measured on
+// TradingView with owned scripts (2026-12-05, UTC): an owned synthetic
+// history-tick script (calc_on_every_history_tick = true, market entries on a
+// bar's emulated ticks, then close_all), long and short mirror. Read on these
+// charts, every cycle at the placement point:
 // - 1D on a 24x7 UTC calendar: crypto 24/7 (BTCUSDT, ETHUSDT.P);
 // - 1D on the 1700-1600 America/Chicago calendar: CME futures (ES1!);
 // - 1W and 1M: crypto 24/7 (BTCUSDT), asserted below on a 24x7 UTC
-//   calendar, and CME futures (ES1!).
+//   calendar, and CME futures (ES1!);
+// - 15 (intraday) on a 24x7 UTC calendar and on exchange calendars: crypto
+//   24/7 (BTCUSDT), CME futures (ES1!, NQ1!), a US stock (AAPL), an India
+//   index (NIFTY), FX (EURUSD) and metal (XAUUSD), measured 2026-12-01 (UTC).
 const std::vector<double> kAtPlacementPoint{100, 102, 96, 104, 104};
 
 void daily_market_fill_point() {
@@ -833,6 +863,11 @@ void calendar_fallback() {
     run_case(daily_bars, "1D");
     run_case(weekly_bars, "1W");
 }
+
+void intraday_market_fill_point() {
+    // 00:00, 00:15 and 00:30 on 1 Jan 1970 UTC.
+    market_fill_points("24x7", "UTC", "15", {0, 900000, 1800000}, kAtPlacementPoint);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -866,6 +901,7 @@ int main(int argc, char** argv) {
     else if (row == "window_fallback") window_fallback();
     else if (row == "override_fallback_pooc_coof") override_fallback_pooc_coof();
     else if (row == "calendar_fallback") calendar_fallback();
+    else if (row == "intraday_market_fill_point") intraday_market_fill_point();
     else return 2;
     return failures != 0;
 }
