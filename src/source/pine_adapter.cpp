@@ -14114,8 +14114,9 @@ bool source_stop_entry(const PlacementSnapshot& row) noexcept {
         && !price_present(row.exit_levels.limit) && finite_positive(row.exit_levels.stop);
 }
 
+// `bracketed` also accepts an entry whose own stop and limit exit rest beside it.
 bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionContext& context,
-                            double closing_units) {
+                            double closing_units, bool bracketed = false) {
     return context.coordinate.path_phase == NativePathPhase::Open && context.sub_index == 0
         && row.placement_script_open_ms < context.script_bar_open_ms
         && row.opening && source_market_entry(row) && row.reverse_to
@@ -14123,7 +14124,8 @@ bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionCo
                row.is_long ? PositionSide::SHORT : PositionSide::LONG)
         && row.projection_tv_carry_qty == closing_units
         && !row.projection_after_close && !row.close_first_entry && !row.replaced_opening
-        && !row.has_full_entry_bracket && row.oca_name.empty() && !row.birth.from_fill();
+        && (bracketed || !row.has_full_entry_bracket) && row.oca_name.empty()
+        && !row.birth.from_fill();
 }
 } // namespace
 
@@ -28184,6 +28186,10 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         bool whole_market_close_waits = false;
         bool plain_reversal_waits = false;
         native_order::RequestHandle reversal_handle{};
+        // A market entry that turns a held short into a long at this open (below).
+        int opposite_entries = 0;
+        const PlacementSnapshot* turn_entry = nullptr;
+        native_order::RequestHandle turn_handle{};
         // Read only by protective_exit, which the point order gates.
         const bool opposite_entry_pending = point_order && any_live_row(live_handles_, placement_,
             [&](const PlacementSnapshot& row) {
@@ -28213,6 +28219,12 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                     && plain_reversal_at_open(pending, context, held_at_open)
                     && reversal_precedes_other_orders(handle, pending);
                 if (plain_reversal_waits) reversal_handle = handle;
+                ++opposite_entries;
+                if (point_order && !held_long_at_open
+                    && plain_reversal_at_open(pending, context, held_at_open, true)) {
+                    turn_entry = &pending;
+                    turn_handle = handle;
+                }
             }
             const bool market_close = pending.family == PineOrderFamily::Close
                 || pending.family == PineOrderFamily::CloseAll;
@@ -28277,6 +28289,48 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 || (owned >= held_at_open - 1e-10
                     && closing >= held_at_open - 1e-10)) {
                 whole_market_close_waits = true;
+            }
+        }
+        // When the opening print leaves a held short under margin, the one
+        // market entry that turns it long fills at this open before the open's
+        // own check, with its own bracket beside it: the short closes whole and
+        // the long is checked from its fill on (on_applied), so a call takes the
+        // long's excess, not a slice of the short. The earlier order stays when
+        // the short is not under margin there (the open's own check takes
+        // nothing) and while anything else could fill at this open: an exit of
+        // the short that the opening print reaches or that trails, or any order
+        // that is not an exit.
+        if (!plain_reversal_waits && opposite_entries == 1 && turn_entry != nullptr) {
+            bool clear = finite_positive(open_print);
+            if (clear) {
+                const auto held = source_margin_money(open_print, context.sub_bar_open_ms);
+                clear = held.valid && held.required > held.equity;
+            }
+            for (const auto& handle : live_handles_) {
+                if (!clear) break;
+                if (handle == turn_handle) continue;
+                const auto found = placement_.find(handle.incarnation);
+                if (found == placement_.end()) {
+                    clear = false;
+                    break;
+                }
+                const auto& peer = found->second;
+                const bool exit_leg = peer.family == PineOrderFamily::ExitStop
+                    || peer.family == PineOrderFamily::ExitLimit;
+                const bool trails = price_present(peer.exit_levels.trail_price)
+                    || price_present(peer.exit_levels.trail_points)
+                    || price_present(peer.exit_levels.trail_offset);
+                // The turn's own bracket holds nothing until the turn fills.
+                if (exit_leg && !trails && peer.from_entry == turn_entry->source_id) continue;
+                const bool reached = (finite_positive(peer.exit_levels.stop)
+                                      && open_print >= peer.exit_levels.stop)
+                    || (finite_positive(peer.exit_levels.limit)
+                        && open_print <= peer.exit_levels.limit);
+                clear = exit_leg && !trails && !reached;
+            }
+            if (clear) {
+                plain_reversal_waits = true;
+                reversal_handle = turn_handle;
             }
         }
         // ab9714be pine_fills.cpp:2462-2523: an unconditional whole close
