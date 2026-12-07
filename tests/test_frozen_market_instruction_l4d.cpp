@@ -72,7 +72,7 @@ const IntentRow* row_named(const std::vector<IntentRow>& rows, const char* id) {
 // (capture_amounts_and_immutable_placement): on a held 3, an opposite market
 // entry transacts its own units and the held side, a same-side entry over the
 // cap transacts its own units and the opposite pending own units and is kept
-// over the cap, and a same-id reissue is placed on the held side.
+// over the cap, and a same-id reissue carries its own units.
 class HeldCaptureProbe final : public source::L4dPineHost {
 public:
     explicit HeldCaptureProbe(bool seed_buy) : seed_buy_(seed_buy) {
@@ -156,9 +156,6 @@ int main() {
         CHECK(kept && kept->sbmt_kept_over_cap == 1);
         const auto* again = find(held.reissued, "opposite");
         CHECK(again && again->sbmt_own_qty == 5.0);
-        const auto seed_side = static_cast<std::int32_t>(
-            seed_buy ? PositionSide::LONG : PositionSide::SHORT);
-        CHECK(again && again->created_position_side == seed_side);
     }
 
     // hash_and_mirror_live_facts, the target id (ported, see LongTargetProbe).

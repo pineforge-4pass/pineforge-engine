@@ -341,8 +341,8 @@
       "baseAssertions": 60,
       "reason": "retired order objects are rewritten to adapter birth receipts",
       "twin": "test_order_birth_provenance_l4c.cpp",
-      "twinAssertionSha256": "0a520dce4bcadd9bb31e057ea4cb3633994a909569e2a1e1004140dba6bb45ad",
-      "twinAssertions": 60
+      "twinAssertionSha256": "2aa55b5ccf662983fd4cc570327f62628bc598cca58b8418a9bed2c24f7c5b8c",
+      "twinAssertions": 73
     },
     "test_percent_equity_open_entry_fee": {
       "baseAssertions": 23,
@@ -390,8 +390,8 @@
       "baseAssertions": 139,
       "reason": "private reservation objects are rewritten to pending and trade projections",
       "twin": "test_reservation_expansion_l4c.cpp",
-      "twinAssertionSha256": "359f41c82bf7dfab29dd59bf67720e52741df0b995443311cd479676ad1d811b",
-      "twinAssertions": 38
+      "twinAssertionSha256": "dedc413013d874cfcf7f7a4092735b8f39af20e3977f76d4152ef1a495498796",
+      "twinAssertions": 51
     },
     "test_reversal_admission_float_guard": {
       "baseAssertions": 25,
