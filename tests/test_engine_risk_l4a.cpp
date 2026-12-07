@@ -1173,7 +1173,10 @@ void check_session_leg_tape_counts_the_trading_day(RiskBoundaryStrat& s, bool is
     CHECK(s.last_error().empty());
     const int count = s.trade_count();
     CHECK(count == 3);
-    if (count != 3) return;
+    if (count != 3) {
+        std::printf("NOT COMPARED trading day: expected 3 closed trades, got %d\n", count);
+        return;
+    }
     CHECK(near(s.position_after_attempt, is_long ? 1.0 : -1.0));
     check_session_leg_losses(s, is_long);
     CHECK(s.row(2).entry_id == "N2");
@@ -1197,20 +1200,29 @@ void test_pine_max_cons_loss_days_counts_each_session_leg() {
     }
 }
 
-// The trading day, as before, when the ranges are not separate sessions: "session_legs" unset.
-void test_pine_max_cons_loss_days_counts_the_trading_day_without_session_legs() {
-    std::printf("test_pine_max_cons_loss_days_counts_the_trading_day_without_session_legs\n");
+// Counted per session leg: N1 and D1 are two losing days, so N2 is blocked.
+void check_session_leg_tape_counts_each_leg(RiskBoundaryStrat& s, bool is_long) {
+    CHECK(s.last_error().empty());
+    CHECK(near(s.position_after_attempt, 0.0));
+    if (has_two_boundary_trades(s)) check_session_leg_losses(s, is_long);
+    CHECK(near(s.position(), 0.0));
+}
+
+// expectation corrected: 3 -> 2, because TradingView counts the two losing legs separately.
+// tests/fixtures/cons_loss_days_session_leg_tv/ records the default; TradingView has no setting.
+void test_cons_loss_default() {
+    std::printf("test_cons_loss_default\n");
     for (bool is_long : {true, false}) {
         RiskBoundaryStrat s(is_long, "1500-0500,0845-1345", "Asia/Taipei", true, 0.0, "Asia/Taipei");
         run_session_leg_tape(s, is_long);
-        check_session_leg_tape_counts_the_trading_day(s, is_long);
+        check_session_leg_tape_counts_each_leg(s, is_long);
     }
 }
 
-// "session_legs" = "day" (here after "leg") keeps the trading day; an unknown value, "legs", is ignored
-// (refused) and keeps it too.
-void test_pine_max_cons_loss_days_session_legs_day_or_unknown_value_keeps_the_trading_day() {
-    std::printf("test_pine_max_cons_loss_days_session_legs_day_or_unknown_value_keeps_the_trading_day\n");
+// An explicit day overrides both the recorded default and an earlier leg setting. An unknown
+// value is refused and leaves the recorded default.
+void test_cons_loss_explicit_day_and_unknown() {
+    std::printf("test_cons_loss_explicit_day_and_unknown\n");
     for (bool is_long : {true, false}) {
         RiskBoundaryStrat day(is_long, "1500-0500,0845-1345", "Asia/Taipei", true, 0.0, "Asia/Taipei");
         CHECK(day.set_syminfo_string("session_legs", "leg"));
@@ -1221,7 +1233,7 @@ void test_pine_max_cons_loss_days_session_legs_day_or_unknown_value_keeps_the_tr
         RiskBoundaryStrat unknown(is_long, "1500-0500,0845-1345", "Asia/Taipei", true, 0.0, "Asia/Taipei");
         CHECK(!unknown.set_syminfo_string("session_legs", "legs"));
         run_session_leg_tape(unknown, is_long);
-        check_session_leg_tape_counts_the_trading_day(unknown, is_long);
+        check_session_leg_tape_counts_each_leg(unknown, is_long);
     }
 }
 
@@ -1996,8 +2008,8 @@ int main() {
     test_intraday_loss_capped_entry_follows_timed_session();
     test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
     test_pine_max_cons_loss_days_counts_each_session_leg();
-    test_pine_max_cons_loss_days_counts_the_trading_day_without_session_legs();
-    test_pine_max_cons_loss_days_session_legs_day_or_unknown_value_keeps_the_trading_day();
+    test_cons_loss_default();
+    test_cons_loss_explicit_day_and_unknown();
     test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session();
     test_continuous_risk_day_rolls_at_new_york_midnight();
     test_intraday_loss_capped_entry_on_close_follows_timed_session();

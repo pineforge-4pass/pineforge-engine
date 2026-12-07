@@ -24,9 +24,10 @@ std::int64_t timestamp(int minute) {
 
 class Script final : public source::PineStrategyHost {
 public:
-    Script(std::vector<Step> steps, bool per_leg) : steps_(std::move(steps)) {
+    Script(std::vector<Step> steps, bool per_leg, int cap = 6, bool on_close = true)
+        : steps_(std::move(steps)), cap_(cap) {
         source::PineStrategyConfig cfg{};
-        cfg.process_orders_on_close = true;
+        cfg.process_orders_on_close = on_close;
         cfg.pyramiding = 0;
         configure_pine_strategy(cfg);
         set_syminfo_timezone("Asia/Taipei");
@@ -42,7 +43,7 @@ public:
     }
 
     void on_source_bar(const Bar&) override {
-        set_pine_risk_max_intraday_filled_orders(6);
+        set_pine_risk_max_intraday_filled_orders(cap_);
         switch (steps_.at(pine_bar_index()).action) {
         case Action::Enter:   strategy_entry("short", false); break;
         case Action::Close:   strategy_close("short"); break;
@@ -54,6 +55,7 @@ public:
 
 private:
     std::vector<Step> steps_;
+    int cap_;
 };
 
 // With no more orders scheduled, the closed trades and the final position
@@ -83,9 +85,7 @@ bool expect_last(const Script& script, const char* row, int count, int entry, in
     return false;
 }
 
-// No TradingView side: engine opt-in rows. The four rows below pin what the
-// engine does with the session_legs setting; TradingView's count for this
-// rule per session leg is not measured.
+// TradingView counts fills per session leg here. Midnight does not renew the night budget.
 
 // Two night round trips cost four fills. The day round trip costs two, so a
 // shared count latches while flat at 09:30. Per leg the 11:15 short is fill
@@ -130,12 +130,72 @@ bool one_night_still_halts() {
     return expect_last(s, "one night", 4, at(0, 30), at(0, 45), true);
 }
 
-// On the same bars without the switch, three night fills and two morning
-// fills precede the target. Slot six closes at 10:15 before the bracket.
-bool default_keeps_trading_day() {
+// expectation corrected: 10:15 cap close -> 17:45 bracket, because the day leg starts a new count.
+bool default_counts_session_legs() {
     Script s(carried_exit_steps(), false);
     s.replay();
-    return expect_last(s, "default day", 4, at(10, 0), at(10, 15), true);
+    return expect_last(s, "default legs", 4, at(10, 0), at(17, 45), false);
+}
+
+// Three night fills and two morning fills make the 10:00 short the sixth fill of the trading day.
+bool explicit_day_keeps_trading_day() {
+    Script s(carried_exit_steps(), false);
+    if (!s.set_syminfo_string("session_legs", "day")) {
+        std::printf("NOT COMPARED explicit day: expected day accepted, got refusal\n");
+        return false;
+    }
+    s.replay();
+    return expect_last(s, "explicit day", 4, at(10, 0), at(10, 15), true);
+}
+
+bool other_session_keeps_trading_day() {
+    Script s(carried_exit_steps(), false);
+    s.set_syminfo_session("1500-0500,0845-1344:23456");
+    s.replay();
+    return expect_last(s, "other session", 4, at(10, 0), at(10, 15), true);
+}
+
+bool midnight_cap_then_day_entry() {
+    // Orders fill at the next open. The first round trip uses two night fills. The third fill
+    // must close on its own bar, even though the script also asks to close it at the next open.
+    Script s({{at(23, 0) - day, Action::Enter}, {at(23, 15) - day, Action::Close},
+              {at(23, 30) - day, Action::None}, {at(0, 0), Action::Enter},
+              {at(0, 15), Action::Close}, {at(0, 30), Action::None},
+              {at(8, 45), Action::None}, {at(9, 0), Action::Enter},
+              {at(9, 15), Action::Close}, {at(9, 30), Action::None}}, false, 3, false);
+    s.replay();
+    const int count = s.trade_count();
+    if (!s.last_error().empty() || count < 2) {
+        std::printf("NOT COMPARED midnight: expected two night trades, got %d; error: %s\n",
+                    count, s.last_error().c_str());
+        return false;
+    }
+    const auto first = s.get_trade(0);
+    const auto third = s.get_trade(1);
+    if (first.entry_time != timestamp(at(23, 15) - day)
+        || first.exit_time != timestamp(at(23, 30) - day) || !first.exit_comment.empty()
+        || third.entry_time != timestamp(at(0, 15)) || third.exit_time != third.entry_time
+        || third.close_cause != execution::CloseCause::FillCap) {
+        std::printf("FAIL midnight: expected 23:15/23:30 and a 00:15/00:15 cap close; "
+                    "got bars %d/%d and %d/%d, exit '%s'\n",
+                    first.entry_bar_index, first.exit_bar_index, third.entry_bar_index,
+                    third.exit_bar_index, third.exit_comment.c_str());
+        return false;
+    }
+    if (count != 3) {
+        std::printf("FAIL day entry: expected 3 trades including 09:15/09:30, got %d; "
+                    "day fill times NOT COMPARED\n", count);
+        return false;
+    }
+    const auto morning = s.get_trade(2);
+    if (morning.entry_time != timestamp(at(9, 15)) || morning.exit_time != timestamp(at(9, 30))
+        || !morning.exit_comment.empty() || s.live_position_size() != 0.0) {
+        std::printf("FAIL day entry: expected 09:15/09:30 by script, flat; "
+                    "got bars %d/%d, exit '%s', position %g\n", morning.entry_bar_index,
+                    morning.exit_bar_index, morning.exit_comment.c_str(), s.live_position_size());
+        return false;
+    }
+    return true;
 }
 } // namespace
 
@@ -143,6 +203,9 @@ int main() {
     int failed = !day_entry_is_admitted();
     failed += !day_entry_is_held();
     failed += !one_night_still_halts();
-    failed += !default_keeps_trading_day();
+    failed += !default_counts_session_legs();
+    failed += !explicit_day_keeps_trading_day();
+    failed += !other_session_keeps_trading_day();
+    failed += !midnight_cap_then_day_entry();
     return failed != 0;
 }

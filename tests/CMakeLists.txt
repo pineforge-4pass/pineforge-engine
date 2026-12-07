@@ -72,6 +72,7 @@ set(TEST_SOURCES
     test_integer_short_margin_state_l4a
     test_intraday_cap_auto_close_l4a
     test_intraday_cap_session_legs
+    test_issue_1424_per_leg_default
     test_intraday_order_session_day_l4a
     test_intraday_rollover_chart_tz_l4a
     test_margin_admission_gate_l4a
