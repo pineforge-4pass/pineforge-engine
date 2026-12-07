@@ -177,7 +177,7 @@ ce69f18d11e7b7bf67fc26d4985a889d0fd1eb98db86386181f92be291ac0e41  validation/ord
 755c0bb8c00d2b60b38ca17345d364ce3b0f18a77f7cd15745449dc6b9733ec0  validation/order-opposite-entry-close-same-pass-01/engine_trades.csv
 a29f31dcf2fec1c17d048f45c9d87f6fc3e9bee0feac2702963e96cc38523a26  validation/order-percent-equity-cash-commission-01/engine_trades.csv
 e3f0a732e0c9a9c8c4c00462e62e5f38e5d489d7a76c06873171e9ca90ff7db6  validation/order-process-on-close-false-01/engine_trades.csv
-86e38b68c51b8cfa3a72eb8dbcaf6326b527107927eb4b90bf4f897e852a0e0d  validation/order-process-on-close-true-01/engine_trades.csv
+4f3d8c05fee23c1795c0033f571409dfb2a7447a1dd2c9db1552ccc98c6c2d44  validation/order-process-on-close-true-01/engine_trades.csv
 6c289930042040d5f986026fb8c1f56a8c19426645509a89d93ace62e71635de  validation/order-range-expansion-pending-stop-01/engine_trades.csv
 625aa8688bd2552c206b4a320e171c354a19eb46435b66a6a518f015ac69217a  validation/order-same-id-entry-close-same-bar-01/engine_trades.csv
 88b5178122750d8243245d4f4d8f4fb57fcd129946415556bbe50c775d65fc89  validation/order-same-id-market-entry-repeat-01/engine_trades.csv
