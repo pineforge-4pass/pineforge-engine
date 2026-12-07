@@ -41,8 +41,8 @@
 // The row that states the rule:
 //   R1  flat tape, request "15", the feed covers chart bars 4 to 6.
 //       Expected: six requested bars, one per chart bar, each opening and
-//       closing with its chart bar; ta.ema(close, 3) seeded with the first
-//       close (alpha = 0.5): 64, 80, 56, 68, 58, 85.
+//       closing with its chart bar; (64+96+32)/3 seeds the third requested
+//       bar and alpha = 0.5 thereafter: na, na, 64, 72, 60, 86.
 // Other feed shapes and requested timeframes:
 //   C4  R1 with a feed that covers all six chart bars: the same six requested
 //       bars and the same EMA. No chart bar lies before the feed.
@@ -58,6 +58,11 @@
 //       timeframe and does not feed a coarser request. On a 5-second feed a
 //       coarser request takes the chart bar into its bucket (the 60, 240 and
 //       D rows below); this row pins that other feed timeframes keep this result.
+//
+// The rows whose expectation was corrected for #1380 are instances of the
+// requested ta.ema warm-up measured on TradingView with owned scripts
+// (2026-12-07): na until the length-th requested close, then their mean (see
+// test_finer_request_ema_series_origin).
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -278,9 +283,9 @@ void row_chart_timeframe() {
           "the request feed starts with the fourth chart bar");
     RequestHost h("15");
     run_request(row, h, chart, feed);
-    // e1 = 64, then e = (e + close) / 2: every value an exact double.
+    // expectation corrected: 64,80,56,68,58,85 -> na,na,64,72,60,86, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
     expect_closes(row, h, "one requested bar per chart bar", opens_of(chart), closes_of(chart),
-                  {64.0, 80.0, 56.0, 68.0, 58.0, 85.0});
+                  {na<double>(), na<double>(), 64.0, 72.0, 60.0, 86.0});
     finish(row, before);
 }
 
@@ -292,8 +297,9 @@ void row_feed_covers_every_chart_bar() {
     const std::vector<Bar> feed = feed_over(chart, 0, chart.size());
     RequestHost h("15");
     run_request(row, h, chart, feed);
+    // expectation corrected: 64,80,56,68,58,85 -> na,na,64,72,60,86, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
     expect_closes(row, h, "one requested bar per chart bar", opens_of(chart), closes_of(chart),
-                  {64.0, 80.0, 56.0, 68.0, 58.0, 85.0});
+                  {na<double>(), na<double>(), 64.0, 72.0, 60.0, 86.0});
     finish(row, before);
 }
 
@@ -327,8 +333,9 @@ void row_chart_bar_without_feed_bars() {
     RequestHost h("15");
     run_request(row, h, chart, feed);
     // expectation corrected: 5 bars -> 6 bars, because the chart supplies the third close.
+    // expectation corrected: 64,80,56,68,58,85 -> na,na,64,72,60,86, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
     expect_closes(row, h, "one requested bar per chart bar", opens_of(chart), closes_of(chart),
-                  {64.0, 80.0, 56.0, 68.0, 58.0, 85.0});
+                  {na<double>(), na<double>(), 64.0, 72.0, 60.0, 86.0});
     finish(row, before);
 }
 
@@ -416,8 +423,9 @@ void run_coarser_full_feed(const char* row, RequestHost& full, const CoarserTape
     const double volume = 180.0 * tape.width;
     const auto start = first_bar_ms();
     const auto span = static_cast<std::int64_t>(tape.width) * kChartBar;
+    // expectation corrected: 108,118 -> na,na, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
     expect_buckets(row, full, {{100, 112, 91, 108, volume, start},
-                               {120, 132, 111, 128, volume, start + span}}, {108, 118});
+                               {120, 132, 111, 128, volume, start + span}}, {na<double>(), na<double>()});
 }
 
 bool row_coarser_full_feed(const char* row, CoarserTape& tape) {
@@ -443,8 +451,9 @@ void row_coarser_lookahead_on(const CoarserTape& hour) {
     if (failures == before) {
         RequestHost late(hour.tf, true);
         run_request(row, late, hour.chart, five_second_feed(hour.chart, hour.width), "5S");
-        // Only the control's second hour has feed input; its close seeds the late EMA.
-        expect_buckets(row, late, {full.bars[1]}, {full.bars[1].close});
+        // Only the control's second hour has feed input; one close cannot seed EMA(3).
+        // expectation corrected: 128 -> na, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        expect_buckets(row, late, {full.bars[1]}, {na<double>()});
     } else {
         std::printf("NOT COMPARED: %s: full-feed control failed (%d checks, expected 0)\n",
                     row, failures - before);

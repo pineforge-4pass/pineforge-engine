@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Resting limit entries crossed between bar samples fill at their tick: buys round down and sells up.
 - With `calc_on_every_history_tick` and no bar magnifier, a daily, weekly or monthly chart walked
   on its own bars now runs a bar outside the declared session at its open, high, low and close.
   Previously that bar refused the run with "history tick chart interval unavailable". (#1426)

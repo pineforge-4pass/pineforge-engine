@@ -643,6 +643,14 @@ double source_trigger_threshold(double level, double tick,
     return threshold;
 }
 
+// The threshold is the edge of the working tick's half-open range of raw prints.
+// Keep an on-grid operand's exact spelling when comparing it with a waypoint.
+double limit_fill_level(double level, double tick, bool is_buy) {
+    if (!finite_positive(level) || !finite_positive(tick)
+        || source_bar_fill_tick(level, tick) == level) return level;
+    return source_bar_fill_tick(source_trigger_threshold(level, tick, is_buy, true), tick);
+}
+
 // A trailing exit's activation is reached on the tick-quantized path whatever
 // its trailing offset: the one-shot's (test_trail_activation_tick_bar) and a
 // trailing leg's arm alike. A measured TradingView run on NYSE:F 15m with
@@ -781,6 +789,61 @@ bool source_price_band_affordable(double equity, double units,
     if (!finite_positive(units) || !finite_positive(tick)) return false;
     const double affordable = source_money_round(source_money_round(equity) / units);
     return affordable >= nearest_tick(fill_price, tick);
+}
+
+// The fit check of engine issue 1270: whether `units` at `price` need more
+// margin money than `equity` holds. The money is the notional at the point
+// value and the account rate, at the side's margin percentage, compared with
+// the float guard the neighbouring placement checks use. It reads no
+// direction: a long and a short of the same units at the same price need the
+// same money. Nonfinite operands answer false and stay with the existing
+// paths.
+bool source_units_exceed_equity(double units, double price, double pointvalue, double fx,
+                                double margin_pct, double equity) noexcept {
+    const double required = std::abs(units) * price * pointvalue * fx * margin_pct / 100.0;
+    const double slack = std::max(1e-9, std::abs(equity) * 1e-12);
+    return std::isfinite(required) && std::isfinite(equity) && required > equity + slack;
+}
+
+// A resting LIMIT entry's level on the tick in the order's own direction: a
+// buy limit down, a sell limit up. A level already on the tick comes back
+// bit for bit, so only a level between two ticks moves. It is the tick the
+// fill check (source_trigger_threshold) and the touch fill (directional_tick)
+// already use, so the size, the fill check and the fill price read one limit.
+double source_entry_limit_on_tick(double level, double tick, bool is_long) {
+    if (!finite_positive(level) || !finite_positive(tick)) return level;
+    if (source_bar_fill_tick(level, tick) == level) return level;
+    return directional_tick(level, tick, !is_long);
+}
+
+// Whether a LIMIT entry's level is at or through the order bar's close on the
+// tick: a buy limit at or above it, a sell limit at or below it. Such an
+// order is marketable when its call places it and is sized like a market
+// order (engine issue 1270, rule 1). `close` is the mark the call recorded,
+// the one close both the call and the fill can read.
+bool source_limit_marketable(bool is_long, double limit, double close) noexcept {
+    return std::isfinite(limit) && std::isfinite(close)
+        && (is_long ? limit >= close : limit <= close);
+}
+
+// The quantity a default percent-of-equity pure LIMIT entry keeps from its
+// call (engine issue 1270):
+//  - marketable at its call: the frozen close-priced quantity;
+//  - resting: the percentage of the call's equity over the limit, which
+//    `units_at` converts.
+// The fill price is not read: a resting order keeps this quantity at its
+// limit on a touch and at an open better than its limit alike. The fill and
+// the fill-quantity query both ask here, so the two cannot differ.
+// A resting limit between two ticks is sized on the tick in its own
+// direction, a buy limit down and a sell limit up (`tick` is the symbol's):
+// measured on TradingView with owned scripts (2026-12-05).
+template <typename UnitsAt>
+double source_placed_limit_units(const PineSizingSnapshot& sizing, double limit, double tick,
+                                 bool is_long, UnitsAt&& units_at) {
+    if (source_limit_marketable(is_long, limit, sizing.mark)) return sizing.frozen_units;
+    PineSizingSnapshot placed = sizing;
+    placed.price = source_entry_limit_on_tick(limit, tick, is_long);
+    return units_at(placed);
 }
 
 // The power of ten `grid` is, as its exponent, or nullopt. The nineteen
@@ -4259,17 +4322,8 @@ double PineExecutionAdapter::default_market_sizing_price(
     return nearest_tick(mark + (is_long ? 1.0 : -1.0) * config_.slippage * tick, tick);
 }
 
-// POOC_FEE_SIZING (switch pooc_fee_sizing): under process_orders_on_close a
-// default percent-of-equity MARKET order is sized on its slipped tick-built
-// execution price, and with a percentage commission on that price grossed up
-// by the fee on the ten-digit money grid: unit = sig10(exec x (1 + fee)),
-// Q = the decimal lot floor of sig10(E) / unit. A BTC reversal at a close of
-// 85253.54 with a 0.05 % fee buys 1.13834 on sig10(85296.15676499999) =
-// 85296.15676, where the raw product buys 1.13833 (tests/fixtures/
-// margin_call_rules fee-sizing tapes); at fee 0 the unit is exec itself. The
-// order keeps this quantity to its fill (host-sized, not the core's quotient).
-// Out of line: inlined into its one caller, it widened that per-bar
-// function's fetch footprint (CMakeLists.txt, -falign-functions).
+// At the close, a market order rounds the slipped price including commission
+// to ten significant digits before dividing the cash and flooring the lots.
 [[gnu::noinline]]
 std::optional<double> PineExecutionAdapter::pooc_fee_units(
         const PineSizingSnapshot& sizing) const {
@@ -4286,7 +4340,13 @@ std::optional<double> PineExecutionAdapter::pooc_fee_units(
     }
     const double money = default_percent_of_equity() / 100.0 * sizing.equity;
     const double cash = source_money_round(money);
-    const double unit = tv_pooc_fee_grossed_unit(sizing.price);
+    double unit = source_money_round(tv_pooc_fee_grossed_unit(sizing.price));
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+    unit = fixture_adapter_execution_value("fee.adapter.grossed_unit", unit);
+#endif
+    if (!std::isfinite(unit))
+        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
+                                              EngineValueReason::numeric_overflow);
     if (!finite_positive(cash) || !finite_positive(unit)) return std::nullopt;
     const double quotient = cash / unit;
     if (rules.decimal_sizing) {
@@ -4296,27 +4356,30 @@ std::optional<double> PineExecutionAdapter::pooc_fee_units(
     return source_money_floor_lot(quotient, staged_.quantity_grid);
 }
 
-// TradingView's process_orders_on_close fee-grossed sizing unit: the slipped
-// execution price grossed up by the percentage commission on the ten-digit
-// money grid, sig10(exec x (1 + c / 100)). Pinned by the fee-sizing tapes
-// under tests/fixtures/margin_call_rules (fee-sizing/, 13 tapes; the
-// factorial/c1r3-fee0-* controls show no rounding at commission 0): a BTC
-// reversal at a close of 85253.54 with a 0.05 % fee buys 1.13834 on
-// sig10(85296.15676499999) = 85296.15676, where the raw product buys 1.13833.
-// It is not the core's reserve divisor -- the quotient divides the ten-digit
-// cash by this rounded unit -- and it is the one place the adapter spells the
-// fee factor: guard (e) of tests/test_adapter_sizing_relower.cpp allows the
-// spelling inside this function alone, by an explicit exception.
+// The price of one unit including the live percentage commission. A market
+// order on the close uses this slipped price after pooc_fee_units rounds
+// it on the money grid: on the tests/fixtures/margin_call_rules fee-sizing/
+// tapes, a BTC reversal at 85253.54 with a 0.05% fee buys 1.13834 on the
+// rounded 85296.15676, where the raw price buys 1.13833.
 double PineExecutionAdapter::tv_pooc_fee_grossed_unit(double price) const {
-    double unit = source_money_round(price * (1.0 + config_.commission_value / 100.0));
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    unit = fixture_adapter_execution_value("fee.adapter.grossed_unit", unit);
-#endif
-    if (std::isfinite(price) && !std::isfinite(unit)) {
-        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                              EngineValueReason::numeric_overflow);
-    }
-    return unit;
+    return price * (1.0 + config_.commission_value / 100.0);
+}
+
+double PineExecutionAdapter::resting_limit_sizing_units(const PineSizingSnapshot& sizing) const {
+    // Placement checks the limit on its own tick. A fill and a pending
+    // quantity query reconstruct that same limit price from the order
+    // and use the equity and exchange rate recorded at the call.
+    //
+    // With a fixed percent commission, default sizing reserves the fee
+    // from the cash before converting it at the limit. At point value
+    // and exchange rate one this gives pct * call equity / (limit * (1 + rate)),
+    // floored to the quantity step, as measured on TradingView (#1346).
+    //
+    // TradingView fixes the fee for the run. If a host changes it, the live
+    // setting decides whether to request a percent reserve. The converter
+    // uses the run's initial percent rate; a run that started with a cash fee
+    // has no percent reserve. Both cases keep the call's equity and limit price.
+    return default_sizing_units(sizing);
 }
 
 bool PineExecutionAdapter::core_sizes_default_opening(bool is_long) const {
@@ -6594,8 +6657,8 @@ void PineExecutionAdapter::mark_sizing_equity(
         const double mirrored = gain_loss_signal_equity(mark);
         if (std::isfinite(mirrored)) sizing.equity = mirrored;
     }
-    sizing.strategy_equity = default_sizing_reserves_cash_fee()
-        ? strategy_equity_at(mark, fx) : kNaN;
+    // Every mark records it: a fill may size under a cash fee set after the call.
+    sizing.strategy_equity = strategy_equity_at(mark, fx);
 }
 
 void PineExecutionAdapter::record_opening_fee(
@@ -10318,6 +10381,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         snapshot.forced_execution_price = coof_market_fill;
         snapshot.forced_waypoint_print = coof_market_target;
     }
+    const double fill_limit = coof_recalc_active_ && !std::isfinite(stop_price)
+        ? limit_fill_level(limit_price, staged_.syminfo.mintick, is_long) : limit_price;
     bool coof_priced_next_open = false;
     if (coof_recalc_active_ && !coof_first_open_ && !coof_lower_path && priced) {
         const auto point = detail::callback_point(require_host());
@@ -10331,8 +10396,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                               : (waypoint <= stop_price && birth > stop_price);
         } else if (finite_positive(limit_price)) {
             limit_route = true;
-            reached = is_long ? (waypoint <= limit_price && birth > limit_price)
-                              : (waypoint >= limit_price && birth < limit_price);
+            reached = is_long ? (waypoint <= fill_limit && birth > fill_limit)
+                              : (waypoint >= fill_limit && birth < fill_limit);
         }
         if (reached) {
             const double slipped = waypoint + (limit_route ? 0.0
@@ -10359,7 +10424,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // executable there (lab tv tailc-w2r-c/d, 98 rows; the placement and recalculation correction).
         const bool pure_limit = finite_positive(limit_price) && !finite_positive(stop_price);
         const bool pure_stop = finite_positive(stop_price) && !finite_positive(limit_price);
-        const double level = pure_limit ? limit_price : stop_price;
+        const double level = pure_limit ? fill_limit : stop_price;
         const auto executable_at = [&](double price) {
             return pure_limit ? (is_long ? price <= level : price >= level)
                               : (is_long ? price >= level : price <= level);
@@ -10395,7 +10460,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             // print follows on this bar. on_bar_open restores the plain stop.
             // The refill test covers only the sell stop entry.
             if (pure_limit) {
-                request.trigger = native_order::StopLimit{waypoint, limit_price};
+                request.trigger = native_order::StopLimit{waypoint, level};
             } else {
                 request.trigger = native_order::Trail{std::abs(stop_price - waypoint), waypoint};
                 snapshot.forced_execution_price = nearest_tick(stop_price
@@ -10450,7 +10515,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             coof_priced_next_open = true;
         } else if ((lower_limit || lower_stop) && lower_next
             && finite_positive(lower_next->price) && finite_positive(lower_birth)) {
-            const double level = lower_limit ? limit_price : stop_price;
+            const double level = lower_limit ? fill_limit : stop_price;
             const double waypoint = lower_next->price;
             const double tick = staged_.syminfo.mintick;
             const auto executable_at = [&](double price) {
@@ -10526,6 +10591,17 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
     }
     if (default_sized && !priced && finite_positive(snapshot.sizing.mark)) {
+        // Engine issue 1270, rule 1 (measured long, at full margin): a
+        // percent-of-equity market order is sized when it is placed, on the
+        // order bar's close on its nearest tick, and a gap at its fill does
+        // not size it again. The nearest tick is the one the mark already
+        // holds: nearest_tick on the close's own double, with no decimal tie
+        // rule. Of the closes measured half a tick apart (TradingView, owned
+        // scripts, 2026-12-05), the four whose double is under the decimal
+        // half are sized on the lower tick and the one over it on the upper
+        // tick. A quotient that the division leaves exactly on a half goes
+        // up. The rounding reads no direction: a short market order is sized
+        // the same way, as before.
         snapshot.sizing.price = default_market_sizing_price(snapshot.sizing.mark, is_long);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         snapshot.sizing.price = fixture_adapter_execution_value("slippage.default.snapshot", snapshot.sizing.price);
@@ -10918,6 +10994,53 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         const double epsilon = std::max(1e-9, std::abs(snapshot.sizing.equity) * 1e-12);
         if (margin > 0.0 && (!std::isfinite(required) || !std::isfinite(snapshot.sizing.equity)
                              || required > snapshot.sizing.equity + epsilon)) {
+            if (const auto prior = live_by_source_key_.find(checked_live_key(id));
+                prior != live_by_source_key_.end()) {
+                const auto handle = prior->second;
+                const auto result = require_host().cancel(handle);
+                if (result.status == native_order::CancelStatus::Cancelled) retire(handle);
+            }
+            return;
+        }
+    }
+    // Engine issue 1270, rule 2 (measured long, from flat, at full margin:
+    // accepted at 97 % of equity, rejected at 97.58 %, 99 % and 100 %):
+    // TradingView sizes a default percent-of-equity LIMIT entry when its call
+    // places it, as the percentage's money over the limit price, and rejects
+    // the call when that quantity's margin at the calling bar's close, on
+    // its nearest tick (the mark), is more than the equity there. It is the
+    // check the fixed quantity gets just above; only the quantity differs. A
+    // rejected call leaves no order of that id: a single call is gone, and a
+    // call repeated on a later bar is checked again at that bar's close. An
+    // accepted order keeps this quantity when it fills, at its limit or at
+    // an open better than it (resolve_terms). Only a long entry is checked;
+    // a short entry keeps the existing sizing.
+    if (default_sized && is_long
+        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        && current == 0.0 && finite_positive(limit_price) && std::isnan(stop_price)
+        && finite_positive(snapshot.sizing.mark) && finite_positive(snapshot.sizing.fx)) {
+        const double signal = nearest_tick(snapshot.sizing.mark, staged_.syminfo.mintick);
+        // Rule 1 for a LIMIT (measured as market or marketable, long): a
+        // limit at or through the close is marketable when placed and is
+        // sized on the rounded close like a market order, not on its limit.
+        // That quantity is the close-priced one of the call, written here so
+        // that the fill keeps it.
+        const bool marketable = source_limit_marketable(is_long, limit_price,
+                                                        snapshot.sizing.mark);
+        PineSizingSnapshot at_call = snapshot.sizing;
+        // TradingView sizes an off-tick resting limit on the buy tick below
+        // or the sell tick above it.
+        at_call.price = marketable ? signal
+            : source_entry_limit_on_tick(limit_price, staged_.syminfo.mintick, is_long);
+        const double placed_units = marketable ? default_sizing_units(at_call)
+                                               : resting_limit_sizing_units(at_call);
+        if (marketable && finite_positive(placed_units))
+            snapshot.sizing.frozen_units = placed_units;
+        if (finite_positive(placed_units)
+            && source_units_exceed_equity(
+                placed_units, signal, staged_.syminfo.pointvalue, snapshot.sizing.fx,
+                is_long ? config_.margin_long : config_.margin_short,
+                snapshot.sizing.equity)) {
             if (const auto prior = live_by_source_key_.find(checked_live_key(id));
                 prior != live_by_source_key_.end()) {
                 const auto handle = prior->second;
@@ -16590,8 +16713,8 @@ void PineExecutionAdapter::flush_pending_bracket_legs(
     // (src/source/pine_strategy_commands.cpp:481-482,
     // src/source/pine_strategy_commands.cpp:2627-2648). This route carries the
     // same fact on the snapshot's source sequence, which a re-issued bracket
-    // inherits (src/source/pine_adapter.cpp:6546) and the book walk already
-    // ranks on (src/source/pine_adapter.cpp:11176).
+    // inherits (src/source/pine_adapter.cpp:6601) and the book walk already
+    // ranks on (src/source/pine_adapter.cpp:11288).
     const auto parent_precedes_leg
         = [](const PlacementSnapshot& leg, const PlacementSnapshot& parent) {
         return parent.source_sequence < leg.source_sequence;
@@ -16770,7 +16893,7 @@ void PineExecutionAdapter::flush_pending_bracket_legs(
     // the leg, so the leg settles with the position open ahead of the body. A
     // leg whose parent entry was the fill that opened the position has already
     // had that parent's calculation, so the walk also satisfies the deferred
-    // post-parent-calculation parking flag (pine_adapter.cpp:7338).
+    // post-parent-calculation parking flag (pine_adapter.cpp:7393).
     const auto parent_walks_first
         = [&](const PlacementSnapshot& leg) {
         if (!pre_script_drain) return false;
@@ -19505,26 +19628,30 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             ? owner_tick_fill(forced)
             : source_bar_fill_tick(forced, staged_.syminfo.mintick);
     };
-    // A later distribution quote crosses a resting entry inside the bar.
-    // TradingView books the entry level on that leg; a sub-bar open can gap.
+    // A later sample can cross a resting entry inside the chart bar.
     const bool has_stop_level = std::isfinite(source.exit_levels.stop);
-    const double entry_level = has_stop_level ? source.exit_levels.stop : source.exit_levels.limit;
+    const bool entry = source.family == PineOrderFamily::Entry;
+    const bool entry_limit = entry && !has_stop_level;
+    const double fill_limit = entry_limit
+        ? limit_fill_level(source.exit_levels.limit, staged_.syminfo.mintick, facts.is_buy)
+        : source.exit_levels.limit;
+    const double sample_level = has_stop_level ? source.exit_levels.stop : fill_limit;
     // With the bar magnifier on a finer feed, a limit entry whose crossing
     // sample is a sub-bar's own open already past the limit keeps that open,
     // as before: TradingView books the open on some runs and the limit on
-    // others there (not measured). Synthesized and point-only samples are
-    // path crosses and book the limit; a stop books its level either way.
+    // others there (not measured). Synthesized entry samples are path
+    // crosses and book the entry limit; other limit families retain their
+    // sample-quote behavior.
     const auto* sample_feed = host_state.spec ? host_state.spec->intrabar.lower() : nullptr;
     const bool limit_opened_past = bar_magnifier_ && !has_stop_level && sample_feed
         && sample_feed->sample_eligibility != IntrabarPath::SampleEligibility::DistributionSamples
-        && (facts.is_buy ? facts.raw_price < entry_level : facts.raw_price > entry_level);
-    const bool sampled_entry_cross = facts.cursor.point.distribution_point > 0
-        && source.family == PineOrderFamily::Entry && facts.trigger_level
+        && (facts.is_buy ? facts.raw_price < sample_level : facts.raw_price > sample_level);
+    const bool inside_at_sample = facts.cursor.point.distribution_point > 0 && facts.trigger_level
         && facts.price_kind != native_order::NativeCandidatePriceKind::CurrentQuote
-        && (has_stop_level != std::isfinite(source.exit_levels.limit))
-        && !limit_opened_past
         && policy_script_bar_valid_
-        && policy_script_bar_.low < entry_level && entry_level < policy_script_bar_.high;
+        && policy_script_bar_.low < sample_level && sample_level < policy_script_bar_.high;
+    const bool sampled_entry_cross = inside_at_sample && entry && !limit_opened_past
+        && (has_stop_level != std::isfinite(source.exit_levels.limit));
     const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open
         || sampled_entry_cross;
     const bool source_gap_point = !non_open
@@ -19799,7 +19926,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             return projected;
         }
         const double level = finite_positive(source.exit_levels.limit)
-            ? source.exit_levels.limit
+            ? fill_limit
             : (facts.trigger_level ? *facts.trigger_level : facts.raw_price);
         // Preserve a source level that is on the chart grid (including a
         // computed level only ULPs away from it).  `directional_tick` can
@@ -20410,6 +20537,30 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         }
         // ab9714be pine_policy_members.cpp:282: default sizing units divides equity by price, pointvalue, and currency fx
         result.units = default_sizing_units(sizing);
+        // Engine issue 1270, rules 1 and 3 (measured long, at full margin): an
+        // accepted default percent-of-equity LIMIT entry keeps the quantity
+        // its call sized. One that was marketable at its call keeps the
+        // quantity sized on the rounded close, at any fill. One that rested
+        // keeps the percentage of the equity at the call over the limit
+        // price, on a touch or at an open better than its limit; adds and
+        // reversals too (measured on TradingView with owned scripts, 2026-12-07).
+        // A call with no finite mark or rate keeps the size at the fill.
+        // Nothing new is stored; the fill-quantity query asks the same helper
+        // under the same conditions. Only a long entry keeps its call's size;
+        // a short entry keeps the existing sizing, at the fill.
+        if (source.sizing.at_fill && source.family == PineOrderFamily::Entry && source.is_long
+            && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+            && finite_positive(source.exit_levels.limit)
+            && !finite_positive(source.exit_levels.stop)
+            && finite_positive(source.sizing.mark) && finite_positive(source.sizing.fx)) {
+            const double placed_units = source_placed_limit_units(
+                source.sizing, source.exit_levels.limit, staged_.syminfo.mintick,
+                source.is_long,
+                [this](const PineSizingSnapshot& placed) {
+                    return resting_limit_sizing_units(placed);
+                });
+            if (finite_positive(placed_units)) result.units = placed_units;
+        }
     }
     if (source.family == PineOrderFamily::Entry) {
         const bool opposite = facts.position.signed_units != 0.0
@@ -27306,7 +27457,7 @@ void PineExecutionAdapter::order_open_marketable_limit_entries(
             && !finite_positive(row.exit_levels.trail_points)
             && !finite_positive(row.exit_levels.trail_price)
             && !finite_positive(row.exit_levels.trail_offset)
-            && open_fill <= row.exit_levels.limit;
+            && open_fill <= limit_fill_level(row.exit_levels.limit, staged_.syminfo.mintick, true);
     };
     if (!has_live_family(PineOrderFamily::Entry) || !any_live_row(live_handles_, placement_, marketable)) return;
     // A flat book holding MARKET entries of both sides is the opposite-pair
@@ -33452,6 +33603,31 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
         *partition = 1;
         sized = true;
     }
+    // Engine issue 1270: a default percent-of-equity LIMIT entry keeps the
+    // quantity its call sized at any price it is asked at, on a call with a
+    // finite mark and rate, adds and reversals too (measured on TradingView
+    // with owned scripts, 2026-12-07). This answer and the fill (resolve_terms,
+    // its at-fill branch) ask the same helper alike, for a long entry only.
+    if (!sized && snapshot.sizing.at_fill && snapshot.family == PineOrderFamily::Entry
+        && snapshot.is_long
+        && !snapshot.terms_priced_reverse && !finite_positive(snapshot.requested_qty)
+        && owner_->config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        && finite_positive(snapshot.exit_levels.limit)
+        && !finite_positive(snapshot.exit_levels.stop)
+        && finite_positive(snapshot.sizing.mark) && finite_positive(snapshot.sizing.fx)) {
+        const auto* owner = owner_;
+        const double placed_units = source_placed_limit_units(
+            snapshot.sizing, snapshot.exit_levels.limit, owner->staged_.syminfo.mintick,
+            snapshot.is_long,
+            [owner](const PineSizingSnapshot& placed) {
+                return owner->resting_limit_sizing_units(placed);
+            });
+        if (finite_positive(placed_units)) {
+            *qty = placed_units;
+            *partition = 1;
+            sized = true;
+        }
+    }
     if (!sized) {
         const int type = owner_->config_.default_qty_type;
         if (type == static_cast<int>(QtyType::CASH)
@@ -34801,10 +34977,13 @@ void PineExecutionAdapter::order_same_point_entries() {
             || finite_positive(row.exit_levels.trail_price)
             || finite_positive(row.exit_levels.trail_offset)
             || (stop && (row.is_long ? row.exit_levels.stop > signal
-                                     : row.exit_levels.stop < signal))
-            || (limit && (row.is_long ? row.exit_levels.limit < signal
-                                      : row.exit_levels.limit > signal))) {
+                                     : row.exit_levels.stop < signal))) {
             continue;
+        }
+        if (limit) {
+            const double level = limit_fill_level(
+                row.exit_levels.limit, staged_.syminfo.mintick, row.is_long);
+            if (row.is_long ? level < signal : level > signal) continue;
         }
         pure_stops = pure_stops && stop;
         candidates.push_back({handle, limit ? (row.is_long ? 4 : 5)

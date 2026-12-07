@@ -148,6 +148,11 @@ bool BacktestEngine::set_native_security_feed(const std::string& timeframe,
 
 void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
                                                    int n_input) {
+    prepare_native_security_feeds(input_bars, n_input, std::nullopt);
+}
+
+void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_input,
+                                                  std::optional<int64_t> first_price_ms) {
     diag_native_security_substitutions_ = 0; native_security_feeds_changed_ = false;
     diag_native_security_misses_ = 0;
     // On the split-feed path the chart's own bars ARE the native feed of the
@@ -301,17 +306,24 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
                     calendar_period_for(native_security_feeds_[i].tf));
             }
             const auto& bars = native_security_feeds_[i].bars;
+            const bool fixed_clock = native_fixed_security_clock(state);
+            auto first_label_ms = first_price_ms;
+            // An aggregated chart's fixed clock can finish the cell containing the first input.
+            // Its official price belongs to that completion, even if its label is earlier.
+            if (fixed_clock && diag_needs_aggregation_ && first_price_ms)
+                first_label_ms = state.aggregator.bucket_open_ms(*first_price_ms);
             state.native_bars_by_label.reserve(bars.size());
             for (const Bar& bar : bars) {
                 const auto label = label_of(session_covered_instant_ms(
                     bar.timestamp, syminfo_.timezone, syminfo_.session));
-                if (native_fixed_security_clock(state) && bar.timestamp != label) {
+                if (fixed_clock && bar.timestamp != label) {
                     throw coded<std::runtime_error>(
                         RunFailureCode::security_feed_refused,
                         {{"reason", "native_feed_grid"}, {"requested_tf", state.tf}},
                         "native fixed-period bar is off the requested grid");
                 }
-                state.native_bars_by_label[label] = bar;
+                if (!first_label_ms || bar.timestamp >= *first_label_ms)
+                    state.native_bars_by_label[label] = bar;
             }
             break;
         }
@@ -347,6 +359,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
             int64_t label = 0;
             Bar bucket{};
             for (const Bar& day : days) {
+                if (first_price_ms && day.timestamp < *first_price_ms) continue;
                 const int64_t covered = session_covered_instant_ms(
                     day.timestamp, syminfo_.timezone, syminfo_.session);
                 const int64_t key = state.aggregator.bucket_open_ms(covered);

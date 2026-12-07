@@ -295,17 +295,21 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     }
     // Earlier inputs belong to each selected timeframe's history. Feed them
     // in time order before publishing even the first native chart value.
-    if (idx == 0 && std::any_of(pine_security_states_.begin(), pine_security_states_.end(),
+    // On a chart that takes the chart-start rules, this interval starts at the
+    // first chart input.
+    const bool chart_start = chart_takes_pre_chart_rules();
+    if (idx == 0 && (!chart_start || security_first_chart_bar_ms_ < calling_bar->timestamp)
+        && std::any_of(pine_security_states_.begin(), pine_security_states_.end(),
             [](const auto& entry) { return entry.second.series_selected_timeframe; })) {
         const auto next = security_next_input_ms_;
-        for (std::size_t i = 0; i < aux_security_bars_.size()
-                && aux_security_bars_[i].timestamp < calling_bar->timestamp; ++i) {
-            security_next_input_ms_ = i + 1 < aux_security_bars_.size()
-                ? aux_security_bars_[i + 1].timestamp : 0;
-            for (auto& state : security_eval_states_) {
+        auto it = !chart_start ? aux_security_bars_.begin()
+            : std::lower_bound(aux_security_bars_.begin(), aux_security_bars_.end(),
+                security_first_chart_bar_ms_, [](const Bar& b, int64_t t) { return b.timestamp < t; });
+        for (; it != aux_security_bars_.end() && it->timestamp < calling_bar->timestamp; ++it) {
+            security_next_input_ms_ = it + 1 == aux_security_bars_.end() ? 0 : (it + 1)->timestamp;
+            for (auto& state : security_eval_states_)
                 if (pine_security_state(state.sec_id).series_selected_timeframe)
-                    pine_feed_security_eval_state(state, aux_security_bars_[i], false);
-            }
+                    pine_feed_security_eval_state(state, *it, false);
         }
         security_next_input_ms_ = next;
     }
@@ -432,15 +436,15 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             if (uses_native_chart[state_index]) continue;
             PineSecurityEvalState& pine = pine_security_state(state.sec_id);
             if (i < chart_begin) {
+                if (chart_start && aux_bar.timestamp < security_first_chart_bar_ms_) continue;
                 // A marked request has already consumed these earlier inputs.
                 if (pine.series_selected_timeframe) continue;
                 const int seconds = state.tf.empty() ? 0 : internal::tf_to_clock_seconds(state.tf);
                 if (seconds <= 0 || seconds >= script_tf_seconds_) continue;
                 // History warms a finer series before lookahead chooses the
                 // first bucket of the chart session.
-                if (!pine.lower_tf_array_requested) {
+                if (!pine.lower_tf_array_requested)
                     pine_feed_security_eval_state(state, aux_bar, calling_bar_complete);
-                }
                 continue;
             }
             if (!pine.lower_tf_array_requested) {
@@ -543,13 +547,13 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     security_calling_close_ms_ = 0;
 
     // On the pump's runtime block when it has one (the per-pump state cache).
-    internal::AmbientEmaSeedingScope warmup_scope(
-        NativeExecutionConsumer::bound(*this).pump_ambient(),
-        security_range_start_na_warmup_);
-
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
         if (!pine.lower_tf_array_requested) continue;
+        internal::AmbientEmaSeedingScope warmup_scope(
+            NativeExecutionConsumer::bound(*this).pump_ambient(),
+            chart_start ? security_ema_na_warmup(pine.series_selected_timeframe)
+                : security_range_start_na_warmup_);
         int aggregate_ratio = pine.lower_tf_emulation
             ? 1 : pine.lower_tf_input_aggregation_ratio;
         if (aggregate_ratio < 1) aggregate_ratio = 1;

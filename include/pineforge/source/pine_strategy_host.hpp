@@ -1410,6 +1410,9 @@ private:
     }
     // Drops the entries of sec_ids the evaluator registry no longer holds.
     void prune_pine_security_states();
+    // True if an installed request feed has prices before the chart start.
+    // Used at the first requested bucket and when choosing the native route.
+    bool request_feed_precedes_chart() const;
     // Range-start gate for one evaluator: true when the input bar at
     // `input_ts` belongs to an HTF bucket that opened before the cut --
     // security_range_start_ms_ under the flag, else the run's first chart
@@ -1420,10 +1423,20 @@ private:
     // progressive feed and the historical lookahead projection builder must
     // agree on this predicate so projected child indexes line up with the
     // per-state feed cursor.
+    // On a chart that takes the chart-start rules, all split-feed inputs also obey the chart
+    // start; both paths share the measured first-bucket cut.
     // kernel_routing: same_symbol_sites_routable asks on the aggregator's clock.
     bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts,
                                              bool kernel_routing = false) const;
-    bool security_ema_na_warmup(const SecurityEvalState& state) const;  // seeding of a requested ta.ema
+    // Whether this chart takes the two chart-start rules of request.security:
+    // no request input from before the first chart bar, and a fixed request's
+    // ta.ema warming up from na. False on a daily or coarser chart.
+    bool chart_takes_pre_chart_rules() const;
+    // The chart-start rule for a requested ta.ema's seed.
+    static bool security_ema_na_warmup(bool series_selected_timeframe) noexcept;
+    // Seeding of a requested ta.ema: the rule above on a chart that takes the
+    // chart-start rules, the earlier feed-layout rule on any other chart.
+    bool security_ema_na_warmup(const SecurityEvalState& state) const;
     // The kernel's own step asks this for each completed bar of a site it
     // steps itself (a kernel-routed same-symbol site). The answer is the rule
     // of this host's own drives (security_ema_na_warmup), so a requested
@@ -1715,6 +1728,8 @@ protected:
     // is not the feed start and a first-value EMA everywhere: where a request
     // feed holds a bar before the first chart bar, a chart-timeframe or coarser
     // series takes the default cut below and security_ema_na_warmup's warm-up.
+    // On a chart that takes the chart-start rules, a fixed request also warms up
+    // without that cut, wherever its feed starts.
     bool security_range_start_na_warmup_ = false;
     bool security_chart_only_range_ = false;  // the run declares a chart-only range window
     int64_t security_range_start_ms_ = 0;

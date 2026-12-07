@@ -15648,7 +15648,7 @@
    "symbol": "bars",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "if ( aux_security_feed_enabled ( ) && input_bars ! = nullptr && n_input > 0 && script_tf_seconds_ > 0 ) #1",
     ") ) #1"
    ],
@@ -15661,7 +15661,7 @@
    "symbol": "native_security_feeds_",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "if ( aux_security_feed_enabled ( ) && input_bars ! = nullptr && n_input > 0 && script_tf_seconds_ > 0 ) #1",
     ") ) #1"
    ],
@@ -15674,7 +15674,7 @@
    "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "struct NativePeriods #1"
    ],
    "cls": "decl",
@@ -15686,7 +15686,7 @@
    "symbol": "trade_instants",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "struct NativePeriods #1"
    ],
    "cls": "decl",
@@ -15698,7 +15698,7 @@
    "symbol": "periods",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < NativePeriods >",
@@ -15709,7 +15709,7 @@
    "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "+ + f ) #1"
    ],
    "cls": "grow",
@@ -15721,7 +15721,7 @@
    "symbol": "trade_instants",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "+ + f ) #1"
    ],
    "cls": "grow",
@@ -15733,7 +15733,7 @@
    "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "+ + f ) #1",
     "+ + k ) #1"
    ],
@@ -15746,7 +15746,7 @@
    "symbol": "trade_instants",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "+ + f ) #1",
     "+ + k ) #1"
    ],
@@ -15759,7 +15759,7 @@
    "symbol": "late_day_opens",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < int64_t >",
@@ -15770,7 +15770,7 @@
    "symbol": "late_day_opens",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "+ + f ) #2"
    ],
    "cls": "assign",
@@ -15782,7 +15782,7 @@
    "symbol": "native_bars_by_label",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
     "+ + i ) #1"
    ],
@@ -36880,6 +36880,32 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "marketable",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( default_sized && is_long && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) && finite_positive ( snapshot . sizing . fx ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "marketable = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "result",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( default_sized && is_long && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && current = = 0 . 0 && finite_positive ( limit_price ) && std :: isnan ( stop_price ) && finite_positive ( snapshot . sizing . mark ) && finite_positive ( snapshot . sizing . fx ) ) #1",
+    "if ( finite_positive ( placed_units ) && source_units_exceed_equity ( placed_units , signal , staged_ . syminfo . pointvalue , snapshot . sizing . fx , is_long ? config_ . margin_long : config_ . margin_short , snapshot . sizing . equity ) ) #1",
+    "prior ! = live_by_source_key_ . end ( ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "result = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "result",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -47837,7 +47863,7 @@
    "scope": [
     "namespace pineforge #1",
     "bool source :: PineStrategyHost :: security_input_precedes_range_start ( const SecurityEvalState & state , int64_t input_ts , bool kernel_routing ) const #1",
-    "if ( ! aux_security_feed_enabled ( ) && native_security_feeds_ . empty ( ) && script_tf_seconds_ > 0 && security_first_chart_bar_ms_ > 0 && ( otc || ( state . feed_count = = 0 && ! overnight ) ) && script_tf_seconds_ < 86400 && ! pine . lower_tf_requested && ! pine . lower_tf_array_requested && ( otc ? state . tf = = || state . tf = = : requested = = CalendarPeriod :: WEEK || requested = = CalendarPeriod :: MONTH || ( two_leg && ( requested ! = CalendarPeriod :: NONE || safe_tf_to_clock_seconds ( state . tf ) > script_tf_seconds_ ) ) ) ) #1"
+    "if ( partial_bucket_absent && security_first_chart_bar_ms_ > 0 && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay && ! pine . lower_tf_requested && ! pine . lower_tf_array_requested ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",

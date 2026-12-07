@@ -108,7 +108,10 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
                 const std::size_t index = static_cast<std::size_t>(child);
                 if (index < aux_security_chart_begin_.size()
                     && aux_security_chart_begin_[index] < aux_security_bars_.size()) {
-                    return aux_security_bars_[aux_security_chart_begin_[index]].timestamp;
+                    const std::int64_t begin_ms =
+                        aux_security_bars_[aux_security_chart_begin_[index]].timestamp;
+                    return chart_takes_pre_chart_rules()
+                        ? std::max(security_first_chart_bar_ms_, begin_ms) : begin_ms;
                 }
             }
 #endif

@@ -169,17 +169,21 @@ BAR_VIEW_READS = {
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
     ),
     'src/source/pine_security_eval.cpp': (
+        # request_feed_precedes_chart: asks only whether a requested feed's first
+        # bar opens before the chart's first bar (the one warm-up rule for
+        # requested series, #1380 / #1390); it reads one timestamp and no close.
+        'return !feed.bars.empty() && feed.bars.front().timestamp < security_first_chart_bar_ms_;',
         # pine_feed_security_eval_state, chart-dated days: asks only whether a bound
         # "D" feed holds bars (none: a two-leg session's trading days are dated by the
         # chart's own bars); it reads no bar and no close.
         'return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });',
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
-        # set (src/engine_aux_security.cpp:293), at least 0 on this route
+        # set (src/engine_aux_security.cpp:298), at least 0 on this route
         # (src/engine_security.cpp:103). The read refuses the run when the feed
         # list changed after that routing (src/engine_aux_security.cpp:104, :128
         # and :130, src/native_execution_consumer.cpp:10107) or the index is past
-        # it (src/source/pine_security_eval.cpp:1179).
+        # it (src/source/pine_security_eval.cpp:1215).
         'static_cast<std::size_t>(state.native_feed_index)].bars;',
         'feed.bars = held.bars;',
         'feed.close_ms = held.close_ms;',
