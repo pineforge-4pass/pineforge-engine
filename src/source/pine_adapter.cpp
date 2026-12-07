@@ -9979,7 +9979,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             const auto pending = placement_.find(handle.incarnation);
             if (pending == placement_.end()) continue;
             const auto& prior = pending->second;
+            // A same-id prior is this call's own predecessor, not a sibling
+            // it supersedes: the call replaces it below and stays a same-bar
+            // replacement of a market order (a plain transaction at the
+            // fill). Cancelling it here would leave no predecessor, and the
+            // call would reverse in full.
             if (prior.family == PineOrderFamily::Entry && prior.opening && prior.is_long
+                && prior.source_id != id
                 && prior.replaced_opening && prior.replacement_predecessor_market
                 && current_evaluation(prior)
                 && prior.placement_script_open_ms == current_point->decision.script_bar_open_ms) {
