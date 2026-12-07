@@ -7,6 +7,9 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- After a run ends, the position a script reads is the real book, not a view kept from the last
+  bar. A close that fills at its call under `process_orders_on_close` still keeps the script's
+  view of the position from before the close for the rest of that bar while the run is going.
 - At an opening print that reaches a held position's own whole `strategy.exit` stop, while a
   `strategy.entry` stop or limit order of the other side waits, the exit now fills first, whole, at
   that print, and no margin call is taken on the position before it, as TradingView does. Before,

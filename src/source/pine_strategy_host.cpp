@@ -1561,6 +1561,15 @@ double source::PineStrategyHost::open_entry_fees_paid() const {
 }
 
 double source::PineStrategyHost::signed_position_size() const {
+    // A close that fills at its call can keep the script's view of the position
+    // at its value from before the close for the rest of that bar's calculation.
+    // That view is for the run's own calculations. Once the run has finished,
+    // none of them is left to read it, so a read then gets the real book.
+    if (detail::run_kind(*this) == NativeLifecycleKind::Completed) {
+        if (position_side_ == PositionSide::LONG) return position_qty_;
+        if (position_side_ == PositionSide::SHORT) return -position_qty_;
+        return 0.0;
+    }
     return scheduler_.script_position_view(bar_index_, position_side_, position_qty_);
 }
 
