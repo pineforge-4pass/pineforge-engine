@@ -1782,6 +1782,32 @@ static bool session_arg_is_timezone(const std::string& s) {
     return false;
 }
 
+// Refuse extra text after a readable end clock unless it starts with ':'.
+static void check_session_argument(const std::string& session, const std::string& tz) {
+    // Two four-digit clocks and a dash leave no room for extra text in nine characters.
+    if (session.size() <= 9 || (tz.empty() && session_arg_is_timezone(session)))
+        return;
+    std::string windows;
+    parse_day_filter(session, windows, nullptr);
+    std::size_t pos = 0;
+    while (pos < windows.size()) {
+        const std::size_t comma = windows.find(',', pos);
+        const std::size_t end = comma == std::string::npos ? windows.size() : comma;
+        std::string win = windows.substr(pos, end - pos);
+        trim_inplace(win);
+        const std::size_t dash = win.find('-');
+        if (dash != std::string::npos && dash >= 4 && win.size() - dash > 5 && win[dash + 5] != ':'
+            && session_clock_minutes(win, 0) >= 0 && session_clock_minutes(win, dash + 1) >= 0) {
+            throw coded<std::invalid_argument>(
+                RunFailureCode::pine_invalid_argument,
+                {{"argument", "session"}, {"rule", "unparseable"}},
+                pos == 0 && comma == std::string::npos ? "bad session - " + session
+                                                       : "incorrect entry syntax - " + win);
+        }
+        pos = comma == std::string::npos ? end : comma + 1;
+    }
+}
+
 // Resolve the session / timezone triple for a time()/time_close() call.
 //
 // Two distinct timezones come out of this:
@@ -1865,6 +1891,7 @@ int64_t timeframe_time(int64_t bar_ms,
                   const std::string& tz_in,
                   const std::string& chart_tf,
                   const std::string& syminfo_tz) {
+    check_session_argument(session, tz_in);
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
     const SessionTzTriple resolved = resolve_session_tz(
@@ -1913,6 +1940,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
                         const std::string& tz_in,
                         const std::string& chart_tf,
                         const std::string& syminfo_tz) {
+    check_session_argument(session, tz_in);
     return session_time_close_reading(bar_ms, tf_in, session, tz_in, chart_tf, syminfo_tz,
                                      IntradaySession::Argument);
 }
@@ -2111,6 +2139,7 @@ int64_t timeframe_time(int64_t bar_ms,
                   const std::string& chart_tf,
                   const std::string& sym_tz,
                   const std::string& sym_session) {
+    check_session_argument(session, tz_in);
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
     // Composition with the syminfo session-tz default: the session window
@@ -2155,6 +2184,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
                         const std::string& chart_tf,
                         const std::string& sym_tz,
                         const std::string& sym_session) {
+    check_session_argument(session, tz_in);
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
     const SessionTzTriple resolved = resolve_session_tz(

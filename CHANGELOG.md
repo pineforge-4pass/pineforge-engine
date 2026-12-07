@@ -13,6 +13,10 @@ version number follows semantic versioning over the surfaces the
 - When the Pine adapter refuses an invalid run spec, the error names the field when known, for
   example "Pine adapter produced invalid native run spec field session" for a session that does
   not parse. The failure code and its arguments stay the same. (#1425)
+- `time()` and `time_close()` now stop with TradingView's error when a window in the session
+  argument has extra text after its end clock, unless that text starts with `:`. The error names
+  the whole argument for a single window and the first offending segment in a comma list.
+  Other sessions read as before. (#1432)
 - A marketable exit limit that becomes active at a bar extreme now fills at that extreme's nearest chart tick.
 - A market entry placed after that fill now advances to the next point on the bar and uses its fill price for sizing.
 - A named FIFO order to close the whole position keeps its original quantity when a margin call fills between its placement and its fill on the same bar. Any excess opens a position on the other side with the close order's comment. (#1409)
