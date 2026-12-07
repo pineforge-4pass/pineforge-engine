@@ -309,6 +309,17 @@ const Bar kCascadeBars[] = {{100, 102, 98, 101, 1, 900000},
 // (900000), as TradingView dates a magnified fill -- b0cec54 kept l5's
 // sub-bar instant (960000), and MAG-INTRABAR's straddler stamps l1-l4 one
 // millisecond after the chart bar's open print.
+//
+// kExpectCascade's bars 3 and 4 follow #1403 (engine train 5, #1428): a
+// close_all placed in a fill recalculation fills at the next point of the
+// bar's path, no longer at the next bar's open. Bar 3 opens nearer its low
+// (O, L, H, C) and books four fills: C0's close and C1's entry at the open
+// 102, the close at the low 101 and C2's entry at the high 106. The fifth,
+// C2's close, waits for bar 4's open (105). That cadence, C E C E then C, is
+// TradingView's, measured with an owned script on 2026-12-06
+// (tests/test_coof_mixed_cascade_four_fills.cpp). The in-bar prices of fills
+// 3 and 4 (101 and 106) are pinned by the engine's next-point rule of #1403;
+// TradingView has not measured them.
 // ---------------------------------------------------------------------------
 
 const char kExpectRefill[] =
@@ -384,16 +395,19 @@ const char kExpectCascade[] =
     "#3:b2:u1:l1:o100:h103:l97:c102:f1\n"
     "#4:b3:u0:l0:o102:h106:l101:c105:f1\n"
     "#5:b3:u1:l1:o102:h106:l101:c105:f1\n"
-    "#6:b3:u1:l1:o102:h106:l101:c105:f1\n"
-    "#7:b4:u0:l0:o105:h107:l100:c101:f1\n"
-    "#8:b4:u1:l1:o105:h107:l100:c101:f1\n"
-    "#9:b4:u1:l1:o105:h107:l100:c101:f1\n"
-    "T2\n"
+    "#6:b3:u0:l0:o102:h106:l101:c105:f1\n"
+    "#7:b3:u1:l1:o102:h106:l101:c105:f1\n"
+    "#8:b3:u1:l1:o102:h106:l101:c105:f1\n"
+    "#9:b4:u0:l0:o105:h107:l100:c101:f1\n"
+    "#10:b4:u1:l1:o105:h107:l100:c101:f1\n"
+    "#11:b4:u1:l1:o105:h107:l100:c101:f1\n"
+    "T3\n"
     "  t0 C0@101@1800000 > __close__@102@3600000 qty 1 pnl 1\n"
-    "  t1 C1@102@3600000 > __close__@105@4500000 qty 1 pnl 3\n"
+    "  t1 C1@102@3600000 > __close__@101@3600000 qty 1 pnl -1\n"
+    "  t2 C2@106@3600000 > __close__@105@4500000 qty 1 pnl -1\n"
     "L1\n"
-    "  l0 C2@105@4500000\n"
-    "U1 C10\n";
+    "  l0 C3@105@4500000\n"
+    "U1 C12\n";
 const char kExpectStream[] =
     "T0\n"
     "L0\n"
