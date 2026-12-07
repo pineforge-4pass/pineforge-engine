@@ -7995,6 +7995,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     pineforge_add_unit_test(test_coof_mixed_cascade_four_fills)
     list(APPEND TEST_SOURCES test_issue_1424_split_session_risk)
     pineforge_add_unit_test(test_issue_1424_split_session_risk)
+    list(APPEND TEST_SOURCES test_issue_1449_daily_cons_loss_days)
+    pineforge_add_unit_test(test_issue_1449_daily_cons_loss_days)
 endif()
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
