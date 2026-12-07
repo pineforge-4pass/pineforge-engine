@@ -59,7 +59,7 @@
 //   The adapter's own book, through the host's pending-order projection:
 //   PineStrategyHost::pending_intent_view
 //   (include/pineforge/source/pine_strategy_host.hpp:563) and its size and
-//   copy_v1 (include/pineforge/source/pine_adapter.hpp:1684, :1690). The
+//   copy_v1 (include/pineforge/source/pine_adapter.hpp:1685, :1691). The
 //   projection is built from the adapter's list of live orders
 //   (PineExecutionAdapter::projected_raw_pending_at), not from the kernel's
 //   working requests. The two differ for an order the kernel has ended and

@@ -1174,6 +1174,29 @@
 // the entry incarnation moving on 6 of them. The new digest is this test's own printout on
 // ed9cd0aa, the same on every later tree through 958350ed; no TradingView-cited row:
 //   Config13: digest 0x92d3e3d909196db2 -> 0x8870069ce2f44ba6
+// expectation corrected (8 of 156 rows), taken from this test's own printout on the integrated
+// tree; each run's first differing closed trade was traced with this test's measurement mode
+// (-DPINEFORGE_D2D_PUBLICATION_DUMP) on the trees before and after the change.
+// #1403: a market close issued in an order-fill recalculation fills at the bar's next price
+// point (TradingView reading on #1403: close_all closes the remaining contracts within the same
+// bar, at the bar's next price point after the fill). First differing closed trade per run:
+//   Storm05: trade 8, exit time and price (the close_all fills on its entry's bar, not at the
+//     next bar's open)
+//   Storm18: trade 1, exit time and price (the same)
+//   Storm19: trade 21, exit price and exit order (the close_all fills ahead of a bracket exit)
+//   ConfigFlags103: trade 49, exit price and exit order (the same)
+//   Storm05M: trade 17, quantity and exit order (the close_all takes the whole lot)
+//   Storm19M: first difference: a later close_all record absent; inferred: the lot was already
+//     closed at an earlier same-bar point (#1403)
+// #1263 (case 2, TradingView reading on #1263): under close_entries_rule "ANY" an opposite market
+// strategy.order() nets its own units first, and a same-bar named close of the still-open lots
+// is placed after it. First differing closed trade per run:
+//   Config15: trade 6, exit order only (the opposite order closes the lot under its own id)
+//   Config15M: trade 6, exit order only (the same)
+// The later quantity and P&L moves in these runs follow from the first events above (inferred,
+// not traced row by row). Counts: Storm05 folds 80 -> 81; Storm05M folds 82 -> 81, trades
+// 18 -> 17; Storm19 folds 82 -> 83, trades 21 -> 22; Storm19M folds 83 -> 82, trades 22 -> 21;
+// the other four keep their folds and trades, and every row keeps its rows count.
 constexpr Pinned kPinned[] = {
     {"Config01", 0x91d0cf9c873a8ca2ull, 144, 44, 144},
     {"ConfigFlags101", 0xf9842c856459fde8ull, 145, 45, 144},
@@ -1184,7 +1207,7 @@ constexpr Pinned kPinned[] = {
     {"Config02M", 0xac4b1cfc3afb3c43ull, 48, 10, 48},
     {"ConfigFlags102M", 0x682cf7e5ba2762f7ull, 144, 49, 144},
     {"Config03", 0x4cf5eb748074732full, 144, 55, 144},
-    {"ConfigFlags103", 0x0f3f822db7a36ccaull, 182, 62, 144},
+    {"ConfigFlags103", 0x741f44a59ce98015ull, 182, 62, 144},
     {"Config03M", 0x8552641aba91d898ull, 144, 55, 144},
     {"ConfigFlags103M", 0x798fe7b60bfd4f9aull, 182, 63, 144},
     {"Config04", 0x08e8bef5bc8c1aa1ull, 144, 21, 144},
@@ -1231,9 +1254,9 @@ constexpr Pinned kPinned[] = {
     {"ConfigFlags114", 0x42d16e1fc705af73ull, 144, 66, 144},
     {"Config14M", 0x9fef85c9a5fe3b94ull, 144, 39, 144},
     {"ConfigFlags114M", 0xc4e1181ca06eaea1ull, 144, 66, 144},
-    {"Config15", 0x0c776f3f3c0d9c59ull, 144, 48, 144},
+    {"Config15", 0x7f3cf25ff86633e8ull, 144, 48, 144},
     {"ConfigFlags115", 0x42d67b2efabcb496ull, 48, 6, 48},
-    {"Config15M", 0x1ae7200042c01730ull, 144, 48, 144},
+    {"Config15M", 0xed53490b6058f660ull, 144, 48, 144},
     {"ConfigFlags115M", 0x3f3a7c4252b872bcull, 48, 6, 48},
     {"Config16", 0x05a33ac12b42fca9ull, 144, 54, 144},
     {"ConfigFlags116", 0x6f8392b9a8229815ull, 48, 18, 48},
@@ -1257,8 +1280,8 @@ constexpr Pinned kPinned[] = {
     {"Storm03M", 0x92ebd15a330b3e29ull, 41, 17, 41},
     {"Storm04", 0xe73a303dc8f49ea8ull, 54, 24, 54},
     {"Storm04M", 0x11c66d45db8126ddull, 54, 24, 54},
-    {"Storm05", 0x6ceb82244cbe1f77ull, 80, 17, 53},
-    {"Storm05M", 0x8a51a03d906a979aull, 82, 18, 53},
+    {"Storm05", 0xf252ee217a8e9d1full, 81, 17, 53},
+    {"Storm05M", 0x93f3325869419542ull, 81, 17, 53},
     {"Storm06", 0x9de0694b080d499aull, 40, 13, 40},
     {"Storm06M", 0xae666507ca0441cfull, 40, 13, 40},
     {"Storm07", 0x4bc13a87ab40ae23ull, 55, 13, 55},
@@ -1283,10 +1306,10 @@ constexpr Pinned kPinned[] = {
     {"Storm16M", 0x26d6303f8017466eull, 58, 17, 58},
     {"Storm17", 0x5cb4bb794076777aull, 83, 21, 54},
     {"Storm17M", 0x421aeafa0fe82855ull, 77, 16, 54},
-    {"Storm18", 0xbe9f1eed2c9e956cull, 79, 22, 49},
+    {"Storm18", 0xc8876383015cfe8full, 79, 22, 49},
     {"Storm18M", 0x9dbec755fca2f210ull, 79, 22, 49},
-    {"Storm19", 0x5aaff8cde23bfc6full, 82, 21, 49},
-    {"Storm19M", 0xce1253ff5605ef68ull, 83, 22, 49},
+    {"Storm19", 0xc66394e1334f695cull, 83, 22, 49},
+    {"Storm19M", 0x2ab1957a49106bccull, 82, 21, 49},
     {"Storm20", 0x2ac84947a647dadbull, 44, 11, 42},
     {"Storm20M", 0xbbd0bb06997960ceull, 43, 10, 42},
     {"Storm21", 0x01cd45282c2f40f5ull, 47, 14, 47},

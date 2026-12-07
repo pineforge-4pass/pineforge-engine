@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -31,6 +32,7 @@ struct CapConfiguration {
     bool skip_noop_market = false;
     bool defer_pooc_close = false;
     bool count_pooc_full_close = false;
+    bool per_session_leg = false;
 };
 struct CapClock {
     int64_t timestamp = 0;
@@ -132,6 +134,8 @@ public:
         } else if (key == "intraday_cap_count_pooc_full_close_fills") {
             configuration_.count_pooc_full_close = enabled;
             declared_ |= kDeclaredCountPoocFullClose;
+        } else if (key == "session_legs") {
+            configuration_.per_session_leg = enabled;
         }
     }
     // A Pine script's own intraday filled-order cap statement (reaching here
@@ -171,16 +175,45 @@ public:
         }
         return {exchange_day_key(clock.timestamp, clock.timezone)};
     }
+    // The day key of the consecutive-loss count (#1382). With `legs` false it
+    // is the trading day's key, the one risk_day gives. With `legs` true the
+    // run says the comma-separated ranges before any ':' mask of `session` are
+    // separate sessions (TAIFEX "1500-0500,0845-1345": a night leg, then a day
+    // leg): each range is a leg, and the key is constant inside a leg and
+    // different between legs and between trading days. Each range after the
+    // first adds the trading-day index of the timestamp moved back by the
+    // minutes from the first range's open to its own, so the sum steps once at
+    // every range's open. `session` is read through a view and indices: the
+    // helper allocates nothing.
+    static std::int64_t session_day_key(std::int64_t timestamp, const std::string& session,
+                                        const std::string& timezone, bool legs) {
+        if (!has_timed_session(session)) return exchange_day_key(timestamp, timezone);
+        const std::int64_t day = internal::session_trading_day_index(timestamp, timezone, session);
+        if (!legs) return day;
+        const std::string_view ranges(session);
+        const std::size_t ranges_end = ranges.find(':');
+        const int first_open = hhmm_minutes_at(ranges, 0);
+        std::int64_t key = day;
+        for (std::size_t comma = ranges.find(','); comma < ranges_end;
+             comma = ranges.find(',', comma + 1)) {
+            const int open = hhmm_minutes_at(ranges, comma + 1);
+            if (open < 0) continue;
+            const std::int64_t lag_minutes = (open - first_open + 24 * 60) % (24 * 60);
+            key += internal::session_trading_day_index(
+                timestamp - lag_minutes * 60'000, timezone, session);
+        }
+        return key;
+    }
     Placement placement(const CapClock& clock) {
         if (!active()) return Placement::Allow;
-        budget_.enter_day(risk_day(clock));
+        budget_.enter_day(filled_order_day(clock));
         return budget_.latched() ? Placement::Deny : Placement::Allow;
     }
     void decline(uint64_t incarnation) { budget_.decline(incarnation); }
     AttemptOrigin origin(const CapClock& clock, const Calculation& c,
                          uint64_t incarnation, uint64_t latest_fill) const {
         return configuration_.count_pooc_full_close
-            && budget_.can_inherit(risk_day(clock), c.bar, incarnation, latest_fill)
+            && budget_.can_inherit(filled_order_day(clock), c.bar, incarnation, latest_fill)
             ? AttemptOrigin::CloseQuotaBeneficiary : AttemptOrigin::Independent;
     }
     Admission pre_dispatch(const CapClock& clock, const Calculation& context,
@@ -193,7 +226,7 @@ public:
             decline(attempt.incarnation);
             return {Dispatch::Decline, std::nullopt};
         }
-        const auto day = risk_day(clock);
+        const auto day = filled_order_day(clock);
         const auto result = budget_.admit_matched_attempt(
             day, configuration_.limit, context.bar,
             configuration_.count_pooc_full_close ? attempt.incarnation : 0,
@@ -225,7 +258,7 @@ public:
             if (!selected || candidate.created_seq < selected->created_seq)
                 selected = &candidate;
         }
-        budget_.count_committed_close(risk_day(clock), configuration_.limit,
+        budget_.count_committed_close(filled_order_day(clock), configuration_.limit,
             fill, c.bar, selected ? selected->incarnation : 0);
     }
     CloseDecision post_dispatch(const Admission& admission, const Calculation& c,
@@ -266,6 +299,22 @@ public:
     }
 private:
     static std::int64_t exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone);
+    // The minutes of the HHMM that starts at `at` in `text`, or -1.
+    static int hhmm_minutes_at(std::string_view text, std::size_t at) noexcept {
+        if (at > text.size() || text.size() - at < 4) return -1;
+        int digits = 0;
+        for (std::size_t i = at; i < at + 4; ++i) {
+            if (text[i] < '0' || text[i] > '9') return -1;
+            digits = digits * 10 + (text[i] - '0');
+        }
+        return digits / 100 < 24 && digits % 100 < 60 ? digits / 100 * 60 + digits % 100 : -1;
+    }
+    // The day the filled-order cap counts (#1364): the trading day, or each
+    // session leg when the run sets "session_legs" to "leg".
+    OrderRiskDay filled_order_day(const CapClock& clock) const {
+        return {session_day_key(clock.timestamp, clock.session, clock.timezone,
+                                configuration_.per_session_leg)};
+    }
     static bool ordinary(const Calculation& c) {
         return c.process_on_close && !c.calc_on_fills && !c.magnifier
             && !c.stream_warmup && c.stream_idle;

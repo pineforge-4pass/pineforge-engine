@@ -748,6 +748,14 @@ bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
 int64_t aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                  const std::string& session);
 
+/// session_period_open_ms(ms, tz, session, CalendarPeriod::DAY) without the masked overnight
+/// interval open: the day stamp of the session-day holding `ms` (the native daily partition's
+/// stamp under one). On a masked multi-window session whose day runs past midnight the D bar
+/// opens at its interval open, which can lie days before any bar of the chart (Fri 15:00 for
+/// the Monday day of 1500-0500,0907-1414:23456); the single-feed range-start cut asks whether
+/// the chart's first bar dates a session-day that opened before it, and reads this instead.
+int64_t session_day_stamp_open_ms(int64_t ms, const std::string& tz, const std::string& session);
+
 /// The trading-day stamps of a chart on a two-leg session of the recorded list, night leg first
 /// (session_grid_policy::night_leg_first), from the chart's own bars: what
 /// BacktestEngine::prepare_chart_day_partition builds the chart's day partition from when the run

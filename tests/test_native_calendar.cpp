@@ -121,7 +121,7 @@ constexpr int64_t kUtcJun10_1230 = 1749558600000;
 constexpr int64_t kUtcJun10_1300 = 1749560400000;
 constexpr int64_t kUtcJun10_1700 = 1749574800000;
 constexpr int64_t kUtcJun7_1800 = 1749319200000;
-constexpr int64_t kNyJun8_1300 = 1749402000000;       // Sunday 13:00 EDT
+constexpr int64_t kNyJun6_1300 = 1749229200000;       // Friday 13:00 EDT
 constexpr int64_t kNyJun8_1330 = 1749403800000;       // Sunday 13:30 EDT
 constexpr int64_t kNyJun9_1130 = 1749483000000;       // Monday 11:30 EDT
 constexpr int64_t kNyJun7_1330 = 1749317400000;       // Saturday 13:30 EDT
@@ -665,17 +665,20 @@ static void test_codex_audit_regressions() {
     CHECK(in_session(lunch, at13.eligible_open_ms));
     CHECK(!in_session(lunch, at13.open_ms));
 
-    // Mask applies once to the cycle. Sunday 13:30 belongs to the cycle whose
-    // last coverage is Monday 11:30 (trading date Monday, :23456 allows).
+    // Each window uses its opening weekday. Friday afternoon and Monday
+    // morning trade in one D interval; the Sunday afternoon window is closed.
     auto rev_mask = must_cal("1300-1600,0930-1130:23456", "America/New_York");
-    CHECK(in_session(rev_mask, kNyJun8_1330));
+    // expectation corrected: true -> false, because #1391: a window belongs to the day it opens on.
+    CHECK(!in_session(rev_mask, kNyJun8_1330));
     CHECK(in_session(rev_mask, kNyJun9_1000));
     CHECK(!in_session(rev_mask, kNyJun7_1330));
     auto sun_iv = must_iv(rev_mask, d, kNyJun8_1330);
-    CHECK_EQ(sun_iv.open_ms, kNyJun8_1300);
+    // expectation corrected: Sunday 13:00 -> Friday 13:00, because #1391: a window belongs to the day it opens on.
+    CHECK_EQ(sun_iv.open_ms, kNyJun6_1300);
     CHECK_EQ(sun_iv.last_traded_close_ms, kNyJun9_1130);
     auto mon_iv = must_iv(rev_mask, d, kNyJun9_1000);
-    CHECK_EQ(mon_iv.open_ms, kNyJun8_1300);
+    // expectation corrected: Sunday 13:00 -> Friday 13:00, because #1391: a window belongs to the day it opens on.
+    CHECK_EQ(mon_iv.open_ms, kNyJun6_1300);
     CHECK_EQ(mon_iv.last_traded_close_ms, kNyJun9_1130);
 
     // Overlap across the origin: 0900-1500 contributes both [13:00,15:00) on
