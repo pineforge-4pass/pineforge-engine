@@ -116,10 +116,11 @@ int main() {
     failures += check("utc-forming-at-zero", "UTC", {-hour, 0},
                       {{-hour, 10, 11, true}, {0, 20, 21, false}}, {11, 21}, {}, true);
 
-    // The second supplied day starts at 01:00 UTC. Its predecessor includes
-    // the 00:00 child. Neither daily price can come from the hourly bars.
+    // The first projected day contains the -1h and 0h children: open 10, close 21.
+    // expectation corrected: (80,83) -> (10,21) and reads 83,83 -> 21,21, because #1380:
+    // no requested bar comes from before the chart's first bar (the native daily bar stamped at -24h).
     failures += check("native-day-spans-zero", "UTC", {-hour, 0, hour},
-                      {{-hour, 80, 83, true}, {hour, 90, 94, false}}, {83, 83, 94},
+                      {{-hour, 10, 21, true}, {hour, 90, 94, false}}, {21, 21, 94},
                       {{80, 84, 79, 83, 7, -day}, {90, 95, 89, 94, 8, hour}});
     return failures != 0;
 }

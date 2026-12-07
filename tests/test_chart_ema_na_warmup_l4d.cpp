@@ -250,11 +250,8 @@ void test_chart_and_security_flags_are_independent() {
     const auto bars = flat_bars(4);
     ta::ema_na_warmup_flag() = false;
 
-    // The request declares its own first-value seed (security_chart_only_range
-    // = 0): an undeclared chart-only request at the chart timeframe seeds like
-    // the chart EMA by its own rule (#1192), which is not the chart flag
-    // leaking. With the request's seed declared off, the chart flag alone must
-    // leave the evaluator's default off.
+    // The chart flag controls on_source_bar. The fixed request has its own
+    // warm-up, including when security_chart_only_range is zero.
     IndependenceHarness chart_only;
     chart_only.set_syminfo_metadata("chart_ema_na_warmup", 1.0);
     chart_only.set_syminfo_metadata("security_chart_only_range", 0.0);
@@ -264,10 +261,11 @@ void test_chart_and_security_flags_are_independent() {
                              chart_only.chart_flags.end(),
                              [](bool value) { return value; }),
           "independence: chart flag on inside on_bar");
+    // expectation corrected: off -> on, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
     CHECK(!chart_only.security_flags.empty()
               && std::all_of(chart_only.security_flags.begin(),
                              chart_only.security_flags.end(),
-                             [](bool value) { return !value; }),
+                             [](bool value) { return value; }),
           "independence: chart flag does not leak into security evaluator");
 
     // The security flag alone: the chart keeps its own default, which is on.

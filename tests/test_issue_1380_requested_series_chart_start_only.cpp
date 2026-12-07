@@ -209,6 +209,27 @@ void partial_start() {
                             single.reads[k].sites[id].*field)) break;
         }
     }
+
+    // Day first, with the weekday mask: the 08:45 cell predates the chart.
+    // One close of 100, six each of 101..108, then 109 give 5225/50 = 104.5
+    // at index 49 on read 18+8*76+16 = 642. A 09:00 grid counts 100 twice.
+    {
+        Requests day_first;
+        const char* row = "day-first masked four-hour EMA";
+        if (run(row, day_first, clipped, true, true, "0845-1345,1500-0500:23456"))
+            first(row, day_first, H, &Value::ema, end_day(8) + 16, 104.5, 49);
+    }
+
+    // Night first, without a mask: no extra bars trade. The day leg still
+    // contributes only its 12:45-13:45 cell on day zero. At read 626 there are
+    // 1+8*6 closes, not 50. Read 642 adds 109: (100+6*836+109)/50 = 104.5
+    // at index 49. Shifting the grid to 09:00 adds a second day-zero close.
+    {
+        Requests unmasked;
+        const char* row = "night-first unmasked four-hour EMA";
+        if (run(row, unmasked, clipped, true, true, "1500-0500,0845-1345"))
+            first(row, unmasked, H, &Value::ema, end_day(8) + 16, 104.5, 49);
+    }
 }
 
 void aligned_start() {
@@ -272,11 +293,67 @@ void controls() {
         expect("next full daily has official close", 6, official.reads[6].sites[D].close, 42);
     }
 }
+
+void one_leg_grids() {
+    constexpr char window[] = "0845-1345";
+    constexpr int days = 26;
+    Feeds one;
+    one.finer.push_back(candle(morning(-1), 9000, 5));
+    for (int d = 0; d < days; ++d) {
+        for (int q = d == 0 ? 1 : 0; q < 20; ++q) {
+            const auto t = morning(d) + q * chart_width * minute;
+            const double price = 100 + d + q;
+            one.chart.push_back(candle(t, price, chart_width));
+            for (int j = 0; j < chart_width; j += 5)
+                one.finer.push_back(candle(t + j * minute, price, 5));
+        }
+    }
+    Feeds clipped = one;
+    for (int d = 0; d < days; ++d) {
+        const int start_q = d == 0 ? 1 : 0;
+        auto daily = candle(morning(d), 119 + d, (20 - start_q) * chart_width);
+        daily.open = 100 + d + start_q;
+        daily.low = daily.open - 1;
+        clipped.daily.push_back(daily);
+    }
+    clipped.daily.front().timestamp = clipped.chart.front().timestamp;
+
+    struct PartitionRequests : Requests {
+        const std::vector<Millis>& day_stamps = chart_day_partition_.stamps;
+    };
+
+    // This window has no per-leg grid. Its clipped daily stamp stays at
+    // 09:00: the 12:45 candle closes the first four hours at 116 (read 15).
+    // Day zero ends at 119. Days 1..24 close at 115+d and 119+d, so slot 49
+    // reads (25*234 + 2*(1+...+24) + 1)/50 = 129.02 on read 18+24*20 = 498.
+    PartitionRequests shifted;
+    if (run("one-leg clipped daily feed", shifted, clipped, true, true, window)) {
+        expect("one-leg daily stamp count", 0, shifted.day_stamps.size(), days);
+        first("one-leg clipped four-hour close", shifted, H, &Value::close, 15, 116, 0);
+        first("one-leg clipped daily open", shifted, D, &Value::time, 18, morning(0) + 15 * minute, 0);
+        first("one-leg clipped four-hour EMA", shifted, H, &Value::ema, 498, 6451.0 / 50, 49);
+    }
+
+    // Guard: the first-stamp change cannot make this row fail at either head.
+    // With no daily feed a one-leg chart keeps its nominal calendar. The first
+    // four hours end at 12:45 (read 14, close 115); the day ends at 13:45
+    // (read 18, close 119). Two closes per day give (25*234+2*300)/50 = 129
+    // at index 49 on read 498, with no extra unit from a shifted first close.
+    PartitionRequests nominal;
+    if (run("one-leg nominal calendar", nominal, one, true, false, window)) {
+        expect("one-leg nominal stamp count", 0, nominal.day_stamps.size(), 0);
+        first("one-leg nominal four-hour close", nominal, H, &Value::close, 14, 115, 0);
+        first("one-leg nominal daily open", nominal, D, &Value::time, 18, morning(0), 0);
+        first("one-leg nominal daily close", nominal, D, &Value::close, 18, 119, 0);
+        first("one-leg nominal four-hour EMA", nominal, H, &Value::ema, 498, 129, 49);
+    }
+}
 }  // namespace
 
 int main() {
     partial_start();
     aligned_start();
     controls();
+    one_leg_grids();
     return failures == 0 ? 0 : 1;
 }

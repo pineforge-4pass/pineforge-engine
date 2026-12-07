@@ -2119,6 +2119,7 @@ protected:
     // substitution a completed bucket applies. Returns whether `bar` was
     // replaced by its native sibling.
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
+    void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);
     const std::string& report_scratch_directory() const noexcept { return report_sink_state_.scratch_dir; }
     bool substitute_native_security_bar(SecurityEvalState& state, Bar& bar,
