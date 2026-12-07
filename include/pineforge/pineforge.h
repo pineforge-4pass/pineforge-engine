@@ -1698,7 +1698,10 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
 /** Set one of the remaining string members of ``syminfo`` by Pine member
  *  name: "ticker", "tickerid", "currency", "basecurrency", "description",
  *  "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
- *  empty value or NULL. Call before #run_backtest / #run_backtest_full. */
+ *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
+ *  "session_legs" takes "leg" when the comma-separated ranges of the session
+ *  are separate sessions and "day" (the default) when they make one trading
+ *  day; any other value of it returns -1. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 
@@ -1962,8 +1965,8 @@ PF_API const char* strategy_get_last_error_args(pf_strategy_t s);
 
 /** The warnings of the run whose result @p s currently holds, as ONE canonical
  *  JSON array: UTF-8, keys sorted, no whitespace; each element is an object
- *  with exactly the keys "args" (an object) and "code" (a string matching
- *  `^[a-z][a-z0-9_]{2,47}$`), in the order of the site identity, then the code.
+ *  with exactly the keys "args" (an object) and "code" (a lower snake_case name
+ *  or the catalog code `PF-W1554`), in the order of the site identity, then the code.
  *  `"[]"` when that run recorded no warning, before any run, and after a later
  *  attempt that was refused before it began; a live stream's warnings stay
  *  readable while the stream is live. NULL only when @p s is NULL. A warning
@@ -2246,7 +2249,7 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 14u
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 18u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
@@ -2358,6 +2361,36 @@ PF_API int pf_ta_lookback_limit_set_checked(const int64_t* maximum,
                                            char* error, size_t error_capacity);
 /** Feature probe for the series-length TA lookback setter. */
 #define PINEFORGE_HAS_TA_LOOKBACK_LIMIT_V1 1
+
+/** Feature probe for the second, finer auxiliary feed.
+ *  When defined, #strategy_set_aux_security_finer_feed is available. */
+#define PINEFORGE_HAS_AUX_SECURITY_FINER_FEED_V1 1
+/** Copy a second auxiliary feed, finer than the one installed with
+ *  #strategy_set_aux_security_feed, for the same-symbol request.security
+ *  calls that feed cannot serve.
+ *
+ *  A plain request.security call whose timeframe is finer than the first
+ *  auxiliary feed's reads na on every chart bar, because no bar of that
+ *  timeframe is loaded. With this feed installed, such a call with
+ *  lookahead off is evaluated on these bars instead when its timeframe is a
+ *  whole multiple of @p input_tf (a "5S" or "15S" call on a "5S" feed beside
+ *  a "1" first feed). Every other call, the chart and the broker read what
+ *  they read without it, and a run that never installs it is unchanged.
+ *
+ *  @p input_tf must be a fixed timeframe and the stamps of @p bars must
+ *  strictly increase, otherwise the call returns -1 and
+ *  #strategy_get_last_error names the reason. The next run fails closed via
+ *  #strategy_get_last_error when @p input_tf is not strictly finer than the
+ *  first auxiliary feed's timeframe or does not divide it, or when a bar
+ *  inside the chart's span maps to no chart bar. The feed is read only in a
+ *  run that also carries the first auxiliary feed. Arrays are copied. Pass
+ *  @p n == 0 to clear the feed.
+ *
+ *  @return 0 on success, -1 for a null strategy or invalid input. */
+PF_API int strategy_set_aux_security_finer_feed(pf_strategy_t s,
+                                                const pf_bar_t* bars,
+                                                int n,
+                                                const char* input_tf);
 
 #ifdef __cplusplus
 } /* extern "C" */

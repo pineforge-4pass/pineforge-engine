@@ -195,7 +195,7 @@ inline std::vector<Bar> tape(const std::string& shape) {
 // close and every marker is produced by the normal kernel/adapter pipeline.
 // This shape alone declares zero margins: source placement admission otherwise
 // requires a callback's signal mark/equity, absent between stream inputs
-// (pine_adapter.cpp:7750-7810). Quantities are explicit, never default-sized.
+// (pine_adapter.cpp:7797-7857). Quantities are explicit, never default-sized.
 inline void two_groups(Host& host, const std::vector<Bar>& bars) {
     require(strategy_stream_begin(&host, reinterpret_cast<const pf_bar_t*>(bars.data()),
                                   3, "1", "1") == 0, "stream begin failed");

@@ -820,10 +820,18 @@ int row_host_refuses_a_table_off_its_finest_grid() {
                   refused && named ? 0 : 1);
 }
 
-// l1: the stream engine layout stamp is pinned at 14u across the header,
-// runtime export and measured pin table (expectation corrected: 13u -> 14u).
+// l1: the stream engine layout stamp is pinned at 18u across the header, runtime export
+// and measured pin table (expectation corrected: 13u -> 14u -> 15u -> 16u -> 17u -> 18u).
+// expectation corrected: 14u -> 15u, because BacktestEngine gains the virtual
+// set_aux_security_finer_feed (#1339), and independently because NativeCoordinate
+// gains distribution_point (#1262).
+// expectation corrected: 15u -> 16u, because the merge carries both 15u raises.
+// expectation corrected: 16u -> 17u, because ta::ExtremeRing keeps the first bar
+// of the current run of calls (#1329).
+// expectation corrected: 17u -> 18u, because native_calendar::SessionDay keeps the nominal
+// date of a masked session (#1391).
 int row_layout_stamp_matches_pinned_table() {
-    constexpr std::uint32_t kExpectedStamp = 14u;
+    constexpr std::uint32_t kExpectedStamp = 18u;
     const std::uint32_t header_stamp = PF_STREAM_ENGINE_LAYOUT_VERSION;
     const std::uint32_t runtime_stamp = strategy_stream_engine_layout_version();
     std::uint32_t pin_stamp = 0u;

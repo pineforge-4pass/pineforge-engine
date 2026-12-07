@@ -3,6 +3,7 @@
 #include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/timeframe.hpp>
+#include "native_calendar_memo.hpp"
 #include "timezone.hpp"
 #include <algorithm>
 #include <atomic>
@@ -979,8 +980,8 @@ struct ArgCache {
         bool used = false;
         bool bar_done[2] = {false, false};
         ArgDayBar bar[2];
-        bool windows_done = false;
-        std::vector<std::pair<int64_t, int64_t>> windows;
+        bool windows_done[2] = {};
+        std::vector<std::pair<int64_t, int64_t>> windows[2];
         bool switch_done = false;
         DaySwitch day_switch;
         bool occurrences_done = false;
@@ -1095,25 +1096,31 @@ int64_t arg_period_first_day(int64_t key, CalendarPeriod period) {
     return key;
 }
 
+enum class IntradaySession { Argument, Symbol };
+
 // The window instances of session day `day` of the cached session in epoch
 // ms, [open, close) each, none on a day the list leaves out.
-const std::vector<std::pair<int64_t, int64_t>>& arg_day_windows(ArgCache& cache, int64_t day) {
+// For a masked multi-window symbol, test each window's opening day instead of `day`.
+const std::vector<std::pair<int64_t, int64_t>>& arg_day_windows(
+        ArgCache& cache, int64_t day, bool mask_by_open) {
     ArgCache::Day& slot = arg_cache_day(cache, day);
-    if (slot.windows_done)
-        return slot.windows;
-    slot.windows_done = true;
+    auto& windows = slot.windows[mask_by_open];
+    if (slot.windows_done[mask_by_open])
+        return windows;
+    slot.windows_done[mask_by_open] = true;
     const ArgSession& s = cache.parsed;
-    const int weekday = static_cast<int>(((day + 4) % 7 + 7) % 7) + 1;  // 1970-01-01: Thursday
-    if (!s.days.empty() && s.days.count(weekday) == 0)
-        return slot.windows;
     for (const ArgWindow& w : s.windows) {
+        const auto mask_day = mask_by_open ? day + w.day_offset : day;
+        const int weekday = static_cast<int>(((mask_day + 4) % 7 + 7) % 7) + 1;  // 1970-01-01: Thursday
+        if (!s.days.empty() && s.days.count(weekday) == 0)
+            continue;
         const int64_t start = (day + w.day_offset) * 24 * 60 + w.start;
         const int64_t open_ms = wall_minute_ms(start, cache.tz);
         const int64_t close_ms = wall_minute_ms(start + w.length, cache.tz);
         if (close_ms > open_ms)
-            slot.windows.emplace_back(open_ms, close_ms);
+            windows.emplace_back(open_ms, close_ms);
     }
-    return slot.windows;
+    return windows;
 }
 
 // ---------------------------------------------------------------------------
@@ -1418,17 +1425,19 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
 // last one closing at the window's close. False (na) when no window holds it.
 // Outside UTC, TradingView's session clock reads a script's session argument
 // across a switch (clock_intraday_bar) unless a test turned
-// transition_wall_clock off; `transition_clock` false keeps the plain reading
+// transition_wall_clock off; `IntradaySession::Symbol` keeps the plain reading
 // (the symbol's own session: symbol_session_time_close).
 bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
                                    const std::string& tz, int64_t tf_ms, int64_t& open_ms,
-                                   int64_t& close_ms, bool transition_clock) {
+                                   int64_t& close_ms, IntradaySession use) {
     ArgCache& cache = arg_cache(session, tz);
     if (tf_ms <= 0 || !cache.ok)
         return false;
-    if (transition_clock && detail::session_clock_switches().transition_wall_clock
+    if (use == IntradaySession::Argument && detail::session_clock_switches().transition_wall_clock
         && !arg_cache_utc(cache))
         return clock_intraday_bar(bar_ms, cache, tf_ms, open_ms, close_ms);
+    const bool mask_by_open = use == IntradaySession::Symbol &&
+        native_calendar::window_mask_calendar(session, tz) != nullptr;
     struct tm local {};
     decompose_ms_local(bar_ms, tz, local);
     const int64_t today = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
@@ -1438,7 +1447,7 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
         bool found = false;
         int64_t start = 0;
         int64_t end = 0;
-        for (const auto& window : arg_day_windows(cache, d)) {
+        for (const auto& window : arg_day_windows(cache, d, mask_by_open)) {
             if (window.first <= bar_ms && bar_ms < window.second
                 && (!found || window.first > start)) {
                 found = true;
@@ -1830,7 +1839,7 @@ static const std::string& call_timeframe(const std::string& tf_in, const std::st
 static bool session_argument_time(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& session_tz,
                                   const std::string& chart_tf, bool close, int64_t& out,
-                                  bool transition_clock = true) {
+                                  IntradaySession use = IntradaySession::Argument) {
     int64_t open_ms = 0;
     int64_t close_ms = 0;
     bool held = false;
@@ -1844,7 +1853,7 @@ static bool session_argument_time(int64_t bar_ms, const std::string& tf,
             return false;
         held = session_argument_intraday_bar(bar_ms, session, session_tz,
                                              static_cast<int64_t>(sec) * 1000, open_ms, close_ms,
-                                             transition_clock);
+                                             use);
     }
     out = !held ? na<int64_t>() : close ? close_ms : open_ms;
     return true;
@@ -1879,7 +1888,7 @@ static int64_t session_time_close_reading(int64_t bar_ms,
                                          const std::string& tz_in,
                                          const std::string& chart_tf,
                                          const std::string& syminfo_tz,
-                                         bool transition_clock) {
+                                         IntradaySession use) {
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
     const SessionTzTriple resolved = resolve_session_tz(
@@ -1890,7 +1899,7 @@ static int64_t session_time_close_reading(int64_t bar_ms,
 
     int64_t value = 0;
     if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, true, value,
-                                               transition_clock))
+                                               use))
         return value;
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
@@ -1904,7 +1913,8 @@ int64_t timeframe_time_close(int64_t bar_ms,
                         const std::string& tz_in,
                         const std::string& chart_tf,
                         const std::string& syminfo_tz) {
-    return session_time_close_reading(bar_ms, tf_in, session, tz_in, chart_tf, syminfo_tz, true);
+    return session_time_close_reading(bar_ms, tf_in, session, tz_in, chart_tf, syminfo_tz,
+                                     IntradaySession::Argument);
 }
 
 namespace detail {
@@ -1912,7 +1922,8 @@ namespace detail {
 int64_t symbol_session_time_close(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& tz,
                                   const std::string& chart_tf) {
-    return session_time_close_reading(bar_ms, tf, session, tz, chart_tf, std::string(), false);
+    return session_time_close_reading(bar_ms, tf, session, tz, chart_tf, std::string(),
+                                     IntradaySession::Symbol);
 }
 
 }  // namespace detail
@@ -2184,6 +2195,11 @@ int64_t timeframe_time_close(int64_t bar_ms,
 int64_t session_trading_day_open_ms(int64_t bar_ms,
                              const std::string& session,
                              const std::string& tz) {
+    if (const auto* calendar = native_calendar::window_mask_calendar(session, tz);
+        calendar && native_calendar::extends_past_midnight(*calendar)) {
+        const auto ordinal = native_calendar::session_day_ordinal(*calendar, bar_ms);
+        return ordinal ? calendar_boundary_ms_from_seconds(*ordinal * kSecPerDay) : na<int64_t>();
+    }
     // Use UTC midnight for all-day sessions; warn when the session metadata is missing.
     if (is_allday_session(session)) {
         if (session.empty()) {

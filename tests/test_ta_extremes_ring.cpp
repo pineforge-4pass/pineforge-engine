@@ -351,8 +351,8 @@ static void test_bars_variants_ring() {
     }
     CHECK(call == 10);
 
-    // Fresh-window tie rule: the OLDEST equal extremum wins (as the deque scan
-    // did), in both context and standalone mode.
+    // Fresh-window tie rule: on consecutive calls the NEWEST equal extremum wins:
+    // measured on TradingView with owned scripts (2026-12-02).
     {
         ta::HighestBars t(4);
         ta::LowestBars u(4);
@@ -364,11 +364,11 @@ static void test_bars_variants_ring() {
             v = t.compute(xs[b]);
             w = u.compute(ys[b]);
         }
-        CHECK(near(v, -2.0));
-        CHECK(near(w, -2.0));
+        CHECK(near(v, -1.0));
+        CHECK(near(w, -1.0));
         ta::HighestBars t2(4);
         for (int b = 0; b < 4; ++b) v = t2.compute(xs[b]);
-        CHECK(near(v, -2.0));
+        CHECK(near(v, -1.0));
     }
 
     // na input: written as a positional member (it poisons the older ones)

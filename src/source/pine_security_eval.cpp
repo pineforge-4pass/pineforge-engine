@@ -14,12 +14,12 @@
 
 #include "../engine_internal.hpp"
 #include "../native_execution_consumer.hpp"
+#include "../native_feed_period.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_run_failure.hpp"
 
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
-
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -431,6 +431,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         pine.publish_gate_tf_seconds = 0;
         pine.calling_close_completes_partial = false;
         pine.no_loaded_bars = false;
+        pine.finer_feed_served = false;
         pine.calling_open_latches_first = false;
         pine.first_bucket_published = false;
         pine.request_selection_enabled = false;
@@ -473,7 +474,15 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             continue;
         }
 
-        if (!is_calendar_month && requested_seconds < input_seconds) {
+        // A plain site that the second auxiliary feed serves
+        // (pine_aux_finer_security.cpp) is not held to the run's input below.
+        bool finer_feed_serves = false;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        finer_feed_serves = !is_calendar_month && requested_seconds < input_seconds
+            && intrabar_bars_supplied
+            && route_site_to_aux_security_finer_feed(pine, requested_seconds);
+#endif
+        if (!is_calendar_month && requested_seconds < input_seconds && !finer_feed_serves) {
             // Finer than input — only valid for security_lower_tf with
             // an integer divisor ratio.
             if (!pine.lower_tf_array_requested) {
@@ -676,7 +685,7 @@ int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
 }  // namespace source
 
 bool source::PineStrategyHost::security_input_precedes_range_start(
-        const SecurityEvalState& state, int64_t input_ts) const {
+        const SecurityEvalState& state, int64_t input_ts, bool kernel_routing) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     if (pine.series_selected_timeframe) return false;
     if (security_range_start_na_warmup_) {
@@ -736,27 +745,57 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
             state.tf, security_first_chart_bar_ms_, security_range_start_ms_);
         return state.aggregator.bucket_open_ms(input_ts) < start;
     }
+    // A chart-only quote feed can start in the middle of an intraday
+    // request. The part before its first chart bar is unavailable. Use the
+    // trading open, since a bucket label can precede the session itself.
+    if ((state.feed_count == 0 || input_ts == security_first_chart_bar_ms_)
+        && security_first_chart_bar_ms_ > 0 && script_tf_seconds_ > 0 && input_tf_ == script_tf_
+        && (syminfo_.type == "forex" || syminfo_.type == "cfd")
+        && native_security_feeds_.empty() && !pine.lookahead_on
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // R19 OTC daily pins: a historical intraday chart beginning mid-session
-    // has no partial first D bar in request.security, even when this run has
-    // only the chart feed. XAUUSD from Apr1 00:00Z reads D time/close as na
-    // that day and ATR14[1] first becomes numeric Apr23; counting the partial
-    // Mar31 session seeds ATR a day early. Restrict the no-aux inference to
-    // the pinned daily OTC clock. W/M need trading-history evidence to retain
-    // a holiday-open period, and native/aux feeds keep their existing rules.
-    if (!aux_security_feed_enabled() && native_security_feeds_.empty()
-        && security_first_chart_bar_ms_ > 0
-        && script_tf_seconds_ > 0 && script_tf_seconds_ < 86400
-        && (state.tf == "D" || state.tf == "1D")
-        && !pine.lower_tf_requested && !pine.lower_tf_array_requested
-        && (syminfo_.type == "forex" || syminfo_.type == "cfd")) {
-        const int64_t stamp = session_period_open_ms(
-            input_ts, syminfo_.timezone, syminfo_.session, CalendarPeriod::DAY);
-        // Metals stamp the D bar at 17:00 ET but first trade at 18:00.
-        // Starting at that actual open keeps the complete first session.
-        const int64_t trading_open = session_covered_instant_ms(
-            stamp, syminfo_.timezone, syminfo_.session);
-        return trading_open < security_first_chart_bar_ms_;
+        && !aux_security_feed_enabled()
+#endif
+        && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {
+        const int seconds = safe_tf_to_clock_seconds(state.tf);
+        if (seconds > script_tf_seconds_ && seconds < kSecPerDay) {
+            const auto open = internal::aggregate_bucket_open_ms(
+                input_ts, seconds, syminfo_.timezone, syminfo_.session);
+            if (open < security_first_chart_bar_ms_) {
+                return session_covered_instant_ms(open, syminfo_.timezone, syminfo_.session)
+                    < security_first_chart_bar_ms_;
+            }
+        }
+    }
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    // A single-feed intraday chart's series holds no bucket open at its first bar: an OTC D (R19,
+    // XAUUSD from Apr1 00:00Z); measured on TradingView with owned scripts (2026-12-04, 12-05): a
+    // W/M (a future, a stock, a crypto pair), or a D or coarser one on a two-leg session; no other.
+    const std::string &tz = syminfo_.timezone, &sess = syminfo_.session;
+    const bool otc = syminfo_.type == "forex" || syminfo_.type == "cfd";
+    const bool overnight = sess.size() > 8 && sess[4] == '-' && sess.find(',') == sess.npos
+        && sess.compare(5, 4, sess, 0, 4) <= 0 && sess.compare(5, 4, "0000") != 0;
+    const bool two_leg = sess.size() > 18 && sess[9] == ',' && (sess.size() < 20 || sess[19] == ':')
+        && (sess.compare(5, 4, sess, 0, 4) <= 0 || sess.compare(15, 4, sess, 10, 4) <= 0);
+    const auto requested = calendar_period_for(state.tf);
+    if (!aux_security_feed_enabled() && native_security_feeds_.empty() && script_tf_seconds_ > 0
+        && security_first_chart_bar_ms_ > 0 && (otc || (state.feed_count == 0 && !overnight))
+        && script_tf_seconds_ < 86400 && !pine.lower_tf_requested && !pine.lower_tf_array_requested
+        && (otc ? state.tf == "D" || state.tf == "1D" : requested == CalendarPeriod::WEEK
+            || requested == CalendarPeriod::MONTH || (two_leg && (requested != CalendarPeriod::NONE
+            || safe_tf_to_clock_seconds(state.tf) > script_tf_seconds_)))) {
+        // A masked overnight D opens at its interval open, before the session-day of the chart's
+        // first bar; the cut keys on that session-day's stamp, on the aggregator's own clock.
+        // Routing keeps the bucket open: the kernel's calendar step completes such a D on the
+        // session's last chart bar, where the Pine drive holds it to the reopen.
+        const bool day_stamp = requested == CalendarPeriod::DAY
+            && !state.aggregator.has_native_periods() && !kernel_routing;
+        static const std::string utc = "UTC";
+        const std::string& atz = tz.empty() ? utc : tz;
+        // A metal's D bar is stamped 17:00 ET, an hour before it trades: the covered open.
+        const int64_t open = otc ? session_period_open_ms(input_ts, tz, sess, CalendarPeriod::DAY)
+            : day_stamp ? internal::session_day_stamp_open_ms(input_ts, atz, sess)
+            : state.aggregator.bucket_open_ms(input_ts);
+        return session_covered_instant_ms(open, tz, sess) < security_first_chart_bar_ms_;
     }
     // Default cut (round 8, family P), split-feed runs only: a coarser-than-
     // chart or chart-timeframe series starts at the first bucket that OPENS at
@@ -773,8 +812,8 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     // bars (the lanes' finer feeds begin in 2021), so the bucket whose
     // nominal open precedes the first chart bar is dropped iff the feed
     // traded between that open and the first chart bar. A finer-than-chart
-    // evaluator is never cut (its slice begins at the first chart bar), and
-    // a single-feed run has no evidence and keeps its feed-start series.
+    // evaluator is never cut (its slice begins at the first chart bar), and a
+    // single-feed run is cut above (only the measured shapes named there).
     if (security_first_chart_bar_ms_ <= 0 || !aux_security_feed_enabled()
         || pine.lower_tf_requested || pine.lower_tf_array_requested
         || script_tf_seconds_ <= 0) {
@@ -891,21 +930,21 @@ void source::PineStrategyHost::scheduler_finish_native_fixed_security(const Bar&
 void source::PineStrategyHost::pine_feed_security_eval_state(
         SecurityEvalState& state, const Bar& input_bar,
         bool calling_bar_complete) {
-    // Opt-in HTF warmup parity (security_range_start_na_warmup run flag):
-    //   (a) use UTC midnight of the first chart date for a finer request on
-    //       a daily chart, and the declared start otherwise. Skip inputs whose
-    //       requested bucket opened before that boundary so the
-    //       aggregator, its TA members, and the exposed history all begin at
-    //       the first WHOLE bucket opening at/after the range start;
-    //   (b) its embedded lookback ta.ema na-warms per TV built-in semantics —
-    //       scoped by raising ta::ema_na_warmup_flag() for the duration of this
-    //       call, which covers every evaluate_security() dispatch below (each of
-    //       which is the only place the security's EMA members compute());
-    //   (c) plain security expressions (e.g. `close`) read na until the first
-    //       COMPLETED HTF bar from the range start — a consequence of (a): under
-    //       lookahead_off no evaluate_security() fires until that first whole
-    //       bucket completes; a bucket straddling the range start never counts.
+    // Opt-in HTF warmup parity (security_range_start_na_warmup run flag): (a) skip inputs whose
+    //   requested bucket opened before the range start (UTC midnight of the first chart date for a
+    //   finer request on a daily chart, the declared start otherwise), so the aggregator, its TA
+    //   members and the exposed history begin at the first WHOLE bucket at/after it; (b) its lookback
+    //   ta.ema na-warms per TV built-in semantics (ta::ema_na_warmup_flag() raised for this call, which
+    //   covers every evaluate_security() dispatch below); (c) plain expressions (e.g. `close`) read na
+    //   until the first COMPLETED HTF bar from the range start, a consequence of (a).
     // Flag unset: the default cut keeps (a), and security_ema_na_warmup (b), on a split-feed run.
+    // A chart day partition dated by the chart's own bars (no "D" feed: a two-leg session's trading
+    // days) holds while a request of the chart's own symbol is cut, fed and completed below.
+    const bool bar_dated_days = foreign_context_ == nullptr && std::none_of(
+        native_security_feeds_.begin(), native_security_feeds_.end(), [](const auto& feed) {
+            return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });
+    const detail::RequestedDayPartitionScope chart_days(
+        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_, bar_dated_days);
     if (security_input_precedes_range_start(state, input_bar.timestamp)) {
         return;
     }
@@ -913,6 +952,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // No bar of the requested timeframe is loaded (no_loaded_bars): the
     // site is never evaluated, so it and its TA read na throughout.
     if (pine.no_loaded_bars) return;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    // A site the second auxiliary feed serves takes that feed's bars only.
+    if (pine.finer_feed_served && !aux_security_finer_feeding_) return;
+#endif
     // On the pump's runtime block when it has one (the per-pump state cache).
     internal::AmbientEmaSeedingScope _na_warmup_scope(
         NativeExecutionConsumer::bound(*this).pump_ambient(),
@@ -1385,14 +1428,25 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         return;
     }
 
-    // The next input bar's timestamp (0 when unknown) lets a calendar
-    // bucket complete on the period's actual last chart bar -- see
-    // security_next_input_ms_ -- and the calling chart bar's nominal close
-    // (split-feed path, else 0) lets an OTC bucket do so exactly when that
-    // close reaches the period's -- see security_calling_close_ms_.
-    AggregatedBar ab = state.aggregator.feed(
-        input_bar, security_next_input_ms_, security_calling_close_ms_,
-        security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf);
+    // The next input's time (0 when unknown) and the calling bar's nominal close (split-feed path,
+    // else 0) end a calendar bucket on its period's last chart bar (security_*_ms_). On a chart
+    // dated by its own bars, a dated day of the symbol calendar ends a "D" bucket on its last whole
+    // slot, and an earlier slot whose next input opens a later dated day leaves it to that input.
+    int64_t next_ms = security_next_input_ms_, close_ms = security_calling_close_ms_;
+    const int64_t width = internal::tf_to_clock_seconds(
+        security_input_tf_.empty() ? input_tf_ : security_input_tf_) * int64_t{1000};
+    const auto* day = bar_dated_days && !close_ms && width > 0 && calendar_period_for(state.tf)
+        == CalendarPeriod::DAY ? symbol_calendar_day(input_bar.timestamp) : nullptr;
+    if (day && (next_ms <= 0 || next_ms >= day->second)) {
+        const bool known = day + 1 != symbol_calendar().data() + symbol_calendar().size();
+        if (input_bar.timestamp + 2 * width <= day->second) next_ms = 0;
+        else if (input_bar.timestamp + width <= day->second && (next_ms > 0 || known))
+            close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
+    }
+    AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms,
+        security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf,
+        state.aggregator.native_period_confirmation(
+            state.tf, state.evaluator_input_tf, !pine.lookahead_on));
     // timeframe.cpp excludes target_seconds >= kSecPerDay from its sub-day
     // session-close rule. A minute-spelled day closes at the day's close,
     // deliberately not at an intermediate session window's close.
@@ -1430,28 +1484,22 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         if (pine.heikinashi) apply_ha(ab.bar, /*commit=*/true);
         state.current_bar = ab.bar;
         state.eval_complete_count++;
-        // For a plain request.security whose target TF is strictly finer
-        // than script_tf (publish_gate_tf_seconds > 0), the security's own
-        // aggregator completes multiple times per calling/script bar.
-        // Only the completion whose bucket END lands on a script_tf
-        // boundary is "the last completion of THIS calling bar" — that's
-        // the one a history-offset read (``expr[1]``) should latch as
-        // "confirmed as of the previous calling bar" the NEXT time the
-        // calling script reads it. Suppress ``is_complete`` (so codegen's
-        // gated hist.push() does not fire) for every other, intermediate
-        // completion; the underlying TA state keeps advancing regardless
-        // (compute()/recompute() dispatch is driven by
-        // current_sub_bar_count, not by this flag) — only the exposed
-        // history buffer's advance is gated. eval_complete_count/current_bar
-        // bookkeeping above stays driven by the real completion.
+        // For a plain request.security whose target TF is strictly finer than script_tf
+        // (publish_gate_tf_seconds > 0), the security's own aggregator completes multiple times per
+        // calling/script bar. Only the completion whose bucket END lands on a script_tf boundary is
+        // "the last completion of THIS calling bar" — that's the one a history-offset read
+        // (``expr[1]``) should latch as "confirmed as of the previous calling bar" the NEXT time
+        // the calling script reads it. Suppress ``is_complete`` (so codegen's gated hist.push()
+        // does not fire) for every other, intermediate completion; the underlying TA state keeps
+        // advancing regardless (compute()/recompute() dispatch is driven by current_sub_bar_count,
+        // not by this flag) — only the exposed history buffer's advance is gated.
+        // eval_complete_count/current_bar bookkeeping above stays driven by the real completion.
         bool publish = true;
         if (pine.publish_gate_tf_seconds > 0 && script_tf_seconds_ > 0) {
-            // Merge finer-context history on the event that the calling chart
-            // aggregator actually completes. Unlike a fixed seconds modulus,
-            // this includes session-clipped calling bars.
-            // The requested-context evaluator still runs once
-            // per input update; only its is_complete publication signal is
-            // replaced.
+            // Merge finer-context history on the event that the calling chart aggregator actually
+            // completes. Unlike a fixed seconds modulus, this includes session-clipped calling
+            // bars. The requested-context evaluator still runs once per input update; only its
+            // is_complete publication signal is replaced.
             publish = calling_bar_complete;
         }
         // A boundary emission: the input bar opened a NEW bucket and the
@@ -1469,19 +1517,16 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // sub-bar. Count, real-end and session-close completions carry the
         // input bar's own bucket (the label matches) and are untouched, as
         // is lookahead_off (no peeks: every completion is a new slot).
-        // The emitted bucket is a boundary emission exactly when it is not
-        // the aggregator's CURRENT bucket: a boundary completion hands back
-        // the previous bucket and re-seats the aggregator on the one the
-        // input opened (feed_calendar_mode / feed_ratio_mode), while every
-        // eager completion (count, real end, session close, the calendar
-        // period's last input) leaves the completed bucket current. The
-        // former test compared the label against bar_label_ms(input), which
-        // is the intraday grid open for a fixed-TF bucket but the DAY stamp
-        // for a calendar W / M bucket -- so every weekly completion on its
-        // last daily bar looked like a boundary and committed a phantom copy
-        // of the week as one more requested bar (round 7, family I: the
-        // weekly MACD probe's f_count carry decayed twice per week, hist ties
-        // compared the week with its own copy).
+        // The emitted bucket is a boundary emission exactly when it is not the aggregator's CURRENT
+        // bucket: a boundary completion hands back the previous bucket and re-seats the aggregator
+        // on the one the input opened (feed_calendar_mode / feed_ratio_mode), while every eager
+        // completion (count, real end, session close, the calendar period's last input) leaves the
+        // completed bucket current. The former test compared the label against bar_label_ms(input),
+        // which is the intraday grid open for a fixed-TF bucket but the DAY stamp for a calendar W
+        // / M bucket -- so every weekly completion on its last daily bar looked like a boundary and
+        // committed a phantom copy of the week as one more requested bar (round 7, family I: the
+        // weekly MACD probe's f_count carry decayed twice per week, hist ties compared the week
+        // with its own copy).
         const bool boundary_emission = pine.lookahead_on
             && state.aggregator.is_active()
             && ab.bar.timestamp != state.aggregator.current().timestamp;
@@ -2347,7 +2392,8 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 // have seeded its EMA. A request feed that starts at or after the first chart
 // bar is no such evidence: the cut keeps every requested bar, and the EMA
 // keeps the seed from its first requested value, as every other evaluator's
-// does.
+// does. On an intraday chart, a declared series origin that is the first
+// chart bar is that evidence too, for every fixed request.
 bool source::PineStrategyHost::security_ema_na_warmup(
         const SecurityEvalState& state) const {
     const auto& pine = pine_security_state(state.sec_id);
@@ -2396,6 +2442,22 @@ bool source::PineStrategyHost::security_ema_na_warmup(
         return false;
     }
     const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
+    // A fixed request on an intraday chart starts at the first chart bar,
+    // whatever the feed holds before it: no earlier bar is routed to it
+    // (prepare_aux_security_chart_ranges). When the run declares that bar
+    // as its series origin (series_origin_ms), TradingView computed nothing
+    // before it, so its built-in ta.ema warms up on this series as well:
+    // finer than the chart, on its timeframe or coarser, whether or not the
+    // feed traded before that bar.
+    if ((requested_seconds > 0 || requested_seconds == -1)
+        && calendar_period_for(script_tf_) == CalendarPeriod::NONE) {
+        static const std::string origin_key = "series_origin_ms";
+        const double origin = get_syminfo_metadata(origin_key);
+        if (!is_na(origin)
+            && static_cast<int64_t>(std::llround(origin)) == security_first_chart_bar_ms_) {
+            return true;
+        }
+    }
     // The cut asks whether the feed traded since one bucket's nominal open.
     // This asks it of the whole feed: did it trade before the first chart bar?
     return (requested_seconds == -1 || requested_seconds >= script_tf_seconds_)

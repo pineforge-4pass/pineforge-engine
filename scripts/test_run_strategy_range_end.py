@@ -56,6 +56,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import run_strategy
@@ -991,6 +992,404 @@ class RangeEndRowSymmetryTests(unittest.TestCase):
             self.assertEqual({r[ENGINE_RANGE_END_COLUMN] for r in rows}, {""})
             self.assertNotIn("range-end)", printed)
             self.assertEqual(printed.count("range-end:"), 1)
+
+
+# --- the chart range TradingView served ---------------------------------
+
+# One trade on a reference tape. Its inputs.json may record the chart
+# range TradingView served: from 12:00 UTC on the feed's first day through
+# TV's last bar.
+SERVED_FROM = _utc_ms(2026, 4, 29, 12, 0)
+SERVED_TAPE = [
+    (1, "Exit long", "2026-04-30 20:00", "X", "2310.5"),
+    (1, "Entry long", "2026-04-30 18:00", "A", "2290.0"),  # 04-30 10:00 UTC
+]
+
+
+class ServedRangeCutTests(unittest.TestCase):
+    """main() writes engine trades from the chart range's start through its
+    last bar (inputs.json ``tv_served_range_ms``, the record the grader
+    reads), or through the bar before the requested end when that end comes
+    first, so the grader can count one TradingView never had. Without the
+    record the cut stays at TV's entries: from the first entry less one bar
+    interval through the last entry."""
+
+    SERVED = {"tv_served_range_ms": {"from": SERVED_FROM, "to": TV_LAST_BAR}}
+
+    def _reference(self, d: Path, inputs: dict) -> tuple[Path, Path]:
+        _write_eth_feed(d / "feed.csv")
+        _write_tape(d / "tv_trades.csv", SERVED_TAPE)
+        _write_metrics(d / "metrics.json", WS_METRICS_ETH)
+        (d / "inputs.json").write_text(json.dumps({**TZ8, **inputs}), encoding="utf-8")
+        return d / "feed.csv", d / "engine_trades.csv"
+
+    def test_engine_trades_inside_the_served_range_are_written(self) -> None:
+        entries = [
+            SERVED_FROM - FIFTEEN_MIN,     # one bar before the served range
+            _utc_ms(2026, 4, 29, 18, 0),  # inside it, before TV's first entry
+            _utc_ms(2026, 4, 30, 10, 0),  # TV's trade
+            _utc_ms(2026, 4, 30, 16, 0),  # inside it, after TV's last entry
+            TV_LAST_BAR + FIFTEEN_MIN,     # one bar after it
+        ]
+        trades = [_trade(t, t + 4 * FIFTEEN_MIN, 2290.0, 2310.5, 0.1, open_at_end=False)
+                  for t in entries]
+        for inputs, written in (
+            (self.SERVED, ["2026-04-30 16:00", "2026-04-30 10:00", "2026-04-29 18:00"]),
+            ({}, ["2026-04-30 10:00"]),
+        ):
+            with self.subTest(served=bool(inputs)), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feed, out = self._reference(d, inputs)
+                printed = _run_main(d, feed, out, trades)
+                self.assertEqual([r["Date and time"] for r in _csv_trades(out)
+                                  if r["Type"] == "Entry long"], written)
+                # One run: the record moves the cut, not the engine's gate.
+                self.assertEqual(len(_FakeStrategy.calls), 1)
+                if inputs:
+                    self.assertIn("  served-range: entries written from 2026-04-29 12:00 UTC "
+                                  "to 2026-05-01 00:00 UTC", printed)
+                else:
+                    self.assertNotIn("served-range:", printed)
+
+    def _written_entries(self, served_to: int, entries: list[int]) -> list[str]:
+        trades = [_trade(t, t + FIFTEEN_MIN, 2290.0, 2310.5, 0.1, open_at_end=False)
+                  for t in entries]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            served = {"tv_served_range_ms": {"from": SERVED_FROM, "to": served_to}}
+            feed, out = self._reference(d, served)
+            _run_main(d, feed, out, trades)
+            return [r["Date and time"] for r in _csv_trades(out) if r["Type"] == "Entry long"]
+
+    def test_engine_entry_at_served_end_is_written(self) -> None:
+        # expectation corrected: ["2026-04-30 23:45"] -> ["2026-05-01 00:00", "2026-04-30 23:45"],
+        # because the served range includes its last bar, which is also the requested end here.
+        self.assertEqual(self._written_entries(TV_LAST_BAR, [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]),
+                         ["2026-05-01 00:00", "2026-04-30 23:45"])
+
+    def test_engine_entry_at_served_end_before_requested_end_is_written(self) -> None:
+        # The served range ends an hour before TV's range end, which bounds the feed.
+        served_to = TV_LAST_BAR - 4 * FIFTEEN_MIN
+        entries = [served_to - FIFTEEN_MIN, served_to, served_to + FIFTEEN_MIN]
+        self.assertEqual(self._written_entries(served_to, entries),
+                         ["2026-04-30 23:00", "2026-04-30 22:45"])
+        self.assertEqual(_FakeStrategy.calls[0]["ohlcv_end_ms"], TV_LAST_BAR)
+
+    def test_engine_entry_at_requested_end_before_served_end_is_not_written(self) -> None:
+        # The served range ends an hour after TV's range end: that end edge bounds the cut.
+        entries = [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]
+        self.assertEqual(self._written_entries(TV_LAST_BAR + 4 * FIFTEEN_MIN, entries),
+                         ["2026-04-30 23:45"])
+        self.assertEqual(_FakeStrategy.calls[0]["ohlcv_end_ms"], TV_LAST_BAR)
+
+    def test_a_malformed_served_range_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(
+                d, {"tv_served_range_ms": {"from": TV_LAST_BAR, "to": SERVED_FROM}})
+            with self.assertRaises(SystemExit) as refused:
+                _run_main(d, feed, out, [])
+            self.assertIn("tv_served_range_ms", str(refused.exception.code))
+            self.assertEqual(_FakeStrategy.calls, [])
+            self.assertFalse(out.exists())
+
+
+class ServedRangeGateTests(unittest.TestCase):
+    FRIDAY_OPEN = _utc_ms(2025, 2, 7, 14, 30)
+    MONDAY_OPEN = _utc_ms(2025, 2, 10, 14, 30)
+    FRIDAY_CLOSE = FRIDAY_OPEN + 25 * FIFTEEN_MIN
+    RANGE_START = FRIDAY_CLOSE - FIFTEEN_MIN
+    FIRST_ENTRY = MONDAY_OPEN + 10 * FIFTEEN_MIN
+    SIGNAL_START = FIRST_ENTRY - FIFTEEN_MIN
+    EXIT = FIRST_ENTRY + 2 * FIFTEEN_MIN
+    STAMPS = [
+        _utc_ms(2025, 2, day, 14, 30) + i * FIFTEEN_MIN
+        for day in (7, 10) for i in range(26)
+    ]
+    SERVED = {"tv_served_range_ms": {"from": RANGE_START, "to": EXIT}}
+    EARLY_ORDER_NOTICE = (
+        "  emit-window: this window may hide an order placed before it opens; "
+        "an earlier start can come from inputs.json tv_served_range_ms or "
+        "metrics.json rangeProvenance.returnedRange.from."
+    )
+
+    def _window_from(
+        self, range_start: int, *, first_computed_ms: int | None = None,
+    ) -> run_strategy.TvEntryWindow:
+        return run_strategy._tv_entry_emit_window(
+            self.STAMPS, self.FIRST_ENTRY, self.FIRST_ENTRY, FIFTEEN_MIN,
+            first_computed_ms, tv_served_range_ms=(range_start, self.EXIT))
+
+    def _reference(
+        self, d: Path, inputs: dict, *, first_computed_ms: int | None = None,
+    ) -> tuple[Path, Path]:
+        feed = d / "feed.csv"
+        feed.write_text("timestamp,open,high,low,close,volume\n"
+                        + "".join(f"{ts},10,10,10,10,1\n" for ts in self.STAMPS),
+                        encoding="utf-8")
+        rows = [
+            (1, kind, datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M"), "", "10")
+            for kind, ts in (("Exit long", self.EXIT), ("Entry long", self.FIRST_ENTRY))
+        ]
+        _write_tape(d / "tv_trades.csv", rows)
+        (d / "inputs.json").write_text(json.dumps({
+            "ohlcv_csv": feed.name, "tv_trades_csv_tz": "utc", **inputs,
+        }), encoding="utf-8")
+        if first_computed_ms is not None:
+            _write_metrics(d / "metrics.json", {"rangeProvenance": {
+                "returnedRange": {"from": first_computed_ms, "to": self.EXIT},
+            }})
+        return feed, d / "engine_trades.csv"
+
+    # Rule row: measured on TradingView with owned scripts (2026-12-05).
+    def test_served_range_admits_the_friday_order_bar(self) -> None:
+        default = run_strategy._tv_entry_emit_window(
+            self.STAMPS, self.FIRST_ENTRY, self.FIRST_ENTRY, FIFTEEN_MIN)
+        self.assertEqual(default.start_ms, self.SIGNAL_START)
+        self.assertGreater(default.start_ms, self.FRIDAY_CLOSE)
+        served = self._window_from(self.RANGE_START)
+        self.assertEqual(served.start_ms, self.RANGE_START)
+        self.assertLessEqual(served.start_ms, self.FRIDAY_CLOSE)
+
+    # Harness guard, no TradingView side: a served start after the old start never moves the
+    # gate later.
+    def test_later_served_start_keeps_the_signal_start(self) -> None:
+        self.assertEqual(self._window_from(self.FIRST_ENTRY).start_ms, self.SIGNAL_START)
+
+    # Harness guard, no TradingView side: a served start between sessions maps to the next
+    # loaded bar.
+    def test_served_start_between_sessions_uses_the_next_bar(self) -> None:
+        weekend = _utc_ms(2025, 2, 8, 12, 0)
+        self.assertEqual(self._window_from(weekend).start_ms, self.MONDAY_OPEN)
+
+    # Harness guard, no TradingView side: a served start before the feed maps to its first bar.
+    def test_served_start_before_the_feed_uses_its_first_bar(self) -> None:
+        self.assertEqual(self._window_from(self.FRIDAY_OPEN - FIFTEEN_MIN).start_ms,
+                         self.FRIDAY_OPEN)
+
+    # Harness guard, no TradingView side: both records together.
+    def test_both_records_can_only_widen_the_gate(self) -> None:
+        for first_computed, served, start in (
+            (self.FRIDAY_OPEN, self.FRIDAY_OPEN, self.FRIDAY_OPEN),
+            (self.FRIDAY_OPEN, self.RANGE_START, self.FRIDAY_OPEN),
+            (self.MONDAY_OPEN, self.RANGE_START, self.RANGE_START),
+        ):
+            with self.subTest(first_computed=first_computed, served=served):
+                self.assertEqual(
+                    self._window_from(served, first_computed_ms=first_computed).start_ms, start)
+
+    # Harness guard, no TradingView side: the argument main() passes and its log line.
+    def test_main_opens_and_logs_the_served_range_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(d, self.SERVED)
+            printed = _run_main(d, feed, out, [])
+        self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], self.RANGE_START,
+                         "trade_start_time_ms should open at the served range start")
+        start = run_strategy._fmt_utc_ms(self.RANGE_START)
+        report_start = run_strategy._fmt_utc_ms(self.SIGNAL_START)
+        report_end = run_strategy._fmt_utc_ms(self.FIRST_ENTRY)
+        self.assertIn(
+            f"  emit-window: start {start} = the first loaded bar at or after "
+            f"TV's served range start; entries reported from {report_start} to {report_end}",
+            printed)
+        self.assertNotIn("may hide an order", printed)
+
+    # Harness guard, no TradingView side: the log notice.
+    def test_notice_depends_on_whether_the_first_computed_bar_opens_the_gate(self) -> None:
+        for first_computed, start, notice in (
+            (None, self.SIGNAL_START, [self.EARLY_ORDER_NOTICE]),
+            (self.RANGE_START, self.SIGNAL_START, [self.EARLY_ORDER_NOTICE]),
+            (self.FRIDAY_OPEN, self.FRIDAY_OPEN, []),
+        ):
+            with self.subTest(first_computed=first_computed), \
+                    tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feed, out = self._reference(d, {}, first_computed_ms=first_computed)
+                printed = _run_main(d, feed, out, [])
+                self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], start)
+                self.assertEqual(
+                    [line for line in printed.splitlines() if "may hide an order" in line],
+                    notice)
+
+    # Harness guard, no TradingView side: one run when the served range opened the gate.
+    def test_served_gate_writes_the_early_entry_in_one_run(self) -> None:
+        early = _trade(self.FRIDAY_CLOSE, self.FIRST_ENTRY, 10.0, 10.0, 1.0,
+                       open_at_end=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(d, self.SERVED)
+            _run_main(d, feed, out, [early])
+            entries = [r["Date and time"] for r in _csv_trades(out)
+                       if r["Type"] == "Entry long"]
+        self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
+                         [self.RANGE_START], "expected one run from the served range start")
+        entry_stamp = datetime.fromtimestamp(self.FRIDAY_CLOSE / 1000, tz=timezone.utc)
+        self.assertEqual(entries, [entry_stamp.strftime("%Y-%m-%d %H:%M")])
+
+    # Harness guard, no TradingView side: the re-run from the signal bar is kept.
+    def test_first_computed_bar_gate_still_retries_from_signal_start(self) -> None:
+        early = _trade(self.FRIDAY_CLOSE, self.FIRST_ENTRY, 10.0, 10.0, 1.0,
+                       open_at_end=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(d, self.SERVED, first_computed_ms=self.FRIDAY_OPEN)
+            _run_main(d, feed, out, [early])
+        self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
+                         [self.FRIDAY_OPEN, self.SIGNAL_START])
+
+    # Harness guard, no TradingView side: the jailed command line.
+    def test_jailed_command_uses_the_same_gate_start(self) -> None:
+        import run_parity_jailed
+
+        for inputs, start in ((self.SERVED, self.RANGE_START), ({}, self.SIGNAL_START)):
+            with self.subTest(served=bool(inputs)), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                self._reference(d, inputs)
+                (d / "generated.cpp").touch()
+                (d / "strategy.so").touch()
+                work = d / "run"
+                work.mkdir()
+                case = run_parity_jailed._case_metadata(d)
+                try:
+                    request = run_parity_jailed._prepare(
+                        case, work, SimpleNamespace(run_json=d / "run_json.py"))
+                    gate = request.argv[request.argv.index("--trade-start-ms") + 1]
+                    self.assertEqual(gate, str(start),
+                                     "jailed --trade-start-ms should use the shared start")
+                    self.assertIsNone(request.signal_start)
+                finally:
+                    work.chmod(0o755)
+
+    # Harness guard, no TradingView side: refusal of a malformed record.
+    def test_main_refuses_a_malformed_served_range_before_building_the_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = self._reference(
+                d, {"tv_served_range_ms": {"from": self.EXIT, "to": self.RANGE_START}})
+            with mock.patch.object(
+                    run_strategy, "_tv_entry_emit_window",
+                    side_effect=AssertionError(
+                        "malformed tv_served_range_ms reached window construction")):
+                with self.assertRaisesRegex(SystemExit, "refused tv_served_range_ms"):
+                    _run_main(d, feed, out, [])
+            self.assertEqual(_FakeStrategy.calls, [])
+
+
+class ServedRangeEndTests(unittest.TestCase):
+    RANGE_START = FEED_START + FIFTEEN_MIN
+    FIRST_ENTRY = FEED_START + 4 * FIFTEEN_MIN
+    LAST_ROW = FEED_START + 8 * FIFTEEN_MIN
+    SERVED_END = FEED_START + 3 * DAY + 3 * FIFTEEN_MIN
+    SERVED_SOURCE = "inputs.json tv_served_range_ms.to (metrics.json carries no range)"
+
+    def _reference(
+        self, directory: Path, *, served: bool = True, metrics_end: int | None = None,
+    ) -> dict:
+        _write_eth_feed(directory / "feed.csv")
+        rows = [
+            (1, kind, datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M"), "", "10")
+            for kind, ts in (("Exit long", self.LAST_ROW), ("Entry long", self.FIRST_ENTRY))
+        ]
+        _write_tape(directory / "tv_trades.csv", rows)
+        metrics = {}
+        if metrics_end is not None:
+            metrics = {"rangeProvenance": {
+                "requestedRange": {"from": self.RANGE_START, "to": metrics_end},
+            }}
+        _write_metrics(directory / "metrics.json", metrics)
+        meta: dict = {"ohlcv_csv": "feed.csv", "tv_trades_csv_tz": "utc"}
+        if served:
+            meta["tv_served_range_ms"] = {"from": self.RANGE_START, "to": self.SERVED_END}
+        (directory / "inputs.json").write_text(json.dumps(meta), encoding="utf-8")
+        return meta
+
+    # Rule row: measured on TradingView with owned scripts (2026-12-05).
+    def test_range_end_reader_prefers_served_end_to_last_trade_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            meta = self._reference(d)
+            without_range = {k: v for k, v in meta.items() if k != "tv_served_range_ms"}
+            fallback = _load_tv_range_end(d, without_range)
+            assert fallback is not None
+            self.assertEqual(fallback[0], self.LAST_ROW)
+            self.assertEqual(_load_tv_range_end(d, meta), (self.SERVED_END, self.SERVED_SOURCE),
+                             "served range end should replace the last trade row bound")
+
+    # Harness guard, no TradingView side: the argument main() passes and its log line.
+    def test_main_passes_through_and_logs_the_served_end(self) -> None:
+        for served, end in ((True, self.SERVED_END), (False, self.LAST_ROW)):
+            with self.subTest(served=served), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                self._reference(d, served=served)
+                printed = _run_main(d, d / "feed.csv", d / "engine_trades.csv", [])
+                message = ("expected the served end instead of the last trade row" if served
+                           else "expected the last trade row without a served range")
+                self.assertEqual(_FakeStrategy.calls[0]["ohlcv_end_ms"], end,
+                                 message)
+                if served:
+                    line = next(line for line in printed.splitlines()
+                                if line.startswith("  range-end: "))
+                    self.assertIn(f"{run_strategy._fmt_utc_ms(end)} ({self.SERVED_SOURCE})", line)
+
+    # Harness guard, no TradingView side: precedence (explicit bound, then metrics end, then
+    # served end).
+    def test_explicit_then_metrics_then_served_end_precedence(self) -> None:
+        explicit_end = self.LAST_ROW + FIFTEEN_MIN
+        metrics_end = self.SERVED_END + FIFTEEN_MIN
+        for override, recorded, end, source in (
+            (explicit_end, metrics_end, explicit_end, "explicit"),
+            (None, metrics_end, metrics_end, "metrics.json"),
+            (None, None, self.SERVED_END, "served range"),
+        ):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                meta = self._reference(d, metrics_end=recorded)
+                kwargs = {} if override is None else {"ohlcv_end_ms": override}
+                _apply_range_end_regime(d, meta, kwargs)
+                self.assertEqual(kwargs["ohlcv_end_ms"], end,
+                                 f"expected the {source} end bound ahead of the last trade row")
+
+    # Harness guard, no TradingView side: fallback on a malformed record.
+    def test_invalid_served_range_falls_back_to_last_trade_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            meta = self._reference(d)
+            invalid = {**meta, "tv_served_range_ms": {
+                "from": self.SERVED_END + FIFTEEN_MIN, "to": self.SERVED_END,
+            }}
+            found = _load_tv_range_end(d, invalid)
+            assert found is not None
+            self.assertEqual(found[0], self.LAST_ROW,
+                             "invalid served range should keep the last trade row bound")
+            self.assertEqual(_load_tv_range_end_ms(d, meta), self.SERVED_END,
+                             "correcting the served range should replace the last trade row bound")
+
+    # Harness guard, no TradingView side: the feed the jailed command line carries.
+    def test_jailed_feed_includes_the_bar_at_the_served_end(self) -> None:
+        import run_parity_jailed
+
+        for served, end in ((True, self.SERVED_END), (False, self.LAST_ROW)):
+            with self.subTest(served=served), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                self._reference(d, served=served)
+                (d / "generated.cpp").touch()
+                (d / "strategy.so").touch()
+                work = d / "run"
+                work.mkdir()
+                case = run_parity_jailed._case_metadata(d)
+                try:
+                    request = run_parity_jailed._prepare(
+                        case, work, SimpleNamespace(run_json=d / "run_json.py"))
+                    chart_arg = request.argv[request.argv.index("--ohlcv") + 1]
+                    self.assertEqual(Path(chart_arg), request.chart)
+                    message = ("jailed feed should end at the served bar, past the last trade row"
+                               if served else "jailed feed should end at the last trade row")
+                    self.assertEqual(request.stamps[-1], end, message)
+                finally:
+                    work.chmod(0o755)
 
 
 if __name__ == "__main__":

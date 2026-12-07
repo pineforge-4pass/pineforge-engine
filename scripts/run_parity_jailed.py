@@ -342,6 +342,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
             _remember(hashes, metrics, optional="tv_metrics_json" not in params)
         span = _strategy._load_tv_entry_span(case.directory, params)
         if span is not None:
+            served_range = _strategy._tv_served_range_ms(params)
             _strategy._apply_range_end_regime(case.directory, params, kwargs)
             stamps = _strategy._feed_timestamps(
                 chart, ohlcv_start_ms=kwargs.get("ohlcv_start_ms"),
@@ -350,7 +351,8 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
             interval = _strategy._infer_bar_interval_ms(chart)
             window = _strategy._tv_entry_emit_window(
                 stamps, span[0], span[1], interval,
-                None if first is None else first[0])
+                None if first is None else first[0],
+                tv_served_range_ms=served_range)
             report_window = (window.report_start_ms, window.end_ms)
             trade_start = window.start_ms
             if window.tv_first_bar_ms is not None:

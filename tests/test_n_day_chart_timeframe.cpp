@@ -502,13 +502,67 @@ void selected_chart(const std::vector<Bar>& bars) {
     assert(strategy_selected_window_counts_v1(handle, &counts) == -2);
 }
 
+void selected_own_bar_timeframes() {
+    constexpr auto hour = day / 24;
+    const auto thursday = date(1970, 1, 1);
+    const auto monday = date(1970, 1, 5);
+    const auto check = [](const std::string& tf, const std::vector<std::int64_t>& opens,
+                          std::int64_t interval, bool supported) {
+        std::vector<Bar> bars;
+        for (const auto open : opens)
+            bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, open});
+        auto window = selected_window(bars);
+        window.end_ms = opens.back() + interval;
+        Probe chart(Action::Hold);
+        auto handle = static_cast<pf_strategy_t>(&chart);
+        strategy_set_syminfo_timezone(handle, "UTC");
+        strategy_set_syminfo_session(handle, "24x7");
+        assert(strategy_set_selected_window_v1(handle, &window) == 0);
+        chart.run(bars.data(), static_cast<int>(bars.size()), tf, tf, false, 4,
+                  MagnifierDistribution::ENDPOINTS);
+        if (supported) {
+            assert(chart.last_error().empty());
+            assert(std::string(strategy_get_last_error_code(handle)).empty());
+            assert(chart.last_run_status() == 0);
+            assert(chart.rows.size() == opens.size());
+            return;
+        }
+        assert(std::string(strategy_get_last_error_code(handle)) == "window_mode_unsupported");
+        assert(std::string(strategy_get_last_error_args(handle))
+               == "{\"capability\":\"selected_window_chart_timeframe\",\"timeframe\":\"" + tf + "\"}");
+        assert(chart.last_run_status() != 0);
+        assert(chart.native_state().kind == NativeLifecycleKind::Failed);
+        assert(!chart.last_error().empty());
+        assert(chart.rows.empty());
+        assert(chart.closed_trade_count() == 0);
+        assert(chart.report_trade_count() == 0);
+        pf_selected_window_counts_v1 counts{};
+        counts.struct_size = sizeof counts;
+        counts.version = 1;
+        assert(strategy_selected_window_counts_v1(handle, &counts) == -2);
+    };
+    check("60", {thursday, thursday + hour, thursday + 2 * hour, thursday + 3 * hour},
+          hour, true);
+    check("1D", {thursday,           // January 1
+                 thursday + day,     // January 2
+                 thursday + 2 * day, // January 3
+                 thursday + 3 * day}, day, false); // January 4
+    check("1W", {monday,            // January 5
+                 monday + 7 * day,  // January 12
+                 monday + 14 * day, // January 19
+                 monday + 21 * day}, 7 * day, false); // January 26
+}
+
 void selected_controls(const std::vector<Bar>& bars) {
     const auto window = selected_window(bars);
-    // These non-partition charts keep their existing preparation failure:
-    // count_retained (selected_window_plan.cpp) admits only eight intraday
-    // script tokens. The scheduler maps its refusal to engine_invariant.
+    // These non-partition charts have a chart timeframe the selected count does
+    // not plan: count_retained (selected_window_plan.cpp) admits only eight
+    // intraday script tokens. The run is refused at begin as an unsupported
+    // window mode that names the chart timeframe.
+    // expectation corrected: engine_invariant -> window_mode_unsupported, because
+    // an unsupported chart timeframe is the caller's mode, not an engine fault.
     // In particular, a successful selected D run is not a baseline behaviour.
-    const auto unchanged_refusal = [&](const std::vector<Bar>& input,
+    const auto timeframe_refusal = [&](const std::vector<Bar>& input,
                                        const std::string& input_tf,
                                        const std::string& chart_tf) {
         Probe probe(Action::Hold);
@@ -518,13 +572,16 @@ void selected_controls(const std::vector<Bar>& bars) {
         assert(strategy_set_selected_window_v1(handle, &window) == 0);
         probe.run(input.data(), static_cast<int>(input.size()), input_tf, chart_tf, false, 4,
                   MagnifierDistribution::ENDPOINTS);
-        assert(std::string(strategy_get_last_error_code(handle)) == "engine_invariant");
+        assert(std::string(strategy_get_last_error_code(handle)) == "window_mode_unsupported");
+        assert(std::string(strategy_get_last_error_args(handle))
+               == "{\"capability\":\"selected_window_chart_timeframe\",\"timeframe\":\""
+                      + chart_tf + "\"}");
         assert(probe.rows.empty());
         assert(probe.closed_trade_count() == 0);
         assert(probe.report_trade_count() == 0);
     };
     for (const std::string tf : {"D", "1D", "W", "M"})
-        unchanged_refusal(bars, "1D", tf);
+        timeframe_refusal(bars, "1D", tf);
 
     // Equal N-day input/chart bars also have no generated partition.
     const auto native_opens = grid(3);
@@ -533,7 +590,7 @@ void selected_controls(const std::vector<Bar>& bars) {
         const double p = price(stamp);
         native_bars.push_back({p, p, p, p, 1.0, stamp});
     }
-    unchanged_refusal(native_bars, "3D", "3D");
+    timeframe_refusal(native_bars, "3D", "3D");
 
     // An admitted intraday token supplies the successful selected control.
     // Three one-minute inputs per chart bar, with all expected labels and
@@ -1890,6 +1947,44 @@ void timeframe_change_n_day_intraday() {
         assert(row.changed[1] == (i > 0 && i % 6 == 0 ? 1 : 0));
     }
 }
+
+void selected_calendar_refusals() {
+    constexpr auto hour = day / 24;
+    constexpr auto minute = hour / 60;
+    std::vector<Bar> bars;
+    for (int i = 1; i <= 4; ++i)
+        bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, i * hour});
+
+    const auto check = [&](std::int64_t start, const char* chart_timezone,
+                           const char* code, const char* args) {
+        Probe chart(Action::Hold);
+        auto handle = static_cast<pf_strategy_t>(&chart);
+        strategy_set_syminfo_timezone(handle, "UTC");
+        strategy_set_syminfo_session(handle, "24x7");
+        strategy_set_chart_timezone(handle, chart_timezone);
+        auto window = selected_window(bars);
+        window.start_ms = start;
+        window.end_ms = bars.back().timestamp + hour;
+        assert(strategy_set_selected_window_v1(handle, &window) == 0);
+        chart.run(bars.data(), static_cast<int>(bars.size()), "60", "60", false, 4,
+                  MagnifierDistribution::ENDPOINTS);
+        const std::string actual_code = strategy_get_last_error_code(handle);
+        const std::string actual_args = strategy_get_last_error_args(handle);
+        std::fprintf(stderr, "selected calendar expected_code=%s actual_code=%s actual_args=%s last_run_status=%d\n",
+                     code, actual_code.c_str(), actual_args.c_str(), chart.last_run_status());
+        assert(actual_code == code);
+        assert(actual_args == args);
+        assert(chart.last_run_status() != 0);
+        assert(chart.native_state().kind == NativeLifecycleKind::Failed);
+        assert(chart.rows.empty());
+        assert(chart.closed_trade_count() == 0);
+        assert(chart.report_trade_count() == 0);
+    };
+    check(hour + minute, "UTC", "window_boundary_unaligned",
+          R"({"bound":"start","next_boundary_ms":7200000,"previous_boundary_ms":3600000,"value_ms":3660000})");
+    check(hour, "America/New_York", "window_calendar_unsupported",
+          R"({"session":null,"timezone":"America/New_York"})");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1900,7 +1995,9 @@ int main(int argc, char** argv) {
     // expectation corrected: 26 -> 27, because selector 27 checks auxiliary calendar routing.
     // expectation corrected: 27 -> 28, because selector 28 covers intraday N-day input.
     // expectation corrected: 28 -> 30, because selectors 29 and 30 check timeframe.change over N-day periods.
-    assert(row >= 0 && row <= 30);
+    // expectation corrected: 30 -> 31, because selector 31 checks selected windows on own-bar charts.
+    // expectation corrected: 31 -> 32, because selector 32 checks selected window calendar refusals.
+    assert(row >= 0 && row <= 32);
     const auto bars = daily_bars();
     if (row <= 4) three_days(bars, row);
     if (row == 0 || row == 5) {
@@ -1932,4 +2029,6 @@ int main(int argc, char** argv) {
     if (row == 0 || row == 28) intraday_n_day_population();
     if (row == 0 || row == 29) timeframe_change_n_day_daily(bars);
     if (row == 0 || row == 30) timeframe_change_n_day_intraday();
+    if (row == 0 || row == 31) selected_own_bar_timeframes();
+    if (row == 0 || row == 32) selected_calendar_refusals();
 }

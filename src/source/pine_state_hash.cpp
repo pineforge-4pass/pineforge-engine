@@ -166,6 +166,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.d(value.requested_qty); f.d(value.projection_remaining_qty);
     f.d(value.qty_percent); f.b(value.is_long); f.b(value.immediately);
     f.b(value.opening); f.b(value.deferred_cohort);
+    if (value.closing_loss_reentry) f.s("intraday-loss-closing-reentry");
     // Conditional v19/v4 retirement fact: an untouched placement retains
     // its byte spelling. This receipt decides the filled-limit K1 exception.
     if (value.filled_exit) f.u(0x66696c6c6564ULL);
@@ -941,7 +942,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         }
     }
     f.b(stream_mode_);
-    f.i(day_ledger_.current_day); f.i(day_ledger_.last_loss_day); f.i(day_ledger_.consecutive_loss_days);
+    f.i(day_ledger_.current_day); f.i(day_ledger_.cons_loss_leg_key); f.i(day_ledger_.consecutive_loss_days);
     f.i(day_ledger_.intraday_loss_day); f.d(day_ledger_.intraday_start_equity);
     f.d(day_ledger_.intraday_realized); f.u(day_ledger_.observed_applied_ordinal);
     // Decision state only under an intraday loss rule (lane W8A-SIGSTATE-1
@@ -952,6 +953,8 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.b(risk_.max_intraday_loss_percent); f.d(risk_.max_position_size); f.b(risk_.halted);
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     f.i(risk_.intraday_block_day); f.b(risk_.intraday_cancel_pending);
+    if (risk_.intraday_reentry_pending) f.b(true);
+    if (risk_.cons_loss_legs) f.b(true);  // folded only when set (#1382): every run without it keeps its digest
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
     if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);
@@ -964,6 +967,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.i(static_cast<std::int64_t>(cap.attachment())); f.i(cap.configuration().limit);
     f.b(cap.configuration().skip_noop_market); f.b(cap.configuration().defer_pooc_close);
     f.b(cap.configuration().count_pooc_full_close);
+    if (cap.configuration().per_session_leg) f.b(true);
     // Which switches the host declared (rule CAP-ON) decides only an active
     // cap's count, so it folds only while one is active.
     if (cap.active()) f.u(cap.declared());
@@ -1200,6 +1204,7 @@ void hash_intent_risk(BrokerStateHashSink& f, const source::PineReplayRiskConfig
     f.i(static_cast<std::int64_t>(risk.cap_attachment)); f.i(risk.cap_configuration.limit);
     f.b(risk.cap_configuration.skip_noop_market); f.b(risk.cap_configuration.defer_pooc_close);
     f.b(risk.cap_configuration.count_pooc_full_close); f.u(risk.cap_declared);
+    if (risk.cap_configuration.per_session_leg) f.b(true);
 }
 
 void hash_intent_interval(BrokerStateHashSink& f, const native_calendar::NativeInterval& interval) {
@@ -1341,7 +1346,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.i(override_.default_qty_type); f.i(override_.process_orders_on_close);
     f.i(override_.calc_on_order_fills); f.i(override_.close_entries_rule);
     f.i(source_bar_index_); f.u(source_callback_count_);
-    f.b(source_configuration_captured_); f.b(source_prepare_failed_);
+    f.b(source_configuration_.configured); f.b(source_prepare_failed_);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // v4: the auxiliary feed and its chart ranges never change during a run;
     // their digest is taken when they are set (refresh_aux_security_digest:
@@ -1350,6 +1355,12 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.u(aux_security_bars_.size()); f.s(aux_security_input_tf_);
     f.u(aux_security_chart_begin_.size()); f.u(aux_security_chart_end_.size());
     f.u(aux_security_digest_);
+    // The second feed, only when installed: a run without it keeps its hash.
+    if (aux_security_finer_feed_) {
+        f.s("aux-finer-feed/v1");
+        f.u(aux_security_finer_feed_digest());
+        f.b(aux_security_finer_feeding_);
+    }
 #endif
     // Folded only when explicitly set so runs that never set the option keep
     // their digests.
@@ -1381,6 +1392,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(pine.calling_close_completes_partial);
             // Folded only when set: every other site keeps the digest it had.
             if (pine.no_loaded_bars) f.b(pine.no_loaded_bars);
+            if (pine.finer_feed_served) f.s("security-finer-feed/v1");
             if (pine.chart_tf_resolved) f.s("security-chart-timeframe/v1");
             f.b(pine.heikinashi);
             f.d(pine.ha_prev_open);

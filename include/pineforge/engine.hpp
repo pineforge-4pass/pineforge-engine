@@ -1710,11 +1710,11 @@ protected:
     // native bar of a completed bucket where a feed serves the timeframe,
     // and dispatch the completed bucket. Publication at the last contributing
     // input is the consumer's; a source host composes its own step.
-    void feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar);
+    void feed_security_eval_state(SecurityEvalState&, const Bar& input_bar, bool confirmed = false);
     // An auxiliary series resolves intervals in the timeframe of its own
     // contributing bars, independently of the primary input's timeframe.
     void feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
-                                  const std::string& feed_tf);
+                                  const std::string& feed_tf, bool confirmed = false);
     bool native_fixed_security_clock(const SecurityEvalState&) const;
     std::optional<AggregatedBar> next_native_fixed_security_bar(
         SecurityEvalState&, int64_t horizon_ms, int64_t input_ms = 0, int64_t next_input_ms = 0);
@@ -2211,6 +2211,10 @@ public:
     // intentionally deferred to run(), where failures reach last_error().
     virtual bool set_aux_security_feed(const Bar* bars, int n,
                                const std::string& input_tf);
+    // Copies a second feed, finer than the one above (aux_finer_feed.hpp),
+    // for subsequent historical runs. n == 0 clears it.
+    virtual bool set_aux_security_finer_feed(const Bar* bars, int n,
+                                             const std::string& input_tf);
 #endif
 
     // Copies the exchange's own bars of one higher timeframe for the
@@ -2525,6 +2529,10 @@ public:
     // members (ticker / tickerid / currency / basecurrency / description /
     // volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
+    // "session_legs" takes "leg" when the comma-separated ranges of the
+    // session are separate sessions and "day" (the default) when they make one
+    // trading day; any other value is refused. It goes on to the virtual
+    // set_syminfo_metadata as 1 or 0, for a source layer to keep.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
@@ -2535,6 +2543,11 @@ public:
         if (key == "basecurrency") { syminfo_.basecurrency = value; return true; }
         if (key == "description") { syminfo_.description = value; return true; }
         if (key == "volumetype") { syminfo_.volumetype = value; return true; }
+        if (key == "session_legs") {
+            if (value != "leg" && value != "day") return false;
+            set_syminfo_metadata(key, value == "leg" ? 1.0 : 0.0);
+            return true;
+        }
         return false;
     }
     // Runtime syminfo injection (by design — the engine stores no instrument

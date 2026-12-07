@@ -514,46 +514,111 @@
 //   reversals seed 523645: 14062873822806493266ull -> 14039441771294993667ull
 //   reversals seed 1256748: 15121907011295427851ull -> 17237384713796637727ull
 //   reversals seed 2513496: 3331954686561752916ull -> 1478492501554072033ull
+// expectation corrected (#1265 level fill, kTranscriptDigests, 34 of 108 values), because an entry stop or limit that a later bar-magnifier sample of the bar crosses now fills at its level, not at that sample's price (measured on TradingView with owned scripts, 2026-12-05); 19 of them also change their trades, commands or rows placed (in parentheses); harvested in this test's own PINEFORGE_V19E_HARVEST mode on 9775b931:
+//   reversals seed 209458: 6673515823183289519ull -> 9591748745479354768ull
+//   reversals seed 418916: 17435227311552543453ull -> 18227804134068960668ull
+//   reversals seed 628374: 8867894807448120702ull -> 16406548483396985596ull (130 trades, 405 commands, 405 rows placed -> 133 trades, 411 commands, 404 rows placed)
+//   reversals seed 837832: 961657677939539978ull -> 9502117750668351073ull
+//   reversals seed 1047290: 6201856738623516788ull -> 3581026100185056652ull
+//   reversals seed 1256748: 17237384713796637727ull -> 7312808826956410942ull
+//   reversals seed 1466206: 8051512669614440492ull -> 530689963167553492ull
+//   reversals seed 1675664: 10035345967738879916ull -> 12112377909513657835ull
+//   reversals seed 1885122: 7858953636307963588ull -> 3665293177962884473ull
+//   reversals seed 2094580: 9727890792210612443ull -> 4025084900241177990ull
+//   reversals seed 2304038: 8464594916571686638ull -> 6755612848758393647ull
+//   reversals seed 2513496: 1478492501554072033ull -> 7093898180937550550ull
+//   reversals seed 2722954: 18044319188386340661ull -> 2546469377429772736ull
+//   reversals seed 2932412: 14795760180158099621ull -> 13362766658111031207ull
+//   reversals seed 3351328: 12029979131428919283ull -> 8773235263704951937ull
+//   reversals seed 3560786: 17292637499524731507ull -> 7569237065870564546ull
+//   chains seed 209460: 9800751460692316674ull -> 6641560926467217255ull (74 trades, 381 commands, 426 rows placed -> 73 trades, 385 commands, 434 rows placed)
+//   chains seed 418918: 2033162760298087391ull -> 13962406580963650943ull (44 trades, 293 commands, 349 rows placed -> 47 trades, 306 commands, 349 rows placed)
+//   chains seed 628376: 3066258265832884525ull -> 10788990368896222745ull (74 trades, 342 commands, 351 rows placed -> 80 trades, 361 commands, 403 rows placed)
+//   chains seed 837834: 17976626526517250951ull -> 8250054751291764945ull (60 trades, 368 commands, 418 rows placed -> 46 trades, 360 commands, 410 rows placed)
+//   chains seed 1047292: 10686979679433049454ull -> 18347514472159630612ull (38 trades, 363 commands, 382 rows placed -> 40 trades, 362 commands, 342 rows placed)
+//   chains seed 1256750: 2862011423919039425ull -> 11640390416411257125ull (64 trades, 314 commands, 315 rows placed -> 66 trades, 316 commands, 314 rows placed)
+//   chains seed 1466208: 3831880097590379572ull -> 1528856215308618991ull (82 trades, 386 commands, 420 rows placed -> 83 trades, 370 commands, 386 rows placed)
+//   chains seed 1675666: 12680252031151115087ull -> 14010543823518635438ull (64 trades, 314 commands, 346 rows placed -> 70 trades, 341 commands, 340 rows placed)
+//   chains seed 1885124: 4433442514945879207ull -> 14473926328172343938ull (60 trades, 362 commands, 336 rows placed -> 72 trades, 351 commands, 295 rows placed)
+//   chains seed 2094582: 17468462564703429683ull -> 14749346172533753080ull (37 trades, 310 commands, 353 rows placed -> 36 trades, 316 commands, 367 rows placed)
+//   chains seed 2304040: 12623315888950101148ull -> 2078714416337712235ull (64 trades, 345 commands, 358 rows placed -> 48 trades, 346 commands, 384 rows placed)
+//   chains seed 2513498: 2883434956168009346ull -> 7020060724482186002ull (50 trades, 344 commands, 354 rows placed -> 61 trades, 341 commands, 368 rows placed)
+//   chains seed 2722956: 7676912308629527529ull -> 14064046070311986601ull (67 trades, 341 commands, 375 rows placed -> 75 trades, 336 commands, 378 rows placed)
+//   chains seed 2932414: 4663592643653421001ull -> 9107814110693291426ull (62 trades, 336 commands, 373 rows placed -> 64 trades, 337 commands, 369 rows placed)
+//   chains seed 3141872: 6861284999482153858ull -> 13197651138179976789ull (91 trades, 358 commands, 419 rows placed -> 74 trades, 368 commands, 385 rows placed)
+//   chains seed 3351330: 2759418038614498470ull -> 7944641276066221271ull (45 trades, 301 commands, 354 rows placed -> 49 trades, 316 commands, 349 rows placed)
+//   chains seed 3560788: 12230891639422690187ull -> 8528154465985737637ull (61 trades, 363 commands, 426 rows placed -> 61 trades, 366 commands, 411 rows placed)
+//   chains seed 3770246: 17709499046001609036ull -> 5886900236838808582ull (63 trades, 346 commands, 364 rows placed -> 73 trades, 345 commands, 307 rows placed)
+// expectation corrected (#1366 and #1393, kTranscriptDigests, 3 of 108 values), harvested with PINEFORGE_V19E_HARVEST:
+// every other row is retained byte for byte. No TradingView side: this table is the engine's own transcript; each
+// changed row follows its member's own TradingView reading, named below with the first event that differs.
+//   reversals seed 314187: 14091190204876426274ull -> 10532018226361300416ull
+//     #1393 (calc_on_order_fills cascades that mix a close with entries): on a historical bar whose cascade already
+//     holds four fills, one of them the reversal's close, the recalculation after the "o" fill places a market add
+//     "B" on the side of the position. Before #1393 that add rested on the same bar at the bar's threshold; it now
+//     waits for the next open, and the transcript diverges from that row. TradingView reading: #1393's first
+//     strategy, where a close plus three re-entries fill on one bar and the fourth re-entry fills on the next.
+//   reversals seed 523645: 14039441771294993667ull -> 9261212811871081174ull
+//   reversals seed 2618225: 3671302620296151212ull -> 8415544522500129536ull
+//     #1366 (same-side limit orders placed on one bar): a sell limit "S" and the less marketable sell limit "o" are
+//     placed on one bar; at the next bar "S" is re-priced in place behind "o", which adds one replacement row to the
+//     transcript. No fill, fill price or fill order moves. TradingView reading: tests/fixtures/limit_open_order_tv/,
+//     where limit orders that trade at one open fill least marketable first.
+// expectation corrected (#1403, kTranscriptDigests, 6 of 108 values), harvested with PINEFORGE_V19E_HARVEST on
+// 958350ed with #1403: every other row is retained byte for byte. No TradingView side: this table is the engine's
+// own transcript; each changed row follows #1403's TradingView reading, named below with the first event that differs.
+//   reversals seed 314187: 10532018226361300416ull -> 12971801102664650346ull (callback 366, bar 201: a limit at 58)
+//   reversals seed 1780393: 16789805862382256414ull -> 6506199432179095561ull (callback 304, bar 179: a limit at 103.75)
+//   brackets seed 314188: 9258301915159761339ull -> 9083167117407535922ull (callback 412, bar 259: a limit at 32.75)
+//   brackets seed 1780394: 8310990465588497821ull -> 92365095255897379ull (callback 32, bar 22: a limit at 104.75)
+//   chains seed 314189: 18220617587370349330ull -> 7621912230946742646ull (callback 111, bar 84: a stop at 80.25)
+//   chains seed 1780395: 11300291163130859423ull -> 13062527852293180367ull (callback 31, bar 20: a stop at 105.5)
+//     #1403 (a strategy.close_all() called in the recalculation after an intrabar fill): in each row the first
+//     event that differs is the close_all's AcceptedEvent ("__close__", a flatten born in that fill recalculation),
+//     in the recalculation callback named after the row; no other event of that callback differs. Before #1403 the
+//     close was accepted as a market order that waited for the next bar's open; it is now accepted at the next point
+//     of the bar's path, as the limit or stop named after the row, and fills there. TradingView reading: #1403,
+//     "TradingView: `close_all` closes the remaining contracts within the same bar, at the bar's next price point after the fill."
 constexpr std::uint64_t kTranscriptDigests[] = {
     15940146080492946418ull,  // reversals seed 104729, 111 trades, 388 commands, 429 rows placed
-    6673515823183289519ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
-    14091190204876426274ull,  // reversals seed 314187, 260 trades, 772 commands, 785 rows placed
-    17435227311552543453ull,  // reversals seed 418916, 102 trades, 374 commands, 361 rows placed
-    14039441771294993667ull,  // reversals seed 523645, 101 trades, 422 commands, 379 rows placed
-    8867894807448120702ull,  // reversals seed 628374, 130 trades, 405 commands, 405 rows placed
+    9591748745479354768ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
+    12971801102664650346ull,  // reversals seed 314187, 254 trades, 759 commands, 785 rows placed
+    18227804134068960668ull,  // reversals seed 418916, 102 trades, 374 commands, 361 rows placed
+    9261212811871081174ull,  // reversals seed 523645, 101 trades, 422 commands, 380 rows placed
+    16406548483396985596ull,  // reversals seed 628374, 133 trades, 411 commands, 404 rows placed
     2255124945305405094ull,  // reversals seed 733103, 136 trades, 382 commands, 406 rows placed
-    961657677939539978ull,  // reversals seed 837832, 88 trades, 401 commands, 368 rows placed
+    9502117750668351073ull,  // reversals seed 837832, 88 trades, 401 commands, 368 rows placed
     15691394988737352226ull,  // reversals seed 942561, 99 trades, 408 commands, 363 rows placed
-    6201856738623516788ull,  // reversals seed 1047290, 137 trades, 390 commands, 398 rows placed
+    3581026100185056652ull,  // reversals seed 1047290, 137 trades, 390 commands, 398 rows placed
     17482348130357484708ull,  // reversals seed 1152019, 141 trades, 392 commands, 444 rows placed
-    17237384713796637727ull,  // reversals seed 1256748, 114 trades, 405 commands, 377 rows placed
+    7312808826956410942ull,  // reversals seed 1256748, 114 trades, 405 commands, 377 rows placed
     8205138324344866366ull,  // reversals seed 1361477, 94 trades, 410 commands, 379 rows placed
-    8051512669614440492ull,  // reversals seed 1466206, 154 trades, 387 commands, 435 rows placed
+    530689963167553492ull,  // reversals seed 1466206, 154 trades, 387 commands, 435 rows placed
     11669917698342807151ull,  // reversals seed 1570935, 69 trades, 344 commands, 269 rows placed
-    10035345967738879916ull,  // reversals seed 1675664, 117 trades, 406 commands, 435 rows placed
-    16789805862382256414ull,  // reversals seed 1780393, 179 trades, 653 commands, 625 rows placed
-    7858953636307963588ull,  // reversals seed 1885122, 127 trades, 396 commands, 403 rows placed
+    12112377909513657835ull,  // reversals seed 1675664, 117 trades, 406 commands, 435 rows placed
+    6506199432179095561ull,  // reversals seed 1780393, 177 trades, 662 commands, 633 rows placed
+    3665293177962884473ull,  // reversals seed 1885122, 127 trades, 396 commands, 403 rows placed
     15873875672508980850ull,  // reversals seed 1989851, 170 trades, 429 commands, 454 rows placed
-    9727890792210612443ull,  // reversals seed 2094580, 91 trades, 384 commands, 349 rows placed
+    4025084900241177990ull,  // reversals seed 2094580, 91 trades, 384 commands, 349 rows placed
     1500752161911213197ull,  // reversals seed 2199309, 118 trades, 401 commands, 392 rows placed
-    8464594916571686638ull,  // reversals seed 2304038, 162 trades, 409 commands, 437 rows placed
+    6755612848758393647ull,  // reversals seed 2304038, 162 trades, 409 commands, 437 rows placed
     3115728790113585356ull,  // reversals seed 2408767, 138 trades, 418 commands, 419 rows placed
-    1478492501554072033ull,  // reversals seed 2513496, 103 trades, 396 commands, 385 rows placed
-    3671302620296151212ull,  // reversals seed 2618225, 103 trades, 422 commands, 398 rows placed
-    18044319188386340661ull,  // reversals seed 2722954, 136 trades, 388 commands, 436 rows placed
+    7093898180937550550ull,  // reversals seed 2513496, 103 trades, 396 commands, 385 rows placed
+    8415544522500129536ull,  // reversals seed 2618225, 103 trades, 422 commands, 399 rows placed
+    2546469377429772736ull,  // reversals seed 2722954, 136 trades, 388 commands, 436 rows placed
     11406439758950114475ull,  // reversals seed 2827683, 45 trades, 340 commands, 197 rows placed
-    14795760180158099621ull,  // reversals seed 2932412, 91 trades, 366 commands, 328 rows placed
-    2396500559440632004ull,  // reversals seed 3037141, 111 trades, 405 commands, 401 rows placed
+    17170023618775694055ull,  // reversals seed 2932412, 90 trades, 366 commands, 328 rows placed
+    151678128925388173ull,  // reversals seed 3037141, 110 trades, 405 commands, 399 rows placed
     15947167675599042119ull,  // reversals seed 3141870, 66 trades, 347 commands, 260 rows placed
     9259221054995340723ull,  // reversals seed 3246599, 157 trades, 467 commands, 538 rows placed
-    12029979131428919283ull,  // reversals seed 3351328, 101 trades, 414 commands, 364 rows placed
+    8773235263704951937ull,  // reversals seed 3351328, 101 trades, 414 commands, 364 rows placed
     8508450364485609766ull,  // reversals seed 3456057, 87 trades, 373 commands, 349 rows placed
-    17292637499524731507ull,  // reversals seed 3560786, 154 trades, 403 commands, 453 rows placed
+    7569237065870564546ull,  // reversals seed 3560786, 154 trades, 403 commands, 453 rows placed
     7949106387777804106ull,  // reversals seed 3665515, 136 trades, 393 commands, 423 rows placed
     7086626550256878961ull,  // reversals seed 3770244, 34 trades, 321 commands, 226 rows placed
     9508054908501193795ull,  // brackets seed 104730, 64 trades, 561 commands, 551 rows placed
     2122332998045040402ull,  // brackets seed 209459, 78 trades, 581 commands, 675 rows placed
-    9258301915159761339ull,  // brackets seed 314188, 132 trades, 838 commands, 1045 rows placed
+    9083167117407535922ull,  // brackets seed 314188, 126 trades, 856 commands, 1064 rows placed
     890480331724887208ull,  // brackets seed 418917, 82 trades, 510 commands, 570 rows placed
     10275325862120862285ull,  // brackets seed 523646, 70 trades, 527 commands, 502 rows placed
     757676259300722608ull,  // brackets seed 628375, 95 trades, 581 commands, 773 rows placed
@@ -567,7 +632,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     6810208374227182394ull,  // brackets seed 1466207, 88 trades, 544 commands, 637 rows placed
     1344000592364960883ull,  // brackets seed 1570936, 67 trades, 475 commands, 604 rows placed
     15452857394145661698ull,  // brackets seed 1675665, 68 trades, 551 commands, 625 rows placed
-    8310990465588497821ull,  // brackets seed 1780394, 88 trades, 706 commands, 731 rows placed
+    92365095255897379ull,  // brackets seed 1780394, 98 trades, 731 commands, 734 rows placed
     4457749337444632677ull,  // brackets seed 1885123, 71 trades, 533 commands, 678 rows placed
     9004609120607052660ull,  // brackets seed 1989852, 81 trades, 528 commands, 545 rows placed
     8882123206904062422ull,  // brackets seed 2094581, 69 trades, 538 commands, 608 rows placed
@@ -588,39 +653,39 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     5923979719388882352ull,  // brackets seed 3665516, 80 trades, 559 commands, 732 rows placed
     4880364996188168172ull,  // brackets seed 3770245, 74 trades, 520 commands, 580 rows placed
     3254791467963586893ull,  // chains seed 104731, 67 trades, 318 commands, 348 rows placed
-    9800751460692316674ull,  // chains seed 209460, 74 trades, 381 commands, 426 rows placed
-    18220617587370349330ull,  // chains seed 314189, 95 trades, 521 commands, 529 rows placed
-    2033162760298087391ull,  // chains seed 418918, 44 trades, 293 commands, 349 rows placed
+    6641560926467217255ull,  // chains seed 209460, 73 trades, 385 commands, 434 rows placed
+    7621912230946742646ull,  // chains seed 314189, 77 trades, 467 commands, 411 rows placed
+    13962406580963650943ull,  // chains seed 418918, 47 trades, 306 commands, 349 rows placed
     12221320464222137166ull,  // chains seed 523647, 47 trades, 314 commands, 327 rows placed
-    3066258265832884525ull,  // chains seed 628376, 74 trades, 342 commands, 351 rows placed
+    10788990368896222745ull,  // chains seed 628376, 80 trades, 361 commands, 403 rows placed
     551603635176773519ull,  // chains seed 733105, 84 trades, 376 commands, 360 rows placed
-    17976626526517250951ull,  // chains seed 837834, 60 trades, 368 commands, 418 rows placed
+    8250054751291764945ull,  // chains seed 837834, 46 trades, 360 commands, 410 rows placed
     16934523334156189547ull,  // chains seed 942563, 56 trades, 343 commands, 361 rows placed
-    10686979679433049454ull,  // chains seed 1047292, 38 trades, 363 commands, 382 rows placed
+    18347514472159630612ull,  // chains seed 1047292, 40 trades, 362 commands, 342 rows placed
     1288649637557226245ull,  // chains seed 1152021, 69 trades, 342 commands, 353 rows placed
-    2862011423919039425ull,  // chains seed 1256750, 64 trades, 314 commands, 315 rows placed
+    11640390416411257125ull,  // chains seed 1256750, 66 trades, 316 commands, 314 rows placed
     6616125162615994474ull,  // chains seed 1361479, 65 trades, 309 commands, 326 rows placed
-    3831880097590379572ull,  // chains seed 1466208, 82 trades, 386 commands, 420 rows placed
+    1528856215308618991ull,  // chains seed 1466208, 83 trades, 370 commands, 386 rows placed
     4182356457656407103ull,  // chains seed 1570937, 76 trades, 352 commands, 359 rows placed
-    12680252031151115087ull,  // chains seed 1675666, 64 trades, 314 commands, 346 rows placed
-    11300291163130859423ull,  // chains seed 1780395, 57 trades, 436 commands, 463 rows placed
-    4433442514945879207ull,  // chains seed 1885124, 60 trades, 362 commands, 336 rows placed
+    14010543823518635438ull,  // chains seed 1675666, 70 trades, 341 commands, 340 rows placed
+    13062527852293180367ull,  // chains seed 1780395, 76 trades, 454 commands, 491 rows placed
+    14473926328172343938ull,  // chains seed 1885124, 72 trades, 351 commands, 295 rows placed
     2355492545502139164ull,  // chains seed 1989853, 75 trades, 352 commands, 337 rows placed
-    17468462564703429683ull,  // chains seed 2094582, 37 trades, 310 commands, 353 rows placed
+    14749346172533753080ull,  // chains seed 2094582, 36 trades, 316 commands, 367 rows placed
     6883161397953621370ull,  // chains seed 2199311, 56 trades, 321 commands, 328 rows placed
-    12623315888950101148ull,  // chains seed 2304040, 64 trades, 345 commands, 358 rows placed
+    2078714416337712235ull,  // chains seed 2304040, 48 trades, 346 commands, 384 rows placed
     8183977422122740697ull,  // chains seed 2408769, 75 trades, 331 commands, 329 rows placed
-    2883434956168009346ull,  // chains seed 2513498, 50 trades, 344 commands, 354 rows placed
+    7020060724482186002ull,  // chains seed 2513498, 61 trades, 341 commands, 368 rows placed
     14725999688024910753ull,  // chains seed 2618227, 51 trades, 339 commands, 386 rows placed
-    7676912308629527529ull,  // chains seed 2722956, 67 trades, 341 commands, 375 rows placed
+    14064046070311986601ull,  // chains seed 2722956, 75 trades, 336 commands, 378 rows placed
     2254639935055991745ull,  // chains seed 2827685, 61 trades, 331 commands, 289 rows placed
-    4663592643653421001ull,  // chains seed 2932414, 62 trades, 336 commands, 373 rows placed
+    9107814110693291426ull,  // chains seed 2932414, 64 trades, 337 commands, 369 rows placed
     12118628373320771408ull,  // chains seed 3037143, 61 trades, 344 commands, 412 rows placed
-    6861284999482153858ull,  // chains seed 3141872, 91 trades, 358 commands, 419 rows placed
+    13197651138179976789ull,  // chains seed 3141872, 74 trades, 368 commands, 385 rows placed
     14560187317634676200ull,  // chains seed 3246601, 83 trades, 450 commands, 478 rows placed
-    2759418038614498470ull,  // chains seed 3351330, 45 trades, 301 commands, 354 rows placed
+    7944641276066221271ull,  // chains seed 3351330, 49 trades, 316 commands, 349 rows placed
     9300963237862288069ull,  // chains seed 3456059, 43 trades, 310 commands, 268 rows placed
-    12230891639422690187ull,  // chains seed 3560788, 61 trades, 363 commands, 426 rows placed
+    8528154465985737637ull,  // chains seed 3560788, 61 trades, 366 commands, 411 rows placed
     13261576984688577976ull,  // chains seed 3665517, 68 trades, 349 commands, 327 rows placed
-    17709499046001609036ull,  // chains seed 3770246, 63 trades, 346 commands, 364 rows placed
+    5886900236838808582ull,  // chains seed 3770246, 73 trades, 345 commands, 307 rows placed
 };

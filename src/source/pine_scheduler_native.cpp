@@ -155,40 +155,40 @@ void PineScheduler::commit_coof_script_state(PineStrategyHost& host) {
 }
 
 namespace {
-// The script bars a SELECTED admitted batch run executes over its retained
-// primary rows: the kernel's count_selected_executed_primary, which walks them as
-// the native consumer does (the groups that open before T, the last pending one
-// completed at the accepted T, and the window groups its seal rules execute; an
-// unsealed window tail adds none). The request is the run's own: its window (E
-// unchecked: it bounds no such group), its spec's timeframes, timezone and session,
-// the host's retained chart timezone and its slot-label policy. A refusal of the
-// count after admission, or a count the scheduler's int cannot hold, is the
-// engine's fault and fails as engine_invariant; no count is guessed.
+// At run begin, report an unsupported chart timeframe or calendar, or an off-grid
+// window boundary. Other count failures are engine faults after admission.
 int selected_executed_source_bars(const PineStrategyHost& host, const NativeRunSpec* spec,
                                   const pf_selected_window_config_v1& window,
                                   PineScheduler::InputView retained) {
-    if (spec == nullptr) {
+    if (spec == nullptr)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                      "selected run begin without a running spec for its "
-                                      "source tail count");
+                                      "selected run begin without a running spec for its source tail count");
+    const SelectedRetainedRequest request{window.start_ms, window.end_ms, spec->input_tf, spec->script_tf,
+        host.chart_timezone(), spec->timezone, spec->session,
+        spec->slot_label_policy == NativeSlotLabelPolicy::FeedTolerant};
+    const auto counted = count_selected_executed_primary(retained.data(), retained.size(), request);
+    if (counted.status == SelectedPlanStatus::RequestInvalid && counted.option == "script_tf")
+        throw coded<std::invalid_argument>(RunFailureCode::window_mode_unsupported,
+            {{"capability", "selected_window_chart_timeframe"}, {"timeframe", spec->script_tf}},
+            "selected windows do not support this chart timeframe");
+    if (counted.status == SelectedPlanStatus::CalendarUnsupported)
+        throw coded<std::invalid_argument>(RunFailureCode::window_calendar_unsupported,
+            {{"timezone", request.chart_timezone.empty() ? "UTC" : request.chart_timezone},
+             request.session.empty() || request.session == "24x7"
+                 ? RunFailureArg{"session", nullptr} : RunFailureArg{"session", request.session}},
+            "selected window calendar is unsupported");
+    if (counted.status == SelectedPlanStatus::BoundaryUnaligned && counted.bound >= 0 && counted.bound < 3) {
+        constexpr const char* bounds[] = {"start", "end", "fed_start"};
+        throw coded<std::invalid_argument>(RunFailureCode::window_boundary_unaligned,
+            {{"bound", bounds[counted.bound]}, {"value_ms", counted.value_ms},
+             {"previous_boundary_ms", counted.previous_boundary_ms},
+             {"next_boundary_ms", counted.next_boundary_ms}},
+            "selected window boundary is not aligned to the chart calendar");
     }
-    SelectedRetainedRequest request;
-    request.start_ms = window.start_ms;
-    request.end_ms = window.end_ms;
-    request.input_tf = spec->input_tf;
-    request.script_tf = spec->script_tf;
-    request.chart_timezone = host.chart_timezone();
-    request.engine_timezone = spec->timezone;
-    request.session = spec->session;
-    request.feed_tolerant = spec->slot_label_policy == NativeSlotLabelPolicy::FeedTolerant;
-    const SelectedRetainedCount counted =
-        count_selected_executed_primary(retained.data(), retained.size(), request);
     if (counted.status != SelectedPlanStatus::Ok
-        || counted.script_bars > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        || counted.script_bars > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                      "selected run source tail count refused or out of range "
-                                      "after admission");
-    }
+                                      "selected run source tail count refused or out of range after admission");
     return static_cast<int>(counted.script_bars);
 }
 }  // namespace
@@ -803,6 +803,9 @@ void PineScheduler::history_body(const Bar& working, const NativeDecisionContext
             ~EndHistoryEvaluation() { adapter.end_history_evaluation(); }
         } end{host.adapter_};
         host.scheduler_publish_source_bar(working, first, first);
+        // Issue #1361: before the close, this execution's market orders fill
+        // at its own point.
+        if (!terminal) host.adapter_.execute_history_point_markets(context);
     }
     coverage.observations.push_back({history_point_ordinal_, working.close});
     coverage.bodies = ++history_bodies_;

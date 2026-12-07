@@ -889,7 +889,7 @@ int main() {
         // Round 4 BOUNDARY rows (TradingView not read; kept as today / main).
         // Main behaviour derived from 7a14dff~2 (rule3 absent at submit_or_replace:5109-5115)
         // and pre-guard validate_precommit (7a14dff~4:18985-18990): prior_cycle_close_only
-        // (pine_adapter.cpp:18807-18818) -> CloseOpposite (18861) when created_side != live_side
+        // (pine_adapter.cpp:19044-19055) -> CloseOpposite (19098) when created_side != live_side
         // (g1-g5, r2b, r3b: stop closes opposite lot to flat), and ReverseTo (18864) when
         // created_side == live_side (r1b, r4b: stop reverses opposite lot to stop side).
         // G1: TradingView not read; kept as today (held stop in an OCA group).

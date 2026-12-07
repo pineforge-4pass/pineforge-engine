@@ -342,6 +342,7 @@ Snapshot build_non_default_placement() {
     p.void_issue = true;
     p.void_global_issue = true;
     p.pending_bound_exit = true;
+    p.closing_loss_reentry = true;
     p.per_entry_origin = 201;
     p.per_entry_units = 14.5;
     p.crosses_zero = true;
@@ -966,6 +967,7 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_bool(view, "void_issue", out.void_issue, st);
     read_bool(view, "void_global_issue", out.void_global_issue, st);
     read_bool(view, "pending_bound_exit", out.pending_bound_exit, st);
+    read_bool(view, "closing_loss_reentry", out.closing_loss_reentry, st);
     read_int(view, "per_entry_origin", out.per_entry_origin, st);
     read_double(view, "per_entry_units", out.per_entry_units, st);
     read_bool(view, "crosses_zero", out.crosses_zero, st);

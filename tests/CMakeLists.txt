@@ -71,6 +71,7 @@ set(TEST_SOURCES
     test_high_value_fractional_money_margin_l4a
     test_integer_short_margin_state_l4a
     test_intraday_cap_auto_close_l4a
+    test_intraday_cap_session_legs
     test_intraday_order_session_day_l4a
     test_intraday_rollover_chart_tz_l4a
     test_margin_admission_gate_l4a
@@ -321,6 +322,7 @@ set(TEST_SOURCES
     test_oca_raw_pyramid_add
     test_strategy_pyramiding
     test_pyramiding_count_partial_drain
+    test_closed_trade_close_exit_text
     test_same_id_stop_replace
     test_exit_id_scoped_erase
     test_max_contracts_held
@@ -409,6 +411,8 @@ set(TEST_SOURCES
     test_bracket_lifecycle_declined_reversal
     test_exit_bracket_pending_entry_leg
     test_exit_refire_after_own_fill
+    test_coof_partial_exit_legs
+    test_coof_close_all_recalc_point
     test_exit_reservation_rule
     test_dual_entry_placement_sizing
     test_fams_same_bar_market_tx
@@ -429,6 +433,7 @@ set(TEST_SOURCES
     test_ta_osc_edge
     test_ta_extremes_edge
     test_ta_extremes_ring
+    test_ta_extremes_call_shapes
     test_series_percentile_nearest_rank
     test_series_sma
     test_ta_voltrend_edge
@@ -7925,6 +7930,9 @@ endif()
 list(APPEND TEST_SOURCES test_session_window_grid)
 pineforge_add_unit_test(test_session_window_grid)
 
+list(APPEND TEST_SOURCES test_session_grid_anchor_structure)
+pineforge_add_unit_test(test_session_grid_anchor_structure)
+
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_history_tick_adapter test_history_tick_adapter.cpp)
     target_link_libraries(test_history_tick_adapter PRIVATE pineforge)
@@ -7932,6 +7940,11 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_projection COMMAND test_history_tick_adapter projection)
     add_test(NAME test_history_tick_omitted_and_disabled COMMAND test_history_tick_adapter omitted_and_disabled)
     add_test(NAME test_history_tick_chart_transaction COMMAND test_history_tick_adapter chart_transaction)
+    add_test(NAME test_history_tick_stop_fills_next_crossing COMMAND test_history_tick_adapter stop_next_crossing)
+    add_test(NAME test_history_tick_four_entries_one_bar COMMAND test_history_tick_adapter four_entries)
+    add_test(NAME test_history_tick_terminal_order_next_open COMMAND test_history_tick_adapter terminal_next_open)
+    add_test(NAME test_history_tick_coof_pooc_same_count COMMAND test_history_tick_adapter coof_pooc_count)
+    add_test(NAME test_history_tick_coverage_per_bar COMMAND test_history_tick_adapter coverage_per_bar)
     add_test(NAME test_history_tick_store_admission COMMAND test_history_tick_adapter store_admission)
     add_test(NAME test_history_tick_quarter_ownership COMMAND test_history_tick_adapter quarter_ownership)
     add_test(NAME test_history_tick_input_admission COMMAND test_history_tick_adapter input_admission)
@@ -7943,6 +7956,30 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_two_closes COMMAND test_history_tick_adapter two_closes)
     add_test(NAME test_history_tick_live_site COMMAND test_history_tick_adapter live_site)
     add_test(NAME test_history_tick_same_execution_site COMMAND test_history_tick_adapter same_execution_site)
+    add_test(NAME test_history_tick_daily_chart COMMAND test_history_tick_adapter daily_chart)
+    add_test(NAME test_history_tick_weekly_monthly_chart COMMAND test_history_tick_adapter weekly_monthly_chart)
+    add_test(NAME test_history_tick_daily_chart_misaligned COMMAND test_history_tick_adapter daily_chart_misaligned)
+    add_test(NAME test_history_tick_daily_market_fill_point COMMAND test_history_tick_adapter daily_market_fill_point)
+    add_test(NAME test_history_tick_weekly_market_fill_point COMMAND test_history_tick_adapter weekly_market_fill_point)
+    add_test(NAME test_history_tick_monthly_market_fill_point
+        COMMAND test_history_tick_adapter monthly_market_fill_point)
+    add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_fallback)
+    add_test(NAME test_history_tick_override_fallback_pooc_coof COMMAND test_history_tick_adapter override_fallback_pooc_coof)
+    add_test(NAME test_history_tick_calendar_fallback COMMAND test_history_tick_adapter calendar_fallback)
+    add_test(NAME test_history_tick_intraday_market_fill_point
+        COMMAND test_history_tick_adapter intraday_market_fill_point)
+endif()
+
+# #1366: two same-side limit orders placed on one bar that both trade at the
+# next open, in TradingView's fill order.
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_same_bar_limit_open_fill_order)
+    pineforge_add_unit_test(test_same_bar_limit_open_fill_order)
+endif()
+
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_coof_mixed_cascade_four_fills)
+    pineforge_add_unit_test(test_coof_mixed_cascade_four_fills)
 endif()
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).

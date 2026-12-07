@@ -121,6 +121,26 @@ class PlanTests(unittest.TestCase):
     def env(self, **extra: str) -> dict:
         return {MAGNIFIER_FEED_ENV: str(self.finer), **extra}
 
+    def corpus_feeds(self) -> tuple[Path, Path, Path]:
+        """A corpus root of the test's own, installed as the module's corpus
+        feed paths until the test ends: the committed 1m feed and the two 15m
+        chart feeds derived from it (full history and comparison window)."""
+        data = Path(self.tmp.name) / "corpus" / "data"
+        (data / "derived").mkdir(parents=True)
+        source = data / "ohlcv_ETH-USDT-USDT_1m.csv"
+        full = data / "derived" / "ohlcv_ETH-USDT-USDT_15m.csv"
+        window = data / "derived" / "ohlcv_ETH-USDT-USDT_15m_window.csv"
+        _write_feed(source, list(range(RANGE_START, RANGE_END + MIN15, MIN)))
+        for chart in (full, window):
+            _write_feed(chart, list(range(RANGE_START, RANGE_END + 1, MIN15)))
+        for owner, name, path in ((run_strategy, "DERIVED_15M", full),
+                                  (run_strategy, "DERIVED_15M_WINDOW", window),
+                                  (run_strategy._derive_corpus_feeds, "SOURCE_1M", source)):
+            patcher = mock.patch.object(owner, name, path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return source, full, window
+
     def test_intraday_chart_runs_on_the_1m_feed(self) -> None:
         plan = _declared_magnifier_plan({"script_tf": "15"}, self.chart, self.kwargs,
                                         self.env(**{MAGNIFIER_FEED_SHA256_ENV: _sha(self.finer)}))
@@ -232,6 +252,70 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             _declared_magnifier_plan({"script_tf": "15"}, self.chart, self.kwargs,
                                      {MAGNIFIER_FEED_ENV: str(self.finer) + ".missing"})
+
+    def test_a_corpus_parity_run_magnifies_on_the_committed_1m_feed(self) -> None:
+        # The corpus driver names no magnifier feed. A corpus parity run whose
+        # chart is a 15m feed derived from the committed 1m feed, of a case
+        # that pins no magnifier sampler setting, runs on that 1m feed exactly
+        # as if the key had named it. runtime_overrides.bar_magnifier true
+        # alone pins none: it says only that the magnifier is on.
+        source, full, window = self.corpus_feeds()
+        unpinned = ({"script_tf": "15"},
+                    {"script_tf": "15", "runtime_overrides": {"bar_magnifier": True}})
+        for params in unpinned:
+            for chart in (full, window):
+                with self.subTest(chart=chart.name, params=params):
+                    plan = _declared_magnifier_plan(params, chart, self.kwargs,
+                                                    {"PINEFORGE_CORPUS_PARITY": "1"})
+                    self.assertEqual(plan.status, "declared", plan.detail)
+                    self.assertEqual(plan.ohlcv_path, source.resolve())
+                    self.assertEqual(plan.run_kwargs["input_tf"], "1")
+                    self.assertEqual(plan.run_kwargs["script_tf"], "15")
+                    self.assertIs(plan.run_kwargs["bar_magnifier"], True)
+                    named = _declared_magnifier_plan(params, chart, self.kwargs,
+                                                     {MAGNIFIER_FEED_ENV: str(source)})
+                    self.assertEqual(plan, named)
+
+    def test_a_corpus_parity_run_on_another_chart_feed_names_no_feed(self) -> None:
+        # Only a chart feed derived from the committed 1m feed has that feed
+        # as its finer feed; any other chart still needs the key.
+        self.corpus_feeds()
+        plan = _declared_magnifier_plan({"script_tf": "15"}, self.chart, self.kwargs,
+                                        {"PINEFORGE_CORPUS_PARITY": "1"})
+        self.assertEqual((plan.status, plan.detail),
+                         ("declared-not-run", f"no magnifier feed ({MAGNIFIER_FEED_ENV} unset)"))
+        self.assertIs(plan.run_kwargs, self.kwargs)
+
+    def test_a_derived_feed_outside_corpus_parity_names_no_feed(self) -> None:
+        _, full, _ = self.corpus_feeds()
+        for env in ({}, {"PINEFORGE_CORPUS_PARITY": "0"}):
+            with self.subTest(env=env):
+                plan = _declared_magnifier_plan({"script_tf": "15"}, full, self.kwargs, env)
+                self.assertEqual((plan.status, plan.detail),
+                                 ("declared-not-run",
+                                  f"no magnifier feed ({MAGNIFIER_FEED_ENV} unset)"))
+                self.assertIs(plan.run_kwargs, self.kwargs)
+
+    def test_a_named_feed_wins_over_the_committed_1m_feed(self) -> None:
+        _, full, _ = self.corpus_feeds()
+        plan = _declared_magnifier_plan({"script_tf": "15"}, full, self.kwargs,
+                                        self.env(PINEFORGE_CORPUS_PARITY="1"))
+        self.assertEqual(plan.status, "declared")
+        self.assertEqual(plan.ohlcv_path, self.finer.resolve())
+
+    def test_a_corpus_parity_case_pinning_its_sampler_keeps_its_run(self) -> None:
+        # A case whose runtime_overrides pin a magnifier sampler setting keeps
+        # its own run, as a named feed does: no default feed, its chart feed
+        # and its kwargs, exactly as without corpus parity.
+        _, full, _ = self.corpus_feeds()
+        params = {"script_tf": "15", "runtime_overrides": {
+            "bar_magnifier": True, "magnifier_distribution": "ENDPOINTS"}}
+        kwargs = {**self.kwargs, "bar_magnifier": True, "magnifier_distribution": "ENDPOINTS"}
+        plan = _declared_magnifier_plan(params, full, kwargs, {"PINEFORGE_CORPUS_PARITY": "1"})
+        self.assertEqual((plan.status, plan.detail),
+                         ("declared-not-run", f"no magnifier feed ({MAGNIFIER_FEED_ENV} unset)"))
+        self.assertEqual(plan.ohlcv_path, full)
+        self.assertIs(plan.run_kwargs, kwargs)
 
 
 # OANDA:XAUUSD's shape: a daily bar stamped at 17:00 New York (21:00 UTC in
