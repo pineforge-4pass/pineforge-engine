@@ -1,3 +1,19 @@
+// #1423: a request bucket that receives a single finer bar. The class is
+// chart-close bucket completion: an intraday request bucket completes on the
+// calling chart bar whose close reaches the bucket end, measured on
+// TradingView with owned scripts (2026-09-05). The engine applied that rule
+// only from a bucket's second input, so a bucket with one input returned the
+// previous value for one more chart bar and the close filled a bar late.
+//
+// The candles below are built here, not read from a chart; each row expects
+// the fill that rule gives. Rows (main):
+//   "single minute before hole" is the rule instance: its 09:30 bucket holds
+//     one minute and completes on the 09:30 chart close.
+//   "continuous feed" is the control: the same prices with every chart bar
+//     and minute present, where the rule already applied.
+//   "false on last bar" is a second control: its one-minute 09:30 bucket
+//     keeps the signal, so the first false comes from the full 09:45 bucket,
+//     on the last bar before the absent slots.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -88,17 +104,20 @@ bool compare(const char* name, std::initializer_list<Candle> candles,
 }  // namespace
 
 int main() {
+    // Rule instance: chart-close completion of a one-input bucket.
     // 09:00 closes above 100: buy at 09:15 @120. The sole 09:30 minute
     // closes at 90: sell at 09:45 @80, before the three absent slots.
     const bool singleton = compare("single minute before hole",
         {{0, 110}, {1, 120}, {2, 90, 1}, {3, 80}, {7, 70}, {8, 70}}, 2, 3, 80);
 
+    // Control: every bucket has many inputs, so the rule applied before.
     // Same prices through the exit, now with every chart bar and minute:
     // buy at 09:15 @120, lose the trigger at 09:30, sell at 09:45 @80.
     const bool dense = compare("continuous feed",
         {{0, 110}, {1, 120}, {2, 90}, {3, 80}, {4, 80}, {5, 80}, {6, 80},
          {7, 70}, {8, 70}}, 2, 3, 80);
 
+    // Control: the one-input bucket does not change the signal here.
     // Buy at 09:15 @120. The lone minute at 09:30 is still above 100.
     // The first false is 09:45; the next printed open is 10:45 @70.
     const bool last = compare("false on last bar",
