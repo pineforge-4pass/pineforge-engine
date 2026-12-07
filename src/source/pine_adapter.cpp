@@ -28196,7 +28196,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         bool plain_reversal_waits = false;
         native_order::RequestHandle reversal_handle{};
         // A market entry that turns a held short into a long at this open (below).
-        int opposite_entries = 0;
+        int opposite_entry_count = 0;
         const PlacementSnapshot* turn_entry = nullptr;
         native_order::RequestHandle turn_handle{};
         // Read only by protective_exit, which the point order gates.
@@ -28228,7 +28228,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                     && plain_reversal_at_open(pending, context, held_at_open)
                     && reversal_precedes_other_orders(handle, pending);
                 if (plain_reversal_waits) reversal_handle = handle;
-                ++opposite_entries;
+                ++opposite_entry_count;
                 if (point_order && !held_long_at_open
                     && plain_reversal_at_open(pending, context, held_at_open, true)) {
                     turn_entry = &pending;
@@ -28310,7 +28310,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         // short is not under margin there (the open's own check takes nothing)
         // and while anything else could fill at this open: a limit of the short
         // that the print reaches, an exit that trails, or any other order.
-        if (!plain_reversal_waits && opposite_entries == 1 && turn_entry != nullptr) {
+        if (!plain_reversal_waits && opposite_entry_count == 1 && turn_entry != nullptr) {
             bool clear = finite_positive(open_print);
             if (clear) {
                 const auto held = source_margin_money(open_print, context.sub_bar_open_ms);
