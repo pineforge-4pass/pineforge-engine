@@ -27994,9 +27994,18 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     }
     if (day_ledger_.intraday_loss_day != day_ledger_.current_day
         || day_ledger_.cons_loss_leg_key != cons_loss_leg) {
+        // #1449: a day's result is the change of the strategy's net profit, which is charged an
+        // entry's commission when the entry fills (PineStrategyHost::net_profit). intraday_realized
+        // holds the entry fees the open lots had paid when the day began plus the net P&L of the
+        // trades the day closed; the fees the open lots have paid now come off it. So an entry's
+        // fee falls on the day it fills, and the day its trade closes books the rest of the trade.
+        // With no fee paid this is the closed trades' sum, as before.
+        const auto* pine = pine_view_of(&require_host());
+        const double entry_fees_paid = pine ? pine->open_entry_fees_paid() : 0.0;
+        const double day_result = day_ledger_.intraday_realized - entry_fees_paid;
         if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()
-            && std::isfinite(day_ledger_.intraday_realized)) {
-            if (day_ledger_.intraday_realized < 0.0) {
+            && std::isfinite(day_result)) {
+            if (day_result < 0.0) {
                 if (day_ledger_.consecutive_loss_days
                     == std::numeric_limits<int>::max()) {
                     throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
@@ -28017,7 +28026,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
             day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
         }
         day_ledger_.cons_loss_leg_key = cons_loss_leg;
-        day_ledger_.intraday_realized = 0.0;
+        day_ledger_.intraday_realized = entry_fees_paid;
     }
     if (risk_.intraday_reentry_pending && context.opens_session_day && context.sub_index == 0
         && day_ledger_.current_day != risk_.intraday_block_day) {
