@@ -348,7 +348,7 @@
     {"id": "src/source/pine_strategy_host.cpp:selected_replay_at_open/2", "calls": ["assert_admitted_pine_replay_risk_config", "replay_intent", "assert_admitted_pine_replay_risk_config"]},
     {"id": "src/source/pine_strategy_host.cpp:strategy_convert_to_account/3", "calls": []},
     {"id": "src/source/pine_strategy_host.cpp:strategy_convert_to_symbol/3", "calls": []},
-    {"id": "src/source/pine_strategy_host.cpp:strategy_convert_identity_or_warn/5", "calls": [], "reason": "At src/source/pine_strategy_host.cpp:4496 the source helper checks currency-rate availability, may record a run warning, and returns the input unchanged. It does not admit an order or replay an intent."},
+    {"id": "src/source/pine_strategy_host.cpp:strategy_convert_identity_or_warn/5", "calls": [], "reason": "At src/source/pine_strategy_host.cpp:5018 the source helper checks currency-rate availability, may record a run warning, and returns the input unchanged. It does not admit an order or replay an intent."},
     {"id": "src/source/pine_value_admit_risk.hpp:assert_admitted_pine_replay_risk_config/1", "calls": ["admit_pine_risk_max_drawdown", "admit_pine_risk_max_intraday_loss", "admit_pine_risk_max_position_size"]}
   ],
   "descriptors": [

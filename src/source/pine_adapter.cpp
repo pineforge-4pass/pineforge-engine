@@ -20333,7 +20333,13 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         result.units = own_units;
         const auto created_side = static_cast<PositionSide>(
             source.projection_position_side);
-        if (facts.position.signed_units == 0.0
+        // A fixed stop reversal keeps its carry if another entry has opened
+        // its side. Limits and stop-limits are not measured and stay as is.
+        const bool stop_into_own_side =
+            std::holds_alternative<native_order::Stop>(trigger)
+            && finite_positive(source.frozen_reversal_transaction);
+        if (!opposite_now
+            && (facts.position.signed_units == 0.0 || stop_into_own_side)
             && finite_positive(source.projection_tv_carry_qty)
             && created_side != PositionSide::FLAT
             && ((created_side == PositionSide::LONG) != source.is_long)) {
