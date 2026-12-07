@@ -5,7 +5,6 @@
 
 #include "engine_internal.hpp"
 #include "native_feed_period.hpp"
-#include "session_grid_policy.hpp"
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/ta.hpp>
@@ -251,14 +250,6 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         if (periods[f].key != internal::daily_feed_period) continue;
         late_day_opens = native_late_day_opens(syminfo_.timezone, syminfo_.session,
                                                periods[f].stamps, input_bars, n_input);
-        // Session-grid rule: a clipped first feed stamp must not re-date a session-anchored grid.
-        // A daily feed starting with the chart can begin mid-leg; later late opens still apply.
-        if (first_price_ms && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
-            && !late_day_opens.empty() && late_day_opens.front() == *first_price_ms
-            && periods[f].stamps.front() == *first_price_ms
-            && session_grid_policy::windows_anchor_own_grid(syminfo_.session)) {
-            late_day_opens.erase(late_day_opens.begin());
-        }
         break;
     }
     for (auto& state : security_eval_states_) {

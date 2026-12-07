@@ -780,12 +780,14 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     const bool two_leg = sess.size() > 18 && sess[9] == ',' && (sess.size() < 20 || sess[19] == ':')
         && (sess.compare(5, 4, sess, 0, 4) <= 0 || sess.compare(15, 4, sess, 10, 4) <= 0);
     const auto requested = calendar_period_for(state.tf);
-    const bool two_leg_request = two_leg && (requested != CalendarPeriod::NONE
-        || safe_tf_to_clock_seconds(state.tf) > script_tf_seconds_);
+    // Calendar W/M requests keep the measured cut. D/1D keeps it on a
+    // two-leg session; a one-window daily request keeps main's partial day.
+    // Fixed intraday minute requests retain main's first-cell behavior.
+    const bool calendar_request = requested == CalendarPeriod::WEEK
+        || requested == CalendarPeriod::MONTH || (requested == CalendarPeriod::DAY && two_leg);
     const bool partial_bucket_absent = otc
         ? state.tf == "D" || state.tf == "1D"
-        : !overnight && (requested == CalendarPeriod::WEEK
-            || requested == CalendarPeriod::MONTH || two_leg_request);
+        : !overnight && calendar_request;
     if (partial_bucket_absent && security_first_chart_bar_ms_ > 0
         && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
         && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {

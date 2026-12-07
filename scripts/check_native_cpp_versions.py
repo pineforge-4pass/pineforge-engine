@@ -179,11 +179,11 @@ BAR_VIEW_READS = {
         'return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });',
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
-        # set (src/engine_aux_security.cpp:307), at least 0 on this route
+        # set (src/engine_aux_security.cpp:298), at least 0 on this route
         # (src/engine_security.cpp:103). The read refuses the run when the feed
-        # list changed after that routing (src/engine_aux_security.cpp:105, :129
-        # and :131, src/native_execution_consumer.cpp:10107) or the index is past
-        # it (src/source/pine_security_eval.cpp:1213).
+        # list changed after that routing (src/engine_aux_security.cpp:104, :128
+        # and :130, src/native_execution_consumer.cpp:10107) or the index is past
+        # it (src/source/pine_security_eval.cpp:1215).
         'static_cast<std::size_t>(state.native_feed_index)].bars;',
         'feed.bars = held.bars;',
         'feed.close_ms = held.close_ms;',

@@ -3134,7 +3134,7 @@ and not a way to register a series: registration is
 `NativeRunSpec::subscriptions` or `declare_timeframe_subscriptions`. In-run the
 setter is a source mutation and **throws**, latching `Failed`
 (`UnsupportedSource`) through `guard_native_mutation`
-(`engine_aux_security.cpp:95`, `guard_native_mutation` `engine_consumer.cpp:62`).
+(`engine_aux_security.cpp:94`, `guard_native_mutation` `engine_consumer.cpp:62`).
 
 ## Batch OHLCV vs ticks vs quiet
 
