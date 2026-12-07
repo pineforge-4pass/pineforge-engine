@@ -17585,9 +17585,82 @@ void PineExecutionAdapter::flush_pending_entries() {
         const int right_rank = !right_stop ? 2 : (right.snapshot.is_long ? 0 : 1);
         return left_rank < right_rank;
     });
+    // A stop entry that turns the held side waits in pending_entries_ until
+    // the script has run (submit_entry_with_policy), so the native queue takes
+    // it after the exit legs the script called later in the same evaluation,
+    // and the kernel breaks a tie at one cursor oldest request first.
+    // TradingView keeps the order of the script's calls: where such an entry
+    // and the held side's own exit leg meet at one point, the entry fills
+    // first, as a reversal. The held side's legs this evaluation called after
+    // the entry, which the queue holds ahead of it, are re-queued in place
+    // (ReplaceOptions::keep_handle) behind it, in their own queue order, as
+    // bind_bracket_to_market_turn re-queues a market turn's legs. A leg called
+    // before the entry, or kept from an earlier evaluation, keeps its place.
+    const auto requeue_legs_called_after = [&](const native_order::RequestHandle& accepted) {
+        if (config_.process_orders_on_close || config_.calc_on_order_fills) return;
+        const auto found = placement_.find(accepted.incarnation);
+        if (found == placement_.end()) return;
+        const PlacementSnapshot& entry = found->second;
+        const auto held_side = static_cast<std::int32_t>(
+            entry.is_long ? PositionSide::SHORT : PositionSide::LONG);
+        if (!entry.opening || !source_stop_entry(entry)
+            || entry.projection_position_side != held_side
+            || entry.projection_after_close || entry.close_first_entry) {
+            return;
+        }
+        const std::uint64_t entry_sequence = entry.command_sequence;
+        const std::int64_t entry_evaluation = entry.placement_script_open_ms;
+        const SourceId entry_id = entry.source_id;
+        auto& host = require_host();
+        const auto queue_rank = [](const native_order::RequestDefinition& def) {
+            return def.priority ? def.priority : def.handle.incarnation;
+        };
+        const auto rows = host.native_working_requests();
+        std::uint64_t entry_rank = 0;
+        for (const auto& row : rows) {
+            if (row.definition->handle == accepted) entry_rank = queue_rank(*row.definition);
+        }
+        if (entry_rank == 0) return;
+        std::vector<std::pair<std::uint64_t, native_order::RequestHandle>> later_legs;
+        for (const auto& row : rows) {
+            const auto& def = *row.definition;
+            const auto placed = placement_.find(def.handle.incarnation);
+            if (placed == placement_.end()) continue;
+            const PlacementSnapshot& leg = placed->second;
+            if ((leg.family != PineOrderFamily::ExitStop && leg.family != PineOrderFamily::ExitLimit)
+                || leg.void_issue || leg.pending_bound_exit || leg.from_entry.empty()
+                || leg.from_entry == entry_id
+                || leg.command_sequence <= entry_sequence
+                || leg.placement_script_open_ms != entry_evaluation
+                || leg.projection_position_side != held_side
+                || price_present(leg.exit_levels.profit_ticks)
+                || price_present(leg.exit_levels.loss_ticks)
+                || price_present(leg.exit_levels.trail_price)
+                || price_present(leg.exit_levels.trail_points)
+                || price_present(leg.exit_levels.trail_offset)
+                || queue_rank(def) >= entry_rank) {
+                continue;
+            }
+            later_legs.push_back({queue_rank(def), def.handle});
+        }
+        std::sort(later_legs.begin(), later_legs.end(),
+                  [](const auto& left, const auto& right) { return left.first < right.first; });
+        native_order::ReplaceOptions keep;
+        keep.keep_handle = true;
+        for (const auto& later : later_legs) {
+            const auto working = host.native_working_request(later.second);
+            if (!working) continue;
+            const native_order::Request request = working->definition->request;
+            if (host.replace(later.second, request, keep).status
+                    == native_order::ReplaceStatus::Replaced) {
+                requeue_live(later.second);
+            }
+        }
+    };
     for (auto& entry : queued) {
-        (void)submit_or_replace(std::move(entry.request), std::move(entry.snapshot), true,
-                                entry.replacement_key);
+        const auto accepted = submit_or_replace(std::move(entry.request), std::move(entry.snapshot),
+                                                true, entry.replacement_key);
+        if (accepted) requeue_legs_called_after(*accepted);
     }
 }
 
