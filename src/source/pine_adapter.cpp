@@ -14114,8 +14114,9 @@ bool source_stop_entry(const PlacementSnapshot& row) noexcept {
         && !price_present(row.exit_levels.limit) && finite_positive(row.exit_levels.stop);
 }
 
+// `bracketed` also accepts an entry whose own stop and limit exit rest beside it.
 bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionContext& context,
-                            double closing_units) {
+                            double closing_units, bool bracketed = false) {
     return context.coordinate.path_phase == NativePathPhase::Open && context.sub_index == 0
         && row.placement_script_open_ms < context.script_bar_open_ms
         && row.opening && source_market_entry(row) && row.reverse_to
@@ -14123,7 +14124,8 @@ bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionCo
                row.is_long ? PositionSide::SHORT : PositionSide::LONG)
         && row.projection_tv_carry_qty == closing_units
         && !row.projection_after_close && !row.close_first_entry && !row.replaced_opening
-        && !row.has_full_entry_bracket && row.oca_name.empty() && !row.birth.from_fill();
+        && (bracketed || !row.has_full_entry_bracket) && row.oca_name.empty()
+        && !row.birth.from_fill();
 }
 } // namespace
 
@@ -21234,6 +21236,15 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
             [&](const PendingRelativeExit& rel_exit) {
                 return rel_exit.from_entry == source.source_id;
             });
+    // #1155: under process_orders_on_close with pyramiding 0, an explicit
+    // fixed-quantity turn placed after a named close of an open lot reverses
+    // the lots that close leaves, a strategy.order lot included, as the
+    // default quantity does: TradingView closes those lots and opens the
+    // turn's own units.
+    const bool explicit_fixed_turn_after_close = config_.process_orders_on_close
+        && config_.pyramiding == 0 && source.close_first_entry
+        && std::isfinite(source.requested_qty)
+        && (source.qty_type < 0 || source.qty_type == static_cast<int>(QtyType::FIXED));
     const bool read_reversal_shape = non_stop_entry
         && !config_.close_entries_rule_any
         && !(bar_magnifier_ && config_.calc_on_order_fills)
@@ -21247,7 +21258,8 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
         && (source.close_first_entry || source.history_whole_lot_close
             || (source.command_sequence != 0
                 && source.command_sequence == whole_lot_qty_close_entry_seq_))
-        && !(source_close_precedes && open_lots_include_raw_order());
+        && !(source_close_precedes && !explicit_fixed_turn_after_close
+             && open_lots_include_raw_order());
     if ((source_close_precedes && !read_reversal_shape) || replacement_transaction)
         return native_order::OpeningShape::Transact;
     return closes_only
@@ -27982,9 +27994,18 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     }
     if (day_ledger_.intraday_loss_day != day_ledger_.current_day
         || day_ledger_.cons_loss_leg_key != cons_loss_leg) {
+        // #1449: a day's result is the change of the strategy's net profit, which is charged an
+        // entry's commission when the entry fills (PineStrategyHost::net_profit). intraday_realized
+        // holds the entry fees the open lots had paid when the day began plus the net P&L of the
+        // trades the day closed; the fees the open lots have paid now come off it. So an entry's
+        // fee falls on the day it fills, and the day its trade closes books the rest of the trade.
+        // With no fee paid this is the closed trades' sum, as before.
+        const auto* pine = pine_view_of(&require_host());
+        const double entry_fees_paid = pine ? pine->open_entry_fees_paid() : 0.0;
+        const double day_result = day_ledger_.intraday_realized - entry_fees_paid;
         if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()
-            && std::isfinite(day_ledger_.intraday_realized)) {
-            if (day_ledger_.intraday_realized < 0.0) {
+            && std::isfinite(day_result)) {
+            if (day_result < 0.0) {
                 if (day_ledger_.consecutive_loss_days
                     == std::numeric_limits<int>::max()) {
                     throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
@@ -28005,7 +28026,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
             day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
         }
         day_ledger_.cons_loss_leg_key = cons_loss_leg;
-        day_ledger_.intraday_realized = 0.0;
+        day_ledger_.intraday_realized = entry_fees_paid;
     }
     if (risk_.intraday_reentry_pending && context.opens_session_day && context.sub_index == 0
         && day_ledger_.current_day != risk_.intraday_block_day) {
@@ -28174,6 +28195,10 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         bool whole_market_close_waits = false;
         bool plain_reversal_waits = false;
         native_order::RequestHandle reversal_handle{};
+        // A market entry that turns a held short into a long at this open (below).
+        int opposite_entry_count = 0;
+        const PlacementSnapshot* turn_entry = nullptr;
+        native_order::RequestHandle turn_handle{};
         // Read only by protective_exit, which the point order gates.
         const bool opposite_entry_pending = point_order && any_live_row(live_handles_, placement_,
             [&](const PlacementSnapshot& row) {
@@ -28203,6 +28228,12 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                     && plain_reversal_at_open(pending, context, held_at_open)
                     && reversal_precedes_other_orders(handle, pending);
                 if (plain_reversal_waits) reversal_handle = handle;
+                ++opposite_entry_count;
+                if (point_order && !held_long_at_open
+                    && plain_reversal_at_open(pending, context, held_at_open, true)) {
+                    turn_entry = &pending;
+                    turn_handle = handle;
+                }
             }
             const bool market_close = pending.family == PineOrderFamily::Close
                 || pending.family == PineOrderFamily::CloseAll;
@@ -28267,6 +28298,67 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 || (owned >= held_at_open - 1e-10
                     && closing >= held_at_open - 1e-10)) {
                 whole_market_close_waits = true;
+            }
+        }
+        // When the opening print leaves a held short under margin, the one
+        // market entry that turns it long fills at this open before the open's
+        // own check, with its own bracket beside it: the short closes whole at
+        // that print (by the turn, by its own stop the print reaches, or by a
+        // close of the whole short placed after the turn) and the long is
+        // checked from its fill on (on_applied), so a call takes the long's
+        // excess, not a slice of the short. The earlier order stays when the
+        // short is not under margin there (the open's own check takes nothing)
+        // and while anything else could fill at this open: a limit of the short
+        // that the print reaches, an exit that trails, or any other order.
+        if (!plain_reversal_waits && opposite_entry_count == 1 && turn_entry != nullptr) {
+            bool clear = finite_positive(open_print);
+            if (clear) {
+                const auto held = source_margin_money(open_print, context.sub_bar_open_ms);
+                clear = held.valid && held.required > held.equity;
+            }
+            for (const auto& handle : live_handles_) {
+                if (!clear) break;
+                if (handle == turn_handle) continue;
+                const auto found = placement_.find(handle.incarnation);
+                if (found == placement_.end()) {
+                    clear = false;
+                    break;
+                }
+                const auto& peer = found->second;
+                const bool exit_leg = peer.family == PineOrderFamily::ExitStop
+                    || peer.family == PineOrderFamily::ExitLimit;
+                const bool trails = price_present(peer.exit_levels.trail_price)
+                    || price_present(peer.exit_levels.trail_points)
+                    || price_present(peer.exit_levels.trail_offset);
+                // The turn's own bracket holds nothing until the turn fills.
+                if (exit_leg && !trails && peer.from_entry == turn_entry->source_id) continue;
+                // A close of the whole short that the script placed after the turn, on the
+                // turn's bar, waits for the turn (as in reversal_precedes_other_orders).
+                if (peer.family == PineOrderFamily::Close
+                    && peer.paired_reversal_parent == turn_handle
+                    && peer.command_ordinal > turn_entry->command_ordinal
+                    && peer.projection_created_bar == turn_entry->projection_created_bar
+                    && !finite_positive(peer.exit_levels.limit)
+                    && !finite_positive(peer.exit_levels.stop)
+                    && !finite_positive(peer.exit_levels.trail_offset)
+                    && !finite_positive(peer.forced_execution_price)) {
+                    const double units = std::isfinite(peer.projection_remaining_qty)
+                        ? peer.projection_remaining_qty : peer.requested_qty;
+                    if (std::isfinite(units) ? units >= turn_entry->projection_tv_carry_qty
+                                             : (!std::isfinite(peer.qty_percent)
+                                                || peer.qty_percent >= 100.0))
+                        continue;
+                }
+                // A stop of the short that the print reaches takes the short at the turn's
+                // price; a limit of the short that the print reaches keeps the earlier order.
+                const bool limit_reached = peer.family == PineOrderFamily::ExitLimit
+                    && finite_positive(peer.exit_levels.limit)
+                    && open_print <= peer.exit_levels.limit;
+                clear = exit_leg && !trails && !limit_reached;
+            }
+            if (clear) {
+                plain_reversal_waits = true;
+                reversal_handle = turn_handle;
             }
         }
         // ab9714be pine_fills.cpp:2462-2523: an unconditional whole close
@@ -32515,9 +32607,17 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             const bool stop_turn = finite_positive(event.closed_units)
                 && source_stop_entry(*placement_snapshot);
             // A market entry that turns a short into this long at the bar's opening print is
-            // checked on its fill money whatever else rests beside it (#1357). A long opened
-            // from flat keeps the rules above.
-            const bool open_turn_shortfall = non_unit_long && finite_positive(event.closed_units)
+            // checked on its fill money whatever else rests beside it (#1357), also when the
+            // short's own stop took the short at that print just before it: the entry was
+            // placed while short and fills from flat. A long placed from flat keeps the rules
+            // above.
+            const bool turned_short = finite_positive(event.closed_units)
+                || (event.cycle_before == 0 && placement_snapshot->reverse_to
+                    && placement_snapshot->projection_position_side
+                        == static_cast<std::int32_t>(PositionSide::SHORT)
+                    && !placement_snapshot->projection_after_close
+                    && !placement_snapshot->close_first_entry);
+            const bool open_turn_shortfall = non_unit_long && turned_short
                 && std::holds_alternative<native_order::Market>(event.request().trigger)
                 && chart_open_fill && staged_.account_fx_effective_from_ms.empty()
                 && last_margin_call_script_bar_ != context.script_bar_open_ms && fill_shortfall();

@@ -641,35 +641,14 @@ void weekly_monthly_chart() {
                               {months[0] - kHourMs, months[1] - kHourMs, months[2] - kHourMs});
 }
 
-// Without a fixed length each input bar must still be exactly one chart
-// interval: a bar that does not open its session day, or two bars inside one
-// day, refuse the run before it executes. This row has no TradingView side:
-// it checks the engine's own refusal of such input and the coverage record
-// that names it.
+// Without a fixed length each input bar is one chart bar as served (#1451): a
+// bar that does not open its session day, or two bars inside one day, run as
+// they are, each opening at its own stamp. This row has no TradingView side.
 void daily_chart_misaligned() {
-    struct Feed {
-        const char* session;
-        const char* zone;
-        std::vector<std::int64_t> opens;
-    };
-    const Feed feeds[]{
-        {"1700-1600", "America/Chicago",
-         {kCmeOpen + kHourMs, kCmeOpen + kDayMs + kHourMs, kCmeOpen + 2 * kDayMs + kHourMs}},
-        {"24x7", "UTC", {kUtcOpen, kUtcOpen + 12 * kHourMs, kUtcOpen + kDayMs}}};
-    for (const auto& feed : feeds) {
-        const auto bars = chart_at(feed.opens);
-        Client client(history_config());
-        client.set_syminfo_session(feed.session);
-        client.set_syminfo_timezone(feed.zone);
-        client.walk(bars, "1D", "1D", false);
-        CHECK(run_failure_value_of(client).code == RunFailureCode::run_options_rejected);
-        CHECK(client.reads.empty() && client.snapshots == 0);
-        CHECK(client.last_error().find("misaligned chart input") != std::string::npos);
-        // The coverage record of the refusal: an engine record with no
-        // TradingView side.
-        const auto& coverage = client.history_tick_coverage();
-        CHECK(!coverage.empty() && coverage.front().reason == "misaligned chart input");
-    }
+    calendar_chart_executions("1700-1600", "America/Chicago", "1D",
+        {kCmeOpen + kHourMs, kCmeOpen + kDayMs + kHourMs, kCmeOpen + 2 * kDayMs + kHourMs});
+    calendar_chart_executions("24x7", "UTC", "1D",
+                              {kUtcOpen, kUtcOpen + 12 * kHourMs, kUtcOpen + kDayMs});
 }
 
 // HELD (#1430): a daily chart bar outside the declared session has no dated TradingView measurement yet,

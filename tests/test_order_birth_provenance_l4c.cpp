@@ -139,11 +139,83 @@ void public_projection_contract() {
     for (const auto& row : route.rows) if (row.id == "X" && row.from_entry == "E") found_exit = true;
     CHECK(found_exit);
 }
+
+// Ported from the retired test_order_birth_provenance.cpp (the first callback of
+// DirectCascade and ProducerOrigins): orders placed in the evaluation after the
+// first fill carry that fill's birth at the bar's opening point, and an order
+// placed in the bar's chart evaluation carries no fill.
+class FillBirthRoute final : public pineforge::source::PineStrategyHost {
+public:
+    FillBirthRoute() {
+        initial_capital_ = 100000;
+        calc_on_order_fills_ = true;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1;
+        pyramiding_ = 10;
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) { strategy_entry("seed", true, nan, nan, 1); return; }
+        if (bar_index_ != 1) return;
+        strategy_entry("witness-" + std::to_string(calls.size()), true, 1, nan, 1);
+        if (calls.empty()) {
+            strategy_order("raw", true, 1, 1);
+            strategy_exit("exit", "seed", nan, 1);
+        }
+        calls.push_back(l4c_pending_orders());
+    }
+    std::vector<std::vector<pineforge::source::L4cPendingOrder>> calls;
+};
+
+const pineforge::source::L4cPendingOrder* row_named(
+        const std::vector<pineforge::source::L4cPendingOrder>& rows, const std::string& id) {
+    for (const auto& row : rows) if (row.id == id) return &row;
+    return nullptr;
+}
+
+void fill_and_chart_births() {
+    const Bar bars[] = {{100, 101, 99, 100, 1, 0}, {100, 110, 95, 108, 1, 60000}};
+    FillBirthRoute route;
+    route.run(bars, 2);
+    CHECK(route.last_error().empty());
+    CHECK(route.calls.size() >= 2);
+    if (route.calls.size() < 2) return;
+    for (const char* id : {"witness-0", "raw", "exit"}) {
+        const auto* row = row_named(route.calls.front(), id);
+        CHECK(row != nullptr);
+        if (!row) continue;
+        const auto& birth = row->birth;
+        CHECK(birth.from_fill() && birth.first_fill() > 0);
+        CHECK(birth.first_fill() == birth.last_fill());
+        CHECK(birth.cursor().domain() == BirthCursorDomain::HistoricalPath);
+        CHECK(birth.cursor().first_point() && birth.cursor().count() == 4);
+        CHECK(birth.bar() == 1 && birth.timestamp() == 60000 && birth.cursor_price() == 100);
+    }
+    const std::string last = "witness-" + std::to_string(route.calls.size() - 1);
+    const auto* chart = row_named(route.calls.back(), last);
+    CHECK(chart != nullptr);
+    CHECK(chart && chart->birth.cause() == OrderBirthCause::ChartEvaluation);
+    CHECK(chart && chart->birth.first_fill() == 0);
+}
+
+// Ported from the retired test_order_birth_provenance.cpp (the reach half of
+// LaterOpenPolicy): an exit born in a later evaluation at the bar's opening
+// point keeps the standard reach when it is a trailing exit, and a priced exit
+// born there reaches the bar's extremes.
+void later_open_reach_policy() {
+    const auto open = BirthCursor::point(BirthCursorDomain::HistoricalPath, 0, 4);
+    const auto later_open = OrderBirth::fill_evaluation(1, 60000, open, 100, 2, 2, 2);
+    CHECK(!compat::pine::historical_cascade_reach(
+        compat::pine::select_historical_birth_reach(later_open, true)));
+    CHECK(compat::pine::historical_cascade_reach(
+        compat::pine::select_historical_birth_reach(later_open, false)));
+}
 } // namespace
 
 int main() {
     value_contract();
     public_projection_contract();
+    fill_and_chart_births();
+    later_open_reach_policy();
     std::printf("order birth provenance: %d failure(s)\n", failed);
     return failed ? 1 : 0;
 }

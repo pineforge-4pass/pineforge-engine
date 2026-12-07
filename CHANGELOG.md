@@ -7,6 +7,31 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
+  profit, which is charged an entry's commission when the entry fills, as TradingView does. The
+  day an entry fills with a commission loses that commission, and the day its trade closes books
+  the rest of the trade. On daily bars one losing round trip (entry at one open, close at the
+  next) is two losing days, so `max_cons_loss_days(2)` stops the strategy after it. Previously
+  the entry day counted as flat and such a strategy kept entering. Runs without commission are
+  unchanged. (#1449)
+- A chart whose history starts before 1970 keeps TradingView's first computed bar.
+  `scripts/run_strategy.py` read a recorded first bar before 1970 (a negative UTC millisecond
+  value) as absent; it now reads it as a time, as it reads one after 1970. The run declares that
+  bar as its `series_origin_ms`, and a run whose feed starts on it opens its trading window
+  there, so an order placed before TradingView's first entry is live as it was on TradingView.
+  A first bar recorded as 0, the epoch, is read as a time too. (#1450)
+- On a session with two legs that each start their own intraday grid (a night leg across midnight,
+  then a day leg), a `request.security` timeframe of `"1440"` now closes one requested bar per leg,
+  as TradingView does: the night leg and the day leg each close their own bar. Before, one
+  requested bar covered the whole session day, so a series counted in requested bars filled half
+  as fast. `timeframe.change("1440")` now also changes at the day leg's first bar. Sessions whose
+  legs do not start their own grid (one leg, or a midday break), timeframes shorter than a day,
+  timeframes in minutes longer than a day and `"D"` requests are unchanged. (#1383)
+- With `process_orders_on_close` and pyramiding 0, an opposite `strategy.entry` with an explicit
+  fixed `qty`, called after a same-bar `strategy.close` of one lot while a lot opened by
+  `strategy.order` is still open, now reverses as it does with the default quantity: it closes the
+  lots that close leaves and opens its own quantity on the other side, as TradingView does. Before,
+  it transacted only its own quantity and could leave the position flat. (#1155)
 - Resting limit entries crossed between bar samples fill at their tick: buys round down and sells up.
 - With `calc_on_every_history_tick` and no bar magnifier, a daily, weekly or monthly chart walked
   on its own bars now runs a bar outside the declared session at its open, high, low and close.

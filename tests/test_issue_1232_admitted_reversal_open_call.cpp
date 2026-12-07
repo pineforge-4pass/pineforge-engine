@@ -128,20 +128,13 @@ void admitted_reversal(double point_value) {
     OpeningBook book(capital, point_value, kTick, 100.0);
     book.feed(kSignal, kSignal, kAdmittedOpen, kTick);
     CHECK(book.signal_position == -qty);
-    if (point_value != 1.0) {
-        // R1: the measured cases' reference trade lists (two cases, one per market, point value not 1):
-        // the reversal closes the whole short at the open, then one unit of the new long is closed
-        // by a margin call at that fill, on that bar.
-        CHECK(book.trade_count() == 2);
-        book.expect_trade(0, false, qty, 1, kSignal, kAdmittedOpen, "Long");
-        book.expect_trade(1, true, kContractStep, 3, kAdmittedOpen, kAdmittedOpen, "__margin_call__");
-    } else {
-        // R1m: no measurement covers a point value of 1. The short takes its call first.
-        CHECK(book.trade_count() == 3);
-        book.expect_trade(0, false, kContractStep, 1, kSignal, kAdmittedOpen, "__margin_call__");
-        book.expect_trade(1, false, qty - kContractStep, 1, kSignal, kAdmittedOpen, "Long");
-        book.expect_trade(2, true, kContractStep, 3, kAdmittedOpen, kAdmittedOpen, "__margin_call__");
-    }
+    // R1: the measured cases' reference trade lists (two cases, one per market, point value not 1;
+    // #1233, capture date not recorded): the reversal closes the whole short at the open, then one
+    // unit of the new long is closed by a margin call at that fill, on that bar.
+    // R1m: not measured on TradingView: point value 1; follows the measured R1 rule.
+    CHECK(book.trade_count() == 2);
+    book.expect_trade(0, false, qty, 1, kSignal, kAdmittedOpen, "Long");
+    book.expect_trade(1, true, kContractStep, 3, kAdmittedOpen, kAdmittedOpen, "__margin_call__");
     CHECK(book.position() == qty - kContractStep);
 }
 

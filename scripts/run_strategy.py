@@ -4523,7 +4523,7 @@ def _tv_first_bar(strategy_dir: Path, meta: dict) -> tuple[int, str] | None:
         return None
     returned, key = _metrics_range_provenance(metrics, "returned")
     first = returned.get("from") if isinstance(returned, dict) else None
-    if isinstance(first, bool) or not isinstance(first, int) or first <= 0:
+    if isinstance(first, bool) or not isinstance(first, int):
         return None
     return int(first), f"metrics.json {key}.from"
 

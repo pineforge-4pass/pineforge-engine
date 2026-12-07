@@ -215,17 +215,10 @@ void check_gap(const GapRow& row) {
     for (int i = 0; i < book.trade_count(); ++i) {
         const Trade trade = book.get_trade(i);
         if (trade.exit_id == "Guard") ++guard_fills;
-        if (trade.entry_id == "Held" && trade.exit_comment == "Margin call") {
-            ++calls_on_held;
-            if (row.bracket_first) {
-                expect(row.name, "old-side call at the open", trade.exit_time == at(2), true);
-                expect(row.name, "old-side call price", trade.exit_price, row.open);
-                expect(row.name, "old-side call size", trade.qty, 1.0);
-            }
-        }
+        if (trade.entry_id == "Held" && trade.exit_comment == "Margin call") ++calls_on_held;
         if (row.bracket_first) {
             if (trade.entry_id == "Held" && trade.exit_id == "Guard") {
-                expect(row.name, "earlier bracket size", trade.qty, row.held - 1.0);
+                expect(row.name, "earlier bracket size", trade.qty, row.held);
                 expect(row.name, "earlier bracket at the open", trade.exit_time == at(2), true);
                 expect(row.name, "earlier bracket price", trade.exit_price, row.open);
             }
@@ -245,7 +238,7 @@ void check_gap(const GapRow& row) {
             turn_units += trade.qty;
         }
     }
-    expect(row.name, "calls on the outgoing position", calls_on_held, row.bracket_first ? 1 : 0);
+    expect(row.name, "calls on the outgoing position", calls_on_held, 0);
     expect(row.name, "bracket fills", guard_fills, row.bracket_first ? 1 : 0);
     if (!row.bracket_first) {
         expect(row.name, "reversal closes the outgoing position once", turn_closes, 1);
@@ -354,8 +347,12 @@ int main() {
         // throughout this gap; no old-side call is due even on the base.
         {"V4a half equity", false, 50, 100, 0, kNaN, kNaN, 102, 5, 5},
         {"V4b half margin", false, 100, 50, 0, kNaN, kNaN, 138, 10, 10},
-        // Unchanged base behavior, not measured on TradingView: with the bracket
-        // issued first, the short takes its call and its earlier stop closes the rest.
+        // A stop of the short re-placed on the turn's bar before the turn, and
+        // reached by the opening print, takes the whole short at the turn's
+        // price; no call is due. Engine-pinned (not TV-measured): no
+        // TradingView list has this shape, an explicit funded turn beside a
+        // re-placed stop of the short that the opening print reaches. The
+        // row pins today's engine.
         {"N earlier bracket", false, 100, 100, 0, kNaN, 3, 102, 10, 3, true},
     };
     for (const auto& row : gaps) check_gap(row);

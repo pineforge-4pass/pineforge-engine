@@ -381,6 +381,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::PoeDefaultExplicitFixedEntry:
     case Shape::PoocAndCoof:
     case Shape::NextOpenCancelGoneExit:
+    case Shape::SecondLotByOrder:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -422,7 +423,6 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
         };
     case Shape::CloseEntriesRuleAny:
     case Shape::MagnifierCoofCloseAndReverse:
-    case Shape::SecondLotByOrder:
     case Shape::PoocAndCoofRecalc:
     case Shape::NextOpenCancelBeforeClose:
     case Shape::NextOpenCancelUnplacedId:
@@ -655,11 +655,12 @@ int main() {
          Schedule::NextOpenSameBarPairCoof, Shape::SingleLotExplicitQtyWithAdd, true, -1.0},
         {"nr-mag-coof", "magnifier-coof-not-read-keeps-main",
          Schedule::NextOpenSameBarPairCoof, Shape::MagnifierCoofCloseAndReverse, true, 0.0},
-        // scope pin: not read by TradingView; kept as today
-        {"nr-order-lot", "second-lot-by-order-not-read-keeps-main",
-         Schedule::PoocStaggered, Shape::SecondLotByOrder, true, 0.0},
-        {"nr-order-lot-m", "second-lot-by-order-short-to-long-not-read-keeps-main",
-         Schedule::PoocStaggered, Shape::SecondLotByOrder, false, 0.0},
+        // TradingView reading (#1155): the explicit-qty turn closes the order lot and
+        // opens its own unit, as the default quantity does
+        {"nr-order-lot", "second-lot-by-order-follows-tradingview",
+         Schedule::PoocStaggered, Shape::SecondLotByOrder, true, -1.0},
+        {"nr-order-lot-m", "second-lot-by-order-short-to-long-follows-tradingview",
+         Schedule::PoocStaggered, Shape::SecondLotByOrder, false, 1.0},
         // Main reverses here (-1/+1, 3 trades): the close executes at once under
         // process_orders_on_close, so no close precedes the turn (measured on main too).
         {"nr-pooc-coof", "pooc-and-coof-not-read-keeps-main",
