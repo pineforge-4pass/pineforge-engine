@@ -1277,6 +1277,53 @@ class ServedRangeRequestFeedTests(unittest.TestCase):
                 self.assertEqual([served.report[key] for key in identities],
                                  [whole.report[key] for key in identities])
 
+    def test_finer_feed_starting_after_the_served_range_has_no_rows(self) -> None:
+        to = TV_LAST_BAR
+        aux = [to - MINUTE, to + MINUTE, to + FIFTEEN_MIN]
+        finer = [to + DAY, to + DAY + FIVE_SECONDS]
+        feeds = {"aux.csv": aux, "finer.csv": finer}
+        inputs = {**self.AUX, **self.FINER}
+        for reader in READERS:
+            with self.subTest(reader=reader):
+                with mock.patch("builtins.print", wraps=print) as printed:
+                    library = self._run(feeds, {**inputs, **self.SERVED}, reader)
+                self.assertEqual(library.requests, {"aux": aux[:2], "finer": []})
+                printed.assert_any_call(
+                    "  served-range: second auxiliary request feed has no rows "
+                    "before the served range's end")
+                whole = self._run(feeds, inputs, reader)
+                for key in ("aux_security_finer_source_file_sha256",
+                            "aux_security_finer_source_feed_sha256"):
+                    self.assertEqual(library.report[key], whole.report[key])
+
+    def test_request_feed_with_only_a_header_still_raises(self) -> None:
+        for feeds, inputs, message in (
+            ({"aux.csv": []}, self.AUX,
+             "auxiliary request.security OHLCV export contains no bars"),
+            ({"aux.csv": [SERVED_FROM + MINUTE], "finer.csv": []}, {**self.AUX, **self.FINER},
+             "second auxiliary request.security OHLCV export contains no bars"),
+            ({"daily.csv": []}, self.NATIVE,
+             "native request.security OHLCV export for D contains no bars"),
+        ):
+            for reader in READERS:
+                for served in ({}, self.SERVED):
+                    with self.subTest(message=message, reader=reader, served=bool(served)):
+                        with self.assertRaises(ValueError) as error:
+                            self._run(feeds, {**inputs, **served}, reader)
+                        self.assertEqual(str(error.exception), message)
+
+    def test_without_a_served_range_late_feeds_reach_the_engine_whole(self) -> None:
+        later = TV_LAST_BAR + DAY
+        aux = [later, later + MINUTE]
+        finer = [later, later + FIVE_SECONDS]
+        daily = [later, later + DAY]
+        feeds = {"aux.csv": aux, "finer.csv": finer, "daily.csv": daily}
+        inputs = {**self.AUX, **self.FINER, **self.NATIVE}
+        for reader in READERS:
+            with self.subTest(reader=reader):
+                library = self._run(feeds, inputs, reader)
+                self.assertEqual(library.requests, {"aux": aux, "finer": finer, "native D": daily})
+
 
 class ServedRangeGateTests(unittest.TestCase):
     FRIDAY_OPEN = _utc_ms(2025, 2, 7, 14, 30)
