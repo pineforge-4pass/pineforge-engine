@@ -109,8 +109,12 @@ PY="${PYTHON:-python3}"
 # because the verifier now counts a quantity mismatch on a matched trade as
 # an unmatched trade, so three strategies grade strong; all 312 pinned
 # strategy trade outputs still match the baseline hashes (moved=0).
+# expectation corrected: excellent=307, strong=5 -> excellent=308, strong=4,
+# because na-deep-history-int-na-01 declares its range start (#1344): only
+# its trade output moved (re-recorded in corpus_parity_baseline.txt), and it
+# now grades excellent.
 # scripts/verify_corpus.py prints this line verbatim.
-EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=307, strong=5, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
+EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=308, strong=4, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
 
 log()  { printf '\033[1;34m[corpus-parity]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[corpus-parity]\033[0m %s\n' "$*" >&2; }
