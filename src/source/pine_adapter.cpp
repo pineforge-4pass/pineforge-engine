@@ -22424,8 +22424,25 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
                 && std::abs(config_.default_qty_value - 100.0) < 1e-12
                 && std::abs(margin_pct - 100.0) < 1e-12
                 && finite_positive(source.sizing.equity);
+            // A market turn against the side held at placement, or a short market entry
+            // placed and filled from flat, gets only the float guard at a later bar's fill.
+            // Refuse the order if its own units cost more than its sizing equity allows.
+            // A turn that fits still fills; the margin check then calls any excess due to
+            // the held side's loss (#1465).
+            // flat long openings keep the previous allowance until measured (#1467).
+            const auto held_side = static_cast<std::int32_t>(
+                physical.signed_units > 0.0 ? PositionSide::LONG : PositionSide::SHORT);
+            const bool own_cost_opening = source.family == PineOrderFamily::Entry
+                && std::holds_alternative<native_order::Market>(view.definition->request.trigger)
+                && !source.projection_after_close && finite_positive(source.sizing.equity)
+                && projection_bar_index(view.cursor.point) > source.projection_created_bar
+                && (reversal ? source.projection_position_side == held_side
+                             : (physical.signed_units == 0.0
+                                && !source.is_long
+                                && source.projection_position_side
+                                    == static_cast<std::int32_t>(PositionSide::FLAT)));
             const double fill_equity = (variable_batch || all_in_reversal
-                || all_in_true_flat_opening || same_open_reversal)
+                || all_in_true_flat_opening || same_open_reversal || own_cost_opening)
                 ? source.sizing.equity : view.account.marked_equity;
             const double float_guard = std::max(
                 1e-9, std::abs(source.sizing.equity) * 1e-12);
@@ -22500,7 +22517,8 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
                 return NativePrecommitVerdict::AdmitWithHostMargin;
             }
             // A flat opening keeps one lot of slack for the floor its
-            // quantity was sized on; an add to a held position of its side
+            // quantity was sized on, unless it is a market entry judged on
+            // its own cost above; an add to a held position of its side
             // keeps none, as it has none when it is placed
             // (add_margin_exceeds_equity; lab tv tape
             // tests/fixtures/margin_residual w5b-pa-f-pooc-p50, a
@@ -22531,7 +22549,7 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
                     * view.resolved_price * staged_.syminfo.pointvalue * active_fx * fraction;
             }
             double admission_guard = float_guard;
-            if (!reversal && !same_side_add && staged_.quantity_grid) {
+            if (!reversal && !same_side_add && !own_cost_opening && staged_.quantity_grid) {
                 admission_guard = std::max(admission_guard,
                     *staged_.quantity_grid * view.resolved_price
                         * staged_.syminfo.pointvalue * active_fx * fraction);

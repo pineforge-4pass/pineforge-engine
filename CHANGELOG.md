@@ -7,6 +7,16 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A short market `strategy.entry` placed while flat, sized at a default percent of equity under
+  100, no longer fills at the next bar's opening print when its units cost more there than the
+  equity they were sized from, however small the excess, as on TradingView: the order is refused
+  there and is gone. Before, an excess under one lot was filled and margin-called at the fill. A
+  long market entry placed while flat keeps the previous allowance until it is measured. (#1465)
+- A market `strategy.entry` placed against a held position (a turn), sized at a default percent of
+  equity under 100, now fills at the next bar's opening print when its own units cost no more
+  there than the equity they were sized from, even when the held side's loss leaves the equity
+  marked at that print short of them. The margin check at the fill then calls the excess, as on
+  TradingView. Before, the turn was refused there and the position was held. (#1465)
 - After a run ends, the position a script reads is the real book, not a view kept from the last
   bar. A close that fills at its call under `process_orders_on_close` still keeps the script's
   view of the position from before the close for the rest of that bar while the run is going.
