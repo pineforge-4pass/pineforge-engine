@@ -3018,7 +3018,6 @@ class Strategy:
             aux_security_finer_input_tf: str | None = None,
             aux_security_finer_source_file_sha256: str | None = None,
             native_security_feeds: dict | None = None,
-            request_feed_before_ms: int | None = None,
             report_terminal_quote: tuple | None = None,
             report_terminal_quote_source_sha256: str | None = None,
             ohlcv_start_ms: int | None = None,
@@ -3057,14 +3056,6 @@ class Strategy:
         identity of the full parsed source tape before either bound is applied.
         Preloaded-bar callers retain their established return shape and do not
         receive an inferred identity for an already-sliced buffer.
-
-        ``request_feed_before_ms`` (when given) ends every request.security
-        feed this run installs -- the auxiliary feed, the finer auxiliary feed
-        and each native feed -- before that timestamp: only the rows stamped
-        earlier reach the engine (_load_aux_bars_snapshot), with no start
-        bound. main() passes the end of the chart range TradingView served
-        (_tv_served_range_ms). The chart feed is not affected, and each feed's
-        recorded identities stay those of the whole file.
 
         ``ohlcv_tail_bar`` (when given) is one ``(timestamp, open, high,
         low, close, volume)`` input bar appended after the loaded bars when it
@@ -3124,8 +3115,7 @@ class Strategy:
                     "strategy library lacks auxiliary request.security feed support; rebuild it")
             (aux_bars, aux_n, aux_source_feed_sha256,
              aux_source_file_sha256) = _load_aux_bars_snapshot(
-                 Path(aux_security_ohlcv_csv),
-                 before_ms=request_feed_before_ms)
+                 Path(aux_security_ohlcv_csv))
             if (aux_security_source_file_sha256 is not None
                     and aux_security_source_file_sha256
                     != aux_source_file_sha256):
@@ -3158,8 +3148,7 @@ class Strategy:
                     "feed support; rebuild it")
             (finer_bars, finer_n, finer_source_feed_sha256,
              finer_source_file_sha256) = _load_aux_bars_snapshot(
-                 Path(aux_security_finer_ohlcv_csv),
-                 before_ms=request_feed_before_ms)
+                 Path(aux_security_finer_ohlcv_csv))
             if (aux_security_finer_source_file_sha256 is not None
                     and aux_security_finer_source_file_sha256
                     != finer_source_file_sha256):
@@ -3179,8 +3168,7 @@ class Strategy:
             for tf, entry in sorted(native_security_feeds.items()):
                 feed_path = Path(entry["path"])
                 (feed_bars, feed_n, feed_values_sha256,
-                 feed_file_sha256) = _load_aux_bars_snapshot(
-                     feed_path, before_ms=request_feed_before_ms)
+                 feed_file_sha256) = _load_aux_bars_snapshot(feed_path)
                 expected_sha = entry.get("source_file_sha256")
                 if expected_sha is not None and expected_sha != feed_file_sha256:
                     raise RuntimeError(
@@ -3686,17 +3674,12 @@ def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
 
 
 def _load_aux_bars_snapshot(
-        csv_path: Path, *,
-        before_ms: int | None = None) -> tuple[ctypes.Array, int, str, str]:
+        csv_path: Path) -> tuple[ctypes.Array, int, str, str]:
     """Load auxiliary bars and both identities from one immutable byte read.
 
     The raw SHA and parsed ``BarC`` values must attest the same bytes. Reading
     the path once eliminates the hash-then-reopen window where a replacement
     file could be executed under the previous file's hash.
-
-    ``before_ms`` (Strategy.run's ``request_feed_before_ms``), when given,
-    keeps only the rows whose timestamp is before it; no start bound is
-    applied. Both identities still cover every row of the file.
     """
     with csv_path.open("rb") as handle:
         snapshot = handle.read()
@@ -3709,20 +3692,14 @@ def _load_aux_bars_snapshot(
         import numpy as _np
     except ImportError:
         _np = None
-    before = None if before_ms is None else int(before_ms)
     canonical = _new_source_feed_hasher()
     parsed_rows: list[tuple[float, float, float, float, float, int]] = []
     with io.TextIOWrapper(io.BytesIO(snapshot), newline="", encoding="utf-8-sig") as f:
         if _np is not None:
             rows = _numpy_ohlcv(_np, f)
             if rows is not None:
-                canonical.update(memoryview(rows))
-                if before is not None:
-                    # ts < before as the inclusive ts <= before - 1, through
-                    # the mask that keeps an out-of-int64 bound exact.
-                    rows = rows[_ohlcv_timestamp_mask(
-                        _np, rows["timestamp"], None, before - 1)]
                 count = len(rows)
+                canonical.update(memoryview(rows))
                 bars = ((BarC * count).from_buffer_copy(rows.tobytes())
                         if count else (BarC * 0)())
                 return bars, count, canonical.hexdigest(), source_file_sha256
@@ -3733,8 +3710,6 @@ def _load_aux_bars_snapshot(
                 float(row["close"]), float(row["volume"]), ts,
             )
             _update_source_feed_hash(canonical, parsed)
-            if before is not None and ts >= before:
-                continue
             parsed_rows.append(parsed)
     count = len(parsed_rows)
     bars = (BarC * count)()
@@ -4435,10 +4410,6 @@ def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
     the signal bar does not read it.
     Its ``to`` bounds the feed when neither an explicit bound nor a metrics
     end applies.
-    Every request.security feed the run hands the engine ends before ``to``
-    (Strategy.run's ``request_feed_before_ms``), where TradingView's request
-    data ends; rows before ``from`` stay, and the chart feed keeps its own
-    bound (_apply_range_end_regime).
     A malformed record raises ValueError, and main() refuses the run."""
     if "tv_served_range_ms" not in meta:
         return None
@@ -5474,8 +5445,7 @@ def _main_run(args, resources) -> int:
     feed_ts: list[int] = []
     # The chart range TradingView served, when inputs.json records it: with a
     # tape in use, the trades written are those entered before its requested
-    # end edge (_tv_served_range_ms) instead of those inside report_window,
-    # and every request feed the engine is handed ends before its `to`.
+    # end edge (_tv_served_range_ms) instead of those inside report_window.
     served_range: tuple[int, int] | None = None
     if args.no_trim_output:
         pass
@@ -5502,13 +5472,7 @@ def _main_run(args, resources) -> int:
     # ignores aux bars labelled past the last chart bar
     # (engine_aux_security.cpp tail prefilter; test_aux_security_feed pins
     # the 15m/1m shape), so the chart's last bar keeps its full slice and
-    # no chart bar is lost. A tape whose inputs.json records the chart range
-    # TradingView served (_tv_served_range_ms) is the exception: every
-    # request feed the engine is handed -- auxiliary, finer auxiliary, native
-    # -- then ends before that range's `to` (Strategy.run's
-    # request_feed_before_ms), where TradingView's request data ends, so no
-    # request series advances on the chart bar that opens at `to`. Rows
-    # before the range's start stay; the chart feed keeps the bound above.
+    # no chart bar is lost.
     if tv_window_used:
         try:
             served_range = _tv_served_range_ms(params)
@@ -5681,10 +5645,6 @@ def _main_run(args, resources) -> int:
             run_ohlcv, run_kwargs = plan.ohlcv_path, plan.run_kwargs
             magnified_feed = plan.status == "declared"
             print(f"  magnifier: {plan.status}: {plan.detail}")
-        # Only a run that records the served range ends its request feeds,
-        # so only that run passes the keyword.
-        request_bound = ({} if served_range is None
-                         else {"request_feed_before_ms": served_range[1]})
 
         def run_engine(start_ms):
             result = strat.run(run_ohlcv, params=params,
@@ -5695,7 +5655,6 @@ def _main_run(args, resources) -> int:
                                path_order=args.path_order,
                                broker_state_hash_recording=args.broker_state_hash,
                                dump_book=args.dump_book is not None,
-                               **request_bound,
                                **run_kwargs)
             if isinstance(result, _SinkReport):
                 resources.callback(result.close)
@@ -5725,9 +5684,6 @@ def _main_run(args, resources) -> int:
         run_kwargs["syminfo_metadata"] = origin_plan.metadata
         origin_declared = origin_plan.declared
         print(f"  series-origin: {origin_plan.detail}")
-        if served_range is not None and has_request_feed:
-            print(f"  served-range: request feed rows stamped from "
-                  f"{_fmt_utc_ms(served_range[1])} on are not handed to the engine")
     if args.runner == "docker" and origin_declared:
         print("note: --runner docker does not apply the declared series origin (the image "
               "takes it only with the request.security warm-up); use --runner ctypes",
