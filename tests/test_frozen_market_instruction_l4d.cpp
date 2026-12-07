@@ -40,6 +40,7 @@ public:
         set_margin_call_enabled(false);
     }
     std::vector<FixtureIntentRow> recreated, cancelled, closed, lone, priced;
+    std::vector<pf_pending_order_v1_t> recreated_rows;
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_entry("A", true, missing, missing, 2.0);
@@ -47,6 +48,7 @@ public:
         strategy_cancel("B");
         strategy_entry("B", false, missing, missing, 4.0);
         recreated = source_pending_view();
+        recreated_rows = pending_rows(this);
         strategy_cancel("A");
         strategy_cancel("B");
         cancelled = source_pending_view();
@@ -135,6 +137,8 @@ int main() {
     CHECK(fresh != nullptr);
     CHECK(fresh && fresh->frozen_market_own_units == 4.0);
     CHECK(fresh && fresh->frozen_market_transaction_units == 6.0);
+    const auto* fresh_row = find(cancel.recreated_rows, "B");
+    CHECK(fresh_row && fresh_row->recreated_after_named_cancelled_entry_incarnation == 0);
     CHECK(cancel.cancelled.empty());
     CHECK(cancel.closed.empty());
     const IntentRow* lone = row_named(cancel.lone, "B");
