@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Under `process_orders_on_close`, a bar that closes an entry with `strategy.close`, cancels that entry's exit with `strategy.cancel` and then places an opposite market `strategy.entry` with an explicit quantity now opens the entry's own quantity plus the position held before the close at every pyramiding setting, as TradingView does; a second lot on the closed side, from `strategy.order` or `strategy.entry`, closes at the new entry's fill. Before, this held only at pyramiding 0. (#1156)
 - With the bar magnifier on the chart's own bars (a synthesized intrabar path), a `strategy.order`
   limit and the limit of a `strategy.exit` priced strictly inside the bar now fill at their own
   price when a later sample of the bar crosses them, as entries already do. Previously they filled

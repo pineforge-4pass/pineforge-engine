@@ -11614,15 +11614,15 @@ void PineExecutionAdapter::submit_entry_with_policy(
     if (config_.process_orders_on_close && !close_batch_callsites_.empty()
         && !priced && !coof_recalc_active_) {
         // A strategy.cancel() of an exit belonging to a closed entry between
-        // strategy.close() and this opposite explicit-qty market entry under
-        // pyramiding=0 enables the #1010/#1131 deferred-flip carry (both for a
-        // full close and for a partial close with a residual lot, but not for
-        // bracket-free reversals, unrelated cancels, or cancel_all).
+        // strategy.close() and this opposite explicit-qty market entry
+        // enables the #1010/#1131 deferred-flip carry at any pyramiding
+        // (#1156), both for a full close and for a partial close with a
+        // residual lot from strategy.order or strategy.entry, but not for
+        // bracket-free reversals, unrelated cancels, or cancel_all.
         const bool old_exit_cancelled = std::any_of(
             close_batch_callsites_.begin(), close_batch_callsites_.end(),
             [](const auto& row) { return row.second.active && row.second.old_exit_cancelled; });
-        if (reverses && config_.pyramiding == 0 && finite_positive(snapshot.requested_qty)
-            && old_exit_cancelled) {
+        if (reverses && finite_positive(snapshot.requested_qty) && old_exit_cancelled) {
             snapshot.projection_after_close = true;
             snapshot.pooc_old_exit_cancel_flip = true;
         }
@@ -20983,12 +20983,13 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
     // every quantity kind: default percent, fixed and cash, and an explicit
     // qty (R1, tests/fixtures/same_bar_reissue). The sell default-percent
     // scope before it is kept for a priced reissue.
-    // Under process_orders_on_close with pyramiding=0, an explicit-qty opposite
-    // market entry placed after a named close and a cancel naming an exit of
-    // that closed entry transacts its own units plus the pre-close opposite
-    // book when the close flattens or partially reduces first (#1010, #1131).
+    // Under process_orders_on_close, at any pyramiding, an explicit-qty
+    // opposite market entry placed after a named close and a cancel naming an
+    // exit of that closed entry transacts its own units plus the pre-close
+    // opposite book when the close flattens or partially reduces first
+    // (#1010, #1131, #1156).
     const bool pooc_named_close_flip = config_.process_orders_on_close
-        && !config_.calc_on_order_fills && config_.pyramiding == 0
+        && !config_.calc_on_order_fills
         && source.family == PineOrderFamily::Entry && source.reverse_to
         && source.pooc_old_exit_cancel_flip && !source.affordability_close_only
         && finite_positive(source.requested_qty)
