@@ -46,20 +46,13 @@
 // progress closes above the completed bar until its last minute. Chart bar n
 // is exactly its fifteen minutes: open 10 * n + 14, high 10 * n + 14, low
 // 10 * n, close 10 * n, volume 15. The request feed starts with the first
-// chart bar and holds nothing earlier, so the requested ta.ema is seeded with
-// its first requested value.
+// chart bar, so the requested ta.ema warms up from its first three closes.
 //
 // Expected on chart bar n = 1 .. 8, in both runs:
 //   counter          n:   1, 2, 3, 4, 5, 6, 7, 8
 //   ta.ema(close, 3) alpha = 2 / (3 + 1) = 0.5, closes 10, 20, .. 80:
-//     e1 = 10
-//     e2 = 10       + 0.5 * (20 - 10)       = 15
-//     e3 = 15       + 0.5 * (30 - 15)       = 22.5
-//     e4 = 22.5     + 0.5 * (40 - 22.5)     = 31.25
-//     e5 = 31.25    + 0.5 * (50 - 31.25)    = 40.625
-//     e6 = 40.625   + 0.5 * (60 - 40.625)   = 50.3125
-//     e7 = 50.3125  + 0.5 * (70 - 50.3125)  = 60.15625
-//     e8 = 60.15625 + 0.5 * (80 - 60.15625) = 70.078125
+//     e1, e2 = na; e3 = (10 + 20 + 30) / 3 = 20
+//     e4 = (20 + 40) / 2 = 30; each further close raises the EMA by 10.
 // Every value is an exact double. State that advanced on every evaluation
 // would read a counter of 15, 30, .. 120 and an average of all 15 * n prices.
 //
@@ -80,6 +73,7 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
+#include <pineforge/na.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
 
@@ -116,8 +110,9 @@ constexpr int kChartBars = 8;
 
 // Worked out by hand in the header of this file.
 const long long kWantCounter[kChartBars] = {1, 2, 3, 4, 5, 6, 7, 8};
-const double kWantEma[kChartBars] = {10.0, 15.0, 22.5, 31.25, 40.625, 50.3125, 60.15625,
-                                     70.078125};
+// expectation corrected: 10,15,22.5,31.25,40.625,50.3125,60.15625,70.078125 -> na,na,20,30,40,50,60,70, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+const double kWantEma[kChartBars] = {na<double>(), na<double>(), 20, 30, 40, 50, 60, 70};
+bool same_ema(double a, double b) { return a == b || (is_na(a) && is_na(b)); }
 
 // Unix ms of a UTC civil date-time (days_from_civil).
 std::int64_t utc_ms(int y, int m, int d, int h = 0, int mi = 0) {
@@ -354,7 +349,7 @@ std::vector<RequestedStateHost::Read> run_case(bool lookahead_on) {
         CHECK(where, seen.counter_complete);
         CHECK(where, seen.ema_complete);
         const bool counter_right = seen.counter == kWantCounter[i];
-        const bool ema_right = seen.ema == kWantEma[i];
+        const bool ema_right = same_ema(seen.ema, kWantEma[i]);
         if (!counter_right) {
             ++failures;
             std::printf("FAIL %s: chart bar %zu: the `var` counter reads %lld, want %lld "
@@ -384,7 +379,7 @@ void compare_runs(const std::vector<RequestedStateHost::Read>& on,
     CHECK(where, on.size() == off.size());
     std::size_t same = 0;
     for (std::size_t i = 0; i < on.size() && i < off.size(); ++i) {
-        if (on[i].counter == off[i].counter && on[i].ema == off[i].ema) ++same;
+        if (on[i].counter == off[i].counter && same_ema(on[i].ema, off[i].ema)) ++same;
     }
     CHECK(where, same == static_cast<std::size_t>(kChartBars));
     std::printf("compare chart_bars_on=%zu chart_bars_off=%zu same_values=%zu\n", on.size(),

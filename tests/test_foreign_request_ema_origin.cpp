@@ -46,9 +46,9 @@ bool check(bool origin) {
                      host.values.size(), host.last_error().c_str());
         return false;
     }
-    // (6+12+30)/3 = 16. With a first-price seed, alpha=1/2 gives 6, 9, 19.5.
-    const double expected[] = {origin ? na<double>() : 6, origin ? na<double>() : 9,
-                               origin ? 16.0 : 19.5};
+    // The foreign request has three closes: (6+12+30)/3 = 16, with or without an origin.
+    // expectation corrected: 6,9,19.5 -> na,na,16, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+    const double expected[] = {na<double>(), na<double>(), 16.0};
     for (int i = 0; i < 3; ++i) {
         const double got = host.values[i];
         if (!(got == expected[i] || (std::isnan(got) && std::isnan(expected[i])))) {
