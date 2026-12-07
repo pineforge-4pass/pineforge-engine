@@ -7,6 +7,12 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- With `calc_on_every_history_tick` and no bar magnifier, a daily, weekly or monthly chart walked
+  on its own bars now runs a bar outside the declared session at its open, high, low and close.
+  Previously that bar refused the run with "history tick chart interval unavailable". (#1426)
+- When the Pine adapter refuses an invalid run spec, the error names the field when known, for
+  example "Pine adapter produced invalid native run spec field session" for a session that does
+  not parse. The failure code and its arguments stay the same. (#1425)
 - A marketable exit limit that becomes active at a bar extreme now fills at that extreme's nearest chart tick.
 - A market entry placed after that fill now advances to the next point on the bar and uses its fill price for sizing.
 - A named FIFO order to close the whole position keeps its original quantity when a margin call fills between its placement and its fill on the same bar. Any excess opens a position on the other side with the close order's comment. (#1409)
