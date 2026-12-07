@@ -19643,7 +19643,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
     // as before: TradingView books the open on some runs and the limit on
     // others there (not measured). Synthesized entry samples are path
     // crosses and book the entry limit; other limit families retain their
-    // sample-quote behavior.
+    // sample-quote behavior, except the #1265 cases below.
     const auto* sample_feed = host_state.spec ? host_state.spec->intrabar.lower() : nullptr;
     const bool limit_opened_past = bar_magnifier_ && !has_stop_level && sample_feed
         && sample_feed->sample_eligibility != IntrabarPath::SampleEligibility::DistributionSamples
@@ -19654,8 +19654,28 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         && policy_script_bar_.low < sample_level && sample_level < policy_script_bar_.high;
     const bool sampled_entry_cross = inside_at_sample && entry && !limit_opened_past
         && (has_stop_level != std::isfinite(source.exit_levels.limit));
+    // Issue #1265: on a synthesized path the same holds for a strategy.order
+    // limit and for the limit leg of strategy.exit, resting from an earlier
+    // bar or live from its entry's fill on this one. A bracket's limit leg
+    // carries its stop too, so its level is the limit. Plain limit triggers
+    // only, and no calc_on_order_fills run, whose recalculation re-arms such
+    // legs at path points of its own.
+    const bool sampled_limit_kind = host_state.spec
+        && host_state.spec->intrabar.synthesized_path() != nullptr
+        && !config_.calc_on_order_fills
+        && std::holds_alternative<native_order::Limit>(trigger)
+        && finite_positive(source.exit_levels.limit)
+        && (source.family == PineOrderFamily::ExitLimit
+            || (source.family == PineOrderFamily::Order && !has_stop_level));
+    const bool sampled_limit_cross = sampled_limit_kind
+        && facts.cursor.point.distribution_point > 0 && facts.trigger_level
+        && facts.price_kind != native_order::NativeCandidatePriceKind::CurrentQuote
+        && !limit_opened_past
+        && policy_script_bar_valid_
+        && policy_script_bar_.low < source.exit_levels.limit
+        && source.exit_levels.limit < policy_script_bar_.high;
     const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open
-        || sampled_entry_cross;
+        || sampled_entry_cross || sampled_limit_cross;
     const bool source_gap_point = !non_open
         || facts.cursor.point.provenance == NativePriceProvenance::ObservedPrint;
     const auto source_stop_fill = [&]() {

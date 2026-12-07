@@ -7,6 +7,11 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- With the bar magnifier on the chart's own bars (a synthesized intrabar path), a `strategy.order`
+  limit and the limit of a `strategy.exit` priced strictly inside the bar now fill at their own
+  price when a later sample of the bar crosses them, as entries already do. Previously they filled
+  at that sample's price. A limit at the bar's exact high or low, or one the bar opens past, fills
+  as before; `calc_on_order_fills` runs are unchanged. (#1265)
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books
