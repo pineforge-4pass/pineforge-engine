@@ -7,6 +7,10 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A full-margin market entry at a non-unit point value that opens from flat at the next bar's open
+  is now checked at its fill when the run has slippage too: when the slipped fill and its commission
+  leave the position short of margin, the margin call takes the shortfall on that bar, as without
+  slippage. Previously a run with slippage skipped that check and kept the whole entry.
 - Under `process_orders_on_close`, a bar that closes an entry with `strategy.close`, cancels that entry's exit with `strategy.cancel` and then places an opposite market `strategy.entry` with an explicit quantity now opens the entry's own quantity plus the position held before the close at every pyramiding setting, as TradingView does; a second lot on the closed side, from `strategy.order` or `strategy.entry`, closes at the new entry's fill. Before, this held only at pyramiding 0. (#1156)
 - With the bar magnifier on the chart's own bars (a synthesized intrabar path), a `strategy.order`
   limit and the limit of a `strategy.exit` priced strictly inside the bar now fill at their own

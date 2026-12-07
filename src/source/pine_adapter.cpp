@@ -14173,7 +14173,7 @@ bool PineExecutionAdapter::single_contract_entry(
     if (!(std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12)
         || (entry.is_long ? config_.margin_long : config_.margin_short) != 100.0
         || config_.process_orders_on_close || config_.calc_on_order_fills || bar_magnifier_
-        || config_.slippage != 0 || !staged_.account_fx_effective_from_ms.empty()
+        || !staged_.account_fx_effective_from_ms.empty()
         || point.path_phase != NativePathPhase::Open || !source_market_entry(entry)
         || entry.birth.bar() != point.interval_index - 1 || entry.replaced_opening
         || std::isfinite(entry.forced_execution_price)
