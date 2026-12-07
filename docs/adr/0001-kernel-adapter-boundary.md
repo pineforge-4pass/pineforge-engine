@@ -93,7 +93,7 @@ summary of it.
   (`native_execution_consumer.cpp:1147-1161`) in the v19 continuation. The Pine
   adapter keeps its pending-book and chart-sampling policy in the source layer,
   reading the named input coordinate through `projection_bar_index`
-  (`pine_adapter.cpp:1526-1533`) where Pine still needs input cadence, and
+  (`pine_adapter.cpp:1534-1541`) where Pine still needs input cadence, and
   does not rewrite the kernel's lot or row indices.
 - **Requests.** `submit` / `replace` / `cancel` / `submit_market` / `replace_market`
   (`native_host.hpp:1255-1260`), plus `cancel_all` (`native_host.hpp:1300`) and `cancel_where`
@@ -228,22 +228,22 @@ kernel and own these quirks, each at its site:
   lowering moved the excursion cells of 335 trades in 19 corpus probes: 324 now equal
   TradingView's, 11 moved closer, none farther (the private fixture set `e19_allin_trim` holds the tape of the all-in
   residual's own entry-bar call). `process_orders_on_close` becomes
-  `NativeCloseExecution::AfterCalculation` in the projected spec (`pine_adapter.cpp:3679`);
+  `NativeCloseExecution::AfterCalculation` in the projected spec (`pine_adapter.cpp:3687`);
   calc cadence and language publication are `PineScheduler`'s (`pine_scheduler.hpp:26`).
 - **Batching and open-order priority.** Same-bar command batching and its deferred queues
   (`PendingSameBarCommand` pine_adapter.hpp:2257, `pending_bracket_legs_` pine_adapter.hpp:3059); the retained parent-before-child ordering of live handles — an
   exactly-shaped entry and its `from_entry` exit, re-created after a named cancel, on a flat book
   under `process_orders_on_close` (`src/compat/pine/order_priority.cpp:13-59`, applied by
-  `update_l4c_priority` `pine_adapter.cpp:1808-1878`). Kernel priority is acceptance/incarnation order.
+  `update_l4c_priority` `pine_adapter.cpp:1816-1886`). Kernel priority is acceptance/incarnation order.
 - **Exit-leg lifecycle.** Activation / suspension / revival barriers
   (`select_exit_activation` src/compat/pine/exit_activation.cpp:44, `select_exit_suspension` src/compat/pine/exit_lifecycle.cpp:11, `select_replacement_revival_definition` src/compat/pine/exit_lifecycle.cpp:51) and historical birth reach
   (`order_birth.cpp` `src/compat/pine/order_birth.cpp:5-14`).
 - **Trail and tick conventions.** The half-tick arm threshold measured against tick-quantized
-  extremes while the raw running best is retained (`has_trail_request` `pine_adapter.cpp:16273`); the half-tick
+  extremes while the raw running best is retained (`has_trail_request` `pine_adapter.cpp:16283`); the half-tick
   trigger threshold (`source_trigger_threshold` pine_adapter.cpp:585) and raw-vs-booked fill spelling, behind the
-  adapter's terms seam (`resolve_terms` `pine_adapter.cpp:19139`).
+  adapter's terms seam (`resolve_terms` `pine_adapter.cpp:19149`).
 - **Money arithmetic.** Ten-significant-digit half-up money (`source_money_round`
-  `pine_adapter.cpp:759-765`, twin `tv_money_round` `pine_policy_support.hpp:9-15`).
+  `pine_adapter.cpp:767-773`, twin `tv_money_round` `pine_policy_support.hpp:9-15`).
 - **Quantity dust.** After every applied execution the Pine host erases any lot of at most
   `kQtyEpsilon` (`1e-10`) from the book it shares with the kernel, with no closing row
   (`on_native_applied` `pine_strategy_host.cpp:1047`), inside a live book as well as at a flat
@@ -337,7 +337,7 @@ kernel and own these quirks, each at its site:
   the language-state snapshot/restore around a recalculation, the waypoint-only refill deferral
   (`next_source_path_waypoint` `pine_adapter.cpp:309`), the first-open execution chain and its
   own loop guard (`kFirstOpenLoopGuard` `pine_scheduler_native.cpp:1139`), and the two fills Pine refuses to
-  recalculate on (`suppress_grouped_stop_recalc` `pine_adapter.cpp:8652`).
+  recalculate on (`suppress_grouped_stop_recalc` `pine_adapter.cpp:8660`).
 - **Pine language state and harness flags.** Series, the tick-level barstate flags and
   position-view freezing (`PineLanguageState` `pine_language_state.hpp:12`); the session flags,
   `PineStrategyHost` members since the kernel session-day integration (`session_ismarket_`
@@ -407,7 +407,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
   927-961 of that tree, between `round_to_mintick` and `bar_fill_price`), deleted by the detached-comment and mask cleanup;
   the lines 73-180 earlier drafts cited are and were live code (`ClosedLotExcursionFacts`,
   `PyramidEntry`, `Trade`, each with its own doc). The arithmetic is
-  adapter-side (`source_money_round` `pine_adapter.cpp:759-765`). `strategy.close` batching and the entry-id ledger
+  adapter-side (`source_money_round` `pine_adapter.cpp:767-773`). `strategy.close` batching and the entry-id ledger
   are **gone** from the kernel — the ledger is adapter state (`close_logical_units_` `pine_adapter.hpp:3128`) and
   only names survive in comments. The TradingView margin-call toggle remains source-owned as
   `source::PineStrategyHost::set_margin_call_enabled` (`pine_strategy_host.hpp:713`);
@@ -840,7 +840,7 @@ The table records, at the tree the doc wave read, what each block described and 
 | `src/engine_run.cpp`, lines 162-186 | `process_orders_on_close` semantics | the spec field `NativeCloseExecution::AfterCalculation` (`NativeCloseExecution::AfterCalculation` `native_run_spec.hpp:38`) |
 | `include/pineforge/engine.hpp`, lines 1262-1330 | TradingView freezes default market-order sizing at the signal bar | `native_order::SizePrice` (`Signal`, `SignalOnTick`) with `SizeTime::AtAcceptance` — a request value that names no platform |
 | `include/pineforge/engine.hpp`, lines 1352-1381 | TradingView liquidates intrabar, before the bar-close script body | `NativeLiquidationCheck` (`NativeLiquidationCheck` `native_run_spec.hpp:160`), whose three values are three broker models |
-| `include/pineforge/engine.hpp`, lines 918-952 (the row first named lines 73-180, which were and are live code: `ClosedLotExcursionFacts`, `PyramidEntry`, `Trade`) | the ten-significant-digit money rule | adapter-side arithmetic (`source_money_round` `pine_adapter.cpp:759-765`) |
+| `include/pineforge/engine.hpp`, lines 918-952 (the row first named lines 73-180, which were and are live code: `ClosedLotExcursionFacts`, `PyramidEntry`, `Trade`) | the ten-significant-digit money rule | adapter-side arithmetic (`source_money_round` `pine_adapter.cpp:767-773`) |
 
 ### B. Live kernel mechanisms with a calibrated number — each passes the amended rule 2
 
