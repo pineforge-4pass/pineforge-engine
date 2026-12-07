@@ -2745,6 +2745,15 @@ add_test(
 )
 set_tests_properties(test_run_strategy_emit_window PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 
+# The trading start run_strategy.py derives from TradingView's trade list must
+# keep an entry placed several bars before TradingView's first fill (a resting
+# limit or stop entry); public, no fixture.
+add_test(
+    NAME test_run_strategy_resting_order_gate
+    COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_resting_order_gate.py
+)
+
 add_test(
     NAME test_run_strategy_dump_book
     COMMAND ${Python3_EXECUTABLE}
@@ -7998,6 +8007,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     pineforge_add_unit_test(test_issue_1424_split_session_risk)
     list(APPEND TEST_SOURCES test_issue_1449_daily_cons_loss_days)
     pineforge_add_unit_test(test_issue_1449_daily_cons_loss_days)
+endif()
+
+# A run's first limit entry, placed after a long stretch with no order on the
+# bar a script's own counter starts, stays working and fills; a limit entry
+# reached on the bar whose own script run cancels it at the close still fills.
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_counter_start_limit_entry_alive)
+    pineforge_add_unit_test(test_counter_start_limit_entry_alive)
+    list(APPEND TEST_SOURCES test_limit_entry_fill_on_cancel_bar)
+    pineforge_add_unit_test(test_limit_entry_fill_on_cancel_bar)
 endif()
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
