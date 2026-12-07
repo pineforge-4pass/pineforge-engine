@@ -3988,6 +3988,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     # #858: absent-parent strategy.exit calls preserve native issuance without
     # retained-sequence index work; one focused adapter work target.
     list(APPEND TEST_SOURCES test_issue858_absent_exit_work)
+    # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
+    # order's own request, reservation or instruction, one case per issue.
+    list(APPEND TEST_SOURCES test_pending_mirror_request_fields)
 endif()
 list(APPEND TEST_SOURCES test_native_dormant_book_resident)
 list(APPEND TEST_SOURCES test_native_dormant_book_transcript)
