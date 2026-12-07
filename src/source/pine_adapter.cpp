@@ -643,6 +643,14 @@ double source_trigger_threshold(double level, double tick,
     return threshold;
 }
 
+// The threshold is the edge of the working tick's half-open range of raw prints.
+// Keep an on-grid operand's exact spelling when comparing it with a waypoint.
+double limit_fill_level(double level, double tick, bool is_buy) {
+    if (!finite_positive(level) || !finite_positive(tick)
+        || source_bar_fill_tick(level, tick) == level) return level;
+    return source_bar_fill_tick(source_trigger_threshold(level, tick, is_buy, true), tick);
+}
+
 // A trailing exit's activation is reached on the tick-quantized path whatever
 // its trailing offset: the one-shot's (test_trail_activation_tick_bar) and a
 // trailing leg's arm alike. A measured TradingView run on NYSE:F 15m with
@@ -10318,6 +10326,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         snapshot.forced_execution_price = coof_market_fill;
         snapshot.forced_waypoint_print = coof_market_target;
     }
+    const double fill_limit = coof_recalc_active_ && !std::isfinite(stop_price)
+        ? limit_fill_level(limit_price, staged_.syminfo.mintick, is_long) : limit_price;
     bool coof_priced_next_open = false;
     if (coof_recalc_active_ && !coof_first_open_ && !coof_lower_path && priced) {
         const auto point = detail::callback_point(require_host());
@@ -10331,8 +10341,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                               : (waypoint <= stop_price && birth > stop_price);
         } else if (finite_positive(limit_price)) {
             limit_route = true;
-            reached = is_long ? (waypoint <= limit_price && birth > limit_price)
-                              : (waypoint >= limit_price && birth < limit_price);
+            reached = is_long ? (waypoint <= fill_limit && birth > fill_limit)
+                              : (waypoint >= fill_limit && birth < fill_limit);
         }
         if (reached) {
             const double slipped = waypoint + (limit_route ? 0.0
@@ -10359,7 +10369,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // executable there (lab tv tailc-w2r-c/d, 98 rows; the placement and recalculation correction).
         const bool pure_limit = finite_positive(limit_price) && !finite_positive(stop_price);
         const bool pure_stop = finite_positive(stop_price) && !finite_positive(limit_price);
-        const double level = pure_limit ? limit_price : stop_price;
+        const double level = pure_limit ? fill_limit : stop_price;
         const auto executable_at = [&](double price) {
             return pure_limit ? (is_long ? price <= level : price >= level)
                               : (is_long ? price >= level : price <= level);
@@ -10395,7 +10405,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             // print follows on this bar. on_bar_open restores the plain stop.
             // The refill test covers only the sell stop entry.
             if (pure_limit) {
-                request.trigger = native_order::StopLimit{waypoint, limit_price};
+                request.trigger = native_order::StopLimit{waypoint, level};
             } else {
                 request.trigger = native_order::Trail{std::abs(stop_price - waypoint), waypoint};
                 snapshot.forced_execution_price = nearest_tick(stop_price
@@ -10450,7 +10460,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             coof_priced_next_open = true;
         } else if ((lower_limit || lower_stop) && lower_next
             && finite_positive(lower_next->price) && finite_positive(lower_birth)) {
-            const double level = lower_limit ? limit_price : stop_price;
+            const double level = lower_limit ? fill_limit : stop_price;
             const double waypoint = lower_next->price;
             const double tick = staged_.syminfo.mintick;
             const auto executable_at = [&](double price) {
@@ -19505,26 +19515,30 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             ? owner_tick_fill(forced)
             : source_bar_fill_tick(forced, staged_.syminfo.mintick);
     };
-    // A later distribution quote crosses a resting entry inside the bar.
-    // TradingView books the entry level on that leg; a sub-bar open can gap.
+    // A later sample can cross a resting entry inside the chart bar.
     const bool has_stop_level = std::isfinite(source.exit_levels.stop);
-    const double entry_level = has_stop_level ? source.exit_levels.stop : source.exit_levels.limit;
+    const bool entry = source.family == PineOrderFamily::Entry;
+    const bool entry_limit = entry && !has_stop_level;
+    const double fill_limit = entry_limit
+        ? limit_fill_level(source.exit_levels.limit, staged_.syminfo.mintick, facts.is_buy)
+        : source.exit_levels.limit;
+    const double sample_level = has_stop_level ? source.exit_levels.stop : fill_limit;
     // With the bar magnifier on a finer feed, a limit entry whose crossing
     // sample is a sub-bar's own open already past the limit keeps that open,
     // as before: TradingView books the open on some runs and the limit on
-    // others there (not measured). Synthesized and point-only samples are
-    // path crosses and book the limit; a stop books its level either way.
+    // others there (not measured). Synthesized entry samples are path
+    // crosses and book the entry limit; other limit families retain their
+    // sample-quote behavior.
     const auto* sample_feed = host_state.spec ? host_state.spec->intrabar.lower() : nullptr;
     const bool limit_opened_past = bar_magnifier_ && !has_stop_level && sample_feed
         && sample_feed->sample_eligibility != IntrabarPath::SampleEligibility::DistributionSamples
-        && (facts.is_buy ? facts.raw_price < entry_level : facts.raw_price > entry_level);
-    const bool sampled_entry_cross = facts.cursor.point.distribution_point > 0
-        && source.family == PineOrderFamily::Entry && facts.trigger_level
+        && (facts.is_buy ? facts.raw_price < sample_level : facts.raw_price > sample_level);
+    const bool inside_at_sample = facts.cursor.point.distribution_point > 0 && facts.trigger_level
         && facts.price_kind != native_order::NativeCandidatePriceKind::CurrentQuote
-        && (has_stop_level != std::isfinite(source.exit_levels.limit))
-        && !limit_opened_past
         && policy_script_bar_valid_
-        && policy_script_bar_.low < entry_level && entry_level < policy_script_bar_.high;
+        && policy_script_bar_.low < sample_level && sample_level < policy_script_bar_.high;
+    const bool sampled_entry_cross = inside_at_sample && entry && !limit_opened_past
+        && (has_stop_level != std::isfinite(source.exit_levels.limit));
     const bool non_open = facts.cursor.point.path_phase != NativePathPhase::Open
         || sampled_entry_cross;
     const bool source_gap_point = !non_open
@@ -19799,7 +19813,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
             return projected;
         }
         const double level = finite_positive(source.exit_levels.limit)
-            ? source.exit_levels.limit
+            ? fill_limit
             : (facts.trigger_level ? *facts.trigger_level : facts.raw_price);
         // Preserve a source level that is on the chart grid (including a
         // computed level only ULPs away from it).  `directional_tick` can
@@ -27300,7 +27314,7 @@ void PineExecutionAdapter::order_open_marketable_limit_entries(
             && !finite_positive(row.exit_levels.trail_points)
             && !finite_positive(row.exit_levels.trail_price)
             && !finite_positive(row.exit_levels.trail_offset)
-            && open_fill <= row.exit_levels.limit;
+            && open_fill <= limit_fill_level(row.exit_levels.limit, staged_.syminfo.mintick, true);
     };
     if (!has_live_family(PineOrderFamily::Entry) || !any_live_row(live_handles_, placement_, marketable)) return;
     // A flat book holding MARKET entries of both sides is the opposite-pair
@@ -34795,10 +34809,13 @@ void PineExecutionAdapter::order_same_point_entries() {
             || finite_positive(row.exit_levels.trail_price)
             || finite_positive(row.exit_levels.trail_offset)
             || (stop && (row.is_long ? row.exit_levels.stop > signal
-                                     : row.exit_levels.stop < signal))
-            || (limit && (row.is_long ? row.exit_levels.limit < signal
-                                      : row.exit_levels.limit > signal))) {
+                                     : row.exit_levels.stop < signal))) {
             continue;
+        }
+        if (limit) {
+            const double level = limit_fill_level(
+                row.exit_levels.limit, staged_.syminfo.mintick, row.is_long);
+            if (row.is_long ? level < signal : level > signal) continue;
         }
         pure_stops = pure_stops && stop;
         candidates.push_back({handle, limit ? (row.is_long ? 4 : 5)
