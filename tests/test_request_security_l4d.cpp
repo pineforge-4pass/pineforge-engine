@@ -136,7 +136,7 @@ public:
     ta::EMA _ta_ema_1{3};
     ta::EMA _sec0__ta_ema_1{3};
     double _req_sec_0 = na<double>();
-    double last_htf_ema = na<double>();
+    std::vector<double> hourly_emas;
     double last_main_ema = na<double>();
 
     HelperSecurityTaHarness() {
@@ -152,7 +152,7 @@ public:
             return;
         }
         _req_sec_0 = _sec0__ta_ema_1.compute(bar.close);
-        last_htf_ema = _req_sec_0;
+        hourly_emas.push_back(_req_sec_0);
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -527,9 +527,7 @@ void test_request_security_lower_tf_array_rejects_non_divisible_timeframe() {
 
 void test_request_security_helper_ta_uses_security_local_state() {
     HelperSecurityTaHarness strat;
-    // The request declares its own first-value seed (security_chart_only_range
-    // = 0): undeclared, a chart-only request at the chart timeframe or coarser
-    // seeds like the chart EMA (#1192) and reads na over these two hourly bars.
+    // The fixed hourly request and the chart each count their own closes.
     strat.set_syminfo_metadata("security_chart_only_range", 0.0);
 
     std::vector<Bar> input_bars = {
@@ -541,6 +539,10 @@ void test_request_security_helper_ta_uses_security_local_state() {
         {60.0, 60.0, 60.0, 60.0, 100.0, 4500000},
         {70.0, 70.0, 70.0, 70.0, 100.0, 5400000},
         {80.0, 80.0, 80.0, 80.0, 100.0, 6300000},
+        {90.0, 90.0, 90.0, 90.0, 100.0, 7200000},
+        {100.0, 100.0, 100.0, 100.0, 100.0, 8100000},
+        {110.0, 110.0, 110.0, 110.0, 100.0, 9000000},
+        {120.0, 120.0, 120.0, 120.0, 100.0, 9900000},
     };
 
     strat.run(
@@ -553,22 +555,13 @@ void test_request_security_helper_ta_uses_security_local_state() {
         MagnifierDistribution::ENDPOINTS
     );
 
-    ta::EMA expected_htf(3);
-    double expected = expected_htf.compute(40.0);
-    expected = expected_htf.compute(80.0);
-
-    ta::EMA wrong_main(3);
-    double wrong = na<double>();
-    for (const auto& bar : input_bars) {
-        wrong = wrong_main.compute(bar.close);
-    }
-
-    require(!is_na(strat.last_htf_ema),
-            "TA-bearing request.security helper should produce a concrete higher-timeframe result");
-    require(std::abs(strat.last_htf_ema - expected) < 1e-9,
-            "TA-bearing request.security helper should follow security-local TA state");
-    require(std::abs(strat.last_htf_ema - wrong) > 1e-6,
-            "Higher-timeframe helper TA should not collapse to the main-context TA state");
+    require(strat.hourly_emas.size() == 3, "expected three completed hourly evaluations");
+    // expectation corrected: 40,60 -> na,na, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    require(is_na(strat.hourly_emas[0]) && is_na(strat.hourly_emas[1]),
+            "two hourly closes cannot seed EMA(3)");
+    require(strat.hourly_emas[2] == (40.0 + 80.0 + 120.0) / 3,
+            "the first finite helper EMA uses the three hourly closes");
+    require(strat.last_main_ema == 110.0, "the chart helper uses all twelve quarter-hour closes");
 
     std::cout << "test_request_security_helper_ta_uses_security_local_state passed.\n";
 }

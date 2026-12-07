@@ -1,15 +1,14 @@
 // test_chart_ema_batch_security_policy -- the chart EMA seeding and the
 // warm-up of a request.security series are two policies, and neither moves
 // the other: the chart's default (na, then the simple average) holds whatever
-// the request.security policy is, and the request.security series is as its
-// own declaration leaves it whatever the chart's seeding is.
+// the requested range is, and a fixed request warms up regardless of chart seeding.
 //
 // SecurityStrategy holds a chart ta.ema (the generated shape of
 // test_chart_ema_generated_cache_seed, cached in a batch run) and the EMA of a
 // request.security("60", ta.ema(close, 3)) on a 15-minute chart. Seven
 // declarations are run on the batch path and on the per-bar path:
 //
-//   security_chart_only_range = 0            chart SMA seed,    security first value
+//   security_chart_only_range = 0            chart SMA seed,    security SMA seed
 //   the same, then chart_ema_na_warmup = 1   chart SMA seed,    security as in the first row
 //   the same, then chart_ema_na_warmup = 0   chart first value, security as in the first row
 //   series_origin_ms, then
@@ -19,12 +18,8 @@
 //   security_range_start_na_warmup, then
 //     chart_ema_na_warmup = 0                chart first value, security SMA seed
 //
-// The fourth is how a caller declares a reference origin without the
-// request.security warm-up.
-// The first three declare security_chart_only_range = 0 themselves: with
-// nothing declared, a chart-only request at the chart timeframe or coarser
-// seeds like the chart EMA (#1192), which row 1 of
-// test_issue_1192_requested_ema_default_seeding pins.
+// The fourth clears the range cut after setting the origin. In every row
+// the requested closes are the same; their EMA follows the warm-up of #1192.
 // The rows read the seeding default inside the security evaluation and inside
 // the chart callback, the completed hourly bars, and the security EMA over
 // them, and the chart EMA on the cache and per bar.
@@ -330,7 +325,6 @@ struct Policy {
     const char* name;
     Metadata metadata;
     bool chart_sma;
-    bool security_sma;
 };
 
 // One leg of a policy: the run, the seeding defaults it saw, the hourly bars
@@ -355,7 +349,8 @@ void check_leg(const char* leg, const Observed& o, const std::vector<Bar>& bars,
     // The security evaluation runs under the security policy on every hourly bar.
     const long long hourly = static_cast<long long>(o.security_opens.size());
     expect(hourly >= 6, name + ": at least six completed hourly bars");
-    expect_int(count_of(o.security_flags, policy.security_sma ? 1 : 0), hourly,
+    // expectation corrected: flag 0 -> 1, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    expect_int(count_of(o.security_flags, 1), hourly,
                name + ": security evaluations under the security policy");
     // The hourly bars are whole hours of the feed, in order, each closing on
     // its last 15-minute bar.
@@ -371,10 +366,12 @@ void check_leg(const char* leg, const Observed& o, const std::vector<Bar>& bars,
             expect(same(o.security_closes[i], bars[static_cast<std::size_t>(last_quarter)].close),
                    name + ": hourly close is the close of its last 15-minute bar");
     }
-    expect_series(o.security_values, oracle_ema(o.security_closes, kLength, policy.security_sma),
+    // expectation corrected: first close -> first three-close mean, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    expect_series(o.security_values, oracle_ema(o.security_closes, kLength, true),
                   false, name + ": security EMA against the definition over the hourly closes");
+    // expectation corrected: first finite slot 0 -> 2, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
     if (hourly >= kLength)
-        expect_int(first_finite(o.security_values), policy.security_sma ? kLength - 1 : 0,
+        expect_int(first_finite(o.security_values), kLength - 1,
                    name + ": security EMA first finite hourly bar");
 }
 
@@ -394,23 +391,19 @@ void finish_row(int failures_before) {
 int main() {
     const std::vector<Bar> bars = quarter_feed();
     const double origin = static_cast<double>(bars.front().timestamp);
-    // The first three rows declare the request's first-value seed themselves
-    // (security_chart_only_range = 0): with nothing declared, a chart-only
-    // request at the chart timeframe or coarser seeds like the chart EMA
-    // (#1192, tests/test_issue_1192_requested_ema_default_seeding.cpp row 1).
+    // Each origin below is the first supplied bar; no declaration removes an hourly close.
     const std::vector<Policy> policies{
-        {"security_chart_only_range=0", {{"security_chart_only_range", 0.0}}, true, false},
+        {"security_chart_only_range=0", {{"security_chart_only_range", 0.0}}, true},
         {"security_chart_only_range=0, chart_ema_na_warmup=1",
-         {{"security_chart_only_range", 0.0}, {"chart_ema_na_warmup", 1.0}}, true, false},
+         {{"security_chart_only_range", 0.0}, {"chart_ema_na_warmup", 1.0}}, true},
         {"security_chart_only_range=0, chart_ema_na_warmup=0",
-         {{"security_chart_only_range", 0.0}, {"chart_ema_na_warmup", 0.0}}, false, false},
+         {{"security_chart_only_range", 0.0}, {"chart_ema_na_warmup", 0.0}}, false},
         {"series_origin_ms, then security_range_start_na_warmup=0",
-         {{"series_origin_ms", origin}, {"security_range_start_na_warmup", 0.0}}, true, false},
-        {"series_origin_ms", {{"series_origin_ms", origin}}, true, true},
-        {"security_range_start_na_warmup", {{"security_range_start_na_warmup", origin}}, true,
-         true},
+         {{"series_origin_ms", origin}, {"security_range_start_na_warmup", 0.0}}, true},
+        {"series_origin_ms", {{"series_origin_ms", origin}}, true},
+        {"security_range_start_na_warmup", {{"security_range_start_na_warmup", origin}}, true},
         {"security_range_start_na_warmup, chart_ema_na_warmup=0",
-         {{"security_range_start_na_warmup", origin}, {"chart_ema_na_warmup", 0.0}}, false, true},
+         {{"security_range_start_na_warmup", origin}, {"chart_ema_na_warmup", 0.0}}, false},
     };
     std::vector<double> closes;
     for (const Bar& bar : bars) closes.push_back(bar.close);
@@ -438,8 +431,7 @@ int main() {
         if (index == 0) {
             first_row_batch = batch;
             first_row_per_bar = per_bar;
-        } else if (!policy.security_sma) {
-            // A chart-only declaration leaves the request.security series as it was.
+        } else {
             expect_same_security(batch, first_row_batch,
                                  "batch against security_chart_only_range=0 alone");
             expect_same_security(per_bar, first_row_per_bar,

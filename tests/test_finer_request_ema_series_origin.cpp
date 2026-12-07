@@ -46,9 +46,10 @@
 // reads na, na, 123, 135, ... so bull is first true when hour 3 completes, on
 // chart bar 15, and the entry fills on chart bar 16 at 148. Seeded from the
 // first value it reads 111, 117, ... and the entry fills on chart bar 8 at 124.
-// "15" with no declared origin (control): nothing says the run starts on
-// TradingView's first computed bar, so the requested ta.ema keeps the seed from
-// its first value and the entry fills on chart bar 2 at 106.
+// "15" with no declared origin: TradingView warms its requested ta.ema up
+// here too (measured on TradingView with owned scripts, 2026-12-07: a
+// requested ema warms up with no declared origin), so the entry fills on
+// chart bar 4 at 112, as in the declared rows.
 // TradingView's warm-up of a requested ta.ema from the first bar of its series:
 // test_requested_ema_chart_only_range (R3, test_hourly_request_warms_up),
 // test_security_range_start_na_warmup, and the measured weekly EMA in the
@@ -239,11 +240,14 @@ void coarser_request_from_origin_waits_for_ema_warmup() {
     check_fill(h, 16, 148.0, row);
 }
 
-void undeclared_chart_timeframe_request_keeps_first_value_seed() {
+void undeclared_chart_timeframe_request_warms_up() {
     const char* row = "15-minute request, feed from the first chart bar, no declared origin";
     FirstEntryHarness h("15");
     if (!run_row(h, row, kChartBars, false, false)) return;
-    check_fill(h, 2, 106.0, row);
+    // expectation corrected: chart bar 2 at 106 -> chart bar 4 at 112, because a requested
+    // ta.ema warms up with no declared origin (measured on TradingView with owned scripts,
+    // 2026-12-07) (#1380).
+    check_fill(h, 4, 112.0, row);
 }
 
 }  // namespace
@@ -253,7 +257,7 @@ int main() {
     chart_timeframe_request_entry_control();
     chart_timeframe_request_from_origin_waits_for_ema_warmup();
     coarser_request_from_origin_waits_for_ema_warmup();
-    undeclared_chart_timeframe_request_keeps_first_value_seed();
+    undeclared_chart_timeframe_request_warms_up();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
