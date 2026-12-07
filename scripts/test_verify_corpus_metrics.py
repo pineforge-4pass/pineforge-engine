@@ -1613,6 +1613,86 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
         self.assertNotIn("qty_ok=", repr(result))
         self.assertNotIn("qty_mismatches=", repr(result))
 
+    def test_tv_extra_same_bar_slice_counts_unmatched_not_quantity(
+        self,
+    ) -> None:
+        # TradingView enters one bar twice (a 1-unit slice, then 52 units at
+        # another fill); the engine enters 52 units once. The greedy pairing
+        # hands the engine's entry to the first TradingView row, the 1-unit
+        # slice, so the two quantities belong to different entries.
+        t0 = self.BASE
+        t1 = self.BASE + 86400
+        t2 = self.BASE + 2 * 86400
+        tv_rows = [
+            trade(1, t0, 50.0, t0 + 3600, 55.0, qty=2.0, pnl=10.0),
+            trade(2, t1, 60.0, t1 + 3600, 61.0, qty=1.0, pnl=1.0),
+            trade(3, t1, 60.05, t1 + 3600, 61.0, qty=52.0, pnl=49.4),
+            trade(4, t2, 70.0, t2 + 3600, 75.0, qty=2.0, pnl=10.0),
+        ]
+        eng_rows = [
+            trade(1, t0, 50.0, t0 + 3600, 55.0, qty=2.0, pnl=10.0),
+            trade(2, t1, 60.05, t1 + 3600, 61.0, qty=52.0, pnl=49.4),
+            trade(3, t2, 70.0, t2 + 3600, 75.0, qty=2.0, pnl=10.0),
+        ]
+
+        result = self.grade(tv_rows, eng_rows)
+
+        self.assertEqual(result.count_abs_delta, 1)
+        self.assertEqual(result.qty_mismatches, [])
+        self.assertTrue(result.qty_ok)
+        self.assertNotIn("qty_mismatch_count", result.report_row())
+
+    def test_engine_extra_same_bar_slice_counts_unmatched_not_quantity(
+        self,
+    ) -> None:
+        # The mirror: the engine holds the extra 1-unit slice, at the fill
+        # nearest TradingView's single 52-unit entry, so the pairing takes it.
+        t0 = self.BASE
+        t1 = self.BASE + 86400
+        t2 = self.BASE + 2 * 86400
+        tv_rows = [
+            trade(1, t0, 50.0, t0 + 3600, 55.0, qty=2.0, pnl=10.0),
+            trade(2, t1, 60.0, t1 + 3600, 61.0, qty=52.0, pnl=52.0),
+            trade(3, t2, 70.0, t2 + 3600, 75.0, qty=2.0, pnl=10.0),
+        ]
+        eng_rows = [
+            trade(1, t0, 50.0, t0 + 3600, 55.0, qty=2.0, pnl=10.0),
+            trade(2, t1, 60.0, t1 + 3600, 61.0, qty=1.0, pnl=1.0),
+            trade(3, t1, 60.05, t1 + 3600, 61.0, qty=52.0, pnl=49.4),
+            trade(4, t2, 70.0, t2 + 3600, 75.0, qty=2.0, pnl=10.0),
+        ]
+
+        result = self.grade(tv_rows, eng_rows)
+
+        self.assertEqual(result.count_abs_delta, 1)
+        self.assertEqual(result.qty_mismatches, [])
+        self.assertTrue(result.qty_ok)
+        self.assertNotIn("qty_mismatch_count", result.report_row())
+
+    def test_equal_same_bar_counts_keep_quantity_mismatch(self) -> None:
+        t0 = self.BASE
+        t1 = self.BASE + 86400
+        t2 = self.BASE + 2 * 86400
+        tv_rows = [
+            trade(1, t0, 50.0, t0 + 3600, 55.0, qty=2.0, pnl=10.0),
+            trade(2, t1, 60.0, t1 + 3600, 61.0, qty=2.0, pnl=2.0),
+            trade(3, t2, 70.0, t2 + 3600, 75.0, qty=2.0, pnl=10.0),
+        ]
+        eng_rows = [
+            trade(1, t0, 50.0, t0 + 3600, 55.0, qty=2.0, pnl=10.0),
+            trade(2, t1, 60.0, t1 + 3600, 61.0, qty=1.0, pnl=1.0),
+            trade(3, t2, 70.0, t2 + 3600, 75.0, qty=2.0, pnl=10.0),
+        ]
+
+        result = self.grade(tv_rows, eng_rows)
+
+        self.assertEqual(result.count_abs_delta, 0)
+        self.assertFalse(result.qty_ok)
+        self.assertEqual(
+            result.qty_mismatches,
+            [{"pair_index": 1, "tv_qty": 2.0, "eng_qty": 1.0}],
+        )
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
