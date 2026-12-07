@@ -1641,9 +1641,9 @@ protected:
     // at every run() entry, so a request made while idle is a no-op.
     //
     // AbortFlag wraps std::atomic<bool> in a copy/move-constructible shell:
-    // std::atomic itself has its copy/move members deleted, and some tests
-    // (e.g. tests/test_pooc_global_full_exit.cpp's ``run_case``) return a
-    // BacktestEngine subclass by value, which needs the class to stay
+    // std::atomic itself has its copy/move members deleted, and a caller
+    // (a test helper, say) may return a BacktestEngine subclass by value,
+    // which needs the class to stay
     // implicitly copyable. Copying/moving never carries an in-flight abort
     // request across — there is no "run in progress" on a copy — so the
     // copy always starts cleared.
