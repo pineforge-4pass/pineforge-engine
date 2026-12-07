@@ -1495,6 +1495,22 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         else if (input_bar.timestamp + width <= day->second && (next_ms > 0 || known))
             close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
     }
+    // A "W" or "M" bucket ends on the calendar's last trading day of its period. On that day's
+    // last whole slot, when the calendar's next day opens a later period, the bucket completes
+    // as if the next input opened that day. An input bar outside the calendar's days (a print
+    // on a closed day of the same week) does not keep the period open, and an input whose last
+    // bar is that slot still confirms it. Without a calendar nothing changes.
+    const CalendarPeriod period = calendar_period_for(state.tf);
+    const auto single = period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH
+        ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
+    const auto* last = bar_dated_days && !close_ms && width > 0 && single && single->count() == 1
+        ? symbol_calendar_day(input_bar.timestamp) : nullptr;
+    if (last && last + 1 != symbol_calendar().data() + symbol_calendar().size()
+        && input_bar.timestamp + width <= last->second
+        && input_bar.timestamp + 2 * width > last->second
+        && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->first)) {
+        close_ms = next_ms = (last + 1)->first;
+    }
     AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms,
         security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf,
         state.aggregator.native_period_confirmation(
