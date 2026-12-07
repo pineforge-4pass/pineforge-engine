@@ -491,12 +491,52 @@ static void test_time_240_session_1700_switch_day_afternoons() {
     CHECK(check_time_240_samples(afternoons, 900000, check_open) == 160);
 }
 
+static void test_session_argument_refusals() {
+    constexpr int64_t midnight = 1775520000000LL;  // Tuesday 2026-04-07 UTC
+    constexpr int64_t minute = 60000;
+    constexpr int64_t morning = midnight + 10 * 60 * minute;
+    constexpr int64_t bar = midnight + (13 * 60 + 30) * minute;
+    const auto refuses = [&](const char* session, const char* text, bool close = false) {
+        try {
+            if (close)
+                pine_time_close(bar, "15", session, "UTC", "15");
+            else
+                pine_time(bar, "15", session, "UTC", "15");
+        } catch (const std::invalid_argument& error) {
+            const auto* failure = dynamic_cast<const RunFailureInfo*>(&error);
+            return failure && failure->run_failure_code() == RunFailureCode::pine_invalid_argument
+                   && std::string(error.what()) == text;
+        }
+        return false;
+    };
+    const char* space = "0930-1200 1300-1600";
+    const char* space_error = "bad session - 0930-1200 1300-1600";
+    CHECK(refuses(space, space_error));
+    CHECK(refuses("0930-1200+1300-1600", "bad session - 0930-1200+1300-1600"));
+    CHECK(refuses("0930-1200x,1300-1600", "incorrect entry syntax - 0930-1200x"));
+    CHECK(refuses(space, space_error, true));
+
+    const char* both = "0930-1200,1300-1600";
+    CHECK(pine_time(bar, "15", both, "UTC", "15") == bar);
+    CHECK(pine_time_close(bar, "15", both, "UTC", "15") == bar + 15 * minute);
+    CHECK(is_na(pine_time(bar, "15", "0930-1200,", "UTC", "15")));
+    CHECK(pine_time(morning, "15", "0930-1200,", "UTC", "15") == morning);
+    CHECK(pine_time(morning, "D", "0060-1200", "UTC", "15") == midnight + 60 * minute);
+    CHECK(is_na(pine_time(bar, "15", "0930-1200,24x7", "UTC", "15")));
+    CHECK(pine_time(morning, "15", "0930-1200,24x7", "UTC", "15") == morning);
+    CHECK(!pine_session_ismarket(space, "UTC", bar));
+    CHECK(pine_session_ismarket(space, "UTC", morning));
+    CHECK(pine_time(bar, "15", "0930-1600:23456", "UTC", "15") == bar);
+    CHECK(pine_time(bar, "15", "0930-1600:8", "UTC", "15") == bar);
+}
+
 int main() {
     test_time_hourly_bucket_utc();
     test_time_session_ny_inside();
     test_time_session_ny_outside();
     test_time_weekday_filter_mon_fri_only();
     test_time_close_hourly();
+    test_session_argument_refusals();
     test_time_tz_in_session_slot_equiv();
     test_time_tz_in_session_daily_change();
     test_time_real_session_2arg_still_filters();
