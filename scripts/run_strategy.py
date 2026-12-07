@@ -3123,7 +3123,7 @@ class Strategy:
                 raise RuntimeError(
                     "strategy library lacks auxiliary request.security feed support; rebuild it")
             (aux_bars, aux_n, aux_source_feed_sha256,
-             aux_source_file_sha256) = _load_aux_bars_snapshot(
+             aux_source_file_sha256, _) = _load_aux_bars_snapshot(
                  Path(aux_security_ohlcv_csv),
                  before_ms=request_feed_before_ms)
             if (aux_security_source_file_sha256 is not None
@@ -3157,7 +3157,7 @@ class Strategy:
                     "strategy library lacks second auxiliary request.security "
                     "feed support; rebuild it")
             (finer_bars, finer_n, finer_source_feed_sha256,
-             finer_source_file_sha256) = _load_aux_bars_snapshot(
+             finer_source_file_sha256, finer_has_source_rows) = _load_aux_bars_snapshot(
                  Path(aux_security_finer_ohlcv_csv),
                  before_ms=request_feed_before_ms)
             if (aux_security_finer_source_file_sha256 is not None
@@ -3166,7 +3166,8 @@ class Strategy:
                 raise RuntimeError(
                     "second auxiliary request.security OHLCV export changed "
                     "after metadata resolution")
-            if finer_n <= 0:
+            # With the first feed still in use, zero finer bars leave a finer request at na.
+            if not finer_has_source_rows:
                 raise ValueError(
                     "second auxiliary request.security OHLCV export contains "
                     "no bars")
@@ -3179,7 +3180,7 @@ class Strategy:
             for tf, entry in sorted(native_security_feeds.items()):
                 feed_path = Path(entry["path"])
                 (feed_bars, feed_n, feed_values_sha256,
-                 feed_file_sha256) = _load_aux_bars_snapshot(
+                 feed_file_sha256, _) = _load_aux_bars_snapshot(
                      feed_path, before_ms=request_feed_before_ms)
                 expected_sha = entry.get("source_file_sha256")
                 if expected_sha is not None and expected_sha != feed_file_sha256:
@@ -3482,6 +3483,8 @@ class Strategy:
                     finer_source_file_sha256 or "")
                 result["aux_security_finer_source_feed_sha256"] = (
                     finer_source_feed_sha256 or "")
+                if finer_n == 0:
+                    result["aux_security_finer_no_rows_before_end"] = True
             if native_feed_report:
                 result["native_security_feeds"] = native_feed_report
             if probe_requests is not None:
@@ -3687,7 +3690,7 @@ def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
 
 def _load_aux_bars_snapshot(
         csv_path: Path, *,
-        before_ms: int | None = None) -> tuple[ctypes.Array, int, str, str]:
+        before_ms: int | None = None) -> tuple[ctypes.Array, int, str, str, bool]:
     """Load auxiliary bars and both identities from one immutable byte read.
 
     The raw SHA and parsed ``BarC`` values must attest the same bytes. Reading
@@ -3696,7 +3699,8 @@ def _load_aux_bars_snapshot(
 
     ``before_ms`` (Strategy.run's ``request_feed_before_ms``), when given,
     keeps only the rows whose timestamp is before it; no start bound is
-    applied. Both identities still cover every row of the file.
+    applied. Both identities still cover every row of the file. The last
+    result says whether the file held any rows before this cut was applied.
     """
     with csv_path.open("rb") as handle:
         snapshot = handle.read()
@@ -3711,11 +3715,13 @@ def _load_aux_bars_snapshot(
         _np = None
     before = None if before_ms is None else int(before_ms)
     canonical = _new_source_feed_hasher()
+    has_source_rows = False
     parsed_rows: list[tuple[float, float, float, float, float, int]] = []
     with io.TextIOWrapper(io.BytesIO(snapshot), newline="", encoding="utf-8-sig") as f:
         if _np is not None:
             rows = _numpy_ohlcv(_np, f)
             if rows is not None:
+                has_source_rows = len(rows) > 0
                 canonical.update(memoryview(rows))
                 if before is not None:
                     # ts < before as the inclusive ts <= before - 1, through
@@ -3725,9 +3731,10 @@ def _load_aux_bars_snapshot(
                 count = len(rows)
                 bars = ((BarC * count).from_buffer_copy(rows.tobytes())
                         if count else (BarC * 0)())
-                return bars, count, canonical.hexdigest(), source_file_sha256
+                return bars, count, canonical.hexdigest(), source_file_sha256, has_source_rows
 
         for row, ts in _ohlcv_dict_rows(f, csv_path):
+            has_source_rows = True
             parsed = (
                 float(row["open"]), float(row["high"]), float(row["low"]),
                 float(row["close"]), float(row["volume"]), ts,
@@ -3746,7 +3753,7 @@ def _load_aux_bars_snapshot(
         bars[index].close = close
         bars[index].volume = volume
         bars[index].timestamp = timestamp
-    return bars, count, canonical.hexdigest(), source_file_sha256
+    return bars, count, canonical.hexdigest(), source_file_sha256, has_source_rows
 
 
 def _report_to_dict(r: ReportC) -> dict:
@@ -5738,6 +5745,8 @@ def _main_run(args, resources) -> int:
             raise
 
     report = run_with_coverage(trade_start_ms)
+    if report.get("aux_security_finer_no_rows_before_end"):
+        print("  served-range: second auxiliary request feed has no rows before the served range's end")
     if (signal_start_ms is not None and trade_start_ms is not None
             and trade_start_ms < signal_start_ms and report_window is not None):
         early = _entered_before_tv(report["trades"], report_window[0])
