@@ -465,6 +465,7 @@ set(TEST_SOURCES
     test_margin_call_gap_open
     test_entry_bar_margin_path
     test_m_admission_36
+    test_issue_1391_split_session_leg_flags
     test_chart_tf_security_split_feed
     test_risk_max_intraday_loss_tv
     test_aapl15_margin_brackets
