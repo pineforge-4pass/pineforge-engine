@@ -24,7 +24,7 @@
 // the chart callback, the completed hourly bars, and the security EMA over
 // them, and the chart EMA on the cache and per bar.
 //
-// Public synthetic bars only: no TradingView measurement and no private data.
+// Public synthetic bars only: no captured TradingView values and no private data.
 // The EMA expectations come from the definition (oracle_ema) over the hourly
 // closes, which are checked against the feed.
 
@@ -349,7 +349,7 @@ void check_leg(const char* leg, const Observed& o, const std::vector<Bar>& bars,
     // The security evaluation runs under the security policy on every hourly bar.
     const long long hourly = static_cast<long long>(o.security_opens.size());
     expect(hourly >= 6, name + ": at least six completed hourly bars");
-    // expectation corrected: flag 0 -> 1, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    // expectation corrected: flag 0 -> 1, because #1380: the flag is engine state with no TradingView side; a fixed request on a 15-minute chart warms up whatever the range keys say.
     expect_int(count_of(o.security_flags, 1), hourly,
                name + ": security evaluations under the security policy");
     // The hourly bars are whole hours of the feed, in order, each closing on
@@ -366,10 +366,10 @@ void check_leg(const char* leg, const Observed& o, const std::vector<Bar>& bars,
             expect(same(o.security_closes[i], bars[static_cast<std::size_t>(last_quarter)].close),
                    name + ": hourly close is the close of its last 15-minute bar");
     }
-    // expectation corrected: first close -> first three-close mean, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    // expectation corrected: first close -> first three-close mean, because #1380: the requested ta.ema warm-up measured on TradingView with owned scripts (2026-12-07, 15-minute and 5-minute charts).
     expect_series(o.security_values, oracle_ema(o.security_closes, kLength, true),
                   false, name + ": security EMA against the definition over the hourly closes");
-    // expectation corrected: first finite slot 0 -> 2, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    // expectation corrected: first finite slot 0 -> 2, because #1380: an instance of the same measurement (see test_finer_request_ema_series_origin).
     if (hourly >= kLength)
         expect_int(first_finite(o.security_values), kLength - 1,
                    name + ": security EMA first finite hourly bar");
@@ -392,6 +392,9 @@ int main() {
     const std::vector<Bar> bars = quarter_feed();
     const double origin = static_cast<double>(bars.front().timestamp);
     // Each origin below is the first supplied bar; no declaration removes an hourly close.
+    // The declarations are engine keys with no TradingView side. The security EMA that every
+    // row expects is an instance of the requested ta.ema warm-up measured on TradingView with
+    // owned scripts (2026-12-07) on 15-minute and 5-minute charts; this chart is 15-minute.
     const std::vector<Policy> policies{
         {"security_chart_only_range=0", {{"security_chart_only_range", 0.0}}, true},
         {"security_chart_only_range=0, chart_ema_na_warmup=1",

@@ -261,7 +261,10 @@ void test_chart_and_security_flags_are_independent() {
                              chart_only.chart_flags.end(),
                              [](bool value) { return value; }),
           "independence: chart flag on inside on_bar");
-    // expectation corrected: off -> on, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    // expectation corrected: off -> on, because #1380: a fixed request on an intraday chart warms up whatever the range key says. No TradingView side: an internal flag.
+    // The chart flag is on too, so this check cannot catch a leak; it covers only that the
+    // request reads on with security_chart_only_range = 0. The last arm below (chart off,
+    // request still on) is what catches the chart value reaching the evaluator.
     CHECK(!chart_only.security_flags.empty()
               && std::all_of(chart_only.security_flags.begin(),
                              chart_only.security_flags.end(),

@@ -556,11 +556,14 @@ void test_request_security_helper_ta_uses_security_local_state() {
     );
 
     require(strat.hourly_emas.size() == 3, "expected three completed hourly evaluations");
-    // expectation corrected: 40,60 -> na,na, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    // expectation corrected: 40,60 -> na,na, because #1380: the requested ta.ema warm-up measured on TradingView with owned scripts (2026-12-07, 15-minute and 5-minute charts).
+    // The range key set above is an engine key with no TradingView side; it does not move these values.
     require(is_na(strat.hourly_emas[0]) && is_na(strat.hourly_emas[1]),
             "two hourly closes cannot seed EMA(3)");
+    // The same measurement: the first value is the mean of the first three requested closes.
     require(strat.hourly_emas[2] == (40.0 + 80.0 + 120.0) / 3,
             "the first finite helper EMA uses the three hourly closes");
+    // The chart's own ta.ema, not a requested series: the request rules do not reach it.
     require(strat.last_main_ema == 110.0, "the chart helper uses all twelve quarter-hour closes");
 
     std::cout << "test_request_security_helper_ta_uses_security_local_state passed.\n";

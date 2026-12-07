@@ -48,7 +48,7 @@
 //     absent (what the reference driver writes when a request feed is
 //     attached or the feed does not start on the origin): the same warm-up
 //   a request feed attached that starts three days after the first chart
-//     bar, with the key on and off: the same warm-up both times
+//     bar, with the key on and off: the first-value seed both times
 //   a request finer than the chart, with the key on and off: the same
 //     readings both times
 
@@ -86,6 +86,7 @@ constexpr std::int64_t kDay = 1440 * kMinute;
 constexpr int kSessionBars = 26;
 constexpr const char* kRangeKey = "security_chart_only_range";
 constexpr const char* kWarmUp = "na for length - 1 requested bars, then their simple average";
+constexpr const char* kFirstValue = "seeded with the first requested close";
 
 // Unix ms of a UTC civil date-time (days_from_civil).
 std::int64_t utc_ms(int y, int m, int d, int h = 0, int mi = 0) {
@@ -221,7 +222,9 @@ std::vector<Bar> daily_shape_chart() {
 // Requested daily closes 64, 96, 32, 80, 48 give ta.ema(close, 3), with
 // alpha = 2 / (3 + 1) = 0.5 and every value an exact double:
 //   warm-up            na, na, (64 + 96 + 32) / 3 = 64, 72, 60
+//   first-value seed   64, 80, 56, 68, 58
 const double kDailyWarmUp[5] = {na<double>(), na<double>(), 64.0, 72.0, 60.0};
+const double kDailyFirstValue[5] = {64.0, 80.0, 56.0, 68.0, 58.0};
 
 // R1. A daily request on a session-bound 15-minute chart.
 void test_daily_request_warms_up() {
@@ -598,7 +601,8 @@ void test_cleared_range_flags_keep_warmup() {
 // each of the last two chart bars. Every minute but the day's last carries
 // the chart close plus 1 (81, then 49), a price the chart never holds; the
 // last minute carries the chart close.
-// Expected: one requested bar per chart bar; the first three closes seed the EMA at 64.
+// Expected: one requested bar per chart bar, and ta.ema(close, 3) seeded with
+// the first requested close: 64, 80, 56, 68, 58.
 // A reading of 81 or 49 on a bar still in progress can only come out of the
 // request feed. When the run gives no such reading the row says NOT COMPARED
 // for that part and does not count it.
@@ -635,8 +639,9 @@ void test_request_feed_ignores_key() {
               MagnifierDistribution::ENDPOINTS);
         expect_success(h.last_error(), row);
         CHECK(h.closes.size() == chart.size(), row, "one requested bar per chart bar");
-        // expectation corrected: 64,80,56,68,58 -> na,na,64,72,60, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-        check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
+        // No TradingView side: a daily chart keeps the earlier warm-up; no dated capture covers it.
+        // test_requested_ema_late_request_feed expects the same values on its daily chart.
+        check_series(h, row, kDailyClose, kDailyFirstValue, 5, kFirstValue);
         std::size_t from_feed = 0;
         for (const double reading : h.partial_closes) {
             if (reading == 81.0 || reading == 49.0) ++from_feed;

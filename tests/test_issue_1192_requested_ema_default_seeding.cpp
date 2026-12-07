@@ -696,6 +696,9 @@ void test_rowN_nested_run_restores_the_default() {
         CHECK(outer.chart_flags.size() == 21u && count_flags(outer.chart_flags, 0) == 21u, row,
               "leg 2: every outer chart bar reads the outer chart's value");
         // expectation corrected: 0 -> 1, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
+        // The inner run's evaluations read on as well, so this check cannot catch the inner
+        // value leaking out; it covers only that all five outer evaluations read on. The
+        // chart-bar reads above (off before and after the inner run) are what catch a leak.
         CHECK(outer.eval_flags.size() == 5u && count_flags(outer.eval_flags, 1) == 5u, row,
               "leg 2: the outer request reads on on both sides of the inner run");
         CHECK(!ta::ema_na_warmup_flag(), row,
@@ -864,7 +867,8 @@ void test_row3_zero_range_key() {
     strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(strat.last_error().empty(), row, "zero range key run succeeds");
 
-    // expectation corrected: 100,100,112,106,107.5 -> na,na,108,104,106.5, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+    // expectation corrected: 100,100,112,106,107.5 -> na,na,108,104,106.5, because #1380: the requested ta.ema warm-up measured on TradingView with owned scripts (2026-12-07, 15-minute and 5-minute charts).
+    // The range key set above is an engine key with no TradingView side; it does not move these values.
     const double want_ema[5] = {na<double>(), na<double>(), 108.0, 104.0, 106.5};
     CHECK(strat.htf_emas.size() == 5u, row, "five completed hourly bars with the range key at zero");
     for (std::size_t i = 0; i < 5u && i < strat.htf_emas.size(); ++i) {
@@ -880,22 +884,22 @@ void test_row3_zero_range_key() {
               row, "chart EMA keeps its own simple-average seed");
     }
     for (std::size_t b = 15; b <= 18 && b < strat.higher_on_chart.size(); ++b) {
-        // expectation corrected: 106 -> 104, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+        // expectation corrected: 106 -> 104, because #1380: follows from the measured warm-up values above.
         CHECK(exact_eq(strat.higher_on_chart[b], 104.0), row,
               "the fourth hourly value is carried across chart bars 15 through 18");
     }
     CHECK(strat.orders.size() == 1u, row, "exactly one long entry order queued");
     CHECK(strat.fills.size() == 1u, row, "exactly one long entry fill executed");
     if (!strat.orders.empty()) {
-        // expectation corrected: signal bar 18 -> 17, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+        // expectation corrected: signal bar 18 -> 17, because #1380: follows from the measured warm-up values above; this order was not measured itself.
         CHECK(strat.orders[0].signal_bar_ms == t0 + 17 * kQuarter, row,
               "the crossover fires on chart bar 17");
     }
     if (!strat.fills.empty()) {
-        // expectation corrected: fill bar 19 -> 18, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+        // expectation corrected: fill bar 19 -> 18, because #1380: follows from the signal bar above; this fill was not measured itself.
         CHECK(strat.fills[0].fill_bar_ms == t0 + 18 * kQuarter, row,
               "the order fills on chart bar 18");
-        // expectation corrected: fill price 109 -> 108, because #1380: no TV side, the zero range key does not exist on TradingView; warm-up is universal.
+        // expectation corrected: fill price 109 -> 108, because #1380: follows from the fill bar above; this fill was not measured itself.
         CHECK(exact_eq(strat.fills[0].fill_price, 108.0), row,
               "the entry uses the open of chart bar 18");
     }

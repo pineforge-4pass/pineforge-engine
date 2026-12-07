@@ -58,9 +58,9 @@ bool check(bool declared) {
     // A declared origin gives (6+12+30)/3 = 16. Without it, the partial
     // close of 120 is included: (120+6+12)/3 = 46, then (46+30)/2 = 38.
     // expectation corrected: 120,63,37.5,33.75 -> na,na,46,38, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-    // This is an instance of the requested ta.ema warm-up measured on TradingView with
-    // owned scripts (2026-12-07): na until the length-th requested close, then their mean
-    // (see test_finer_request_ema_series_origin).
+    // No TradingView side: values no one measured. The chart is 1-minute; the requested
+    // ta.ema warm-up was measured on 15-minute and 5-minute charts only, and the engine
+    // applies it to every intraday chart (see test_finer_request_ema_series_origin).
     const std::vector<Sample> expected = declared
         ? std::vector<Sample>{{2*minute, na<double>()}, {4*minute, na<double>()},
                               {6*minute, 16}}

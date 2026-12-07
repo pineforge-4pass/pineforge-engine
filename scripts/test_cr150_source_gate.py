@@ -2197,10 +2197,7 @@ class RealTree(unittest.TestCase):
         # count follows the regenerated manifest: 1727 -> 1729. The +2 is the gate's
         # own --emit-seed count: U2077 (markets) and U2078 (utc), local lists of
         # the adapter code this change adds to src/source/pine_adapter.cpp, src/source/pine_security_eval.cpp. They remain OPEN.
-        # expectation corrected: 1729 -> 1726, because one warm-up rule for
-        # requested series (#1380, #1390) removes the seeding paths and their
-        # function-local statics, chart_only_key range_start_key origin_key (U1983 U1984 U2067): 1729 - 3 = 1726.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2 - 3
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
