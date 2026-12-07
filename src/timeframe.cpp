@@ -1462,18 +1462,24 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                                std::optional<int64_t> next_input_ms,
                                std::optional<int64_t> calling_close_ms) {
     AggregatedBar result;
+    const std::string& atz = s.anchor_tz ? *s.anchor_tz : anchor_utc();
+    const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
+    const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
+    const bool has_close_hint = input_seconds > 0 && calling_close_ms && has_later_input && s.agg;
+    const auto closed_by_caller = [&](const IntradayBucket& bucket) {
+        return has_close_hint && *calling_close_ms >= bucket.end_ms
+            && intraday_bucket(*next_input_ms, target_seconds, atz, asess,
+                               s.late_opens, *next_input_ms).key != bucket.key;
+    };
     if (target_seconds > 0 && s.sub_bar_count > 0) {
         // Time-bucket aware ratio mode:
         // - emit completed bars at the LAST sub-bar of the bucket (count hit),
         // - still emit at boundary for sparse/irregular data (partial bucket).
-        const std::string& atz = s.anchor_tz ? *s.anchor_tz : anchor_utc();
-        const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
         const IntradayBucket current_bucket = intraday_bucket(
             s.observed_first_ms, target_seconds, atz, asess, s.late_opens, s.observed_first_ms);
         const IntradayBucket input_bucket = intraday_bucket(
             input_bar.timestamp, target_seconds, atz, asess, s.late_opens, s.observed_first_ms);
         const bool boundary = input_bucket.key != current_bucket.key;
-        const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
 
         if (boundary) {
             if (s.current_emitted_complete) {
@@ -1484,9 +1490,8 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                 // same-bucket merge, so this singleton shape used to remain
                 // partial until the next session's first bar crossed the
                 // boundary.  TradingView finalizes the clipped HTF bucket on
-                // this caller.  Keep the eager path limited to a genuinely
-                // coarser fixed intraday target on a real session; equal-TF,
-                // 24x7 and calendar aggregation retain their existing paths.
+                // this caller. The session-close rule needs a genuinely
+                // coarser fixed intraday target on a declared session.
                 // A session with breaks clips at the window's close
                 // (session_window_close_ms), the rule below.
                 bool singleton_session_final = false;
@@ -1519,13 +1524,16 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                         singleton_session_final = true;
                     }
                 }
-                if (singleton_session_final) {
+                // The caller can confirm the bucket even if only this input traded.
+                const bool complete = singleton_session_final
+                    || (ratio > 1 && closed_by_caller(input_bucket));
+                if (complete) {
                     s.last_completed_bar = s.current_bar;
                     s.has_completed = true;
                     s.current_emitted_complete = true;
                 }
                 result.bar = s.current_bar;
-                result.is_complete = singleton_session_final;
+                result.is_complete = complete;
                 result.sub_bar_count = s.sub_bar_count;
                 return result;
             }
@@ -1607,15 +1615,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             // here. A single-feed run passes no calling close (0) and is
             // bit-identical: its input bar is the chart bar, whose own end
             // the real-end rule already tests.
-            if (!complete && input_seconds > 0 && calling_close_ms
-                && has_later_input && s.agg) {
-                const IntradayBucket next_bucket = intraday_bucket(
-                    *next_input_ms, target_seconds, atz, asess, s.late_opens, *next_input_ms);
-                if (*calling_close_ms >= input_bucket.end_ms
-                    && next_bucket.key != input_bucket.key) {
-                    complete = true;
-                }
-            }
+            if (!complete) complete = closed_by_caller(input_bucket);
             // Early-close completion (round 8, family P): on an exchange
             // calendar the session's last chart bar finalizes the intraday
             // HTF bucket it leaves open, early closes included -- the
@@ -1661,6 +1661,11 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
     }
 
     bool complete = (s.sub_bar_count >= ratio);
+    if (!complete && has_close_hint && target_seconds > 0) {
+        // The first observed bucket can also start and finish on one input.
+        complete = closed_by_caller(intraday_bucket(input_bar.timestamp, target_seconds,
+            atz, asess, s.late_opens, input_bar.timestamp));
+    }
     if (complete) {
         s.last_completed_bar = s.current_bar;
         s.has_completed = true;
