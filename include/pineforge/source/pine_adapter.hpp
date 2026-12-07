@@ -189,9 +189,9 @@ struct PineSizingSnapshot {
     double frozen_units = std::numeric_limits<double>::quiet_NaN();
     bool at_fill = false;
     // strategy.equity at `mark`: every open entry fee charged, the cash ones
-    // included, which `equity` restores for the money gates. Recorded only
-    // where a percent-of-equity default quantity converts it -- a cash
-    // commission (default_sizing_reserves_cash_fee); NaN everywhere else.
+    // included, which `equity` restores for the money gates. Recorded at
+    // every mark; a percent-of-equity default quantity converts it under a
+    // cash commission (default_sizing_reserves_cash_fee), one set later too.
     double strategy_equity = std::numeric_limits<double>::quiet_NaN();
     // Captured with the signal, before any deferred submission. Zero is
     // the ordinary chart-close schedule.
@@ -2781,9 +2781,9 @@ private:
     // The placement-time default quantity: the core's own conversion, read as
     // a query (NativeStrategyHost::native_sized_units) and floored by the
     // source.  The source's money band and affordability gates consume the
-    // number before any request exists, which is why it is computed here at
-    // all; the arithmetic itself exists once, in the core.
+    // number before any request exists.
     double default_sizing_units(const PineSizingSnapshot&) const;
+    double resting_limit_sizing_units(const PineSizingSnapshot&) const;
     // The three pieces of the default quantity the source keeps as its own
     // policy: the money the percentage is taken of (with its equity mark and
     // its ten-significant-digit rounding), whether a percentage fee is
