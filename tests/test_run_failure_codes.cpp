@@ -244,9 +244,11 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
         Handle h(rfc::kForged);
         h.input("Case", "0");
         strategy_set_syminfo_session(h.s, "bogus");
-        expect_row("spec_field_13_unparseable_session", h.run(minute, "1", "1"),
+        const auto got = h.run(minute, "1", "1");
+        CHECK(got.text.find("session") != std::string::npos);
+        expect_row("spec_field_13_unparseable_session", got,
                    {"symbol_metadata_rejected", R"({"field":"session"})",
-                    "Pine adapter produced invalid native run spec field 13", 0, 0});
+                    "Pine adapter produced invalid native run spec field session", 0, 0});
     }
     {
         // Field 22 (QuantityGrid, lot_grid_rejected) has no C ABI road: the
@@ -278,7 +280,7 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
         strategy_set_syminfo_session(h.s, "bogus");
         expect_row("same_handle_session_refusal", h.run(minute, "1", "1"),
                    {"symbol_metadata_rejected", R"({"field":"session"})",
-                    "Pine adapter produced invalid native run spec field 13", 0, 0});
+                    "Pine adapter produced invalid native run spec field session", 0, 0});
         strategy_set_syminfo_session(h.s, "24x7");
         h.input("Case", "5");
         expect_row("same_handle_forged_refusal_text", h.run(minute, "1", "1"),
@@ -820,8 +822,7 @@ void native_host_rows() {
 }
 
 // ---------------------------------------------------------------------------
-// The adapter's run-spec refusal ("Pine adapter produced
-// invalid native run spec field N") is coded by its field. The switch below
+// The adapter's run-spec refusal names its field when known. The switch below
 // names every enumerator without a default and is compiled with -Wswitch as an
 // error, so a field added to NativeRunSpecField fails this test until it is
 // mapped here (and in run_spec_field_failure).

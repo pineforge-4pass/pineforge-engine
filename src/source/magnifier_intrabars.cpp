@@ -149,10 +149,21 @@ std::vector<HistoryTickCoverage> history_tick_window(
         auto b = cal::interval_containing(*calendar, *chart, first->timestamp, memo);
         if (!b || b->last_traded_close_ms <= first->timestamp
             || b->next_period_open_ms <= first->timestamp) {
-            auto row = prototype;
+            auto& row = result.emplace_back(prototype);
+            const auto open = first->timestamp;
+            row.available_from_ms = open;
+            if (calendar_chart && open < std::numeric_limits<std::int64_t>::max()) {
+                // TradingView runs such charts (#1426). With no next bar, cover one millisecond.
+                row.chart_open_ms = open;
+                ++first;
+                const auto end = first == input + n ? open + 1 : first->timestamp;
+                row.chart_end_ms = row.available_to_ms = end;
+                row.required_slots = row.actual_slots = 0;
+                row.required_points = row.actual_points = 4;
+                row.path_kind = "chart OHLC only";
+                continue;
+            }
             row.reason = "history tick chart interval unavailable";
-            row.available_from_ms = first->timestamp;
-            result.push_back(std::move(row));
             break;
         }
         const auto begin = b->eligible_open_ms, end = b->last_traded_close_ms;

@@ -672,6 +672,9 @@ void daily_chart_misaligned() {
     }
 }
 
+// HELD (#1430): a daily chart bar outside the declared session has no dated TradingView measurement yet,
+// so its rows are not asserted here; they return with one.
+
 // Market entries placed by executions 1 to 4 (bar 0's open, high, low and
 // close; the bars walk high first), then a close_all placed by execution 5
 // (bar 1's open): the five fill prices, in order.
