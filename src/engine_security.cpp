@@ -200,9 +200,9 @@ void BacktestEngine::feed_security_eval_state(
                 != state.aggregator.bucket_open_ms(input_bar.timestamp)) {
             return true;
         }
-        const int64_t bucket_end = internal::aggregate_bucket_end_ms(
+        const int64_t grid_close = internal::aggregate_grid_close_ms(
             input_bar.timestamp, own_bucket_seconds, syminfo_.timezone, syminfo_.session);
-        return input_bar.timestamp < bucket_end && input_end >= bucket_end;
+        return input_bar.timestamp < grid_close && input_end >= grid_close;
     };
     if (confirmed && width > 0 && own_bucket_seconds > 0 && own_bucket_seconds < kSecPerDay
         && script_tf_seconds_ > 0 && width == int64_t{script_tf_seconds_} * 1000
