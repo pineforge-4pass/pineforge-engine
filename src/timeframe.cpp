@@ -358,8 +358,15 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const int stamp_minutes = session_day_stamp_offset_minutes(session);
     const bool window_grid = bucket_sec <= kSecPerDay &&
         session_grid_policy::windows_anchor_own_grid(session);
-    const bool dated = !civil && !window_grid && !is_utc_tz(tz);
-    const int64_t clock = calendar_sum(calendar_clock_ms(ms, tz, !dated), -int64_t{60000} * stamp_minutes);
+    // A named session's intraday grid measures elapsed time from its
+    // session-day open. Reading one UTC-date offset would insert or remove a
+    // cell when the zone changes offset inside that session day.
+    const bool timed_session = session.size() >= 9 && session[4] == '-'
+        && hhmm_to_minutes(session.substr(0, 4)) >= 0
+        && hhmm_to_minutes(session.substr(5, 4)) >= 0;
+    const bool dated = !civil && !window_grid && !is_utc_tz(tz) && !timed_session;
+    const int64_t clock = calendar_sum(
+        calendar_clock_ms(ms, tz, !dated), -int64_t{60000} * stamp_minutes);
     const int64_t day = floor_div_day(clock), stamp = day * 1440 + stamp_minutes;
     const int64_t into = (clock % kMsPerDay + kMsPerDay) % kMsPerDay;  // elapsed since the day's stamp
     SessionGridWindow grid_window;
