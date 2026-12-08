@@ -2097,6 +2097,11 @@ public:
     bool suppress_grouped_stop_recalc(
         const native_order::ExecutionAppliedEvent&,
         const NativeDecisionContext&) const;
+    // The fill ends a chain of four fills of one historical bar that holds a
+    // strategy.exit fill: no recalculation after it (#1393).
+    bool exit_cascade_full(
+        const native_order::ExecutionAppliedEvent&,
+        const NativeDecisionContext&) const;
     // The event fills a strategy.close / close_all sent with immediately =
     // true, executed by the bar's own calculation.
     bool immediate_calculation_close(

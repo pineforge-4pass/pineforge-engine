@@ -8841,6 +8841,45 @@ bool PineExecutionAdapter::mixed_market_cascade_full(bool has_close) const {
     }
 }
 
+// The fill-triggered chain that ends at this fill already holds four fills of
+// one historical bar, and a strategy.exit fill is among them. TradingView
+// books no fifth fill of such a chain on that bar: a stop exit, the
+// re-entry, the re-entry's own exit and one more re-entry fill, and that last
+// entry is held into the next bar (#1393). A priced exit never consults the
+// market cap above (mixed_market_cascade_full), and an entry from a flat book
+// keeps its own bar, so without this the chain repeated exit and re-entry on
+// a bar whose path stays at the exit's level. The walk is the one above, from
+// the applied fill itself, before its recalculation begins.
+bool PineExecutionAdapter::exit_cascade_full(
+        const native_order::ExecutionAppliedEvent& event,
+        const NativeDecisionContext& context) const {
+    if (!host_ || !config_.calc_on_order_fills || bar_magnifier_
+        || context.driver_statistics.intrabar_path_enabled
+        || detail::run_phase(require_host()) == NativeRunPhase::Realtime || !modeled_input())
+        return false;
+    const auto& book = detail::run_consumer(require_host()).request_core();
+    const int bar = context.coordinate.interval_index;
+    std::uint64_t ordinal = event.ordinal;
+    bool has_exit = false;
+    for (int depth = 1; ; ++depth) {
+        const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(
+            book.event_at({book.identity(), ordinal}));
+        if (!fill || fill->interval_index() != bar) return false;
+        const auto placed = placement_.find(fill->handle().incarnation);
+        const auto family = placed != placement_.end() ? placed->second.family
+                                                       : PineOrderFamily::Entry;
+        has_exit = has_exit
+            || (placed != placement_.end() && fill->closed_units != 0.0
+                && (family == PineOrderFamily::ExitStop || family == PineOrderFamily::ExitLimit
+                    || family == PineOrderFamily::ExitTrail));
+        if (depth == kMarketFillsPerBar) return has_exit;
+        if (placed == placement_.end()) return false;
+        const auto& birth = placed->second.birth;
+        if (!birth.from_fill() || birth.bar() != bar) return false;
+        ordinal = birth.last_fill();
+    }
+}
+
 bool PineExecutionAdapter::defer_coof_tail() const noexcept {
     if (!coof_recalc_active_ || coof_first_open_) return false;
     const auto state = detail::run_state(require_host());
