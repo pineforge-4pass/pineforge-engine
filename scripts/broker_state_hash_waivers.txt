@@ -22,6 +22,12 @@ is_tail_bar_ # Callback visibility flag derived from the delivered feed, with no
 last_bar_index_ # Feed metadata for reports/accessors; source scheduler indexes its durable cadence state separately.
 last_bar_time_ # Feed metadata for reports/accessors; request timing uses native decision/birth timestamps instead.
 margin_call_enabled_ # Source provider configuration (PineStrategyHost since L12 2.ii k); active margin terms are projected into native run/request facts.
+caller_fx_timestamps_ # Source provider configuration: the caller's timestamped account-currency series held while a magnified run converts with its chart-bar copy; the run's own series is folded by the engine hash and staged by the consumer, and the next begin restores this one.
+caller_fx_rates_ # Source provider configuration: the rates of the caller's held timestamped series (caller_fx_timestamps_); the run's own series is folded by the engine hash.
+chart_bar_fx_timestamps_ # Source provider configuration: the chart-bar copy of the timestamped series as staged at begin, compared at the next begin only to tell whether the caller replaced the series; the run's own series is folded by the engine hash.
+chart_bar_fx_rates_ # Source provider configuration: the rates of the staged chart-bar copy (chart_bar_fx_timestamps_), read only by the next begin's comparison.
+chart_bar_fx_staged_ # Source provider configuration flag: whether a chart-bar copy of the timestamped series is staged; read only by the next begin's restore.
+lot_excursion_fx_ # Derived cursor value: the account rate in force at the last bar open, recomputed from the run's series at every bar open; it only says which factor the open lots' carried extremes (folded by the engine hash) are expressed in, and no fill, quantity, price or margin decision reads it.
 path_order_mode_ # Requested path-mode configuration; selected native path and current decision context are hashed by the consumer.
 probe_suppress_tail_logic_ # Source provider configuration (PineStrategyHost since N14, formerly BacktestEngine); reporting/probe mode that does not alter accepted historical execution decisions.
 qty_step_ # Symbol metadata carrier; quantized request/term facts preserve the executable value at placement.
