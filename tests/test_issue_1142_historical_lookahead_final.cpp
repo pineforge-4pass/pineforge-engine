@@ -368,7 +368,7 @@ void test_control_projection_option_0_reads_progressive() {
 
 // Stream warmup ignores the historical lookahead projection selector so future
 // bars never leak into warmup dispatches or chart reads
-// (include/pineforge/source/pine_strategy_host.hpp:1669-1673,
+// (include/pineforge/source/pine_strategy_host.hpp:1670-1674,
 // src/source/pine_scheduler.cpp:51-54).
 void test_option_default_stream_warmup_no_future_leak() {
     const char* case_name = "option_default_stream_warmup_no_future_leak";
