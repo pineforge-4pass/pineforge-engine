@@ -522,7 +522,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                              [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
             self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
 
-    # expectation corrected: absent -> 0, because this finer request needs a daily chart for warm-up.
+    # expectation corrected: 0 -> absent: an auxiliary request feed now uses the declared origin.
     def test_control_auxiliary_request_feed_attached(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -534,9 +534,9 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             printed = _run_main(d, feed, out)
             self.assertEqual(len(_FakeStrategy.calls), 1)
             metadata = _metadata(_FakeStrategy.calls[0])
-            self.assertEqual(list(metadata.items())[:2],
-                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-            self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+            self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
+            self.assertNotIn(SECURITY_KEY, metadata)
+            self.assertIn("from the declared origin", _origin_line(printed))
 
     def _auxiliary_plan(self, *, magnifier_status=None, requests=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -569,13 +569,14 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             return _metadata(call), _origin_line(printed)
 
     def test_intraday_finer_auxiliary_feed_keeps_zero(self) -> None:
-        # expectation corrected: absent -> 0, because even with the magnifier
-        # declined this finer request derives warm-up only on a daily chart.
+        # expectation corrected: 0 -> absent, because a finer auxiliary request
+        # now uses the declared origin, whether or not a magnifier runs.
         for status in (None, "declared-not-run"):
             with self.subTest(status=status):
                 metadata, line = self._auxiliary_plan(magnifier_status=status)
-                self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-                self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+                self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata),
+                                 (ORIGIN, False))
+                self.assertIn("from the declared origin", line)
 
     def test_magnified_auxiliary_feed_keeps_zero(self) -> None:
         # The planner declines an attached auxiliary feed. Supply its declared
@@ -585,15 +586,15 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
 
         with mock.patch.object(run_strategy, "_declared_magnifier_plan", declared):
             metadata, line = self._auxiliary_plan(magnifier_status="declared")
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+        self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
+        self.assertIn("from the declared origin", line)
 
     def test_auxiliary_feed_with_probe_requests_keeps_zero(self) -> None:
         requests = {"feeds": [], "recorded": [
             {"key": "daily", "rows": 1, "open_ms": [ORIGIN], "values": [10.0]}]}
         metadata, line = self._auxiliary_plan(requests=requests)
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+        self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
+        self.assertIn("from the declared origin", line)
 
     def _native_plan(self, feeds, *, chart_start=ORIGIN, auxiliary=False, inputs=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -625,21 +626,21 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                               line)
 
     def test_midweek_intraday_native_feeds_keep_zero(self) -> None:
-        # expectation corrected: absent -> 0, because multiple native feeds
-        # derive warm-up only on a daily chart.
+        # expectation corrected: 0 -> absent, because native request feeds now
+        # use the declared origin, whatever their periods.
         # The chart starts on Tuesday; its weekly bar opened on Monday.
         metadata, line = self._native_plan({
             "60": [ORIGIN], "D": [ORIGIN], "W": [ORIGIN - DAY],
         })
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+        self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
+        self.assertIn("from the declared origin", line)
 
     def test_intraday_native_feed_history_keeps_zero(self) -> None:
-        # expectation corrected: absent -> 0, because only a daily chart
-        # derives warm-up for both requests, however early their history starts.
+        # expectation corrected: 0 -> absent, because native request feeds now
+        # use the declared origin, however early their history starts.
         metadata, line = self._native_plan({"60": [ORIGIN], "D": [ORIGIN - DAY, ORIGIN]})
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+        self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
+        self.assertIn("from the declared origin", line)
 
     def test_empty_native_feed_declaration_uses_origin(self) -> None:
         # Only the declaration is under test; execution refuses an empty native feed.
@@ -655,11 +656,11 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                                  [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
 
     def test_intraday_native_and_auxiliary_feeds_keep_zero(self) -> None:
-        # expectation corrected: absent -> 0, because the two request routes
-        # together derive warm-up only on a daily chart.
+        # expectation corrected: 0 -> absent, because native and auxiliary
+        # request feeds together now use the declared origin.
         metadata, line = self._native_plan({"D": [ORIGIN]}, auxiliary=True)
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-        self.assertIn(f"left off ({SECURITY_KEY}=0)", line)
+        self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
+        self.assertIn("from the declared origin", line)
 
     def test_native_and_probe_requests_keep_zero(self) -> None:
         requests = {"feeds": [], "recorded": [
@@ -667,7 +668,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
         with mock.patch.object(run_strategy, "load_probe_requests", return_value=requests):
             metadata, _ = self._native_plan({"D": [ORIGIN]})
         self.assertIs(_FakeStrategy.calls[0]["probe_requests"], requests)
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
+        self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
 
     def test_native_feed_respects_probe_warmup(self) -> None:
         for value in (0, ORIGIN + MIN15):
@@ -827,9 +828,9 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertIn("1D", call.get("native_security_feeds") or {})
             self.assertIn("  magnifier: declared:", printed)
             metadata = _metadata(call)
-            self.assertEqual(list(metadata.items())[:2],
-                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
-            self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
+            self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
+            self.assertNotIn(SECURITY_KEY, metadata)
+            self.assertIn("from the declared origin", _origin_line(printed))
 
     def test_control_intraday_chart_only_magnifier(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -859,8 +860,8 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
         steps = {"5": 5 * 60_000, "15": MIN15, "60": 4 * MIN15,
                  "D": DAY, "1D": DAY, "W": 7 * DAY}
         cases = (
-            ("15", "5", (), False),
-            ("15", None, ("60", "W"), False),
+            ("15", "5", (), True),
+            ("15", None, ("60", "W"), True),
             ("1D", "5", (), True),
             ("D", None, ("60", "W"), True),
             ("15", "1D", (), True),
