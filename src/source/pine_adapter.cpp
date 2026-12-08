@@ -28504,15 +28504,15 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         // book c2's rows).
         const bool point_order = detail::margin_rule_switches().point_fills_before_margin
             && pinned_lot_grid();
-        // The opening print, which only protective_exit reads, under the
-        // point order.
+        // Protective exits and the short-to-long reversal both read the rounded open
+        // when point ordering is enabled.
         const double open_print = point_order ? nearest_tick(bar.open, staged_.syminfo.mintick)
                                               : 0.0;
         bool opposite_entry_waits = false;
         bool whole_market_close_waits = false;
         bool plain_reversal_waits = false;
         native_order::RequestHandle reversal_handle{};
-        // Count prior-bar opposite entry and order openings; point order excludes close-first rows.
+        // Count prior-bar opposite entry and order openings; skip close-first for point ordering.
         int opposite_entry_count = 0;
         const PlacementSnapshot* turn_entry = nullptr;
         native_order::RequestHandle turn_handle{};
@@ -28539,7 +28539,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 && pending.is_long != held_long_at_open
                 && !(point_order && pending.close_first_entry)) {
                 opposite_entry_waits = true;
-                // This gate needs a non-unit point value; the short-to-long path below does not.
+                // This path needs a non-unit point value; the later short-to-long path allows 1.
                 plain_reversal_waits = point_order
                     && std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12
                     && plain_reversal_at_open(pending, context, held_at_open)
@@ -33088,10 +33088,10 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && event.raw_price == policy_script_bar_.open;
             const bool stop_turn = finite_positive(event.closed_units)
                 && source_stop_entry(*placement_snapshot);
-            // A fill turns a short into this long if it closes a positive finite quantity, or if
-            // it fills from flat after being placed to reverse a short, with neither
-            // projection_after_close nor close_first_entry set (#1357). A market entry, or a stop
-            // entry closing nothing, that turns at the bar's open is checked on its fill money.
+            // A new long counts as a turn if the fill closes a positive finite quantity or
+            // opens from flat after being placed to reverse a short without either
+            // projection_after_close or close_first_entry. The check below applies to a
+            // qualifying market fill at the chart open or a stop entry there that closes no units.
             const bool turned_short = finite_positive(event.closed_units)
                 || (event.cycle_before == 0 && placement_snapshot->reverse_to
                     && placement_snapshot->projection_position_side

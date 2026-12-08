@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "scratch-s4e" / "pytest-no-skips-controls"
+BASETEMP = None
 
 
 def declared_inputs(paths):
@@ -34,6 +35,19 @@ def declared_inputs(paths):
     for path in paths:
         refuse(path)
         refuse(path.resolve())
+
+
+def pass_basetemp(driver, path):
+    """Use the control's directory instead of the replayed row's directory."""
+    declared_inputs((path,))
+    for index, word in enumerate(driver):
+        if word == "--basetemp":
+            driver[index + 1] = str(path)
+            return
+        if word.startswith("--basetemp="):
+            driver[index] = f"--basetemp={path}"
+            return
+    driver.extend(("--basetemp", str(path)))
 
 
 class NoSkipControls(unittest.TestCase):
@@ -62,6 +76,7 @@ class NoSkipControls(unittest.TestCase):
         }
         for old, new in replacements.items():
             driver = [word.replace(old, new) for word in driver]
+        pass_basetemp(driver, BASETEMP or self.work / "pytest-tmp")
         if "-m" in driver and "pytest" in driver:
             driver += ["--junitxml", str(self.work / "junit.xml")]
         fixture = self.work / "test_fixture.py"
@@ -105,6 +120,8 @@ class NoSkipControls(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts", type=Path, default=ARTIFACTS)
+    parser.add_argument("--basetemp", type=lambda value: Path(value).absolute())
     arguments, remaining = parser.parse_known_args()
     ARTIFACTS = arguments.artifacts
+    BASETEMP = arguments.basetemp
     unittest.main(argv=[sys.argv[0], *remaining], verbosity=2)
