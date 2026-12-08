@@ -3338,6 +3338,15 @@
 // includes the requested exit percentage in its placement and exit state.
 // The source fold, recorded hash rows and final broker hash moved; trade
 // digests (including fills and P&L) and all three counts did not move.
+// expectation corrected (#1502 and #1485, 4 of 276 rows), harvested with PINEFORGE_QUIET_BAR_HARVEST on
+// this tree:
+//   Random15/0/1: boundary 0x719136d1acb01b64ull -> 0x4214fbd6bd2653cfull; rows 0x1a35b5f4e0c1c871ull -> 0xc2d99f2b7a58677aull; trades 0x96823ee0c1fc9372ull -> 0xdded228a32e2a9e0ull; final 0xa507974b26000c15ull -> 0xe9bd419b7c436c5bull
+//   Random15/0/0: boundary 0x719136d1acb01b64ull -> 0x4214fbd6bd2653cfull; trades 0x96823ee0c1fc9372ull -> 0xdded228a32e2a9e0ull; final 0xa507974b26000c15ull -> 0xe9bd419b7c436c5bull
+//   Random15/1/1: boundary 0x9b80251da5a0c235ull -> 0x34be9254e4e07416ull; rows 0x51ec9d4b7808d097ull -> 0x037d699ba4e4cdf5ull; trades 0x73fc0e30e0e38516ull -> 0xb413a1f1b1d106fcull; final 0x086be07637ec4d52ull -> 0xc90b5d8388477acaull
+//   Random15/1/0: boundary 0x9b80251da5a0c235ull -> 0x34be9254e4e07416ull; trades 0x73fc0e30e0e38516ull -> 0xb413a1f1b1d106fcull; final 0x086be07637ec4d52ull -> 0xc90b5d8388477acaull
+//     A stop entry that reverses or flattens the held side now queues ahead of the old side's later exit legs,
+//     and the old side's own stop leg that the fill reaches opens its own lot on the new side. Every other row
+//     keeps its values. No TradingView side: engine digests on this tree.
 // expectation corrected (#900 account-currency conversion, 2 of 276 rows, in AccountFx without the
 // magnifier), because these runs hold a long under a timestamped account FX series and #900 converts
 // their account-currency values through it. Harvested with PINEFORGE_QUIET_BAR_HARVEST on 14322393
@@ -3486,10 +3495,10 @@ constexpr Pinned kPinned[] = {
     {"Random14", 0, 0, 0x66aa2ba79e6cb75eull, 0x14650fb0739d0383ull, 0x4e8d14373274d558ull, 0x3549fea3718d3616ull, 49, 0, 16},
     {"Random14", 1, 1, 0x0eac72a8a3363bf2ull, 0x0b52936e6690f163ull, 0x4e8d14373274d558ull, 0x0495bbae81b60fc7ull, 49, 49, 16},
     {"Random14", 1, 0, 0x0eac72a8a3363bf2ull, 0x14650fb0739d0383ull, 0x4e8d14373274d558ull, 0x0495bbae81b60fc7ull, 49, 0, 16},
-    {"Random15", 0, 1, 0x719136d1acb01b64ull, 0x1a35b5f4e0c1c871ull, 0x96823ee0c1fc9372ull, 0xa507974b26000c15ull, 42, 42, 10},
-    {"Random15", 0, 0, 0x719136d1acb01b64ull, 0x14650fb0739d0383ull, 0x96823ee0c1fc9372ull, 0xa507974b26000c15ull, 42, 0, 10},
-    {"Random15", 1, 1, 0x9b80251da5a0c235ull, 0x51ec9d4b7808d097ull, 0x73fc0e30e0e38516ull, 0x086be07637ec4d52ull, 42, 42, 10},
-    {"Random15", 1, 0, 0x9b80251da5a0c235ull, 0x14650fb0739d0383ull, 0x73fc0e30e0e38516ull, 0x086be07637ec4d52ull, 42, 0, 10},
+    {"Random15", 0, 1, 0x4214fbd6bd2653cfull, 0xc2d99f2b7a58677aull, 0xdded228a32e2a9e0ull, 0xe9bd419b7c436c5bull, 42, 42, 10},
+    {"Random15", 0, 0, 0x4214fbd6bd2653cfull, 0x14650fb0739d0383ull, 0xdded228a32e2a9e0ull, 0xe9bd419b7c436c5bull, 42, 0, 10},
+    {"Random15", 1, 1, 0x34be9254e4e07416ull, 0x037d699ba4e4cdf5ull, 0xb413a1f1b1d106fcull, 0xc90b5d8388477acaull, 42, 42, 10},
+    {"Random15", 1, 0, 0x34be9254e4e07416ull, 0x14650fb0739d0383ull, 0xb413a1f1b1d106fcull, 0xc90b5d8388477acaull, 42, 0, 10},
     {"Random16", 0, 1, 0x7e9342d7b48832aeull, 0xee5f028901e529daull, 0x894ec2a3cafc14c8ull, 0x1b1481f468eb9ce4ull, 54, 54, 14},
     {"Random16", 0, 0, 0x7e9342d7b48832aeull, 0x14650fb0739d0383ull, 0x894ec2a3cafc14c8ull, 0x1b1481f468eb9ce4ull, 54, 0, 14},
     {"Random16", 1, 1, 0xb717cda27bbdf9f7ull, 0x2359715d265c61eaull, 0x06ed58db389781aaull, 0x9e5c4f9c78078f7dull, 54, 54, 14},
