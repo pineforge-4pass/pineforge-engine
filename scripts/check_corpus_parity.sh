@@ -123,8 +123,14 @@ PY="${PYTHON:-python3}"
 # because order-stop-entry-cancel-opposite-01 declares its range start in
 # corpus e6e71ddf: only its trade output moved (re-recorded in
 # corpus_parity_baseline.txt), and one more strategy now grades excellent.
+# expectation corrected: excellent=311, strong=1 -> excellent=312, strong=0,
+# because chart scripts start at the declared series origin (#1421): only
+# the trade output of ta-stochastic-rsi-cross-01 moved (re-recorded in
+# corpus_parity_baseline.txt), where the first trade's exit and the second
+# trade's reversal entry now fall on TradingView's bar, and it now grades
+# excellent.
 # scripts/verify_corpus.py prints this line verbatim.
-EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=311, strong=1, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
+EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=312, strong=0, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
 
 log()  { printf '\033[1;34m[corpus-parity]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[corpus-parity]\033[0m %s\n' "$*" >&2; }
