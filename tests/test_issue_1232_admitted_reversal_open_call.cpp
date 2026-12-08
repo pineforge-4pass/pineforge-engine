@@ -128,8 +128,8 @@ void admitted_reversal(double point_value) {
     OpeningBook book(capital, point_value, kTick, 100.0);
     book.feed(kSignal, kSignal, kAdmittedOpen, kTick);
     CHECK(book.signal_position == -qty);
-    // R1: the measured cases' reference trade lists (two cases, one per market, point value not 1;
-    // #1233, capture date not recorded): the reversal closes the whole short at the open, then one
+    // R1: TradingView trade lists cited on 2026-12-03 (#1233, point values other than 1):
+    // the reversal closes the whole short at the open, then one
     // unit of the new long is closed by a margin call at that fill, on that bar.
     // R1m: not measured on TradingView: point value 1; follows the measured R1 rule.
     CHECK(book.trade_count() == 2);
@@ -210,7 +210,7 @@ void adverse_open_from_flat() {
 }
 
 void smallest_grid_deficit_reversal() {
-    // R1s: the measured cases' reference trade lists (two cases, one per market, point value not 1):
+    // R1s: the same TradingView trade lists cited on 2026-12-03 (#1233):
     // the reversal closes the whole short at the open, then one unit of the new long is closed
     // by a margin call at that fill, on that bar. This deficit is the smallest the price grid gives.
     const double point_value = 8.0;

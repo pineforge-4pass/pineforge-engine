@@ -21303,11 +21303,11 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
             [&](const PendingRelativeExit& rel_exit) {
                 return rel_exit.from_entry == source.source_id;
             });
-    // #1155: under process_orders_on_close with pyramiding 0, an explicit
-    // fixed-quantity turn placed after a named close of an open lot reverses
-    // the lots that close leaves, a strategy.order lot included, as the
-    // default quantity does: TradingView closes those lots and opens the
-    // turn's own units.
+    // Under process_orders_on_close with pyramiding 0, an explicit fixed
+    // quantity turn marked close-first can reverse the lots the close leaves,
+    // including a strategy.order lot (#1155). A qualifying strategy.close(id)
+    // or strategy.close_all() can supply the close-first mark. The other
+    // reversal checks below still apply.
     const bool explicit_fixed_turn_after_close = config_.process_orders_on_close
         && config_.pyramiding == 0 && source.close_first_entry
         && std::isfinite(source.requested_qty)
@@ -28280,7 +28280,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         bool whole_market_close_waits = false;
         bool plain_reversal_waits = false;
         native_order::RequestHandle reversal_handle{};
-        // A market entry that turns a held short into a long at this open (below).
+        // Count prior-bar opposite entry and order openings; point order excludes close-first rows.
         int opposite_entry_count = 0;
         const PlacementSnapshot* turn_entry = nullptr;
         native_order::RequestHandle turn_handle{};
@@ -28307,7 +28307,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 && pending.is_long != held_long_at_open
                 && !(point_order && pending.close_first_entry)) {
                 opposite_entry_waits = true;
-                // A point value of 1 keeps the earlier order until it is measured.
+                // This gate needs a non-unit point value; the short-to-long path below does not.
                 plain_reversal_waits = point_order
                     && std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12
                     && plain_reversal_at_open(pending, context, held_at_open)
@@ -32823,10 +32823,10 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && event.raw_price == policy_script_bar_.open;
             const bool stop_turn = finite_positive(event.closed_units)
                 && source_stop_entry(*placement_snapshot);
-            // A market entry that turns a short into this long at the bar's opening print is
-            // checked on its fill money whatever else rests beside it (#1357), also when the
-            // short's own stop took the short there first (placed while short, it fills from flat);
-            // so is a stop entry placed while short. A long placed from flat keeps the rules above.
+            // A fill turns a short into this long if it closes a positive finite quantity, or if
+            // it fills from flat after being placed to reverse a short, with neither
+            // projection_after_close nor close_first_entry set (#1357). A market entry, or a stop
+            // entry closing nothing, that turns at the bar's open is checked on its fill money.
             const bool turned_short = finite_positive(event.closed_units)
                 || (event.cycle_before == 0 && placement_snapshot->reverse_to
                     && placement_snapshot->projection_position_side

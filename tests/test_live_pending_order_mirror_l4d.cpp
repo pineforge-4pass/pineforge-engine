@@ -116,10 +116,10 @@ int main() {
         CHECK(std::memcmp(&m, &m2, sizeof m) == 0);
     }
     {
-        // Cancellation receipt is a generic, value-owned native record. Its
-        // fields have no post-retirement pending-row projection, so exercise
-        // the public receipt accessors directly rather than mutating a copied
-        // source-book row.
+        // The pending mirror includes cancellation fields for pending rows.
+        // Once a cancelled request leaves that view, there is no row to read.
+        // This block checks the standalone receipt's values through its
+        // public accessors; the layout check above covers field placement.
         OrderCancellationReceipt cancelled;
         CancellationTarget target{m.incarnation, m.created_position_cycle_seq, 1};
         CHECK(cancelled.bind_close_claim(2.5, 0.25));

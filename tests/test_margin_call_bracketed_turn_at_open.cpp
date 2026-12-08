@@ -38,12 +38,12 @@
  * Three TradingView trade lists of a futures chart, held in the project's
  * evidence outside this repository, show that order; the sizes and prices
  * above are this test's own:
- *   - B1 (TV-measured): a short whose bracket the opening print does not
+ *   - B1 (TV-measured, 2026-12-08): a short whose bracket the opening print does not
  *     reach, turned by a bracketed market long; the short closes whole, 1
  *     contract of the long is called, the rest go on.
- *   - R4a (TV-measured): the short's stop equals the opening print; the
+ *   - R4a (TV-measured, 2026-12-08): the short's stop equals the opening print; the
  *     short closes whole, 1 contract of the long is called, the rest go on.
- *   - R4b (TV-measured): a close of the short placed after the turn on the
+ *   - R4b (TV-measured, 2026-12-08): a close of the short placed after the turn on the
  *     turn's bar; the short closes whole, 1 contract of the long is called,
  *     the rest go on.
  *   - B2: engine-pinned (not TV-measured): every measured turn carries a
