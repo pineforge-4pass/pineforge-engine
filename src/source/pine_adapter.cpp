@@ -28161,7 +28161,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     day_ledger_.current_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
     // #1382: where the run says the session's ranges are separate sessions (syminfo "session_legs" = "leg"),
     // TradingView counts max_cons_loss_days per session leg (measured on a TradingView export of an owned
-    // diagnostic script, tests/fixtures/cons_loss_days_session_leg_tv/): intraday_realized sums one leg, keyed
+    // diagnostic script, recorded in issue #1382): intraday_realized sums one leg, keyed
     // by cons_loss_leg_key. Otherwise the key keeps its default and the leg is the trading day.
     std::int64_t cons_loss_leg = std::numeric_limits<std::int64_t>::min();
     if (!risk_.cons_loss_legs_declared || risk_.cons_loss_legs) {
