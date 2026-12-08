@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_issue_1073_one_240_grid_across_clock_change)
+pineforge_add_unit_test(test_issue_1073_one_240_grid_across_clock_change)
