@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A default full-equity market reversal on a whole-unit lot grid now holds the position when the next open cannot fund the turn, even when the script follows the entry with `strategy.close` and `strategy.close_all`.
 - The strategy runners now grade the trades from a single run. A fill before the report
   window is noted, and the existing window still selects the trades to grade. Before, that
   fill could cause a second run with a later trading start taken from the comparison list.

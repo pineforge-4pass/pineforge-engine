@@ -2528,6 +2528,7 @@ private:
                                  native_order::ExecutionTerms& result, bool& admitted) const;
     bool unified_fill_admits(const PlacementSnapshot&, double units, double quote) const;
     void record_close_first(bool whole_position);
+    bool all_in_reversal_precedes_close_all(double held) const;
     void credit_pyramiding_record(const SourceId& id, std::uint64_t incarnation, double units);
     void book_pyramiding_records(const SourceId& id, std::uint64_t armed_for, double units);
     std::optional<std::size_t> open_ledger_records() const;
