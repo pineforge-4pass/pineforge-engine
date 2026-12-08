@@ -16,6 +16,7 @@ from unittest import mock
 
 import check_twin_parity as checker
 import update_twin_parity_fixtures as fixture_tool
+from check_private_fixture_reads import load_removed
 
 
 BASE = '''#define CHECK(x) do {} while (0)
@@ -34,6 +35,8 @@ class TwinParity(unittest.TestCase):
         root = Path(temporary.name) / "repo"
         tests = root / "tests"
         tests.mkdir(parents=True)
+        (tests / "private_fixture_paths.txt").write_text(
+            "D tests/invented_private\nF tests/invented_private/helper.hpp\n")
         (tests / "test_case_l4d.cpp").write_text(twin)
         inventory = tests / "inventory.json"
         inventory.write_text(
@@ -143,6 +146,54 @@ class TwinParity(unittest.TestCase):
         self.assertEqual(second_files[0], first_files[0])
         self.assertEqual(second_files[1], first_files[1])
         self.assertEqual(second_files[2], first_files[2])
+
+    def test_refresh_omits_only_evidence_from_declared_private_twins(self) -> None:
+        root, inventory, ledger = self.fixture(BASE, "")
+        tests = root / "tests"
+        public, pinned, present, absent = (
+            "test_invented_public", "test_invented_row", "test_invented_here",
+            "nested/test_invented_away")
+        names = (public, pinned, present, absent)
+        twins = {name: f"{name}_l4d.cpp" for name in names}
+        (tests / "private_fixture_paths.txt").write_text(
+            f"F tests/{twins[present]}\nD tests/nested\n")
+        (tests / "private_fixture_rows.txt").write_text(f"{pinned}_l4d\n")
+        for name in (public, pinned, present):
+            (tests / twins[name]).write_text("void test() { CHECK(current == 9); }\n")
+        reason = "  Preserve this reason.\n "
+        entries = {name: {"reason": reason, "baseAssertions": 10, "twin": "stale.cpp",
+                          "twinAssertions": 11, "twinAssertionSha256": "stale"} for name in names}
+        inventory.write_text(json.dumps({"removed": names, "observableRewrites": entries}))
+
+        # The present case exposes the old writer even before lookup of the absent twin.
+        projection = fixture_tool.refresh_observable_rewrites(
+            {present: entries[present]}, tests, {present: [{}, {}]})
+        self.assertEqual(set(projection[present]), {"baseAssertions", "reason"})
+
+        mixed_line = f"| covering | tests/{twins[public]}:91 and tests/{twins[absent]}:92 |\n"
+        ledger.write_text(ledger.read_text() + mixed_line)
+        git_output = {("show", f"{checker.BASE}:tests/{name}.cpp"): BASE for name in names}
+        git_output["rev-parse", checker.BASE + "^{tree}"] = "0" * 40
+        argv = ["fixture_tool", "--inventory", str(inventory), "--ledger", str(ledger)]
+        fake_git = mock.Mock(side_effect=lambda *args: git_output[args])
+        with mock.patch.object(fixture_tool, "ROOT", root), \
+                mock.patch.object(fixture_tool, "git", fake_git), \
+                mock.patch.object(fixture_tool, "assertion_lines", return_value=[1, 2, 3]), \
+                mock.patch.object(sys, "argv", argv):
+            fixture_tool.main()
+        rewrites = json.loads((tests / "twin_parity_inventory.json").read_text())[
+            "observableRewrites"]
+        self.assertEqual(set(rewrites), set(names))
+        for name in (present, absent):
+            self.assertEqual(set(rewrites[name]), {"baseAssertions", "reason"})
+            self.assertEqual(rewrites[name], {"baseAssertions": 2, "reason": reason})
+        for name in (public, pinned):
+            self.assertEqual(rewrites[name], {
+                "twin": twins[name], "baseAssertions": 2, "twinAssertions": 1,
+                "twinAssertionSha256": hashlib.sha256(b"CHECK(current == 9)\n").hexdigest(),
+                "reason": reason,
+            })
+        self.assertTrue(mixed_line in (tests / "twin_parity_ledger.md").read_text())
 
     def test_pinned_family_can_skip_only_without_the_overlay(self):
         root, inventory, ledger = self.fixture(BASE, "")
@@ -523,32 +574,63 @@ void test() {
 PRIVATE_FIXTURE_SKIP_LITERAL = "SKIP private fixtures not present: "
 
 
+def committed_private_rewrites(entries: dict) -> dict:
+    """Select from the public path pin without consulting the writer or the stored twin key."""
+    dirs, files = load_removed(checker.ROOT)
+    return {name: entry for name, entry in entries.items()
+            if any(path.match(f"tests/{name}_l4*.cpp") for path in map(Path, files))
+            or any(parent.as_posix() in dirs for parent in (Path("tests") / name).parents)}
+
+
 class CommittedTwinParity(unittest.TestCase):
-    def test_fixture_round_trip(self) -> None:
-        root = checker.ROOT
-        tests_dir = root / "tests"
+    def test_public_inventory_omits_private_twin_fields(self) -> None:
+        entries = json.loads(checker.INVENTORY.read_text())["observableRewrites"]
+        private = committed_private_rewrites(entries)
+        fields = {"twin", "twinAssertions", "twinAssertionSha256"}
+        offenders = [sorted(fields.intersection(entry)) for entry in private.values()
+                     if not fields.isdisjoint(entry)]
+        print("Private rewrite entries:", len(private))
+        for keys in offenders:
+            print(", ".join(keys))
+        self.assertTrue(private, "NOT COMPARED: no declared private rewrite entries")
+        self.assertFalse(offenders, "private rewrite contains twin fields")
+
+    def test_public_round_trip(self) -> None:
+        tests_dir = checker.ROOT / "tests"
         inventory_bytes = checker.INVENTORY.read_bytes()
         inventory = json.loads(inventory_bytes)
         entries = inventory["observableRewrites"]
-        for name, entry in entries.items():
-            twin = tests_dir / entry["twin"]
-            if (not twin.is_file()
-                    and checker.has_pinned_private_row(root, name)
-                    and not checker.private_fixtures_overlay()):
-                self.skipTest(PRIVATE_FIXTURE_SKIP_LITERAL + str(twin.relative_to(root)))
-
         base = json.loads(checker.BASE_MANIFEST.read_text())
         base_rows = {name: test["assertions"] for name, test in base["tests"].items()}
         rewrites = fixture_tool.refresh_observable_rewrites(entries, tests_dir, base_rows)
         print(f"Committed rewrite entries: {len(entries)}; recomputed: {len(rewrites)}")
-        self.assertEqual(rewrites, entries)
+        self.assertTrue(rewrites == entries, "public rewrite entries differ")
 
         inventory["observableRewrites"] = rewrites
-        self.assertEqual(fixture_tool.serialize_inventory(inventory).encode(), inventory_bytes)
+        encoded = fixture_tool.serialize_inventory(inventory).encode()
+        self.assertTrue(encoded == inventory_bytes, "public inventory bytes differ")
 
         ledger_bytes = checker.LEDGER.read_bytes()
         rebuilt = fixture_tool.refresh_ledger(ledger_bytes.decode())
-        self.assertEqual(rebuilt.encode(), ledger_bytes)
+        self.assertTrue(rebuilt.encode() == ledger_bytes, "public ledger bytes differ")
+
+    def test_fixture_round_trip(self) -> None:
+        tests_dir = checker.ROOT / "tests"
+        entries = json.loads(checker.INVENTORY.read_text())["observableRewrites"]
+        private = committed_private_rewrites(entries)
+        if not checker.private_fixtures_overlay():
+            self.skipTest(PRIVATE_FIXTURE_SKIP_LITERAL + f"{len(private)} private twins")
+        for name in private:
+            field = "twin"
+            try:
+                twin = checker.find_twin(tests_dir, name)
+                field = "twinAssertions"
+                rows = checker.extract_assertions(twin.read_text(), twin.name, root=tests_dir)
+                self.assertTrue(len(rows) > 0, "NOT COMPARED: twinAssertions")
+                field = "twinAssertionSha256"
+                checker._assertion_digest(rows)
+            except (OSError, UnicodeError, checker.ParityError):
+                raise self.failureException("NOT COMPARED: " + field) from None
 
 
 if __name__ == "__main__":
