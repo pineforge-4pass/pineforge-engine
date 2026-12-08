@@ -7,7 +7,9 @@
 #include <pineforge/timeframe.hpp>
 #include "multi_day_periods.hpp"
 #include "../engine_internal.hpp"
+#include "../native_feed_period.hpp"
 #include "../report_replay.hpp"
+#include "../session_grid_policy.hpp"
 #include "../timezone.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../canonical_json.hpp"
@@ -2990,8 +2992,21 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         *this, security_input_tf_, security_eval_states_, pine_security_states_);
     security_first_chart_bar_ms_ = bars.empty() ? 0 : bars.front().timestamp;
     // The chart's day partition first: the routing below reads it.
-    prepare_chart_day_partition(
-        bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
+    if (!bars.empty() && !symbol_calendar_.empty()
+        && calendar_period_for(input_tf_) == CalendarPeriod::NONE
+        && session_grid_policy::night_leg_first(syminfo_.session)
+        && std::none_of(native_security_feeds_.begin(), native_security_feeds_.end(),
+            [](const auto& feed) {
+                return !feed.bars.empty()
+                    && internal::native_feed_period(feed.tf) == internal::daily_feed_period;
+            })) {
+        internal::build_calendar_day_partition(
+            chart_day_partition_, syminfo_.timezone, syminfo_.session, symbol_calendar_,
+            cache_policy_for_run().feed_calendar_pages.capacity_bytes, report_scratch_directory());
+    } else {
+        prepare_chart_day_partition(
+            bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
+    }
     if (declare_security_sites_to_kernel()) {
         // The kernel registers the declared sites after this callback returns
         // and prepares their feeds itself (begin_timeframe_subscriptions).

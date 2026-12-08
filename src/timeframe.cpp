@@ -2,6 +2,7 @@
 #include <pineforge/session_time.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
+#include "engine_internal.hpp"
 #include "native_calendar_memo.hpp"
 #include "session_grid_policy.hpp"
 #include "runtime_ambient.hpp"
@@ -895,6 +896,41 @@ static int64_t session_day_close_real_ms(int64_t d, const std::string& tz,
                                  + session_length_minutes(session), tz);
 }
 
+template <typename TradeDayAt>
+static void project_day_partition(NativeDayPartition& p, TradeDayAt trade_day_at,
+                                  std::size_t projection_cache_bytes,
+                                  const std::string& scratch_directory) {
+    detail::FeedProjectionBuilder<int64_t> trade_days(scratch_directory, true);
+    detail::FeedProjectionBuilder<int64_t> week_opens(scratch_directory, true);
+    detail::FeedProjectionBuilder<int64_t> month_opens(scratch_directory, true);
+    int64_t prev_week = 0, prev_month = 0;
+    int64_t week_open = 0, month_open = 0;
+    for (std::size_t k = 0; k < p.stamps.size(); ++k) {
+        const int64_t stamp = p.stamps[k];
+        const int64_t td = trade_day_at(k);
+        trade_days.append(td);
+        // Consecutive days in the same week or month share its first stamp.
+        // The first day may start mid-period, so it keeps the earlier of its
+        // own stamp and the nominal start.
+        const int64_t week = session_period_first_day(td, p.session, CalendarPeriod::WEEK);
+        const int64_t month = session_period_first_day(td, p.session, CalendarPeriod::MONTH);
+        if (k == 0) {
+            week_open = std::min(stamp, session_day_stamp_real_ms(week, p.tz, p.session));
+            month_open = std::min(stamp, session_day_stamp_real_ms(month, p.tz, p.session));
+        } else {
+            if (week != prev_week) week_open = stamp;
+            if (month != prev_month) month_open = stamp;
+        }
+        week_opens.append(week_open);
+        month_opens.append(month_open);
+        prev_week = week;
+        prev_month = month;
+    }
+    p.trade_day = trade_days.finish(projection_cache_bytes);
+    p.week_open = week_opens.finish(projection_cache_bytes);
+    p.month_open = month_opens.finish(projection_cache_bytes);
+}
+
 bool build_native_day_partition(NativeDayPartition& out,
                                 const std::string& tz,
                                 const std::string& session,
@@ -926,14 +962,11 @@ bool build_native_day_partition(NativeDayPartition& out,
     p.last_bound = session_day_close_real_ms(
         session_day_index_nominal(stamps.back(), tz, session), tz, session);
     const std::size_t n = stamps.size();
-    detail::FeedProjectionBuilder<int64_t> trade_days(scratch_directory, true), week_opens(scratch_directory, true), month_opens(scratch_directory, true);
     // Trade instants in one merge pass: the last input bar before the next
     // stamp (before the last bound for the last stamp), the stamp itself
     // when no input bar lies in the period.
     int j = 0;
-    int64_t prev_week = 0, prev_month = 0;
-    int64_t week_open = 0, month_open = 0;
-    for (std::size_t k = 0; k < n; ++k) {
+    project_day_partition(p, [&](std::size_t k) {
         const int64_t stamp = stamps[k];
         const int64_t next = (k + 1 < n) ? stamps[k + 1] : p.last_bound;
         int64_t last_in_period = stamp;
@@ -943,35 +976,31 @@ bool build_native_day_partition(NativeDayPartition& out,
             }
             ++j;
         }
-        const int64_t td = session_day_index_nominal(last_in_period, tz, session);
-        trade_days.append(td);
-        // A native bar's W / M group is the nominal period of its trade day;
-        // consecutive stamps of one group share the group's first stamp. The
-        // FIRST stamp cannot prove it opens its group (the feed may start
-        // mid-week / mid-month): that group opens on the nominal first
-        // session-day's stamp when that lies at or before the stamp, on the
-        // stamp itself otherwise (a feed starting on a holiday session that
-        // belongs to the next week).
-        const int64_t week = session_period_first_day(td, session, CalendarPeriod::WEEK);
-        const int64_t month = session_period_first_day(td, session, CalendarPeriod::MONTH);
-        if (k == 0) {
-            week_open = std::min(stamp, session_day_stamp_real_ms(week, tz, session));
-            month_open = std::min(stamp, session_day_stamp_real_ms(month, tz, session));
-        } else {
-            if (week != prev_week) week_open = stamp;
-            if (month != prev_month) month_open = stamp;
-        }
-        week_opens.append(week_open);
-        month_opens.append(month_open);
-        prev_week = week;
-        prev_month = month;
-    }
-    p.trade_day = trade_days.finish(projection_cache_bytes);
-    p.week_open = week_opens.finish(projection_cache_bytes);
-    p.month_open = month_opens.finish(projection_cache_bytes);
+        return session_day_index_nominal(last_in_period, tz, session);
+    }, projection_cache_bytes, scratch_directory);
     p.late_opens = native_late_day_opens(tz, session, p.stamps, input_bars, n_input);
     out = std::move(p);
     return true;
+}
+
+void internal::build_calendar_day_partition(
+    NativeDayPartition& out, const std::string& tz, const std::string& session,
+    const std::vector<std::pair<int64_t, int64_t>>& days,
+    std::size_t projection_cache_bytes, const std::string& scratch_directory) {
+    out = NativeDayPartition{};
+    NativeDayPartition p;
+    p.tz = tz;
+    p.session = session;
+    p.stamps.reserve(days.size());
+    for (const auto& day : days) p.stamps.push_back(day.first);
+    p.last_bound = days.back().second;
+    const int shift = session_trading_date_shift_days(session);
+    project_day_partition(p, [&](std::size_t k) {
+        // Use the date of the day's last instant on the local clock. The
+        // partition stores session ordinals, so undo their trading date shift.
+        return floor_div_day(calendar_clock_ms(days[k].second - 1, tz, true)) - shift;
+    }, projection_cache_bytes, scratch_directory);
+    out = std::move(p);
 }
 
 int64_t session_covered_instant_ms(int64_t ms, const std::string& tz,
