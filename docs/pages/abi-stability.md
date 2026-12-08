@@ -11,11 +11,14 @@ against tomorrow's runtime — and tells you when it won't.
 From 1.0.0, within one `PINEFORGE_VERSION_MAJOR` (the
 [public contract](public-contract.md) is the full statement):
 
-- **`PF_ABI_VERSION` is 6 from 1.15.0.** This release appends
-  `limit_fill_penetration_ticks` to the size-prefixed `pf_native_run_spec_v1`.
-  Rebuild strategy libraries: the loader refuses stamp 5. Version 1.8.0
-  raised the stamp to 5 for the native order layouts; earlier 1.x releases
-  used `PF_ABI_VERSION` 4. <!-- verified HEAD -->
+- **`PF_ABI_VERSION` is 7 from 1.16.0.** The public source adapter's
+  `PlacementSnapshot` gains `requested_qty_percent`, which changes its
+  size and the offsets of the fields that follow. Rebuild strategy libraries:
+  the loader refuses stamp 6. Version 1.15.0 raised the stamp to 6 when
+  `pf_native_run_spec_v1` gained `limit_fill_penetration_ticks`; version 1.8.0
+  raised it to 5 for the native order layouts. Earlier 1.x releases used ABI 4.
+  <!-- expectation corrected: 6 -> 7, because the public source adapter's
+  placement struct gains the exit's requested percentage. -->
   The layouts a caller allocates or strides over (`pf_report_t`, `pf_trade_t`,
   the metrics structs) do not change; a size-prefixed native struct grows
   only by an appended tail.
@@ -45,6 +48,7 @@ need to know the script host's layout.
 | Scenario | Outcome |
 | --- | --- |
 | A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:2968`); probe a newer symbol with `dlsym` first. |
+| A 1.16.0 consumer loads a strategy library stamped 6. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | Consumer and library from different majors, or from different 0.x minors. | **No guarantee.** Check `pf_abi_version()` and rebuild. |
@@ -83,10 +87,13 @@ Four layers:
    `scripts/check_corpus_parity.sh` against the public `corpus/` submodule.
 
 4. **Module stamp check** — the public Unix CTest row
-   `test_strategy_module_abi_epoch` loads compiled stamp probes through
+   `test_strategy_module_abi_epoch` loads synthetic modules through
    `docker/run_json.py::load_strategy`. It requires the typed ABI mismatch,
-   both version numbers and zero strategy entry-point calls for stamps 4
-   and 5, plus acceptance of the current header stamp (6 from 1.15.0).
+   both version numbers and zero strategy entry point calls for the previous
+   stamp (6) and the historical stamps 4 and 5. It accepts the current header
+   stamp (7).
+   <!-- expectation corrected: 6 -> 7, because the public source adapter's
+   placement struct gains the exit's requested percentage. -->
    Dynamic-loader resolution and initializers precede this function-based stamp check.
 
 A further check holds the stamps themselves to those layouts before a change
@@ -340,8 +347,10 @@ nm -D --defined-only my_strategy.so | awk '$2=="T"{print $3}' | sort
 Include `<pineforge/report_sink.h>` for the additive
 `pf_report_sink_fd_v1` descriptor and `strategy_set_report_sink_fd_v1`.
 `pf_report_sink_version()` and the wire format both remain at version 1.
-The module stamp is `PF_ABI_VERSION` 6 from 1.15.0. The existing path
+The module stamp is `PF_ABI_VERSION` 7 from 1.16.0. The existing path
 descriptor and all existing report, trade and receipt layouts stay unchanged.
+<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
+struct gains the exit's requested percentage. -->
 
 | Field | Type | Offset |
 | --- | --- | --- |
@@ -411,7 +420,9 @@ only after the fd API is admitted.
 `<pineforge/report_sink.h>` for both sink transports. It avoids a record
 read-back when a jailed child publishes its summary. The existing
 `pf_report_sink_receipt_v1` remains exactly 144 bytes. The wire and report
-sink ABI versions remain 1; the module stamp is `PF_ABI_VERSION` 6 from 1.15.0.
+sink ABI versions remain 1; the module stamp is `PF_ABI_VERSION` 7 from 1.16.0.
+<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
+struct gains the exit's requested percentage. -->
 
 `pf_report_sink_summary_v1` is 64 bytes, aligned to 8 bytes, with these
 offsets on both LP64 and ILP32:
