@@ -132,6 +132,107 @@ int check(const char* row, const char* zone, const char* session, const char* ty
     return !pass;
 }
 
+// One request on the chart's symbol: its feed count, completion count and last completed
+// close, read on every chart bar.
+class OneRequest final : public pineforge::source::PineStrategyHost {
+public:
+    explicit OneRequest(const char* tf) : tf_(tf) {}
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, tf_, input_tf_, false, false);
+    }
+    void evaluate_security(int, const Bar&, bool) override {}
+    void on_source_bar(const Bar&) override {
+        if (security_eval_states_.size() != 1) {
+            fed.push_back(-1);
+            completed.push_back(-1);
+            closes.push_back(pineforge::na<double>());
+            return;
+        }
+        const auto& state = security_eval_states_.front();
+        fed.push_back(static_cast<long long>(state.feed_count));
+        completed.push_back(static_cast<long long>(state.eval_complete_count));
+        closes.push_back(state.aggregator.last_completed().close);
+    }
+
+    std::vector<long long> fed, completed;
+    std::vector<double> closes;
+
+private:
+    const char* tf_;
+};
+
+bool compared(const char* row, const OneRequest& host, std::size_t bars) {
+    if (host.last_error().empty() && host.fed.size() == bars) return true;
+    std::printf("NOT COMPARED %s: reads %zu, expected %zu; error '%s', expected none\n", row,
+                host.fed.size(), bars, host.last_error().c_str());
+    std::exit(1);
+}
+
+// A dated day whose last chart bar is not its last whole slot, followed by the next dated
+// day's first input: the day is held on that bar and completes on the next input.
+int check_dated_day_held() {
+    const char* row = "dated day held to the next input";
+    const Millis night = kMonday - 9 * kHour, reopen = kMonday + 15 * kHour;
+    std::vector<Bar> bars{{20, 21, 19, 20, 1, night}, {23, 24, 22, 23, 1, night + 20 * kMinute}};
+    for (int m = 547; m <= 807; m += 20) {
+        const double px = 1000 + m;
+        bars.push_back({px, px + 1, px - 1, px, 1, kMonday + m * kMinute});
+    }
+    const std::size_t last = bars.size() - 1;
+    bars.push_back({3000, 3001, 2999, 3000, 1, reopen});
+    OneRequest host("D");
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("1500-0500,0907-1414:23456");
+    host.set_syminfo_type("futures");
+    if (!host.set_symbol_calendar({{night, kMonday + 854 * kMinute},
+                                   {reopen, kTuesday + 13 * kHour + 46 * kMinute}})) {
+        std::printf("NOT COMPARED %s: calendar refused\n", row);
+        std::exit(1);
+    }
+    host.run(bars.data(), static_cast<int>(bars.size()), "20", "20");
+    compared(row, host, bars.size());
+    bool pass = true;
+    for (std::size_t i = 0; i < bars.size(); ++i)
+        pass &= host.fed[i] == static_cast<long long>(i + 1);
+    std::printf("%s: completions %lld on the day's last bar, expected 0; %lld on the next input, "
+                "expected 1; completed close %.0f, expected %.0f\n", row, host.completed[last],
+                host.completed[last + 1], host.closes[last + 1], bars[last].close);
+    pass &= host.completed[last] == 0 && host.completed[last + 1] == 1
+        && host.closes[last + 1] == bars[last].close;
+    std::printf("%s %s\n", row, pass ? "PASS" : "FAIL");
+    return !pass;
+}
+
+// A two-day request whose first bucket opened a day before the chart's first bar: every input
+// is fed from bar 0, and that bucket completes when the next one opens.
+int check_multi_day_fed_from_bar_zero() {
+    const char* row = "two-day request fed from bar zero";
+    std::vector<Bar> bars;
+    for (Millis ts = kTuesday; ts < kTuesday + 2 * kDay; ts += kQuarter) {
+        const double px = 100 + static_cast<double>(bars.size());
+        bars.push_back({px, px + 1, px - 1, px, 1, ts});
+    }
+    const auto next_bucket = static_cast<std::size_t>(kDay / kQuarter);
+    OneRequest host("2D");
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    host.set_syminfo_type("crypto");
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    compared(row, host, bars.size());
+    bool pass = true;
+    for (std::size_t i = 0; i < bars.size(); ++i)
+        pass &= host.fed[i] == static_cast<long long>(i + 1);
+    std::printf("%s: fed %lld at bar 0, expected 1; completions %lld when the next bucket opens, "
+                "expected 1; completed close %.0f, expected %.0f\n", row, host.fed[0],
+                host.completed[next_bucket], host.closes[next_bucket],
+                bars[next_bucket - 1].close);
+    pass &= host.completed[next_bucket] == 1
+        && host.closes[next_bucket] == bars[next_bucket - 1].close;
+    std::printf("%s %s\n", row, pass ? "PASS" : "FAIL");
+    return !pass;
+}
+
 }  // namespace
 
 int main() {
@@ -191,5 +292,9 @@ int main() {
         {{H3, 19, origin + 2 * kHour, origin - kHour},
          {H4, 19, origin + kHour, origin - 3 * kHour},
          {D, 163, origin + 17 * kHour, origin - 7 * kHour}}, origin);
+
+    // A later input keeps a dated day open; an N-day request keeps its own partition.
+    failures += check_dated_day_held();
+    failures += check_multi_day_fed_from_bar_zero();
     return failures != 0;
 }
