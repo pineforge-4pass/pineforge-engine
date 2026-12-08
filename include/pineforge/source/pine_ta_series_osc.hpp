@@ -282,9 +282,9 @@ inline bool present_window(History& history, double source, std::uint64_t count,
 
 // ta.stoch(source, high, low, length) with a series length:
 // 100 * (source - lowest(low, length)) / (highest(high, length) - lowest(low, length)),
-// the multiplication first, as ta::Stoch answers: a missing source with both
-// bounds present holds the preceding result (na during warm-up); otherwise a
-// missing extreme or source, or a zero range, gives na.
+// multiplying first. A missing source with both bounds present, or a present source
+// with a zero window range, holds the previous bar's result (na if there is none).
+// Otherwise a missing source or window extreme gives na, as in ta::Stoch.
 class SeriesStoch {
 public:
     SeriesStoch() : SeriesStoch(window_cache_capacity()) {}
