@@ -1410,6 +1410,8 @@ private:
     }
     // Drops the entries of sec_ids the evaluator registry no longer holds.
     void prune_pine_security_states();
+    // True if a native request feed with bars has the daily period.
+    bool has_native_daily_feed() const;
     // True if an installed request feed has prices before the chart start.
     // Used at the first requested bucket and when choosing the native route.
     bool request_feed_precedes_chart() const;

@@ -3135,7 +3135,7 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         || (historical_security_lookahead_projection_explicit_
             && historical_security_lookahead_projection_)
         || historical_security_lookahead_projection_active_
-        || security_chart_only_range_)
+        || (security_chart_only_range_ && !has_native_daily_feed()))
         return false;
     // A run with a chart day partition keeps its sites on this host's own
     // drive: the partition is in force while a site of the chart's own symbol
