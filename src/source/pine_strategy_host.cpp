@@ -832,15 +832,15 @@ namespace {
 
 using SymbolCalendarLegs = std::vector<std::pair<std::int64_t, std::int64_t>>;
 
-// #1452: the legs of a symbol calendar day [open, close) on a session of
-// several windows. The calendar says which days trade and where a day ends;
-// the legs inside a day are the symbol session's, each on its own grid of
-// chart steps from its open: the spans of the session day that holds the
-// day's last instant, clipped to the day. A day that opens a whole first leg
-// before that session day does (the day that opens on the evening before a
-// weekend or a closed day) opens with that first leg, moved to the day's open;
-// a day that opens earlier by less starts its first leg at its own open.
-// Empty where the session holds no such day: the day's own steps stand.
+// #1452: use the session day holding the calendar day's last instant to
+// lay out the legs, and clip them to the calendar day. Each leg's grid
+// starts at the resulting leg open. If the calendar day opens before
+// the first leg, move that leg's start and grid to the calendar open.
+// Keep its length if the new start plus that length is at or before the
+// old start. Otherwise keep its old end, stretching the leg. The other
+// legs are only clipped to the calendar day.
+// If the session holds no day at the last instant, use the calendar
+// day's own steps.
 SymbolCalendarLegs symbol_calendar_legs(const native_calendar::SessionCalendar& session,
                                         std::int64_t open, std::int64_t close) {
     SymbolCalendarLegs legs;

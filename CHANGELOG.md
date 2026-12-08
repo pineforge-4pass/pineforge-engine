@@ -31,10 +31,10 @@ version number follows semantic versioning over the surfaces the
   when the symbol's point value is not 1, as a market entry placed while short is: it opens with
   its placed size (the short's size plus its own) and the margin call takes the excess there, on
   that bar. Before, no check ran at that fill and the long was held.
-- A full-margin market entry at a non-unit point value that opens from flat at the next bar's open
-  is now checked at its fill when the run has slippage too: when the slipped fill and its commission
-  leave the position short of margin, the margin call takes the shortfall on that bar, as without
-  slippage. Previously a run with slippage skipped that check and kept the whole entry.
+- A qualifying full-margin market entry at a non-unit point value can now get its margin check
+  at the next bar's open when the run has slippage. This covers entries from flat and reversals,
+  including cases with a cash-per-order fee. When the check finds a shortfall after the fill
+  and its fee, a margin call runs on that bar.
 - Under `process_orders_on_close`, a bar that closes an entry with `strategy.close`, cancels that entry's exit with `strategy.cancel` and then places an opposite market `strategy.entry` with an explicit quantity now opens the entry's own quantity plus the position held before the close at every pyramiding setting, as TradingView does; a second lot on the closed side, from `strategy.order` or `strategy.entry`, closes at the new entry's fill. Before, this held only at pyramiding 0. (#1156)
 - With the bar magnifier on the chart's own bars (a synthesized intrabar path), a `strategy.order`
   limit and the limit of a `strategy.exit` priced strictly inside the bar now fill at their own

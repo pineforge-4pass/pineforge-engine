@@ -19691,10 +19691,10 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         && finite_positive(source.exit_levels.limit)
         && (source.family == PineOrderFamily::ExitLimit
             || (source.family == PineOrderFamily::Order && !has_stop_level));
-    // An exit limit armed on this bar by its entry's fill is crossed on the
-    // path only when that fill left the price short of the limit. One the
-    // fill already put past its limit is marketable at once: no later sample
-    // crosses it, so it keeps the sample quote.
+    // An exit limit with from_entry set tests that id's newest lot for a fill
+    // on this bar past its limit. If so, the exit keeps the sample quote.
+    // An exit with no from_entry skips this test and can still fill at
+    // its own price.
     const auto armed_past_limit = [&]() {
         if (source.family != PineOrderFamily::ExitLimit || source.from_entry.empty())
             return false;
@@ -28284,7 +28284,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         int opposite_entry_count = 0;
         const PlacementSnapshot* turn_entry = nullptr;
         native_order::RequestHandle turn_handle{};
-        // Read only by protective_exit, which the point order gates. Market entries only.
+        // An opposite market entry or strategy.order can hold protective exits.
         const bool opposite_entry_pending = point_order && any_live_row(live_handles_, placement_,
             [&](const PlacementSnapshot& row) {
                 return row.opening && (source_market_entry(row)
@@ -28322,10 +28322,10 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
             }
             const bool market_close = pending.family == PineOrderFamily::Close
                 || pending.family == PineOrderFamily::CloseAll;
-            // An opposite market opening waiting at this open may be declined
-            // there, which kills the position's brackets (dormant until a margin
-            // call revives them: test_bracket_lifecycle_declined_reversal_l4c
-            // CASCADE). A waiting stop or limit entry does not hold exits back.
+            // A declined market turn can leave the brackets dormant until a
+            // margin call revives them. A waiting strategy.entry stop or limit
+            // leaves reached protective stops and take-profits eligible here,
+            // whether they close the whole position or part of it.
             const bool protective_exit = point_order && !opposite_entry_pending
                 && (pending.family == PineOrderFamily::ExitStop
                     || pending.family == PineOrderFamily::ExitLimit)
