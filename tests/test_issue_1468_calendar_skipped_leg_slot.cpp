@@ -5,6 +5,7 @@
 // flag must be cleared on the earlier bar. A scheduled leg end and the
 // calendar day's close keep their flags.
 //
+// Engine-only: no TradingView side.
 // Every bar and calendar interval here is invented. Source-bound (includes
 // pineforge/source): release profile only.
 

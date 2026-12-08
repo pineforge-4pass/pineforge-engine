@@ -131,7 +131,7 @@ bool verdict(const char* row, bool ok) {
     return ok;
 }
 
-// H1: TradingView reads close[1] = the earlier bucket on this shape (#1477).
+// H1: TradingView: close[1] reads the earlier bucket on this shape, measured 2026-12-08 (#1477).
 // The current bucket supplies close and both buckets supply the two bar average.
 bool row_h1(const RequestHistory& host, const char* row) {
     const auto& got = host.reads[3].value;

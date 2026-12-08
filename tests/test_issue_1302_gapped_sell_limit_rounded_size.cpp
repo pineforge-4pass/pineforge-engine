@@ -9,8 +9,10 @@
  * Rows H1 (buy, filled on a touch), H1s (sell, filled on a touch) and H2 (buy,
  * filled at a gapped open) of test_percent_limit_placement_fit assert those
  * cases. The issue states the gapped-fill rule without naming a side; this row
- * applies it to a sell limit, the one side no row covers.
+ * applies it to a sell limit, the one side no row covers: an unmeasured
+ * extension of the issue's rule.
  *
+ * Engine-only: no TradingView side.
  * Every bar and price here is invented.
  */
 

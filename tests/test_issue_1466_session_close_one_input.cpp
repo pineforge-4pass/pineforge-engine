@@ -29,6 +29,7 @@
 // Expected, derived from the rules: the "30" close seen on each chart bar
 // (0 = na before the first completed bucket), and the completed closes in
 // order, with no bucket dropped or repeated.
+// Engine-only: no TradingView side.
 
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

@@ -2,6 +2,7 @@
 // percentage the exit was requested with, apart from the share of the
 // position it could reserve. Every case runs an owned script on invented flat
 // bars; each FAIL line names the issue its case covers.
+// Engine-only: no TradingView side.
 #include "l8d_twin_support.hpp"
 
 #include <cstdio>

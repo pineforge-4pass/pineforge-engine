@@ -1,3 +1,6 @@
+// Calendar-day partition of a two-leg session (#1472).
+// Engine-only: no TradingView side.
+
 #include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 

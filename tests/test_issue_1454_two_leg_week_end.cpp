@@ -8,6 +8,9 @@
 // last day-leg bar. And a day whose close cuts its last input slot ends its
 // week on that cut slot, not on the whole slot before it.
 //
+// TradingView: the two-leg symbol's trading days these rows rebuild (the
+// evening leg opens the next trading day; the day before a closed Friday),
+// measured 2026-12-07.
 // Every bar here is invented: a UTC symbol on the session 1500-0500,0845-1345
 // (Monday .. Friday), whose evening leg opens the next trading day (a
 // Monday's on the Friday before), fifteen-minute bars, a full week A and a

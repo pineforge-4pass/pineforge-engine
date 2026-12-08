@@ -10,9 +10,9 @@
 // on the bar whose close reaches its end, whatever its other slots hold (the
 // real-end rule). Both apply to the same bar here, so that bar completes two
 // buckets: first the earlier one, then its own. The chart body on that bar
-// reads its own bucket. Before the fix the real-end rule ran only when a bar
-// merged into a bucket that already held one, so the own bucket waited for
-// the next bar.
+// reads its own bucket. Before the fix it read 102, the earlier bucket's
+// close, on both rows: the real-end rule ran only when a bar merged into a
+// bucket that already held one, so the own bucket waited for the next bar.
 //
 // Every bar closes at its own value: 100, 101, 102, then 103 on the bar in
 // the last slot, then 104, 105. Expected, derived from the rules: the "30"
@@ -20,6 +20,7 @@
 // completed closes are 101, 102, 103, 105 (no bucket dropped or repeated).
 // Two rows: a 24x7 chart on UTC, and a two-leg session whose night leg opens
 // at 17:25 and anchors its own grid there.
+// Engine-only: no TradingView side.
 
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>

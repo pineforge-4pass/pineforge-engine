@@ -114,17 +114,17 @@ bool check(const char* name, bool is_long, const Bar& fill_bar) {
 }  // namespace
 
 int main() {
-    // TradingView: at most four fills on a bar, the fifth at the next open.
+    // TradingView: at most four fills on a bar, the fifth at the next open, measured 2026-12-06.
     const bool r1 = check("r1 flat long", true, {23, 23, 23, 23, 10, 2 * bar_ms});
-    // TradingView: at most four fills on a bar, the fifth at the next open.
+    // TradingView: at most four fills on a bar, the fifth at the next open, measured 2026-12-06.
     const bool r2 = check("r2 flat short", false, {23, 23, 23, 23, 10, 2 * bar_ms});
-    // TradingView: at most four fills on a bar, the fifth at the next open.
+    // TradingView: at most four fills on a bar, the fifth at the next open, measured 2026-12-06.
     const bool r3 = check("r3 open at high", true, {25, 25, 21, 24, 10, 2 * bar_ms});
-    // TradingView: at most four fills on a bar, the fifth at the next open.
+    // TradingView: at most four fills on a bar, the fifth at the next open, measured 2026-12-06.
     const bool r4 = check("r4 open at low", false, {21, 25, 21, 22, 10, 2 * bar_ms});
-    // TradingView: at most four fills on a bar, the fifth at the next open.
+    // TradingView: at most four fills on a bar, the fifth at the next open, measured 2026-12-06.
     const bool k1 = check("k1 distinct points long", true, {24, 25, 21, 23, 10, 2 * bar_ms});
-    // TradingView: at most four fills on a bar, the fifth at the next open.
+    // TradingView: at most four fills on a bar, the fifth at the next open, measured 2026-12-06.
     const bool k2 = check("k2 distinct points short", false, {22, 25, 21, 23, 10, 2 * bar_ms});
     return r1 && r2 && r3 && r4 && k1 && k2 ? 0 : 1;
 }

@@ -3,6 +3,7 @@
 // own reserved units and partial request, and a targeted close's instruction
 // kind. Every case runs an owned script on invented flat bars; each FAIL line
 // names the issue its case covers.
+// Engine-only: no TradingView side.
 #include "l8d_twin_support.hpp"
 
 #include <cstdint>

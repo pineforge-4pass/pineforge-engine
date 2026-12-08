@@ -1,3 +1,8 @@
+// Last-slot request buckets fed from the chart (#1475).
+// TradingView: a request bucket whose only bar is its last slot returns that bar's close,
+// measured 2026-12-08.
+// The chart-fed layout of these rows: Engine-only: no TradingView side.
+
 #include <pineforge/bar.hpp>
 #include <pineforge/timeframe.hpp>
 

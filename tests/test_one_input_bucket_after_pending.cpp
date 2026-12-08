@@ -6,8 +6,7 @@
 // that bucket is still pending, the one input completes the earlier bucket
 // and the one-input bucket waits for the next input, so the chart sees the
 // earlier bucket's value for one more printed bar.
-// TradingView shows this pattern in a reference run on a sparse feed, with the
-// same chart-close rule as the one-input bucket of the feed-hole case.
+// Engine-only: no TradingView side.
 //
 // The candles below are built here, not read from a chart. The request is
 // twice the chart's timeframe, fed from a one-minute feed. Rows (main):
