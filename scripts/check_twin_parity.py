@@ -31,7 +31,7 @@ LEDGER = ROOT / "tests/twin_parity_ledger.md"
 # what the guard proves.
 BASE_MANIFEST_SHA256 = "17b16210aeb1d0f64f64c14845bbcf42c956a9cdcf7e0f564e7d4de0393ad3dd"
 INVENTORY_SHA256 = "31e4f7282f0ea1001a01d748259c6fb16a5559b9b20a5821fe397565970d24b9"
-LEDGER_SHA256 = "5f8d0549adbcc276cfa96efe322f382ab58486d9e195ddaf3cbe8a2af972a3fb"
+LEDGER_SHA256 = "9f3dd98ffc75306fde8e232b284025d5208beb2c0e6fe7fc96ae30881928ece7"
 
 APPENDIX_HEADING = "## Appendix 5 — CHECK-parity unobservable literal ledger"
 TABLE_HEADING = "| base file:line | CHECK text | reason unobservable | covering twin row |"
@@ -48,6 +48,7 @@ COVERING_ROW = re.compile(
     r"(?P<line>\d+)(?:\s|$)")
 NOT_PUBLIC_STATEMENT = re.compile(
     r"(?P<path>tests/test_[A-Za-z0-9_]+\.cpp) is not in the public tree")
+DOCUMENTATION_ONLY = "documentation only (base family outside the twin inventory)"
 
 A24_NAMES = frozenset({
     "test_chart_tf_security_split_feed", "test_get_input_source",
@@ -592,6 +593,23 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
     rewrites = inventory_data.get("observableRewrites", {})
     if not isinstance(rewrites, dict):
         raise ParityError("twin inventory observableRewrites must be an object")
+    # A row whose base family is not a checked inventory name is never compared
+    # below; it must say so, and its present covering twin rows are still read.
+    checkable = set(inventory_names(inventory))
+    for row in [*appendix.values(), *range_appendix.values()]:
+        family = row.location.rsplit(":", 1)[0][len("tests/"):-len(".cpp")]
+        documented = DOCUMENTATION_ONLY in row.reason
+        if family in checkable:
+            if documented:
+                raise ParityError(f"Appendix 5 row {row.location} is marked "
+                                  f"{DOCUMENTATION_ONLY}, but its family is checked")
+        elif not documented:
+            raise ParityError(f"Appendix 5 row {row.location} has base family {family} "
+                              f"outside the twin inventory without the mark "
+                              f"{DOCUMENTATION_ONLY}")
+        elif all((root / match["path"]).is_file()
+                 for match in COVERING_ROW.finditer(row.covering)):
+            validate_covering_row(root, row)
     total_base = total_matched = total_ledgered = total_rewritten = total_extra = 0
     used_exact: set[tuple[str, str]] = set()
     used_ranges: set[tuple[str, int, int]] = set()
