@@ -7,6 +7,9 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A multi-window session with an installed symbol calendar now clears a
+  session-provided last-bar flag when the feed skips a leg's scheduled final
+  slot and a later input remains in the same calendar day (#1468).
 - With `calc_on_order_fills`, a named market close advances to the next extreme even when it shares the current price, so the following entry waits for the next open after the second extreme. (#1474)
 - A short market `strategy.entry` placed while flat, sized at a default percent of equity under
   100, no longer fills at the next bar's opening print when its units cost more there than the
