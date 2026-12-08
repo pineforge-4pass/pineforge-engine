@@ -685,7 +685,7 @@ int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
 }  // namespace source
 
 bool source::PineStrategyHost::security_input_precedes_range_start(
-        const SecurityEvalState& state, int64_t input_ts, bool kernel_routing) const {
+        const SecurityEvalState& state, int64_t input_ts) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     const bool split = native_security_feed_enabled() || aux_security_feed_enabled();
@@ -753,27 +753,30 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         const bool before_epoch = state.aggregator.bucket_open_ms(input_ts) < start;
         if (before_epoch || !split) return before_epoch;
     }
-    // A chart-only quote feed can start in the middle of an intraday
-    // request. The part before its first chart bar is unavailable. Use the
-    // trading open, since a bucket label can precede the session itself.
-    if (!split && (state.feed_count == 0 || input_ts == security_first_chart_bar_ms_)
-        && security_first_chart_bar_ms_ > 0 && script_tf_seconds_ > 0 && input_tf_ == script_tf_
-        && (syminfo_.type == "forex" || syminfo_.type == "cfd")
+    if (!split && input_tf_ == script_tf_
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
         && !pine.lookahead_on && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {
+        if (state.feed_count != 0 && input_ts != security_first_chart_bar_ms_) return false;
+        const auto period = calendar_period_for(state.tf);
         const int seconds = safe_tf_to_clock_seconds(state.tf);
-        if (seconds > script_tf_seconds_ && seconds < kSecPerDay) {
-            const auto open = internal::aggregate_bucket_open_ms(
-                input_ts, seconds, syminfo_.timezone, syminfo_.session);
-            if (open < security_first_chart_bar_ms_) {
-                return session_covered_instant_ms(open, syminfo_.timezone, syminfo_.session)
-                    < security_first_chart_bar_ms_;
-            }
-        }
+        if (seconds <= script_tf_seconds_
+            && !(seconds == -1 && period != CalendarPeriod::NONE)) return false;
+        const double origin = get_syminfo_metadata("series_origin_ms");
+        const int64_t first = is_na(origin)
+            ? security_first_chart_bar_ms_ : static_cast<int64_t>(std::llround(origin));
+        if (first <= 0) return false;
+
+        // The label can precede the chart's origin even if no trade in the bucket does.
+        // TradingView also serves the first bucket when bar 0 is the symbol's first-ever bar,
+        // measured 2026-12-08; no run input carries that fact, so it is not modelled.
+        const int64_t open = period == CalendarPeriod::NONE
+            ? internal::aggregate_bucket_open_ms(input_ts, seconds, syminfo_.timezone,
+                                                  syminfo_.session)
+            : state.aggregator.bucket_open_ms(input_ts);
+        return open < first;
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // A single-feed intraday chart's series holds no bucket open at its first bar: an OTC D (R19,
-    // XAUUSD from Apr1 00:00Z); measured on TradingView with owned scripts (2026-12-04, 12-05): a
-    // W/M (a future, a stock, a crypto pair), or a D or coarser one on a two-leg session; no other.
+    // Preserve the calendar range rules for other feed and merge paths.
     const std::string &tz = syminfo_.timezone, &sess = syminfo_.session;
     const bool otc = syminfo_.type == "forex" || syminfo_.type == "cfd";
     const bool overnight = sess.size() > 8 && sess[4] == '-' && sess.find(',') == sess.npos
@@ -781,9 +784,6 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     const bool two_leg = sess.size() > 18 && sess[9] == ',' && (sess.size() < 20 || sess[19] == ':')
         && (sess.compare(5, 4, sess, 0, 4) <= 0 || sess.compare(15, 4, sess, 10, 4) <= 0);
     const auto requested = calendar_period_for(state.tf);
-    // Calendar W/M requests keep the measured cut. D/1D keeps it on a
-    // two-leg session; a one-window daily request keeps main's partial day.
-    // Fixed intraday minute requests retain main's first-cell behavior.
     const bool calendar_request = requested == CalendarPeriod::WEEK
         || requested == CalendarPeriod::MONTH || (requested == CalendarPeriod::DAY && two_leg);
     const bool partial_bucket_absent = otc
@@ -796,10 +796,8 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         if (!otc && state.feed_count != 0) return false;
         // A masked overnight D opens at its interval open, before the session-day of the chart's
         // first bar; the cut keys on that session-day's stamp, on the aggregator's own clock.
-        // Routing keeps the bucket open: the kernel's calendar step completes such a D on the
-        // session's last chart bar, where the Pine drive holds it to the reopen.
         const bool day_stamp = requested == CalendarPeriod::DAY
-            && !state.aggregator.has_native_periods() && !kernel_routing;
+            && !state.aggregator.has_native_periods();
         static const std::string utc = "UTC";
         const std::string& atz = tz.empty() ? utc : tz;
         // A metal's D bar is stamped 17:00 ET, an hour before it trades: the covered open.
@@ -839,7 +837,7 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     // nominal open precedes the first chart bar is dropped iff the feed
     // traded between that open and the first chart bar. A finer-than-chart
     // evaluator is never cut (its slice begins at the first chart bar), and a
-    // single-feed run is cut above (only the measured shapes named there).
+    // chart-only run uses the label comparison above.
     if (security_first_chart_bar_ms_ <= 0 || !aux_security_feed_enabled()
         || pine.lower_tf_requested || pine.lower_tf_array_requested
         || script_tf_seconds_ <= 0) {
@@ -1515,9 +1513,19 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         close_ms = next_ms = (last + 1)->second - 1;
     }
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
+    auto confirmation = state.aggregator.native_period_confirmation(
+        state.tf, state.evaluator_input_tf, !pine.lookahead_on);
+    if (next_ms == 0 && period == CalendarPeriod::DAY && confirmation.confirm
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay && input_tf_ == script_tf_
+        && !pine.series_selected_timeframe && !pine.lower_tf_requested
+        && !pine.lower_tf_array_requested && !scheduler_.input_is_observed_ticks()) {
+        confirmation.complete_scheduled_day_tail = !native_security_feed_enabled();
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        confirmation.complete_scheduled_day_tail &= !aux_security_feed_enabled();
+#endif
+    }
     AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms, feed_tf, state.tf,
-        state.aggregator.native_period_confirmation(
-            state.tf, state.evaluator_input_tf, !pine.lookahead_on));
+        confirmation);
     if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
         ab = state.aggregator.complete_boundary_input(ab);
     }

@@ -236,10 +236,12 @@ void partial_start() {
     // The weekly first bucket.
     first("weekly ATR", split, W, &Value::atr, end_day(73), 6, 13);
 
-    // 6. Both inputs contain exactly the same candles after the cut. Each
-    // chart close therefore sees the same slot, OHLC-derived values and na.
-    // No TradingView side: equality between inputs.
-    for (int id = 0; id < site_count; ++id) {
+    // expectation corrected: matching first four-hour slots -> a cut on the chart-only path,
+    // because its first four-hour label precedes the first chart bar.
+    // Basis: measured on TradingView 2026-12-08 (cut before the chart start).
+    // D, W and M still compare the providers at every chart close.
+    first("chart-only four-hour close after the cut", single, H, &Value::close, end_day(0), 100, 0);
+    for (int id = D; id < site_count; ++id) {
         for (auto field : {&Value::index, &Value::time, &Value::close,
                            &Value::ema, &Value::atr, &Value::rsi}) {
             for (std::size_t k = 0; k < split.reads.size(); ++k)
@@ -317,10 +319,8 @@ void controls() {
         expect("late day-two daily close", 3 * 76 - 1, h.reads[3 * 76 - 1].sites[D].close, 102);
     }
 
-    // 7. A one-window, non-overnight D is outside the single-feed cut.
-    // The first chart bar is 09:15 of a 09:00-10:00 session. Three chart
-    // bars complete its partial daily candle at 09:45, with close 12.
-    // One-window daily first day: its partial day is kept, as on main (cited in the header).
+    // 7. The chart starts inside its first day. The separate feed keeps that
+    // day under its own rules; the chart-only request starts with the next.
     Feeds one;
     one.finer.push_back(candle(monday - 7 * day, 9000, 5));
     for (int d = 0; d < 2; ++d) {
@@ -333,8 +333,11 @@ void controls() {
     }
     for (bool split : {false, true}) {
         Requests kept;
+        // expectation corrected: (2, 12) -> (6, 16) for chart-only, because its day is cut.
+        // Basis: measured on TradingView 2026-12-08 (cut before the chart start).
         if (run("one-window daily", kept, one, split, false, "0900-1000"))
-            first("partial daily kept", kept, D, &Value::close, 2, 12, 0);
+            first("one-window daily first close", kept, D, &Value::close,
+                  split ? 2 : 6, split ? 12 : 16, 0);
     }
     // An official bar stamped before 09:15 cannot supply its 9000 close
     // to the kept bucket. The following day's stamp is in range and its

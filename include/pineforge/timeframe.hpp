@@ -375,6 +375,7 @@ private:
 struct NativeCloseConfirmation {
     bool confirm = false;
     bool daily_input = false;
+    bool complete_scheduled_day_tail = false;  // A final input reaching its day's close.
 };
 
 class TimeframeAggregator {

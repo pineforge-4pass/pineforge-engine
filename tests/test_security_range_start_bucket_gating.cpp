@@ -686,8 +686,7 @@ static void test_single_feed_otc_daily_partial_bucket() {
                 failures > before ? "FAIL" : "ok");
 }
 
-// OANDA's daily label is 17:00 ET but trading starts at 18:00. A feed
-// beginning at that actual open contains the whole bar and must keep it.
+// The first chart bar is the first trade of the day, after the daily label.
 static void test_single_feed_cfd_actual_open_is_not_partial() {
     int before = failures;
     const int64_t begin=utc_ms(2025,4,1,22), end=utc_ms(2025,4,4,21);
@@ -704,8 +703,10 @@ static void test_single_feed_cfd_actual_open_is_not_partial() {
     h.run(bars.data(),static_cast<int>(bars.size()),"15","15");
     CHECK(h.last_error().empty(), "single-feed cfd aligned run succeeds");
     CHECK(!h.completed[0].empty(), "single-feed cfd aligned D completes");
+    // expectation corrected: first daily label -> second, because the first precedes the chart.
+    // Basis: measured on TradingView 2026-12-08 (cut before the chart start).
     if (!h.completed[0].empty()) CHECK_EQ_MS(h.completed[0].front(),
-        utc_ms(2025,4,1,21), "keep whole cfd day whose stamp precedes trading");
+        utc_ms(2025,4,2,21), "skip the whole day whose label precedes the first chart bar");
     std::printf("test_single_feed_cfd_actual_open_is_not_partial: %s\n",
                 failures > before ? "FAIL" : "ok");
 }

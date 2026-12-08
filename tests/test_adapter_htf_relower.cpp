@@ -572,7 +572,9 @@ void test_forex_daily() {
     prime(host, "forex");
     run_batch(host, bars, "15", "15");
     expect(host, want(kForexDaily));
-    expect_route(host, false, 1);
+    // expectation corrected: adapter -> kernel, because the first label is at the chart start.
+    // Basis: measured on TradingView 2026-12-08 (served at the chart start).
+    expect_route(host, true, 1);
 }
 
 void test_range_start_warmup() {

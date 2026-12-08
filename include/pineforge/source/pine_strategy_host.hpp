@@ -1418,16 +1418,15 @@ private:
     // security_range_start_ms_ under the flag, else the run's first chart
     // bar for a coarser-than-chart / chart-timeframe evaluator
     // (security_first_chart_bar_ms_, split-feed runs with the auxiliary feed
-    // proving prior trading, or chart-only forex/cfd D and fixed intraday
-    // lookahead-off requests keyed to the actual trading open; false for lower TFs). The
-    // progressive feed and the historical lookahead projection builder must
+    // proving prior trading). For chart-only coarser scalar requests with
+    // lookahead off, compare the bucket label with the declared series origin
+    // or, if absent, the first chart bar. The progressive feed and projection builder must
     // agree on this predicate so projected child indexes line up with the
     // per-state feed cursor.
     // On a chart that takes the chart-start rules, all split-feed inputs also obey the chart
     // start; both paths share the measured first-bucket cut.
-    // kernel_routing: same_symbol_sites_routable asks on the aggregator's clock.
-    bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts,
-                                             bool kernel_routing = false) const;
+    bool security_input_precedes_range_start(const SecurityEvalState& state,
+                                             int64_t input_ts) const;
     // Whether this chart takes the two chart-start rules of request.security:
     // no request input from before the first chart bar, and a fixed request's
     // ta.ema warming up from na. False on a daily or coarser chart.
@@ -1750,12 +1749,9 @@ protected:
     // their first bucket). Whether the bucket was in progress is read from
     // the auxiliary 1m feed (did it trade between the bucket's nominal open
     // and the first chart bar? the NSE week whose Monday was a holiday opens
-    // on Tuesday and is kept). Chart-only forex/cfd D requests and coarser
-    // fixed intraday lookahead-off requests also omit their partial first bar,
-    // using its actual trading open. Other single-feed series keep their feed-start
-    // behavior; native feeds retain their own rules. Lower-TF evaluators are
-    // untouched (their slices begin at the first chart bar anyway). The flag
-    // above keeps its explicit epoch; security_ema_na_warmup follows this cut.
+    // on Tuesday and is kept). On chart-only intraday runs this is the default
+    // origin for the labelled-open cut. Lower-TF evaluators keep their own
+    // rules. The flag above keeps its explicit epoch.
     int64_t security_first_chart_bar_ms_ = 0;
 
     // Nominal close (TradingView's time_close) of the CALLING chart bar the

@@ -1732,6 +1732,14 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
     const bool native_periods = s.agg && s.agg->has_native_periods();
     const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
+    const auto reaches_daily_close = [&] {
+        return input_bar.timestamp + input_seconds * 1000
+            >= session_period_last_traded_close_ms(input_bar.timestamp, atz, asess,
+                                                   CalendarPeriod::DAY);
+    };
+    const bool scheduled_day_tail = s.confirmation.complete_scheduled_day_tail && !interval
+        && cal_period == CalendarPeriod::DAY && input_seconds > 0 && !has_later_input
+        && reaches_daily_close();
     // An explicit interval retains the target's unit AND count. Compare the
     // actual first input, rather than a compatibility bar label in a session
     // gap, with these bounds.
@@ -1747,7 +1755,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     if (s.sub_bar_count == 0) {
         // Very first bar
         feed_reset_current(s, input_bar);
-        if (!interval && weeks == 1) {
+        if (!interval && weeks == 1 && !scheduled_day_tail) {
             result.bar = s.current_bar;
             result.is_complete = false;
             result.sub_bar_count = s.sub_bar_count;
@@ -1757,7 +1765,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     } else if (boundary) {
         if (s.current_emitted_complete) {
             feed_reset_current(s, input_bar);
-            if (!interval && weeks == 1) {
+            if (!interval && weeks == 1 && !scheduled_day_tail) {
                 result.bar = s.current_bar;
                 result.is_complete = false;
                 result.sub_bar_count = s.sub_bar_count;
@@ -1956,21 +1964,11 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                 || (calling_close_ms && *calling_close_ms >= (interval ? interval->last_traded_close_ms : nominal_close()));
         }
     }
-    if (!complete && native_periods && cal_period == CalendarPeriod::DAY
-        && input_seconds > 0 && !has_later_input) {
-        // The feed's last bar under a native period partition (no next bar
-        // to compare): a bar whose close reaches its session-day's close is
-        // the day's last chart bar on a wrapped session too -- ES1! "D"
-        // completes on a chart ending at Fri 15:45 CT (16:00 close), as
-        // TradingView's tape does on that bar (esd-aug, 08-15 15:45). The
-        // nominal rules above cannot see it: a 1700-1600 session-day rolls
-        // at 17:00, not at its 16:00 close. Without a native feed the feed's
-        // last bar keeps the nominal rules bit-identical.
-        const std::string& atz = s.anchor_tz ? *s.anchor_tz : anchor_utc();
-        const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
-        complete = input_bar.timestamp + input_seconds * 1000
-            >= session_period_last_traded_close_ms(input_bar.timestamp, atz,
-                                                   asess, CalendarPeriod::DAY);
+    if (!complete && cal_period == CalendarPeriod::DAY && input_seconds > 0 && !has_later_input) {
+        // With no successor, the scheduled close can confirm the last input
+        // of a daily bucket. The bucket's next label may be after that close.
+        // A native partition or an explicit caller opt-in enables this rule.
+        complete = scheduled_day_tail || (native_periods && reaches_daily_close());
     }
     // Nor is a period over while the next known input bar still belongs to
     // it. The nominal rules end a period at its session template's last
