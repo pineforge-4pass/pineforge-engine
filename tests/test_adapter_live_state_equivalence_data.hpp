@@ -641,9 +641,17 @@
 //     crosses): a strategy.order limit and the limit leg of a strategy.exit now fill at their own price, as entry
 //     limits already did (block "#1265 level fill" above), not at the crossing sample's price. No TradingView
 //     side: this table is the engine's own transcript.
+// expectation corrected (members merged since the last re-record, kTranscriptDigests, 3 of 108 values), harvested with
+// PINEFORGE_V19E_HARVEST on this tree; every other value is retained byte for byte. Each moved value is a magnifier
+// configuration, with counts unchanged.
+//   reversals seed 209458: 15963607886702470429 -> 10117381973880328361 (125 trades, 379 commands, 419 rows placed -> 125 trades, 379 commands, 419 rows placed)
+//   reversals seed 1675664: 11998016704325299117 -> 9253320857786472986 (117 trades, 406 commands, 435 rows placed -> 117 trades, 406 commands, 435 rows placed)
+//   brackets seed 1885123: 636965440428736405 -> 7026890839467992235 (71 trades, 533 commands, 678 rows placed -> 71 trades, 533 commands, 678 rows placed)
+//     The three moved digests are hash folds of a member change between the last re-record and this tree; in each
+//     run the first bar that differs is bar 320. No TradingView side: this table is the engine's own transcript.
 constexpr std::uint64_t kTranscriptDigests[] = {
     15940146080492946418ull,  // reversals seed 104729, 111 trades, 388 commands, 429 rows placed
-    15963607886702470429ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
+    10117381973880328361ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
     12971801102664650346ull,  // reversals seed 314187, 254 trades, 759 commands, 785 rows placed
     8091262917137557599ull,  // reversals seed 418916, 102 trades, 374 commands, 361 rows placed
     9261212811871081174ull,  // reversals seed 523645, 101 trades, 422 commands, 380 rows placed
@@ -657,7 +665,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     8205138324344866366ull,  // reversals seed 1361477, 94 trades, 410 commands, 379 rows placed
     13073505909602847889ull,  // reversals seed 1466206, 154 trades, 387 commands, 435 rows placed
     11669917698342807151ull,  // reversals seed 1570935, 69 trades, 344 commands, 269 rows placed
-    11998016704325299117ull,  // reversals seed 1675664, 117 trades, 406 commands, 435 rows placed
+    9253320857786472986ull,  // reversals seed 1675664, 117 trades, 406 commands, 435 rows placed
     6506199432179095561ull,  // reversals seed 1780393, 177 trades, 662 commands, 633 rows placed
     4784566319748777334ull,  // reversals seed 1885122, 127 trades, 396 commands, 403 rows placed
     15873875672508980850ull,  // reversals seed 1989851, 170 trades, 429 commands, 454 rows placed
@@ -695,7 +703,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     1344000592364960883ull,  // brackets seed 1570936, 67 trades, 475 commands, 604 rows placed
     18389287007689843696ull,  // brackets seed 1675665, 68 trades, 551 commands, 625 rows placed
     92365095255897379ull,  // brackets seed 1780394, 98 trades, 731 commands, 734 rows placed
-    636965440428736405ull,  // brackets seed 1885123, 71 trades, 533 commands, 678 rows placed
+    7026890839467992235ull,  // brackets seed 1885123, 71 trades, 533 commands, 678 rows placed
     9004609120607052660ull,  // brackets seed 1989852, 81 trades, 528 commands, 545 rows placed
     13597205617190847725ull,  // brackets seed 2094581, 69 trades, 538 commands, 608 rows placed
     6146492200473991639ull,  // brackets seed 2199310, 66 trades, 465 commands, 566 rows placed
