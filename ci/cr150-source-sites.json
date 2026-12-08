@@ -47997,7 +47997,7 @@
    "scope": [
     "namespace pineforge #1",
     "bool source :: PineStrategyHost :: security_input_precedes_range_start ( const SecurityEvalState & state , int64_t input_ts , bool kernel_routing ) const #1",
-    "if ( partial_bucket_absent && security_first_chart_bar_ms_ > 0 && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay && ! pine . lower_tf_requested && ! pine . lower_tf_array_requested ) #1"
+    "if ( ( use_daily_trading_open || ( ! overnight && calendar_request ) ) && security_first_chart_bar_ms_ > 0 && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay && ! pine . lower_tf_requested && ! pine . lower_tf_array_requested ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",

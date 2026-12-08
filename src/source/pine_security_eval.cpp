@@ -753,47 +753,47 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         const bool before_epoch = state.aggregator.bucket_open_ms(input_ts) < start;
         if (before_epoch || !split) return before_epoch;
     }
-    // A chart-only quote feed can start in the middle of an intraday
-    // request. The part before its first chart bar is unavailable. Use the
-    // trading open, since a bucket label can precede the session itself.
-    if (!split && (state.feed_count == 0 || input_ts == security_first_chart_bar_ms_)
+    const auto& tz = syminfo_.timezone;
+    const auto& sess = syminfo_.session;
+    const auto* calendar = session_flag_calendar_ ? &*session_flag_calendar_ : nullptr;
+    const auto* window = calendar && calendar->windows().size() == 1
+        ? &calendar->windows().front() : nullptr;
+    // A window ending at midnight does not extend into the next day.
+    const bool overnight = window && window->end_minutes() != 0
+        && (window->wraps() || window->full_day());
+    const bool overnight_or_all_day = overnight || (calendar && calendar->all_day())
+        || (window && (window->full_day()
+            || (window->start_minutes() == 0 && window->end_minutes() == 24 * 60)));
+
+    // On these sessions a chart-only fixed request starts with a whole bucket.
+    // The part before the first chart bar is unavailable.
+    // Use the trading open, which can be later than the bucket label.
+    if (!split && overnight_or_all_day
+        && (state.feed_count == 0 || input_ts == security_first_chart_bar_ms_)
         && security_first_chart_bar_ms_ > 0 && script_tf_seconds_ > 0 && input_tf_ == script_tf_
-        && (syminfo_.type == "forex" || syminfo_.type == "cfd")
         && !pine.lookahead_on && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {
         const int seconds = safe_tf_to_clock_seconds(state.tf);
         if (seconds > script_tf_seconds_ && seconds < kSecPerDay) {
-            const auto open = internal::aggregate_bucket_open_ms(
-                input_ts, seconds, syminfo_.timezone, syminfo_.session);
+            const auto open = internal::aggregate_bucket_open_ms(input_ts, seconds, tz, sess);
             if (open < security_first_chart_bar_ms_) {
-                return session_covered_instant_ms(open, syminfo_.timezone, syminfo_.session)
-                    < security_first_chart_bar_ms_;
+                return session_covered_instant_ms(open, tz, sess) < security_first_chart_bar_ms_;
             }
         }
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // A single-feed intraday chart's series holds no bucket open at its first bar: an OTC D (R19,
-    // XAUUSD from Apr1 00:00Z); measured on TradingView with owned scripts (2026-12-04, 12-05): a
-    // W/M (a future, a stock, a crypto pair), or a D or coarser one on a two-leg session; no other.
-    const std::string &tz = syminfo_.timezone, &sess = syminfo_.session;
-    const bool otc = syminfo_.type == "forex" || syminfo_.type == "cfd";
-    const bool overnight = sess.size() > 8 && sess[4] == '-' && sess.find(',') == sess.npos
-        && sess.compare(5, 4, sess, 0, 4) <= 0 && sess.compare(5, 4, "0000") != 0;
     const bool two_leg = sess.size() > 18 && sess[9] == ',' && (sess.size() < 20 || sess[19] == ':')
         && (sess.compare(5, 4, sess, 0, 4) <= 0 || sess.compare(15, 4, sess, 10, 4) <= 0);
     const auto requested = calendar_period_for(state.tf);
-    // Calendar W/M requests keep the measured cut. D/1D keeps it on a
-    // two-leg session; a one-window daily request keeps main's partial day.
-    // Fixed intraday minute requests retain main's first-cell behavior.
+    const bool use_daily_trading_open = overnight_or_all_day && (state.tf == "D" || state.tf == "1D");
+    // Daily requests on these sessions use the covered open. Keep the other calendar rules.
     const bool calendar_request = requested == CalendarPeriod::WEEK
         || requested == CalendarPeriod::MONTH || (requested == CalendarPeriod::DAY && two_leg);
-    const bool partial_bucket_absent = otc
-        ? state.tf == "D" || state.tf == "1D"
-        : !overnight && calendar_request;
-    if (partial_bucket_absent && security_first_chart_bar_ms_ > 0
+    if ((use_daily_trading_open || (!overnight && calendar_request)) && security_first_chart_bar_ms_ > 0
         && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
         && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {
-        // Once a non-OTC site has input, its first bucket was admitted.
-        if (!otc && state.feed_count != 0) return false;
+        // For the other calendar requests, stop checking once there is input.
+        // The daily open check also applies when a split feed resumes.
+        if (!use_daily_trading_open && state.feed_count != 0) return false;
         // A masked overnight D opens at its interval open, before the session-day of the chart's
         // first bar; the cut keys on that session-day's stamp, on the aggregator's own clock.
         // Routing keeps the bucket open: the kernel's calendar step completes such a D on the
@@ -802,14 +802,15 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
             && !state.aggregator.has_native_periods() && !kernel_routing;
         static const std::string utc = "UTC";
         const std::string& atz = tz.empty() ? utc : tz;
-        // A metal's D bar is stamped 17:00 ET, an hour before it trades: the covered open.
-        const int64_t open = otc ? session_period_open_ms(input_ts, tz, sess, CalendarPeriod::DAY)
+        const int64_t open = use_daily_trading_open
+            ? session_period_open_ms(input_ts, tz, sess, CalendarPeriod::DAY)
             : day_stamp ? internal::session_day_stamp_open_ms(input_ts, atz, sess)
             : state.aggregator.bucket_open_ms(input_ts);
         if (!split || request_feed_precedes_chart()) {
             // A truncated daily feed can label a partial period with the chart start.
-            if (split && !otc && open == security_first_chart_bar_ms_ && !chart_day_partition_.empty()
-                && chart_day_partition_.stamps.front() == open) {
+            // Recover the period's open from the partition when that happens.
+            if (split && !use_daily_trading_open && open == security_first_chart_bar_ms_
+                && !chart_day_partition_.empty() && chart_day_partition_.stamps.front() == open) {
                 const NativeDayPartitionScope nominal(nullptr);
                 const auto period_open = requested == CalendarPeriod::NONE
                     ? internal::aggregate_bucket_open_ms(input_ts, safe_tf_to_clock_seconds(state.tf), tz, sess)
