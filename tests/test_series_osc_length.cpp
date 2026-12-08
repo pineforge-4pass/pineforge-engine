@@ -333,17 +333,15 @@ PresentExtreme present_extreme(const std::vector<double>& side, std::size_t bar,
     return result;
 }
 
-double stoch_reading(double source, double high, double low) {
-    return high == low ? NA : 100.0 * (source - low) / (high - low);
+double stoch_reading(double source, double high, double low, double previous = NA) {
+    return high == low ? previous : 100.0 * (source - low) / (high - low);
 }
 
-double direct_stoch(const Tapes& t, std::size_t i, std::size_t n) {
+double direct_stoch(const Tapes& t, std::size_t i, std::size_t n, double previous = NA) {
     if (i + 1 < n) return NA;
     const double hi = present_extreme(t.high, i, n, true).value;
     const double lo = present_extreme(t.low, i, n, false).value;
-    const double range = hi - lo;
-    if (range == 0.0) return NA;
-    return 100.0 * (t.source[i] - lo) / range;
+    return stoch_reading(t.source[i], hi, lo, previous);
 }
 
 double direct_wpr(const Tapes& t, std::size_t i, std::size_t n) {
@@ -837,7 +835,10 @@ void constant_length(const Tapes& t, const char* target = "constant") {
             if constexpr (std::is_same_v<F, Stoch>) {
                 // measured on TradingView with owned scripts (2026-12-04)
                 // measured on TradingView with owned scripts (2026-12-05)
-                expected = direct_stoch(t, i, length);
+                // expectation corrected: na -> 50 at length 1 on bar 19, because
+                // the flat window holds the preceding bar's stochastic value.
+                // Flat-window stochastic rule measured on TradingView 2026-12-08; values on invented bars.
+                expected = direct_stoch(t, i, length, reference.previous);
             } else {
                 expected = F::fixed(fixed, t, i);
             }
