@@ -13,9 +13,9 @@ TV's Open row where it was previously simply absent.
 run_strategy.py therefore bounds the feed (``ohlcv_end_ms``) to
 TradingView's RANGE END, read from the tape's metrics.json — the bars
 opening before ``to`` as 00:00 UTC (``rangeProvenance.requestedRange.to``
-when the tape records it, else the ``to`` date; a new owned script's TradingView run
-shows the range is [from, to), so the bar opening at ``to`` is outside) — and writes the
-range-end close rows, each marked "open" in the CSV's trailing ``Engine
+when the tape records it, else the ``to`` date; an owned script's TradingView run
+(2026-12-07 UTC) shows the range is [from, to), so the bar opening at ``to`` is
+outside) — and writes the range-end close rows, each marked "open" in the CSV's trailing ``Engine
 range-end`` column. Not the tape's last trade row: a first cut did that
 and the full-population gate failed hard.regression on
 the session-breakout probe (110 -> 109 trades) — its last
@@ -229,11 +229,12 @@ class MetricsRangeEndTests(unittest.TestCase):
 
     def test_rule_matches_every_lanes_returned_range(self) -> None:
         # TradingView's own returnedRange.to on the ws tapes (survey of the
-        # reference lane directories, 2026-09-02) is at or before
-        # requestedRange.to = 05-01 00:00 UTC, and `to` is UTC midnight even
-        # on CME's America/Chicago chart. A new owned script's TradingView run shows
-        # the range end is exclusive: a returned `to` equal to the requested
-        # one is the range's end edge, and no bar opening there is inside.
+        # reference lane directories, 2026-09-02) is the open of the last
+        # bar at or before requestedRange.to = 05-01 00:00 UTC: the bar
+        # OPENING at `to` is inside the range, the next one is not, and
+        # `to` is UTC midnight even on CME's America/Chicago chart.
+        # Superseded by an owned script's TradingView run (2026-12-07 UTC):
+        # the range end is exclusive; a bar opening at `to` is not inside.
         returned_to = {
             "BINANCE:BTCUSDT 15": _utc_ms(2026, 5, 1, 0, 0),
             "CME_MINI:ES1! 15": _utc_ms(2026, 5, 1, 0, 0),
@@ -1072,12 +1073,16 @@ class ServedRangeCutTests(unittest.TestCase):
             _run_main(d, feed, out, trades)
             return [r["Date and time"] for r in _csv_trades(out) if r["Type"] == "Entry long"]
 
+    # Harness guard, no TradingView side: main()'s cut from the served-range record drops
+    # an entry on the served end (fake strategy, invented tape).
     def test_engine_entry_at_served_end_is_not_written(self) -> None:
         with mock.patch.dict(WS_METRICS_ETH["rangeProvenance"], {"openTradeNumbers": []}):
             self.assertEqual(
                 self._written_entries(TV_LAST_BAR, [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]),
                 ["2026-04-30 23:45"])
 
+    # Harness guard, no TradingView side: a served end before the requested end bounds
+    # the cut and the feed (fake strategy, invented tape).
     def test_engine_entry_at_served_end_before_requested_end_is_not_written(self) -> None:
         # The served range ends an hour before TV's range end, which bounds the feed.
         served_to = TV_LAST_BAR - 4 * FIFTEEN_MIN
@@ -1181,9 +1186,9 @@ class _FeedRecordingStrategy(run_strategy.Strategy):
 class ServedRangeRequestFeedTests(unittest.TestCase):
     """Drive main() through Strategy.run to the feed setters under both readers.
 
-    expectation corrected: ts < to + chart interval -> ts < to, because a
-    new owned script's TradingView run shows the range end is exclusive: ``to`` is
-    the open of the first bar after the range. Request history before
+    expectation corrected: ts < to + chart interval -> ts < to, because an
+    owned script's TradingView run (2026-12-07 UTC) shows the range end is
+    exclusive: ``to`` is the open of the first bar after the range. Request history before
     ``from`` also reaches the engine."""
 
     SERVED = {"tv_served_range_ms": {"from": SERVED_FROM, "to": TV_LAST_BAR}}
@@ -1227,8 +1232,9 @@ class ServedRangeRequestFeedTests(unittest.TestCase):
 
     def test_finer_feed_starts_on_last_15m_chart_bar(self) -> None:
         # expectation corrected: the last chart bar opens at to - 15m, not at to,
-        # because a new owned script's TradingView run shows the range end is exclusive;
-        # the aux rows sit on the bar before it and the finer rows on it.
+        # because an owned script's TradingView run (2026-12-07 UTC) shows the range
+        # end is exclusive; the aux rows sit on the bar before it and the finer rows
+        # on it.
         to = 3 * DAY
         last_bar = to - FIFTEEN_MIN
         aux = [last_bar - 2 * MINUTE, last_bar - MINUTE]
@@ -1661,8 +1667,8 @@ class ServedRangeEndTests(unittest.TestCase):
 
 
 class ExclusiveRangeEndTests(unittest.TestCase):
-    """The range is [from, to): a new owned script's TradingView run shows the range
-    end is exclusive. No chart bar that opens at or after ``to`` reaches the
+    """The range is [from, to): an owned script's TradingView run (2026-12-07 UTC)
+    shows the range end is exclusive. No chart bar that opens at or after ``to`` reaches the
     engine, so nothing fills or is written there and the last fill is at the
     close of the bar before ``to``; request rows stop at ``to``; a position
     still open at the end has a row only when the tape's own range metadata
@@ -1778,6 +1784,8 @@ class RangeEndConventionTests(unittest.TestCase):
             entries = [r["Date and time"] for r in _csv_trades(out) if r["Type"] == "Entry long"]
             return call["ohlcv_end_ms"], call["request_feed_before_ms"], entries
 
+    # Harness guard, no TradingView side: the old inclusive reading of a tape whose range
+    # record has no openTradeNumbers, on synthetic 1970 bars.
     def test_range_end_inclusive_without_open_trade_numbers(self) -> None:
         span = {"from": self.END - FIFTEEN_MIN, "to": self.END}
         metrics = {"rangeProvenance": {
@@ -1788,10 +1796,14 @@ class RangeEndConventionTests(unittest.TestCase):
         self.assertEqual(self._run_range(metrics),
                          (self.END, self.END + FIFTEEN_MIN, [self.END_STAMP, self.PREVIOUS_STAMP]))
 
+    # Harness guard, no TradingView side: a served range alone keeps the old inclusive
+    # reading, on synthetic 1970 bars.
     def test_range_end_inclusive_with_only_a_served_range(self) -> None:
         self.assertEqual(self._run_range({}),
                          (self.END, self.END + FIFTEEN_MIN, [self.END_STAMP, self.PREVIOUS_STAMP]))
 
+    # Rule row: an owned script's TradingView run (2026-12-07 UTC) shows the range is
+    # [from, to) on a tape whose range record carries openTradeNumbers.
     def test_range_end_exclusive_with_open_trade_numbers(self) -> None:
         span = {"from": self.END - FIFTEEN_MIN, "to": self.END}
         for open_trade_numbers in ([1], [], None):
