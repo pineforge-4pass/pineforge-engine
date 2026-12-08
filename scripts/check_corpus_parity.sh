@@ -119,8 +119,12 @@ PY="${PYTHON:-python3}"
 # only the trade outputs of order-opposite-entry-close-same-pass-01 and
 # pyramid-flip-stop-pyramiding-2-01 moved (re-recorded in
 # corpus_parity_baseline.txt).
+# expectation corrected: excellent=310, strong=2 -> excellent=311, strong=1,
+# because order-stop-entry-cancel-opposite-01 declares its range start in
+# corpus e6e71ddf: only its trade output moved (re-recorded in
+# corpus_parity_baseline.txt), and one more strategy now grades excellent.
 # scripts/verify_corpus.py prints this line verbatim.
-EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=310, strong=2, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
+EXPECTED_VERIFY="${EXPECTED_VERIFY:-Verified 312 strategies — excellent=311, strong=1, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0}"
 
 log()  { printf '\033[1;34m[corpus-parity]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[corpus-parity]\033[0m %s\n' "$*" >&2; }
