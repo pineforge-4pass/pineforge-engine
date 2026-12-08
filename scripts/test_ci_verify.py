@@ -7156,5 +7156,135 @@ def ci_verify_test_main():
     return int(not result.wasSuccessful())
 
 
+class SharedCcache(unittest.TestCase):
+    @staticmethod
+    def _which(tool):
+        return '/usr/bin/ccache' if tool == 'ccache' else f'/usr/bin/{tool}'
+
+    def _config(self, profile='release', *, shared=False, local=False,
+                build_dir='tmp-build'):
+        argv = [profile, '--build-dir', str(build_dir)]
+        if shared:
+            argv.append('--shared-ccache')
+        if local:
+            argv.append('--ccache')
+        args = ci_verify.parse_args(argv, source=ci_verify.ROOT)
+        return ci_verify.validate_config(
+            args, source=ci_verify.ROOT, which=self._which)
+
+    def test_shared_ccache_on_cmake_and_step_environment(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_PRIVATE_FIXTURES': ''}, clear=False):
+            for name in ci_verify.PROFILES:
+                with self.subTest(profile=name), tempfile.TemporaryDirectory() as temporary:
+                    cfg = self._config(name, shared=True, build_dir=temporary)
+                    seen = []
+
+                    def runner(argv, **kwargs):
+                        seen.append(kwargs.get('extra_env'))
+                        return Completed(0)
+
+                    cfg.runner = runner
+                    values = ci_verify.cmake_cache_definitions(cfg)
+                    ci_verify.Driver(cfg).invoke('compile-check', ['compile'])
+                    self.assertEqual(
+                        values['CMAKE_C_COMPILER_LAUNCHER'], cfg.ccache_path)
+                    self.assertEqual(
+                        values['CMAKE_CXX_COMPILER_LAUNCHER'], cfg.ccache_path)
+                    self.assertEqual(seen, [{
+                        'CCACHE_COMPILERCHECK': 'content',
+                        'CCACHE_NAMESPACE': cfg.profile.name,
+                        'CCACHE_REMOTE_ONLY': 'false',
+                    }])
+
+    def test_shared_ccache_environment_form_enables_flag(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': '1',
+                             'PINEFORGE_PRIVATE_FIXTURES': ''}, clear=False):
+            cfg = self._config()
+            self.assertTrue(cfg.shared_ccache)
+            self.assertEqual(
+                ci_verify.ccache_environment(cfg)['CCACHE_NAMESPACE'],
+                cfg.profile.name)
+
+    def test_shared_ccache_on_namespaces_all_profiles(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_PRIVATE_FIXTURES': ''}, clear=False):
+            configs = [self._config(name, shared=True) for name in ci_verify.PROFILES]
+            namespaces = {
+                ci_verify.ccache_environment(cfg)['CCACHE_NAMESPACE']
+                for cfg in configs
+            }
+        self.assertEqual(namespaces, set(ci_verify.PROFILES))
+
+    def test_shared_ccache_private_namespace_is_separate(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_PRIVATE_FIXTURES': 'enabled'}, clear=False):
+            cfg = self._config(shared=True)
+            self.assertEqual(
+                ci_verify.ccache_environment(cfg)['CCACHE_NAMESPACE'],
+                'release-private')
+
+    def test_shared_ccache_on_preserves_ctest_selection(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': ''}, clear=False):
+            for name in ci_verify.PROFILES:
+                with self.subTest(profile=name):
+                    off = self._config(name)
+                    on = self._config(name, shared=True)
+                    test_dir = ci_verify.ROOT / 'build'
+                    self.assertEqual(
+                        ci_verify.ctest_command(off, test_dir, jobs=4, junit=False),
+                        ci_verify.ctest_command(on, test_dir, jobs=4, junit=False))
+
+    def test_shared_ccache_off_preserves_cmake_and_environment(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': ''}, clear=False):
+            for name in ci_verify.PROFILES:
+                with self.subTest(profile=name), tempfile.TemporaryDirectory() as temporary:
+                    cfg = self._config(name, build_dir=temporary)
+                    seen = []
+
+                    def runner(argv, **kwargs):
+                        seen.append(kwargs.get('extra_env'))
+                        return Completed(0)
+
+                    cfg.runner = runner
+                    values = ci_verify.cmake_cache_definitions(cfg)
+                    ci_verify.Driver(cfg).invoke('compile-check', ['compile'])
+                    self.assertNotIn('CMAKE_C_COMPILER_LAUNCHER', values)
+                    self.assertNotIn('CMAKE_CXX_COMPILER_LAUNCHER', values)
+                    self.assertEqual(seen, [None])
+
+    def test_shared_ccache_local_option_still_binds_and_requires_tool(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': ''}, clear=False):
+            with tempfile.TemporaryDirectory() as temporary:
+                cfg = self._config(local=True, build_dir=temporary)
+                values = ci_verify.cmake_cache_definitions(cfg)
+                seen = []
+
+                def runner(argv, **kwargs):
+                    seen.append(kwargs.get('extra_env'))
+                    return Completed(0)
+
+                cfg.runner = runner
+                ci_verify.Driver(cfg).invoke('compile-check', ['compile'])
+        self.assertEqual(values['CMAKE_C_COMPILER_LAUNCHER'], cfg.ccache_path)
+        self.assertEqual(values['CMAKE_CXX_COMPILER_LAUNCHER'], cfg.ccache_path)
+        self.assertEqual(seen, [{'CCACHE_COMPILERCHECK': 'content'}])
+
+        def no_ccache(tool):
+            return None if tool == 'ccache' else f'/usr/bin/{tool}'
+
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': ''}, clear=False):
+            args = ci_verify.parse_args(['release', '--ccache'])
+            with self.assertRaisesRegex(
+                    ci_verify.ConfigError, 'optional --ccache requires'):
+                ci_verify.validate_config(
+                    args, source=ci_verify.ROOT, which=no_ccache)
+
+
 if __name__ == '__main__':
     raise SystemExit(ci_verify_test_main())
