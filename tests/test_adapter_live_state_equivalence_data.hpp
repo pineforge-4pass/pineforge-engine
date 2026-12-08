@@ -696,7 +696,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     694722996320661303ull,  // reversals seed 3770244, 34 trades, 321 commands, 226 rows placed
     7631166344980683806ull,  // brackets seed 104730, 64 trades, 561 commands, 551 rows placed
     6170036268351348546ull,  // brackets seed 209459, 78 trades, 581 commands, 675 rows placed
-    5717049245332635413ull,  // brackets seed 314188, 126 trades, 856 commands, 1064 rows placed
+    9079259433252568545ull,  // brackets seed 314188, 131 trades, 857 commands, 1028 rows placed
     10674799238747367312ull,  // brackets seed 418917, 82 trades, 510 commands, 570 rows placed
     11275447159855079133ull,  // brackets seed 523646, 70 trades, 527 commands, 502 rows placed
     6449421340933078498ull,  // brackets seed 628375, 95 trades, 581 commands, 773 rows placed
@@ -710,7 +710,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     4707440399479642750ull,  // brackets seed 1466207, 88 trades, 544 commands, 637 rows placed
     1840317948496816927ull,  // brackets seed 1570936, 67 trades, 475 commands, 604 rows placed
     7511551212698897353ull,  // brackets seed 1675665, 68 trades, 551 commands, 625 rows placed
-    2544130542849433783ull,  // brackets seed 1780394, 98 trades, 731 commands, 734 rows placed
+    8990808173556202571ull,  // brackets seed 1780394, 100 trades, 714 commands, 741 rows placed
     13979340154734825526ull,  // brackets seed 1885123, 71 trades, 533 commands, 678 rows placed
     2148797622514009200ull,  // brackets seed 1989852, 81 trades, 528 commands, 545 rows placed
     5077956663339491892ull,  // brackets seed 2094581, 69 trades, 538 commands, 608 rows placed
@@ -732,7 +732,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     7829536292179344651ull,  // brackets seed 3770245, 74 trades, 520 commands, 580 rows placed
     4387085907896924393ull,  // chains seed 104731, 67 trades, 318 commands, 348 rows placed
     316528014281307215ull,  // chains seed 209460, 73 trades, 385 commands, 434 rows placed
-    13433986942411149720ull,  // chains seed 314189, 77 trades, 467 commands, 411 rows placed
+    14229756315978941364ull,  // chains seed 314189, 78 trades, 464 commands, 424 rows placed
     10295289914312933368ull,  // chains seed 418918, 47 trades, 306 commands, 349 rows placed
     13002099250505271216ull,  // chains seed 523647, 47 trades, 314 commands, 327 rows placed
     10518599289064923967ull,  // chains seed 628376, 80 trades, 361 commands, 403 rows placed
@@ -746,7 +746,7 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     3214734381358745682ull,  // chains seed 1466208, 82 trades, 369 commands, 386 rows placed
     12725829250325958341ull,  // chains seed 1570937, 76 trades, 352 commands, 359 rows placed
     12187800940692644534ull,  // chains seed 1675666, 70 trades, 341 commands, 340 rows placed
-    8189082565751058717ull,  // chains seed 1780395, 76 trades, 454 commands, 491 rows placed
+    701229142288743902ull,  // chains seed 1780395, 85 trades, 460 commands, 434 rows placed
     10692675159923509396ull,  // chains seed 1885124, 80 trades, 354 commands, 302 rows placed
     16801597868765460573ull,  // chains seed 1989853, 75 trades, 352 commands, 337 rows placed
     15825395124586632927ull,  // chains seed 2094582, 36 trades, 316 commands, 367 rows placed
