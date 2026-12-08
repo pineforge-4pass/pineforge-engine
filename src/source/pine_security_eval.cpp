@@ -1495,22 +1495,22 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         else if (input_bar.timestamp + width <= day->second && (next_ms > 0 || known))
             close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
     }
-    // A "W" or "M" bucket ends on the calendar's last trading day of its period. On that day's
-    // last slot, whole or cut short by the day's close, when the calendar's next day trades for a
-    // later period, the bucket completes as if the next input opened that day. A calendar day
-    // trades for the period of its own trading date, the date it closes on, not the date of its
-    // open instant: a day that opens on the evening before a closed weekday and closes after it
-    // belongs to the period of its close. So the next day is read at its last instant, and that
-    // instant goes on as the next input. An input bar outside the calendar's days (a print on a
-    // closed day of the same week) does not keep the period open, and an input whose last bar is
-    // that slot still confirms it. Without a calendar nothing changes.
+    // A single week or month ends on the final chart slot of its last dated trading day.
+    // A whole or clipped slot can reach that close. With a finer feed the chart can reach
+    // it even if the final input slot is empty, but every child shares the chart close.
+    // Stop at the next known print so the evaluator includes all inputs before the dated end.
+    const int64_t chart_horizon = next_ms > 0 ? std::min(close_ms, next_ms) : close_ms;
+    // A calendar day trades for the date of its close. Its evening open can belong to
+    // the preceding week or month, so compare the next day's last instant with this input.
+    // The calendar can supply that successor even if this is the last bar in the feed
+    // or the next print falls on a closed day.
     const CalendarPeriod period = calendar_period_for(state.tf);
-    const auto single = period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH
-        ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
-    const auto* last = bar_dated_days && !close_ms && width > 0 && single && single->count() == 1
+    const auto single = (period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH)
+        && !symbol_calendar().empty() ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
+    const auto* last = bar_dated_days && width > 0 && single && single->count() == 1
         ? symbol_calendar_day(input_bar.timestamp) : nullptr;
     if (last && last + 1 != symbol_calendar().data() + symbol_calendar().size()
-        && input_bar.timestamp + width >= last->second
+        && (close_ms > 0 ? chart_horizon : input_bar.timestamp + width) >= last->second
         && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->second - 1)) {
         close_ms = next_ms = (last + 1)->second - 1;
     }
