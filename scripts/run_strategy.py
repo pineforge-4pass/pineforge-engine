@@ -3062,9 +3062,9 @@ class Strategy:
         feed this run installs -- the auxiliary feed, the finer auxiliary feed
         and each native feed -- before that timestamp: only the rows stamped
         earlier reach the engine (_load_aux_bars_snapshot), with no start
-        bound. For a recorded served range, main() passes the last chart
-        bar's open plus one chart interval (just the open if the duration
-        is unknown). Each feed's identities still cover the whole file.
+        bound. For a recorded served range, main() passes its ``to``: the
+        range is [from, to), so request rows stop where the chart's bars do.
+        Each feed's identities still cover the whole file.
 
         ``ohlcv_tail_bar`` (when given) is one ``(timestamp, open, high,
         low, close, volume)`` input bar appended after the loaded bars when it
@@ -4034,25 +4034,59 @@ def _tv_tape_marks_open_rows(strategy_dir: Path, meta: dict) -> bool:
     return False
 
 
+def _tv_tape_has_range_end_rows(strategy_dir: Path, meta: dict) -> bool:
+    """Whether the tape has a row for a position still open at the range's
+    end, as the tape's own range metadata says: a list ``openTradeNumbers``
+    names its marked rows (an empty list or null: none), and a
+    ``computation-chart-window`` ``rangeMode`` writes none. A tape without
+    either field keeps the row, as before. The metrics are read the way
+    _load_tv_range_end reads them."""
+    tv_path = strategy_dir / str(meta.get("tv_trades_csv", "tv_trades.csv"))
+    metrics_path = _tv_metrics_path(strategy_dir, meta, tv_path)
+    if not metrics_path.is_file():
+        return True
+    try:
+        with metrics_path.open(encoding="utf-8") as f:
+            metrics = json.load(f)
+    except (OSError, ValueError):
+        return True
+    record, _ = _metrics_range_provenance(metrics)
+    if not isinstance(record, dict):
+        return True
+    if "openTradeNumbers" in record:
+        marked = record["openTradeNumbers"]
+        return isinstance(marked, list) and len(marked) > 0
+    return record.get("rangeMode") != "computation-chart-window"
+
+
+# The source _load_tv_range_end names when only a trade row gives the end.
+_TAPE_LAST_ROW_SOURCE = "the tape's last row (metrics.json carries no range)"
+
+
 def _load_tv_range_end(strategy_dir: Path, meta: dict) -> tuple[int, str] | None:
-    """The last bar of TradingView's backtest range, as a feed bound
-    (``ohlcv_end_ms``, inclusive) with where it was read from: every bar
-    whose OPEN timestamp is at or before the range's ``to`` (00:00 UTC of
-    that date) is inside the range.
+    """The END of TradingView's backtest range, ``to`` (00:00 UTC of that
+    date), with where it was read from. The range is [from, to): every bar
+    whose OPEN timestamp is before ``to`` is inside it, and the bar that
+    opens at ``to`` is not (a new owned script's TradingView run: no fill on the bar
+    that opens at ``to``, the last fill at the close of the bar before it).
+    _apply_range_end_regime turns a range end into the inclusive feed bound
+    ``to - 1``; the last fallback, a trade row's stamp, is a bar the tape
+    filled on and stays an inclusive bound.
 
     Applied to every tape graded through its TV window
     (_apply_range_end_regime), whichever way the tape spells its range-end
     row.
 
-    The rule is TradingView's own, read off the reference tapes'
-    ``returnedRange.to`` (the open of the last bar TV reported) against the
-    ``requestedRange.to`` at a requested UTC midnight, denoted T here,
-    and off where each symbol's open-position row sits:
+    The survey below was first read as an inclusive end; the exclusive
+    reading fits it as well. It compares the reference tapes'
+    ``returnedRange.to`` with the ``requestedRange.to`` at a requested UTC
+    midnight, denoted T here, and where each symbol's open-position row
+    sits:
 
       BINANCE:BTCUSDT / CME_MINI:ES1! / NQ1! / OANDA:XAUUSD 15
-                             returned.to = T (== to: the bar
-                             OPENING at ``to`` is inside; T + 15m is not — on
-                             CME's America/Chicago chart too, so ``to`` is
+                             returned.to = T (== to: the range's end edge,
+                             not a bar inside it — on CME's
+                             America/Chicago chart too, so ``to`` is
                              UTC midnight, not the chart tz's);
       NYSE:F 1D              returned.to = the last daily open before T
                              (the next session's open is excluded);
@@ -4062,8 +4096,9 @@ def _load_tv_range_end(strategy_dir: Path, meta: dict) -> tuple[int, str] | None
       NYSE:F 15              the last 15-minute open before T;
 
     and every open-position row (date-only "Open" rows and unmarked rows with an
-    empty Signal alike) sits on exactly that bar: BTC/ES/NQ/XAU/EURUSD 15
-    and BINANCE:ETHUSDT.P 15 at T; synthetic closes of 2000.00 for ETH
+    empty Signal alike) sits on the range's last bar: BTC/ES/NQ/XAU/EURUSD 15
+    and BINANCE:ETHUSDT.P 15 stamped T, the close of the bar that opens
+    before T; synthetic closes of 2000.00 for ETH
     and 25.00 for NYSE:F daily illustrate the mark, without quoting tapes.
     ES/NQ, XAU and NIFTY daily rows likewise use their final daily bars;
     AAPL 15 uses its final intraday bar. The survey covers
@@ -4131,7 +4166,7 @@ def _load_tv_range_end(strategy_dir: Path, meta: dict) -> tuple[int, str] | None
     last_row_ms = _tv_tape_last_row_ms(tv_path, meta)
     if last_row_ms is None:
         return None
-    return last_row_ms, "the tape's last row (metrics.json carries no range)"
+    return last_row_ms, _TAPE_LAST_ROW_SOURCE
 
 
 def _load_tv_range_end_ms(strategy_dir: Path, meta: dict) -> int | None:
@@ -4153,10 +4188,13 @@ def _apply_range_end_regime(strategy_dir: Path, meta: dict, run_kwargs: dict) ->
          at TradingView's range end (_load_tv_range_end: metrics.json
          ``rangeProvenance.requestedRange.to`` / ``to`` as 00:00 UTC,
          then inputs.json ``tv_served_range_ms.to``, then the last row of
-         the trade list), inclusive. WRITE the range-end close rows, each
-         marked in the CSV's ``Engine range-end`` column
-         (write_engine_trades_csv). With no range and no rows, leave the
-         feed as given.
+         the trade list), exclusive: the range is [from, to), so the bar
+         that opens at ``to`` is not fed and the engine's last bar is the
+         one before it. WRITE the range-end close rows, each marked in the
+         CSV's ``Engine range-end`` column (write_engine_trades_csv), unless
+         the tape's range metadata says it has no such row
+         (_tv_tape_has_range_end_rows). With no range and no rows, leave
+         the feed as given.
 
     The tape's spelling of that row no longer picks a regime. The
     reference tape prints the range-end position as an ordinary
@@ -4196,7 +4234,11 @@ def _apply_range_end_regime(strategy_dir: Path, meta: dict, run_kwargs: dict) ->
             f"{spelling}, no range in metrics.json and no tape rows -> feed "
             f"unbounded, {rows}")
     range_end_ms, source = found
-    run_kwargs["ohlcv_end_ms"] = range_end_ms
+    # The range is [from, to): its end is exclusive, and ohlcv_end_ms is an
+    # inclusive bound. A trade row's stamp is a bar the tape filled on, not
+    # a range end, so that fallback keeps its bar.
+    run_kwargs["ohlcv_end_ms"] = (range_end_ms if source == _TAPE_LAST_ROW_SOURCE
+                                  else range_end_ms - 1)
     return (
         f"{spelling} -> range-end regime: feed bounded at TV's range end "
         f"{_fmt_utc_ms(range_end_ms)} ({source}), {rows}")
@@ -4442,9 +4484,8 @@ def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
     the signal bar does not read it.
     Its ``to`` bounds the feed when neither an explicit bound nor a metrics
     end applies.
-    Request feeds keep rows before ``from`` and through the chart bar
-    opening at ``to``. Their exclusive cutoff is ``to`` plus the chart
-    interval, or ``to`` itself if the duration is unknown. The chart feed
+    Request feeds keep rows before ``from`` and stop at ``to``: the range
+    is [from, to), so their exclusive cutoff is ``to``. The chart feed
     keeps its own bound (_apply_range_end_regime).
     A malformed record raises ValueError, and main() refuses the run."""
     if "tv_served_range_ms" not in meta:
@@ -5173,8 +5214,8 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
     # ohlcv_start_ms / ohlcv_end_ms: ctypes trims bars in _load_bars; the
     # container needs an already-trimmed CSV (M8 — feed the same trimmed
     # feed downstream). The end bound, when main() set one
-    # (_apply_range_end_regime), is TradingView's range end, so the engine's
-    # range-end close lands on TV's last bar.
+    # (_apply_range_end_regime), keeps the bars that open before
+    # TradingView's range end, so the engine's last bar is TV's last bar.
     tmp_ohlcv = _trim_ohlcv_csv(ohlcv_path, run_kwargs.get("ohlcv_start_ms"),
                                 run_kwargs.get("ohlcv_end_ms"))
     ohlcv_for_image = tmp_ohlcv if tmp_ohlcv is not None else ohlcv_path
@@ -5344,7 +5385,9 @@ def main() -> int:
                          "still forming instead of the chart's rightmost historical bar "
                          "(barstate.islast false, no range-end close row) and freeze "
                          "pine_last_bar_index() at HORIZON - 1. Calls strategy_set_realtime_tail "
-                         "with on=1 before the run. --runner ctypes only.")
+                         "with on=1 before the run. --runner ctypes only. Not a range-end "
+                         "setting: a run graded against a tape already ends on the bar before "
+                         "the range's `to` (the range is [from, to)).")
     ap.add_argument("--probe-suppress-tail", action="store_true",
                     help="Live probe tail suppression (ABI v4, spec §3.2): the fed OHLCV's "
                          "last bar runs only the broker's pre-on_bar steps (resting-order "
@@ -5352,7 +5395,8 @@ def main() -> int:
                          "on_bar is never invoked for it -- no chart-side fills, no margin "
                          "call / intraday-cap close against the forming bar. Calls "
                          "strategy_set_probe_suppress_tail_logic with on=1 before the run. "
-                         "--runner ctypes only.")
+                         "--runner ctypes only. Not a range-end setting: a run graded against "
+                         "a tape already ends on the bar before the range's `to`.")
     ap.add_argument("--path-order", choices=["auto", "high", "low"], default=None,
                     help="ABI v4 live-runtime surface: force this run's intrabar path order "
                          "instead of the engine's own |H-O| vs |O-L| AUTO rule -- 'high' for "
@@ -5543,7 +5587,7 @@ def _main_run(args, resources) -> int:
     tv_first_bar: tuple[int, str] | None = None
     feed_ts: list[int] = []
     # With a tape in use, the served range replaces report_window for
-    # trade output. Its last chart bar also bounds the request feeds.
+    # trade output. Its `to` also bounds the request feeds.
     served_range: tuple[int, int] | None = None
     request_bound = {}
     if args.no_trim_output:
@@ -5557,13 +5601,14 @@ def _main_run(args, resources) -> int:
             _ensure_derived()
             emit_window = report_window = _load_window_ms(REFERENCE_OHLCV)
     # The measurement ENDS where TradingView's range ends
-    # (_apply_range_end_regime): the feed is bounded at the bars opening at
-    # or before the range's `to` from the tape's metrics.json — never the
+    # (_apply_range_end_regime): the range is [from, to), so the feed holds
+    # the bars opening before the range's `to` from the tape's metrics.json — never the
     # tape's last trade row, which cuts the final HTF period short for a
     # strategy that reads it through a lookahead_on projection
     # (_load_tv_range_end) — so the engine's range-end close (open_at_end)
     # lands on TV's last bar, and the rows are written with their exit leg
-    # marked for the grader (write_engine_trades_csv). The same for a tape
+    # marked for the grader (write_engine_trades_csv) unless the tape's range
+    # metadata says it has no such row (_tv_tape_has_range_end_rows). The same for a tape
     # that marks its own row Signal "Open" and one that does not. Only with
     # a tape in use; an explicit --emit-window-ohlcv / --no-trim-output run
     # measures the feed it was given. The auxiliary request.security feed
@@ -5572,7 +5617,7 @@ def _main_run(args, resources) -> int:
     # (engine_aux_security.cpp tail prefilter; test_aux_security_feed pins
     # the 15m/1m shape), so the chart's last bar keeps its full slice and
     # no chart bar is lost. A recorded served range also bounds the request
-    # feeds, using the chart interval before any magnifier substitution.
+    # feeds: their rows stop at its `to`, as the chart feed does.
     if tv_window_used:
         try:
             served_range = _tv_served_range_ms(params)
@@ -5600,9 +5645,9 @@ def _main_run(args, resources) -> int:
         chart_tf = run_kwargs.get("script_tf") or run_kwargs.get("input_tf")
         chart_interval_ms = _tf_seconds(chart_tf) * 1000 if chart_tf else bar_interval_ms
         if served_range is not None:
-            # A nonpositive duration (e.g. a calendar month) has no fixed
-            # interval to add; keep the existing exclusive cutoff at `to`.
-            before_ms = served_range[1] + max(0, chart_interval_ms)
+            # The range is [from, to): request rows stop at `to`, as the
+            # chart feed does.
+            before_ms = served_range[1]
             request_bound = {"request_feed_before_ms": before_ms}
         tv_window = _tv_entry_emit_window(
             feed_ts, tv_span[0], tv_span[1], bar_interval_ms,
@@ -5852,16 +5897,18 @@ def _main_run(args, resources) -> int:
     if served_range is None:
         trades_to_write = _filter_trades_to_window(report["trades"], report_window)
     else:
-        # The served range's last bar is a bar TradingView served: an entry on
-        # it is written. A requested end edge before that bar bounds the cut,
-        # half-open.
+        # The range is [from, to): an entry on the bar that opens at the
+        # served `to` is not written. A feed bound before `to` ends the cut
+        # there instead, half-open, as before.
         served_start, served_end = served_range
         requested_end = run_kwargs.get("ohlcv_end_ms")
-        end_exclusive = requested_end is not None and int(requested_end) < served_end
-        if end_exclusive:
+        if requested_end is not None and int(requested_end) < served_end:
             served_end = int(requested_end)
         trades_to_write = _filter_trades_to_window(
-            report["trades"], (served_start, served_end), end_exclusive=end_exclusive)
+            report["trades"], (served_start, served_end), end_exclusive=True)
+    if tv_window_used and not _tv_tape_has_range_end_rows(strategy_dir, params):
+        # The tape has no row for a position still open at the range end.
+        trades_to_write = [t for t in trades_to_write if not t.get("open_at_end")]
     # The trades the verifier grades are the CSV's — run_strategy.py writes
     # no report JSON — and the summary line below counts what was written,
     # the range-end close rows among them.
