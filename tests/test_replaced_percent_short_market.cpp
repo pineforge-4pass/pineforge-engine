@@ -1,6 +1,6 @@
 // A same-bar reissue of a reversing market entry transacts its own quantity
-// on either side, with default sizing or an explicit quantity. The rule was
-// measured on TradingView with an owned script. The record and its values
+// on either side, with default sizing or an explicit quantity. It was measured
+// on TradingView with an owned script on 2026-12-07. The record and its values
 // are kept in the private fixtures. The bars and inputs here are invented.
 #include <algorithm>
 #include <cmath>
