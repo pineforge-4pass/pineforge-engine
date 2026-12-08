@@ -1081,8 +1081,9 @@ void source::PineStrategyHost::on_native_bar(
     adapter_.on_bar_close_before_script(bar, context);
     scheduler_.bar(bar, context, *this);
     adapter_.on_bar_close(bar, context);
+    const int chart_index = context.coordinate.interval_index - scheduler_.chart_prefix_bars();
     if (context.is_terminal_sub_bar
-        && context.coordinate.interval_index == source_last_bar_index_) {
+        && chart_index == source_last_bar_index_) {
         scheduler_record_range_end(bar);
         if (config_.calc_on_every_history_tick) {
             // One structured run diagnostic, after the terminal observation.
@@ -1094,7 +1095,7 @@ void source::PineStrategyHost::on_native_bar(
     }
     const bool recording = broker_state_hash_recording_ && !broker_state_hashes_.empty();
     const bool last_batch = context.is_terminal_sub_bar
-        && context.coordinate.interval_index == source_last_bar_index_;
+        && chart_index == source_last_bar_index_;
     const bool stream_script = context.is_terminal_sub_bar
         && stream_phase_ == StreamPhase::REALTIME;
     if (recording || last_batch || stream_script) {
@@ -1439,6 +1440,21 @@ int source::PineStrategyHost::pine_last_bar_index() const {
     return source_last_bar_index_ + scheduler_.bar_index_offset();
 }
 
+int source::PineStrategyHost::open_trade_entry_bar_index(int idx) const {
+    const int index = BacktestEngine::open_trade_entry_bar_index(idx);
+    return is_na(index) ? index : index - scheduler_.chart_prefix_bars();
+}
+
+int source::PineStrategyHost::closed_trade_entry_bar_index(int idx) const {
+    const int index = BacktestEngine::closed_trade_entry_bar_index(idx);
+    return is_na(index) ? index : index - scheduler_.chart_prefix_bars();
+}
+
+int source::PineStrategyHost::closed_trade_exit_bar_index(int idx) const {
+    const int index = BacktestEngine::closed_trade_exit_bar_index(idx);
+    return is_na(index) ? index : index - scheduler_.chart_prefix_bars();
+}
+
 bool source::PineStrategyHost::is_first_tick() const noexcept {
     return scheduler_.is_first_tick();
 }
@@ -1780,8 +1796,8 @@ void source::PineStrategyHost::set_syminfo_metadata(
         scheduler_.set_bar_index_offset(std::isfinite(value)
             ? static_cast<int>(std::llround(value)) : 0);
     }
-    // One declared reference-series origin enables both warmup contexts.
-    // Raw keys written afterwards win for their own context (last writer).
+    // The scheduler reads the origin from metadata when a run starts.
+    // Its declaration also enables both warmup contexts until a raw key overrides one.
     if (key == "series_origin_ms" && std::isfinite(value) && value > 0.0) {
         chart_ema_na_warmup_ = true;
         security_range_start_na_warmup_ = true;
@@ -2035,7 +2051,8 @@ source::PineStrategyHost::source_pending_view() const {
         if (found == adapter_.placement_.end()) continue;
         if (adapter_.process_orders_on_close()
             && found->second.family == PineOrderFamily::Close
-            && found->second.projection_created_bar == source_bar_index_
+            && found->second.projection_created_bar
+                == source_bar_index_ + scheduler_.chart_prefix_bars()
             && !found->second.birth.at_terminal_fill()) {
             continue;
         }
@@ -3231,9 +3248,9 @@ void source::PineStrategyHost::scheduler_feed_deferred_security_input(
     }
 }
 
-void source::PineStrategyHost::scheduler_feed_aux_security(int chart_index) {
+void source::PineStrategyHost::scheduler_feed_aux_security(int chart_index, bool evaluates_chart) {
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    if (aux_security_feed_enabled() && scheduler_coof_enabled()) {
+    if (aux_security_feed_enabled() && evaluates_chart && scheduler_coof_enabled()) {
         // ab9714be pine_scheduler.cpp:1705-1708 feeds the auxiliary slice
         // before dispatch_bar, whose COOF bar takes its script checkpoint
         // only afterwards (pine_scheduler.cpp:467).  The native scheduler
@@ -3249,6 +3266,7 @@ void source::PineStrategyHost::scheduler_feed_aux_security(int chart_index) {
     if (aux_security_feed_enabled()) feed_aux_security_feeds_for_chart_bar(chart_index);
 #else
     (void)chart_index;
+    (void)evaluates_chart;
 #endif
 }
 
@@ -3392,8 +3410,8 @@ void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_ba
     // lane B-ADAPTER; E21's rule -- thread the rate, never the clock).
     const std::int64_t mark_time = last_equity_point()->time_ms;
     const double range_end_pnl = as_native_consumer(execution_consumer())
-        .append_open_position_report_rows(*this, fill_price, mark_time, bar_index_,
-                                          account_currency_fx_at(mark_time));
+        .append_open_position_report_rows(*this, fill_price, mark_time,
+            bar_index_ + scheduler_.chart_prefix_bars(), account_currency_fx_at(mark_time));
     if (stream_phase_ != StreamPhase::REALTIME) {
         auto& last = *last_equity_point();
         last.open_profit = 0.0;

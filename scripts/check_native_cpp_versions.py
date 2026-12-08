@@ -261,7 +261,7 @@ BAR_VIEW_READS = {
         'expected_source_bars_ += counting.next(retained_.bars[i]).complete != 0U ? 1 : 0;',
         'retained_.bars.data(), retained_.bars.size());',
         'selected_executed_source_bars(host, state.spec, selected_window, retained_.bars);',
-        'host.scheduler_prepare_script_run(retained_.bars, static_eligible,',
+        'InputView chart_input = retained_.bars;',
         'host.scheduler_prepare_security_sequence(retained_.bars);',
         'lower->bars.begin(), lower->bars.end(), context.sub_bar_open_ms,',
         'if (found == lower->bars.end() || found->timestamp != context.sub_bar_open_ms)',

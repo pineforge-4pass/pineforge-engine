@@ -134,12 +134,15 @@ void security_row(bool disable_chart) {
     }
     const std::int64_t origin = bars.front().timestamp + 15 * kMinute;
     const std::int64_t first_whole = ((origin + kHour - 1) / kHour) * kHour;
+    // expectation corrected: all chart bars -> bars from the declared origin, because
+    // the script now begins there. Keep the full feed and the same requested buckets.
+    const std::vector<Bar> chart_bars(bars.begin() + 1, bars.end());
     SecurityHost host;
     host.set_syminfo_metadata("series_origin_ms", static_cast<double>(origin));
     if (disable_chart) host.set_syminfo_metadata("chart_ema_na_warmup", 0.0);
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(host.last_error().empty());
-    CHECK(host.plain_values.size() == bars.size());
+    CHECK(host.plain_values.size() == chart_bars.size());
     std::vector<Bar> expected_htf;
     // Independent whole-bucket OHLC close construction from synthetic inputs.
     for (std::int64_t open = first_whole;
@@ -162,13 +165,13 @@ void security_row(bool disable_chart) {
     // Completion is visible on the last 15m child of the first whole hour.
     // The preceding origin-straddling hour must never publish a plain close.
     double expected_plain = na<double>();
-    for (std::size_t i = 0; i < host.plain_values.size() && i < bars.size(); ++i) {
-        const auto close_time = bars[i].timestamp + 15 * kMinute;
+    for (std::size_t i = 0; i < host.plain_values.size() && i < chart_bars.size(); ++i) {
+        const auto close_time = chart_bars[i].timestamp + 15 * kMinute;
         if (close_time >= first_whole + kHour && close_time % kHour == 0)
-            expected_plain = bars[i].close;
+            expected_plain = chart_bars[i].close;
         CHECK(same(host.plain_values[i], expected_plain));
     }
-    const auto expected_chart = expected_ema(bars, !disable_chart);
+    const auto expected_chart = expected_ema(chart_bars, !disable_chart);
     CHECK(host.chart_values.size() == expected_chart.size());
     for (std::size_t i = 0; i < host.chart_values.size() && i < expected_chart.size(); ++i)
         CHECK(same(host.chart_values[i], expected_chart[i]));

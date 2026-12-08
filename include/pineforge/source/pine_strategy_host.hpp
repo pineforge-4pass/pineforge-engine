@@ -933,6 +933,10 @@ protected:
     // Initial capital plus the closed trades' net profit: current_equity()
     // before the open lots' paid entry fees are charged.
     double closed_trade_equity() const { return BacktestEngine::current_equity(); }
+    // The broker keeps its feed indices; scripts read indices from the chart origin.
+    int open_trade_entry_bar_index(int idx) const;
+    int closed_trade_entry_bar_index(int idx) const;
+    int closed_trade_exit_bar_index(int idx) const;
     // Scripts read the display text for a targeted close. The ledger keeps its raw id.
     std::string closed_trade_exit_id(int idx) const;
     bool closed_trade_exit_id_equals(int idx, std::string_view rhs) const;
@@ -1384,7 +1388,7 @@ private:
                                        bool defer_boundary_gate);
     void scheduler_publish_security_boundary();
     void scheduler_feed_deferred_security_input(const Bar&, std::int64_t next_input_ms);
-    void scheduler_feed_aux_security(int chart_index);
+    void scheduler_feed_aux_security(int chart_index, bool evaluates_chart);
     void scheduler_feed_deferred_aux_security(int chart_index);
     void scheduler_finish_security_sequence();
     // Pine's evaluator step for one request.security site and one evaluator

@@ -481,17 +481,24 @@ void check_trading_leg(const char* leg, const Observed& o, const std::vector<Bar
 
 // Fast 30 / slow 50 EMAs, a one-bar breakdown and a 48-bar cooldown: with a
 // first-close seed the short is placed on bar 48, with the SMA seed the slow
-// EMA is na until bar 49 and the short is placed there.
+// EMA is na until bar 49 and the short is placed there. The run is fed every
+// supplied bar; the script runs on the bars at or after the declared origin,
+// so every expectation counts from the first of them.
 void early_entry_row(const char* name, const std::vector<Bar>& bars, std::int64_t origin_ms,
                      std::optional<std::int64_t> trade_start_ms) {
     row = name;
     const int before = failures;
+    std::vector<Bar> script_bars;
+    for (const Bar& bar : bars)
+        if (bar.timestamp >= origin_ms) script_bars.push_back(bar);
     Setup setup;
     setup.script = Script{30, 50, Rule::ShortBreakdown, 48, 6};
     setup.metadata.push_back({"series_origin_ms", static_cast<double>(origin_ms)});
     setup.trade_start_ms = trade_start_ms;
-    const OracleRun sma = oracle_run(bars, setup.script, 30, 50, /*sma_seed=*/true);
-    const OracleRun first_close = oracle_run(bars, setup.script, 30, 50, /*sma_seed=*/false);
+    const OracleRun sma =
+        oracle_run(script_bars, setup.script, 30, 50, /*sma_seed=*/true);
+    const OracleRun first_close =
+        oracle_run(script_bars, setup.script, 30, 50, /*sma_seed=*/false);
     expect_int(static_cast<long long>(sma.entry_signals.size()), 1,
                "definition: SMA-seeded entry signals");
     expect_int(sma.entry_signals.empty() ? -1 : sma.entry_signals.front(), 49,
@@ -507,12 +514,12 @@ void early_entry_row(const char* name, const std::vector<Bar>& bars, std::int64_
                 static_cast<long long>(trade_start_ms ? *trade_start_ms : -1));
     const Observed cached = run_script(setup, bars, nullptr);
     const Observed per_bar = run_script(setup, bars, "15");
-    print_observed("cached", cached, bars);
-    print_observed("per-bar", per_bar, bars);
-    check_run_path("cached", cached, bars, /*cached=*/true);
-    check_run_path("per-bar", per_bar, bars, /*cached=*/false);
-    check_trading_leg("per-bar", per_bar, bars, setup.script, sma, /*is_long=*/false);
-    check_trading_leg("cached", cached, bars, setup.script, sma, /*is_long=*/false);
+    print_observed("cached", cached, script_bars);
+    print_observed("per-bar", per_bar, script_bars);
+    check_run_path("cached", cached, script_bars, /*cached=*/true);
+    check_run_path("per-bar", per_bar, script_bars, /*cached=*/false);
+    check_trading_leg("per-bar", per_bar, script_bars, setup.script, sma, /*is_long=*/false);
+    check_trading_leg("cached", cached, script_bars, setup.script, sma, /*is_long=*/false);
     expect_series(cached.fast, per_bar.fast, true, "cached fast EMA against the per-bar series");
     expect_series(cached.slow, per_bar.slow, true, "cached slow EMA against the per-bar series");
     finish_row(before);
@@ -614,6 +621,9 @@ int main() {
     early_entry_row("early entry: intraday EMA 30/50, feed starts on the declared origin",
                     from_origin, origin_ms, std::nullopt);
     // The whole supplied feed, with a trading window that opens on bar 30.
+    // expectation corrected: TradingView starts the script at its first chart bar, the declared
+    // origin, and computes no earlier bar; measured 2026-12-08. The twenty earlier bars are fed
+    // and not run, so this row counts from the origin as the row above does.
     early_entry_row("early entry: intraday EMA 30/50, twenty supplied bars before the origin",
                     supplied, origin_ms, supplied[30].timestamp);
 

@@ -1746,8 +1746,8 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
 
 /** Set Pine metadata before #run_backtest or #run_backtest_full (unset fundamental reads return na).
  *  `qty_step`, or finite positive `mincontract` when `qty_step` is unset, sets the quantity grid.
- *  `series_origin_ms` names the first reference bar open in epoch ms for chart EMA SMA seeding
- *  and request.security warmup from the first whole bucket opening at or after that origin.
+ *  `series_origin_ms` starts the chart script at the first bar opening at or after that epoch ms.
+ *  It also enables request.security warmup from the first whole bucket opening at or after it.
  *  For a Pine symbol calendar, set `symbol_calendar_days` to N. For each i from 0 to N - 1,
  *  set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch ms. The Pine host
  *  installs the ascending, nonoverlapping intervals at run begin. */

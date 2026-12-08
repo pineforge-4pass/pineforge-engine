@@ -4565,8 +4565,9 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       date-only export, whose backtest computed bars before its ``from``)
       declares nothing.
     * The loaded feed, ``feed_ts``, is not touched. Bars loaded before the
-      origin stay loaded, and the chart ta.ema warm-up starts on the first of
-      them. A feed that starts after the origin lacks bars the reference
+      origin stay loaded and feed requests; the engine starts the chart script,
+      and its ta.ema warm-up, on the first bar at or after the origin. A feed
+      that starts after the origin lacks bars the reference
       computed, and nothing recovers them: its ta.ema is na for its first
       length - 1 loaded bars, where the reference's was already running.
       ``detail`` says which of the three the run is.

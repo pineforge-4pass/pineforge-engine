@@ -193,6 +193,7 @@ public:
     bool terminal_source_bar() const noexcept {
         return expected_source_bars_ > 0 && source_bar_count_ >= expected_source_bars_;
     }
+    int chart_prefix_bars() const noexcept { return chart_prefix_bars_; }
     int source_bar_index_for(const NativeDecisionContext& context) const noexcept;
     // The next fill point, for a fill recalculation's market order, of the
     // lower-path bar being walked: a price that bar still reaches, or
@@ -275,6 +276,9 @@ private:
 
     void publish_series(const Bar&, PineStrategyHost&);
     void update_source_series(const Bar&);
+    bool evaluates_chart_at(std::int64_t open_ms) const noexcept {
+        return chart_origin_ms_ == 0 || open_ms >= chart_origin_ms_;
+    }
     void reset_language();
     // Restarts the consumed-prefix digests below (the retained input changed).
     void reset_consumed_digests() noexcept;
@@ -329,6 +333,9 @@ private:
     bool current_script_bar_valid_ = false;
     bool saw_open_fill_ = false;
     int open_point_fills_ = 0;
+    // The native cursor and request feeds still count the entire input.
+    std::int64_t chart_origin_ms_ = 0;
+    int chart_prefix_bars_ = 0;
     int source_bar_count_ = 0;
     int expected_source_bars_ = 0;
     std::uint64_t applied_cursor_ = 0;
