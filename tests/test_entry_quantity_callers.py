@@ -5,7 +5,7 @@ not codegen or parser tests. They link the real PineStrategyHost/runtime and
 provide no metadata setter, quantity calculator, stream implementation or
 report accessor. CTest must supply both CMake-built modules.
 
-The sizing rules were measured on TradingView with an owned script. The
+The sizing rules were measured on TradingView with an owned script (2026-11-02). The
 record and its values are kept in the private fixtures. The bars and inputs
 here are invented.
 
