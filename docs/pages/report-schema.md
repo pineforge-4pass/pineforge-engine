@@ -87,10 +87,12 @@ typedef struct pf_report_s {
 
 @note The `metrics` / `equity_curve` fields were appended in **ABI
 version 2** (`PF_ABI_VERSION`). `pf_report_t` is caller-allocated, so
-consumers must check `pf_abi_version() == PF_ABI_VERSION` (6 from v1.15.0; 5 from v1.8.0 until then)
-before running. Earlier 1.x libraries answered 4; a v0.13.1 `.so`
-answers 3. A `.so`
-with no `pf_abi_version` symbol is ABI v1 and predates these fields.
+consumers must check `pf_abi_version() == PF_ABI_VERSION` before running.
+The value is 7 from v1.16.0; it was 6 in v1.15.0, 5 from v1.8.0, and 4 in
+earlier 1.x releases. A v0.13.1 `.so` answers 3. A `.so` with no
+`pf_abi_version` symbol is ABI v1 and predates these fields.
+<!-- expectation corrected: 6 -> 7, because the public source adapter's
+placement struct gains the exit's requested percentage. -->
 **ABI version 3** appends `pf_trade_t::open_at_end`, the range-end close
 flag; a v2 reader would misindex the trades array. **ABI version 4**
 appends `pf_report_t::broker_state_hash` / `broker_state_hash_len`; a v3
@@ -135,8 +137,8 @@ The primary sink's schema, descriptors, counts and receipt stay independent.
 The C ABI carrier is the append-only nonvirtual accessor
 `strategy_net_profit_sum(pf_strategy_t)`. It returns the raw realized
 accumulator and does not grow `pf_report_t`, `pf_trade_t`,
-`pf_equity_point_t`, or any existing receipt layout. `PF_ABI_VERSION` remains
-5, unchanged by this extension. `strategy_report_pointvalue` returns the engine's effective pointvalue.
+`pf_equity_point_t`, or any existing receipt layout. The replay extension
+was introduced under ABI 5. `strategy_report_pointvalue` returns the engine's effective pointvalue.
 Before running, `strategy_set_report_replay_v1(s, path, run_id)` installs the
 separate companion; a NULL path disables it. These exports are feature-probed,
 and enabling replay on a library without them fails library admission.
@@ -251,10 +253,12 @@ typedef struct pf_report_envelope_v1 {
 ```
 
 Initialize metadata's `struct_size` and `version` before a versioned native
-read. `PF_ABI_VERSION` is 6: passing an envelope to a legacy report function
+read. `PF_ABI_VERSION` is 7. Passing an envelope to a legacy report function
 is invalid. Free the embedded payload with the existing report free operation;
 the caller owns the envelope. Bounded per-definition security diagnostics
 remain in the payload in all modes.
+<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
+struct gains the exit's requested percentage. -->
 
 Each `logical_count` counts final records from the authoritative pass once,
 regardless of capture. In SUMMARY_ONLY every sequence has `captured=0` and

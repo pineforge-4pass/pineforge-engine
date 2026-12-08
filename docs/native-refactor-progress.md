@@ -142,7 +142,9 @@ was v2. Each of those has moved since: the tree now declares `native_order_v8`,
 `pineforge-source-adapter/v4` and `native_run_spec_v3`. Unchanged since R4-C:
 identity values `native_order_v1`, the calendar `native_calendar_v2`, the
 driver `native_driver_v5`, and the frozen ab9714b provider at v16 for the
-runtime-budget baseline. `PF_ABI_VERSION` is now 6 for the 1.15.0 module rebuild.
+runtime-budget baseline. `PF_ABI_VERSION` is now 7 for the 1.16.0 module rebuild.
+<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
+struct gains the exit's requested percentage. -->
 
 ## Completed R3 settlement and observation milestones
 
