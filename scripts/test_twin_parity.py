@@ -691,6 +691,42 @@ void test() {
                 root=root2, inventory=inventory2, ledger=ledger2,
                 base_reader=lambda _: base_with_include, names=["test_case"])
 
+    def public_references(self, rows: str, *, present: tuple[str, ...] = (),
+                          absent: tuple[str, ...] = (), overlay: str = "") -> int:
+        root, _, ledger = self.fixture(BASE, rows)
+        for name in present:
+            (root / "tests" / name).write_text(BASE)
+        for name in absent:
+            (root / "tests" / name).unlink()
+        with mock.patch.dict(os.environ, {"PINEFORGE_PRIVATE_FIXTURES": overlay}):
+            return checker.check_public_references(root=root, ledger=ledger)
+
+    def test_absent_named_file_requires_a_not_public_statement(self) -> None:
+        row = ('| tests/test_case.cpp:4 | CHECK_NEAR(beta(2), 3, 0.1) | owner-private{} | '
+               'tests/test_case_l4d.cpp:3 public alpha receipt |\n')
+        with self.assertRaisesRegex(checker.ParityError,
+                                    r"names tests/test_case\.cpp, which is absent"):
+            self.public_references(row.format(""))
+        stated = row.format("; tests/test_case.cpp is not in the public tree")
+        self.assertEqual(self.public_references(stated), 1)
+        with self.assertRaisesRegex(checker.ParityError,
+                                    r"names tests/test_case_l4d\.cpp, which is absent"):
+            self.public_references(stated, absent=("test_case_l4d.cpp",))
+        self.assertEqual(self.public_references(row.format(""), present=("test_case.cpp",)), 0)
+
+    def test_not_public_statement_must_be_true_without_the_overlay(self) -> None:
+        row = ('| tests/test_case.cpp:4 | CHECK_NEAR(beta(2), 3, 0.1) | owner-private; '
+               '{} is not in the public tree | tests/test_case_l4d.cpp:3 public receipt |\n')
+        with self.assertRaisesRegex(checker.ParityError, "but the file is present"):
+            self.public_references(row.format("tests/test_case.cpp"), present=("test_case.cpp",))
+        self.assertEqual(self.public_references(row.format("tests/test_case.cpp"),
+                                                present=("test_case.cpp",), overlay="d1" * 20), 1)
+        with self.assertRaisesRegex(checker.ParityError, "does not name it"):
+            self.public_references(row.format("tests/test_other.cpp"), present=("test_case.cpp",))
+
+    def test_real_ledger_states_every_absent_file(self) -> None:
+        self.assertEqual(checker.check_public_references(), 8)
+
 
 PRIVATE_FIXTURE_SKIP_LITERAL = "SKIP private fixtures not present: "
 
