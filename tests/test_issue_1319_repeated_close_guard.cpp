@@ -85,8 +85,9 @@ int main() {
                     script.position_after, direction * 2.0, script.closed_trade_count());
         for (std::size_t k = 0; k < script.closed_trade_count(); ++k) {
             const Trade row = script.get_trade(static_cast<int>(k));
-            std::printf("  trade %zu: entry=%s exit=%s qty=%g entry_bar=%lld exit_bar=%lld\n", k,
-                        row.entry_id.c_str(), row.exit_id.c_str(), row.qty,
+            std::printf("  trade %zu: entry=%s exit=%s exit_comment=%s qty=%g entry_bar=%lld"
+                        " exit_bar=%lld\n", k, row.entry_id.c_str(), row.exit_id.c_str(),
+                        row.exit_comment.c_str(), row.qty,
                         static_cast<long long>(row.entry_bar_index),
                         static_cast<long long>(row.exit_bar_index));
         }
@@ -97,7 +98,9 @@ int main() {
             const Trade first = script.get_trade(0);
             const Trade second = script.get_trade(1);
             const Trade third = script.get_trade(2);
-            ok = ok && first.entry_id == "A" && first.exit_id == "second"
+            // A strategy.close row's exit id is the engine's own; the call's comment is the
+            // exit comment, and the second call's comment is the one booked.
+            ok = ok && first.entry_id == "A" && first.exit_comment == "second"
                 && first.qty == 1.0 && first.entry_bar_index == 1
                 && first.exit_bar_index == 3
                 && second.entry_id == "A" && second.qty == 1.0
