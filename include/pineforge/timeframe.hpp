@@ -22,6 +22,15 @@ struct AggregatedBar {
     Bar bar;
     bool is_complete;
     int sub_bar_count;
+
+    struct Completion {
+        Bar bar;
+        int sub_bar_count;
+    };
+    // At a boundary the main bar is the older completion; the new bucket's input reaches its end.
+    bool current_reached_end = false;
+    // When present, deliver this completion before the main bar.
+    std::optional<Completion> earlier_completion = std::nullopt;
 };
 
 // Bounded completion state for an authoritative fixed-period series.
@@ -490,6 +499,16 @@ public:
     /// early completion. Without a pending partial nothing changes and the
     /// current bar is returned incomplete.
     AggregatedBar complete_pending_partial();
+
+    /// Opt in to both completions from this result before feeding another input.
+    AggregatedBar complete_boundary_input(const AggregatedBar& previous) {
+        if (!previous.current_reached_end) return previous;
+        AggregatedBar current = complete_pending_partial();
+        if (!current.is_complete) return previous;
+        current.earlier_completion = AggregatedBar::Completion{
+            previous.bar, previous.sub_bar_count};
+        return current;
+    }
 
     /// Last completed aggregated bar.
     Bar last_completed() const;
