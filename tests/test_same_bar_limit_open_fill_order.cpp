@@ -5,7 +5,7 @@
 //
 // #1366: TradingView fills two limit orders that trade at the same open least
 // marketable first (lowest buy limit, highest sell limit), whatever the
-// placement order. The rule was measured on TradingView with an owned script.
+// placement order. The rule was measured on TradingView with an owned script (2026-12-06).
 // The record and its values are kept in the private fixtures. The bars and
 // inputs here are invented.
 //
@@ -213,7 +213,7 @@ int main() {
     // #1366: TradingView fills two limit orders that trade at the same open
     // least marketable first (lowest buy limit, highest sell limit), whatever
     // the placement order. The rule was measured on TradingView with an owned
-    // script. The record and its values are kept in the private fixtures. The
+    // script (2026-12-06). The record and its values are kept in the private fixtures. The
     // bars and inputs here are invented.
     const std::vector<Row> rows = {
         // Buy limits at close 100: A at 100.50 (qty 2) placed first, B at
