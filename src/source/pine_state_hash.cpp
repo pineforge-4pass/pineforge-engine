@@ -164,7 +164,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.i(static_cast<std::int64_t>(value.family)); f.s(value.source_id); f.s(value.from_entry);
     f.s(value.comment); f.s(value.oca_name); f.i(value.oca_type); f.i(value.qty_type);
     f.d(value.requested_qty); f.d(value.projection_remaining_qty);
-    f.d(value.qty_percent); f.b(value.is_long); f.b(value.immediately);
+    f.d(value.qty_percent); f.d(value.requested_qty_percent); f.b(value.is_long); f.b(value.immediately);
     f.b(value.opening); f.b(value.deferred_cohort);
     if (value.closing_loss_reentry) f.s("intraday-loss-closing-reentry");
     // Conditional v19/v4 retirement fact: an untouched placement retains
@@ -561,6 +561,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         }
         f.s(exit.exit_id); f.s(exit.from_entry); f.d(exit.trail_points); f.d(exit.trail_offset);
         f.d(exit.trail_price); f.d(exit.qty_percent); f.s(exit.comment); f.d(exit.qty);
+        f.d(exit.requested_qty_percent);
         f.s(exit.oca_name); f.d(exit.profit_ticks); f.d(exit.loss_ticks);
         if (exit.has_priced_limit || exit.has_priced_stop) {
             f.s("relative-exit-prices/v1");
@@ -615,6 +616,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
                 }
             }
             f.d(exit.profit_ticks); f.d(exit.loss_ticks); f.s(exit.comment());
+            f.d(exit.requested_qty_percent);
             f.u(exit.children.size());
             for (const auto& child : exit.children) {
                 f.u(child.origin); f.d(child.fill_price); f.d(child.units); f.b(child.consumed);
@@ -722,6 +724,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
             f.d(row.levels.trail_offset); f.d(row.levels.trail_price);
             f.d(row.levels.profit_ticks); f.d(row.levels.loss_ticks);
             f.d(row.qty_percent); f.d(row.qty); f.s(row.comment); f.s(row.oca_name);
+            f.d(row.requested_qty_percent);
             if (comments) hash_exit_comments(f, detail::id_bound_comment_fields(comments, row.exit_id, row.from_entry));
         }
     }

@@ -218,6 +218,9 @@ struct PlacementSnapshot {
     // the public pending projection.
     double projection_remaining_qty = std::numeric_limits<double>::quiet_NaN();
     double qty_percent = std::numeric_limits<double>::quiet_NaN();
+    // The exit's percentage before sizing; 100 means all. A units request
+    // or an older placement without a recorded request leaves this absent.
+    double requested_qty_percent = std::numeric_limits<double>::quiet_NaN();
     bool is_long = true;
     bool immediately = false;
     bool opening = false;
@@ -2285,6 +2288,7 @@ private:
         double trail_offset = std::numeric_limits<double>::quiet_NaN();
         double trail_price = std::numeric_limits<double>::quiet_NaN();
         double qty_percent = 100.0;
+        double requested_qty_percent = std::numeric_limits<double>::quiet_NaN();
         std::string comment;
         double qty = std::numeric_limits<double>::quiet_NaN();
         std::string oca_name;
@@ -2355,6 +2359,7 @@ private:
         std::uint64_t group_bytes : 63;
         double profit_ticks = std::numeric_limits<double>::quiet_NaN();
         double loss_ticks = std::numeric_limits<double>::quiet_NaN();
+        double requested_qty_percent = std::numeric_limits<double>::quiet_NaN();
         std::string text;  // group followed by comment; neither needs a delimiter
         std::vector<PerEntryExitChild> children;
         PerEntryExit() : long_side(true), group_bytes(0) {}
@@ -2466,7 +2471,7 @@ private:
         double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
-        bool prearm_rearm = false, std::uint64_t placement_evaluation = 0);
+        double intent_percent, bool prearm_rearm = false, std::uint64_t placement_evaluation = 0);
     bool compute_exit_reservation(const SourceId& exit_id,
                                   const SourceId& from_entry,
                                   double requested_qty,
@@ -2924,7 +2929,7 @@ private:
                              double stop, double trail_points, double trail_offset,
                              double trail_price, double qty_percent, const std::string& comment,
                              double qty, const std::string& oca_name, double profit_ticks,
-                             double loss_ticks, std::uint64_t command_sequence);
+                             double loss_ticks, std::uint64_t command_sequence, double intent_percent);
     void submit_per_entry_child(const PerEntryExit& exit, const PerEntryExitChild& child,
                                 std::uint64_t command_sequence,
                                 std::optional<PineOrderFamily> only_leg = std::nullopt);
@@ -3119,6 +3124,7 @@ private:
         double qty = std::numeric_limits<double>::quiet_NaN();
         std::string comment;
         std::string oca_name;
+        double requested_qty_percent = std::numeric_limits<double>::quiet_NaN();
     };
     std::vector<IdBoundExit> id_bound_exits_;
     // The close ledger: per id, the units entered under it that no close has
