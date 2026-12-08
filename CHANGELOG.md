@@ -7,6 +7,9 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- The strategy runners now grade the trades from a single run. A fill before the report
+  window is noted, and the existing window still selects the trades to grade. Before, that
+  fill could cause a second run with a later trading start taken from the comparison list.
 - **Modules built against ABI 6 must be rebuilt.** `PF_ABI_VERSION` is 7 because the public source-adapter placement struct gains the exit's requested percentage, and the loader refuses libraries stamped 6 (#1461, #1462).
 - A multi-window session with an installed symbol calendar now clears a
   session-provided last-bar flag when the feed skips a leg's scheduled final

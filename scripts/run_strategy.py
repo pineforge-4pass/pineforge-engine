@@ -3090,7 +3090,7 @@ class Strategy:
         a context-managed dict whose trades, trace, broker hashes and equity
         timestamps are repeatable disk-backed views. Use ``with strat.run(...)
         as report:`` or call ``report.close()`` after consuming these views.
-        The CLI closes each report, including a discarded emit-window rerun.
+        The CLI closes each report.
         ``on_report`` still sees the native report, which has summary scalars
         only in this mode. The sink is a named owner-only temporary file that
         every view re-opens by its real path (own offset), the same on Linux
@@ -3880,17 +3880,7 @@ def _filter_trades_to_window(trades: list[dict] | _SinkRows,
 
 
 def _entered_before_tv(trades: list[dict] | _SinkRows, report_start_ms: int) -> int | None:
-    """The earliest entry the engine filled before ``report_start_ms`` (TV's
-    first entry less one bar interval), or None when it filled none.
-
-    A run whose window opens on TradingView's first computed bar
-    (_tv_entry_emit_window) is TradingView's run only while it does what
-    TradingView did before its first entry: fill nothing. An entry there is
-    one TradingView never had -- a script state that differs from TV's cold
-    start (an indicator seeded otherwise, a rule the engine applies
-    differently) -- and its position and P&L would carry into the trades
-    that are reported, so main() runs such a probe again from the signal
-    bar, as before. Reported rows start at ``report_start_ms`` either way."""
+    """Return the earliest fill before the report window for a diagnostic note."""
     return min((int(t["entry_time"]) for t in trades
                 if int(t["entry_time"]) < report_start_ms), default=None)
 
@@ -4438,8 +4428,7 @@ def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
     grader can count one TradingView never had there, before TV's first entry
     or after its last. Without the record, trades are written from TV's first
     entry less one bar interval through its last entry (_tv_entry_emit_window),
-    as before. The range start can widen the engine's gate; the re-run from
-    the signal bar does not read it.
+    as before. The range start can widen the engine's gate.
     Its ``to`` bounds the feed when neither an explicit bound nor a metrics
     end applies.
     Request feeds keep rows before ``from`` and through the chart bar
@@ -4703,9 +4692,7 @@ def _tv_entry_emit_window(feed_ts: list[int], first_entry_ms: int, last_entry_ms
     after its ``from`` can widen the gate even if the feed has earlier bars.
     With both records, an eligible shared bar keeps the first computed
     bar rule. If they differ, the earliest of the signal start, the eligible
-    first computed bar and the served start bar wins. When the served
-    start bar wins, the callers keep the first run, including when that bar
-    is before a recorded first computed bar.
+    first computed bar and the served start bar wins.
 
     A run that starts where TradingView's did is TradingView's run, and its
     window opens on its first bar. ``tv_first_bar_ms`` is the tape's first
@@ -4724,14 +4711,9 @@ def _tv_entry_emit_window(feed_ts: list[int], first_entry_ms: int, last_entry_ms
     (rh-diag-firstbar: bar_index 0 is the range start), so an order placed
     there would be one TradingView never had. A feed starting after
     TradingView's first bar lacks bars TradingView traded on and keeps the
-    signal-bar start too. main() keeps the earlier start only while the run
-    enters nothing before the bar the tape reports from (TradingView's first
-    entry less one bar interval), since TradingView filled nothing before its
-    first entry (_entered_before_tv); a run that does is run again from the
-    signal bar. When neither record widens this window, main() opens the
-    first run on the first loaded bar TradingView is known to have computed,
-    with the same fallback (_tv_open_start). Reported trades are unchanged
-    either way."""
+    signal-bar start in this window too. Without a served range or a feed
+    starting on the recorded first bar, the callers can open the trading
+    gate earlier with _tv_open_start. The report bounds stay as set here."""
     report_start_ms = first_entry_ms - bar_interval_ms
     fill_index = -1
     for index, ts in enumerate(feed_ts):
@@ -4790,7 +4772,7 @@ def _describe_tv_entry_window(w: TvEntryWindow) -> str:
 
 
 class TvOpenStart(NamedTuple):
-    """The first run's earlier trading start (_tv_open_start)."""
+    """An earlier trading start (_tv_open_start)."""
     start_ms: int   # the first loaded bar TradingView is known to have computed
     source: str     # which bar that is, for the log lines
 
@@ -4798,7 +4780,7 @@ class TvOpenStart(NamedTuple):
 def _tv_open_start(feed_ts: list[int], window: TvEntryWindow,
                    tv_first_bar_ms: int | None,
                    bar_interval_ms: int) -> TvOpenStart | None:
-    """The first run's trading start when TradingView's trade list alone sets
+    """The earlier trading start when TradingView's trade list alone sets
     the window: neither the served range nor the first-computed-bar rule of
     _tv_entry_emit_window widened it, so ``window.start_ms`` is the signal bar
     of TV's first entry.
@@ -4817,16 +4799,12 @@ def _tv_open_start(feed_ts: list[int], window: TvEntryWindow,
     loaded feed's first bar when none is recorded, since nothing then says
     TradingView's history starts later than the loaded feed. TradingView ran
     the script on every bar from there, so an order it placed there or later
-    is placed in this run too, however long it rests. main() keeps the
-    signal-bar start as the fallback, as for a feed that starts on TV's first
-    computed bar: a run from here that enters before the bar TV's entries are
-    reported from (_entered_before_tv) is not TradingView's run there, and it
-    is run again from the signal bar.
+    is placed in this run too, however long it rests.
 
     None when the earlier start would admit no loaded bar the signal-bar start
-    does not (both counted with the engine's one-interval allowance), so the
-    run would repeat today's; None also for an empty feed or for no loaded bar
-    at or after the recorded first computed bar."""
+    does not (both counted with the engine's one-interval allowance); None also
+    for an empty feed or for no loaded bar at or after the recorded first
+    computed bar."""
     if not feed_ts:
         return None
     if tv_first_bar_ms is None:
@@ -5531,11 +5509,6 @@ def _main_run(args, resources) -> int:
     report_window: tuple[int, int] | None = None
     tv_window_used = False
     tv_span: tuple[int, int] | None = None
-    # The signal-bar start, when the window opens earlier on TradingView's
-    # first computed bar or at _tv_open_start: the run falls back to it
-    # (_entered_before_tv). first_run_from names the earlier start's bar.
-    signal_start_ms: int | None = None
-    first_run_from = "TV's first computed bar"
     # Whether this run declares the tape's first computed bar to the engine
     # as the series origin (_series_origin_plan): only with a tape in use.
     origin_declared = False
@@ -5589,7 +5562,7 @@ def _main_run(args, resources) -> int:
         # A run whose feed starts on TradingView's first computed bar is
         # TradingView's run: its window opens there, so an order placed
         # before TV's first entry bar is live as it was on TV.
-        # A served range can open the gate earlier without a retry.
+        # A served range can open the gate earlier as well.
         assert tv_span is not None
         tv_first_bar = _tv_first_bar(strategy_dir, params)
         feed_ts = _feed_timestamps(ohlcv_path,
@@ -5609,35 +5582,23 @@ def _main_run(args, resources) -> int:
             tv_served_range_ms=served_range)
         emit_window = (tv_window.start_ms, tv_window.end_ms)
         report_window = (tv_window.report_start_ms, tv_window.end_ms)
-        if tv_window.tv_first_bar_ms is not None:
-            signal_start = _tv_entry_emit_window(
-                feed_ts, tv_span[0], tv_span[1], bar_interval_ms).start_ms
-            # The engine admits commands from one bar before its gate
-            # (trading_window_active): a signal-bar gate that still admits the
-            # feed's first bar admits every bar, and a re-run would repeat this one.
-            if signal_start - bar_interval_ms > feed_ts[0]:
-                signal_start_ms = signal_start
         print(f"  emit-window: {_describe_tv_entry_window(tv_window)}")
         if (not args.allow_trading_before_window
                 and served_range is None and tv_window.tv_first_bar_ms is None):
             print("  emit-window: this window may hide an order placed before it opens; "
                   "an earlier start can come from inputs.json tv_served_range_ms or "
                   "metrics.json rangeProvenance.returnedRange.from.")
-            # A limit or stop entry can rest many bars before TV's first fill:
-            # the first run trades from the first loaded bar TradingView is
-            # known to have computed and falls back to the window above.
+            # A limit or stop entry can rest many bars before the first fill.
+            # Trade from the first loaded bar the reference computed when possible.
             open_start = _tv_open_start(
                 feed_ts, tv_window, None if tv_first_bar is None else tv_first_bar[0],
                 bar_interval_ms)
             if open_start is not None:
                 emit_window = (open_start.start_ms, tv_window.end_ms)
-                signal_start_ms = tv_window.start_ms
-                first_run_from = open_start.source
-                print("  emit-window: the first run trades from "
+                print("  emit-window: the run trades from "
                       f"{_fmt_utc_ms(open_start.start_ms)} = {open_start.source}, so an "
                       "order placed there or later and resting into TV's first entry bar "
-                      f"is live; it runs again from {_fmt_utc_ms(tv_window.start_ms)} if "
-                      "it enters before TV's first entry")
+                      "is live")
         if served_range is not None:
             print(f"  served-range: entries written from {_fmt_utc_ms(served_range[0])} "
                   f"to {_fmt_utc_ms(served_range[1])}, the chart range TradingView "
@@ -5824,21 +5785,13 @@ def _main_run(args, resources) -> int:
     report = run_with_coverage(trade_start_ms)
     if report.get("aux_security_finer_no_rows_before_end"):
         print("  served-range: second auxiliary request feed has no rows before the served range's end")
-    if (signal_start_ms is not None and trade_start_ms is not None
-            and trade_start_ms < signal_start_ms and report_window is not None):
-        early = _entered_before_tv(report["trades"], report_window[0])
+    if tv_window_used and report_window is not None:
+        report_start_ms = served_range[0] if served_range is not None else report_window[0]
+        early = _entered_before_tv(report["trades"], report_start_ms)
         if early is not None:
-            # TradingView filled nothing before its first entry; a run that
-            # entered before the tape's report bound is not TradingView's there,
-            # so it runs as a warmed run does.
-            print(f"  emit-window: the run from {first_run_from} entered at "
-                  f"{_fmt_utc_ms(early)}, before TV's first entry, where TV filled "
-                  f"nothing: run again from {_fmt_utc_ms(signal_start_ms)}")
-            trade_start_ms = signal_start_ms
-            emit_window = (signal_start_ms, emit_window[1])
-            report = run_with_coverage(trade_start_ms)
+            print(f"  emit-window: entry at {_fmt_utc_ms(early)} "
+                  "is before the reference entry window")
     if isinstance(report, _SinkReport):
-        # The final report only: a discarded rerun's sink is always unlinked.
         # Set before the outputs, so a probe that fails after this point still
         # leaves its file when the switch names it.
         report.sink.keep = _keep_report_sink(_probe_id(strategy_dir))
