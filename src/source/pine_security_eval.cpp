@@ -1680,15 +1680,13 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         finer_input = pine.finer_feed_served;
 #endif
-        // Use the boundary writer's end: a close off the bucket grid falls
-        // inside the last bucket's grid cell, so comparing bucket opens alone
-        // cannot show that the instant reaches that end (#1466).
-        const int64_t bucket_end = internal::aggregate_bucket_end_ms(
-            input_bar.timestamp, own_bucket_seconds,
-            syminfo_.timezone, syminfo_.session);
+        // The evaluator's opens include its own late starts. Only the grid
+        // close can clip its last cell without opening another one (#1466).
+        const int64_t grid_close = internal::aggregate_grid_close_ms(
+            input_bar.timestamp, own_bucket_seconds, syminfo_.timezone, syminfo_.session);
         const auto reaches_end = [&](int64_t ms) {
             return state.aggregator.bucket_open_ms(ms) != own_open
-                || (input_bar.timestamp < bucket_end && ms >= bucket_end);
+                || (input_bar.timestamp < grid_close && ms >= grid_close);
         };
         const bool input_ends = !finer_input && reaches_end(input_bar.timestamp + width);
         const bool caller_ends = close_ms > input_bar.timestamp
