@@ -1496,20 +1496,23 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
     }
     // A "W" or "M" bucket ends on the calendar's last trading day of its period. On that day's
-    // last whole slot, when the calendar's next day opens a later period, the bucket completes
-    // as if the next input opened that day. An input bar outside the calendar's days (a print
-    // on a closed day of the same week) does not keep the period open, and an input whose last
-    // bar is that slot still confirms it. Without a calendar nothing changes.
+    // last slot, whole or cut short by the day's close, when the calendar's next day trades for a
+    // later period, the bucket completes as if the next input opened that day. A calendar day
+    // trades for the period of its own trading date, the date it closes on, not the date of its
+    // open instant: a day that opens on the evening before a closed weekday and closes after it
+    // belongs to the period of its close. So the next day is read at its last instant, and that
+    // instant goes on as the next input. An input bar outside the calendar's days (a print on a
+    // closed day of the same week) does not keep the period open, and an input whose last bar is
+    // that slot still confirms it. Without a calendar nothing changes.
     const CalendarPeriod period = calendar_period_for(state.tf);
     const auto single = period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH
         ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
     const auto* last = bar_dated_days && !close_ms && width > 0 && single && single->count() == 1
         ? symbol_calendar_day(input_bar.timestamp) : nullptr;
     if (last && last + 1 != symbol_calendar().data() + symbol_calendar().size()
-        && input_bar.timestamp + width <= last->second
-        && input_bar.timestamp + 2 * width > last->second
-        && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->first)) {
-        close_ms = next_ms = (last + 1)->first;
+        && input_bar.timestamp + width >= last->second
+        && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->second - 1)) {
+        close_ms = next_ms = (last + 1)->second - 1;
     }
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
     AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms, feed_tf, state.tf,
