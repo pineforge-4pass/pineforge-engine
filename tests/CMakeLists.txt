@@ -2349,6 +2349,13 @@ add_test(NAME test_docs_doxygen_retry
     COMMAND bash ${PROJECT_SOURCE_DIR}/docs/build.sh --self-test-retry)
 add_test(NAME test_twin_parity_mutations
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_twin_parity.py)
+add_test(NAME test_twin_parity_fixture_round_trip
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_twin_parity.py
+            CommittedTwinParity.test_fixture_round_trip)
+set_tests_properties(test_twin_parity_fixture_round_trip PROPERTIES
+    SKIP_RETURN_CODE 77
+    SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: "
+    LABELS private_fixtures)
 
 add_test(
     NAME test_aggregate_cpp_versions

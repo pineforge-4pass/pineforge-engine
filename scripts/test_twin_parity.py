@@ -520,5 +520,41 @@ void test() {
                 base_reader=lambda _: base_with_include, names=["test_case"])
 
 
+PRIVATE_FIXTURE_SKIP_LITERAL = "SKIP private fixtures not present: "
+
+
+class CommittedTwinParity(unittest.TestCase):
+    def test_fixture_round_trip(self) -> None:
+        root = checker.ROOT
+        tests_dir = root / "tests"
+        inventory_bytes = checker.INVENTORY.read_bytes()
+        inventory = json.loads(inventory_bytes)
+        entries = inventory["observableRewrites"]
+        for name, entry in entries.items():
+            twin = tests_dir / entry["twin"]
+            if (not twin.is_file()
+                    and checker.has_pinned_private_row(root, name)
+                    and not checker.private_fixtures_overlay()):
+                self.skipTest(PRIVATE_FIXTURE_SKIP_LITERAL + str(twin.relative_to(root)))
+
+        base = json.loads(checker.BASE_MANIFEST.read_text())
+        base_rows = {name: test["assertions"] for name, test in base["tests"].items()}
+        rewrites = fixture_tool.refresh_observable_rewrites(entries, tests_dir, base_rows)
+        print(f"Committed rewrite entries: {len(entries)}; recomputed: {len(rewrites)}")
+        self.assertEqual(rewrites, entries)
+
+        inventory["observableRewrites"] = rewrites
+        self.assertEqual(fixture_tool.serialize_inventory(inventory).encode(), inventory_bytes)
+
+        ledger_bytes = checker.LEDGER.read_bytes()
+        rebuilt = fixture_tool.refresh_ledger(ledger_bytes.decode())
+        self.assertEqual(rebuilt.encode(), ledger_bytes)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    result = unittest.main(exit=False).result
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    if result.skipped and len(result.skipped) == result.testsRun:
+        print(result.skipped[0][1])
+        raise SystemExit(77)
