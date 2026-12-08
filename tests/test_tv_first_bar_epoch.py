@@ -53,11 +53,11 @@ def _ws_metrics(first_bar: int) -> dict:
 
 class TvFirstBarEpochTests(unittest.TestCase):
     def test_a_first_bar_at_or_before_the_epoch_is_a_time(self) -> None:
-        # A chart whose history starts in 1968: TradingView computes the script
-        # from that first session open and records it as a negative UTC epoch
-        # millisecond value. A negative integer is a time, not an absent one,
-        # and so is 0, the epoch itself. The record sits under the older member
-        # name, so the source names that member.
+        # A chart whose history starts in 1968: TradingView computes the script (rule
+        # documented in #1450, 2026-12-08; the record here is synthetic) from that first
+        # session open and records it as a negative UTC epoch millisecond value. A
+        # negative integer is a time, not an absent one, and so is 0, the epoch itself.
+        # The record sits under the older member name, so the source names that member.
         session_open = _utc_ms(1968, 5, 6, 14, 30)
         self.assertLess(session_open, 0)
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,7 +1,7 @@
 // Issue #1053: with two same-side lots open under pyramiding=3, a named
 // strategy.close of one lot followed by an opposite strategy.entry closes the
 // first lot and reverses the remaining lot into a one-unit opposite position,
-// matching TradingView in both directions and with the magnifier off and on.
+// matching TradingView (2026-12-02) in both directions, with or without the magnifier.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 

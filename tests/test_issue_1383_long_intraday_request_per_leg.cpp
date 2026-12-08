@@ -7,7 +7,7 @@
 // session), the aggregator BacktestEngine::register_security_eval builds for
 // it. Each bar that aggregator completes is one requested bar.
 //
-// The rule, measured on TradingView with owned scripts (#1383): on a session
+// Measured on TradingView with owned scripts (#1383, 2026-12-08): on a session
 // with breaks, a requested intraday timeframe longer than a session leg
 // closes one requested bar per leg. 1440 minutes is longer than either leg,
 // so every trading day has two requested bars: the night leg's, 15:00 to
@@ -16,11 +16,11 @@
 //
 // Guards, which hold before and after the rule:
 // - a session with no break (0845-1345) keeps one "1440" bar per day;
-// - "240" on the two-leg session keeps the buckets of #1282: 15:00, 19:00,
+// - "240" on the two-leg session keeps the buckets of #1282 (2026-12-04): 15:00, 19:00,
 //   23:00 and 03:00 in the night leg, 08:45 and 12:45 in the day leg;
 // - "D" on the two-leg session keeps one bar per trading day, from the 15:00
-//   day stamp through the day leg after it (which trading day a night leg
-//   belongs to is test_issue_1284_night_leg_trading_day's target).
+//   day stamp through the day leg after it. The night leg's trading day is
+//   covered by test_issue_1284_night_leg_trading_day (#1284, 2026-12-04).
 //
 // Built as test_issue_1282_leg_start_buckets builds its two-leg session and
 // its buckets, with two of its readings: the bars TimeframeAggregator
@@ -170,7 +170,7 @@ int main() {
     // at 15:00 on the Wednesday.
     const char* two_leg = "1500-0500,0845-1345";
 
-    // Measured on TradingView with owned scripts (#1383): "1440" is longer
+    // Measured on TradingView with owned scripts (#1383, 2026-12-08): "1440" is longer
     // than either leg, so the night leg and the day leg each close their own
     // requested bar, two requested bars per trading day.
     Example per_leg;
@@ -196,7 +196,7 @@ int main() {
     read_feed("guard_one_leg_1440_completed_buckets", day, "1440", one_leg);
     read_bucket_open("guard_one_leg_1440_bucket_open", day, "1440", one_leg);
 
-    // Guard, measured on TradingView with owned scripts (#1282): "240" on the
+    // Guard, measured on TradingView with owned scripts (#1282, 2026-12-04): "240" on the
     // two-leg session starts a bucket at each leg's first bar, then every 240
     // minutes within the leg.
     Example hours;
@@ -210,7 +210,7 @@ int main() {
     read_feed("guard_two_leg_240_completed_buckets", hours, "240", two_leg);
     read_bucket_open("guard_two_leg_240_bucket_open", hours, "240", two_leg);
 
-    // Guard, measured on TradingView with owned scripts (#1284): "D" on the
+    // Guard, measured on TradingView with owned scripts (#1284, 2026-12-04): "D" on the
     // two-leg session is one bar per trading day, a night leg and the day leg
     // after it, opening at the 15:00 day stamp: 56 + 20 = 76 inputs.
     Example daily;
