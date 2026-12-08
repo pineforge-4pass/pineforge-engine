@@ -32801,6 +32801,28 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         event.resolved_price, context, false, event.resolved_price))
                     (void)schedule_margin_call_path(policy_script_bar_, context);
             }
+            // A full-margin long that pays a fixed fee per order pays it again
+            // on every call. On the bar it opened, recheck the reduced long at
+            // this call's fill on the equity with every paid fee charged: the
+            // money's restoring basis adds the open entry fee back and would
+            // hide the deficit the call's own fee leaves. Call again while a
+            // deficit remains, and only where the sale freed more margin than
+            // its own fee, so that each further call narrows the deficit.
+            if (one_x_long && context.coordinate.path_phase == NativePathPhase::Open
+                && policy_script_bar_valid_
+                && policy_script_bar_.timestamp == context.script_bar_open_ms
+                && position_open_script_bar_ == context.script_bar_open_ms
+                && config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER)
+                && config_.commission_value > 0.0
+                && !config_.process_orders_on_close && !config_.calc_on_order_fills
+                && finite_positive(event.resolved_price)
+                && finite_positive(event.current_ticket)
+                && event.closed_units * event.resolved_price * staged_.syminfo.pointvalue
+                        * active_staged_fx(context.sub_bar_open_ms) > event.current_ticket) {
+                (void)submit_margin_call_slice(
+                    event.resolved_price, context, false, event.resolved_price,
+                    strategy_equity_at(event.resolved_price, std::nullopt));
+            }
             // A short's call at a path extreme owes the bar's next point its
             // lagged follow-up (schedule_lagged_short_follow_up).
             if (PF_RARE(after_margin.signed_units < 0.0
@@ -32996,30 +33018,35 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         && pending->second.family == PineOrderFamily::Margin
                         && pending->second.from_entry == placement_snapshot->source_id;
                 });
-            // A market entry opening the book from flat at the bar's open gives
-            // way to the exit legs it releases only where they are already
-            // marketable at that open: they fill there first and the check
-            // runs on the book they leave, after them (open_exit_first_bar_).
-            // Every other leg and fill -- a reversal, a stop or limit entry,
-            // an add, a book of several entries, process_orders_on_close and
-            // calc_on_order_fills -- keeps ab9714be's rule
-            // (priced_exit_precedes_opening), though TradingView calls a
-            // short reversal and a short stop entry gapped at the open before
-            // their stop on the path too (lab tv tapes tests/fixtures/
-            // margin_open_rules exit-order/reversal-*, stop-entry-*: known
-            // divergences).
-            const bool open_market_fill = detail::margin_opening_switches().open_marketable_exit_first
+            // An entry opening the book from flat at the bar's open -- a market
+            // order, or a stop or limit already through the opening print --
+            // gives way to the exit legs it releases only where they are
+            // already marketable at that open: they fill there first and the
+            // check runs on the book they leave, after them
+            // (open_exit_first_bar_). A released leg the bar reaches only
+            // later does not suppress the check at the entry.
+            // Every other leg and fill -- a reversal, an add, a book of several
+            // entries, process_orders_on_close and calc_on_order_fills -- keeps
+            // ab9714be's rule (priced_exit_precedes_opening), though
+            // TradingView calls a short reversal gapped at the open before its
+            // stop on the path too (a known divergence).
+            const bool open_fill_gate = detail::margin_opening_switches().open_marketable_exit_first
                 && context.coordinate.path_phase == NativePathPhase::Open
                 && context.sub_index == 0
                 && policy_script_bar_.timestamp == context.script_bar_open_ms
-                && std::holds_alternative<native_order::Market>(event.request().trigger)
                 && !config_.process_orders_on_close && !config_.calc_on_order_fills
                 && event.closed_units == 0.0 && opened_position.lot_count == 1
                 && !sibling_book && !placed_add;
+            const bool open_market_fill = open_fill_gate
+                && std::holds_alternative<native_order::Market>(event.request().trigger);
+            const bool opening_price_fill = open_fill_gate
+                && !std::holds_alternative<native_order::Market>(event.request().trigger)
+                && finite_positive(event.raw_price)
+                && event.raw_price == policy_script_bar_.open;
             bool exit_first_at_open = false;
             const bool short_preempted_by_priced_exit = priced_exit_precedes_opening(
-                opened_position.signed_units < 0.0,
-                open_market_fill ? event.handle().incarnation : 0, placement_snapshot->source_id,
+                opened_position.signed_units < 0.0, (open_market_fill || opening_price_fill)
+                    ? event.handle().incarnation : 0, placement_snapshot->source_id,
                 context, nullptr, &exit_first_at_open);
             // TradingView takes no call at the close fill that opens (or
             // reverses into) a commissioned process_orders_on_close position:
