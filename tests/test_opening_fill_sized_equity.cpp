@@ -1,12 +1,12 @@
 /*
- * At a later bar's fill, a market turn or flat short opening gets only the float guard
- * against its sizing equity. A flat long opening keeps one lot of slack at admission
- * and its previous margin rules at the fill (#1465).
+ * A market turn or flat short opening sized at a default percent of equity under 100
+ * gets only the float guard against its sizing equity at a later bar's fill. A flat
+ * long opening keeps one lot of slack at admission and its previous margin rules at
+ * the fill (#1465).
  *
- * Every row runs one book: capital 100000, a default size of 99 percent of
- * equity, margin 100 both ways, whole-unit lots, a point value of 1 unless the
- * row says otherwise, no commission, no slippage, on synthetic bars of plain
- * prices.
+ * Each row runs one book on synthetic bars of plain prices, with capital 100000,
+ * margin 100 both ways, whole-unit lots, no commission and no slippage. Unless a row
+ * says otherwise, the default size is 99 percent of equity and the point value is 1.
  *
  * F1: a market entry placed while flat on a close of 100.00 sizes 990 units.
  *     The next open gaps to 101.05, where they cost 100039.50: over the equity
@@ -29,6 +29,22 @@
  *     101101.80, over the equity they were sized from: no turn, and the short
  *     is held.
  *
+ * P1 to P5: sizes other than a default percent under 100 keep the path they had before this rule.
+ *
+ * P1: F1's short uses a fixed default of 990 units. The cost at 101.05 is
+ *     100039.50, over the equity by less than one lot. It is refused and stays flat.
+ * P2: the default of 100 percent sizes 1000 units at 100.00. At 100.05 they
+ *     cost 100050.00, over the equity by less than one lot. The short stays flat.
+ * P3: F1's short asks for 990 units on the entry call. At 101.05 it costs
+ *     too much under the explicit quantity check, so it stays flat.
+ * P4: with the default at 100 percent, the short holds 1000 and the turn
+ *     sizes 1020 from equity of 101000. At 100.20 the turn costs 102204 and
+ *     is refused. The short is 400 under margin, so 12 units are called at
+ *     the open and the remaining 988 close on bar 4.
+ * P5: the short explicitly requests 990 so the turn can default to a fixed
+ *     1009 units with T2's prices and equity. At 100.20 the turn can close
+ *     the short but cannot fund the long. One row closes 990 with no margin call.
+ *
  * TradingView: measured on flat short openings (two readings) and a market turn (one reading);
  * flat long openings keep the previous allowance, not measured.
  */
@@ -40,6 +56,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -66,7 +83,13 @@ constexpr std::int64_t kPeriod = 900000LL;
 std::int64_t at(int index) { return kEpoch + index * kPeriod; }
 
 constexpr double kCapital = 100000.0, kPercent = 99.0, kClose = 100.0;
+constexpr double kOmitted = std::numeric_limits<double>::quiet_NaN();
 constexpr int kBars = 6;
+
+struct DefaultSize {
+    QtyType type = QtyType::PERCENT_OF_EQUITY;
+    double value = kPercent;
+};
 
 bool near(double a, double b) { return std::abs(a - b) < 1e-6; }
 
@@ -76,12 +99,12 @@ Bar flat_bar(int index, double price) { return {price, price, price, price, 1.0,
 // call sees, after that bar's fills.
 class Book : public source::PineStrategyHost {
 public:
-    explicit Book(double point_value = 1.0) {
+    explicit Book(double point_value = 1.0, DefaultSize size = {}) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig config;
         config.initial_capital = kCapital;
-        config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
-        config.default_qty_value = kPercent;
+        config.default_qty_type = static_cast<int>(size.type);
+        config.default_qty_value = size.value;
         config.margin_long = config.margin_short = 100.0;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
         config.commission_value = 0.0;
@@ -110,17 +133,20 @@ public:
 // from bar 3.
 class FlatOpening final : public Book {
 public:
-    explicit FlatOpening(bool is_long, double point_value = 1.0)
-        : Book(point_value), is_long_(is_long) {}
+    explicit FlatOpening(bool is_long, double point_value = 1.0,
+                         DefaultSize size = {}, double entry_qty = kOmitted)
+        : Book(point_value, size), is_long_(is_long), entry_qty_(entry_qty) {}
 
     void on_source_bar(const Bar& bar) override {
         positions.push_back(signed_position_size());
-        if (bar.timestamp == at(0)) strategy_entry("Entry", is_long_);
+        if (bar.timestamp == at(0))
+            strategy_entry("Entry", is_long_, kOmitted, kOmitted, entry_qty_);
         if (bar.timestamp == at(3) && signed_position_size() != 0.0) strategy_close_all();
     }
 
 private:
     bool is_long_;
+    double entry_qty_;
 };
 
 std::vector<Bar> flat_bars(double gap_open) {
@@ -191,14 +217,21 @@ void flat_opening_within_sized_equity() {
 // next bar; a short still held is closed from bar 3.
 class Turn final : public Book {
 public:
+    explicit Turn(DefaultSize size = {}, double short_qty = kOmitted)
+        : Book(1.0, size), short_qty_(short_qty) {}
+
     void on_source_bar(const Bar& bar) override {
         positions.push_back(signed_position_size());
-        if (bar.timestamp == at(0)) strategy_entry("Short", false);
+        if (bar.timestamp == at(0))
+            strategy_entry("Short", false, kOmitted, kOmitted, short_qty_);
         if (bar.timestamp == at(1) && signed_position_size() < 0.0)
             strategy_entry("Long", true);
         if (bar.timestamp == at(2) && signed_position_size() > 0.0) strategy_close("Long");
         if (bar.timestamp == at(3) && signed_position_size() < 0.0) strategy_close_all();
     }
+
+private:
+    double short_qty_;
 };
 
 std::vector<Bar> turn_bars(double gap_open) {
@@ -248,6 +281,72 @@ void turn_over_sized_equity() {
     CHECK(t.exit_comment != "Margin call");
 }
 
+void flat_short_fixed_over_sized_equity() {
+    // P1
+    FlatOpening book(false, 1.0, {QtyType::FIXED, 990.0});
+    book.feed(flat_bars(101.05));
+    CHECK(book.position_at(1) == 0.0);
+    CHECK(book.position_at(2) == 0.0);
+    CHECK(book.trade_count() == 0);
+}
+
+void flat_short_all_in_over_sized_equity() {
+    // P2
+    FlatOpening book(false, 1.0, {QtyType::PERCENT_OF_EQUITY, 100.0});
+    book.feed(flat_bars(100.05));
+    CHECK(book.position_at(1) == 0.0);
+    CHECK(book.position_at(2) == 0.0);
+    CHECK(book.trade_count() == 0);
+}
+
+void flat_short_explicit_over_sized_equity() {
+    // P3
+    FlatOpening book(false, 1.0, {}, 990.0);
+    book.feed(flat_bars(101.05));
+    CHECK(book.position_at(1) == 0.0);
+    CHECK(book.position_at(2) == 0.0);
+    CHECK(book.trade_count() == 0);
+}
+
+void turn_all_in_over_sized_equity() {
+    // P4
+    Turn book({QtyType::PERCENT_OF_EQUITY, 100.0});
+    book.feed(turn_bars(100.2));
+    CHECK(book.position_at(1) == -1000.0);
+    CHECK(book.position_at(2) == -988.0);
+    CHECK(book.position_at(3) == -988.0);
+    CHECK(book.position_at(4) == 0.0);
+    CHECK(book.trade_count() == 2);
+    if (book.trade_count() != 2) return;
+    const Trade called = book.get_trade(0);
+    CHECK(!called.is_long && called.entry_id == "Short" && called.qty == 12.0);
+    CHECK(called.entry_time == at(1) && near(called.entry_price, kClose));
+    CHECK(called.exit_time == at(2) && near(called.exit_price, 100.2));
+    CHECK(called.exit_comment == "Margin call");
+    const Trade rest = book.get_trade(1);
+    CHECK(!rest.is_long && rest.entry_id == "Short" && rest.qty == 988.0);
+    CHECK(rest.entry_time == at(1) && near(rest.entry_price, kClose));
+    CHECK(rest.exit_time == at(4) && near(rest.exit_price, 100.2));
+    CHECK(rest.exit_id != "Long" && rest.exit_comment != "Margin call");
+}
+
+void turn_fixed_over_sized_equity() {
+    // P5
+    Turn book({QtyType::FIXED, 1009.0}, 990.0);
+    book.feed(turn_bars(100.2));
+    CHECK(book.position_at(1) == -990.0);
+    CHECK(book.position_at(2) == 0.0);
+    CHECK(book.position_at(3) == 0.0);
+    CHECK(book.trade_count() == 1);
+    if (book.trade_count() != 1) return;
+    const Trade closed_short = book.get_trade(0);
+    CHECK(!closed_short.is_long && closed_short.entry_id == "Short");
+    CHECK(closed_short.qty == 990.0 && near(closed_short.entry_price, kClose));
+    CHECK(closed_short.entry_time == at(1) && closed_short.exit_time == at(2));
+    CHECK(near(closed_short.exit_price, 100.2) && closed_short.exit_id == "Long");
+    CHECK(closed_short.exit_comment != "Margin call");
+}
+
 }  // namespace
 
 int main() {
@@ -262,6 +361,11 @@ int main() {
     turn_within_sized_equity_over_marked();
     std::printf("T2: a turn over that equity does not turn\n");
     turn_over_sized_equity();
+    flat_short_fixed_over_sized_equity();
+    flat_short_all_in_over_sized_equity();
+    flat_short_explicit_over_sized_equity();
+    turn_all_in_over_sized_equity();
+    turn_fixed_over_sized_equity();
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;
