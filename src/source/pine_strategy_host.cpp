@@ -3110,8 +3110,9 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // aggregated chart or the bar magnifier can hold an input back until the
     // calling bar's callback has run (PineScheduler::input's deferrals); the
     // auxiliary slice is fed per chart bar; the range-start cut, an explicit
-    // historical lookahead projection or an active default projection, and the
-    // OTC-daily pins veto or re-shape inputs before the aggregator sees them.
+    // historical lookahead projection or an active default projection can
+    // remove inputs or change when the resulting bar is visible.
+    // The first-bucket check below also applies when none of those rules is active.
     // An unset default projection does not veto runs with no eligible site
     // (lookahead_on sites are also kept on the adapter by the per-site check below).
     if (stream_warmup_mode_ || scheduler_.bar_magnifier_enabled()) return false;
@@ -3137,9 +3138,8 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         || view.spec->input_tf != input_tf_) {
         return false;
     }
-    const bool otc_daily_pins = (syminfo_.type == "forex" || syminfo_.type == "cfd")
-        && native_security_feeds_.empty() && script_tf_seconds_ > 0
-        && script_tf_seconds_ < 86400;
+    // Route the sites together. One site that needs the adapter's input
+    // rules keeps every site on the adapter.
     std::vector<NativeTimeframeSubscription> declared;
     declared.reserve(security_eval_states_.size());
     for (std::size_t i = 0; i < security_eval_states_.size(); ++i) {
@@ -3163,10 +3163,10 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             || pine.calling_close_completes_partial || pine.calling_open_latches_first) {
             return false;
         }
-        if (otc_daily_pins && (state.tf == "D" || state.tf == "1D")) return false;
-        // The native subscription has no chart range cut. Keep the site on
-        // this host when its first input belongs to an absent requested bar.
-        // It asks on the aggregator's clock: a masked overnight D stays here.
+        // Ask on the aggregator's clock. A native subscription cannot skip
+        // an incomplete first bucket. Keep the site here if that clock
+        // places its first input in a bucket that started before the chart.
+        // The bucket label can be earlier than the trading open.
         if (security_input_precedes_range_start(state, security_first_chart_bar_ms_, true))
             return false;
         // TradingView's N-day bars restart every year and count the symbol's

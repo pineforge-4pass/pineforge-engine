@@ -2,6 +2,7 @@
 #include <pineforge/na.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <tuple>
@@ -67,7 +68,11 @@ int check(const char* row, const char* zone, const std::vector<std::int64_t>& ti
         std::cout << row << " NOT COMPARED: " << host.last_error() << '\n';
         return 1;
     }
-    const bool ok = host.groups == groups && host.times == times && host.reads == reads;
+    const bool ok = host.groups == groups && host.times == times
+        && std::equal(host.reads.begin(), host.reads.end(), reads.begin(), reads.end(),
+                      [](double actual, double expected) {
+                          return pineforge::is_na(expected) ? pineforge::is_na(actual) : actual == expected;
+                      });
     std::cout << row << (ok ? " PASS\n" : " FAIL\n");
     if (!ok) {
         for (const auto& [time, open, close, complete] : host.groups)
@@ -91,16 +96,19 @@ int main() {
     // Raw chart labels can carry milliseconds: 23:59:59.999 is still December.
     failures += check("utc-final-millisecond", "UTC", {-1, 0},
                       {{-1, 10, 11, true}, {0, 20, 21, false}}, {11, 21});
+    const double missing = pineforge::na<double>();
+    // expectation corrected: 11, 31, 31 -> na, 31, 31, because the session shape sets the cut for every type (#1470).
     failures += check("utc-2024", "UTC", {jan2 - hour, jan2, jan2 + hour},
-                      {{jan2 - hour, 10, 11, true}, {jan2, 20, 31, false}}, {11, 31, 31});
+                      {{jan2, 20, 31, false}}, {missing, 31, 31});
 
     // Etc/GMT+1 is UTC minus one hour. The same three bars open at 22:00,
     // 23:00 and 00:00 local; UTC midnight is still in the first group.
     constexpr auto west = "Etc/GMT+1";
     failures += check("west-epoch", west, {-hour, 0, hour},
                       {{-hour, 10, 21, true}, {hour, 30, 31, false}}, {21, 21, 31});
+    // expectation corrected: 21, 21, 31 -> na, na, 31, because the session shape sets the cut for every type (#1470).
     failures += check("west-2024", west, {jan2 - hour, jan2, jan2 + hour},
-                      {{jan2 - hour, 10, 21, true}, {jan2 + hour, 30, 31, false}}, {21, 21, 31});
+                      {{jan2 + hour, 30, 31, false}}, {missing, missing, 31});
     // With a gap in the hourly tape these are Dec 30 23:00,
     // Dec 31 23:00 and Jan 1 00:00. The middle group starts at Unix zero.
     failures += check("west-sparse-epoch", west, {-day, 0, hour},
