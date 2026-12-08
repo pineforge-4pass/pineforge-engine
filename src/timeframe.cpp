@@ -1524,8 +1524,10 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                         singleton_session_final = true;
                     }
                 }
-                // The caller can confirm the bucket even if only this input traded.
-                const bool complete = singleton_session_final
+                // The bucket's first input can also close it by reaching its end.
+                const bool reaches_bucket_end = input_seconds > 0 && target_seconds > input_seconds
+                    && input_bar.timestamp + input_seconds * 1000 >= input_bucket.end_ms;
+                const bool complete = reaches_bucket_end || singleton_session_final
                     || (ratio > 1 && closed_by_caller(input_bucket));
                 if (complete) {
                     s.last_completed_bar = s.current_bar;
