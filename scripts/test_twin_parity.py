@@ -727,6 +727,28 @@ void test() {
     def test_real_ledger_states_every_absent_file(self) -> None:
         self.assertEqual(checker.check_public_references(), 8)
 
+    def test_row_outside_the_inventory_must_be_marked_documentation_only(self) -> None:
+        row = ('| tests/test_other.cpp:4 | CHECK(gamma(3)) | owner-private{} | '
+               'tests/test_case_l4d.cpp:{} public receipt |\n')
+        with self.assertRaisesRegex(checker.ParityError, "outside the twin inventory"):
+            self.check(BASE, row.format("", 3))
+        mark = "; " + checker.DOCUMENTATION_ONLY
+        self.assertEqual(self.check(BASE, row.format(mark, 3))["ledgered"], 0)
+        with self.assertRaisesRegex(checker.ParityError, "covering line has no assertion"):
+            self.check(BASE, row.format(mark, 2))
+        with self.assertRaisesRegex(checker.ParityError, "but its family is checked"):
+            self.check(BASE, '| tests/test_case.cpp:4 | CHECK_NEAR(beta(2), 3, 0.1) | '
+                       'owner-private' + mark + ' | tests/test_case_l4d.cpp:3 public row |\n')
+
+    def test_real_ledger_marks_rows_outside_the_inventory(self) -> None:
+        rows, ranges = checker.read_appendix(checker.LEDGER)
+        checkable = set(checker.inventory_names(checker.INVENTORY))
+        marked = [row.location for row in [*rows.values(), *ranges.values()]
+                  if checker.DOCUMENTATION_ONLY in row.reason]
+        self.assertEqual(len(marked), 4)
+        self.assertTrue(all(location.rsplit(":", 1)[0][6:-4] not in checkable
+                            for location in marked))
+
 
 PRIVATE_FIXTURE_SKIP_LITERAL = "SKIP private fixtures not present: "
 

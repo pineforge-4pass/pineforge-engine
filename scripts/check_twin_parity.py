@@ -49,6 +49,7 @@ COVERING_ROW = re.compile(
     r"(?P<line>\d+)(?:\s|$)")
 NOT_PUBLIC_STATEMENT = re.compile(
     r"(?P<path>tests/test_[A-Za-z0-9_]+\.cpp) is not in the public tree")
+DOCUMENTATION_ONLY = "documentation only (base family outside the twin inventory)"
 
 A24_NAMES = frozenset({
     "test_chart_tf_security_split_feed", "test_get_input_source",
@@ -612,6 +613,23 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
                 raise ParityError("NOT COMPARED: twinAssertions") from None
             raise
 
+    # A row whose base family is not a checked inventory name is never compared
+    # below; it must say so, and its present covering twin rows are still read.
+    checkable = set(inventory_names(inventory))
+    for row in [*appendix.values(), *range_appendix.values()]:
+        family = row.location.rsplit(":", 1)[0][len("tests/"):-len(".cpp")]
+        documented = DOCUMENTATION_ONLY in row.reason
+        if family in checkable:
+            if documented:
+                raise ParityError(f"Appendix 5 row {row.location} is marked "
+                                  f"{DOCUMENTATION_ONLY}, but its family is checked")
+        elif not documented:
+            raise ParityError(f"Appendix 5 row {row.location} has base family {family} "
+                              f"outside the twin inventory without the mark "
+                              f"{DOCUMENTATION_ONLY}")
+        elif all((root / match["path"]).is_file()
+                 for match in COVERING_ROW.finditer(row.covering)):
+            validate_covering_row(root, row)
     total_base = total_matched = total_ledgered = total_rewritten = total_extra = 0
     used_exact: set[tuple[str, str]] = set()
     used_ranges: set[tuple[str, int, int]] = set()
