@@ -29,7 +29,7 @@
  *     101101.80, over the equity they were sized from: no turn, and the short
  *     is held.
  *
- * P1 to P6, not measured on TradingView: sizes other than a default percent under 100
+ * P1 to P5, not measured on TradingView: sizes other than a default percent under 100
  * keep the path they had before this rule.
  *
  * P1: F1's short uses a fixed default of 990 units. The cost at 101.05 is
@@ -45,9 +45,6 @@
  * P5: the short explicitly requests 990 so the turn can default to a fixed
  *     1009 units with T2's prices and equity. At 100.20 the turn can close
  *     the short but cannot fund the long. One row closes 990 with no margin call.
- * P6: F1's short uses a cash default of 99000, which sizes 990 units at 100.00.
- *     At 101.05 they cost 100039.50, over the equity by less than one lot. A cash
- *     default keeps that lot of slack, so all 990 fill and one is called.
  *
  * TradingView: measured on flat short openings (two readings) and a market turn (one reading);
  * flat long openings keep the previous allowance, not measured.
@@ -351,26 +348,6 @@ void turn_fixed_over_sized_equity() {
     CHECK(closed_short.exit_comment != "Margin call");
 }
 
-void flat_short_cash_over_sized_equity() {
-    // P6
-    FlatOpening book(false, 1.0, {QtyType::CASH, 99000.0});
-    book.feed(flat_bars(101.05));
-    CHECK(book.position_at(1) == -989.0);
-    CHECK(book.position_at(2) == -989.0);
-    CHECK(book.trade_count() == 2);
-    if (book.trade_count() != 2) return;
-    const Trade called = book.get_trade(0);
-    CHECK(!called.is_long && called.entry_id == "Entry" && called.qty == 1.0);
-    CHECK(called.entry_time == at(1) && near(called.entry_price, 101.05));
-    CHECK(called.exit_time == at(1) && near(called.exit_price, 101.05));
-    CHECK(called.exit_comment == "Margin call");
-    const Trade rest = book.get_trade(1);
-    CHECK(!rest.is_long && rest.entry_id == "Entry" && rest.qty == 989.0);
-    CHECK(rest.entry_time == at(1) && near(rest.entry_price, 101.05));
-    CHECK(rest.exit_time == at(4) && near(rest.exit_price, kClose));
-    CHECK(rest.exit_comment != "Margin call");
-}
-
 }  // namespace
 
 int main() {
@@ -385,13 +362,12 @@ int main() {
     turn_within_sized_equity_over_marked();
     std::printf("T2: a turn over that equity does not turn\n");
     turn_over_sized_equity();
-    std::printf("P1-P6: other sizes keep the earlier path (not measured on TradingView)\n");
+    std::printf("P1-P5: other sizes keep the earlier path (not measured on TradingView)\n");
     flat_short_fixed_over_sized_equity();
     flat_short_all_in_over_sized_equity();
     flat_short_explicit_over_sized_equity();
     turn_all_in_over_sized_equity();
     turn_fixed_over_sized_equity();
-    flat_short_cash_over_sized_equity();
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;

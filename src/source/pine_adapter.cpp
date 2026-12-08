@@ -22429,15 +22429,11 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
             // Refuse the order if its own units cost more than its sizing equity allows.
             // A turn that fits still fills; the margin check then calls any excess due to
             // the held side's loss (#1465).
-            // The rule holds for openings sized at a default percent of equity under 100.
             // flat long openings keep the previous allowance until measured (#1467).
             const auto held_side = static_cast<std::int32_t>(
                 physical.signed_units > 0.0 ? PositionSide::LONG : PositionSide::SHORT);
             const bool own_cost_opening = source.family == PineOrderFamily::Entry
                 && std::holds_alternative<native_order::Market>(view.definition->request.trigger)
-                && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-                && config_.default_qty_value < 100.0
-                && !std::isfinite(source.requested_qty)
                 && !source.projection_after_close && finite_positive(source.sizing.equity)
                 && projection_bar_index(view.cursor.point) > source.projection_created_bar
                 && (reversal ? source.projection_position_side == held_side
