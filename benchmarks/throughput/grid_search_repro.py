@@ -141,7 +141,9 @@ class pf_report_t(ctypes.Structure):
 # v4 added the live accessors and broker_state_hash after equity_curve_len.
 # The mirrors already carry those fields; v5 requires rebuilt 1.8.0 modules
 # without growing the C report/trade layouts; neither does v6's native run spec field.
-EXPECTED_PF_ABI = 6
+# expectation corrected: 6 -> 7, because the public source adapter's
+# placement struct gains the exit's requested percentage.
+EXPECTED_PF_ABI = 7
 
 def check_abi(lib):
     try:
