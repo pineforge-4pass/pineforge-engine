@@ -140,7 +140,9 @@ class ReportC(ctypes.Structure):
 # The mirrors already carry those fields; v5 requires rebuilt 1.8.0 modules
 # without growing the C report/trade layouts.
 # v6 (1.15.0) appends limit_fill_penetration_ticks to pf_native_run_spec_v1.
-EXPECTED_PF_ABI = 6
+# expectation corrected: 6 -> 7, because the public source adapter's
+# placement struct gains the exit's requested percentage.
+EXPECTED_PF_ABI = 7
 
 def check_abi(lib: ctypes.CDLL) -> None:
     try:

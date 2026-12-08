@@ -2613,7 +2613,7 @@ def engine_version(lib: ctypes.CDLL) -> dict:
 # v4 added the live accessors and broker_state_hash after equity_curve_len.
 # v5 requires rebuilt 1.8.0 modules. v6 appends limit_fill_penetration_ticks
 # to pf_native_run_spec_v1 in 1.15.0. Neither grows the C report/trade layouts.
-EXPECTED_PF_ABI = 6
+EXPECTED_PF_ABI = 7  # expectation corrected: 6 -> 7, because PlacementSnapshot gains the exit's requested percentage.
 
 
 def check_abi(lib: ctypes.CDLL) -> None:

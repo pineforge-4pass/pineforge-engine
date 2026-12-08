@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- **Modules built against ABI 6 must be rebuilt.** `PF_ABI_VERSION` is 7 because the public source-adapter placement struct gains the exit's requested percentage, and the loader refuses libraries stamped 6 (#1461, #1462).
 - A run graded against a TradingView range ends where TradingView's range ends: the range is
   [from, to). `scripts/run_strategy.py` fed the chart bar that opens at `to`, kept request rows
   one chart interval past it and wrote an engine entry on the bar that opens at a recorded served

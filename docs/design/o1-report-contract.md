@@ -25,9 +25,11 @@ establish provider availability.
 The envelope contains `metadata` followed by `report`, the unchanged
 `ReportC` / `pf_report_t` payload introduced in ABI 4. Do not append fields to
 either legacy struct: old callers allocate that exact size.
-`PF_ABI_VERSION` is now 6 for the 1.15.0 module rebuild; envelope version 1 is an
+`PF_ABI_VERSION` is now 7 for the 1.16.0 module rebuild; envelope version 1 is an
 independent, opt-in contract. No existing function can be
 passed the address of an envelope in place of a report.
+<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
+struct gains the exit's requested percentage. -->
 
 Native clients select a mode before execution, check that the setter returns
 `PF_REPORT_MODE_ACCEPTED`, run normally, then read the envelope. They initialize

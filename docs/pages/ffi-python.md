@@ -188,10 +188,12 @@ itself. Open it with `ctypes.CDLL`:
 lib = ctypes.CDLL("./my_strategy.so")
 
 # ABI guard — pf_report_t is CALLER-allocated, so running an old .so
-# against a different report layout can corrupt memory. ABI 6 also requires
-# a 1.15.0 module rebuild while retaining the layout introduced in ABI 4.
+# against a different report layout can corrupt memory. ABI 7 also requires
+# a 1.16.0 module rebuild while retaining the layout introduced in ABI 4.
 # Verify the .so's module compatibility version before any run:
-EXPECTED_PF_ABI = 6   # PF_ABI_VERSION in <pineforge/pineforge.h> from v1.15.0;
+# expectation corrected: 6 -> 7, because the public source-adapter placement
+# struct gains the exit's requested percentage.
+EXPECTED_PF_ABI = 7   # PF_ABI_VERSION in <pineforge/pineforge.h> from v1.16.0;
                       # a v0.13.1 .so answers 3 and needs that release's mirror
 try:
     lib.pf_abi_version.restype = ctypes.c_int

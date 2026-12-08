@@ -3214,9 +3214,11 @@ a `pf_strategy_t` from `strategy_native_host_create_v1` unchanged — and
 `strategy_native_submit_v1` (`native_c_api.h:2757`) obeys the one legality
 rule its C++ spelling does.
 
-Rebuild strategy libraries against this engine's ABI 6. A module with the
+Rebuild strategy libraries against this engine's ABI 7. A module with the
 matching ABI but without the native contract is legacy and cannot take
-`--native-config`; a module stamped 5 or older is refused by the ABI check first.
+`--native-config`; a module stamped 6 or older is refused by the ABI check first.
+<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
+struct gains the exit's requested percentage. -->
 
 ## Errors
 
