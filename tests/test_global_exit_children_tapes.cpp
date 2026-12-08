@@ -28,10 +28,11 @@
  * The pinned rows hold scripts the pin does not reach -- a partial global
  * exit, a named and a global child at one point, a table past 32 buckets, a
  * tie in a grown table, a waiting strategy.order, calc_on_order_fills -- at
- * the rows the engine booked before this change, bit for bit.
+ * the rows the engine books for them, recorded with the harvest define, bit
+ * for bit.
  *
- * Fail-before: on 700c5d24, 53 of the first 93 asserted tapes fail (the
- * change's rules 2, 3 and 4); the pinned rows are 700c5d24's own. The ten
+ * Fail-before: on the code before this change, 53 of the first 93 asserted
+ * tapes fail (the change's rules 2, 3 and 4). The ten
  * pending-* tapes past pending-21 and -23 depend on the exit-binding rule
  * (test_exit_binding_tapes): before it, each departs at its pending exit.
  */
@@ -376,8 +377,8 @@ void replay(const Tape& tape) {
     }
 }
 
-// ── Scripts the pin does not reach: the engine keeps the rows it booked
-//    before this change (pinned_rows.inc), bit for bit. ────────────────────
+// ── Scripts the pin does not reach: the engine keeps the rows recorded
+//    with the harvest define (pinned_rows.inc), bit for bit. ───────────────
 
 const Tape* tape_named(const char* name) {
     for (const Tape& tape : kTapes)
@@ -535,7 +536,7 @@ void unreached_keeps_its_rows() {
 }
 #else
 void harvest() {
-    std::printf("// The rows the engine booked on 700c5d24 for the scripts the TradingView tapes do not\n"
+    std::printf("// The rows the engine books for the scripts the TradingView tapes do not\n"
                 "// reach (test_global_exit_children_tapes.cpp, unreached_runs). Harvested with\n"
                 "// -DPINEFORGE_GLOBAL_EXIT_CHILDREN_HARVEST. Generated -- never edit by hand.\n");
     std::printf("const PinnedRow kPinnedRows[] = {\n");
