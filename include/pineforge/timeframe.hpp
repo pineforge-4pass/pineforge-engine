@@ -767,6 +767,12 @@ bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
 int64_t aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                  const std::string& session);
 
+/// Exclusive end of the bucket holding `ms` on the same clock and boundary
+/// writer as aggregate_bucket_open_ms. The result includes the writer's
+/// existing session-day cap.
+int64_t aggregate_bucket_end_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
+                                const std::string& session);
+
 /// session_period_open_ms(ms, tz, session, CalendarPeriod::DAY) without the masked overnight
 /// interval open: the day stamp of the session-day holding `ms` (the native daily partition's
 /// stamp under one). On a masked multi-window session whose day runs past midnight the D bar
