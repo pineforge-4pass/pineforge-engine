@@ -810,7 +810,8 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # Both fixture worlds gain three public Linux rows; pinned populations stay fixed.
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952, because five history tick rows and two fallback rows are public.
-RELEASE_MIN_TESTS = 952
+# expectation corrected: Release 952 -> 957, because five same-bar history rows are public.
+RELEASE_MIN_TESTS = 957
 KERNEL_MIN_TESTS = 368
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
@@ -819,7 +820,7 @@ PRIVATE_FIXTURE_PROFILE_FLOORS = {
 
 # The earlier manifest-controls split replaced one public row with four shards (+3
 # registered/run rows in every engine profile, in either fixture world).
-# The absent minimums are 952 - 309 = 643 and 368 - 31 = 337.
+# The absent minimums are 957 - 309 = 648 and 368 - 31 = 337.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 
