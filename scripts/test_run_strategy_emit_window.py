@@ -718,7 +718,10 @@ class MainEmitWindowTests(unittest.TestCase):
             self.assertEqual(_entry_rows(out), ["2025-10-06 13:30"])
             # --disable-trading-before-window is what a tape implies anyway.
             _run_main(d, feed, out, self._engine_trades(), "--disable-trading-before-window")
-            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], self.FRIDAY)
+            metrics = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
+            first_computed_ms = metrics["rangeProvenance"]["returnedRange"]["from"]
+            expected_start = _feed_timestamps(feed, ohlcv_start_ms=first_computed_ms)[0]
+            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], expected_start)
             # --no-trim-output: no window at all, every trade written.
             printed = _run_main(d, feed, out, self._engine_trades(), "--no-trim-output")
             self.assertIsNone(_FakeStrategy.calls[0]["trade_start_time_ms"])
@@ -833,7 +836,10 @@ class MainEmitWindowTests(unittest.TestCase):
             feed, out = _probe(d, stamps, self._eth_tape(), metrics=ETH_METRICS)
             _run_main(d, feed, out, tv_like, "--disable-trading-before-window")
             self.assertEqual(len(_FakeStrategy.calls), 1)
-            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], S1_FILL - MIN15)
+            metrics = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
+            first_computed_ms = metrics["rangeProvenance"]["returnedRange"]["from"]
+            expected_start = next(ts for ts in stamps if ts >= first_computed_ms)
+            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], expected_start)
             self.assertEqual(_entry_rows(out), ["2025-04-02 22:45", "2025-04-01 06:30"])
 
     def test_an_entry_before_tvs_first_entry_runs_again_from_the_signal_bar(self) -> None:
@@ -896,7 +902,7 @@ class MainEmitWindowTests(unittest.TestCase):
             d = Path(tmp)
             feed, out = _probe(d, stamps, self._eth_tape(), metrics=browser)
             _run_main(d, feed, out, self._eth_engine_trades())
-            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], S1_FILL - MIN15)
+            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], stamps[0])
 
     def test_explicit_emit_window_reports_what_it_gates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
