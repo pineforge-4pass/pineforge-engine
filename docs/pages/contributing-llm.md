@@ -59,7 +59,7 @@ finding to report, not a step to take.
    `source_*` seam, or a kernel member or row field the source layer writes,
    that no ADR 0001 row names in its first cell. It also fails on a row's
    `max_runup` or `max_drawdown` written, in the forms its docstring reads,
-   outside the function `EXCURSION_WRITERS` names for its struct. The
+   outside the functions `EXCURSION_WRITERS` names for its struct. The
    generated-code language runtime (the indicator, formatting and calendar
    libraries and the header-only runtime) implements Pine built-ins by
    definition; ADR 0001 rule 1 gives the admission test a new built-in must

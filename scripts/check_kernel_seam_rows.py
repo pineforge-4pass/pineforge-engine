@@ -51,12 +51,14 @@ The excursion writers
 ---------------------
 A row's two excursion fields, `max_runup` and `max_drawdown`, are held to more
 than a row. ADR-0001 rules that the kernel's sampler books every lot's run-up
-and drawdown, with two narrow exceptions in the source layer: the re-cut of a
-global exit's `Trade` rows, and one margin-call booking that sets one
-`PyramidEntry`'s two extremes. Both write a field of the same name, and a
-row's first cell matches a field by its name alone, so a third writer would
-pass under the rows the first two have. EXCURSION_WRITERS therefore names the
-one function per row struct that may write them, and the gate fails on
+and drawdown, with three narrow exceptions in the source layer: the re-cut of a
+global exit's `Trade` rows, one margin-call booking that sets one
+`PyramidEntry`'s two extremes, and the account-currency re-expression of the
+open lots' carried extremes at a factor change, which leaves the lots' never
+re-expressed copy untouched. All of them write a field of the same name, and a
+row's first cell matches a field by its name alone, so a further writer would
+pass under the rows these have. EXCURSION_WRITERS therefore names the
+functions per row struct that may write them, and the gate fails on
 
 * a write of either field, in the forms read below, through one of the
   kernel's rows anywhere else in the source layer, the other struct's writer
@@ -162,17 +164,19 @@ ASSIGN = r"(?:\[[^\]\n]*\]\s*)?(?:[-+*/%|&^]|<<|>>)?=(?!=)"
 MUTATE = (r"(?:\.|->)\s*(?:push_back|emplace_back|emplace|insert|erase|clear|assign|"
           r"resize|swap|pop_back|pop_front|push_front|reserve)\s*\(")
 
-#: A row's excursion fields, and the one source-layer function per row struct
-#: that may write them: the two narrow exceptions ADR-0001 rules (the module
-#: docstring, "The excursion writers"). An entry and the ADR-0001 row that
-#: names its function change together, by hand: nothing here reads the ADR for
-#: these names.
+#: A row's excursion fields, and the source-layer functions per row struct that
+#: may write them, each a (file, qualified name) pair: the narrow exceptions
+#: ADR-0001 rules (the module docstring, "The excursion writers"). An entry and
+#: the ADR-0001 row that names its function change together, by hand: nothing
+#: here reads the ADR for these names.
 EXCURSION_FIELDS = ("max_runup", "max_drawdown")
 EXCURSION_WRITERS = {
-    "PyramidEntry": ("src/source/pine_adapter.cpp",
-                     "PineExecutionAdapter::submit_long_tick_margin_units"),
-    "Trade": ("src/source/pine_strategy_host.cpp",
-              "source::PineStrategyHost::order_global_exit_children"),
+    "PyramidEntry": (("src/source/pine_adapter.cpp",
+                      "PineExecutionAdapter::submit_long_tick_margin_units"),
+                     ("src/source/pine_strategy_host.cpp",
+                      "source::PineStrategyHost::carry_lot_excursions_to_bar_factor")),
+    "Trade": (("src/source/pine_strategy_host.cpp",
+               "source::PineStrategyHost::order_global_exit_children"),),
 }
 #: The kernel's own containers of its rows, by the row struct each holds.
 ROW_CONTAINERS = {"trades_": "Trade", "pyramid_entries_": "PyramidEntry"}
@@ -557,7 +561,7 @@ def excursion_findings(excursions: Excursions) -> list[str]:
     writer's, per write the gate cannot type, and per named writer of a
     guarded struct that writes nothing."""
     findings: list[str] = []
-    writing: set[str] = set()
+    writing: set[tuple[str, str, str]] = set()
     for write in excursions.writes:
         place = f"`{write.function}`" if write.function else "no function the gate can name"
         if write.struct is None:
@@ -566,22 +570,23 @@ def excursion_findings(excursions: Excursions) -> list[str]:
                 "gate cannot type: spell the object's type, so a kernel row can be told from the "
                 "source layer's own state")
             continue
-        relative, function = EXCURSION_WRITERS[write.struct]
-        if (write.relative, write.function) == (relative, function):
-            writing.add(write.struct)
+        writers = EXCURSION_WRITERS[write.struct]
+        if (write.relative, write.function) in writers:
+            writing.add((write.struct, write.relative, write.function))
             continue
+        named = ", ".join(f"`{function}` ({relative})" for relative, function in writers)
         findings.append(
             f"a row's excursion `{write.struct}::{write.name}` is written at {write.site}, in "
-            f"{place}: ADR-0001 names one source-layer writer of a `{write.struct}`'s run-up and "
-            f"drawdown, `{function}` ({relative}). Book the excursion there, or rule the new "
-            "writer in ADR-0001 and name it in EXCURSION_WRITERS")
+            f"{place}: ADR-0001 names the source-layer writers of a `{write.struct}`'s run-up "
+            f"and drawdown, {named}. Book the excursion there, or rule the new writer in "
+            "ADR-0001 and name it in EXCURSION_WRITERS")
     for struct in excursions.guarded:
-        relative, function = EXCURSION_WRITERS[struct]
-        if struct not in writing:
-            findings.append(
-                f"EXCURSION_WRITERS names `{function}` ({relative}) as the writer of a "
-                f"`{struct}`'s excursion, and the gate sees it write neither field: remove the "
-                "entry and its ADR-0001 row, or restore the write")
+        for relative, function in EXCURSION_WRITERS[struct]:
+            if (struct, relative, function) not in writing:
+                findings.append(
+                    f"EXCURSION_WRITERS names `{function}` ({relative}) as a writer of a "
+                    f"`{struct}`'s excursion, and the gate sees it write neither field: remove "
+                    "the entry and its ADR-0001 row, or restore the write")
     return findings
 
 
