@@ -148,11 +148,11 @@ bool passes_session_filter(const std::string& session,
 // time of the query.
 int64_t calendar_day_open_local_ms(int64_t bar_ms, const std::string& tz);
 
-// -------------------------------------------------------------------------
-// time_tradingday built-in
-// -------------------------------------------------------------------------
-// Returns the Unix-ms timestamp of the session-open of the trading day
-// that contains bar_ms.  See implementation for full algorithm + DST notes.
+// Midnight UTC on the calendar's trading date. An all-day clock uses the bar's UTC date.
+int64_t session_trading_day_utc_ms(int64_t bar_ms, const std::string& session,
+                                   const std::string& tz);
+
+// Native session opening stamp, including the existing masked overnight date convention.
 int64_t session_trading_day_open_ms(int64_t bar_ms,
                                     const std::string& session,
                                     const std::string& tz);
@@ -257,7 +257,7 @@ inline int pine_weekofyear(int64_t bar_ms, const std::string& tz) { return local
 
 inline int64_t pine_time_tradingday(int64_t bar_ms, const std::string& session,
                                     const std::string& tz) {
-    return session_trading_day_open_ms(bar_ms, session, tz);
+    return session_trading_day_utc_ms(bar_ms, session, tz);
 }
 
 inline bool pine_session_ismarket(const std::string& session, const std::string& tz,

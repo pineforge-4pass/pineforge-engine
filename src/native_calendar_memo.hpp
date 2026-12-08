@@ -217,5 +217,8 @@ struct ClippedDayEdges { bool opens = false, closes = false; };
 ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timeframe& tf,
                                   int64_t chart_open, SessionDayMemo& memo);
 
+// Borrow the thread's parsed calendar, or null for an invalid session or zone.
+const SessionCalendar* kept_calendar(std::string_view session, std::string_view timezone);
+
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

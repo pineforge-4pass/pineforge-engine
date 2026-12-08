@@ -957,7 +957,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     f.i(risk_.intraday_block_day); f.b(risk_.intraday_cancel_pending);
     if (risk_.intraday_reentry_pending) f.b(true);
-    if (risk_.cons_loss_legs) f.b(true);  // folded only when set (#1382): every run without it keeps its digest
+    if (risk_.cons_loss_legs_declared) {
+        f.b(true);
+        f.b(risk_.cons_loss_legs);
+    }
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
     if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);
@@ -970,7 +973,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.i(static_cast<std::int64_t>(cap.attachment())); f.i(cap.configuration().limit);
     f.b(cap.configuration().skip_noop_market); f.b(cap.configuration().defer_pooc_close);
     f.b(cap.configuration().count_pooc_full_close);
-    if (cap.configuration().per_session_leg) f.b(true);
+    if (cap.configuration().per_session_leg_declared) {
+        f.b(true);
+        f.b(cap.configuration().per_session_leg);
+    }
     // Which switches the host declared (rule CAP-ON) decides only an active
     // cap's count, so it folds only while one is active.
     if (cap.active()) f.u(cap.declared());
@@ -1207,7 +1213,14 @@ void hash_intent_risk(BrokerStateHashSink& f, const source::PineReplayRiskConfig
     f.i(static_cast<std::int64_t>(risk.cap_attachment)); f.i(risk.cap_configuration.limit);
     f.b(risk.cap_configuration.skip_noop_market); f.b(risk.cap_configuration.defer_pooc_close);
     f.b(risk.cap_configuration.count_pooc_full_close); f.u(risk.cap_declared);
-    if (risk.cap_configuration.per_session_leg) f.b(true);
+    if (risk.cap_configuration.per_session_leg_declared) {
+        f.b(true);
+        f.b(risk.cap_configuration.per_session_leg);
+    }
+    if (risk.cons_loss_legs_declared) {
+        f.b(true);
+        f.b(risk.cons_loss_legs);
+    }
 }
 
 void hash_intent_interval(BrokerStateHashSink& f, const native_calendar::NativeInterval& interval) {

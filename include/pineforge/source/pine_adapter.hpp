@@ -1662,7 +1662,8 @@ struct PineRiskState {
     double max_intraday_loss = 0.0;
     bool max_intraday_loss_percent = false;
     double max_position_size = 0.0;
-    bool cons_loss_legs = false;  // max_cons_loss_days counts each comma range of the session as its own day (#1382)
+    bool cons_loss_legs = false;  // explicit "leg" setting for max_cons_loss_days
+    bool cons_loss_legs_declared = false;  // absent setting uses the session-leg default
     bool halted = false;
     // Runtime facts belong to the source policy, not to the generic
     // settlement kernel.  They are updated from public native projections at
@@ -1690,6 +1691,8 @@ struct PineReplayRiskConfig {
     double max_intraday_loss = 0.0;
     bool max_intraday_loss_percent = false;
     double max_position_size = 0.0;
+    bool cons_loss_legs = false;
+    bool cons_loss_legs_declared = false;
     compat::pine::CapAttachment cap_attachment = compat::pine::CapAttachment::None;
     compat::pine::CapConfiguration cap_configuration{};
     std::uint8_t cap_declared = 0;
@@ -2013,7 +2016,10 @@ public:
     void set_risk_max_cons_loss_days(int value) noexcept;
     // Whether the comma-separated ranges of the session are separate sessions, so that
     // max_cons_loss_days counts each as its own day (syminfo "session_legs", #1382).
-    void set_risk_cons_loss_legs(bool legs) noexcept { risk_.cons_loss_legs = legs; }
+    void set_risk_cons_loss_legs(bool legs) noexcept {
+        risk_.cons_loss_legs = legs;
+        risk_.cons_loss_legs_declared = true;
+    }
     bool risk_cons_loss_legs() const noexcept { return risk_.cons_loss_legs; }
     void set_risk_max_drawdown(double value, bool percent) noexcept;
     void set_risk_max_intraday_loss(double value, bool percent) noexcept;

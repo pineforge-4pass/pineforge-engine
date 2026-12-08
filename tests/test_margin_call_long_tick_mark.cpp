@@ -199,7 +199,7 @@ void owed_sale_sized_at_close() {
     // the close from the check. Only the points after the open see the whole
     // bar: the two inside it, before the script (24934-24938; end=3 at
     // 19403-19404), and the close, after the script (25086;
-    // through_close_point defaults to true at pine_adapter.hpp:2345-2347,
+    // through_close_point defaults to true at pine_adapter.hpp:2351-2353,
     // end=4). So the open and the low stay covered and the call is at the
     // high.
     //

@@ -142,7 +142,9 @@ bool single_overnight() {
         const auto interval = native_calendar::interval_containing(*calendar, *daily, at);
         if (native_calendar::session_day_ordinal(*calendar, at) != ordinal ||
             native_calendar::period_key(*calendar, *weekly, at) != (ordinal + 3) / 7 ||
-            pine_time_tradingday(at, session, zone) != open || !interval || interval->open_ms != open) {
+            // expectation corrected: open -> UTC midnight, because this is the date stamp.
+            pine_time_tradingday(at, session, zone) != ordinal * day ||
+            !interval || interval->open_ms != open) {
             std::fprintf(stderr, "%s FAIL single-window day/week at %lld (want ordinal %lld, open %lld)\n",
                          session, static_cast<long long>(at), static_cast<long long>(ordinal),
                          static_cast<long long>(open));
@@ -410,13 +412,16 @@ bool daytime_lunch_break() {
             if (!session_day || !cached_day || session_day->ordinal != ordinal || cached_day->ordinal != ordinal ||
                 !nc::in_session(*cal, at) || nc::session_day_ordinal(*cal, at) != ordinal ||
                 nc::period_key(*cal, *daily, at) != ordinal || nc::period_key(*cal, *weekly, at) != week ||
-                nc::period_key(*cal, *monthly, at) != month || pine_time_tradingday(at, session, zone) != start ||
+                nc::period_key(*cal, *monthly, at) != month ||
+                // expectation corrected: start -> UTC midnight, because this is the date stamp.
+                pine_time_tradingday(at, session, zone) != ordinal * day ||
                 detail::symbol_session_time_close(at, "15", session, zone, "15") != at + step ||
                 pine_time_close(at, "15", session, zone, "15") != at + step) {
                 std::fprintf(stderr, "FAIL lunch clocks at %lld: want in session, day %lld, week %lld, month %d, "
                              "stamp %lld and both closes %lld\n", static_cast<long long>(at),
                              static_cast<long long>(ordinal), static_cast<long long>(week), month,
-                             static_cast<long long>(start), static_cast<long long>(at + step));
+                             static_cast<long long>(ordinal * day),
+                             static_cast<long long>(at + step));
                 ok = false;
             }
             opens.push_back({at, at == start ? price : price + 10, start, price});

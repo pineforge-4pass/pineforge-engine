@@ -79,8 +79,8 @@ static void test_nyse_rth_bar_inside_session() {
     // Bar at 14:00 ET = 18:00 UTC.
     int64_t bar = utc_ms(2024, 3, 15, 18, 0, 0);
     int64_t td  = pine_time_tradingday(bar, "0930-1600", "America/New_York");
-    // Expected: 2024-03-15 09:30 ET = 13:30 UTC
-    int64_t expected = utc_ms(2024, 3, 15, 13, 30, 0);
+    // expectation corrected: 13:30 -> 00:00 UTC, because the stamp identifies Friday.
+    int64_t expected = utc_ms(2024, 3, 15, 0, 0, 0);
     CHECK(td == expected);
 }
 
@@ -89,8 +89,8 @@ static void test_nyse_rth_bar_before_session_open() {
     // 2024-03-15 Friday, bar at 08:00 ET = 12:00 UTC (before 09:30 open)
     int64_t bar = utc_ms(2024, 3, 15, 12, 0, 0);
     int64_t td  = pine_time_tradingday(bar, "0930-1600", "America/New_York");
-    // Expected: 2024-03-14 09:30 ET = 13:30 UTC (Thursday)
-    int64_t expected = utc_ms(2024, 3, 14, 13, 30, 0);
+    // expectation corrected: 13:30 -> 00:00 UTC, because the held trading date is Thursday.
+    int64_t expected = utc_ms(2024, 3, 14, 0, 0, 0);
     CHECK(td == expected);
 }
 
@@ -101,16 +101,19 @@ static void test_nyse_rth_dst_transition_bar() {
     // Bar at 15:00 EDT (19:00 UTC) — inside session.
     int64_t bar = utc_ms(2024, 3, 10, 19, 0, 0);
     int64_t td  = pine_time_tradingday(bar, "0930-1600", "America/New_York");
-    // Expected: 2024-03-10 09:30 EDT = 13:30 UTC
-    int64_t expected = utc_ms(2024, 3, 10, 13, 30, 0);
+    // expectation corrected: 13:30 -> 00:00 UTC for the date; the actual open stays at 13:30.
+    int64_t expected = utc_ms(2024, 3, 10, 0, 0, 0);
     CHECK(td == expected);
     // 00:30 was still on EST; 09:30 on the same date was already on EDT.
     CHECK(session_trading_day_open_ms(bar, "0030-1600", "America/New_York")
           == utc_ms(2024, 3, 10, 5, 30, 0));
     // Monday 00:30 EDT is before the new session. Subtracting 24 elapsed
     // hours would land on *Saturday* 23:30 EST and skip Sunday's open.
+    // The open instant is unchanged (Sunday 13:30 UTC), written out: `expected` above is
+    // the trading date's midnight.
     CHECK(session_trading_day_open_ms(utc_ms(2024, 3, 11, 4, 30, 0),
-                                      "0930-1600", "America/New_York") == expected);
+                                      "0930-1600", "America/New_York")
+          == utc_ms(2024, 3, 10, 13, 30, 0));
 }
 
 static void test_havana_dst_spring_forward() {
@@ -145,9 +148,8 @@ static void test_lord_howe_dst() {
     int64_t bar = utc_ms(2024, 6, 15, 0, 0, 0);  // 10:30 local LHI
     int64_t td  = pine_time_tradingday(bar, "1000-1600", "Australia/Lord_Howe");
     // Bar local time = 10:30 → after 10:00 session open.
-    // Local midnight of 2024-06-15 in LHI = 2024-06-14 13:30 UTC.
-    // Session open at 10:00 local = local midnight + 10 h = 2024-06-14 23:30 UTC.
-    int64_t expected = utc_ms(2024, 6, 14, 23, 30, 0);
+    // expectation corrected: June 14 23:30 -> June 15 00:00 UTC, because June 15 trades.
+    int64_t expected = utc_ms(2024, 6, 15, 0, 0, 0);
     CHECK(td == expected);
 }
 

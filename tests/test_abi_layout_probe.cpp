@@ -73,7 +73,8 @@ using Scratch = std::remove_reference_t<
 static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
 // expectation corrected: 90760 -> 90808, because the merged adapter members grew the measured layout.
 // expectation corrected: 90808 -> 90864, because the history-tick execution state of #1223 adds 56 bytes to PineExecutionAdapter.
-static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
+// expectation corrected: 90864 -> 90872, because the session-leg flags of #1382 (the explicit leg settings and their declared markers) add 8 bytes to PineExecutionAdapter; Linux x86_64 GNU Release and Debug compiler diagnostics on the PR head agree.
+static_assert(sizeof(Adapter) == 90872, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
@@ -82,7 +83,8 @@ static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
 // expectation corrected: 109936 -> 110024, because the history-tick execution state of #1223 grows PineStrategyHost by 88 bytes, the adapter's 56 included.
 // expectation corrected: 110024 -> 110048, because the second auxiliary feed (#1339) adds a shared_ptr (16 bytes) and a flag (1 byte and 7 of padding) to PineStrategyHost; computed from the member layout, to be confirmed by the first compile.
 // expectation corrected: 110048 -> 110160, because the parsed session calendar of #1391 (the scheduled last-slot check of islastbar_regular) adds 112 bytes to PineStrategyHost; it is declared after the adapter, so no pinned offset moves.
-static_assert(sizeof(Host) == 110160, "PineStrategyHost size changed; measure and pin the final layout");
+// expectation corrected: 110160 -> 110168, because the same 8 bytes of #1382 grow PineStrategyHost through the adapter it holds; measured by the same diagnostics.
+static_assert(sizeof(Host) == 110168, "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
@@ -168,9 +170,10 @@ int main() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
     bool pins_hold = true;
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90864);
+    // expectation corrected: 90864 -> 90872 and 110160 -> 110168, the sizes the static pins above measure after #1382's session-leg flags.
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90872);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110160);
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110168);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
@@ -252,12 +255,13 @@ int main() {
     // and adapter_ 6440 -> 6488 (+48 each), because SymInfo's price tick table (#1189, 48 bytes) sits ahead of them.
     // expectation corrected: pine_view_ 89160 -> 89216, retired_row_scratch_ 89168 -> 89224, staged_scopes_ 89840 -> 89896
     // (+56 each), because #1223's history-tick state grows the adapter ahead of them; adapter_ stays at 6488.
+    // expectation corrected: pine_view_ 89216 -> 89224, retired_row_scratch_ 89224 -> 89232, staged_scopes_ 89896 -> 89904 (+8 each), because #1382's session-leg flags grow the adapter ahead of them; adapter_ stays at 6488.
     pins_hold &= pin("PineExecutionAdapter::pine_view_",
-                     member_offset(adapter, access(BeforeScratch{})), 89216);
+                     member_offset(adapter, access(BeforeScratch{})), 89224);
     pins_hold &= pin("PineExecutionAdapter::retired_row_scratch_",
-                     member_offset(adapter, access(RetiredScratch{})), 89224);
+                     member_offset(adapter, access(RetiredScratch{})), 89232);
     pins_hold &= pin("PineExecutionAdapter::staged_scopes_",
-                     member_offset(adapter, access(AfterScratch{})), 89896);
+                     member_offset(adapter, access(AfterScratch{})), 89904);
     pins_hold &= pin("PineStrategyHost::adapter_",
                      member_offset(host, access(HostAdapter{})), 6488);
     return pins_hold ? 0 : 1;
