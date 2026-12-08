@@ -4,26 +4,21 @@
  * non-unit point value, a percent commission and slippage, sized at 100 % of
  * equity. When the open gaps one tick against the long, the gross cost of
  * the fill still fits the equity, but the paid entry commission leaves the
- * long short of margin at its fill. TradingView fills the long and calls the
- * shortfall at that fill, on that bar (a measured run of this shape: a long
- * of 16 from flat, one contract called on its entry bar, 15 go on). The
- * entry-bar check of a long opened from flat must not depend on slippage.
+ * long short of margin at its fill. The entry-bar check of a long opened
+ * from flat must also run with slippage.
  *
+ * No TradingView side: the feed and account values are invented. Only
+ * S1 crosses the margin boundary after the entry fee.
  * Point value 50, tick 1, slippage 1 tick, commission 0.1 %, margin 100 %,
- * capital 1002100, signal close 1000:
- *   - the long is sized at the close plus one tick, 1001:
- *     floor(1002100 / (1001 * 50 * 1.001)) = floor(20.002) = 20;
- * S1 (red before the fix): the next bar opens at 1001, one tick above the
- *     close, so the long fills at 1002. Gross cost 20 * 1002 * 50 = 1002000
- *     fits 1002100; the commission 1002 leaves 1001098, 902 short of the
- *     margin 1002000, under one contract's margin of 1002 * 50 = 50100: one
- *     contract is called on the fill bar and 19 go on.
- * G1 (guard): the next bar opens at the close, 1000, so the long fills at
- *     1001, its sizing price: cost 1001000 plus commission 1001 is under
- *     1002100. No call; 20 go on.
- * G2 (guard): the next bar opens one tick below the close, 999, so the long
- *     fills at 1000: cost 1000000 plus commission 1000 is under 1002100. No
- *     call; 20 go on.
+ * capital 251100, signal close 500. The signal sizes the long at 501:
+ * floor(251100 / (501 * 50 * 1.001)) = 10.
+ * S1 (red before the fix): the open at 501 slips to 502. The cost is
+ *     10 * 502 * 50 = 251000; the 251 fee leaves equity of 250849,
+ *     a shortfall of 151. The fill check calls one contract and leaves nine.
+ * G1 (guard): the open at 500 slips to 501. The total cost with its fee
+ *     is 250750.50. Equity covers it, so ten remain.
+ * G2 (guard): the open at 499 slips to 500. The total cost with its fee
+ *     is 250250. Equity covers it, so ten remain.
  */
 
 #include "l8d_twin_support.hpp"
@@ -35,9 +30,10 @@ using namespace pineforge;
 
 namespace {
 
-constexpr double kCapital = 1'002'100.0;
-constexpr double kSignal = 1000.0;  // Every close before the fill bar.
-constexpr double kSized = 20.0;     // floor(1002100 / (1001 * 50 * 1.001)).
+constexpr double kCapital = 251'100.0;
+constexpr double kSignal = 500.0;  // Every close before the fill bar.
+// expectation corrected: 20 -> 10, because the invented account sizes at 501.
+constexpr double kSized = 10.0;
 
 class SlippedEntry final : public source::PineStrategyHost {
 public:
@@ -121,9 +117,9 @@ void check(const char* row, double next_open, double called) {
 }  // namespace
 
 int main() {
-    // The rule measured on TradingView on a run of this shape; the numbers are owned.
+    // No TradingView side: only the fee puts this invented fill over margin.
     check("S1 slipped long over margin at its fill is called on the fill bar", kSignal + 1.0, 1.0);
-    // Guards: the same sizing where the fill money is covered.
+    // No TradingView side: controls where the slipped fill and fee fit.
     check("G1 open at the close: the fill is the sizing price, no call", kSignal, 0.0);
     check("G2 open below the close: no call", kSignal - 1.0, 0.0);
     return failures == 0 ? 0 : 1;
