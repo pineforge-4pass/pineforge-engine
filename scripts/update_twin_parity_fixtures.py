@@ -10,6 +10,7 @@ import re
 import subprocess
 
 import check_twin_parity as parity
+from check_private_fixture_reads import is_removed, load_removed
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,14 +26,15 @@ def git(*args: str) -> str:
 
 def assertion_lines(path: Path) -> list[int]:
     return [row.line for row in parity.extract_assertions(
-        path.read_text(), "tests/" + path.name)]
+        path.read_text(), path.relative_to(ROOT).as_posix(), root=ROOT)]
 
 
 def rewrite_covering_lines(section: str) -> str:
+    private_paths = load_removed(ROOT)
     counters: dict[str, int] = {}
     cache: dict[str, list[int]] = {}
     pattern = re.compile(
-        r"(?P<path>tests/test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):\d+")
+        r"(?P<path>tests/(?:[\w-]+/)*test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):\d+")
 
     def replace(match: re.Match[str]) -> str:
         relative = match["path"]
@@ -43,7 +45,12 @@ def rewrite_covering_lines(section: str) -> str:
         counters[relative] = index + 1
         return relative + ":" + str(lines[index % len(lines)])
 
-    return pattern.sub(replace, section)
+    lines = []
+    for line in section.splitlines(keepends=True):
+        if not any(is_removed(match["path"], *private_paths) for match in pattern.finditer(line)):
+            line = pattern.sub(replace, line)
+        lines.append(line)
+    return "".join(lines)
 
 
 def refresh_observable_rewrites(
@@ -51,6 +58,7 @@ def refresh_observable_rewrites(
 ) -> dict[str, dict]:
     if not isinstance(entries, dict):
         raise parity.ParityError("twin inventory observableRewrites must be an object")
+    private_paths = load_removed(tests_dir.parent)
     rewrites = {}
     for name, entry in entries.items():
         rows = base_rows.get(name)
@@ -59,19 +67,20 @@ def refresh_observable_rewrites(
         reason = entry.get("reason") if isinstance(entry, dict) else None
         if not isinstance(reason, str):
             raise parity.ParityError("observable rewrite lacks a reason: " + name)
+        rewrites[name] = {"baseAssertions": len(rows), "reason": reason}
+        if parity.declared_private_twin(name, private_paths):
+            continue
         try:
             twin = parity.find_twin(tests_dir, name)
             twin_rows = parity.extract_assertions(twin.read_text(), twin.name, root=tests_dir)
         except (OSError, UnicodeError, parity.ParityError) as error:
             raise parity.ParityError(
                 f"cannot refresh observable rewrite {name}: {error}") from error
-        rewrites[name] = {
+        rewrites[name].update({
             "twin": twin.name,
-            "baseAssertions": len(rows),
             "twinAssertions": len(twin_rows),
             "twinAssertionSha256": parity._assertion_digest(twin_rows),
-            "reason": reason,
-        }
+        })
     return rewrites
 
 

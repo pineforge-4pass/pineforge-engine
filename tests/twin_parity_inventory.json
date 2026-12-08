@@ -226,7 +226,7 @@
       "twinAssertions": 54
     },
     "test_dual_entry_placement_sizing": {
-      "baseAssertions": 172,
+      "baseAssertions": 173,
       "reason": "two observable rewrites -- the MS-SF-A row and the pyramiding-1 fence follow the W6-ENG-FILL-ORDER TradingView tapes: a marketable buy stop placed after a sell market on one flat bar fills first, as one buy of both quantities, so the closed trade is a slice of the buy's long closed by the sell (w6-f10a-open-pair MS-SF); and the later call of a flat opposite pair is costed as its own quantity plus the pending market's at pyramiding 1 as at 0, so past the equity it is dropped (w6-f10h-pair-gross-pyramiding1); and lane W3B-ENG-GRID: the pair's percent exits for LAY-L are issued before LAY-L's entry call, while LAY-L neither exists nor rests, and TradingView voids such an exit (lab tv w3f05-s18, w3f05-s21, w3bf05-v1 in tests/fixtures/exit_queue): nothing rests for them after the pair, where the adapter froze 1.0 and 1.5",
       "twin": "test_dual_entry_placement_sizing_l4b.cpp",
       "twinAssertionSha256": "e310460cb609017087f3ddcaae33d0e785df8f9d76eed21e61e58c9469d3f880",
@@ -241,10 +241,7 @@
     },
     "test_entry_bar_margin_path": {
       "baseAssertions": 53,
-      "reason": "owner-seeded margin checkpoints are rewritten to public margin rows",
-      "twin": "test_entry_bar_margin_path_l4a.cpp",
-      "twinAssertionSha256": "c5593ddc0caf8a116a0cc2d9d808e2462ece301c291829aee63ecdff66aef4ed",
-      "twinAssertions": 24
+      "reason": "owner-seeded margin checkpoints are rewritten to public margin rows"
     },
     "test_exit_activation_routes": {
       "baseAssertions": 29,
@@ -331,7 +328,7 @@
       "twinAssertions": 56
     },
     "test_margin_call_1x_long_entry_fill": {
-      "baseAssertions": 62,
+      "baseAssertions": 67,
       "reason": "F's process_orders_on_close opening-budget trim follows the opening-budget TradingView tapes (tests/fixtures/margin_v6 w5-c2-pooc-flat-explicit-long): a commissioned process_orders_on_close opening is called at the next open, never at its close fill, so the 0.1996 @100 trim lands on bar 1. E's short mirror follows the entry-fill stop-order TradingView tapes (tests/fixtures/margin_open_rules exit-order/short-fee-stop-on-path and -open-at-low, E's settings and bar shape): a short is trimmed at its open fill before a stop the bar reaches later on its path, so E books 0.1996 @100 then the stop's 99.7504 @105, as long case B does",
       "twin": "test_margin_call_1x_long_entry_fill_l4a.cpp",
       "twinAssertionSha256": "56cc0a2af7a699ab0a047a1bb0bfa9c74c044f461e1cfc9b56764dc8ae7d4061",
@@ -355,8 +352,8 @@
       "baseAssertions": 28,
       "reason": "the scratch-row side follows the W6-ENG-FILL-ORDER TradingView tapes (w6-f10d-pooc-pair, w6-f10e-pooc-coof-pair MM-SF): a flat sell-then-buy market pair on one close fills the buy first, so the scratch row is always the buy's long",
       "twin": "test_pooc_coof_reversal_gross_admission_l4c.cpp",
-      "twinAssertionSha256": "1084c2698a763bbf141b0dbaceb661b4d251214c5d1c114b2d4bf267978beca7",
-      "twinAssertions": 28
+      "twinAssertionSha256": "bc2f7cdedb0fd14c524a865a0f70e11b4f70ce55b5ede18eaef7508b3d94b834",
+      "twinAssertions": 32
     },
     "test_pooc_global_full_exit": {
       "baseAssertions": 66,
@@ -416,13 +413,10 @@
     },
     "test_small_money_margin_residual": {
       "baseAssertions": 31,
-      "reason": "owner-seeded residual state is rewritten to a real opening tape",
-      "twin": "test_small_money_margin_residual_l4a.cpp",
-      "twinAssertionSha256": "1df8698e56ee25f25af4e6c7f6700fb9c3d5b594a8cfb61f005f081b6f082418",
-      "twinAssertions": 25
+      "reason": "owner-seeded residual state is rewritten to a real opening tape"
     },
     "test_trail_activation_tick_bar": {
-      "baseAssertions": 33,
+      "baseAssertions": 49,
       "reason": "resolver-level rows of the deleted exit-path fill simulation are rebuilt as product fills read from the kernel event record; the offset-trail arm row follows the R5 E5 TradingView tapes (quantized arm) and the carried-best row the R5 E9 tapes (a placement close reaches the activation on its tick); the two raw-price rows follow lane E14, which seeds the kernel's running best at the level the leg names so its own crossing is the booked price",
       "twin": "test_trail_activation_tick_bar_l4c.cpp",
       "twinAssertionSha256": "56861e4782b4fb54d7910dcb540a3c6ff0862ff4808e7147d4e1a420e0be17e9",
@@ -430,24 +424,18 @@
     },
     "test_trail_fill_snap": {
       "baseAssertions": 154,
-      "reason": "resolver-level rows of the deleted exit-path fill simulation are rebuilt as product fills read from the kernel event record; the two raw-price rows follow lane E14's seeded running best, which restores the carried level the deleted resolver read",
-      "twin": "test_trail_fill_snap_l4c.cpp",
-      "twinAssertionSha256": "718f35eb06fbca18cce039df9069841a054889f80cb2c294b853e9c2c8708d6d",
-      "twinAssertions": 170
+      "reason": "resolver-level rows of the deleted exit-path fill simulation are rebuilt as product fills read from the kernel event record; the two raw-price rows follow lane E14's seeded running best, which restores the carried level the deleted resolver read"
     },
     "test_trail_open_arm_subtick_offset": {
-      "baseAssertions": 77,
+      "baseAssertions": 101,
       "reason": "resolver-level rows of the deleted exit-path fill simulation are rebuilt as product fills read from the kernel event record; the already-armed zero-distance row follows lane E14, where the seeded Trail books the gapping open its sibling stop used to",
       "twin": "test_trail_open_arm_subtick_offset_l4c.cpp",
-      "twinAssertionSha256": "b6f39ef9540567ddc37079fc2831938894239cbcbd4df319e820ba38c106a131",
+      "twinAssertionSha256": "a1080cd304f8e9ffd02fe7c4652bec6f2b35297faa27c2f24ad8499d88763df1",
       "twinAssertions": 101
     },
     "test_tv_money_carried_pooc": {
       "baseAssertions": 43,
-      "reason": "the pyramiding-2 scope follows the margin residual TradingView tapes (tests/fixtures/margin_residual w5b-ms-eur-p100-pyr2 against w5b-sz-eur-p100-10m-0410): a one-lot full-margin long under process_orders_on_close takes its one-unit money call whatever pyramiding the strategy declares, so that scope takes the call carried() pins instead of none",
-      "twin": "test_tv_money_carried_pooc_l4b.cpp",
-      "twinAssertionSha256": "8b8780d985ad5393e8a75fda604e49247e6d232ea1a480d2265ac6966c9b1448",
-      "twinAssertions": 43
+      "reason": "the pyramiding-2 scope follows the margin residual TradingView tapes (tests/fixtures/margin_residual w5b-ms-eur-p100-pyr2 against w5b-sz-eur-p100-10m-0410): a one-lot full-margin long under process_orders_on_close takes its one-unit money call whatever pyramiding the strategy declares, so that scope takes the call carried() pins instead of none"
     }
   },
   "removed": [
