@@ -79,6 +79,17 @@ int main() {
         Script script(long_side);
         script.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
         const double direction = long_side ? 1.0 : -1.0;
+        // Every term below is printed first, so a red names the term that differs.
+        std::printf("%s: error='%s' position_after=%g (want %g) closed=%zu (want 3)\n",
+                    long_side ? "long" : "short", script.last_error().c_str(),
+                    script.position_after, direction * 2.0, script.closed_trade_count());
+        for (std::size_t k = 0; k < script.closed_trade_count(); ++k) {
+            const Trade row = script.get_trade(static_cast<int>(k));
+            std::printf("  trade %zu: entry=%s exit=%s qty=%g entry_bar=%lld exit_bar=%lld\n", k,
+                        row.entry_id.c_str(), row.exit_id.c_str(), row.qty,
+                        static_cast<long long>(row.entry_bar_index),
+                        static_cast<long long>(row.exit_bar_index));
+        }
         ok = ok && script.last_error().empty()
             && near(script.position_after, direction * 2.0)
             && script.closed_trade_count() == 3;
