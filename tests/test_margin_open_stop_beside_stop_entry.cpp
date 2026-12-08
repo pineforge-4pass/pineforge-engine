@@ -48,6 +48,8 @@
  *     the margin call of the short comes first, 4 * floor(247 - 98518 / 406)
  *     = 16 at 101.5. The rest's close belongs to the declined-reversal rows
  *     (test_bracket_lifecycle_declined_reversal_l4c) and is not compared here.
+ *     No TradingView side: this market-entry guard was not measured by the
+ *     stop-entry script.
  */
 
 #include <pineforge/bar.hpp>
@@ -227,6 +229,7 @@ void refused_entry_row(const char* row, double gap_open, double gap_high) {
 }
 
 // G1: a declined market turn keeps the stop held; the call of the short comes first.
+// No TradingView side: control for the market turn, separate from the stop entries.
 void market_turn_row(const char* row) {
     const int before = failures;
     StopBesideEntry book(Shape::MarketTurn);

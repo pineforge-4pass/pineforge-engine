@@ -16,6 +16,8 @@
  * unconditionally. That later bar is the first one that reaches the limit.
  * Expected, long and short, fill assumption 0: exactly one closed trade,
  * entered on the cancel bar at the limit price, closed at the next bar's open.
+ * No TradingView side: the fill and cancel on the same invented bar
+ * were not measured for these rows.
  *
  * NDEBUG-PROOF: every assertion uses the returning CHECK macro.
  */

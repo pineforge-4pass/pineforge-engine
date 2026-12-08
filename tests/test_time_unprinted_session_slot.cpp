@@ -40,11 +40,15 @@
 // 8. The same bars with the legs as separate sessions (the "session_legs"
 //    metadata): a leg's last bar is a last bar with and without the calendar,
 //    and the bar reaching an early close is one with the calendar.
+//    No TradingView side: checks the host's flags with separate leg metadata.
 // 9. The same bars with the session's flags per day: the calendar keeps the
 //    last bar the session gives before the weekend.
+//    No TradingView side: control for the host's per-day flags.
 // 10. A session of one window with a calendar: the last bar the input prints
 //     on a day well before the calendar day's close is no last bar (the
 //     calendar day goes on), while the bar reaching a full day's close is one.
+//     No TradingView side: this partial input and supplied calendar are an
+//     invented boundary for the host's last-bar flag.
 //
 // Source-bound (includes pineforge/source): release profile only.
 

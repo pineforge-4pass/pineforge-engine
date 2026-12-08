@@ -171,24 +171,24 @@ int main() {
         // RED at the base: each of these fills at the price of the sample that
         // crosses it (shown after "base"), not at its own level.
 
-        // The rule #1265 states: a strategy.order sell limit at 512, crossed on
-        // the rising leg by the sample at H 520 (base 520).
+        // No TradingView side: this order limit was not measured. The
+        // sell limit at 512 is crossed at H 520 (base 520).
         {"order_limit_sell_inside", Kind::OrderLimit, false, 512, rise, 512},
-        // The rule #1265 states: a strategy.order buy limit at 488, crossed on
-        // the falling leg by the sample at L 480 (base 480).
+        // No TradingView side: this order limit was not measured. The
+        // buy limit at 488 is crossed at L 480 (base 480).
         {"order_limit_buy_inside", Kind::OrderLimit, true, 488, fall, 488},
-        // The rule #1265 states: a long's strategy.exit limit at 512, resting
-        // from the first bar, crossed by the sample at H 520 (base 520).
+        // No TradingView side: this resting exit limit was not measured.
+        // The long's exit at 512 is crossed at H 520 (base 520).
         {"exit_limit_sell_held_inside", Kind::ExitLimitHeld, false, 512, rise, 512},
-        // The rule #1265 states: a short's strategy.exit limit at 488, resting
-        // from the first bar, crossed by the sample at L 480 (base 480).
+        // No TradingView side: this resting exit limit was not measured.
+        // The short's exit at 488 is crossed at L 480 (base 480).
         {"exit_limit_buy_held_inside", Kind::ExitLimitHeld, true, 488, fall, 488},
-        // The rule #1265 states: a long entered by a stop at 505 at the sample
-        // H 520; its exit limit at 512 goes live there and is reached by the
+        // No TradingView side: this exit armed at the entry fill was not
+        // measured. The stop entry goes through at H 520; the exit is reached by the
         // sample at C 515 (base 515).
         {"exit_limit_sell_fill_bar", Kind::ExitLimitFillBar, false, 512, rise_late, 512, 505},
-        // The rule #1265 states: a short entered by a stop at 495 at the sample
-        // L 480; its exit limit at 488 goes live there and is reached by the
+        // No TradingView side: this exit armed at the entry fill was not
+        // measured. The stop entry goes through at L 480; the exit is reached by the
         // sample at C 485 (base 485).
         {"exit_limit_buy_fill_bar", Kind::ExitLimitFillBar, true, 488, fall_late, 488, 495},
 
@@ -205,8 +205,8 @@ int main() {
         // The rule #1265 states: the same for a buy limit on the falling leg.
         {"entry_limit_buy_inside", Kind::EntryLimit, true, 488, fall, 488},
 
-        // The rule #1265 states: an order priced at the bar's exact high or low
-        // is not affected and fills there.
+        // No TradingView side: boundary controls for orders at the exact
+        // high or low, where the price is already the crossing sample.
         {"entry_stop_buy_at_high", Kind::EntryStop, true, 520, rise, 520},
         {"entry_stop_sell_at_low", Kind::EntryStop, false, 480, fall, 480},
         {"entry_limit_sell_at_high", Kind::EntryLimit, false, 520, rise, 520},
@@ -216,8 +216,8 @@ int main() {
         {"exit_limit_sell_held_at_high", Kind::ExitLimitHeld, false, 520, rise, 520},
         {"exit_limit_buy_held_at_low", Kind::ExitLimitHeld, true, 480, fall, 480},
 
-        // The open gap, which the rule #1265 states leaves as it is: a bar that
-        // opens past the level fills the order at that open.
+        // No TradingView side: gap controls for fills at the open when it
+        // is already past the order's level.
         {"entry_stop_buy_open_past", Kind::EntryStop, true, 512, gap_up, 515},
         {"entry_limit_sell_open_past", Kind::EntryLimit, false, 512, gap_up, 515},
         {"order_limit_sell_open_past", Kind::OrderLimit, false, 512, gap_up, 515},

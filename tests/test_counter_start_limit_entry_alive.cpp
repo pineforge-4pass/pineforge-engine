@@ -18,6 +18,8 @@
  * past the N-tick band, so the exact-equality boundary (pinned by
  * tests/test_limit_fill_penetration.cpp) is not this test's target, and the
  * bars between the placement and the reaching bar never touch the limit.
+ * No TradingView side: the first order after this invented idle prefix
+ * was not measured for these sides and fill assumptions.
  *
  * NDEBUG-PROOF: every assertion uses the returning CHECK macro.
  */

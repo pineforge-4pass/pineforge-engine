@@ -14,14 +14,20 @@
 // 1. Week B with one print on its closed Friday, calendar installed: week B is
 //    confirmed on Thursday's 09:55 bar at that bar's close; the print and the
 //    next Monday's first bar confirm nothing more.
+//    No TradingView side: this print on a day closed by the supplied calendar
+//    was not measured.
 // 2. The chart ends on week B's Thursday 09:55 bar and the calendar holds the
 //    next Monday: week B is confirmed on that last bar.
+//    No TradingView side: this boundary ends the input at the last whole slot.
 // 3. Control: the bars of 1 with no calendar. Week B stays open on Thursday's
 //    09:55 bar and is confirmed by the next Monday's first bar, as before.
+//    No TradingView side: control with the supplied calendar removed.
 // 4. Control: week A with the calendar is confirmed on Friday's 09:55 bar
 //    only, not on Thursday's.
+//    No TradingView side: full week control with the invented calendar.
 // 5. Control: a "D" request on the bars and calendar of 1. Each calendar day
 //    is confirmed on its 09:55 bar, never on the slot before.
+//    No TradingView side: daily request control for the weekly change.
 //
 // Rows 1 .. 5 keep the requests on the source host's own evaluator with the
 // range-start flag (security_range_start_na_warmup) at week A's Monday 00:00,
@@ -36,9 +42,12 @@
 //    Monday's night leg. Week B is confirmed on Thursday's 13:30 bar, the
 //    last whole day-leg slot, at that bar's close. The night-leg bar and the
 //    following Monday confirm nothing more.
+//    No TradingView side: the invented night print on the closed trading
+//    day was not measured.
 // 7. Control: the bars of 6 with no calendar. Week B stays open on Thursday's
 //    13:30 bar and is confirmed by the following Monday's first night-leg bar,
 //    as before.
+//    No TradingView side: control with the supplied calendar removed.
 //
 // Source-bound (includes pineforge/source): release profile only.
 
