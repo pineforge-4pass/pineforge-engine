@@ -2034,6 +2034,7 @@ class VerifyConfig:
     require_websocket: bool
     runner: Runner
     stream_output: bool = True
+    shared_ccache: bool = False
     exclude_label: str | None = None
     explicit_exclusion: bool = False
     # The effective CTest row floor: --min-tests, else the profile's own.
@@ -2051,6 +2052,24 @@ class Parser(argparse.ArgumentParser):
 
 def cmake_on(value: str | None) -> bool:
     return (value or '').strip().upper() in {'1', 'ON', 'TRUE', 'YES', 'Y'}
+
+
+SHARED_CCACHE_ENV = 'PINEFORGE_VERIFY_SHARED_CCACHE'
+
+
+def ccache_environment(cfg: VerifyConfig) -> dict[str, str]:
+    if not cfg.ccache_path:
+        return {}
+    environment = {'CCACHE_COMPILERCHECK': 'content'}
+    if cfg.shared_ccache:
+        namespace = cfg.profile.name
+        if private_fixtures_overlay():
+            namespace += '-private'
+        environment.update({
+            'CCACHE_NAMESPACE': namespace,
+            'CCACHE_REMOTE_ONLY': 'false',
+        })
+    return environment
 
 
 def expected_version(source: Path) -> str:
@@ -2289,6 +2308,10 @@ def parse_args(argv: list[str] | None, *, source: Path = ROOT) -> argparse.Names
                         help='CURL CMake package dir (native WS-enabled curl install)')
     parser.add_argument('--ccache', action='store_true',
                         help='require installed ccache and bind CMAKE_*_COMPILER_LAUNCHER')
+    parser.add_argument(
+        '--shared-ccache', action='store_true',
+        default=cmake_on(os.environ.get(SHARED_CCACHE_ENV)),
+        help='use the inherited ccache remote store with a profile namespace')
     parser.add_argument('--require-websocket', action='store_true',
                         help='native/live-sanitizers/live-tsan: execute test_native_live_websocket and '
                              'refuse skip (77); automatic in runner sanitizer profiles while transport.cpp exists')
@@ -2356,10 +2379,11 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
             raise ConfigError('--ctest-shard must not lower the undivided profile floor '
                               f'of {minimum}')
     ccache_path = None
-    if args.ccache:
+    if args.ccache or args.shared_ccache:
         found = which('ccache')
         if not found:
-            raise ConfigError('optional --ccache requires an installed ccache tool')
+            option = '--shared-ccache' if args.shared_ccache else 'optional --ccache'
+            raise ConfigError(f'{option} requires an installed ccache tool')
         ccache_path = str(Path(found).resolve())
     for tool in ('cmake', 'ctest', 'git'):
         if not which(tool):
@@ -2377,6 +2401,7 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
         generator=args.generator,
         curl_dir=args.curl_dir.resolve() if args.curl_dir is not None else None,
         ccache_path=ccache_path,
+        shared_ccache=bool(args.shared_ccache),
         require_websocket=bool(args.require_websocket or
                                (args.profile in LIVE_ONLY_PROFILES and
                                 (source / 'runner' / 'transport.cpp').is_file())),
@@ -3119,7 +3144,7 @@ class Driver:
         if self.cfg.profile.thread_sanitizers and name in {'ctest', 'native-help', 'require-websocket'}:
             argv = ['setarch', os.uname().machine, '-R', *argv]
         if self.cfg.ccache_path:
-            extra_env = {**(extra_env or {}), 'CCACHE_COMPILERCHECK': 'content'}
+            extra_env = {**(extra_env or {}), **ccache_environment(self.cfg)}
         log = self.logs / f'{name}.log'
         log.parent.mkdir(parents=True, exist_ok=True)
         started = time.time()
