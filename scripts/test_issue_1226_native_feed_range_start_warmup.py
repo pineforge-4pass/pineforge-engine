@@ -1,4 +1,5 @@
 """Run the origin planner with an owned hourly-close script on a partial first hour."""
+# Not measured on TradingView: invented bars; the expected values follow the rule stated in #1226.
 
 import contextlib
 import io
