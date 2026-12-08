@@ -1846,6 +1846,16 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                 : calendar_sum(input_bar.timestamp, input_seconds * 1000);
             complete = close >= nominal_close();
         }
+        if (complete && !calling_close_ms && s.confirmation.confirm
+            && cal_period == CalendarPeriod::DAY) {
+            // A confirmed day of a recorded two-leg session ends on the bar
+            // that fills its last whole input slot, as without a native feed
+            // (#1285): a day whose last slot holds no bar completes on the
+            // next day's first input, not on its own last bar (#1421). Other
+            // sessions (last_slot_close_ms -1) keep the stamps' answer.
+            NativeDayPartitionScope scheduled(nullptr);
+            complete = last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess) != 0;
+        }
     } else if (weeks > 1) {
         // Only the final week's close can seal this group. With an installed
         // partition and a known successor, its stamps have precedence above.
@@ -2458,6 +2468,13 @@ static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const st
 int64_t internal::aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                            const std::string& session) {
     return intraday_bucket_open_ms(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms);
+}
+
+int64_t internal::aggregate_bucket_end_ms(int64_t ms, int64_t bucket_sec,
+                                          const std::string& tz,
+                                          const std::string& session) {
+    return intraday_bucket(ms, bucket_sec, tz, session,
+                           chart_late_day_opens(tz, session), ms).end_ms;
 }
 
 int tf_to_seconds(const std::string& tf) {
