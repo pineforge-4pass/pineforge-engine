@@ -60,6 +60,7 @@ version number follows semantic versioning over the surfaces the
   entry on or after the served `to`, and writes the end-of-range position row only when the tape's
   range metadata (`rangeMode`, `openTradeNumbers`) says the tape has one. A tape's last trade row,
   the fallback when no range is recorded, still bounds the feed inclusively. (#1456)
+- Graded runs keep the bar opening at the range end and its request rows and entries when the tape lacks `openTradeNumbers`.
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books
