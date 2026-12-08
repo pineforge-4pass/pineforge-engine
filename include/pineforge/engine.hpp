@@ -184,6 +184,14 @@ struct PyramidEntry {
     // same physical-entry provenance. Zero is reserved for legacy/test-only
     // synthetic lots that were not created by a request record.
     uint64_t entry_incarnation = 0;
+    // The lot's extremes exactly as sampled, in price units x quantity, for a
+    // lot whose carried pair (max_runup, max_drawdown) a host has re-expressed
+    // in other units. NaN while the carried pair is itself the sampled one: a
+    // host that re-expresses the carried pair first copies it here. Once set,
+    // the sampler, a partial close and the closing row keep it beside the
+    // carried pair; the per-trade percent reads read it.
+    double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
+    double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
 };
 
 struct Trade {
@@ -232,6 +240,13 @@ struct Trade {
     // leaves closed_trade_close_cause() to the generic facts above
     // (open_at_end, exit_from_bracket).
     execution::CloseCause close_cause = execution::CloseCause::Unspecified;
+    // The row's run-up and drawdown built from its lot's sampled extremes
+    // (PyramidEntry::sampled_max_runup) by the same terms as max_runup and
+    // max_drawdown. NaN when the lot had no such copy, so the row's own
+    // magnitudes are already on that basis. No C ABI struct or report carries
+    // them; the per-trade percent reads read them.
+    double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
+    double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
 };
 
 struct TradeC {

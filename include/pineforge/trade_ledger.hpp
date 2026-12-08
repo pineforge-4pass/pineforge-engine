@@ -45,14 +45,14 @@ public:
     // The fixed descriptor width is part of the ledger I/O contract. The
     // implementation asserts it against State::Record after that private
     // storage type is complete.
-    static constexpr size_type kRecordBytes = 168;
+    static constexpr size_type kRecordBytes = 184;
     static constexpr size_type kResidentRows = 64;
     // ledger_cache_max_bytes bounds optional hot storage. Each entry contains a
-    // 168-byte numeric/extent record, a global key and generation/flags,
+    // 184-byte numeric/extent record, a global key and generation/flags,
     // and exactly 128 inline string bytes (all four strings combined).
     // String validity, short-ID length and replacement rank share the generation
     // word; no separate replacement directory exists. On 64-bit targets:
-    // 168 + 16 + 128 = 312 bytes, with no additional alignment padding.
+    // 184 + 16 + 128 = 328 bytes, with no additional alignment padding.
     // Byte allowances include both entries and the private page directory.
     // No per-entry heap allocation or growing offset/string directory.
     static constexpr size_type kCacheStringBytes = 128;
@@ -234,6 +234,9 @@ public:
     double qty_at(size_type global) const;
     double max_runup_at(size_type global) const;
     double max_drawdown_at(size_type global) const;
+    // Trade::sampled_max_runup / sampled_max_drawdown: NaN when the row has none.
+    double sampled_max_runup_at(size_type global) const;
+    double sampled_max_drawdown_at(size_type global) const;
     bool is_long_at(size_type global) const;
     std::string entry_comment_at(size_type global) const;
     std::string exit_comment_at(size_type global) const;

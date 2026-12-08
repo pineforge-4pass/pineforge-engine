@@ -827,6 +827,9 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
             survivor.qty = split.kept;
             survivor.max_runup *= scale;
             survivor.max_drawdown *= scale;
+            // A sampled copy (NaN when there is none) scales with it.
+            survivor.sampled_max_runup *= scale;
+            survivor.sampled_max_drawdown *= scale;
             survivor.entry_commission_account = open_entry_commission(lot)
                 - allocated_entry_commission(lot, split.amount);
             stage.survivors.push_back(std::move(survivor));

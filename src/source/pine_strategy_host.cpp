@@ -1139,6 +1139,12 @@ void source::PineStrategyHost::on_native_bar_open(
 // factor's units: an extreme reached under the old factor keeps the account
 // value it had there, and the closing conversion yields the largest per-bar
 // value. Nothing moves on a run whose factor never changes under an open lot.
+//
+// The percent reads keep the ratio of a lot's extreme, as the kernel sampled
+// it, to its entry cost. So before a lot's first re-expression, its never
+// re-expressed copy (PyramidEntry::sampled_max_runup and sampled_max_drawdown)
+// is taken from the pair as it stands; from then on the kernel samples, scales
+// and closes the copy beside the pair, and only the pair is re-expressed.
 void source::PineStrategyHost::carry_lot_excursions_to_bar_factor(
         const NativeDecisionContext& context) {
     if (account_fx_identity_ || account_currency_fx_timestamps_.empty()) return;
@@ -1150,9 +1156,56 @@ void source::PineStrategyHost::carry_lot_excursions_to_bar_factor(
         return;
     const double scale = carried / factor;
     for (auto& lot : pyramid_entries_) {
+        if (std::isnan(lot.sampled_max_runup)) lot.sampled_max_runup = lot.max_runup;
+        if (std::isnan(lot.sampled_max_drawdown)) lot.sampled_max_drawdown = lot.max_drawdown;
         lot.max_runup *= scale;
         lot.max_drawdown *= scale;
     }
+}
+
+// The kernel's percent reads, taken on the never re-expressed copy of the
+// extremes: an open lot's copy over its entry cost, and a closed row's copy
+// (converted once, at the exit factor, as the row's own magnitudes are) over
+// its entry cost times the point value. A lot or row without a copy never had
+// its extremes re-expressed, so it reads exactly the kernel's value.
+double source::PineStrategyHost::open_trade_max_runup_percent(int idx) const {
+    if (position_side_ == PositionSide::FLAT || idx < 0
+        || idx >= static_cast<int>(pyramid_entries_.size()))
+        return BacktestEngine::open_trade_max_runup_percent(idx);
+    const PyramidEntry& lot = pyramid_entries_[static_cast<std::size_t>(idx)];
+    if (std::isnan(lot.sampled_max_runup))
+        return BacktestEngine::open_trade_max_runup_percent(idx);
+    const double cost = lot.price * lot.qty;
+    return (cost > 0.0) ? (lot.sampled_max_runup / cost) * 100.0 : 0.0;
+}
+
+double source::PineStrategyHost::open_trade_max_drawdown_percent(int idx) const {
+    if (position_side_ == PositionSide::FLAT || idx < 0
+        || idx >= static_cast<int>(pyramid_entries_.size()))
+        return BacktestEngine::open_trade_max_drawdown_percent(idx);
+    const PyramidEntry& lot = pyramid_entries_[static_cast<std::size_t>(idx)];
+    if (std::isnan(lot.sampled_max_drawdown))
+        return BacktestEngine::open_trade_max_drawdown_percent(idx);
+    const double cost = lot.price * lot.qty;
+    return (cost > 0.0) ? (lot.sampled_max_drawdown / cost) * 100.0 : 0.0;
+}
+
+double source::PineStrategyHost::closed_trade_max_runup_percent(int idx) const {
+    const double value = BacktestEngine::closed_trade_max_runup_percent(idx);
+    if (idx < 0 || static_cast<std::size_t>(idx) >= trades_.size()) return value;
+    const double sampled = trades_.sampled_max_runup_at(static_cast<std::size_t>(idx));
+    if (std::isnan(sampled)) return value;
+    const double cost = trades_.entry_price_at(idx) * trades_.qty_at(idx) * syminfo_.pointvalue;
+    return (cost > 0.0) ? (sampled / cost) * 100.0 : 0.0;
+}
+
+double source::PineStrategyHost::closed_trade_max_drawdown_percent(int idx) const {
+    const double value = BacktestEngine::closed_trade_max_drawdown_percent(idx);
+    if (idx < 0 || static_cast<std::size_t>(idx) >= trades_.size()) return value;
+    const double sampled = trades_.sampled_max_drawdown_at(static_cast<std::size_t>(idx));
+    if (std::isnan(sampled)) return value;
+    const double cost = trades_.entry_price_at(idx) * trades_.qty_at(idx) * syminfo_.pointvalue;
+    return (cost > 0.0) ? (sampled / cost) * 100.0 : 0.0;
 }
 
 void source::PineStrategyHost::on_native_sub_bar(

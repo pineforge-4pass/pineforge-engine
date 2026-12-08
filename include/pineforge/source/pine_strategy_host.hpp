@@ -1319,7 +1319,8 @@ private:
     void restore_caller_fx_series() noexcept;
     // Each bar's excursion of an open lot converts at that bar's factor: when
     // a bar opens at another factor, the open lots' carried extremes are
-    // re-expressed in its units (pine_strategy_host.cpp).
+    // re-expressed in its units, after each lot's never re-expressed copy is
+    // taken (pine_strategy_host.cpp).
     void carry_lot_excursions_to_bar_factor(const NativeDecisionContext& context);
     bool historical_tail_enabled() const noexcept { return realtime_tail_ || probe_suppress_tail_logic_; }
     static PineStrategyConfig apply_overrides(PineStrategyConfig,
@@ -1912,6 +1913,20 @@ public:
                                              int call_site,
                                              const std::string& account_currency,
                                              std::int64_t at_ms);
+
+protected:
+    // strategy.opentrades.max_runup_percent / max_drawdown_percent and
+    // strategy.closedtrades.max_runup_percent / max_drawdown_percent: the
+    // kernel's ratio of a lot's extreme to its entry cost, taken on the
+    // kernel's never re-expressed copy of the extremes (PyramidEntry and
+    // Trade sampled_max_runup / sampled_max_drawdown) where a factor change
+    // re-expressed the carried pair (carry_lot_excursions_to_bar_factor). A
+    // lot or row without a copy reads exactly the kernel's value. Protected,
+    // like the kernel reads they stand in for.
+    double open_trade_max_runup_percent(int idx) const;
+    double open_trade_max_drawdown_percent(int idx) const;
+    double closed_trade_max_runup_percent(int idx) const;
+    double closed_trade_max_drawdown_percent(int idx) const;
 
 private:
     // One conversion decided under the rule above: the supplied rate it reads,

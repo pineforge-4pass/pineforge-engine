@@ -38108,6 +38108,8 @@ void PineExecutionAdapter::note_long_tick_open_lot(const Bar& bar) {
         bar.timestamp, pine->pyramid_entries_.front().entry_incarnation,
         pine->pyramid_entries_.front().qty, pine->pyramid_entries_.front().max_runup,
         pine->pyramid_entries_.front().max_drawdown};
+    long_tick_open_lot_.sampled_favorable = pine->pyramid_entries_.front().sampled_max_runup;
+    long_tick_open_lot_.sampled_adverse = pine->pyramid_entries_.front().sampled_max_drawdown;
 }
 
 // A margin call of the long-tick walk at one point of its script bar's path
@@ -38163,6 +38165,36 @@ bool PineExecutionAdapter::submit_long_tick_margin_units(
     // after the waypoint moved them, the lot is booked exactly as it stands.
     booked.max_runup = std::min(favorable, bar_favorable);
     booked.max_drawdown = std::min(adverse, bar_adverse);
+    // The lot's never re-expressed copy of its extremes, where it carries one,
+    // is booked by the same steps from its own values: the note's copy (the
+    // note's pair while the lot had none) scaled by the same share, the same
+    // first extreme, and never beyond the whole bar's copy. A lot without a
+    // copy has its pair equal to it, and the steps above already book both.
+    const bool sampled_runup_carried = !std::isnan(booked.sampled_max_runup);
+    const bool sampled_drawdown_carried = !std::isnan(booked.sampled_max_drawdown);
+    const double bar_sampled_favorable = booked.sampled_max_runup;
+    const double bar_sampled_adverse = booked.sampled_max_drawdown;
+    if (sampled_runup_carried || sampled_drawdown_carried) {
+        double sampled_favorable = (std::isnan(long_tick_open_lot_.sampled_favorable)
+                                        ? long_tick_open_lot_.favorable
+                                        : long_tick_open_lot_.sampled_favorable)
+                                   * carried;
+        double sampled_adverse = (std::isnan(long_tick_open_lot_.sampled_adverse)
+                                      ? long_tick_open_lot_.adverse
+                                      : long_tick_open_lot_.sampled_adverse)
+                                 * carried;
+        if (point == 1) {
+            const double gain = (path[1] - entry_price) * booked_units;
+            sampled_favorable = std::max(sampled_favorable, std::max(0.0, gain));
+            sampled_adverse = std::max(sampled_adverse, std::max(0.0, -gain));
+        }
+        if (sampled_runup_carried) {
+            booked.sampled_max_runup = std::min(sampled_favorable, bar_sampled_favorable);
+        }
+        if (sampled_drawdown_carried) {
+            booked.sampled_max_drawdown = std::min(sampled_adverse, bar_sampled_adverse);
+        }
+    }
     // The booking replaces the book's rows, so the lot is found again after it.
     const auto restore = [&]() noexcept {
         if (pine->pyramid_entries_.size() != 1
@@ -38175,6 +38207,12 @@ bool PineExecutionAdapter::submit_long_tick_margin_units(
         const double kept_share = survivor.qty / booked_units;
         survivor.max_runup = bar_favorable * kept_share;
         survivor.max_drawdown = bar_adverse * kept_share;
+        if (sampled_runup_carried) {
+            survivor.sampled_max_runup = bar_sampled_favorable * kept_share;
+        }
+        if (sampled_drawdown_carried) {
+            survivor.sampled_max_drawdown = bar_sampled_adverse * kept_share;
+        }
     };
     bool called = false;
     try {

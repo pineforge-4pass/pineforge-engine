@@ -3681,6 +3681,11 @@ private:
         double units = 0.0;
         double favorable = 0.0;
         double adverse = 0.0;
+        // The lot's never re-expressed copy of the same extremes
+        // (PyramidEntry::sampled_max_runup and sampled_max_drawdown); NaN while
+        // the lot carries none, which means the copy equals the pair above.
+        double sampled_favorable = std::numeric_limits<double>::quiet_NaN();
+        double sampled_adverse = std::numeric_limits<double>::quiet_NaN();
     };
     LongTickOpenLot long_tick_open_lot_{};
     void note_long_tick_open_lot(const Bar&);
