@@ -122,6 +122,37 @@ def refresh_ledger(ledger: str) -> str:
     return preamble + section.rstrip() + ending
 
 
+def collect_base_tests(path: Path, names: list[str]) -> dict[str, dict]:
+    try:
+        record = path.read_text()
+    except FileNotFoundError:
+        tests = {}
+    else:
+        tests = json.loads(record)["tests"]
+
+    for name in names:
+        if name in tests:
+            continue
+        source_path = f"tests/{name}.cpp"
+        try:
+            source = git("show", f"{parity.BASE}:{source_path}")
+            rows = parity.extract_assertions(source, source_path)
+        except (SystemExit, parity.ParityError) as error:
+            if (isinstance(error, parity.MissingLocalIncludeError)
+                    and is_removed(error.missing_path, *load_removed(ROOT))):
+                test_name = Path(name).name
+                raise SystemExit(
+                    f"cannot read base assertions for {test_name}: "
+                    "missing declared private include") from None
+            raise SystemExit(f"cannot read base assertions for {name}: {error}") from error
+        tests[name] = {
+            "base": parity.BASE,
+            "sourceSha256": hashlib.sha256(source.encode()).hexdigest(),
+            "assertions": [{"line": row.line, "text": row.text} for row in rows],
+        }
+    return tests
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, required=True)
@@ -131,17 +162,8 @@ def main() -> int:
     inventory["schema"] = "pineforge-r4-d-twin-inventory/v2"
     inventory["base"] = parity.BASE
     names = [name for name in inventory["removed"] if name not in parity.A24_NAMES]
-    tests: dict[str, dict] = {}
-    for name in names:
-        try:
-            source = git("show", f"{parity.BASE}:tests/{name}.cpp")
-            rows = parity.extract_assertions(source, "tests/" + name + ".cpp")
-        except (SystemExit, parity.ParityError) as error:
-            raise SystemExit(f"cannot read base assertions for {name}: {error}") from error
-        tests[name] = {
-            "sourceSha256": hashlib.sha256(source.encode()).hexdigest(),
-            "assertions": [{"line": row.line, "text": row.text} for row in rows],
-        }
+    base_path = ROOT / "tests/twin_parity_base.json"
+    tests = collect_base_tests(base_path, names)
     try:
         inventory["observableRewrites"] = refresh_observable_rewrites(
             inventory.get("observableRewrites", {}), ROOT / "tests",
@@ -159,8 +181,7 @@ def main() -> int:
     }
     ledger = refresh_ledger(args.ledger.read_text())
     (ROOT / "tests/twin_parity_inventory.json").write_text(serialize_inventory(inventory))
-    (ROOT / "tests/twin_parity_base.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    base_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     (ROOT / "tests/twin_parity_ledger.md").write_text(ledger)
     print("wrote repo-local twin parity fixtures for", len(names), "tests")
     return 0

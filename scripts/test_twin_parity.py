@@ -147,6 +147,127 @@ class TwinParity(unittest.TestCase):
         self.assertEqual(second_files[1], first_files[1])
         self.assertEqual(second_files[2], first_files[2])
 
+    def test_fixture_refresh_keeps_record_and_adds_new_names(self) -> None:
+        root, inventory, ledger = self.fixture(BASE, "")
+        tests = root / "tests"
+        changed, extra, retained, new = (
+            "test_case", "test_record_only", "test_recorded_include", "test_unrecorded")
+        header = "invented_unavailable.hpp"
+        (tests / "private_fixture_paths.txt").write_text(
+            f"D tests/invented_private\nF tests/{header}\n")
+        # Let the extractor resolve a local include if the recorded source is fetched.
+        (tests / f"{retained}.cpp").write_text("")
+        inventory.write_text(json.dumps({
+            "removed": [changed, new, retained],
+            "observableRewrites": {changed: {"reason": "Invented rewrite."}},
+        }))
+        kept = {
+            name: {
+                "sourceSha256": str(index) * 64,
+                "assertions": [{"line": index, "text": f"  CHECK(saved == {index})  "}],
+            }
+            for index, name in enumerate((changed, extra, retained), 1)
+        }
+        written_inventory = tests / "twin_parity_inventory.json"
+        written_base = tests / "twin_parity_base.json"
+        written_ledger = tests / "twin_parity_ledger.md"
+        written_base.write_text(json.dumps({
+            "schema": "pineforge-r4-d-twin-base/v2", "base": checker.BASE, "tests": kept,
+        }))
+
+        new_source = "void test() {\n    CHECK(fresh == 7);\n}\n"
+        show_new = ("show", f"{checker.BASE}:tests/{new}.cpp")
+        rev_parse = ("rev-parse", checker.BASE + "^{tree}")
+        git_output = {
+            ("show", f"{checker.BASE}:tests/{changed}.cpp"): BASE,
+            ("show", f"{checker.BASE}:tests/{retained}.cpp"): f'#include "{header}"\n' + BASE,
+            show_new: new_source,
+            rev_parse: "0" * 40,
+        }
+        fake_git = mock.Mock(side_effect=lambda *args: git_output[args])
+
+        def run_tool(inventory_path: Path, ledger_path: Path) -> None:
+            argv = ["fixture_tool", "--inventory", str(inventory_path),
+                    "--ledger", str(ledger_path)]
+            output = io.StringIO()
+            with mock.patch.object(fixture_tool, "ROOT", root), \
+                    mock.patch.object(checker, "ROOT", root), \
+                    mock.patch.object(fixture_tool, "git", fake_git), \
+                    mock.patch.object(fixture_tool, "assertion_lines", return_value=[1, 2, 3]), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                try:
+                    result = fixture_tool.main()
+                except SystemExit:
+                    result = None
+            self.assertEqual(result, 0, "refresh stopped with a recorded entry")
+            self.assertTrue(header not in output.getvalue(), "refresh named a declared include")
+
+        run_tool(inventory, ledger)
+        self.assertEqual(fake_git.call_args_list, [mock.call(*show_new), mock.call(*rev_parse)])
+        written_tests = json.loads(written_base.read_text())["tests"]
+        self.assertEqual(written_tests[new].get("base"), checker.BASE)
+        self.assertEqual(written_tests, {
+            **kept,
+            new: {
+                "base": checker.BASE,
+                "sourceSha256": hashlib.sha256(new_source.encode()).hexdigest(),
+                "assertions": [{"line": 2, "text": "CHECK(fresh == 7)"}],
+            },
+        })
+        rewrites = json.loads(written_inventory.read_text())["observableRewrites"]
+        self.assertEqual(rewrites[changed]["baseAssertions"], 1)
+
+        outputs = (written_inventory, written_base, written_ledger)
+        first_bytes = [path.read_bytes() for path in outputs]
+        fake_git.reset_mock()
+        run_tool(written_inventory, written_ledger)
+        fake_git.assert_called_once_with(*rev_parse)
+        self.assertEqual([path.read_bytes() for path in outputs], first_bytes)
+
+    def test_fixture_refresh_reports_missing_includes_for_new_names(self) -> None:
+        root, inventory, ledger = self.fixture(BASE, "")
+        tests = root / "tests"
+        directory = "invented_private"
+        header = "invented_unavailable.hpp"
+        (tests / directory).mkdir()
+        (tests / "private_fixture_paths.txt").write_text(
+            f"F tests/{header}\nD tests/{directory}\n")
+        (tests / "twin_parity_base.json").write_text(json.dumps({"tests": {}}))
+        argv = ["fixture_tool", "--inventory", str(inventory), "--ledger", str(ledger)]
+        for declaration, name, include in (
+            ("file", "test_missing_case", header),
+            ("directory", f"{directory}/test_missing_case", header),
+            ("undeclared", "test_missing_case", "invented_unlisted.hpp"),
+        ):
+            with self.subTest(declaration=declaration):
+                inventory.write_text(json.dumps({"removed": [name]}))
+                (tests / f"{name}.cpp").write_text("")
+                fake_git = mock.Mock(return_value=f'#include "{include}"\n' + BASE)
+                output = io.StringIO()
+                with mock.patch.object(fixture_tool, "ROOT", root), \
+                        mock.patch.object(checker, "ROOT", root), \
+                        mock.patch.object(fixture_tool, "git", fake_git), \
+                        mock.patch.object(sys, "argv", argv), \
+                        contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    with self.assertRaises(SystemExit) as caught:
+                        fixture_tool.main()
+                expected_call = mock.call("show", f"{checker.BASE}:tests/{name}.cpp")
+                self.assertTrue(fake_git.call_args_list == [expected_call],
+                                "refresh did not fetch just the new source")
+                message = str(caught.exception)
+                if declaration == "undeclared":
+                    self.assertEqual(
+                        message, f"cannot read base assertions for {name}: "
+                        f"missing local include in tests/{name}.cpp: {include}")
+                else:
+                    self.assertTrue(
+                        message == "cannot read base assertions for test_missing_case: "
+                        "missing declared private include",
+                        "declared include error should name only the test")
+                    self.assertTrue(include not in output.getvalue(),
+                                    "refresh named a declared include")
+
     def test_refresh_omits_only_evidence_from_declared_private_twins(self) -> None:
         root, inventory, ledger = self.fixture(BASE, "")
         tests = root / "tests"
