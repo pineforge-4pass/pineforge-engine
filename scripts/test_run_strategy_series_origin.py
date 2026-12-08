@@ -523,6 +523,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
 
     # expectation corrected: 0 -> absent: an auxiliary request feed now uses the declared origin.
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_control_auxiliary_request_feed_attached(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -568,6 +569,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertEqual(call["bar_magnifier"], magnifier)
             return _metadata(call), _origin_line(printed)
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_intraday_finer_auxiliary_feed_keeps_zero(self) -> None:
         # expectation corrected: 0 -> absent, because a finer auxiliary request
         # now uses the declared origin, whether or not a magnifier runs.
@@ -578,6 +580,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                                  (ORIGIN, False))
                 self.assertIn("from the declared origin", line)
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_magnified_auxiliary_feed_keeps_zero(self) -> None:
         # The planner declines an attached auxiliary feed. Supply its declared
         # result here to exercise the origin rule with that feed still attached.
@@ -589,6 +592,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
         self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
         self.assertIn("from the declared origin", line)
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_auxiliary_feed_with_probe_requests_keeps_zero(self) -> None:
         requests = {"feeds": [], "recorded": [
             {"key": "daily", "rows": 1, "open_ms": [ORIGIN], "values": [10.0]}]}
@@ -625,6 +629,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                 self.assertIn("request.security warm-up is the engine's own, from the declared origin",
                               line)
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_midweek_intraday_native_feeds_keep_zero(self) -> None:
         # expectation corrected: 0 -> absent, because native request feeds now
         # use the declared origin, whatever their periods.
@@ -635,6 +640,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
         self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
         self.assertIn("from the declared origin", line)
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_intraday_native_feed_history_keeps_zero(self) -> None:
         # expectation corrected: 0 -> absent, because native request feeds now
         # use the declared origin, however early their history starts.
@@ -655,6 +661,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                 self.assertEqual(list(metadata.items())[:2],
                                  [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_intraday_native_and_auxiliary_feeds_keep_zero(self) -> None:
         # expectation corrected: 0 -> absent, because native and auxiliary
         # request feeds together now use the declared origin.
@@ -662,6 +669,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
         self.assertEqual((metadata.get(ORIGIN_KEY), SECURITY_KEY in metadata), (ORIGIN, False))
         self.assertIn("from the declared origin", line)
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_native_and_probe_requests_keep_zero(self) -> None:
         requests = {"feeds": [], "recorded": [
             {"key": "daily", "rows": 1, "open_ms": [ORIGIN], "values": [10.0]}]}
@@ -800,6 +808,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                              [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
             self.assertIn(f"left off ({SECURITY_KEY}=0)", _origin_line(printed))
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_control_daily_declared_magnifier(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -856,6 +865,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertNotIn(SECURITY_KEY, metadata)
             self.assertIn("from the declared origin", _origin_line(printed))
 
+    # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_request_warmup_by_chart_timeframe(self) -> None:
         steps = {"5": 5 * 60_000, "15": MIN15, "60": 4 * MIN15,
                  "D": DAY, "1D": DAY, "W": 7 * DAY}
