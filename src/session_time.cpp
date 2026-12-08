@@ -2222,34 +2222,43 @@ int64_t timeframe_time_close(int64_t bar_ms,
     return compute_tf_close_ms(bar_ms, tf, tf_tz, sym_tz, sym_session);
 }
 
-int64_t session_trading_day_open_ms(int64_t bar_ms,
-                             const std::string& session,
-                             const std::string& tz) {
-    if (const auto* calendar = native_calendar::window_mask_calendar(session, tz);
-        calendar && native_calendar::extends_past_midnight(*calendar)) {
-        const auto ordinal = native_calendar::session_day_ordinal(*calendar, bar_ms);
-        return ordinal ? calendar_boundary_ms_from_seconds(*ordinal * kSecPerDay) : na<int64_t>();
-    }
-    // Use UTC midnight for all-day sessions; warn when the session metadata is missing.
-    if (is_allday_session(session)) {
-        if (session.empty()) {
-            std::fprintf(stderr,
-                "[pineforge] WARNING: session_trading_day_open_ms called with empty session "
-                "string — falling back to UTC calendar-day midnight.\n");
-        }
-        return utc_day_open_ms(bar_ms);
-    }
-
-    int session_start_min = parse_session_start_minutes(session);
-    if (session_start_min < 0) {
-        // Tell the host that an unparseable session also selects UTC midnight.
+static int64_t fallback_trading_day_ms(int64_t bar_ms, const std::string& session, bool all_day) {
+    if (session.empty()) {
+        std::fprintf(stderr,
+            "[pineforge] WARNING: session_trading_day_open_ms called with empty session "
+            "string — falling back to UTC calendar-day midnight.\n");
+    } else if (!all_day) {
         std::fprintf(stderr,
             "[pineforge] WARNING: session_trading_day_open_ms: cannot parse session '%s' "
             "— falling back to UTC calendar-day midnight.\n",
             session.c_str());
-        return utc_day_open_ms(bar_ms);
     }
+    return utc_day_open_ms(bar_ms);
+}
 
+static int64_t trading_date_ms(const native_calendar::SessionCalendar& calendar, int64_t bar_ms) {
+    const auto ordinal = native_calendar::session_day_ordinal(calendar, bar_ms);
+    return ordinal ? calendar_boundary_ms_from_seconds(*ordinal * kSecPerDay) : na<int64_t>();
+}
+
+int64_t session_trading_day_utc_ms(int64_t bar_ms, const std::string& session,
+                                   const std::string& tz) {
+    const bool all_day = is_allday_session(session);
+    if (!all_day) {
+        if (const auto* calendar = native_calendar::kept_calendar(session, tz))
+            return trading_date_ms(*calendar, bar_ms);
+    }
+    return fallback_trading_day_ms(bar_ms, session, all_day);
+}
+
+int64_t session_trading_day_open_ms(int64_t bar_ms, const std::string& session,
+                                    const std::string& tz) {
+    if (const auto* calendar = native_calendar::window_mask_calendar(session, tz);
+        calendar && native_calendar::extends_past_midnight(*calendar))
+        return trading_date_ms(*calendar, bar_ms);
+    if (is_allday_session(session)) return fallback_trading_day_ms(bar_ms, session, true);
+    const int session_start_min = parse_session_start_minutes(session);
+    if (session_start_min < 0) return fallback_trading_day_ms(bar_ms, session, false);
     std::tm local{};
     decompose_ms_local(bar_ms, tz, local);
     const int64_t day = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);

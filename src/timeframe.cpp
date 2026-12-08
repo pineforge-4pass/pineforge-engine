@@ -2051,7 +2051,7 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
     result.sub_bar_count = 1;
     return result;
 }
-namespace native_calendar { inline namespace native_calendar_v2 { const SessionCalendar* kept_calendar(std::string_view, std::string_view); } }
+
 AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, int64_t next_input_ms,
                                         int64_t calling_close_ms, const std::string& input_tf,
                                         const std::string& target_tf,
