@@ -12232,6 +12232,41 @@ void PineExecutionAdapter::record_close_first(bool whole_position) {
     close_first_side_ = held > 0.0 ? 1 : -1;
 }
 
+bool PineExecutionAdapter::all_in_reversal_precedes_close_all(double held) const {
+    if (config_.process_orders_on_close || config_.calc_on_order_fills
+        || config_.default_qty_type != static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        || !(config_.default_qty_value >= 100.0 - 1e-9)) {
+        return false;
+    }
+    const bool whole_units = staged_.quantity_grid && *staged_.quantity_grid == 1.0;
+    if (whole_units && config_.default_qty_value != 100.0) return false;
+
+    const auto point = detail::callback_point(require_host());
+    const auto reverses = [&](const PlacementSnapshot& candidate) {
+        return candidate.opening && candidate.family == PineOrderFamily::Entry
+            && current_evaluation(candidate)
+            && candidate.is_long != (held > 0.0) && std::isnan(candidate.requested_qty)
+            && (point ? candidate.placement_script_open_ms == point->decision.script_bar_open_ms
+                      : !whole_units)
+            // On a whole-unit grid, a close follows a live market turn of the
+            // held position. A reissue or an entry behind a close is different.
+            && (!whole_units || (candidate.reverse_to && source_market_entry(candidate)
+                && !candidate.projection_after_close && !candidate.close_first_entry
+                && candidate.paired_reversal_parent.incarnation == 0
+                && !candidate.replaced_opening && !candidate.signal_price_refused
+                && !candidate.affordability_close_only));
+    };
+    for (const auto& pending : pending_same_bar_commands_)
+        if (reverses(pending.snapshot)) return true;
+    for (const auto& pending : pending_entries_)
+        if (reverses(pending.snapshot)) return true;
+    for (const auto& handle : live_handles_) {
+        const auto found = placement_.find(handle.incarnation);
+        if (found != placement_.end() && reverses(found->second)) return true;
+    }
+    return false;
+}
+
 void PineExecutionAdapter::close(const SourceId& id, const std::string& comment, double qty,
                                  double qty_percent, bool immediately, std::uint64_t callsite_token) {
     if (intraday_loss_orders_blocked()) return;
@@ -12353,7 +12388,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // entry-id cohort), and it retains its caller-supplied report comment.
     if (id.empty()) {
         // ab9714be pine_strategy_commands.cpp:694-696: strategy_close returns immediately when physical position is flat
-        if (detail::run_position(require_host()).signed_units == 0.0) return;
+        const double held = detail::run_position(require_host()).signed_units;
+        if (held == 0.0) return;
         const std::uint64_t command_ordinal = ++command_ordinal_;
         if (const auto point = detail::callback_point(require_host())) {
             close_all_pending_script_bar_ = point->decision.script_bar_open_ms;
@@ -12383,35 +12419,13 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         // the held position through neither. The next open funds the
         // reversal, which closes the position and opens the other side, or
         // declines it (declined_reversal_at_open) and the position is held;
-        // the close_all fills in neither case (lab tv tapes
-        // tests/fixtures/reversal_close_all int28fix-ca2-rev and -frosty;
-        // The reversal-close rule, on a fractional lot grid; a whole-unit grid
-        // is not measured). A close_all placed before the entry flattens at
-        // the open (-first).
-        bool all_in_reversal = false;
-        if (!empty_entry && !config_.process_orders_on_close && !config_.calc_on_order_fills
-            && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-            && config_.default_qty_value >= 100.0 - 1e-9
-            && (!staged_.quantity_grid || *staged_.quantity_grid < 1.0)) {
-            const bool held_long = detail::run_position(require_host()).signed_units > 0.0;
-            const auto point = detail::callback_point(require_host());
-            const auto reverses = [&](const PlacementSnapshot& candidate) {
-                return candidate.opening && candidate.family == PineOrderFamily::Entry
-                    && current_evaluation(candidate)
-                    && candidate.is_long != held_long && std::isnan(candidate.requested_qty)
-                    && (!point || candidate.placement_script_open_ms
-                        == point->decision.script_bar_open_ms);
-            };
-            for (const auto& pending : pending_same_bar_commands_)
-                all_in_reversal = all_in_reversal || reverses(pending.snapshot);
-            for (const auto& pending : pending_entries_)
-                all_in_reversal = all_in_reversal || reverses(pending.snapshot);
-            for (const auto& handle : live_handles_) {
-                const auto found = placement_.find(handle.incarnation);
-                if (found != placement_.end())
-                    all_in_reversal = all_in_reversal || reverses(found->second);
-            }
-        }
+        // the close_all fills in neither case. This applies to the measured
+        // fractional and whole-unit market reversal shapes. A close_all
+        // placed before the entry still flattens at the open.
+        const bool all_in_reversal =
+            ((staged_.quantity_grid && *staged_.quantity_grid == 1.0 && !immediately)
+             || (!empty_entry && (!staged_.quantity_grid || *staged_.quantity_grid < 1.0)))
+            && all_in_reversal_precedes_close_all(held);
         if ((empty_entry && opposite_entry) || all_in_reversal) {
             SourceShadowPending shadow;
             shadow.snapshot.family = PineOrderFamily::CloseAll;
@@ -13418,6 +13432,13 @@ void PineExecutionAdapter::close_all() {
         cancelled_close_exit_bar_ = -1;
         non_pooc_close_cancel_pending_ = false;
         close_all_pending_script_bar_ = point->decision.script_bar_open_ms;
+    }
+    if (staged_.quantity_grid && *staged_.quantity_grid == 1.0 && !close_follows_reversals
+        && all_in_reversal_precedes_close_all(held)) {
+        // Publish only the empty-id close's shadow. A separate flatten
+        // would release the reversal from flat.
+        close("", {}, kNaN, kNaN, false);
+        return;
     }
     if (config_.calc_on_order_fills) {
         const auto point = detail::callback_point(require_host());
