@@ -685,7 +685,7 @@ int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
 }  // namespace source
 
 bool source::PineStrategyHost::security_input_precedes_range_start(
-        const SecurityEvalState& state, int64_t input_ts) const {
+        const SecurityEvalState& state, int64_t input_ts, bool kernel_routing) const {
     const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     const bool split = native_security_feed_enabled() || aux_security_feed_enabled();
@@ -774,9 +774,16 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
             // The label can precede the chart's origin even if no trade in the bucket does.
             // TradingView also serves the first bucket when bar 0 is the symbol's first-ever
             // bar, measured 2026-12-08; no run input carries that fact, so it is not modelled.
+            // A daily label is its session-day's stamp. A masked overnight day's bucket opens
+            // at its interval open, several civil dates earlier; routing asks on that clock,
+            // so such a day stays on this host, where its first day is fed.
+            const bool day_stamp = period == CalendarPeriod::DAY
+                && !state.aggregator.has_native_periods() && !kernel_routing;
             const int64_t open = period == CalendarPeriod::NONE
                 ? internal::aggregate_bucket_open_ms(input_ts, seconds, syminfo_.timezone,
                                                       syminfo_.session)
+                : day_stamp ? internal::session_day_stamp_open_ms(input_ts, syminfo_.timezone,
+                                                                  syminfo_.session)
                 : state.aggregator.bucket_open_ms(input_ts);
             return open < first;
         }
@@ -1521,10 +1528,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
     auto confirmation = state.aggregator.native_period_confirmation(
         state.tf, state.evaluator_input_tf, !pine.lookahead_on);
-    // Only the feed's final input qualifies: a dated day above also zeroes next_ms
-    // to leave its end to a later input.
-    if (next_ms == 0 && security_next_input_ms_ <= 0 && period == CalendarPeriod::DAY
-        && confirmation.confirm
+    if (next_ms == 0 && period == CalendarPeriod::DAY && confirmation.confirm
         && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay && input_tf_ == script_tf_
         && !pine.series_selected_timeframe && !pine.lower_tf_requested
         && !pine.lower_tf_array_requested && !scheduler_.input_is_observed_ticks()) {

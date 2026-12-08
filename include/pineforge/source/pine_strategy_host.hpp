@@ -1425,8 +1425,9 @@ private:
     // per-state feed cursor.
     // On a chart that takes the chart-start rules, all split-feed inputs also obey the chart
     // start; both paths share the measured first-bucket cut.
-    bool security_input_precedes_range_start(const SecurityEvalState& state,
-                                             int64_t input_ts) const;
+    // kernel_routing: same_symbol_sites_routable asks on the aggregator's clock.
+    bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts,
+                                             bool kernel_routing = false) const;
     // Whether this chart takes the two chart-start rules of request.security:
     // no request input from before the first chart bar, and a fixed request's
     // ta.ema warming up from na. False on a daily or coarser chart.
