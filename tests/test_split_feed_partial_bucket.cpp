@@ -289,9 +289,10 @@ void test_two_minute_tail_reads_at_the_daily_close() {
 }
 
 
-// Without the auxiliary slice the sparse singleton waits for the following
-// session. The body still sees slot 895 at 21:54, RSI=16900/378;
-// only 459+437 buckets have been published at that close.
+// Without the auxiliary slice the sparse day's 21:57 singleton holds only its
+// last slot. Expectation corrected: a bucket whose only input is its last slot
+// completes on that input, measured on TradingView 2026-12-08 (owned script).
+// The close reads that singleton, with 459+438 buckets published.
 void test_without_an_auxiliary_slice_the_read_is_unchanged() {
     FinerRsiProbe probe;
     probe.set_syminfo_timezone("America/New_York");
@@ -302,10 +303,13 @@ void test_without_an_auxiliary_slice_the_read_is_unchanged() {
     CHECK(probe.last_error().empty(), probe.last_error().c_str());
     CHECK(probe.reads.size() >= 2, "the dense day and sparse day completed as script bars");
     const auto& thanks = probe.reads[1];
-    CHECK(thanks.last.label == utc(2000, 1, 12, 21, 54),
-          "legacy path: the sparse day close still reads the 21:54 bucket");
-    CHECK(within(thanks.last.rsi, 44.708994708995, kTape), "legacy path: 44.708994708995 as before");
-    CHECK(thanks.off_count == 459 + 437, "legacy path: the 21:57 singleton is not yet published");
+    CHECK(thanks.last.label == utc(2000, 1, 12, 21, 57),
+          "expectation corrected: a bucket whose only input is its last slot completes on "
+          "that input, measured on TradingView 2026-12-08 (owned script)");
+    CHECK(within(thanks.last.rsi, 57.718643012761, kTape),
+          "expectation corrected: the 21:57 singleton's RSI, 57.718643012761");
+    CHECK(thanks.off_count == 459 + 438,
+          "expectation corrected: the 21:57 singleton is published by the close");
 }
 
 

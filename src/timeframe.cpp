@@ -2,6 +2,7 @@
 #include <pineforge/session_time.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
+#include "engine_internal.hpp"
 #include "native_calendar_memo.hpp"
 #include "session_grid_policy.hpp"
 #include "runtime_ambient.hpp"
@@ -327,6 +328,7 @@ struct IntradayBucket {
     const IntradayBucketKey key;
     const int64_t open_ms;
     const int64_t end_ms, completion_end_ms;  // a joined final cell completes before its end
+    const int64_t grid_end_ms;  // window or session close, independent of a late open
 };
 
 /// One pure boundary writer. The key floors the WITHIN-session-day clock, never a continuous multi-day
@@ -351,7 +353,7 @@ struct IntradayBucket {
 IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                const std::string& session, const std::vector<int64_t>* late_opens,
                                int64_t prefix_open_ms, bool civil = false) {
-    if (bucket_sec <= 0) return {{0, 0}, ms, ms, ms};
+    if (bucket_sec <= 0) return {{0, 0}, ms, ms, ms, ms};
     const int64_t bucket_ms = bucket_sec * 1000;
     const int stamp_minutes = session_day_stamp_offset_minutes(session);
     const bool window_grid = bucket_sec <= kSecPerDay &&
@@ -391,7 +393,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     // clamped to empty. The grid open orders cells across windows as the local ordinal restarts.
     const int64_t end = std::max(actual_open, capped_end);  // a joined final cell completes here
     return {{day, window_grid ? grid_open : ordinal}, actual_open,
-            window_grid && grid_open == last_open ? grid_end : end, end};
+            window_grid && grid_open == last_open ? grid_end : end, end, grid_end};
 }
 
 /// Open of the `bucket_sec`-wide bucket holding `ms` on that grid clock.
@@ -895,6 +897,41 @@ static int64_t session_day_close_real_ms(int64_t d, const std::string& tz,
                                  + session_length_minutes(session), tz);
 }
 
+template <typename TradeDayAt>
+static void project_day_partition(NativeDayPartition& p, TradeDayAt trade_day_at,
+                                  std::size_t projection_cache_bytes,
+                                  const std::string& scratch_directory) {
+    detail::FeedProjectionBuilder<int64_t> trade_days(scratch_directory, true);
+    detail::FeedProjectionBuilder<int64_t> week_opens(scratch_directory, true);
+    detail::FeedProjectionBuilder<int64_t> month_opens(scratch_directory, true);
+    int64_t prev_week = 0, prev_month = 0;
+    int64_t week_open = 0, month_open = 0;
+    for (std::size_t k = 0; k < p.stamps.size(); ++k) {
+        const int64_t stamp = p.stamps[k];
+        const int64_t td = trade_day_at(k);
+        trade_days.append(td);
+        // Consecutive days in the same week or month share its first stamp.
+        // The first day may start mid-period, so it keeps the earlier of its
+        // own stamp and the nominal start.
+        const int64_t week = session_period_first_day(td, p.session, CalendarPeriod::WEEK);
+        const int64_t month = session_period_first_day(td, p.session, CalendarPeriod::MONTH);
+        if (k == 0) {
+            week_open = std::min(stamp, session_day_stamp_real_ms(week, p.tz, p.session));
+            month_open = std::min(stamp, session_day_stamp_real_ms(month, p.tz, p.session));
+        } else {
+            if (week != prev_week) week_open = stamp;
+            if (month != prev_month) month_open = stamp;
+        }
+        week_opens.append(week_open);
+        month_opens.append(month_open);
+        prev_week = week;
+        prev_month = month;
+    }
+    p.trade_day = trade_days.finish(projection_cache_bytes);
+    p.week_open = week_opens.finish(projection_cache_bytes);
+    p.month_open = month_opens.finish(projection_cache_bytes);
+}
+
 bool build_native_day_partition(NativeDayPartition& out,
                                 const std::string& tz,
                                 const std::string& session,
@@ -926,14 +963,11 @@ bool build_native_day_partition(NativeDayPartition& out,
     p.last_bound = session_day_close_real_ms(
         session_day_index_nominal(stamps.back(), tz, session), tz, session);
     const std::size_t n = stamps.size();
-    detail::FeedProjectionBuilder<int64_t> trade_days(scratch_directory, true), week_opens(scratch_directory, true), month_opens(scratch_directory, true);
     // Trade instants in one merge pass: the last input bar before the next
     // stamp (before the last bound for the last stamp), the stamp itself
     // when no input bar lies in the period.
     int j = 0;
-    int64_t prev_week = 0, prev_month = 0;
-    int64_t week_open = 0, month_open = 0;
-    for (std::size_t k = 0; k < n; ++k) {
+    project_day_partition(p, [&](std::size_t k) {
         const int64_t stamp = stamps[k];
         const int64_t next = (k + 1 < n) ? stamps[k + 1] : p.last_bound;
         int64_t last_in_period = stamp;
@@ -943,35 +977,31 @@ bool build_native_day_partition(NativeDayPartition& out,
             }
             ++j;
         }
-        const int64_t td = session_day_index_nominal(last_in_period, tz, session);
-        trade_days.append(td);
-        // A native bar's W / M group is the nominal period of its trade day;
-        // consecutive stamps of one group share the group's first stamp. The
-        // FIRST stamp cannot prove it opens its group (the feed may start
-        // mid-week / mid-month): that group opens on the nominal first
-        // session-day's stamp when that lies at or before the stamp, on the
-        // stamp itself otherwise (a feed starting on a holiday session that
-        // belongs to the next week).
-        const int64_t week = session_period_first_day(td, session, CalendarPeriod::WEEK);
-        const int64_t month = session_period_first_day(td, session, CalendarPeriod::MONTH);
-        if (k == 0) {
-            week_open = std::min(stamp, session_day_stamp_real_ms(week, tz, session));
-            month_open = std::min(stamp, session_day_stamp_real_ms(month, tz, session));
-        } else {
-            if (week != prev_week) week_open = stamp;
-            if (month != prev_month) month_open = stamp;
-        }
-        week_opens.append(week_open);
-        month_opens.append(month_open);
-        prev_week = week;
-        prev_month = month;
-    }
-    p.trade_day = trade_days.finish(projection_cache_bytes);
-    p.week_open = week_opens.finish(projection_cache_bytes);
-    p.month_open = month_opens.finish(projection_cache_bytes);
+        return session_day_index_nominal(last_in_period, tz, session);
+    }, projection_cache_bytes, scratch_directory);
     p.late_opens = native_late_day_opens(tz, session, p.stamps, input_bars, n_input);
     out = std::move(p);
     return true;
+}
+
+void internal::build_calendar_day_partition(
+    NativeDayPartition& out, const std::string& tz, const std::string& session,
+    const std::vector<std::pair<int64_t, int64_t>>& days,
+    std::size_t projection_cache_bytes, const std::string& scratch_directory) {
+    out = NativeDayPartition{};
+    NativeDayPartition p;
+    p.tz = tz;
+    p.session = session;
+    p.stamps.reserve(days.size());
+    for (const auto& day : days) p.stamps.push_back(day.first);
+    p.last_bound = days.back().second;
+    const int shift = session_trading_date_shift_days(session);
+    project_day_partition(p, [&](std::size_t k) {
+        // Use the date of the day's last instant on the local clock. The
+        // partition stores session ordinals, so undo their trading date shift.
+        return floor_div_day(calendar_clock_ms(days[k].second - 1, tz, true)) - shift;
+    }, projection_cache_bytes, scratch_directory);
+    out = std::move(p);
 }
 
 int64_t session_covered_instant_ms(int64_t ms, const std::string& tz,
@@ -1482,6 +1512,9 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         const bool boundary = input_bucket.key != current_bucket.key;
 
         if (boundary) {
+            // The first input of a coarser bucket can also reach its end.
+            const bool reaches_bucket_end = input_seconds > 0 && target_seconds > input_seconds
+                && input_bar.timestamp + input_seconds * 1000 >= input_bucket.end_ms;
             if (s.current_emitted_complete) {
                 feed_reset_current(s, input_bar);
                 // The incoming bar can be both the first child of a fresh HTF
@@ -1524,8 +1557,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                         singleton_session_final = true;
                     }
                 }
-                // The caller can confirm the bucket even if only this input traded.
-                const bool complete = singleton_session_final
+                const bool complete = reaches_bucket_end || singleton_session_final
                     || (ratio > 1 && closed_by_caller(input_bucket));
                 if (complete) {
                     s.last_completed_bar = s.current_bar;
@@ -1543,6 +1575,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             result.is_complete = true;
             result.sub_bar_count = s.sub_bar_count;
             feed_reset_current(s, input_bar);
+            result.current_reached_end = reaches_bucket_end;
             return result;
         }
 
@@ -1813,6 +1846,16 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                 ? session_period_close_ms(input_bar.timestamp, atz, asess, CalendarPeriod::DAY)
                 : calendar_sum(input_bar.timestamp, input_seconds * 1000);
             complete = close >= nominal_close();
+        }
+        if (complete && !calling_close_ms && s.confirmation.confirm
+            && cal_period == CalendarPeriod::DAY) {
+            // A confirmed day of a recorded two-leg session ends on the bar
+            // that fills its last whole input slot, as without a native feed
+            // (#1285): a day whose last slot holds no bar completes on the
+            // next day's first input, not on its own last bar (#1421). Other
+            // sessions (last_slot_close_ms -1) keep the stamps' answer.
+            NativeDayPartitionScope scheduled(nullptr);
+            complete = last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess) != 0;
         }
     } else if (weeks > 1) {
         // Only the final week's close can seal this group. With an installed
@@ -2426,6 +2469,11 @@ static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const st
 int64_t internal::aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                            const std::string& session) {
     return intraday_bucket_open_ms(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms);
+}
+
+int64_t internal::aggregate_grid_close_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
+                                          const std::string& session) {
+    return intraday_bucket(ms, bucket_sec, tz, session, nullptr, ms).grid_end_ms;
 }
 
 int tf_to_seconds(const std::string& tf) {

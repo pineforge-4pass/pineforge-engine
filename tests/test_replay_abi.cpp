@@ -31,7 +31,9 @@ struct Report {
 };
 
 void check_frozen_layouts() {
-    static_assert(PF_ABI_VERSION == 6, "report replay leaves the current ABI version unchanged");
+    // expectation corrected: 6 -> 7, because the public source-adapter
+    // placement struct gains the exit's requested percentage.
+    static_assert(PF_ABI_VERSION == 7, "report replay leaves the current ABI version unchanged");
     static_assert(offsetof(pf_equity_stats_t, sharpe_monthly) == 48,
                   "pf_equity_stats_t::sharpe_monthly moved");
     static_assert(offsetof(pf_equity_stats_t, sortino_monthly) == 56,

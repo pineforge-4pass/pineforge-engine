@@ -144,14 +144,17 @@ void BacktestEngine::feed_security_eval_state(
     AggregatedBar ab = state.aggregator.feed(
         input_bar, security_next_input_ms_, 0, feed_tf, state.tf,
         state.aggregator.native_period_confirmation(state.tf, feed_tf, confirmed));
+    if (ab.current_reached_end && feed_tf == input_tf_ && feed_tf == script_tf_) {
+        ab = state.aggregator.complete_boundary_input(ab);
+    }
     state.feed_count++;
-    state.current_sub_bar_count = ab.sub_bar_count;
-    if (ab.is_complete) {
+    const auto evaluate = [&](Bar& bucket, int input_count) {
         // The aggregator decided WHEN the bucket completes; a native feed for
         // this timeframe decides WHAT it closed at (the settlement / official
         // print).
-        substitute_native_security_bar(state, ab.bar);
-        state.current_bar = ab.bar;
+        substitute_native_security_bar(state, bucket);
+        state.current_bar = bucket;
+        state.current_sub_bar_count = input_count;
         state.eval_complete_count++;
         // The host's ambient settings for this evaluation
         // (security_eval_ambient; none by default), on the pump's runtime
@@ -164,10 +167,61 @@ void BacktestEngine::feed_security_eval_state(
             ambient ? ambient->ema_na_warmup : ta::ema_na_warmup_flag();
         AmbientEmaSeedingScope seeding_scope(
             ambient, ema_na_warmup_in_force || asked.ema_na_warmup);
-        dispatch_security_eval(state, ab.bar, true,
-                               state.eval_complete_count - 1);
+        dispatch_security_eval(state, bucket, true, state.eval_complete_count - 1);
+    };
+    if (ab.earlier_completion) {
+        auto& earlier = *ab.earlier_completion;
+        evaluate(earlier.bar, earlier.sub_bar_count);
+    }
+    if (ab.is_complete) {
+        evaluate(ab.bar, ab.sub_bar_count);
     } else {
         state.current_bar = ab.bar;
+        state.current_sub_bar_count = ab.sub_bar_count;
+    }
+    // An input bar that opens its intraday bucket can also end it: the
+    // bucket's earlier slots hold no bar and this bar's end reaches the
+    // bucket's end. The aggregator's real-end rule runs only on a merge, and
+    // an input that first closes the previous, lazily held bucket returns
+    // that bucket, so this one is finalized here, as one more completed
+    // bar on the same input (#1423). Requests of a day or longer (D, W, M,
+    // "1440") keep their own rules. Only an input that is the script's own
+    // bar (as wide as it) ends a chart bar here; on a chart aggregated from
+    // finer inputs, or a run that declares no script timeframe, the bucket
+    // keeps its lazy seal at the next input. The session-day's close caps the
+    // end of its last bucket, as the boundary writer caps it: a close off the
+    // bucket grid falls inside that bucket's grid cell, so the next bucket's
+    // open cannot show that this bar reaches it (#1466).
+    const int64_t width = internal::tf_to_clock_seconds(feed_tf) * int64_t{1000};
+    const int own_bucket_seconds = internal::tf_to_clock_seconds(state.tf);
+    const auto input_ends = [&] {
+        const int64_t input_end = input_bar.timestamp + width;
+        if (state.aggregator.bucket_open_ms(input_end)
+                != state.aggregator.bucket_open_ms(input_bar.timestamp)) {
+            return true;
+        }
+        const int64_t grid_close = internal::aggregate_grid_close_ms(
+            input_bar.timestamp, own_bucket_seconds, syminfo_.timezone, syminfo_.session);
+        return input_bar.timestamp < grid_close && input_end >= grid_close;
+    };
+    if (confirmed && width > 0 && own_bucket_seconds > 0 && own_bucket_seconds < kSecPerDay
+        && script_tf_seconds_ > 0 && width == int64_t{script_tf_seconds_} * 1000
+        && state.aggregator.has_pending_partial() && input_ends()) {
+        AggregatedBar own = state.aggregator.complete_pending_partial();
+        if (own.is_complete) {
+            state.current_sub_bar_count = own.sub_bar_count;
+            substitute_native_security_bar(state, own.bar);
+            state.current_bar = own.bar;
+            state.eval_complete_count++;
+            RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
+            const SecurityEvalAmbient asked = security_eval_ambient(state);
+            const bool ema_na_warmup_in_force =
+                ambient ? ambient->ema_na_warmup : ta::ema_na_warmup_flag();
+            AmbientEmaSeedingScope seeding_scope(
+                ambient, ema_na_warmup_in_force || asked.ema_na_warmup);
+            dispatch_security_eval(state, own.bar, true,
+                                   state.eval_complete_count - 1);
+        }
     }
 }
 

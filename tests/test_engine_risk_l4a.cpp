@@ -1135,18 +1135,18 @@ void test_pine_max_cons_loss_days_counts_adjacent_timed_sessions() {
     }
 }
 
-// The tape of the session-leg rows (#1382): TAIFEX's "1500-0500,0845-1345" in Asia/Taipei (UTC+8), hours from
-// March 31 UTC. Trading day 1 is the night leg that opens March 31 15:00 (hour 7) and the day leg that opens
-// April 1 08:45 (hour 24:45); the night leg of trading day 2 opens April 1 15:00 (hour 31). Each leg of
-// trading day 1 closes one losing trade, N1 and D1; a consecutive-loss cap of 2 decides the entry N2.
+// The session-leg rows (#1382) use a two-leg session in Asia/Taipei (UTC+8).
+// The first trading day has a night leg and a day leg; the next night leg
+// starts the second trading day. Each leg of the first trading day closes one
+// losing trade, N1 and D1; a consecutive-loss cap of 2 decides the entry N2.
 void run_session_leg_tape(RiskBoundaryStrat& s, bool is_long) {
     const double adverse = is_long ? 90.0 : 110.0;
     const Bar bars[] = {
-        flat_risk_bar(7, 100.0),  // March 31 15:00 Asia/Taipei: night leg of trading day 1.
+        flat_risk_bar(7, 100.0),  // Night leg of trading day 1.
         flat_risk_bar(8, adverse),
-        bar(kT0_UTC + 24 * kHour_ms + 45 * 60'000, 100.0, 100.0, 100.0, 100.0),  // April 1 08:45: day leg.
+        bar(kT0_UTC + 24 * kHour_ms + 45 * 60'000, 100.0, 100.0, 100.0, 100.0),  // Day leg.
         bar(kT0_UTC + 25 * kHour_ms + 45 * 60'000, adverse, adverse, adverse, adverse),
-        flat_risk_bar(31, 100.0),  // April 1 15:00 Asia/Taipei: night leg of trading day 2.
+        flat_risk_bar(31, 100.0),  // Night leg of trading day 2.
         flat_risk_bar(32, 100.0),
     };
     s.set_pine_risk_max_cons_loss_days(2);
@@ -1180,9 +1180,10 @@ void check_session_leg_tape_counts_the_trading_day(RiskBoundaryStrat& s, bool is
     CHECK(near(s.position(), 0.0));
 }
 
-// #1382: TradingView counts max_cons_loss_days per session leg (measured on a TradingView export of an owned
-// diagnostic script, tests/fixtures/cons_loss_days_session_leg_tv/); the run says the ranges are separate
-// sessions with syminfo "session_legs" = "leg".
+// #1382: TradingView counts max_cons_loss_days per session leg. The rule was
+// measured on TradingView with an owned script (2026-12-06). The record and its values are
+// kept in the private fixtures. The bars and inputs here are invented. The
+// ranges are separate sessions with syminfo "session_legs" = "leg".
 void test_pine_max_cons_loss_days_counts_each_session_leg() {
     std::printf("test_pine_max_cons_loss_days_counts_each_session_leg\n");
     for (bool is_long : {true, false}) {

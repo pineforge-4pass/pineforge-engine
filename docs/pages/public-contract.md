@@ -95,11 +95,18 @@ archive. `PF_ABI_VERSION` rose to 5: the 1.8.0 loader refuses a library stamped 
 at its ABI mismatch check before calling strategy entry points. This was an
 explicit exception to the earlier promise of one ABI number throughout 1.x.
 
-In 1.15.0, `PF_ABI_VERSION` rises to 6 when the size-prefixed
-`pf_native_run_spec_v1` gains `limit_fill_penetration_ticks` at its end.
+In 1.15.0, the ABI stamp rose to 6 when the size-prefixed
+`pf_native_run_spec_v1` gained `limit_fill_penetration_ticks` at its end.
 The 1.15.0 loader refuses a library stamped 5 before calling strategy entry
 points. Rebuild strategy libraries against the matching headers and archive.
 The C report and trade layouts do not change in either release.
+
+In 1.16.0, `PF_ABI_VERSION` rises to 7 because the public source-adapter
+placement struct gains the exit's requested percentage. The 1.16.0 loader
+refuses a library stamped 6 before calling strategy entry points. Rebuild
+strategy libraries against the matching headers and archive.
+<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
+struct gains the exit's requested percentage. -->
 
 ## Versions
 
@@ -133,17 +140,19 @@ The C ABI is `<pineforge/pineforge.h>` and the native host API
 `<pineforge/native_c_api.h>` it includes: the `PF_API` functions, the `pf_*`
 structs and enumerations, and the `PF_*` constants.
 
-- **`PF_ABI_VERSION` is 6 from 1.15.0.** It was 5 from 1.8.0 and 4 in
+- **`PF_ABI_VERSION` is 7 from 1.16.0.** It was 6 from 1.15.0, 5 from 1.8.0 and 4 in
   earlier 1.x releases.
   It versions module compatibility as well as the layouts a
   caller allocates or strides over (`pf_report_t`, `pf_trade_t`, the metrics
   structs), and a consumer checks `pf_abi_version() == PF_ABI_VERSION` before
   it runs a strategy. `test_c_abi` checks that equality, `test_live_run_status`
-  pins the value 6, and `test_run_strategy_range_end` pins the Python
+  pins the value 7, and `test_run_strategy_range_end` pins the Python
   harness's `EXPECTED_PF_ABI` to it. The public Unix
   `test_strategy_module_abi_epoch` row checks the Python loader against the
-  header, requires typed refusals of stamps 4 and 5 before any strategy entry
-  point runs, and accepts a module stamped with the current header value.
+  header, requires typed refusals of stamps 4, 5 and 6 before any strategy
+  entry point runs, and accepts a module stamped with the current header value.
+  <!-- expectation corrected: 6 -> 7, because the public source-adapter
+  placement struct gains the exit's requested percentage. -->
 - **Functions are append-only.** No `PF_API` function is removed or renamed in
   1.x; new ones are added. `scripts/check_c_abi_runtime.py` (a source guard of
   every `ci_verify` profile and of `ci_preflight`) pins the exact name sets

@@ -1056,7 +1056,7 @@ cannot receive a fresh partial bracket merely because the caller changes
 its percentage or cancels its members. Unfilled withdrawals remain
 replaceable. The
 family keeps consumed facts separately from members
-(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1327`), refuses
+(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1330`), refuses
 to archive a fact-only family, and drops its facts at the opening's lifetime
 boundary. This policy uses native opening/fill provenance; native hosts
 continue to choose their own bracket policy.
@@ -1518,7 +1518,7 @@ adapter answers `margin_check_allowed` with TradingView's scheduling — which
 includes the post-exit re-size: when a priced bracket leg of the script bar
 fills, the slice resting at that bar's adverse extreme was sized on the
 pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:23127-23167`), so the adapter admits
+(`margin_check_allowed` `pine_adapter.cpp:23198-23238`), so the adapter admits
 the kernel's own point for that driver point while (and only while) a slice
 rests —
 `resolve_margin_requirement` with its ten-significant-digit money and
@@ -3092,7 +3092,7 @@ each feed's key, sha256 and bar count in the run provenance.
 
 A host that wants only the running aggregate — no series instance, no
 `gaps`/`lookahead` rule, nothing folded into the continuation identity —
-aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:371`) is
+aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:380`) is
 public and engine-free; feed it from `on_native_input`, which runs once per
 accepted confirmed input bar before that bar is aggregated or matched
 (`on_native_input` `native_host.hpp:895`). Include
@@ -3121,7 +3121,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15427`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15465`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -3214,9 +3214,11 @@ a `pf_strategy_t` from `strategy_native_host_create_v1` unchanged — and
 `strategy_native_submit_v1` (`native_c_api.h:2757`) obeys the one legality
 rule its C++ spelling does.
 
-Rebuild strategy libraries against this engine's ABI 6. A module with the
+Rebuild strategy libraries against this engine's ABI 7. A module with the
 matching ABI but without the native contract is legacy and cannot take
-`--native-config`; a module stamped 5 or older is refused by the ABI check first.
+`--native-config`; a module stamped 6 or older is refused by the ABI check first.
+<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
+struct gains the exit's requested percentage. -->
 
 ## Errors
 

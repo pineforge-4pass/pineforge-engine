@@ -7,6 +7,11 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- **Modules built against ABI 6 must be rebuilt.** `PF_ABI_VERSION` is 7 because the public source-adapter placement struct gains the exit's requested percentage, and the loader refuses libraries stamped 6 (#1461, #1462).
+- A multi-window session with an installed symbol calendar now clears a
+  session-provided last-bar flag when the feed skips a leg's scheduled final
+  slot and a later input remains in the same calendar day (#1468).
+- With `calc_on_order_fills`, a named market close advances to the next extreme even when it shares the current price, so the following entry waits for the next open after the second extreme. (#1474)
 - A short market `strategy.entry` placed while flat, sized at a default percent of equity under
   100, no longer fills at the next bar's opening print when its units cost more there than the
   equity they were sized from, however small the excess, as on TradingView: the order is refused
@@ -42,6 +47,10 @@ version number follows semantic versioning over the surfaces the
   at that sample's price. A limit at the bar's exact high or low, one the bar opens past, or an
   exit limit its entry's fill on the same bar already puts past its limit (no later sample crosses
   it), fills as before; `calc_on_order_fills` runs are unchanged. (#1265)
+- A chart input that completes two intraday request buckets now evaluates both in order.
+  The chart reads the newer bucket, with the earlier bucket in the request's history. (#1477)
+- After an intraday request bucket has completed, the next bucket now completes on its only
+  input when that bar's close reaches the bucket's end. (#1475)
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books

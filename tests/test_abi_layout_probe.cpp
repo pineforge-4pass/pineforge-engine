@@ -182,13 +182,15 @@ int main() {
         const Snap snap{};
         // expectation corrected: sizeof 2040 -> 2048 and projection_opposite_market_predecessor 529 -> 531, because
         // #1223's history-tick state adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
-        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2048);
-        pins_hold &= pin("PlacementSnapshot::projection_after_close", member_offset(snap, &Snap::projection_after_close), 524);
-        pins_hold &= pin("PlacementSnapshot::pooc_old_exit_cancel_flip", member_offset(snap, &Snap::pooc_old_exit_cancel_flip), 525);
-        pins_hold &= pin("PlacementSnapshot::close_first_entry", member_offset(snap, &Snap::close_first_entry), 526);
+        // expectation corrected: 2048 -> 2056, because requested_qty_percent adds a double before these fields.
+        // expectation corrected: 524/525/526/531/536 -> 532/533/534/539/544, because all five follow that double.
+        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2056);
+        pins_hold &= pin("PlacementSnapshot::projection_after_close", member_offset(snap, &Snap::projection_after_close), 532);
+        pins_hold &= pin("PlacementSnapshot::pooc_old_exit_cancel_flip", member_offset(snap, &Snap::pooc_old_exit_cancel_flip), 533);
+        pins_hold &= pin("PlacementSnapshot::close_first_entry", member_offset(snap, &Snap::close_first_entry), 534);
         pins_hold &= pin("PlacementSnapshot::projection_opposite_market_predecessor",
-                         member_offset(snap, &Snap::projection_opposite_market_predecessor), 531);
-        pins_hold &= pin("PlacementSnapshot::projection_predecessor", member_offset(snap, &Snap::projection_predecessor), 536);
+                         member_offset(snap, &Snap::projection_opposite_market_predecessor), 539);
+        pins_hold &= pin("PlacementSnapshot::projection_predecessor", member_offset(snap, &Snap::projection_predecessor), 544);
     }
     pins_hold &= pin("RetiredRowScratch::roots",
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::roots), 0);

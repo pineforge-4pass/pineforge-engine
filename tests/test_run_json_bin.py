@@ -486,28 +486,28 @@ def test_native_csv_binary_report_bytes(tmp_path):
     assert json.dumps(documents[0], separators=(",", ":")) == json.dumps(documents[1], separators=(",", ":"))
 
 
-def check_strategy_module_abi_epoch(stamp_4_path, stamp_5_path, current_path):
-    """Check older stamps and the current stamp through the real loader."""
+def check_strategy_module_abi_epoch(first_current, previous_path, current_path, stamp_4_path, stamp_5_path):
+    """Check refusal of old stamps and acceptance of the current stamp."""
     import re
 
     header = (ROOT / "include/pineforge/pineforge.h").read_text()
     match = re.search(r"^#define PF_ABI_VERSION (\d+)\s*$", header, re.M)
     assert match, "the runtime header must declare its module ABI"
-    expected = int(match.group(1))
-    assert run_json.EXPECTED_PF_ABI == expected
+    current_stamp = max(int(match.group(1)), int(first_current))
+    previous_stamp = current_stamp - 1
 
-    def open_probe(path):
+    def open_module(path):
         assert Path(path).is_file(), path
-        probe = ctypes.CDLL(path, mode=ctypes.RTLD_LOCAL)
+        module = ctypes.CDLL(path, mode=ctypes.RTLD_LOCAL)
         for name in ("pf_test_abi_calls", "pf_test_strategy_calls"):
-            query = getattr(probe, name)
+            query = getattr(module, name)
             query.argtypes, query.restype = [], ctypes.c_int
             assert query() == 0
-        return probe
+        return module
 
-    # The ABI 5 loader accepts stamp 5, so that probe fails with "DID NOT RAISE".
-    for stamp, path in ((4, stamp_4_path), (5, stamp_5_path)):
-        probe = open_probe(path)
+    # Check the preceding ABI first, then retain the historical cases.
+    for stamp, path in ((previous_stamp, previous_path), (4, stamp_4_path), (5, stamp_5_path)):
+        module = open_module(path)
         with pytest.raises(run_json.StrategyLibraryError) as refusal:
             run_json.load_strategy(Path(path))
         error = refusal.value
@@ -515,28 +515,30 @@ def check_strategy_module_abi_epoch(stamp_4_path, stamp_5_path, current_path):
         assert error.code_args == {"reason": "abi_mismatch", "abi": stamp}
         assert str(error) == (
             f"pineforge ABI mismatch: .so reports {stamp}, harness expects "
-            f"{expected}; rebuild.")
-        assert probe.pf_test_abi_calls() == 1
-        assert probe.pf_test_strategy_calls() == 0
+            f"{current_stamp}; rebuild.")
+        assert module.pf_test_abi_calls() == 1
+        assert module.pf_test_strategy_calls() == 0
 
-    current_probe = open_probe(current_path)
+    current_module = open_module(current_path)
     current = run_json.load_strategy(Path(current_path))
-    assert current_probe.pf_test_abi_calls() == 1
-    assert current_probe.pf_test_strategy_calls() == 0
+    assert current_module.pf_test_abi_calls() == 1
+    assert current_module.pf_test_strategy_calls() == 0
     current.pf_abi_version.restype = ctypes.c_int
-    assert current.pf_abi_version() == expected
+    assert current.pf_abi_version() == current_stamp
     # A successful create/free cycle proves the counter is live, rather than
     # an instrumentation stub that always reports zero.
     state = current.strategy_create(None)
     assert state
-    assert current_probe.pf_test_strategy_calls() == 1
+    assert current_module.pf_test_strategy_calls() == 1
     current.strategy_free(state)
-    assert current_probe.pf_test_strategy_calls() == 2
+    assert current_module.pf_test_strategy_calls() == 2
+    assert run_json.EXPECTED_PF_ABI == int(match.group(1))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5 or sys.argv[1] != "--abi-epoch":
+    if len(sys.argv) != 7 or sys.argv[1] != "--abi-epoch":
         raise SystemExit(
-            "usage: test_run_json_bin.py --abi-epoch STAMP_4_MODULE STAMP_5_MODULE CURRENT_MODULE")
+            "usage: test_run_json_bin.py --abi-epoch FIRST_CURRENT_ABI "
+            "PREVIOUS_MODULE CURRENT_MODULE STAMP_4_MODULE STAMP_5_MODULE")
     check_strategy_module_abi_epoch(*sys.argv[2:])
-    print("strategy module ABI epoch: stamps 4 and 5 refused; current stamp accepted")
+    print("strategy module ABI epoch: previous stamp refused; current stamp accepted")

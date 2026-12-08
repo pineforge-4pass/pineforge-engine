@@ -138,16 +138,16 @@ int run_case(const Case& c) {
 
 int main() {
     const Case cases[] = {
-        // Red rows. Measured on TradingView with owned scripts (#1155): Old is
+        // Red rows. Measured on TradingView with owned scripts (#1155, 2026-12-08): Old is
         // closed by its close order, Extra is closed by New, and New opens 1 on
         // the other side; the position on bar 3 is +1 (short to long).
         {"red-short-to-long", true, true, true},
-        // Measured on TradingView with owned scripts (#1155): the mirror ends
+        // Measured on TradingView with owned scripts (#1155, 2026-12-08): the mirror ends
         // at -1 (long to short), with the same trade list on the other sides.
         {"red-long-to-short", false, true, true},
         // Guard rows, the issue's control: New with no qty (the default
         // quantity, also 1). Measured on TradingView with owned scripts
-        // (#1155): +1 / -1, which the engine already gives.
+        // (#1155, 2026-12-08): +1 / -1, which the engine already gives.
         {"guard-default-qty-short-to-long", true, false, false},
         {"guard-default-qty-long-to-short", false, false, false},
     };

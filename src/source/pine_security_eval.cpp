@@ -1496,25 +1496,31 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
     }
     // A "W" or "M" bucket ends on the calendar's last trading day of its period. On that day's
-    // last whole slot, when the calendar's next day opens a later period, the bucket completes
-    // as if the next input opened that day. An input bar outside the calendar's days (a print
-    // on a closed day of the same week) does not keep the period open, and an input whose last
-    // bar is that slot still confirms it. Without a calendar nothing changes.
+    // last slot, whole or cut short by the day's close, when the calendar's next day trades for a
+    // later period, the bucket completes as if the next input opened that day. A calendar day
+    // trades for the period of its own trading date, the date it closes on, not the date of its
+    // open instant: a day that opens on the evening before a closed weekday and closes after it
+    // belongs to the period of its close. So the next day is read at its last instant, and that
+    // instant goes on as the next input. An input bar outside the calendar's days (a print on a
+    // closed day of the same week) does not keep the period open, and an input whose last bar is
+    // that slot still confirms it. Without a calendar nothing changes.
     const CalendarPeriod period = calendar_period_for(state.tf);
     const auto single = period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH
         ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
     const auto* last = bar_dated_days && !close_ms && width > 0 && single && single->count() == 1
         ? symbol_calendar_day(input_bar.timestamp) : nullptr;
     if (last && last + 1 != symbol_calendar().data() + symbol_calendar().size()
-        && input_bar.timestamp + width <= last->second
-        && input_bar.timestamp + 2 * width > last->second
-        && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->first)) {
-        close_ms = next_ms = (last + 1)->first;
+        && input_bar.timestamp + width >= last->second
+        && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->second - 1)) {
+        close_ms = next_ms = (last + 1)->second - 1;
     }
-    AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms,
-        security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf,
+    const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
+    AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms, feed_tf, state.tf,
         state.aggregator.native_period_confirmation(
             state.tf, state.evaluator_input_tf, !pine.lookahead_on));
+    if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
+        ab = state.aggregator.complete_boundary_input(ab);
+    }
     // timeframe.cpp excludes target_seconds >= kSecPerDay from its sub-day
     // session-close rule. A minute-spelled day closes at the day's close,
     // deliberately not at an intermediate session window's close.
@@ -1542,6 +1548,19 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         }
     }
     state.feed_count++;
+    if (ab.earlier_completion) {
+        auto& earlier = *ab.earlier_completion;
+        substitute_native_security_bar(state, earlier.bar);
+        if (pine.heikinashi) apply_ha(earlier.bar, /*commit=*/true);
+        state.current_bar = earlier.bar;
+        // With lookahead the pending bucket already owns the open slot.
+        state.current_sub_bar_count = pine.lookahead_on
+            ? std::max(2, earlier.sub_bar_count) : earlier.sub_bar_count;
+        ++state.eval_complete_count;
+        pine.last_published_label = earlier.bar.timestamp;
+        dispatch_pine_request(state, earlier.bar, true, state.eval_complete_count - 1, true,
+                              chart_bar ? &earlier.bar : nullptr);
+    }
     state.current_sub_bar_count = ab.sub_bar_count;
     if (ab.is_complete) {
         // The aggregator decided WHEN the bucket completes; a native feed for
@@ -1634,6 +1653,57 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         state.current_bar = ab.bar;
         if (pine.gaps_on) {
             clear_security(state.sec_id);
+        }
+    }
+
+    // An input bar that opens its requested intraday bucket can also end it.
+    // The aggregator ends a bucket on an input when that input's own end
+    // reaches the bucket's end (the real-end rule), or when the calling chart
+    // bar's close does and the next input opens a later bucket (the caller's
+    // close hint, closed_by_caller in feed_ratio_mode). It tests neither when
+    // this input first closes the previous, lazily held bucket: it returns
+    // that bucket, and this one would wait for the next input. TradingView
+    // finalizes a bucket on the chart bar whose close reaches its end whatever
+    // its slots hold, so the same two tests finalize it here, as one more
+    // completed bar (#1423). A single-feed run passes no calling close (0), so
+    // only the first test can hold there. Requests of a day or longer (D, W,
+    // M, "1440") keep their own rules.
+    const int own_bucket_seconds = internal::tf_to_clock_seconds(state.tf);
+    if (!pine.lookahead_on && width > 0 && own_bucket_seconds > 0
+        && own_bucket_seconds < kSecPerDay && state.aggregator.has_pending_partial()) {
+        const int64_t own_open = state.aggregator.bucket_open_ms(input_bar.timestamp);
+        // A site the second, finer feed serves is fed bars narrower than
+        // `width` (the first feed's timeframe), so only the caller's close
+        // tells where its bucket ends.
+        bool finer_input = false;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        finer_input = pine.finer_feed_served;
+#endif
+        // The evaluator's opens include its own late starts. Only the grid
+        // close can clip its last cell without opening another one (#1466).
+        const int64_t grid_close = internal::aggregate_grid_close_ms(
+            input_bar.timestamp, own_bucket_seconds, syminfo_.timezone, syminfo_.session);
+        const auto reaches_end = [&](int64_t ms) {
+            return state.aggregator.bucket_open_ms(ms) != own_open
+                || (input_bar.timestamp < grid_close && ms >= grid_close);
+        };
+        const bool input_ends = !finer_input && reaches_end(input_bar.timestamp + width);
+        const bool caller_ends = close_ms > input_bar.timestamp
+            && next_ms > input_bar.timestamp
+            && reaches_end(close_ms)
+            && state.aggregator.bucket_open_ms(next_ms) != own_open;
+        if (input_ends || caller_ends) {
+            AggregatedBar own = state.aggregator.complete_pending_partial();
+            if (own.is_complete) {
+                state.current_sub_bar_count = own.sub_bar_count;
+                substitute_native_security_bar(state, own.bar);
+                if (pine.heikinashi) apply_ha(own.bar, /*commit=*/true);
+                state.current_bar = own.bar;
+                state.eval_complete_count++;
+                pine.last_published_label = own.bar.timestamp;
+                dispatch_pine_request(state, own.bar, true,
+                                      state.eval_complete_count - 1, true);
+            }
         }
     }
 

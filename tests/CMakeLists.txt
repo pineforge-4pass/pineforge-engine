@@ -3988,6 +3988,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     # #858: absent-parent strategy.exit calls preserve native issuance without
     # retained-sequence index work; one focused adapter work target.
     list(APPEND TEST_SOURCES test_issue858_absent_exit_work)
+    # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
+    # order's own request, reservation or instruction, one case per issue.
+    list(APPEND TEST_SOURCES test_pending_mirror_request_fields)
+    list(APPEND TEST_SOURCES test_pending_mirror_requested_percent)
+    add_test(NAME test_exit_scratch_requested_percent_fallback
+        COMMAND test_exit_scratch_optional_fields previous-percent-format)
 endif()
 list(APPEND TEST_SOURCES test_native_dormant_book_resident)
 list(APPEND TEST_SOURCES test_native_dormant_book_transcript)
@@ -4619,23 +4625,29 @@ if(PINEFORGE_ENABLE_COVERAGE)
 endif()
 pineforge_add_twin_test(test_c_abi test_c_abi)
 
-# Public ABI-stamp probes reuse the runner contract modules and the real
-# run_json loader. They need neither private fixtures nor the live runner.
+# The ABI stamp test loads synthetic strategy modules through run_json.
 if(UNIX)
-    foreach(_pf_abi_probe stamp_4 previous current)
-        add_library(strategy_abi_${_pf_abi_probe} MODULE test_live_contract_plugins.cpp)
-        target_include_directories(strategy_abi_${_pf_abi_probe} PRIVATE
+    foreach(_pf_abi_stamp stamp_4 stamp_5 previous current)
+        add_library(strategy_abi_${_pf_abi_stamp} MODULE test_live_contract_plugins.cpp)
+        target_include_directories(strategy_abi_${_pf_abi_stamp} PRIVATE
             ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
-        target_compile_options(strategy_abi_${_pf_abi_probe} PRIVATE -fvisibility=hidden)
-        set_target_properties(strategy_abi_${_pf_abi_probe} PROPERTIES PREFIX "")
+        target_compile_options(strategy_abi_${_pf_abi_stamp} PRIVATE -fvisibility=hidden)
+        set_target_properties(strategy_abi_${_pf_abi_stamp} PROPERTIES PREFIX "")
     endforeach()
     target_compile_definitions(strategy_abi_stamp_4 PRIVATE PF_LIVE_ABI_STAMP=4)
-    target_compile_definitions(strategy_abi_previous PRIVATE PF_LIVE_ABI_STAMP=5)
-    target_compile_definitions(strategy_abi_current PRIVATE PF_LIVE_ABI_STAMP=PF_ABI_VERSION)
+    target_compile_definitions(strategy_abi_stamp_5 PRIVATE PF_LIVE_ABI_STAMP=5)
+    # expectation corrected: current 6 -> 7 and previous 5 -> 6, because the
+    # public source adapter's placement struct gains the exit's requested percentage.
+    # Keep this pair on the preceding header so the same test checks the old loader.
+    set(_pf_abi_first_current 7)
+    set(_pf_abi_current "(PF_ABI_VERSION < ${_pf_abi_first_current} ? ${_pf_abi_first_current} : PF_ABI_VERSION)")
+    target_compile_definitions(strategy_abi_previous PRIVATE "PF_LIVE_ABI_STAMP=${_pf_abi_current} - 1")
+    target_compile_definitions(strategy_abi_current PRIVATE "PF_LIVE_ABI_STAMP=${_pf_abi_current}")
     add_test(NAME test_strategy_module_abi_epoch
         COMMAND ${Python3_EXECUTABLE} -E -B ${PROJECT_SOURCE_DIR}/tests/test_run_json_bin.py
-            --abi-epoch $<TARGET_FILE:strategy_abi_stamp_4>
-            $<TARGET_FILE:strategy_abi_previous> $<TARGET_FILE:strategy_abi_current>)
+            --abi-epoch ${_pf_abi_first_current}
+            $<TARGET_FILE:strategy_abi_previous> $<TARGET_FILE:strategy_abi_current>
+            $<TARGET_FILE:strategy_abi_stamp_4> $<TARGET_FILE:strategy_abi_stamp_5>)
 endif()
 
 # Lane REL10: the four spellings ADR-0001 "Deprecated public spellings"
@@ -7979,6 +7991,14 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_fallback)
     add_test(NAME test_history_tick_override_fallback_pooc_coof COMMAND test_history_tick_adapter override_fallback_pooc_coof)
     add_test(NAME test_history_tick_calendar_fallback COMMAND test_history_tick_adapter calendar_fallback)
+    add_test(NAME test_history_tick_controls COMMAND test_history_tick_adapter controls)
+    add_test(NAME test_history_tick_session_market_fill_point
+        COMMAND test_history_tick_adapter session_market_fill_point)
+    add_test(NAME test_history_tick_same_bar_reentry COMMAND test_history_tick_adapter same_bar_reentry)
+    add_test(NAME test_history_tick_intrabar_reversal COMMAND test_history_tick_adapter intrabar_reversal)
+    add_test(NAME test_history_tick_limit_entries COMMAND test_history_tick_adapter limit_entries)
+    add_test(NAME test_history_tick_declared_switch_market_fill_point
+        COMMAND test_history_tick_adapter declared_switch_market_fill_point)
     add_test(NAME test_history_tick_intraday_market_fill_point
         COMMAND test_history_tick_adapter intraday_market_fill_point)
     # Issue #1451: same-timeframe input runs as served, one chart bar per input bar.

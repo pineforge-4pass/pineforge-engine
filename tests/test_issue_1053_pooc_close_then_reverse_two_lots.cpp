@@ -1,7 +1,7 @@
 // Issue #1053: with process_orders_on_close enabled and two same-side lots
 // open under pyramiding=3, a named strategy.close of one lot followed by an
 // opposite strategy.entry closes the first lot and reverses the remaining lot
-// into a one-unit opposite position in both directions, matching TradingView.
+// into a one-unit opposite position in both directions, matching TradingView (2026-12-02).
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 

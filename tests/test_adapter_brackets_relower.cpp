@@ -1237,7 +1237,11 @@ constexpr Row kRelPyramid_rows[] = {
     {1700000060000LL, 1700000300000LL, 100, 104, 2, 8, 1, 0},
     {1700000180000LL, 1700000840000LL, 100.75, 103, 2, 4.5, 1, 1},
 };
-constexpr Pinned kRelPyramid = {kRelPyramid_rows, 2, 10012.5, 12.5, 11, 2, 0xf9f4323af7b0b998ULL};
+// expectation corrected (book digest, kRelPyramid, kRelPartial, kRelPartialClose,
+// kRelQtyExplicit), because open-order mirror rows now report each order's own reserved
+// units and an exit's requested percentage; harvested with this test's own harvest switch
+// on this tree. Rows, final equity, drawdown, run-up and position units did not move.
+constexpr Pinned kRelPyramid = {kRelPyramid_rows, 2, 10012.5, 12.5, 11, 2, 0x0c99b930f3f93eb8ULL};
 
 constexpr Row kRelDeclined_rows[] = {
     {1700000060000LL, 1700000300000LL, 100, 111, 100, 1100, 1, 0},
@@ -1259,7 +1263,7 @@ constexpr Row kRelPartial_rows[] = {
     {1700000060000LL, 1700000180000LL, 100, 101.5, 1, 1.5, 1, 0},
     {1700000060000LL, 1700000300000LL, 100, 103.5, 1, 3.5, 1, 0},
 };
-constexpr Pinned kRelPartial = {kRelPartial_rows, 2, 10005, 0, 0, 0, 0x303863dbc705f224ULL};
+constexpr Pinned kRelPartial = {kRelPartial_rows, 2, 10005, 0, 0, 0, 0x003f77029787b1c8ULL};
 
 constexpr Row kRelReversal_rows[] = {
     {1700000060000LL, 1700000360000LL, 100, 103.75, 2, 7.5, 1, 0},
@@ -1283,7 +1287,7 @@ constexpr Row kRelPartialClose_rows[] = {
     {1700000060000LL, 1700000180000LL, 100, 100.75, 1, 0.75, 1, 0},
     {1700000060000LL, 1700000300000LL, 100, 104, 1, 4, 1, 0},
 };
-constexpr Pinned kRelPartialClose = {kRelPartialClose_rows, 2, 10004.75, 0, 0, 0, 0x14c100fceb1d86b8ULL};
+constexpr Pinned kRelPartialClose = {kRelPartialClose_rows, 2, 10004.75, 0, 0, 0, 0x52cb42cf6ac39c2cULL};
 
 constexpr Row kRelDeclinedFlat_rows[] = {
     {1700000300000LL, 1700000300000LL, 111, 104, 90.090090090090087, -630.63063063063055, 1, 0},
@@ -1334,7 +1338,7 @@ constexpr Row kRelQtyExplicit_rows[] = {
     {1700000060000LL, 1700000240000LL, 100, 102.5, 1, 2.5, 1, 0},
     {1700000060000LL, 1700000840000LL, 100, 103, 1, 3, 1, 1},
 };
-constexpr Pinned kRelQtyExplicit = {kRelQtyExplicit_rows, 2, 10005.5, 6.25, 5.5, 1, 0xdf9a7ea6263e0d46ULL};
+constexpr Pinned kRelQtyExplicit = {kRelQtyExplicit_rows, 2, 10005.5, 6.25, 5.5, 1, 0x43053fded28c470bULL};
 
 constexpr Row kRelReissueChanged_rows[] = {
     {1700000540000LL, 1700000660000LL, 97.25, 99.25, 2, 4, 1, 0},

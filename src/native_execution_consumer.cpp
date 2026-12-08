@@ -11068,6 +11068,8 @@ bool NativeExecutionConsumer::project_timeframe_subscription(
         }
         engine.security_next_input_ms_ = subscription_next_input_ms(i);
         const std::int64_t before = state.eval_complete_count;
+        const Bar pending = state.aggregator.has_pending_partial()
+            ? state.aggregator.current() : Bar{};
         engine.feed_security_eval_state(state, input_bars[i], !subscription.lookahead);
         if (state.eval_complete_count <= before) continue;
         // A boundary emission hands back the PREVIOUS bucket and re-seats the
@@ -11076,11 +11078,28 @@ bool NativeExecutionConsumer::project_timeframe_subscription(
         // completed bucket current.
         const bool boundary = state.aggregator.is_active()
             && state.aggregator.current().timestamp != state.current_bar.timestamp;
-        subscription.projected_bars.push_back(state.current_bar);
-        subscription.projected_first_index.push_back(first_index);
-        subscription.projected_first_ms.push_back(first_ms);
-        subscription.projected_completion.push_back(
-            boundary ? NativeCompletionKind::LazyComplete : NativeCompletionKind::Confirmed);
+        // At most two buckets can finish: the one we held and the one this input opened.
+        const bool two_completions = state.eval_complete_count - before == 2;
+        Bar earlier = pending;
+        if (two_completions && state.native_feed_index >= 0) {
+            // Use the same payload as the evaluator without changing its diagnostics.
+            const auto label = state.aggregator.bar_label_ms(earlier.timestamp);
+            const auto native = state.native_bars_by_label.find(label);
+            if (native != state.native_bars_by_label.end()) {
+                earlier = native->second;
+                earlier.timestamp = pending.timestamp;
+            }
+        }
+        for (int delivery = two_completions ? 0 : 1; delivery < 2; ++delivery) {
+            const bool first_of_two = delivery == 0;
+            const bool from_this_input = two_completions && !first_of_two;
+            subscription.projected_bars.push_back(first_of_two ? earlier : state.current_bar);
+            subscription.projected_first_index.push_back(from_this_input ? i : first_index);
+            subscription.projected_first_ms.push_back(
+                from_this_input ? input_bars[i].timestamp : first_ms);
+            subscription.projected_completion.push_back(boundary || first_of_two
+                ? NativeCompletionKind::LazyComplete : NativeCompletionKind::Confirmed);
+        }
         if (boundary) {
             first_index = i;
             first_ms = input_bars[i].timestamp;
@@ -11195,11 +11214,30 @@ bool NativeExecutionConsumer::pump_timeframe_subscriptions(
         }
         engine.security_next_input_ms_ = subscription_next_input_ms(index);
         const std::int64_t before = state.eval_complete_count;
+        const Bar pending = state.aggregator.has_pending_partial()
+            ? state.aggregator.current() : Bar{};
         engine.feed_security_eval_state(state, bar, !subscription.lookahead);
         engine.security_next_input_ms_ = 0;
         if (state.eval_complete_count <= before) {
             if (!delivered) clear_if_gapped(subscription);
             continue;
+        }
+        if (state.eval_complete_count - before == 2) {
+            Bar earlier = pending;
+            if (state.native_feed_index >= 0) {
+                const auto label = state.aggregator.bar_label_ms(earlier.timestamp);
+                const auto native = state.native_bars_by_label.find(label);
+                if (native != state.native_bars_by_label.end()) {
+                    earlier = native->second;
+                    earlier.timestamp = pending.timestamp;
+                }
+            }
+            if (!deliver_timeframe_bar(engine, subscription, earlier, subscription.bucket_first_ms,
+                                       bar.timestamp, NativeCompletionKind::LazyComplete)) {
+                return false;
+            }
+            // The second delivery belongs to the bucket first observed on this input.
+            subscription.bucket_first_ms = bar.timestamp;
         }
         const bool boundary = state.aggregator.is_active()
             && state.aggregator.current().timestamp != state.current_bar.timestamp;

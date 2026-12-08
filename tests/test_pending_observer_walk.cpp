@@ -1064,9 +1064,9 @@ int serialize_old(const RawRow& selected, const std::vector<RawRow>& rows,
     out->signal_close_mc_entry_incarnation = snapshot.signal_close_mc_entry_incarnation;
     out->signal_close_mc_fill_seq = snapshot.signal_close_mc_fill_seq;
     out->signal_close_mc_remaining_qty = snapshot.signal_close_mc_remaining_qty;
-    out->requested_partial = (!snapshot.opening && std::isfinite(snapshot.qty_percent)
-        && snapshot.qty_percent < 100.0) || (!snapshot.opening
-        && std::isfinite(snapshot.requested_qty)) ? 1U : 0U;
+    // #1463: requested units alone do not make a request partial.
+    out->requested_partial = !snapshot.opening && std::isfinite(snapshot.qty_percent)
+        && snapshot.qty_percent < 100.0 ? 1U : 0U;
     out->full_percent_exit_request = !snapshot.opening && !std::isfinite(snapshot.requested_qty)
         && (!std::isfinite(snapshot.qty_percent) || snapshot.qty_percent == 100.0) ? 1U : 0U;
     out->pooc_global_full_exit_dynamic_qty = snapshot.pooc_global_full_exit_dynamic_qty ? 1U : 0U;
@@ -1113,7 +1113,9 @@ int serialize_old(const RawRow& selected, const std::vector<RawRow>& rows,
     out->birth_last_fill = snapshot.birth.last_fill();
     out->birth_evaluation_ordinal = snapshot.birth.evaluation_ordinal();
     out->pine_birth_reach = static_cast<std::int32_t>(snapshot.birth_reach);
-    out->pine_frozen_market_instruction_kind = snapshot.frozen_market_instruction ? 1U : 0U;
+    // #1464: TargetedClose (2) or Transaction (1).
+    out->pine_frozen_market_instruction_kind = snapshot.frozen_market_instruction
+        ? (snapshot.frozen_market_targeted_close ? 2U : 1U) : 0U;
     out->pine_frozen_market_instruction_own_units = snapshot.frozen_market_own_units;
     out->pine_frozen_market_instruction_transaction_units =
         snapshot.frozen_market_transaction_units;
@@ -1122,16 +1124,24 @@ int serialize_old(const RawRow& selected, const std::vector<RawRow>& rows,
                         out->pine_frozen_market_instruction_target_id,
                         &out->pine_frozen_market_instruction_target_id_truncated,
                         &out->pine_frozen_market_instruction_target_id_hash64);
-    const bool explicit_units = std::isfinite(snapshot.requested_qty);
-    const bool percentage = !explicit_units && std::isfinite(snapshot.qty_percent);
+    const bool has_percent_request = std::isfinite(snapshot.requested_qty_percent);
+    const bool explicit_units = !has_percent_request && std::isfinite(snapshot.requested_qty)
+        && (snapshot.family != PineOrderFamily::Entry || snapshot.qty_type < 0
+            || snapshot.qty_type == static_cast<int>(QtyType::FIXED));
+    const double percent = has_percent_request ? snapshot.requested_qty_percent : snapshot.qty_percent;
+    const bool percentage = !explicit_units
+        && (has_percent_request ? percent != 100.0 : std::isfinite(percent));
     out->quantity_intent_kind = explicit_units ? 2U : (percentage ? 3U : 1U);
     out->quantity_intent_units = explicit_units ? snapshot.requested_qty : 0.0;
-    out->quantity_intent_numerator = percentage ? snapshot.qty_percent : 0.0;
+    out->quantity_intent_numerator = percentage ? percent : 0.0;
     out->quantity_intent_denominator = percentage ? 100.0 : 0.0;
     const double exposure = snapshot.from_entry.empty() ? 0.0
         : facts.exposure(snapshot.from_entry);
     out->quantity_reservation_present = snapshot.deferred_cohort && exposure > 0.0 ? 1U : 0U;
-    out->quantity_reservation_units = out->quantity_reservation_present ? exposure : 0.0;
+    // #1460: the order's own reserved units, against the exposure basis.
+    const double own_reserved = std::isfinite(snapshot.projection_remaining_qty)
+        ? snapshot.projection_remaining_qty : exposure;
+    out->quantity_reservation_units = out->quantity_reservation_present ? own_reserved : 0.0;
     out->quantity_reservation_basis_units = out->quantity_reservation_present ? exposure : 0.0;
     out->leg_activation_present = snapshot.leg_activation.bounds() ? 1U : 0U;
     out->leg_activation_owner_cycle = snapshot.leg_activation.bounds()

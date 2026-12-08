@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_issue_1475_chart_fed_last_slot_bucket)
+pineforge_add_unit_test(test_issue_1475_chart_fed_last_slot_bucket)

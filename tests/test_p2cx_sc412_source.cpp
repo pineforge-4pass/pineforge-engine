@@ -24,7 +24,11 @@ struct SourceGolden {
     std::uint64_t trades, equity, digests, observations, final_digest, final_leaves;
     std::uint64_t trade_count, equity_count, digest_count, observation_count;
 };
-inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{0xfaef911c850b9799ULL, 0x23ee94bd5e8fd03aULL, 0x1ac3e8e0e8eb3cd3ULL, 0xdeb6770c10307e67ULL, 0x87df40db9a318751ULL, 0xcb33ebf48b35ad82ULL, 36, 128, 128, 128};
+// expectation corrected (1 of 1 rows): digests 0x1ac3e8e0e8eb3cd3 -> 0x46ba61212093b28e,
+// final_digest 0x87df40db9a318751 -> 0x6d1319e8d4f64595, because the state fold
+// now includes the requested exit percentage in placement and exit records.
+// Trades, equity, observations, final leaves and all four counts did not move.
+inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{0xfaef911c850b9799ULL, 0x23ee94bd5e8fd03aULL, 0x46ba61212093b28eULL, 0xdeb6770c10307e67ULL, 0x6d1319e8d4f64595ULL, 0xcb33ebf48b35ad82ULL, 36, 128, 128, 128};
 
 using Adapter = pineforge::source::PineExecutionAdapter;
 template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
