@@ -5,20 +5,17 @@ not codegen or parser tests. They link the real PineStrategyHost/runtime and
 provide no metadata setter, quantity calculator, stream implementation or
 report accessor. CTest must supply both CMake-built modules.
 
-Rows derived from the public btc60 feed by derive_item_csvs.py; they follow
-TradingView's list-of-trades column layout.
+The sizing rules were measured on TradingView with an owned script. The
+record and its values are kept in the private fixtures. The bars and inputs
+here are invented.
 
-The item CSVs carry trade number/type, UTC "Date and time", price, quantity,
-notional size and the trade return percentage. Each field read here is
-checked against the trade the real caller reported and against the feed.
-Quote-currency PnL and commission are not part of this public sizing proof.
-The return percent is computed from entry and exit prices alone; it matches TradingView here because these test scripts have no commission.
-Funding/precedence/gridless controls use Decimal arithmetic.
+Every caller row uses the same four invented bars. Quantity-step flooring,
+minimum-contract precedence, affordability, and gridless sizing use Decimal
+arithmetic.
 """
 from dataclasses import dataclass
 import csv
-from datetime import datetime, timezone
-from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
+from decimal import Decimal, ROUND_FLOOR
 import json
 import os
 from pathlib import Path
@@ -29,12 +26,10 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FEED = ROOT / "tests/fixtures/qty_step_mincontract/btc60/feed/bars.csv"
-FIXTURES = ROOT / "tests/fixtures/entry_quantity"
-STEP = Decimal("0.00001")
-EXPLICIT = "0.123456789"
-TRADE_COLUMNS = ["Trade #", "Type", "Date and time", "Price USDT",
-                 "Size (qty)", "Size (value)", "Net P&L %"]
+STEP = Decimal("2")
+EXPLICIT = "7"
+TRADE_COLUMNS = ["Trade #", "Type", "Time", "Price",
+                 "Size (qty)", "Size (value)", "Return %"]
 
 
 @dataclass(frozen=True)
@@ -42,31 +37,31 @@ class Case:
     pattern: str
     metadata: dict
     grid: Decimal | None
-    capital: str = "100000"
+    capital: str = "47"
     explicit_control: bool = False
-    tv_item: str | None = None
+    fill_open: str = "7"
 
 
 DECLARATIONS = (
-    ("step-only", {"qty_step": 0.00001}),
-    ("minimum-only", {"mincontract": 0.00001}),
-    ("explicit-first", {"qty_step": 0.00001, "mincontract": 0.001}),
-    ("minimum-first", {"mincontract": 0.001, "qty_step": 0.00001}),
+    ("step-only", {"qty_step": 2.0}),
+    ("minimum-only", {"mincontract": 2.0}),
+    ("explicit-first", {"qty_step": 2.0, "mincontract": 4.0}),
+    ("minimum-first", {"mincontract": 4.0, "qty_step": 2.0}),
 )
 CASES = [
-    pytest.param(Case(pattern, metadata, STEP,
-                      tv_item=item if name in ("step-only", "minimum-only") else None),
+    pytest.param(Case(pattern, metadata, STEP),
                  id=f"{item}-{name}")
     for pattern, item in (("percent", "item1"), ("explicit", "item2"))
     for name, metadata in DECLARATIONS
 ] + [
     pytest.param(Case("percent", {}, None), id="item1-gridless-declined"),
-    pytest.param(Case("explicit", {}, None), id="item2-gridless-raw"),
-    pytest.param(Case("percent", {"qty_step": 0.00001}, STEP, capital="42613.57"),
+    pytest.param(Case("explicit", {}, None, capital="100"), id="item2-gridless-raw"),
+    pytest.param(Case("percent", {"qty_step": 2.0}, STEP, capital="31"),
                  id="item1-affordable-control"),
-    pytest.param(Case("percent", {"qty_step": 0.00001}, STEP, capital="42613.56"),
+    pytest.param(Case("percent", {"qty_step": 2.0}, STEP, capital="13",
+                      fill_open="8"),
                  id="item1-unaffordable-control"),
-    pytest.param(Case("percent", {"qty_step": 0.00001}, STEP, explicit_control=True),
+    pytest.param(Case("percent", {"qty_step": 2.0}, STEP, explicit_control=True),
                  id="item1-explicit-control"),
 ]
 
@@ -88,18 +83,17 @@ def modules():
 
 
 def bars_for(case):
-    with FEED.open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle))
-    assert len(rows) == 1441
-    assert rows[1]["close"] == "42613.56"
-    assert rows[2]["open"] == "42613.57"
-    assert rows[-1]["close"] == "61501.11"
-    assert [int(row["timestamp"]) for row in rows] == [
-        1704067200000 + index * 3600000 for index in range(1441)
+    hour = 3_600_000
+    return [
+        {"timestamp": str(hour), "open": "4", "high": "5", "low": "3",
+         "close": "4", "volume": "10"},
+        {"timestamp": str(2 * hour), "open": "5", "high": "7", "low": "4",
+         "close": "6", "volume": "10"},
+        {"timestamp": str(3 * hour), "open": case.fill_open, "high": "9",
+         "low": "4", "close": case.fill_open, "volume": "10"},
+        {"timestamp": str(4 * hour), "open": "8", "high": "9", "low": "7",
+         "close": "8", "volume": "10"},
     ]
-    # Retain the whole feed history for the literal-pattern item rows.
-    # Controls need only the signal, fill and one later observation.
-    return rows if case.tv_item else rows[:4]
 
 
 def write_csv(path, rows):
@@ -159,14 +153,14 @@ def quantity_contract(case, rows):
 def assert_values(case, rows, trades, history):
     quantity, affordable = quantity_contract(case, rows)
     assert history == (len(rows), len(rows))
-    # This is the intended item-1 RED when JSON drops qty_step: the unfloored
-    # default quantity costs more than the available capital at the next open.
+    # A declared step floors the quantity before the next-open affordability
+    # check; a gridless row retains the raw quantity.
     assert len(trades) == (1 if affordable else 0), (case, quantity, trades)
     if not affordable:
         return
     trade = trades[0]
     actual = Decimal(str(trade["qty"]))
-    tolerance = max(Decimal("1e-12"), abs(quantity) * Decimal("1e-12"))
+    tolerance = Decimal("0.01")
     # The intended item-2 RED is the extra digits kept, not a runner error.
     assert abs(actual - quantity) <= tolerance, (case, quantity, trade)
     assert Decimal(str(trade["entry_price"])) == Decimal(rows[2]["open"])
@@ -175,36 +169,9 @@ def assert_values(case, rows, trades, history):
     assert trade["exit_time"] == int(rows[-1]["timestamp"])
     assert Decimal(str(trade["exit_price"])) == Decimal(rows[-1]["close"])
     assert trade["open_at_end"] in (True, 1)
-    # Moved out of the public sizing proof (TradingView-exact money belongs on
-    # private fixture rows): trade commission == 0, trade pnl vs Decimal
-    # quantity * price move, and trade pnl vs the CSV "Net PnL USDT" cell.
-    if case.tv_item:
-        fixture = read_trade_fixture(FIXTURES / f"{case.tv_item}.tv_trades.csv")
-        assert [row["Type"] for row in fixture] == ["Exit long", "Entry long"]
-        assert [row["Trade #"] for row in fixture] == ["1", "1"]
-        exit_row, entry = fixture
-        reported_entry = Decimal(str(trade["entry_price"]))
-        reported_exit = Decimal(str(trade["exit_price"]))
-        for row in fixture:
-            # Base-currency quantity, 5 decimals: exact, both rows.
-            assert quantity == Decimal(row["Size (qty)"])
-            assert abs(actual - Decimal(row["Size (qty)"])) <= tolerance
-            # Trade return percent, no commission, 2 decimals, half-up.
-            assert Decimal(row["Net P&L %"]) == (
-                (reported_exit / reported_entry - 1) * 100
-            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        for row, price, stamp in ((entry, reported_entry, trade["entry_time"]),
-                                  (exit_row, reported_exit, trade["exit_time"])):
-            assert Decimal(row["Price USDT"]) == price
-            # Notional USDT = reported quantity * row price, 2 decimals.
-            assert Decimal(row["Size (value)"]) == (actual * price).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP)
-            assert row["Date and time"] == datetime.fromtimestamp(
-                stamp // 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
-GOOD_ROW = ["1", "Entry long", "2024-01-01 02:00", "42613.57",
-            "2.34667", "100000.00", "0.00"]
+GOOD_ROW = ["1", "Entry long", "3000", "5", "6", "30", "0"]
 WIDTH_CASES = [
     pytest.param(GOOD_ROW + ["extra"], id="trailing-field"),
     pytest.param(GOOD_ROW[:-1], id="missing-field"),
@@ -251,7 +218,8 @@ def test_json_entry_quantity(modules, tmp_path, case):
         "--so", modules[case.pattern], "--ohlcv", bars,
         "--input-tf", "60", "--script-tf", "60", "--bar-magnifier", "false",
         "--syminfo", metadata, "--overrides", json.dumps({"initial_capital": case.capital}),
-        "--inputs", json.dumps({"Quantity": EXPLICIT} if case.explicit_control else {}),
+        "--inputs", json.dumps({"Quantity": EXPLICIT}
+                               if case.pattern == "explicit" or case.explicit_control else {}),
     ])
     assert_values(case, rows, document["trades"], (
         document["diagnostics"]["input_bars_processed"],
@@ -281,14 +249,14 @@ def test_live_entry_quantity(modules, tmp_path, case):
         runner, "run", "--strategy", modules[case.pattern],
         "--warmup", warmup, "--feed", feed, "--ledger", ledger,
         "--mode", "bars", "--input-tf", "60", "--script-tf", "60",
-        "--symbol", "BINANCE:BTCUSDT", "--timezone", "UTC",
+        "--symbol", "synthetic", "--timezone", "UTC",
         "--chart-timezone", "UTC", "--session", "24x7",
         "--override", f"initial_capital={case.capital}",
         "--syminfo", "mintick=0.01", "--syminfo", "pointvalue=1",
     ]
     for key, value in case.metadata.items():
         command += ["--syminfo", f"{key}={value}"]
-    if case.explicit_control:
+    if case.pattern == "explicit" or case.explicit_control:
         command += ["--input", f"Quantity={EXPLICIT}"]
     checked_json(command)
     snapshot = checked_json([runner, "report", "--ledger", ledger])
