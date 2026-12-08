@@ -66,13 +66,15 @@ private:
 bool run(Row row, bool long_side, bool through_stop) {
     std::array<Bar, 6> bars{};
     for (int i = 0; i < static_cast<int>(bars.size()); ++i) {
-        const double open = long_side && through_stop ? 90.0 : 100.0;
-        const double mirrored = !long_side && through_stop ? 110.0 : open;
+        // Only a through-stop row moves bar 3 past the guard exit's level (95 long,
+        // 105 short): long 90/96/89/90, short 110/111/109/110. The control keeps the
+        // flat bar 100/101/99/100 (a valid bar), so that level is never reached.
+        const bool moved = i == 3 && through_stop;
         bars[static_cast<std::size_t>(i)] = {
-            i == 3 ? (long_side ? open : mirrored) : 100.0,
-            i == 3 ? (long_side ? 96.0 : 111.0) : 101.0,
-            i == 3 ? (long_side ? 89.0 : 109.0) : 99.0,
-            i == 3 ? (long_side ? 90.0 : 110.0) : 100.0,
+            moved ? (long_side ? 90.0 : 110.0) : 100.0,
+            moved ? (long_side ? 96.0 : 111.0) : 101.0,
+            moved ? (long_side ? 89.0 : 109.0) : 99.0,
+            moved ? (long_side ? 90.0 : 110.0) : 100.0,
             1000.0, start + i * step};
     }
     Script script(row, long_side);
