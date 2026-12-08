@@ -31,7 +31,7 @@ LEDGER = ROOT / "tests/twin_parity_ledger.md"
 # what the guard proves.
 BASE_MANIFEST_SHA256 = "17b16210aeb1d0f64f64c14845bbcf42c956a9cdcf7e0f564e7d4de0393ad3dd"
 INVENTORY_SHA256 = "31e4f7282f0ea1001a01d748259c6fb16a5559b9b20a5821fe397565970d24b9"
-LEDGER_SHA256 = "321a557353dfd94cf0896704e233606cd1b8458b94f41c998214ccb9f55e2a36"
+LEDGER_SHA256 = "5f8d0549adbcc276cfa96efe322f382ab58486d9e195ddaf3cbe8a2af972a3fb"
 
 APPENDIX_HEADING = "## Appendix 5 — CHECK-parity unobservable literal ledger"
 TABLE_HEADING = "| base file:line | CHECK text | reason unobservable | covering twin row |"
@@ -46,6 +46,8 @@ TABLE_ROW = re.compile(r"^\|(?P<body>.*)\|\s*$")
 COVERING_ROW = re.compile(
     r"(?P<path>tests/test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):"
     r"(?P<line>\d+)(?:\s|$)")
+NOT_PUBLIC_STATEMENT = re.compile(
+    r"(?P<path>tests/test_[A-Za-z0-9_]+\.cpp) is not in the public tree")
 
 A24_NAMES = frozenset({
     "test_chart_tf_security_split_feed", "test_get_input_source",
@@ -512,6 +514,38 @@ def validate_covering_row(root: Path, row: LedgerLiteral | RangeLedgerLiteral) -
                               + match.group(0).strip())
 
 
+def check_public_references(*, root: Path = ROOT, ledger: Path = LEDGER) -> int:
+    """Every Appendix 5 row says which of the files it names a checkout lacks.
+
+    A row names its base source and its covering twin rows. A named file that
+    is absent from ``root`` must be stated in the row's reason cell as
+    "<path> is not in the public tree"; without the private-fixtures overlay
+    each such statement must also be true. Only file presence is read, so a
+    public checkout and an overlaid run reach the same verdict. Returns the
+    number of rows that carry a statement.
+    """
+    appendix, range_appendix = read_appendix(ledger)
+    overlay = private_fixtures_overlay()
+    stated_rows = 0
+    for row in [*appendix.values(), *range_appendix.values()]:
+        named = [row.location.rsplit(":", 1)[0]]
+        named += [match["path"] for match in COVERING_ROW.finditer(row.covering)]
+        stated = {match["path"] for match in NOT_PUBLIC_STATEMENT.finditer(row.reason)}
+        for path in named:
+            if path not in stated and not (root / path).is_file():
+                raise ParityError(f"Appendix 5 row {row.location} names {path}, which is "
+                                  "absent, without stating it is not in the public tree")
+        for path in sorted(stated):
+            if path not in named:
+                raise ParityError(f"Appendix 5 row {row.location} states {path} is not in "
+                                  "the public tree but does not name it")
+            if not overlay and (root / path).is_file():
+                raise ParityError(f"Appendix 5 row {row.location} states {path} is not in "
+                                  "the public tree, but the file is present")
+        stated_rows += bool(stated)
+    return stated_rows
+
+
 def _is_obvious_tautology(assertion: AssertionLiteral) -> bool:
     text = assertion.text
     open_at, close_at = text.find("("), text.rfind(")")
@@ -739,9 +773,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         result = check_inventory(names=args.name or None, families=args.family or None)
+        stated = check_public_references()
     except (OSError, json.JSONDecodeError, ParityError) as error:
         print("check_twin_parity: " + str(error), file=sys.stderr)
         return 1
+    print(f"check_twin_parity: {stated} Appendix 5 rows state a named file "
+          "is not in the public tree")
     print("check_twin_parity: {checked} tests checked, {skipped} families "
           "skipped because their private fixtures are not present (named "
           "above), {base} base assertions, "
