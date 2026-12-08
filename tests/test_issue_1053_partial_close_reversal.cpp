@@ -2,9 +2,9 @@
 // followed by an opposite strategy.entry closes the named lot by its own close,
 // reverses only the remaining lot through the new entry, and opens the new
 // entry's own quantity, for both process_orders_on_close true and false.
-// TradingView's trade list closes g1-base / x1-base / q1-A by
-// "Close entry(s) order <id>", closes g1-extra / x1-extra / q1-B by the
-// opposite entry id, and opens the opposite entry at its own quantity.
+// TradingView's trade list (2026-12-02) shows the named lot closing by its
+// own close order and the remaining lot closing by the opposite entry.
+// The opposite entry opens at its own quantity.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -409,7 +409,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
                 {turn, "__close__", !c.lot_is_long, lot_qty},
             };
         }
-        // TradingView fills the long turn first here, so the reopen closes the turn.
+        // TradingView (2026-12-02) fills the long turn first, so the reopen closes it.
         return {
             {first, "__close__" + first, false, lot_qty},
             {turn, tag + "-reopen", true, lot_qty},
@@ -655,7 +655,7 @@ int main() {
          Schedule::NextOpenSameBarPairCoof, Shape::SingleLotExplicitQtyWithAdd, true, -1.0},
         {"nr-mag-coof", "magnifier-coof-not-read-keeps-main",
          Schedule::NextOpenSameBarPairCoof, Shape::MagnifierCoofCloseAndReverse, true, 0.0},
-        // TradingView reading (#1155): the explicit-qty turn closes the order lot and
+        // TradingView reading (#1155, 2026-12-08): the explicit-qty turn closes the order lot and
         // opens its own unit, as the default quantity does
         {"nr-order-lot", "second-lot-by-order-follows-tradingview",
          Schedule::PoocStaggered, Shape::SecondLotByOrder, true, -1.0},
@@ -681,12 +681,12 @@ int main() {
          Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, true, 0.0},
         {"nr-pooc-coof-recalc-m", "pooc-and-coof-recalc-short-to-long-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, false, 0.0},
-        // TradingView reading: with the bracket cancelled after the close, the turn is sized against the book before the close
+        // TradingView reading (2026-12-02): cancelling the bracket after the close sizes the turn against the book before the close.
         {"nr-cancel-flag", "next-open-cancel-flag-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, true, -2.0},
         {"nr-cancel-flag-m", "next-open-cancel-flag-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, false, 2.0},
-        // TradingView reading (#1167): with the bracket kept, the turn closes the extra lot and opens one opposite lot
+        // TradingView reading (#1167, 2026-12-02): with the bracket kept, the turn closes the extra lot and opens one opposite lot.
         {"nr-keep-bracket", "next-open-close-then-reverse-bracket-kept-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::NextOpenKeepBracket, true, -1.0},
         {"nr-keep-bracket-m", "next-open-close-then-reverse-bracket-kept-short-to-long-follows-tradingview",
@@ -704,7 +704,7 @@ int main() {
          Schedule::NextOpenStaggered, Shape::RestedLimitTurn, true, 0.0},
         {"nr-rested-limit-m", "rested-limit-turn-short-to-long-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::RestedLimitTurn, false, 0.0},
-        // Default-qty twin of nr-order-lot: matches prior engine and TradingView (+1/-1).
+        // Default-qty twin of nr-order-lot: matches prior engine and TradingView (2026-12-02; +1/-1).
         {"a1-order-default", "second-lot-by-order-default-qty-keeps-main",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQty, true, -1.0},
         {"a1-order-default-m", "second-lot-by-order-default-qty-short-to-long-keeps-main",

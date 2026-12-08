@@ -347,12 +347,12 @@ int main() {
         // throughout this gap; no old-side call is due even on the base.
         {"V4a half equity", false, 50, 100, 0, kNaN, kNaN, 102, 5, 5},
         {"V4b half margin", false, 100, 50, 0, kNaN, kNaN, 138, 10, 10},
-        // A stop of the short re-placed on the turn's bar before the turn, and
-        // reached by the opening print, takes the whole short at the turn's
-        // price; no call is due. Engine-pinned (not TV-measured): no
-        // TradingView list has this shape, an explicit funded turn beside a
-        // re-placed stop of the short that the opening print reaches. The
-        // row pins today's engine.
+        // The script places the short's bracket before it
+        // submits the turn on the same bar. The next opening
+        // print triggers the stop, which closes the whole short
+        // at that price; no margin call is due. This order of
+        // placement is an engine control without a TradingView
+        // reading.
         {"N earlier bracket", false, 100, 100, 0, kNaN, 3, 102, 10, 3, true},
     };
     for (const auto& row : gaps) check_gap(row);
