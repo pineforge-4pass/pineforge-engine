@@ -2545,7 +2545,10 @@ public:
         if (key == "description") { syminfo_.description = value; return true; }
         if (key == "volumetype") { syminfo_.volumetype = value; return true; }
         if (key == "session_legs") {
-            if (value != "leg" && value != "day") return false;
+            if (value != "leg" && value != "day") {
+                set_syminfo_metadata(key, 0.0);
+                return false;
+            }
             set_syminfo_metadata(key, value == "leg" ? 1.0 : 0.0);
             return true;
         }

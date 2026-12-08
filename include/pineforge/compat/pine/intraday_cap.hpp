@@ -33,6 +33,7 @@ struct CapConfiguration {
     bool defer_pooc_close = false;
     bool count_pooc_full_close = false;
     bool per_session_leg = false;
+    bool per_session_leg_declared = false;
 };
 struct CapClock {
     int64_t timestamp = 0;
@@ -136,6 +137,7 @@ public:
             declared_ |= kDeclaredCountPoocFullClose;
         } else if (key == "session_legs") {
             configuration_.per_session_leg = enabled;
+            configuration_.per_session_leg_declared = true;
         }
     }
     // A Pine script's own intraday filled-order cap statement (reaching here
@@ -313,7 +315,8 @@ private:
     // session leg when the run sets "session_legs" to "leg".
     OrderRiskDay filled_order_day(const CapClock& clock) const {
         return {session_day_key(clock.timestamp, clock.session, clock.timezone,
-                                configuration_.per_session_leg)};
+                                !configuration_.per_session_leg_declared
+                                    || configuration_.per_session_leg)};
     }
     static bool ordinary(const Calculation& c) {
         return c.process_on_close && !c.calc_on_fills && !c.magnifier

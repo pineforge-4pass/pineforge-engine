@@ -28164,7 +28164,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     // diagnostic script, tests/fixtures/cons_loss_days_session_leg_tv/): intraday_realized sums one leg, keyed
     // by cons_loss_leg_key. Otherwise the key keeps its default and the leg is the trading day.
     std::int64_t cons_loss_leg = std::numeric_limits<std::int64_t>::min();
-    if (risk_.cons_loss_legs) {
+    if (!risk_.cons_loss_legs_declared || risk_.cons_loss_legs) {
         const auto leg_clock = cap_clock(context);
         cons_loss_leg = compat::pine::IntradayCap::session_day_key(
             leg_clock.timestamp, leg_clock.session, leg_clock.timezone, true);
@@ -33744,6 +33744,8 @@ PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const no
     snapshot.max_intraday_loss = risk_.max_intraday_loss;
     snapshot.max_intraday_loss_percent = risk_.max_intraday_loss_percent;
     snapshot.max_position_size = risk_.max_position_size;
+    snapshot.cons_loss_legs = risk_.cons_loss_legs;
+    snapshot.cons_loss_legs_declared = risk_.cons_loss_legs_declared;
     snapshot.cap_attachment = cap.attachment();
     snapshot.cap_configuration = cap.configuration();
     snapshot.cap_declared = cap.declared();
@@ -33758,6 +33760,8 @@ void PineExecutionAdapter::restore_replay_risk_config(
     risk_.max_intraday_loss = snapshot.max_intraday_loss;
     risk_.max_intraday_loss_percent = snapshot.max_intraday_loss_percent;
     risk_.max_position_size = snapshot.max_position_size;
+    risk_.cons_loss_legs = snapshot.cons_loss_legs;
+    risk_.cons_loss_legs_declared = snapshot.cons_loss_legs_declared;
     cap.restore_replay_configuration(snapshot.cap_attachment, snapshot.cap_configuration,
                                      snapshot.cap_declared);
 }
