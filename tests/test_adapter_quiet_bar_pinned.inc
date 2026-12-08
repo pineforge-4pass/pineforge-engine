@@ -3325,6 +3325,15 @@
 //   Random43/1/0: boundary 0x09fbad425d273a41ull -> 0xb57e1193eb39de09ull; trades 0x8a290002ba9335b6ull -> 0x43ec07e78bf13bc5ull; final 0x4c7f7828d055f8f5ull -> 0x6735b5978b173896ull
 //     A member change between the last re-record and this tree: the trades of Random17 move (a third trade); the
 //     Random43 values are hash folds, with counts unchanged. No TradingView side: engine digests on this tree.
+// expectation corrected (#1302, 4 of 276 rows, in 1 Random scenario): a default percent-of-equity short limit
+// entry that rests and then fills above its limit, where the bar opens past it, is now sized on its rounded limit
+// with the equity of its call, as a resting buy limit is (#1346); a marketable or touched short limit keeps the
+// existing sizing. The one scenario that draws such a fill moves, and its first change is that fill's size
+// (Random06). Every other row keeps its values. No TradingView side: engine digest and count on this tree (#1302):
+//   Random06/0/1: boundary 0xce7e2d22983910eeull -> 0x4da834a86e2bec04ull; rows 0xf2cc28c30d5f42d3ull -> 0x5f0b3b85769fdc94ull; trades 0x21c4e43b921f408cull -> 0x0cbdce8837125d8dull; final 0x6a533fdd1ca60a73ull -> 0x0b5addec3a6136a2ull
+//   Random06/0/0: boundary 0xce7e2d22983910eeull -> 0x4da834a86e2bec04ull; trades 0x21c4e43b921f408cull -> 0x0cbdce8837125d8dull; final 0x6a533fdd1ca60a73ull -> 0x0b5addec3a6136a2ull
+//   Random06/1/1: boundary 0x29f53eac7ed4fe56ull -> 0x96e2a2a56df3cfb8ull; rows 0xc3c9993165d43638ull -> 0x77b0659cc02e7a6full; trades 0x946e78fe5c74ff1dull -> 0xeff9238ba5d814a5ull; final 0xf8cdd2c89e367935ull -> 0x934211cbfd92854bull
+//   Random06/1/0: boundary 0x29f53eac7ed4fe56ull -> 0x96e2a2a56df3cfb8ull; trades 0x946e78fe5c74ff1dull -> 0xeff9238ba5d814a5ull; final 0xf8cdd2c89e367935ull -> 0x934211cbfd92854bull
 constexpr Pinned kPinned[] = {
     {"Quiet", 0, 1, 0x6486974c8aa22a4dull, 0x75fef146c22067f9ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 40, 0},
     {"Quiet", 0, 0, 0x6486974c8aa22a4dull, 0x14650fb0739d0383ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 0, 0},
@@ -3430,10 +3439,10 @@ constexpr Pinned kPinned[] = {
     {"Random05", 0, 0, 0x55e5b000984e1a73ull, 0x14650fb0739d0383ull, 0xf91857e72781f5aeull, 0xa355583534a35c70ull, 58, 0, 3},
     {"Random05", 1, 1, 0x152c845c58351e60ull, 0x0fd12d24223905e1ull, 0xf91857e72781f5aeull, 0x1fec485e18f9c998ull, 58, 53, 3},
     {"Random05", 1, 0, 0x152c845c58351e60ull, 0x14650fb0739d0383ull, 0xf91857e72781f5aeull, 0x1fec485e18f9c998ull, 58, 0, 3},
-    {"Random06", 0, 1, 0xce7e2d22983910eeull, 0xf2cc28c30d5f42d3ull, 0x21c4e43b921f408cull, 0x6a533fdd1ca60a73ull, 46, 46, 19},
-    {"Random06", 0, 0, 0xce7e2d22983910eeull, 0x14650fb0739d0383ull, 0x21c4e43b921f408cull, 0x6a533fdd1ca60a73ull, 46, 0, 19},
-    {"Random06", 1, 1, 0x29f53eac7ed4fe56ull, 0xc3c9993165d43638ull, 0x946e78fe5c74ff1dull, 0xf8cdd2c89e367935ull, 46, 46, 19},
-    {"Random06", 1, 0, 0x29f53eac7ed4fe56ull, 0x14650fb0739d0383ull, 0x946e78fe5c74ff1dull, 0xf8cdd2c89e367935ull, 46, 0, 19},
+    {"Random06", 0, 1, 0x4da834a86e2bec04ull, 0x5f0b3b85769fdc94ull, 0x0cbdce8837125d8dull, 0x0b5addec3a6136a2ull, 46, 46, 19},
+    {"Random06", 0, 0, 0x4da834a86e2bec04ull, 0x14650fb0739d0383ull, 0x0cbdce8837125d8dull, 0x0b5addec3a6136a2ull, 46, 0, 19},
+    {"Random06", 1, 1, 0x96e2a2a56df3cfb8ull, 0x77b0659cc02e7a6full, 0xeff9238ba5d814a5ull, 0x934211cbfd92854bull, 46, 46, 19},
+    {"Random06", 1, 0, 0x96e2a2a56df3cfb8ull, 0x14650fb0739d0383ull, 0xeff9238ba5d814a5ull, 0x934211cbfd92854bull, 46, 0, 19},
     {"Random07", 0, 1, 0x7e7a8705276e1559ull, 0x714e907e9f7522feull, 0x67ce7c56c16f12a7ull, 0xc6994fadc21f565eull, 46, 46, 12},
     {"Random07", 0, 0, 0x7e7a8705276e1559ull, 0x14650fb0739d0383ull, 0x67ce7c56c16f12a7ull, 0xc6994fadc21f565eull, 46, 0, 12},
     {"Random07", 1, 1, 0x89daa7036b161188ull, 0xae1ea02a99ec071cull, 0x67ce7c56c16f12a7ull, 0x66b2cd4bee3d9995ull, 46, 46, 12},
