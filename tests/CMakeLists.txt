@@ -7979,6 +7979,14 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_fallback)
     add_test(NAME test_history_tick_override_fallback_pooc_coof COMMAND test_history_tick_adapter override_fallback_pooc_coof)
     add_test(NAME test_history_tick_calendar_fallback COMMAND test_history_tick_adapter calendar_fallback)
+    add_test(NAME test_history_tick_controls COMMAND test_history_tick_adapter controls)
+    add_test(NAME test_history_tick_session_market_fill_point
+        COMMAND test_history_tick_adapter session_market_fill_point)
+    add_test(NAME test_history_tick_same_bar_reentry COMMAND test_history_tick_adapter same_bar_reentry)
+    add_test(NAME test_history_tick_intrabar_reversal COMMAND test_history_tick_adapter intrabar_reversal)
+    add_test(NAME test_history_tick_limit_entries COMMAND test_history_tick_adapter limit_entries)
+    add_test(NAME test_history_tick_declared_switch_market_fill_point
+        COMMAND test_history_tick_adapter declared_switch_market_fill_point)
     add_test(NAME test_history_tick_intraday_market_fill_point
         COMMAND test_history_tick_adapter intraday_market_fill_point)
     # Issue #1451: same-timeframe input runs as served, one chart bar per input bar.
