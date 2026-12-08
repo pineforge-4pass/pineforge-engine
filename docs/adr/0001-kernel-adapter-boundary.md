@@ -341,7 +341,7 @@ kernel and own these quirks, each at its site:
 - **Pine language state and harness flags.** Series, the tick-level barstate flags and
   position-view freezing (`PineLanguageState` `pine_language_state.hpp:12`); the session flags,
   `PineStrategyHost` members since the kernel session-day integration (`session_ismarket_`
-  `pine_strategy_host.hpp:1674`), which `scheduler_update_session_state`
+  `pine_strategy_host.hpp:1676`), which `scheduler_update_session_state`
   (`pine_strategy_host.cpp:3873`) selects from the kernel's session-day facts before each source
   callback — `session_ismarket_` and the `_regular` pair are those facts as they are, and the plain
   `session.isfirstbar` / `islastbar` pair widens the regular day by the pre- and post-market bars an
