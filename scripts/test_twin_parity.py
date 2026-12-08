@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import contextlib
+import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -13,6 +15,7 @@ import unittest
 from unittest import mock
 
 import check_twin_parity as checker
+import update_twin_parity_fixtures as fixture_tool
 
 
 BASE = '''#define CHECK(x) do {} while (0)
@@ -47,6 +50,99 @@ class TwinParity(unittest.TestCase):
         return checker.check_inventory(
             root=root, inventory=inventory, ledger=ledger,
             base_reader=lambda _: base, names=["test_case"])
+
+    def test_fixture_refresh_keeps_every_observable_rewrite(self) -> None:
+        root, inventory, ledger = self.fixture(BASE, "")
+        names = [f"test_invented_rewrite_{index:02d}" for index in range(1, 24)]
+        entries = {}
+        expected = {}
+        git_output = {("rev-parse", checker.BASE + "^{tree}"): "0" * 40}
+        for index, name in enumerate(names, 1):
+            base_count = 1 + index % 3
+            base_calls = " ".join(f"CHECK(before == {row});" for row in range(base_count))
+            git_output["show", f"{checker.BASE}:tests/{name}.cpp"] = (
+                f"void test() {{ {base_calls} }}\n")
+            twin_name = f"{name}_l4d.cpp"
+            calls = [f"CHECK(value == {index})"]
+            if index % 2:
+                calls.append(f"REQUIRE(sequence == {index + 1})")
+            source = "void test() {\n    " + ";\n    ".join(calls) + ";\n}\n"
+            (root / "tests" / twin_name).write_text(source)
+            reason = f"  Invented reason {index}.\n  Keep these spaces. "
+            entries[name] = {
+                "twin": "stale.cpp",
+                "baseAssertions": 10,
+                "twinAssertions": 11,
+                "twinAssertionSha256": "0" * 64,
+                "reason": reason,
+            }
+            expected[name] = {
+                "twin": twin_name,
+                "baseAssertions": base_count,
+                "twinAssertions": len(calls),
+                "twinAssertionSha256": hashlib.sha256(
+                    ("\n".join(calls) + "\n").encode()).hexdigest(),
+                "reason": reason,
+            }
+        inventory.write_text(json.dumps({"removed": names, "observableRewrites": entries}))
+
+        def fake_git(*args: str) -> str:
+            return git_output[args]
+
+        # Give the base tool a fixed map made only of invented names. Both runs
+        # carry it, so a tool that rebuilds the entries from that map instead of
+        # from the inventory it reads keeps only those twenty, with its reason.
+        legacy_map = {name: "Old invented reason." for name in names[:20]}
+
+        def run_tool(inventory_path: Path, ledger_path: Path) -> None:
+            argv = ["fixture_tool", "--inventory", str(inventory_path),
+                    "--ledger", str(ledger_path)]
+            with mock.patch.object(fixture_tool, "ROOT", root), \
+                    mock.patch.object(fixture_tool, "git", side_effect=fake_git), \
+                    mock.patch.object(fixture_tool, "assertion_lines", return_value=[1, 2, 3]), \
+                    mock.patch.object(fixture_tool, "OBSERVABLE_REWRITES", legacy_map,
+                                      create=True), \
+                    mock.patch.object(sys, "argv", argv):
+                fixture_tool.main()
+
+        def identity_rows(path: Path) -> int:
+            return sum(
+                line.startswith("| tests/test_pending_order_identity.cpp:")
+                for line in path.read_text().splitlines()
+            )
+
+        written_inventory = root / "tests/twin_parity_inventory.json"
+        written_base = root / "tests/twin_parity_base.json"
+        written_ledger = root / "tests/twin_parity_ledger.md"
+
+        # The round trip goes through the tool's own entry point, main(); the
+        # expected entries are computed above from the invented twins.
+        run_tool(inventory, ledger)
+        rewrites = json.loads(written_inventory.read_text())["observableRewrites"]
+        print("Expected rewrite entries:", len(expected), "got:", len(rewrites))
+        for name in sorted(set(expected) | set(rewrites)):
+            print("Rewrite entry", name)
+            print("  expected:", json.dumps(expected.get(name), sort_keys=True))
+            print("  got:     ", json.dumps(rewrites.get(name), sort_keys=True))
+        print("Identity rows after first run:", identity_rows(written_ledger))
+        self.assertEqual(sorted(rewrites), sorted(expected))
+        self.assertEqual(rewrites, expected)
+
+        first_files = [
+            written_inventory.read_bytes(),
+            written_base.read_bytes(),
+            written_ledger.read_bytes(),
+        ]
+        run_tool(written_inventory, written_ledger)
+        second_files = [
+            written_inventory.read_bytes(),
+            written_base.read_bytes(),
+            written_ledger.read_bytes(),
+        ]
+        print("Identity rows after second run:", identity_rows(written_ledger))
+        self.assertEqual(second_files[0], first_files[0])
+        self.assertEqual(second_files[1], first_files[1])
+        self.assertEqual(second_files[2], first_files[2])
 
     def test_pinned_family_can_skip_only_without_the_overlay(self):
         root, inventory, ledger = self.fixture(BASE, "")
