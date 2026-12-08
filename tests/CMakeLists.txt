@@ -1830,6 +1830,7 @@ list(APPEND TEST_SOURCES test_qty_step_qna_rows)
 list(APPEND TEST_SOURCES test_requested_bar_grid_tapes)
 # Reference-series origin: public host definitions and private EMA tape.
 list(APPEND TEST_SOURCES test_series_origin_host)
+list(APPEND TEST_SOURCES test_series_origin_chart_history)
 list(APPEND TEST_SOURCES test_series_origin_tailh_tape)
 #   F1's magnified residual on the aggregated chart.
 list(APPEND TEST_SOURCES test_magnified_aggregated_tape)
