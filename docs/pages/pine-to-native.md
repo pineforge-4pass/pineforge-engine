@@ -790,7 +790,7 @@ once if it fits. Otherwise they add the active sources newest first with
 ordinary IEEE arithmetic: a retained infinity counts as a source, and
 opposite infinities give `na`. Arithmetic can resume after eviction.
 The earlier recording through bar 16 in `tv_clock_na_prefix`
-(tests/test_series_sma.cpp:242) shows how a missing source affects membership.
+(tests/test_series_sma.cpp:239) shows how a missing source affects membership.
 The recordings do not cover runtime overrides, whole-history parity across
 platforms or rollback in Pine evaluation contexts. Fractional
 transport, infinity, overflow and signed zero were not established by these
