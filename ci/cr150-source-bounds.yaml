@@ -415,9 +415,11 @@ ceilings:
   # The count follows the regenerated manifest: 1543 -> 1547 (7 sites added by
   # these changes, 3 removed with their code). They remain OPEN.
   # pending-flat-memory stays 180.
-  # expectation corrected: 1549 -> 1555, because two groups track working
-  # bracket legs before and after reissue, and four track calendar day legs.
-  # The six names and their uses are recorded below; none has a fixed input bound.
+  # ceiling raised: 1549 -> 1555; six groups reviewed with this change.
+  # src/source/pine_adapter.cpp: U2079 booked (legs after reissue) and
+  # U2080 placed_before (queue ranks before reissue).
+  # src/source/pine_strategy_host.cpp: U2081 empty SymbolCalendarLegs fallback,
+  # U2082 day_legs, U2083 legs, and U2084 symbol_calendar_legs.
   unreviewed: 1555
   pending-flat-memory: 180
   # cited_unchecked pins the number of note citations the gate lists
