@@ -36,7 +36,7 @@
 // boundary path inside the `security_eval_states_` loop at :1954-1969 (and
 // the deferred re-feed at :2043-2055) -- a separate subsystem this
 // standalone tool has no equivalent of. Verified directly against the
-// TimeframeAggregator RATIO-mode source (src/timeframe.cpp:937-1030): for
+// TimeframeAggregator RATIO-mode source (src/timeframe.cpp:944-1037): for
 // gap-free 1m->15m aggregation the normal count-reached completion
 // (`sub_bar_count == ratio`, or the real-end rule) fires on the LAST sub-bar
 // of the bucket being completed, which is still inside that same bucket as
