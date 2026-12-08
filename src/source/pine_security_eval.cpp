@@ -1511,10 +1511,13 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->first)) {
         close_ms = next_ms = (last + 1)->first;
     }
-    AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms,
-        security_input_tf_.empty() ? input_tf_ : security_input_tf_, state.tf,
+    const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
+    AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms, feed_tf, state.tf,
         state.aggregator.native_period_confirmation(
             state.tf, state.evaluator_input_tf, !pine.lookahead_on));
+    if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
+        ab = state.aggregator.complete_boundary_input(ab);
+    }
     // timeframe.cpp excludes target_seconds >= kSecPerDay from its sub-day
     // session-close rule. A minute-spelled day closes at the day's close,
     // deliberately not at an intermediate session window's close.
@@ -1542,6 +1545,19 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         }
     }
     state.feed_count++;
+    if (ab.earlier_completion) {
+        auto& earlier = *ab.earlier_completion;
+        substitute_native_security_bar(state, earlier.bar);
+        if (pine.heikinashi) apply_ha(earlier.bar, /*commit=*/true);
+        state.current_bar = earlier.bar;
+        // With lookahead the pending bucket already owns the open slot.
+        state.current_sub_bar_count = pine.lookahead_on
+            ? std::max(2, earlier.sub_bar_count) : earlier.sub_bar_count;
+        ++state.eval_complete_count;
+        pine.last_published_label = earlier.bar.timestamp;
+        dispatch_pine_request(state, earlier.bar, true, state.eval_complete_count - 1, true,
+                              chart_bar ? &earlier.bar : nullptr);
+    }
     state.current_sub_bar_count = ab.sub_bar_count;
     if (ab.is_complete) {
         // The aggregator decided WHEN the bucket completes; a native feed for
