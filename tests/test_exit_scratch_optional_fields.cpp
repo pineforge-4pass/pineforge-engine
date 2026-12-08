@@ -1,12 +1,12 @@
-// A placement record may carry any mix of its three optional fields: the
-// history suffix, the co-placed stop mark and the closing-loss re-entry mark.
+// A placement record may carry any mix of its optional fields.
 // Every mix must survive a scratch write and read, state its fields in one way
-// only, and leave a record without the two later fields on its earlier schema
-// word.
+// only, and leave a record without flagged fields on its earlier schema word.
 // Engine guard only: a codec round-trip of the scratch record, with no TradingView side.
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include "../src/source/exit_scratch_versions_production.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -52,8 +52,15 @@ struct Checks {
 };
 
 // The bit of each optional field in the record's flags word.
-constexpr unsigned history = 1, coplaced_stop = 2, closing_loss = 4;
-constexpr unsigned later_fields = coplaced_stop | closing_loss;
+constexpr unsigned history = 1, coplaced_stop = 2, closing_loss = 4, requested_percent = 8;
+constexpr unsigned later_fields = coplaced_stop | closing_loss | requested_percent;
+
+// The same test builds with the previous header: no member is a different
+// result from a decoded member containing NaN.
+template<class T> auto request_field(T& p, int) -> decltype(&p.requested_qty_percent) {
+    return &p.requested_qty_percent;
+}
+template<class T> auto request_field(T& p, long) -> decltype(&p.qty_percent) { return nullptr; }
 
 std::string fields_name(unsigned fields) {
     if (!fields) return "none";
@@ -66,6 +73,7 @@ std::string fields_name(unsigned fields) {
     add(history, "history");
     add(coplaced_stop, "coplaced-stop");
     add(closing_loss, "closing-loss");
+    add(requested_percent, "requested-percent");
     return name;
 }
 
@@ -82,6 +90,8 @@ source::PlacementSnapshot placement_with(unsigned fields) {
     }
     if (fields & coplaced_stop) p.coplaced_stop_over_pyramiding = true;
     if (fields & closing_loss) p.closing_loss_reentry = true;
+    if (auto* percent = request_field(p, 0); percent && (fields & requested_percent))
+        *percent = 150.0;
     return p;
 }
 
@@ -149,6 +159,10 @@ void round_trip(unsigned fields, Checks& check) {
                 written.coplaced_stop_over_pyramiding);
     check.equal(row + " closing-loss re-entry mark", restored.closing_loss_reentry,
                 written.closing_loss_reentry);
+    if (fields & requested_percent) {
+        const auto* percent = request_field(restored, 0);
+        check.equal(row + " requested percent", percent && *percent == 150.0, true);
+    }
 
     // Writing the restored record again gives the same bytes.
     const auto second = store_and_restore(row + " rewritten", restored, check);
@@ -156,24 +170,63 @@ void round_trip(unsigned fields, Checks& check) {
     check.equal(row + " rewritten record bytes", second.bytes == first.bytes, true);
 }
 
+// Give the real mirror a decoded row without placing a new order.
+struct Shadows { friend auto shadow_queue(Shadows); };
+template<auto Member> struct ShadowAccess {
+    friend auto shadow_queue(Shadows) { return Member; }
+};
+template struct ShadowAccess<&source::PineExecutionAdapter::source_shadow_pending_>;
+
+int decode_without_requested_percent_flag() {
+    Checks check;
+    for (double stored_percent : {75.0, 100.0}) {
+        source::PlacementSnapshot written;
+        written.family = source::PineOrderFamily::ExitLimit;
+        written.qty_percent = stored_percent;
+        const auto label = "previous format at " + std::to_string(stored_percent);
+        const auto stored = store_and_restore(label, written, check);
+        same(label + " schema word", word_at(stored.bytes, 0), 4U);
+        // With four empty strings, the old prefix holds the share in word 10
+        // and is_long in word 11. No requested-percent word lies between them.
+        same(label + " side follows stored percent", word_at(stored.bytes, 11), 1U);
+        if (!stored.restored) continue;
+        const auto* requested = request_field(*stored.restored, 0);
+        check.equal(label + " decoded requested percent is NaN", requested && std::isnan(*requested), true);
+        source::PineExecutionAdapter adapter;
+        (adapter.*shadow_queue(Shadows{})).push_back({*stored.restored, {}});
+        pf_pending_order_v1_t row{};
+        same(label + " copy restored exit", adapter.pending_intent_view().copy_v1(0, &row), 0);
+        check.equal(label + " stored percent", row.qty_percent, stored_percent);
+        check.equal(label + " percent kind", row.quantity_intent_kind, 3U);
+        check.equal(label + " numerator", row.quantity_intent_numerator, stored_percent);
+        check.equal(label + " denominator", row.quantity_intent_denominator, 100.0);
+    }
+    return check.failures ? 1 : 0;
+}
+
 int run() {
     Checks check;
-    // All eight mixes: none, each field alone, every pair, all three.
-    for (unsigned fields = 0; fields < 8; ++fields) round_trip(fields, check);
+    // expectation corrected: 8 -> 16 combinations, because requested percent adds one optional field.
+    constexpr unsigned mixes = (history | later_fields) + 1;
+    for (unsigned fields = 0; fields < mixes; ++fields) round_trip(fields, check);
     if (check.failures) {
         std::cerr << "FAIL optional placement fields: " << check.failures << " of " << check.compared
                   << " comparisons differ\n";
         return 1;
     }
     same("comparisons made", check.compared > 0, true);
-    std::cout << "PASS optional placement fields: 8 field mixes written, read back and rewritten to the "
+    std::cout << "PASS optional placement fields: " << mixes << " field mixes written, read back and rewritten to the "
                  "same bytes (" << check.compared << " comparisons)\n";
     return 0;
 }
 } // namespace
 
-int main() {
-    try { return run(); }
+int main(int argc, char** argv) {
+    try {
+        if (argc == 2 && std::string(argv[1]) == "previous-percent-format")
+            return decode_without_requested_percent_flag();
+        return argc == 1 ? run() : 1;
+    }
     catch (const NotCompared&) { return 1; }
     catch (const std::exception& e) {
         std::cerr << "NOT COMPARED optional placement fields fixture: expected=valid record actual="
