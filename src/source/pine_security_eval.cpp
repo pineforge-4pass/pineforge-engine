@@ -2556,8 +2556,8 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     // needs a full lookback, counting the bars delivered from UTC midnight.
     if (security_range_start_na_warmup_) return true;
     // A declared chart-only range window: the run carries the syminfo
-    // metadata key security_chart_only_range (a value above 0), and no request
-    // feed is attached. The run states it; no feed bar is read to decide it.
+    // metadata key security_chart_only_range (a value above 0), and neither an
+    // auxiliary feed nor a native daily feed is attached.
     // A run with a request feed keeps the rule below, whatever the key says.
     // A run that declares nothing about the request's seeding is such a
     // window too (#1192): its requested series is built from the chart feed
@@ -2565,9 +2565,9 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     // a key nobody injected (na) from a declared 0: neither
     // security_chart_only_range nor security_range_start_na_warmup was
     // written. A declared 0 for either keeps the first-value seed.
-    bool chart_only_range = true;
+    bool chart_only_range = !has_native_daily_feed();
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    chart_only_range = !aux_security_feed_enabled();
+    if (aux_security_feed_enabled()) chart_only_range = false;
 #endif
     if (chart_only_range && !security_chart_only_range_) {
         // The store is asked last, and only on a run without a request feed.
@@ -2646,3 +2646,11 @@ BacktestEngine::SecurityEvalAmbient source::PineStrategyHost::security_eval_ambi
 }
 
 }  // namespace pineforge
+
+bool pineforge::source::PineStrategyHost::has_native_daily_feed() const {
+    return std::any_of(native_security_feeds_.begin(), native_security_feeds_.end(),
+        [](const auto& feed) {
+            return !feed.bars.empty()
+                && internal::native_feed_period(feed.tf) == internal::daily_feed_period;
+        });
+}
