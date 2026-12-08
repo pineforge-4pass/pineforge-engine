@@ -1005,6 +1005,11 @@ bool PineScheduler::coof_recalculation_due(
     // without end.
     if (host.adapter_.immediate_calculation_close(event, context)) return false;
     if (host.adapter_.suppress_grouped_stop_recalc(event, context)) return false;
+    // The fourth fill of a same-bar chain that holds an exit fill: an order
+    // its recalculation would send is the chain's fifth fill, which
+    // TradingView books on the next bar at the earliest; the bar's own close
+    // calculation sends it there (#1393).
+    if (host.adapter_.exit_cascade_full(event, context)) return false;
     return true;
 }
 
