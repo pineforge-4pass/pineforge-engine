@@ -3346,14 +3346,14 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             return false;
         }
         if (otc_daily_pins && (state.tf == "D" || state.tf == "1D")) return false;
-        // The native subscription has no chart range cut. Keep the site on
-        // this host when its first input belongs to an absent requested bar.
-        // It asks on the aggregator's clock: a masked overnight D stays here.
+        const auto unit = calendar_period_for(state.tf);
+        const bool dated = !symbol_calendar_.empty() && calendar_period_for(input_tf_) < unit;
+        // The host applies the range cut, reads dated closes and counts trading dates for N days.
         if (security_input_precedes_range_start(state, security_first_chart_bar_ms_, true))
             return false;
-        // TradingView's N-day bars restart every year and count the symbol's
-        // trading dates (make_multi_day_period_source); the kernel's are a
-        // fixed grid of calendar days.
+        const auto tf = dated && (unit == CalendarPeriod::WEEK || unit == CalendarPeriod::MONTH)
+            ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
+        if (tf && tf->count() == 1) return false;
         if (multi_day_count(state.tf) != 0) return false;
         NativeTimeframeSubscription subscription;
         subscription.tf = state.tf;
