@@ -1,9 +1,12 @@
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 
 #include <pineforge/bar.hpp>
+#include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 namespace {
@@ -11,10 +14,20 @@ using namespace pineforge;
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t start = 1704067200000LL;
 constexpr std::int64_t step = 900000LL;
+constexpr std::int64_t minute = 60000LL;
 
+// Issue #1263, case 1, as measured on TradingView with an owned script: an entry is held, and
+// on bar 1 an opposite limit entry (the turn) is placed once, under FIFO, with orders processed
+// on close and recalculated on fills. On the bar T where the turn fills, it closes the held
+// entry at its fill price and opens its own lot there; close_all closes that lot on T + 1.
+// The turn keeps the size it had when it was called: when half of the held entry is closed on
+// bar 2, the turn closes the rest and its own lot takes the surplus. The bar magnifier changes
+// none of this. The partial rows hold two contracts, so every quantity stays whole: the
+// measured 0.5, 0.5 and 1.5 are 1, 1 and 3 here.
 class Script final : public source::PineStrategyHost {
 public:
-    explicit Script(int target_bar) : target_bar_(target_bar) {
+    Script(int target_bar, bool long_side, bool partial)
+        : target_bar_(target_bar), long_side_(long_side), partial_(partial) {
         source::PineStrategyConfig config;
         config.initial_capital = 100000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -32,54 +45,121 @@ public:
     }
 
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0)
-            strategy_entry("held", true, missing, missing, 1.0);
-        if (pine_bar_index() == 1)
-            strategy_entry("turn", false, 110.0, missing, 1.0);
-        if (pine_bar_index() == target_bar_ + 1)
+        // Each call is guarded on the position, as in the measured script, so a run after a
+        // fill on the same bar places nothing twice.
+        const double qty = partial_ ? 2.0 : 1.0;
+        const double held = std::fabs(live_position_size());
+        const int bar = pine_bar_index();
+        if (bar == 0 && held == 0.0)
+            strategy_entry("held", long_side_, missing, missing, qty);
+        if (bar == 1 && held != 0.0)
+            strategy_entry("turn", !long_side_, long_side_ ? 110.0 : 90.0, missing, qty);
+        if (bar == 2 && partial_ && held == qty)
+            strategy_close("held", "part", missing, 50.0);
+        if (bar == target_bar_ + 1 && held != 0.0)
             strategy_close_all();
     }
 
-    double position_after = missing;
-
 private:
     int target_bar_;
+    bool long_side_;
+    bool partial_;
 };
 
-bool run_case(int target_bar, bool magnifier) {
-    Script script(target_bar);
+struct Row {
+    const char* entry;
+    const char* exit; // nullptr: the exit id is not checked
+    double qty;
+    int entry_bar;
+    int exit_bar;
+    double entry_price; // NaN: not checked
+    double exit_price;  // NaN: not checked
+};
+
+bool same(double actual, double expected) {
+    return std::isnan(expected) || std::fabs(actual - expected) <= 1e-9;
+}
+
+bool run_case(int target_bar, bool long_side, bool partial, bool magnifier) {
+    Script script(target_bar, long_side, partial);
+    // Bar T alone reaches the turn's limit: 110 for a held long, 90 for a held short.
+    const auto price = [&](int chart_bar, int field) {
+        const bool reach = chart_bar == target_bar;
+        const double high = long_side && reach ? 110.0 : 105.0;
+        const double low = !long_side && reach ? 90.0 : 95.0;
+        return field == 1 ? high : field == 2 ? low : 100.0;
+    };
     if (!magnifier) {
-        std::array<Bar, 6> bars{};
+        std::array<Bar, 7> bars{};
         for (int i = 0; i < static_cast<int>(bars.size()); ++i) {
             bars[static_cast<std::size_t>(i)] = {
-                100.0, i == target_bar ? 110.0 : 105.0, 95.0, 100.0,
-                1000.0, start + i * step};
+                price(i, 0), price(i, 1), price(i, 2), price(i, 3), 1000.0, start + i * step};
         }
         script.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
     } else {
-        std::array<Bar, 12> lower{};
+        // Two one-minute bars per two-minute chart bar, both carrying the chart bar's prices.
+        std::array<Bar, 14> lower{};
         for (int i = 0; i < static_cast<int>(lower.size()); ++i) {
             const int chart_bar = i / 2;
             lower[static_cast<std::size_t>(i)] = {
-                100.0, chart_bar == target_bar ? 110.0 : 105.0, 95.0, 100.0,
-                500.0, start + i * step / 2};
+                price(chart_bar, 0), price(chart_bar, 1), price(chart_bar, 2),
+                price(chart_bar, 3), 500.0, start + i * minute};
         }
         script.run(lower.data(), static_cast<int>(lower.size()), "1", "2", true,
                    4, MagnifierDistribution::ENDPOINTS);
     }
-    const bool ok = script.last_error().empty();
-    std::printf("%s fifo-limit-bar-%d-%s: position=%g trades=%zu\n",
-                ok ? "PASS" : "FAIL", target_bar, magnifier ? "magnifier" : "plain",
-                script.position_after, script.closed_trade_count());
+
+    const double limit = long_side ? 110.0 : 90.0;
+    const int t = target_bar;
+    const std::array<Row, 2> whole{{
+        {"held", "turn", 1.0, 0, t, missing, limit},
+        {"turn", nullptr, 1.0, t, t + 1, limit, missing},
+    }};
+    const std::array<Row, 3> halves{{
+        {"held", nullptr, 1.0, 0, 2, missing, missing},
+        {"held", "turn", 1.0, 0, t, missing, limit},
+        {"turn", nullptr, 3.0, t, t + 1, limit, missing},
+    }};
+    const Row* want = partial ? halves.data() : whole.data();
+    const std::size_t count = partial ? halves.size() : whole.size();
+
+    std::printf("%s held, turn on bar %d, %s, %s: error='%s' position=%g closed=%zu (want %zu)\n",
+                long_side ? "long" : "short", t, partial ? "half closed on bar 2" : "whole",
+                magnifier ? "magnifier" : "plain", script.last_error().c_str(),
+                script.live_position_size(), script.closed_trade_count(), count);
+    for (std::size_t k = 0; k < script.closed_trade_count(); ++k) {
+        const Trade row = script.get_trade(static_cast<int>(k));
+        std::printf("  trade %zu: entry=%s exit=%s qty=%g entry_bar=%d exit_bar=%d"
+                    " entry_price=%g exit_price=%g\n",
+                    k, row.entry_id.c_str(), row.exit_id.c_str(), row.qty, row.entry_bar_index,
+                    row.exit_bar_index, row.entry_price, row.exit_price);
+    }
+
+    bool ok = script.last_error().empty() && script.live_position_size() == 0.0
+        && script.closed_trade_count() == count;
+    for (std::size_t k = 0; ok && k < count; ++k) {
+        const Trade row = script.get_trade(static_cast<int>(k));
+        const Row& w = want[k];
+        ok = row.entry_id == w.entry && (w.exit == nullptr || row.exit_id == w.exit)
+            && row.qty == w.qty && row.entry_bar_index == w.entry_bar
+            && row.exit_bar_index == w.exit_bar && same(row.entry_price, w.entry_price)
+            && same(row.exit_price, w.exit_price);
+    }
+    std::printf("%s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
 } // namespace
 
 int main() {
     bool ok = true;
-    for (const bool magnifier : {false, true}) {
-        ok &= run_case(3, magnifier);
-        ok &= run_case(4, magnifier);
+    for (const bool partial : {false, true}) {
+        for (const bool long_side : {true, false}) {
+            for (const int target_bar : {3, 4}) {
+                for (const bool magnifier : {false, true})
+                    ok &= run_case(target_bar, long_side, partial, magnifier);
+            }
+        }
     }
+    std::printf("test_issue_1263_late_fifo_guard: %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
