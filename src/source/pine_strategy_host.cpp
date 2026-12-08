@@ -3896,32 +3896,24 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     // the calendar goes on (te_session_calendar_xau15-jul4). The first bar of a
     // day stays the one the run holds (isfirstbar is the bar after a bar of
     // another day, on the calendar and off it).
-    // That is the rule for a session of one window. On a session of several
-    // windows the calendar never clears a last bar the session gives (#1452: a
-    // leg that ends before a break inside a calendar day stays a last bar); it
-    // only ends a day early, at the bar that reaches the calendar day's close.
+    // With several windows, a leg that ends on schedule before a break keeps
+    // its flag (#1452). Before the calendar close, a later print in the same
+    // calendar day can show that a leg's scheduled last slot was skipped (#1468).
     if (facts.in_session && calendar_period_for(script_tf_) == CalendarPeriod::NONE
         && script_tf_seconds_ > 0) {
-        if (const auto* day = symbol_calendar_day(facts.script_bar_open_ms)) {
-            const bool last = facts.script_bar_open_ms
-                + static_cast<std::int64_t>(script_tf_seconds_) * 1000 >= day->second;
-            if (session_flag_calendar_ && session_flag_calendar_->windows().size() > 1) {
-                if (last) {
-                    session_islastbar_regular_ = true;
-                    session_islastbar_ = true;
-                }
-            } else {
-                session_islastbar_regular_ = last;
-                session_islastbar_ = last;
-            }
-        } else if (session_islastbar_regular_ && session_flag_calendar_
-                   && session_flag_calendar_->windows().size() > 1) {
-            // A single window ends on its last print. With several windows,
-            // a later print can show that a leg's scheduled last slot was skipped.
-            if (const auto after = next_session_input(scheduler_, facts)) {
+        const auto* day = symbol_calendar_day(facts.script_bar_open_ms);
+        const auto step = static_cast<std::int64_t>(script_tf_seconds_) * 1000;
+        const bool last = day && facts.script_bar_open_ms + step >= day->second;
+        const bool several_windows = session_flag_calendar_
+            && session_flag_calendar_->windows().size() > 1;
+        if (last || (day && !several_windows)) {
+            session_islastbar_regular_ = last;
+            session_islastbar_ = last;
+        } else if (session_islastbar_regular_ && several_windows) {
+            if (const auto after = next_session_input(scheduler_, facts);
+                after && (!day || after->timestamp < day->second)) {
                 const auto slot = detail::run_consumer(*this).script_calendar_interval(
                     facts.script_bar_open_ms);
-                const auto step = static_cast<std::int64_t>(script_tf_seconds_) * 1000;
                 if (slot && skipped_scheduled_last_slot(
                         *slot, facts, step, *session_flag_calendar_, after->timestamp)) {
                     session_islastbar_regular_ = false;
