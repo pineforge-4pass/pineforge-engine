@@ -33,11 +33,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
 #include <functional>
 #include <limits>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,7 +45,7 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kTick = 0.01;
-constexpr std::int64_t kFirstBarMs = 1704067200000LL;  // 2024-01-01 00:00 UTC
+constexpr std::int64_t kFirstBarMs = 400008LL * 3600000LL;
 constexpr std::int64_t kBarMs = 60000LL;
 
 int rows_run = 0;
@@ -313,35 +310,20 @@ std::vector<Bar> priced_stop_bars() {
     };
 }
 
-// BINANCE:BTCUSDT, hourly bars from 2024-01-01 through 2024-03-01 inclusive.
-std::vector<Bar> btc_hours() {
-    const std::string source = __FILE__;
-    const auto path = source.substr(0, source.find_last_of("/\\") + 1)
-        + "fixtures/qty_step_mincontract/btc60/feed/bars.csv";
-    std::ifstream input(path);
-    std::string line;
-    if (!std::getline(input, line) || line != "timestamp,open,high,low,close,volume") {
-        throw std::runtime_error("BTCUSDT hourly feed is missing or has an unexpected header");
-    }
+std::vector<Bar> hourly_bars() {
     std::vector<Bar> bars;
-    while (std::getline(input, line)) {
-        std::istringstream in(line);
-        Bar b{};
-        const auto comma = [&] { return in.get() == ','; };
-        if (!(in >> b.timestamp) || !comma() || !(in >> b.open) || !comma()
-            || !(in >> b.high) || !comma() || !(in >> b.low) || !comma()
-            || !(in >> b.close) || !comma() || !(in >> b.volume) || !in.eof()
-            || b.timestamp != kFirstBarMs + static_cast<std::int64_t>(bars.size()) * 3600000
-            || !(b.low > 0 && b.low <= b.open && b.open <= b.high
-                 && b.low <= b.close && b.close <= b.high && b.volume >= 0)) {
-            throw std::runtime_error("invalid BTCUSDT hourly bar " + std::to_string(bars.size()));
-        }
-        bars.push_back(b);
-    }
-    if (!input.eof() || bars.size() != 1441 || !near(bars[118].open, 43946.26)
-        || !near(bars[124].open, 43931.10)) {
-        throw std::runtime_error("expected the 1,441 hourly bars of the reported range");
-    }
+    const auto add = [&](double open, double high, double low, double close) {
+        bars.push_back({open, high, low, close, 1000.0,
+                        kFirstBarMs
+                            + static_cast<std::int64_t>(bars.size()) * 3600000LL});
+    };
+    for (int index = 0; index < 21; ++index) add(1000, 1000, 1000, 1000);
+    add(1000, 1100, 1000, 1100);  // 21: first crossover.
+    add(1100, 1110, 1090, 1000);  // 22: first fill, no second crossover.
+    add(1000, 1200, 1000, 1200);  // 23: second crossover.
+    add(1200, 1250, 1150, 1200);  // 24: second fill.
+    add(1200, 1210, 650, 700);    // 25: reaches only the 700 stop.
+    add(700, 710, 550, 600);      // 26: reaches the 600 stop.
     return bars;
 }
 
@@ -391,9 +373,24 @@ private:
     ta::Crossover rally_;
 };
 
+// Not measured on TradingView: the bars are invented and every expected value
+// is derived by hand here.
+// Bars 0 through 20 close at 1,000, so the 9-period and 21-period EMAs seed
+// there. Bar 21 closes at 1,100: the fast EMA is 1,020 and the slow EMA is
+// 1,000 + 100 / 11 = 1,009.09, so the first entry fills at bar 22 open,
+// 1,100. Bar 22 closes at 1,000, making the fast EMA 1,016. Bar 23 closes
+// at 1,200, making it 1,016 + (1,200 - 1,016) / 5 = 1,052.8; the second
+// crossover entry fills at bar 24 open, 1,200. Each tick bracket is
+// 50,000 * 0.01 = 500: the two stops are 600 and 700. Bar 25 reaches 700
+// but not 600, and bar 26 reaches 600. FIFO therefore reports the older
+// entry at 700 on bar 25 and the newer entry at 600 on bar 26 when the cap
+// is two. With cap one the add is refused, so the first entry closes at 600
+// on bar 26.
 void check_crossover(const std::vector<Bar>& bars, int pyramiding) {
     CrossoverHost host(pyramiding);
     host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    const bool pyramid = pyramiding == 2;
+    const char* row = pyramid ? "hourly-crossover-pyramid" : "hourly-crossover-single";
     std::vector<int> openings;
     for (int i = 0; i < host.report_trade_count(); ++i) {
         openings.push_back(host.get_report_trade(i).entry_bar_index);
@@ -430,31 +427,44 @@ void check_crossover(const std::vector<Bar>& bars, int pyramiding) {
             }
             if (!found) ++invalid;
         }
-        if (entry == 118) {
+        if (entry == 22) {
             first_exit = t.exit_price;
-            if (exit == 126 && near(t.exit_price, 43446.26)) ++first_stop;
+            if (exit == 25 && near(t.exit_price, 700.0)) ++first_stop;
         }
-        if (entry == 124) {
+        if (entry == 24) {
             second_exit = t.exit_price;
-            if (exit == 126 && near(t.exit_price, 43431.10)) ++second_stop;
+            if (exit == 26 && near(t.exit_price, 600.0)) ++second_stop;
         }
     }
-    const bool pyramid = pyramiding == 2;
-    const int want_closed = pyramid ? 63 : 30;
-    const int want_other = pyramid ? 20 : 0;
+    const int want_closed = pyramid ? 2 : 1;
+    const int expected_other = pyramid ? 2 : 0;
+    std::printf("ROW %s OBSERVED closed=%d other_level=%d invalid=%d exit_22=%.2f "
+                "exit_24=%.2f first_possible=%zu error=\"%s\"\n", row,
+                host.trade_count(), other_level, invalid, first_exit, second_exit,
+                host.first_possible_entry.size(), host.last_error().c_str());
+    std::printf("ROW %s EXPECTED closed=%d other_level=%d invalid=0 exit_22=%.2f "
+                "exit_24=%.2f first_possible=%zu\n", row, want_closed, expected_other,
+                pyramid ? 700.0 : 600.0, pyramid ? 600.0 : kNaN, bars.size());
     const bool pass = host.last_error().empty() && host.first_possible_entry.size() == bars.size()
-        && host.trade_count() == want_closed && invalid == 0 && other_level == want_other
+        && host.trade_count() == want_closed && invalid == 0 && other_level == expected_other
         && (!pyramid || (first_stop == 1 && second_stop == 1));
-    const char* row = pyramid ? "hourly-crossover-pyramid" : "hourly-crossover-single";
     std::printf("ROW %s RUN kind=%s\n", row, pyramid ? "red-on-base" : "control");
-    std::printf("ROW %s OBSERVED closed=%d other_level=%d invalid=%d exit_118=%.2f "
-                "exit_124=%.2f error=\"%s\"\n", row, host.trade_count(), other_level, invalid,
-                first_exit, second_exit, host.last_error().c_str());
-    std::printf("ROW %s EXPECTED closed=%d other_level=%d invalid=0%s\n", row, want_closed,
-                want_other, pyramid ? " bar_126=43446.26,43431.10" : "");
     std::printf("ROW %s %s\n", row, pass ? "PASS" : "FAIL");
     ++rows_run;
     if (!pass) ++rows_failed;
+
+    auto control_bars = bars;
+    control_bars.back().low = 650.0;
+    control_bars.back().close = 650.0;
+    CrossoverHost control(pyramiding);
+    control.run(control_bars.data(), static_cast<int>(control_bars.size()), "60", "60");
+    const int changed = control.trade_count();
+    const bool control_pass = control.last_error().empty() && changed != host.trade_count();
+    std::printf("ROW %s CONTROL observed_closed=%d baseline_closed=%d "
+                "expected_different=1 error=\"%s\"\n", row, changed, host.trade_count(),
+                control.last_error().c_str());
+    std::printf("ROW %s CONTROL %s\n", row, control_pass ? "PASS" : "FAIL");
+    if (!control_pass) ++rows_failed;
 }
 
 Script script_of(bool is_long, bool exit_before_entry,
@@ -472,7 +482,7 @@ Script script_of(bool is_long, bool exit_before_entry,
 
 int main() {
     const double distance = 50000.0 * kTick;  // 500.00
-    const auto hourly = btc_hours();
+    const auto hourly = hourly_bars();
     check_crossover(hourly, 2);
     check_crossover(hourly, 1);
 

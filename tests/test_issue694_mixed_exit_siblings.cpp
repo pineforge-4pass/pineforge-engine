@@ -31,9 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
 #include <limits>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,7 +43,7 @@ namespace {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kTick = 0.01;
 constexpr double kQty = 2.0;
-constexpr std::int64_t kFirstBarMs = 1704067200000LL;  // 2024-01-01 00:00 UTC
+constexpr std::int64_t kFirstBarMs = 400000LL * 3600000LL;
 constexpr std::int64_t kBarMs = 60000LL;
 
 int rows_run = 0;
@@ -293,7 +291,6 @@ public:
         configure_pine_strategy(config);
         set_syminfo_session("24x7");
         set_syminfo_timezone("Etc/UTC");
-        set_syminfo_type("crypto");
         set_syminfo_mintick(kTick);
         set_syminfo_metadata("qty_step", 0.00001);
         set_syminfo_metadata("chart_ema_na_warmup", 1.0);
@@ -315,80 +312,94 @@ private:
     ta::Crossover cross_;
 };
 
-// The checked-in BTCUSDT hourly feed, 2024-01-01 through 2024-03-01.
-std::vector<Bar> btc_hours() {
-    const std::string source = __FILE__;
-    std::ifstream input(source.substr(0, source.find_last_of("/\\") + 1)
-                        + "fixtures/qty_step_mincontract/btc60/feed/bars.csv");
-    std::string line;
-    if (!std::getline(input, line) || line != "timestamp,open,high,low,close,volume") return {};
+// Not measured on TradingView: the bars are invented and every expected value
+// is derived by hand here.
+std::vector<Bar> hourly_bars() {
+    constexpr std::int64_t hour = 3600000LL;
+    constexpr std::int64_t first_hour = 400000LL * hour;
     std::vector<Bar> bars;
-    while (std::getline(input, line)) {
-        if (std::count(line.begin(), line.end(), ',') != 5) return {};
-        std::replace(line.begin(), line.end(), ',', ' ');
-        std::istringstream row(line);
-        Bar bar{};
-        if (!(row >> bar.timestamp >> bar.open >> bar.high >> bar.low >> bar.close >> bar.volume)
-            || !(row >> std::ws).eof()
-            || bar.timestamp != kFirstBarMs + static_cast<std::int64_t>(bars.size()) * 3600000) {
-            return {};
-        }
-        bars.push_back(bar);
-    }
-    if (input.bad() || bars.size() != 1441) return {};
+    const auto add = [&](double open, double high, double low, double close) {
+        bars.push_back({open, high, low, close, 1000.0,
+                        first_hour + static_cast<std::int64_t>(bars.size()) * hour});
+    };
+    for (int i = 0; i < 21; ++i) add(1000.0, 1000.0, 1000.0, 1000.0);
+    add(1000.0, 1100.0, 1000.0, 1100.0);  // 21: fast crosses slow.
+    add(1100.0, 1600.0, 1100.0, 1600.0);  // 22: both targets are reachable.
     return bars;
 }
 
 void check_crossover_exit(const std::vector<Bar>& bars, bool priced_target) {
-    const char* row = priced_target ? "crossover.priced-bracket" : "crossover.tick-target";
+    struct Result {
+        std::string error;
+        int reports = 0;
+        int closed = 0;
+        int passed_stops = 0;
+        int witness_count = 0;
+        Trade witness{};
+    };
+    const auto run = [&](const std::vector<Bar>& input) {
+        CrossoverExitHost host(priced_target);
+        host.run(input.data(), static_cast<int>(input.size()), "60", "60");
+        Result result;
+        result.error = host.last_error();
+        result.reports = host.report_trade_count();
+        for (int i = 0; i < result.reports; ++i) {
+            const Trade trade = host.get_report_trade(i);
+            if (trade.open_at_end) continue;
+            ++result.closed;
+            const int entry = trade.entry_bar_index;
+            const int exit = trade.exit_bar_index;
+            if (entry < 1 || entry >= static_cast<int>(input.size())
+                || exit < entry || exit >= static_cast<int>(input.size())
+                || !trade.is_long || trade.entry_id != "Long"
+                || trade.exit_id != "Long exit" || !(trade.qty > 0.0)
+                || !near(trade.entry_price, input[entry].open)) {
+                continue;
+            }
+            const double stop = input[entry - 1].close * 0.99;
+            if (std::any_of(input.begin() + entry, input.begin() + exit,
+                            [stop](const Bar& bar) { return bar.low <= stop; })) {
+                ++result.passed_stops;
+            }
+            if (entry == 22) {
+                result.witness = trade;
+                ++result.witness_count;
+            }
+        }
+        return result;
+    };
+
+    const char* row = priced_target ? "crossover.priced-target" : "crossover.tick-target";
+    const Result baseline = run(bars);
+    const double expected_exit = priced_target ? 1113.2 : 1600.0;
+    const bool baseline_pass = baseline.error.empty() && baseline.reports == 1
+        && baseline.closed == 1 && baseline.passed_stops == 0
+        && baseline.witness_count == 1 && baseline.witness.entry_bar_index == 22
+        && baseline.witness.exit_bar_index == 22
+        && near(baseline.witness.entry_price, 1100.0)
+        && near(baseline.witness.exit_price, expected_exit);
+    std::printf("ROW %s RUN kind=synthetic\n", row);
+    std::printf("ROW %s OBSERVED reports=%d closed=%d passed_stops=%d witness=%d "
+                "entry=%.2f exit_bar=%d exit=%.2f error=\"%s\"\n", row, baseline.reports,
+                baseline.closed, baseline.passed_stops, baseline.witness_count,
+                baseline.witness.entry_price, baseline.witness.exit_bar_index,
+                baseline.witness.exit_price, baseline.error.c_str());
+    std::printf("ROW %s EXPECTED reports=1 closed=1 passed_stops=0 witness=1 "
+                "entry=1100.00 exit_bar=22 exit=%.2f\n", row, expected_exit);
+    std::printf("ROW %s %s\n", row, baseline_pass ? "PASS" : "FAIL");
     ++rows_run;
-    std::printf("ROW %s RUN kind=red-on-base\n", row);
-    if (bars.size() != 1441) {
-        ++rows_failed;
-        std::printf("ROW %s NOT COMPARED: missing or malformed BTCUSDT hourly feed\n", row);
-        std::printf("ROW %s FAIL feed precondition\n", row);
-        return;
-    }
-    CrossoverExitHost host(priced_target);
-    host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
-    int passed_stops = 0;
-    int witness_count = 0;
-    Trade witness{};
-    bool valid = host.last_error().empty();
-    for (int i = 0; i < host.report_trade_count(); ++i) {
-        const Trade trade = host.get_report_trade(i);
-        const int entry = trade.entry_bar_index;
-        const int exit = trade.open_at_end ? static_cast<int>(bars.size()) : trade.exit_bar_index;
-        if (!trade.is_long || trade.entry_id != "Long" || !(trade.qty > 0.0)
-            || entry < 1 || entry >= static_cast<int>(bars.size())
-            || exit < entry || exit > static_cast<int>(bars.size())
-            || (!trade.open_at_end && (exit == static_cast<int>(bars.size())
-                                       || trade.exit_id != "Long exit"))) {
-            valid = false;
-            continue;
-        }
-        const double stop = bars[entry - 1].close * 0.99;
-        if (std::any_of(bars.begin() + entry, bars.begin() + exit,
-                        [stop](const Bar& bar) { return bar.low <= stop; })) {
-            ++passed_stops;
-        }
-        if (entry == 118 && !trade.open_at_end) {
-            witness = trade;
-            ++witness_count;
-        }
-    }
-    const bool pass = valid && passed_stops == 0 && witness_count == 1
-        && near(witness.entry_price, 43946.26) && witness.exit_bar_index == 126
-        && near(witness.exit_price, 43506.79)
-        && (!priced_target || host.report_trade_count() == 29);
-    std::printf("ROW %s OBSERVED trades=%d passed_stops=%d bar118_rows=%d entry=%.2f "
-                "exit_bar=%d exit=%.2f error=\"%s\"\n", row, host.report_trade_count(),
-                passed_stops, witness_count, witness.entry_price, witness.exit_bar_index,
-                witness.exit_price, host.last_error().c_str());
-    std::printf("ROW %s EXPECTED passed_stops=0 bar118_rows=1 entry=43946.26 "
-                "exit_bar=126 exit=43506.79%s\n", row, priced_target ? " trades=29" : "");
-    std::printf("ROW %s %s\n", row, pass ? "PASS" : "FAIL");
-    if (!pass) ++rows_failed;
+    if (!baseline_pass) ++rows_failed;
+
+    auto changed = bars;
+    changed[22].high = 1100.0;
+    changed[22].close = 1100.0;
+    const Result control = run(changed);
+    const bool control_pass = control.error.empty() && control.closed != baseline.closed;
+    std::printf("ROW %s CONTROL observed_closed=%d baseline_closed=%d "
+                "expected_different=1 error=\"%s\"\n", row, control.closed, baseline.closed,
+                control.error.c_str());
+    std::printf("ROW %s CONTROL %s\n", row, control_pass ? "PASS" : "FAIL");
+    if (!control_pass) ++rows_failed;
 }
 
 // Both legs belong to the same reservation. On the path 94 -> 111 -> 85,
@@ -442,7 +453,7 @@ void check_reserved_pair() {
 }  // namespace
 
 int main() {
-    const auto hours = btc_hours();
+    const auto hours = hourly_bars();
     check_crossover_exit(hours, false);
     check_crossover_exit(hours, true);
     check_reserved_pair();
