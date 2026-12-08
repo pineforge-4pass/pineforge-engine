@@ -1656,6 +1656,59 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         }
     }
 
+    // An input bar that opens its requested intraday bucket can also end it.
+    // The aggregator ends a bucket on an input when that input's own end
+    // reaches the bucket's end (the real-end rule), or when the calling chart
+    // bar's close does and the next input opens a later bucket (the caller's
+    // close hint, closed_by_caller in feed_ratio_mode). It tests neither when
+    // this input first closes the previous, lazily held bucket: it returns
+    // that bucket, and this one would wait for the next input. TradingView
+    // finalizes a bucket on the chart bar whose close reaches its end whatever
+    // its slots hold, so the same two tests finalize it here, as one more
+    // completed bar (#1423). A single-feed run passes no calling close (0), so
+    // only the first test can hold there. Requests of a day or longer (D, W,
+    // M, "1440") keep their own rules.
+    const int own_bucket_seconds = internal::tf_to_clock_seconds(state.tf);
+    if (!pine.lookahead_on && width > 0 && own_bucket_seconds > 0
+        && own_bucket_seconds < kSecPerDay && state.aggregator.has_pending_partial()) {
+        const int64_t own_open = state.aggregator.bucket_open_ms(input_bar.timestamp);
+        // A site the second, finer feed serves is fed bars narrower than
+        // `width` (the first feed's timeframe), so only the caller's close
+        // tells where its bucket ends.
+        bool finer_input = false;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        finer_input = pine.finer_feed_served;
+#endif
+        // Use the boundary writer's end: a close off the bucket grid falls
+        // inside the last bucket's grid cell, so comparing bucket opens alone
+        // cannot show that the instant reaches that end (#1466).
+        const int64_t bucket_end = internal::aggregate_bucket_end_ms(
+            input_bar.timestamp, own_bucket_seconds,
+            syminfo_.timezone, syminfo_.session);
+        const auto reaches_end = [&](int64_t ms) {
+            return state.aggregator.bucket_open_ms(ms) != own_open
+                || (input_bar.timestamp < bucket_end && ms >= bucket_end);
+        };
+        const bool input_ends = !finer_input && reaches_end(input_bar.timestamp + width);
+        const bool caller_ends = close_ms > input_bar.timestamp
+            && next_ms > input_bar.timestamp
+            && reaches_end(close_ms)
+            && state.aggregator.bucket_open_ms(next_ms) != own_open;
+        if (input_ends || caller_ends) {
+            AggregatedBar own = state.aggregator.complete_pending_partial();
+            if (own.is_complete) {
+                state.current_sub_bar_count = own.sub_bar_count;
+                substitute_native_security_bar(state, own.bar);
+                if (pine.heikinashi) apply_ha(own.bar, /*commit=*/true);
+                state.current_bar = own.bar;
+                state.eval_complete_count++;
+                pine.last_published_label = own.bar.timestamp;
+                dispatch_pine_request(state, own.bar, true,
+                                      state.eval_complete_count - 1, true);
+            }
+        }
+    }
+
     // The calling chart bar's last auxiliary bar left the finer bucket it
     // opened (or merged into) partial: its count, real end and session
     // close all lie beyond the chart bar's last sub-bar (the Thanksgiving
