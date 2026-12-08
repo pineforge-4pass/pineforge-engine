@@ -7,6 +7,9 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Schedule the slow multi-day test early in parallel CTest runs (#1315).
+- Test peer credentials with user and group IDs above the signed integer range (#1313).
+- Give each pytest CTest entry its own temporary directory under the build tree (#1312).
 - A default full-equity market reversal on a whole-unit lot grid now holds the position when the next open cannot fund the turn, even when the script follows the entry with `strategy.close` and `strategy.close_all`.
 - **Modules built against ABI 6 must be rebuilt.** `PF_ABI_VERSION` is 7 because the public source-adapter placement struct gains the exit's requested percentage, and the loader refuses libraries stamped 6 (#1461, #1462).
 - A multi-window session with an installed symbol calendar now clears a

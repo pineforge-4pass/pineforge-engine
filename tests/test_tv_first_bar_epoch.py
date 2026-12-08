@@ -70,9 +70,9 @@ class TvFirstBarEpochTests(unittest.TestCase):
                         first_bar, "metrics.json wsProvenance.returnedRange.from"))
 
     def test_the_window_opens_on_a_first_bar_before_1970(self) -> None:
-        # A daily chart whose history starts in 1968: the loaded feed's first
-        # bar is TradingView's first computed bar and its time is negative.
-        # The window is built the same way as for a bar after 1970.
+        # In this fixture the loaded feed starts at the reference's first computed bar.
+        # The window accepts that earlier time, and the run log names the reference bar
+        # as the reason the emit window starts there.
         first_bar = _utc_ms(1968, 5, 6, 14, 30)
         feed = [first_bar + n * DAY for n in range(10)]
         first_entry, last_entry = feed[4], feed[6]
