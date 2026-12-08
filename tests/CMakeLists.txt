@@ -3991,6 +3991,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
     # order's own request, reservation or instruction, one case per issue.
     list(APPEND TEST_SOURCES test_pending_mirror_request_fields)
+    list(APPEND TEST_SOURCES test_pending_mirror_requested_percent)
+    add_test(NAME test_exit_scratch_requested_percent_fallback
+        COMMAND test_exit_scratch_optional_fields previous-percent-format)
 endif()
 list(APPEND TEST_SOURCES test_native_dormant_book_resident)
 list(APPEND TEST_SOURCES test_native_dormant_book_transcript)
