@@ -421,6 +421,13 @@
       "twinAssertionSha256": "1df8698e56ee25f25af4e6c7f6700fb9c3d5b594a8cfb61f005f081b6f082418",
       "twinAssertions": 25
     },
+    "test_strategy_commands_extra": {
+      "baseAssertions": 26,
+      "reason": "#1484: the trade-start gate admits the start bar itself, as TradingView does; the base's trade-start buffer case pinned the old one-script-interval buffer (a market order placed on the bar before the start filled at the start bar's open, base lines 194-195), and the twin now expects that bar gated like any earlier bar (no trade, flat position); the other 24 assertions match the base literally",
+      "twin": "test_strategy_commands_extra_l4d.cpp",
+      "twinAssertionSha256": "a01505a9193e04b1189dce89aefa90d0c04fda1cd188ab8a66028e53f82cb412",
+      "twinAssertions": 26
+    },
     "test_trail_activation_tick_bar": {
       "baseAssertions": 33,
       "reason": "resolver-level rows of the deleted exit-path fill simulation are rebuilt as product fills read from the kernel event record; the offset-trail arm row follows the R5 E5 TradingView tapes (quantized arm) and the carried-best row the R5 E9 tapes (a placement close reaches the activation on its tick); the two raw-price rows follow lane E14, which seeds the kernel's running best at the level the leg names so its own crossing is the booked price",

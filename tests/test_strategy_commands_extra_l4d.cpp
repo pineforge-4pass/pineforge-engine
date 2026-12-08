@@ -147,17 +147,19 @@ static void test_cancel_all_clears_pending() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// (2) trade-start-time buffer gate (60-69).
+// (2) trade-start-time gate (60-69).
 //
 // set_trade_start_time(T) gates strategy.* commands until current bar
-// timestamp >= T - buffer, where buffer = one script-TF interval (60_000
-// ms on a 1-minute feed). A market RAW_ORDER placed on a bar BEFORE the
-// buffered start is dropped (no order enters the queue → no fill); one
-// placed at/after the buffered start enters and fills next bar's open.
+// timestamp >= T (#1484: the start bar itself is the first admitted bar,
+// as on TV; the old one-script-TF-interval buffer admitted the bar before
+// it). A market RAW_ORDER placed on a bar BEFORE the start is dropped (no
+// order enters the queue → no fill); one placed at/after the start enters
+// and fills next bar's open. (The native-aggregation chart-open exception
+// is not exercised here: this feed is not aggregated.)
 //
-// Bars timestamps: bar i → (i+1)*60000. With T = 240_000 (bar 3) and
-// buffer 60_000, the active boundary is 180_000 (bar 2). So a placement
-// on bar 1 (ts=120_000) is gated; on bar 2 (ts=180_000) it is active.
+// Bars timestamps: bar i → (i+1)*60000. With T = 240_000 (bar 3) the
+// active boundary is 240_000. So a placement on bar 1 (ts=120_000) or on
+// bar 2 (ts=180_000, one interval before T) is gated.
 // ─────────────────────────────────────────────────────────────────────
 static void test_trade_start_buffer_gate() {
     std::printf("test_trade_start_buffer_gate\n");
@@ -186,8 +188,8 @@ static void test_trade_start_buffer_gate() {
     };
     auto bars = make_minute_bars(6, 100, 105, 95, 100);
 
-    // Gated: place on bar 1 (ts=120_000) — strictly BEFORE the buffered
-    // start (180_000). The order must never enter the queue, so the
+    // Gated: place on bar 1 (ts=120_000) — strictly BEFORE the start
+    // (240_000). The order must never enter the queue, so the
     // position stays flat and no trade is produced.
     {
         GateProbe gated(/*place_bar=*/1);
@@ -197,15 +199,15 @@ static void test_trade_start_buffer_gate() {
         CHECK(gated.final_pos == 0.0);
     }
 
-    // Active at the buffer boundary: place on bar 2 (ts=180_000 ==
-    // start-buffer). trading_is_active returns true → the order is armed
-    // and fills bar 3's open (=100), opening a long of qty 2.
+    // The bar before the start (#1484): place on bar 2 (ts=180_000 ==
+    // start - one interval). The old buffer admitted it (fill at bar 3's
+    // open); now it is gated like bar 1: no order, no trade, flat.
     {
         GateProbe active(/*place_bar=*/2);
         active.set_trade_start_time(240'000);  // bar 3
         active.run(bars.data(), (int)bars.size());
-        CHECK(active.final_pos == 2.0);
-        CHECK(near(active.final_avg, 100.0));
+        CHECK(active.trade_count() == 0);
+        CHECK(active.final_pos == 0.0);
     }
 
     // Sanity: with no trade-start set (start == INT64_MIN), the gate is a

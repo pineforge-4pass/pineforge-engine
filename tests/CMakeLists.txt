@@ -9007,6 +9007,18 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane unequal-percent-after-fill end ---
 
+# --- lane issue-start-gate begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    add_library(start_gate_strategy MODULE test_issue_start_gate.cpp)
+    target_compile_definitions(start_gate_strategy PRIVATE PINEFORGE_START_GATE_MODULE=1)
+    target_compile_options(start_gate_strategy PRIVATE -ffp-contract=off)
+    target_link_libraries(start_gate_strategy PRIVATE pineforge)
+    add_test(NAME test_run_strategy_start_gate
+        COMMAND ${CMAKE_COMMAND} -E env "PINEFORGE_START_GATE_MODULE=$<TARGET_FILE:start_gate_strategy>"
+                ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_start_gate.py)
+endif()
+# --- lane issue-start-gate end ---
+
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
         message(FATAL_ERROR "PR fast row or executable is missing: ${_pf_fast_test}")
