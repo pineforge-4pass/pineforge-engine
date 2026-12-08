@@ -7,6 +7,13 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A run graded against a TradingView range ends where TradingView's range ends: the range is
+  [from, to). `scripts/run_strategy.py` fed the chart bar that opens at `to`, kept request rows
+  one chart interval past it and wrote an engine entry on the bar that opens at a recorded served
+  range's `to`; it now feeds the bars that open before `to`, stops request rows at `to`, writes no
+  entry on or after the served `to`, and writes the end-of-range position row only when the tape's
+  range metadata (`rangeMode`, `openTradeNumbers`) says the tape has one. A tape's last trade row,
+  the fallback when no range is recorded, still bounds the feed inclusively. (#1456)
 - A multi-window session with an installed symbol calendar now clears a
   session-provided last-bar flag when the feed skips a leg's scheduled final
   slot and a later input remains in the same calendar day (#1468).
