@@ -95,7 +95,7 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Three eight-row splits plus four report rows: 910 + 28 = 938, 337 + 28 = 365.
 # Three public Linux scratch cases were added: 941/368 full, 634/337 absent.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-LAB_SHARD_FLOORS = {'release': {False: 640, True: 949},  # expectation corrected: 636/945 -> 643/952 -> 640/949, because seven public rows register, then the documentation revert check's three rows are removed.
+LAB_SHARD_FLOORS = {'release': {False: 645, True: 954},  # expectation corrected: 640/949 -> 645/954, because five public rows register.
                     'kernel': {False: 334, True: 365}}  # expectation corrected: 337/368 -> 334/365, because the documentation revert check's three rows are removed.
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
@@ -5270,9 +5270,9 @@ class PrivateFixtureFloors(unittest.TestCase):
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,  # expectation corrected: 952/368 -> 949/365 full, 643/337 -> 640/334 absent, because the documentation revert check's three rows are removed.
-                         {'release': (949, 309), 'kernel': (365, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 949, 'kernel': 365})
-        self.assertEqual(ABSENT_FLOOR, {'release': 640, 'kernel': 334})
+                         {'release': (954, 309), 'kernel': (365, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 954, 'kernel': 365})
+        self.assertEqual(ABSENT_FLOOR, {'release': 645, 'kernel': 334})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -6284,7 +6284,7 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    'RELEASE_MIN_TESTS': 949, 'KERNEL_MIN_TESTS': 365,  # expectation corrected: 952/368 -> 949/365, because the documentation revert check's three rows are removed.
+                    'RELEASE_MIN_TESTS': 954, 'KERNEL_MIN_TESTS': 365,  # expectation corrected: 952/368 -> 949/365, because the documentation revert check's three rows are removed; 949/365 -> 954/365, because five public rows register.
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}
