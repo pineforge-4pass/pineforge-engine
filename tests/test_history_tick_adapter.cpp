@@ -846,6 +846,167 @@ void calendar_fallback() {
     run_case(weekly_bars, "1W");
 }
 
+// Pins current engine behavior on invented bars; not measured on TradingView.
+// This row has no TradingView side.
+void history_tick_controls() {
+    const std::vector<Bar> bars{high_second_bar, high_third_bar};
+    Client enabled(history_config());
+    Client disabled(PineStrategyConfig{});
+    enabled.walk(bars);
+    disabled.walk(bars);
+    CHECK(enabled.last_error().empty());
+    CHECK(disabled.last_error().empty());
+    CHECK(enabled.reads.size() == 8);
+    CHECK(disabled.reads.size() == 2);
+    CHECK(enabled.history_tick_coverage().size() == 2);
+    CHECK(disabled.history_tick_coverage().empty());
+    for (std::size_t i = 0; i < enabled.reads.size(); ++i) {
+        const auto& read = enabled.reads[i];
+        const auto& bar = bars[i / 4];
+        const bool high_first = bar.high - bar.open < bar.open - bar.low;
+        const double points[]{bar.open, high_first ? bar.high : bar.low,
+                              high_first ? bar.low : bar.high, bar.close};
+        CHECK(read.index == static_cast<int>(i / 4));
+        CHECK(read.quote == points[i % 4]);
+    }
+    auto disabled_config = PineStrategyConfig{};
+    Client disabled_market(disabled_config);
+    disabled_market.set_syminfo_session("24x7");
+    disabled_market.set_syminfo_timezone("UTC");
+    disabled_market.place = [](Client& host, int execution) {
+        const char* ids[]{"open", "high", "low", "close"};
+        if (execution <= 4) host.strategy_entry(ids[execution - 1], true);
+        if (execution == 5) host.strategy_close_all();
+    };
+    disabled_market.walk({high_second_bar, high_third_bar, chart[2]}, "15", "15", false);
+    CHECK(disabled_market.last_error().empty());
+    CHECK(disabled_market.reads.size() == 3);
+    CHECK(disabled_market.history_tick_coverage().empty());
+    CHECK(disabled_market.fills.size() == 1);
+    if (disabled_market.fills.size() == 1)
+        CHECK(disabled_market.fills.front().interval_open_ms() == high_third_bar.timestamp);
+}
+
+// Pins current engine behavior on invented bars; not measured on TradingView.
+// This row has no TradingView side.
+void session_market_fill_point() {
+    constexpr std::int64_t quarter = 15 * 60000;
+    const char* const session = "1600-0200,0900-0945";
+    const char* const zone = "America/Chicago";
+    const auto night_open = kCmeOpen - kHourMs;
+    // The first call starts the night leg; the second starts the final bar
+    // before the break and supplies the next day-leg open for the close tick.
+    market_fill_points(session, zone, "15",
+                       {night_open, night_open + quarter, night_open + 2 * quarter},
+                       kAtPlacementPoint);
+    const auto last_night = night_open + 9 * kHourMs + 3 * quarter;
+    const auto day_open = night_open + 17 * kHourMs;
+    market_fill_points(session, zone, "15",
+                       {last_night, day_open, day_open + quarter}, kAtPlacementPoint);
+}
+
+// Pins current engine behavior on invented bars; not measured on TradingView.
+// This row has no TradingView side.
+void same_bar_reentry() {
+    const auto bar = high_second_bar;
+    Client client(history_config());
+    client.place = [](Client& host, int execution) {
+        if (execution == 1) host.strategy_entry("reentry", true, na<double>(), na<double>(), 1);
+        if (execution == 2) host.strategy_close("reentry");
+        if (execution == 3) host.strategy_entry("reentry", true, na<double>(), na<double>(), 1);
+    };
+    client.walk({bar});
+    CHECK(client.last_error().empty() && client.reads.size() == 4);
+    CHECK(client.fills.size() == 3);
+    if (client.fills.size() != 3) return;
+    CHECK(client.fills[0].opened_units == 1
+          && client.fills[0].cursor.point.path_phase == NativePathPhase::Open
+          && client.fills[0].resolved_price == bar.open);
+    CHECK(client.fills[1].closed_units == 1
+          && client.fills[1].cursor.point.path_phase == NativePathPhase::High
+          && client.fills[1].resolved_price == bar.high);
+    CHECK(client.fills[2].opened_units == 1
+          && client.fills[2].cursor.point.path_phase == NativePathPhase::Low
+          && client.fills[2].resolved_price == bar.low);
+    CHECK(client.reads.back().size == 1 && client.reads.back().average == bar.low);
+}
+
+// Pins current engine behavior on invented bars; not measured on TradingView.
+// This row has no TradingView side.
+void intrabar_reversal() {
+    const auto bar = high_second_bar;
+    Client client(history_config());
+    client.place = [](Client& host, int execution) {
+        if (execution == 1) host.strategy_entry("long", true, na<double>(), na<double>(), 1);
+        if (execution == 2) host.strategy_entry("turn", false, na<double>(), na<double>(), 1);
+    };
+    client.walk({bar});
+    CHECK(client.last_error().empty());
+    CHECK(client.reads.size() == 4);
+    CHECK(client.fills.size() == 2);
+    if (client.fills.size() != 2) return;
+    CHECK(client.fills[0].opened_units == 1);
+    CHECK(client.fills[0].cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(client.fills[0].resolved_price == bar.open);
+    CHECK(client.fills[1].closed_units == 1);
+    // expectation corrected: 1 -> -1, because opened units are signed.
+    CHECK(client.fills[1].opened_units == -1);
+    CHECK(client.fills[1].cursor.point.path_phase == NativePathPhase::High);
+    CHECK(client.fills[1].resolved_price == bar.high);
+    CHECK(client.reads.back().size == -1 && client.reads.back().average == bar.high);
+}
+
+// Pins current engine behavior on invented bars; not measured on TradingView.
+// This row has no TradingView side.
+void limit_entries_on_history_ticks() {
+    const auto first = high_second_bar;
+    auto config = history_config();
+    config.pyramiding = 4;
+    config.initial_capital = 10000;
+    Client client(config);
+    client.set_syminfo_session("24x7");
+    client.set_syminfo_timezone("UTC");
+    client.place = [](Client& host, int execution) {
+        if (execution == 1) host.strategy_entry("limit_open", true, 99, na<double>(), 1);
+        if (execution == 2) host.strategy_entry("limit_high", true, 98, na<double>(), 1);
+        if (execution == 3) host.strategy_entry("limit_low", true, 97, na<double>(), 1);
+    };
+    client.walk({first, high_third_bar});
+    CHECK(client.last_error().empty() && client.reads.size() == 8);
+    CHECK(client.fills.size() == 3);
+    if (client.fills.size() != 3) return;
+    const char* const ids[]{"limit_open", "limit_high", "limit_low"};
+    for (std::size_t i = 0; i < client.fills.size(); ++i) {
+        CHECK(client.fills[i].request().label == ids[i]
+              && client.fills[i].interval_open_ms() == first.timestamp
+              && client.fills[i].opened_units == 1);
+    }
+}
+
+// Pins current engine behavior on invented bars; not measured on TradingView.
+// This row has no TradingView side.
+void declared_switch_market_fill_point() {
+    for (const bool coof : {false, true}) {
+        for (const bool pooc : {false, true}) {
+            auto config = history_config();
+            config.calc_on_order_fills = coof;
+            config.process_orders_on_close = pooc;
+            Client client(config);
+            client.place = [](Client& host, int execution) {
+                if (execution == 1)
+                    host.strategy_entry("switch_market", true, na<double>(), na<double>(), 1);
+            };
+            client.walk({high_second_bar, high_third_bar});
+            CHECK(client.last_error().empty() && client.fills.size() == 1);
+            if (client.fills.size() != 1) continue;
+            const auto& fill = client.fills.front();
+            CHECK(fill.interval_open_ms() == high_second_bar.timestamp
+                  && fill.cursor.point.path_phase
+                      == ((coof || pooc) ? NativePathPhase::High : NativePathPhase::Open));
+        }
+    }
+}
+
 void intraday_market_fill_point() {
     // 00:00, 00:15 and 00:30 on 1 Jan 1970 UTC.
     market_fill_points("24x7", "UTC", "15", {0, 900000, 1800000}, kAtPlacementPoint);
@@ -883,6 +1044,12 @@ int main(int argc, char** argv) {
     else if (row == "window_fallback") window_fallback();
     else if (row == "override_fallback_pooc_coof") override_fallback_pooc_coof();
     else if (row == "calendar_fallback") calendar_fallback();
+    else if (row == "controls") history_tick_controls();
+    else if (row == "session_market_fill_point") session_market_fill_point();
+    else if (row == "same_bar_reentry") same_bar_reentry();
+    else if (row == "intrabar_reversal") intrabar_reversal();
+    else if (row == "limit_entries") limit_entries_on_history_ticks();
+    else if (row == "declared_switch_market_fill_point") declared_switch_market_fill_point();
     else if (row == "intraday_market_fill_point") intraday_market_fill_point();
     else return 2;
     return failures != 0;
