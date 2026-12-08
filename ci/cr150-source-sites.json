@@ -37077,7 +37077,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: submit_entry_with_policy ( native_order :: Request request , PlacementSnapshot snapshot , const SourceId & id , const EntrySubmissionContext & context ) #1",
-    "if ( source_same_side_market_add || close_first_percent_add ) #1"
+    "if ( source_same_side_market_add || close_first_percent_add || snapshot . close_callsite_token ) #1"
    ],
    "cls": "assign",
    "spelling": "queued = . . .",
@@ -37089,7 +37089,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: submit_entry_with_policy ( native_order :: Request request , PlacementSnapshot snapshot , const SourceId & id , const EntrySubmissionContext & context ) #1",
-    "if ( source_same_side_market_add || close_first_percent_add ) #1"
+    "if ( source_same_side_market_add || close_first_percent_add || snapshot . close_callsite_token ) #1"
    ],
    "cls": "grow",
    "spelling": "pending_write . push_back ( . . . )",
@@ -46829,6 +46829,17 @@
    ],
    "cls": "grow",
    "spelling": "previous_day . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: source #10",
+    "void PineExecutionAdapter :: note_full_close_exit_cancel ( const std :: vector < std :: pair < std :: uint64_t , std :: uint64_t > > & removed ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows = . . .",
    "ordinal": 1
   },
   {
