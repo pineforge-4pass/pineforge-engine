@@ -5,9 +5,9 @@
 //
 // #1366: TradingView fills two limit orders that trade at the same open least
 // marketable first (lowest buy limit, highest sell limit), whatever the
-// placement order; measured on a TradingView export of an owned diagnostic
-// script, tests/fixtures/limit_open_order_tv/ (strategy.pine and
-// tv_trades.csv).
+// placement order. The rule was measured on TradingView with an owned script.
+// The record and its values are kept in the private fixtures. The bars and
+// inputs here are invented.
 //
 // Each row places a more marketable limit (a buy limit above the close, a sell
 // limit below it) and a less marketable one (a buy limit below the close, a
@@ -21,13 +21,9 @@
 //   - exit rows: one market entry of 3, then two strategy.exit limit legs of
 //     that position, X1 (more marketable, qty 1) and X2 (less marketable,
 //     qty 2), which together close it.
-//   The exit rows follow two TradingView exports of owned diagnostic
-//   scripts. Long exit rows: shapes E and F of the fixture above, two
-//   sell-limit exit legs of one long, where the higher sell limit fills
-//   first. Short exit rows: a second capture (2026-12-06) of two buy-limit
-//   exit legs of one short, the lower placed first (72 shapes) or the
-//   higher placed first (72 shapes); in all 144 the lower buy limit fills
-//   first, both legs at the next open.
+//   The exit rows cover both sides and both placement orders on the same
+//   invented bars. In every case the least marketable limit fills first,
+//   and both legs fill at the next open.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -216,8 +212,9 @@ int run_row(const Row& r) {
 int main() {
     // #1366: TradingView fills two limit orders that trade at the same open
     // least marketable first (lowest buy limit, highest sell limit), whatever
-    // the placement order; measured on a TradingView export of an owned
-    // diagnostic script, tests/fixtures/limit_open_order_tv/.
+    // the placement order. The rule was measured on TradingView with an owned
+    // script. The record and its values are kept in the private fixtures. The
+    // bars and inputs here are invented.
     const std::vector<Row> rows = {
         // Buy limits at close 100: A at 100.50 (qty 2) placed first, B at
         // 99.80 (qty 5) placed second; bar 2 opens at 99: B, the lower,
