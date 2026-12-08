@@ -42,6 +42,8 @@ version number follows semantic versioning over the surfaces the
   at that sample's price. A limit at the bar's exact high or low, one the bar opens past, or an
   exit limit its entry's fill on the same bar already puts past its limit (no later sample crosses
   it), fills as before; `calc_on_order_fills` runs are unchanged. (#1265)
+- A chart input that completes two intraday request buckets now evaluates both in order.
+  The chart reads the newer bucket, with the earlier bucket in the request's history. (#1477)
 - After an intraday request bucket has completed, the next bucket now completes on its only
   input when that bar's close reaches the bucket's end. (#1475)
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
