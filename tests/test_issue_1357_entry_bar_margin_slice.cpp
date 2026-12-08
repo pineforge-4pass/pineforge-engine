@@ -347,12 +347,11 @@ int main() {
         // throughout this gap; no old-side call is due even on the base.
         {"V4a half equity", false, 50, 100, 0, kNaN, kNaN, 102, 5, 5},
         {"V4b half margin", false, 100, 50, 0, kNaN, kNaN, 138, 10, 10},
-        // The script places the short's bracket before it
-        // submits the turn on the same bar. The next opening
-        // print triggers the stop, which closes the whole short
-        // at that price; no margin call is due. This order of
-        // placement is an engine control without a TradingView
-        // reading.
+        // The script places the short's stop and limit, then submits the opposite
+        // entry on the same bar. The next open triggers the stop, which closes
+        // the whole short at the opening price. The margin check takes nothing
+        // from that short. The row checks the engine's handling of this order
+        // sequence; it has no reference reading for that sequence.
         {"N earlier bracket", false, 100, 100, 0, kNaN, 3, 102, 10, 3, true},
     };
     for (const auto& row : gaps) check_gap(row);
