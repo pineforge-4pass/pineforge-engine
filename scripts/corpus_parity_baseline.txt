@@ -3,7 +3,7 @@
 #   ./scripts/check_corpus_parity.sh && \
 #     python3 scripts/corpus_trades_identity.py --update
 # and carry the evidence in the commit that moves it.
-# corpus 33b957a3aee148f085f8210c1fcde4ec034fa408
+# corpus e6e71ddf15f057b7e1bfb9d6ebc251a9a1fc40f9
 
 f2aac88a87718a6350dd37216fb95e9b17b0976ce7858d984e80ae58be4ec34f  validation/analyzer-anvil-percent-costs-01/engine_trades.csv
 3b43627e8bd0208dbd5eaef8d9005b531d9ff76615e43940fe0aaba16b67eae7  validation/analyzer-cashflow-cash-costs-01/engine_trades.csv
@@ -189,7 +189,7 @@ cc57adddc30d9bd109702aa96987cc6e36d6afad492673a89b03290bcd9d0b5d  validation/ord
 7a55e9aeeebc4b3d32be9c3f7bf288d51e6bb10be7b9b017c8ca48b9054c6caa  validation/order-same-id-stop-window-four-bars-01/engine_trades.csv
 252c88f3049b142d21af5921898dfd6e81594b543f03fa3a55d713c9914b3c18  validation/order-stale-stop-after-close-no-cancel-01/engine_trades.csv
 a6d647a62127462a084a9e5f3ea174c5f3fdf54b3020ca2d9918ec1c568fd16d  validation/order-stop-cancel-no-regime-close-01/engine_trades.csv
-20d373c0daf6a994a7a56534c2afa9c31706d897e8cd46b5d453041216910303  validation/order-stop-entry-cancel-opposite-01/engine_trades.csv
+014e89cbaabfa86bd463192065790d4d2ab03e6c4bf2608c783c8dd3f5331da4  validation/order-stop-entry-cancel-opposite-01/engine_trades.csv
 523bc9cfecfa260eb6cd1a15276f57f1922a2a94fc54fc0292dd1175ab875d06  validation/order-stop-entry-reversal-grouping-01/engine_trades.csv
 0b200903961ddec48a022ff92f93a94a1b87b4a7c539e7f95494c7ef2c59e67a  validation/order-stop-entry-touch-boundary-01/engine_trades.csv
 8b7c5c398d0f695f72094d08d9239718377772c29b1b9ab4489ce165a2d90a64  validation/order-switchback-all-in-reversal-01/engine_trades.csv
