@@ -3850,19 +3850,11 @@ def _filter_trades_to_window(trades: list[dict] | _SinkRows,
                              *, end_exclusive: bool = False) -> list[dict] | _SinkRows:
     """Keep trades whose entry (fill) time lies inside ``window``.
 
-    main() hands it the REPORT window. With a TV tape in use that is
-    ``[first TV entry - one feed bar interval, last TV entry]`` — the bound
-    trades have always been reported from — and not the wider emit window
-    that gates the engine (_tv_entry_emit_window): the signal bar admitted
-    ahead of a weekend / session gap places the first entry's order, whose
-    fill on TV's first entry bar is reported; a fill on that signal bar
-    itself, which TV did not report, lies before the bound on every gap
-    tape and stays out; on a gapless feed the signal bar is one interval
-    before the first entry and its fills are reported exactly as before.
-    A tape whose inputs.json records the chart range TradingView served is cut at
-    that range instead (_tv_served_range_ms), with its requested end edge
-    excluded. An explicit --emit-window-ohlcv / reference-feed window reports
-    what it gates."""
+    For a TV tape the fallback report window includes fills from the first
+    TV entry minus one feed interval through the last TV entry. A served
+    range replaces it, with an earlier requested end excluded. An explicit
+    window reports its own span. These are bounds on completed fills; the
+    Pine adapter decides which bars may place orders."""
     if window is None:
         return trades
     if isinstance(trades, _SinkRows):
@@ -4641,79 +4633,19 @@ def _tv_entry_emit_window(feed_ts: list[int], first_entry_ms: int, last_entry_ms
                           tv_served_range_ms: tuple[int, int] | None = None) -> TvEntryWindow:
     """The emit window a TV tape defines, walked over the loaded chart feed.
 
-    ``end`` is TV's last entry. ``report_start`` is ``first TV entry -
-    bar_interval_ms`` (the feed's first-row gap, _infer_bar_interval_ms):
-    the bound trades have always been reported from, and the ceiling of
-    ``start``. ``start`` — the engine's ``trade_start_time`` (strategy
-    commands are ignored before it less one script-TF bar:
-    trading_is_active, engine_strategy_commands.cpp) and the trace window —
-    is the loaded feed bar BEFORE the bar at or just before the first TV
-    entry, i.e. the bar the first entry's order was placed on when the fill
-    is the next bar's open, whenever that bar is earlier than
-    ``report_start``; never later (widen-only).
+    The fallback report spans the first entry minus the feed's first
+    spacing through the last entry. For placement, also admit the loaded
+    bar before the first fill bar: a market order at its close can fill at
+    the next open, even across a weekend, holiday or overnight gap. If
+    there is no predecessor, the fallback start stands. Walking the feed
+    can only widen this window.
 
-    Why: ``first entry - one bar interval`` assumed the signal bar sits one
-    interval before the fill bar. Across a weekend, a holiday or an
-    overnight session break it does not, and the gate swallowed the
-    strategy.entry TradingView filled on the next session's first bar —
-    every ladder candidate produced 0 trades on six single-entry tapes
-    (round 7, ledger log-20260905t054904z-a9baf07e; signal bar vs the old
-    gate): third-party NQ1@1D, NIFTY@1D and NYSE:F@1D strategies
-    placed the signal on the last daily bar before a session gap.
-    OANDA:XAUUSD@1D strategies also crossed overnight breaks and a DST
-    shift. A NASDAQ:AAPL@15 strategy crossed the break from one session's
-    final 15-minute bar to the next session's first bar.
-    Walking the feed the engine is actually fed (after the probe's
-    ohlcv_start_ms / range-end bounds) handles every gap shape by
-    construction, no calendar arithmetic; on a gapless feed the preceding
-    bar IS one interval back and nothing changes.
-
-    Reported trades keep the old bound on purpose: the fill of an order
-    placed on the admitted signal bar lands on TV's first entry bar (at or
-    after ``report_start``) and is written; a fill on the signal bar
-    itself, which TV did not report, lies before ``report_start`` on every
-    gap tape above and stays out; on a gapless feed such a fill was inside
-    the one-interval bound already. Narrowing the bound to TV's first entry
-    bar was rejected: the grader aligns entries inside a one-hour window,
-    so an engine first fill one 15m bar early is a matched pair with an
-    entry-time delta today and would become an unmatched trade instead.
-
-    Degenerate shapes leave today's window untouched: no loaded bar at or
-    before the first entry (an entry earlier than the feed, an empty feed)
-    or a first entry on the feed's first row gives no preceding bar; a feed
-    whose first-row gap is wider than the gap before the first entry (a
-    feed starting on a Friday) keeps the wider legacy start. A first entry
-    past the feed's last bar admits the last two bars, which is harmless:
-    nothing at or after it exists to report.
-
-    With only ``tv_first_bar_ms``, the first computed bar can widen the
-    gate only when it is also the loaded feed's first bar, as described
-    below. With only ``tv_served_range_ms``, the first loaded bar at or
-    after its ``from`` can widen the gate even if the feed has earlier bars.
-    With both records, an eligible shared bar keeps the first computed
-    bar rule. If they differ, the earliest of the signal start, the eligible
-    first computed bar and the served start bar wins.
-
-    A run that starts where TradingView's did is TradingView's run, and its
-    window opens on its first bar. ``tv_first_bar_ms`` is the tape's first
-    computed bar (_tv_first_bar); when the loaded feed's first bar is that
-    bar, ``start`` is it. TradingView's broker is live from that bar: an
-    order placed on any bar before the tape's first fill can make that fill,
-    as a stop placed at 01:00 UTC makes the 06:30 UTC first fill of
-    rh-inrange-preplaced, hours before the bar that precedes it -- the shape
-    that cost jaysharma (a supertrend stop placed before 08:00 UTC fills at
-    08:15) and ki62 (phase A's stop, armed once) their first trades. The
-    signal bar alone cannot see such an order, but on this run nothing
-    precedes TradingView's first bar, so no bar is admitted that TradingView
-    did not compute. A run that loads bars before it (a warmed full-history
-    or padded feed) keeps the signal-bar start: its script state on those
-    bars is not TradingView's, which computes nothing before its first bar
-    (rh-diag-firstbar: bar_index 0 is the range start), so an order placed
-    there would be one TradingView never had. A feed starting after
-    TradingView's first bar lacks bars TradingView traded on and keeps the
-    signal-bar start in this window too. Without a served range or a feed
-    starting on the recorded first bar, the callers can open the trading
-    gate earlier with _tv_open_start. The report bounds stay as set here."""
+    A matching first loaded/computed bar or an earlier served bar can open
+    the window earlier for a resting order. Without either record opening
+    it, callers can use _tv_open_start. A start on a script open already
+    includes its signal bar. When a start falls inside a script bar made
+    from finer input, the adapter admits that containing bar. Neither
+    placement rule changes the report bounds."""
     report_start_ms = first_entry_ms - bar_interval_ms
     fill_index = -1
     for index, ts in enumerate(feed_ts):
@@ -4781,17 +4713,12 @@ def _tv_open_start(feed_ts: list[int], window: TvEntryWindow,
                    tv_first_bar_ms: int | None,
                    bar_interval_ms: int) -> TvOpenStart | None:
     """The earlier trading start when TradingView's trade list alone sets
-    the window: neither the served range nor the first-computed-bar rule of
-    _tv_entry_emit_window widened it, so ``window.start_ms`` is the signal bar
-    of TV's first entry.
+    the window: no served range was supplied and the feed does not start on
+    the recorded first computed bar.
 
     A limit or stop entry rests from the bar it is placed on until a bar
-    reaches its price, any number of bars later, and the engine drops every
-    strategy command issued more than one script interval before the trading
-    start (trading_window_active, src/source/pine_strategy_commands.cpp). A
-    signal-bar start therefore drops an order TradingView placed several bars
-    before its first fill: TV's first trade is missing, and so is every later
-    trade that position shaped.
+    reaches its price, any number of bars later. A signal-bar start can
+    therefore drop an order placed several bars before the first fill.
 
     The earlier start is the first loaded bar TradingView is known to have
     computed: the first loaded bar at or after its recorded first computed
@@ -4801,10 +4728,9 @@ def _tv_open_start(feed_ts: list[int], window: TvEntryWindow,
     the script on every bar from there, so an order it placed there or later
     is placed in this run too, however long it rests.
 
-    None when the earlier start would admit no loaded bar the signal-bar start
-    does not (both counted with the engine's one-interval allowance); None also
-    for an empty feed or for no loaded bar at or after the recorded first
-    computed bar."""
+    Return the candidate if it adds a loaded bar to the window. The adapter
+    maps the start to a script bar; the runner subtracts no allowance.
+    Callers may still pass the feed spacing in ``bar_interval_ms``."""
     if not feed_ts:
         return None
     if tv_first_bar_ms is None:
@@ -4816,10 +4742,7 @@ def _tv_open_start(feed_ts: list[int], window: TvEntryWindow,
             return None
         source = ("TV's first computed bar" if start_ms == tv_first_bar_ms
                   else "the first loaded bar after TV's first computed bar")
-    # Loaded bars the engine's gate drops for each start.
-    open_dropped = sum(1 for ts in feed_ts if ts < start_ms - bar_interval_ms)
-    signal_dropped = sum(1 for ts in feed_ts if ts < window.start_ms - bar_interval_ms)
-    if open_dropped >= signal_dropped:
+    if start_ms >= window.start_ms:
         return None
     return TvOpenStart(start_ms, source)
 
@@ -5551,18 +5474,9 @@ def _main_run(args, resources) -> int:
         except ValueError as error:
             sys.exit(f"error: refused {error}")
         print(f"  range-end: {_apply_range_end_regime(strategy_dir, params, run_kwargs)}")
-        # The measurement STARTS on the feed bar preceding TV's first entry
-        # bar — the bar the first entry's order was placed on — found by
-        # walking the feed the engine is fed (both bounds applied), so a
-        # weekend / holiday / overnight gap before TV's first fill no longer
-        # hides the signal bar behind the gate; never later than the old
-        # ``first entry - one bar interval`` start, from which trades keep
-        # being reported (_tv_entry_emit_window has the rule and the six
-        # round-7 tapes).
-        # A run whose feed starts on TradingView's first computed bar is
-        # TradingView's run: its window opens there, so an order placed
-        # before TV's first entry bar is live as it was on TV.
-        # A served range can open the gate earlier as well.
+        # Walk the bounded feed to include the signal bar across session
+        # gaps. The reference history can start earlier for resting orders.
+        # Pass the chosen bar to the adapter; reporting has its own window.
         assert tv_span is not None
         tv_first_bar = _tv_first_bar(strategy_dir, params)
         feed_ts = _feed_timestamps(ohlcv_path,

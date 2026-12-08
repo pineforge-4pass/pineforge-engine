@@ -3,24 +3,19 @@
 #include "pine_intent_state.hpp"
 #include "pine_value_admit_doors.hpp"
 
-#include <limits>
-
 namespace pineforge::source {
 
 namespace {
 
-// The validator deliberately warms Pine state before the first reportable
-// trade.  The legacy source command path ignored commands during that span,
-// while still evaluating the script, and retained one script interval for a
-// stop/limit placed on the preceding source bar.  Keeping this at the source
-// command boundary preserves both the warmup semantics and the legacy
-// PendingOrder-incarnation provenance exported with closed trades.
-bool trading_window_active(std::int64_t current_ms, std::int64_t start_ms,
-                           int script_tf_seconds) noexcept {
-    if (start_ms == std::numeric_limits<std::int64_t>::min()) return true;
-    const std::int64_t buffer_ms = script_tf_seconds > 0
-        ? static_cast<std::int64_t>(script_tf_seconds) * 1000 : 0;
-    return current_ms >= start_ms - buffer_ms;
+// A chart open admits that bar. A start on a finer input can also name
+// a bar already in progress, but never the one that ended at the start.
+bool trading_window_active(const PineStrategyHost& host, std::int64_t current_ms,
+                           std::int64_t start_ms) {
+    if (current_ms >= start_ms) return true;
+    if (!host.native_aggregates_input_bars()) return false;
+    const auto point = host.current_execution_point();
+    return point && point->decision.script_interval.open_ms == current_ms
+        && start_ms < point->decision.script_interval.last_traded_close_ms;
 }
 
 } // namespace
@@ -39,7 +34,7 @@ void PineStrategyHost::strategy_entry(const std::string& id, bool is_long,
         })) {
         return;
     }
-    if (!trading_window_active(current_bar_.timestamp, trade_start_time_, script_tf_seconds_))
+    if (!trading_window_active(*this, current_bar_.timestamp, trade_start_time_))
         return;
     adapter_.set_configuration(config_);
     admit_strategy_entry(id, is_long, limit_price, stop_price, qty, comment, oca_name,
@@ -69,7 +64,7 @@ void PineStrategyHost::strategy_close(const std::string& id, const std::string& 
         })) {
         return;
     }
-    if (!trading_window_active(current_bar_.timestamp, trade_start_time_, script_tf_seconds_))
+    if (!trading_window_active(*this, current_bar_.timestamp, trade_start_time_))
         return;
     adapter_.set_configuration(config_);
     admit_strategy_close_token(id, comment, qty, qty_percent, immediately, callsite_token);
@@ -82,7 +77,7 @@ void PineStrategyHost::strategy_close_all() {
         })) {
         return;
     }
-    if (!trading_window_active(current_bar_.timestamp, trade_start_time_, script_tf_seconds_))
+    if (!trading_window_active(*this, current_bar_.timestamp, trade_start_time_))
         return;
     adapter_.set_configuration(config_);
     admit_strategy_close_all();
@@ -115,7 +110,7 @@ void PineStrategyHost::strategy_exit_with_leg_comments(
         })) {
         return;
     }
-    if (!trading_window_active(current_bar_.timestamp, trade_start_time_, script_tf_seconds_))
+    if (!trading_window_active(*this, current_bar_.timestamp, trade_start_time_))
         return;
     adapter_.set_configuration(config_);
     admit_strategy_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset,
@@ -134,7 +129,7 @@ void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
         })) {
         return;
     }
-    if (!trading_window_active(current_bar_.timestamp, trade_start_time_, script_tf_seconds_))
+    if (!trading_window_active(*this, current_bar_.timestamp, trade_start_time_))
         return;
     adapter_.set_configuration(config_);
     admit_strategy_exit_cancel_bracket(exit_id, from_entry, comment);
@@ -179,7 +174,7 @@ void PineStrategyHost::strategy_order(const std::string& id, bool is_long, doubl
         })) {
         return;
     }
-    if (!trading_window_active(current_bar_.timestamp, trade_start_time_, script_tf_seconds_))
+    if (!trading_window_active(*this, current_bar_.timestamp, trade_start_time_))
         return;
     adapter_.set_configuration(config_);
     admit_strategy_order(id, is_long, qty, limit_price, stop_price, oca_name, oca_type,
