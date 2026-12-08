@@ -156,9 +156,8 @@ int main() {
         // Two losing session legs of one trading day: each leg is its own day by default and
         // under "leg" (the limit of 2 halts the third entry); under the declared "day" setting
         // they are one day, and the third entry trades.
-        // The default and "leg" rows follow TradingView's measured per-leg count (issue #1382:
-        // it halts at 2 on a day leg then its night leg); this order, a night leg into the next
-        // day leg, is not captured yet.
+        // TradingView basis for the default and "leg" rows: issue #1382 (a losing Monday night leg
+        // and Tuesday day leg of one trading day count as two days; it halts).
         ok = check_loss_counter(is_long, nullptr, true, 2) && ok;
         ok = check_loss_counter(is_long, "leg", true, 2) && ok;
         // No TradingView basis: TradingView has no setting that counts two legs as one day.
