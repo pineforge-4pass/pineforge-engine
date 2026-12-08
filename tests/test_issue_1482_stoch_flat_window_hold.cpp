@@ -26,6 +26,7 @@ void check(const char* path, std::size_t bar, double actual, double expected) {
     ++failures;
 }
 
+// Flat-window stochastic rule measured on TradingView 2026-12-08; values on invented bars.
 void test_flat_windows_hold_the_previous_value() {
     pineforge::ta::Stoch fixed(kLength);
     pineforge::source::SeriesStoch series;
@@ -53,6 +54,7 @@ void test_flat_windows_hold_the_previous_value() {
         check("series", i, series_value, expected);
 
         if (flat) {
+            // Engine-only check (recompute path), not measured on TradingView.
             // A temporary high on this bar must not become the value held on the next read.
             check("fixed provisional", i, fixed.recompute(bar.high + 1, bar.high + 1, bar.low), 100);
             check("series provisional", i,
@@ -86,6 +88,7 @@ void test_flat_windows_hold_the_previous_value() {
     }
 }
 
+// Engine-only row: the first flat window stays na; not measured on TradingView.
 void test_first_flat_window_stays_na() {
     pineforge::ta::Stoch fixed(kLength);
     pineforge::source::SeriesStoch series;
