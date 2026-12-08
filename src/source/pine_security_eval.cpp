@@ -757,23 +757,29 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
         && !pine.lookahead_on && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {
         if (state.feed_count != 0 && input_ts != security_first_chart_bar_ms_) return false;
-        const auto period = calendar_period_for(state.tf);
-        const int seconds = safe_tf_to_clock_seconds(state.tf);
-        if (seconds <= script_tf_seconds_
-            && !(seconds == -1 && period != CalendarPeriod::NONE)) return false;
-        const double origin = get_syminfo_metadata("series_origin_ms");
-        const int64_t first = is_na(origin)
-            ? security_first_chart_bar_ms_ : static_cast<int64_t>(std::llround(origin));
-        if (first <= 0) return false;
+        // An N-day request counts its own yearly partition; it keeps the rules below.
+        const auto days = native_calendar::parse_timeframe(state.tf);
+        const bool multi_day = days && days->unit() == native_calendar::TimeframeUnit::Day
+            && days->count() >= 2;
+        if (!multi_day) {
+            const auto period = calendar_period_for(state.tf);
+            const int seconds = safe_tf_to_clock_seconds(state.tf);
+            if (seconds <= script_tf_seconds_
+                && !(seconds == -1 && period != CalendarPeriod::NONE)) return false;
+            const double origin = get_syminfo_metadata("series_origin_ms");
+            const int64_t first = is_na(origin)
+                ? security_first_chart_bar_ms_ : static_cast<int64_t>(std::llround(origin));
+            if (first <= 0) return false;
 
-        // The label can precede the chart's origin even if no trade in the bucket does.
-        // TradingView also serves the first bucket when bar 0 is the symbol's first-ever bar,
-        // measured 2026-12-08; no run input carries that fact, so it is not modelled.
-        const int64_t open = period == CalendarPeriod::NONE
-            ? internal::aggregate_bucket_open_ms(input_ts, seconds, syminfo_.timezone,
-                                                  syminfo_.session)
-            : state.aggregator.bucket_open_ms(input_ts);
-        return open < first;
+            // The label can precede the chart's origin even if no trade in the bucket does.
+            // TradingView also serves the first bucket when bar 0 is the symbol's first-ever
+            // bar, measured 2026-12-08; no run input carries that fact, so it is not modelled.
+            const int64_t open = period == CalendarPeriod::NONE
+                ? internal::aggregate_bucket_open_ms(input_ts, seconds, syminfo_.timezone,
+                                                      syminfo_.session)
+                : state.aggregator.bucket_open_ms(input_ts);
+            return open < first;
+        }
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // Preserve the calendar range rules for other feed and merge paths.
@@ -1515,7 +1521,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
     auto confirmation = state.aggregator.native_period_confirmation(
         state.tf, state.evaluator_input_tf, !pine.lookahead_on);
-    if (next_ms == 0 && period == CalendarPeriod::DAY && confirmation.confirm
+    // Only the feed's final input qualifies: a dated day above also zeroes next_ms
+    // to leave its end to a later input.
+    if (next_ms == 0 && security_next_input_ms_ <= 0 && period == CalendarPeriod::DAY
+        && confirmation.confirm
         && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay && input_tf_ == script_tf_
         && !pine.series_selected_timeframe && !pine.lower_tf_requested
         && !pine.lower_tf_array_requested && !scheduler_.input_is_observed_ticks()) {
