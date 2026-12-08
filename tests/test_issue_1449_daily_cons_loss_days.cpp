@@ -6,7 +6,7 @@
 #include <vector>
 
 // #1449: strategy.risk.max_cons_loss_days on daily bars. Measured on TradingView with owned
-// scripts: a script whose every trade loses (a cash commission per order, the entry filled at
+// scripts (2026-12-08): a script whose every trade loses (a cash commission per order, the entry filled at
 // one daily open and the close at the next) and max_cons_loss_days(2) lists its first round
 // trip and no later trade, on daily charts of four session clocks; with the cap at 1000000 the
 // same script lists all its round trips. One round trip makes two losing days: the entry's
@@ -125,7 +125,7 @@ bool check(const char* name, const Clock& clock, bool buy, int cap, std::size_t 
 
 int main() {
     bool ok = true;
-    // Rule rows: the entry day and the exit day of A are two losing days, so B never fills.
+    // Rule rows: A's entry and exit days both lose, so B never fills. Short row: sell to open, buy to close, same fee.
     ok &= check("overnight session long", overnight, true, 2, 1);
     ok &= check("overnight session short", overnight, false, 2, 1);
     ok &= check("24x7 UTC long", all_day, true, 2, 1);
