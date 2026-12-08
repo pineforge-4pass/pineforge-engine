@@ -6135,6 +6135,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                 // reissue has no new executable fact to record.
                 if (unchanged_dynamic_exit(previous->second)
                     && !reissue_revives_declined_exit(previous->second)) {
+                    previous->second.requested_qty_percent = snapshot.requested_qty_percent;
                     if (previous->second.void_issue && !snapshot.void_issue)
                         unvoid_exit(previous->second);
                     return existing_handle;
@@ -6200,6 +6201,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
                         live->second.fresh_origin_bypass = snapshot.fresh_origin_bypass;
                         live->second.projection_remaining_qty = snapshot.projection_remaining_qty;
                         live->second.qty_percent = snapshot.qty_percent;
+                        live->second.requested_qty_percent = snapshot.requested_qty_percent;
                         live->second.comment = snapshot.comment;
                         save_comments(trade_scratch_run_, comment_key(live->second), notes);
                         live->second.sizing = snapshot.sizing;
@@ -13865,7 +13867,7 @@ void PineExecutionAdapter::stash_id_bound_exits(const SourceId& entry_id) {
             id_bound_exits_.push_back({snapshot.source_id, snapshot.from_entry,
                                        snapshot.exit_levels, snapshot.qty_percent,
                                        snapshot.requested_qty, snapshot.comment,
-                                       snapshot.oca_name});
+                                       snapshot.oca_name, snapshot.requested_qty_percent});
             save_comments(trade_scratch_run_,
                 comment_key(ExitCommentOwner::IdBound, snapshot.source_id, snapshot.from_entry),
                 placement_comments(trade_scratch_run_, snapshot));
@@ -13966,7 +13968,7 @@ void PineExecutionAdapter::rearm_id_bound_exits(const SourceId& entry_id) {
             row.exit_id, row.from_entry, row.levels.limit, row.levels.stop,
             row.levels.trail_points, row.levels.trail_offset, row.levels.trail_price,
             row.qty_percent, row.comment, row.qty, row.oca_name, row.levels.profit_ticks,
-            row.levels.loss_ticks, 0);
+            row.levels.loss_ticks, 0, row.requested_qty_percent);
     }
 }
 
@@ -14041,6 +14043,7 @@ void PineExecutionAdapter::arm_standing_exits_for_opening(
         SourceId exit_id;
         PineExitLevels levels;
         double qty = kNaN;
+        double intent_percent = kNaN;
         std::string comment;
         std::string oca_name;
         PineExitCommentDefinition exit_comments;
@@ -14070,6 +14073,7 @@ void PineExecutionAdapter::arm_standing_exits_for_opening(
         known->command = leg.command_sequence;
         known->levels = leg.exit_levels;
         known->qty = leg.requested_qty;
+        known->intent_percent = leg.requested_qty_percent;
         known->comment = leg.comment;
         known->exit_comments = placement_comments(trade_scratch_run_, leg);
         known->oca_name = leg.oca_name;
@@ -14143,7 +14147,7 @@ void PineExecutionAdapter::arm_standing_exits_for_opening(
             exit_with_reservation_sequence(
                 definition.exit_id, opening.source_id, levels.limit, levels.stop, kNaN, kNaN,
                 kNaN, 100.0, definition.comment, definition.qty, definition.oca_name, kNaN,
-                kNaN, 0);
+                kNaN, 0, definition.intent_percent);
         } catch (...) {
             materializing_parent_ = {};
             throw;
@@ -14174,9 +14178,13 @@ void PineExecutionAdapter::exit_with_leg_comments(
         exit_comments = std::make_shared<const PineExitComments>(
             PineExitComments{comment, comment_profit, comment_loss, comment_trailing});
     ExitCommentCall call(trade_scratch_run_, std::move(exit_comments));
+    // Units take precedence at the call. A percentage can later be lowered
+    // to executable units and still remains a percentage in the mirror.
+    const double intent_percent = std::isfinite(qty) ? kNaN
+        : (std::isnan(qty_percent) ? 100.0 : qty_percent);
     exit_with_reservation_sequence(
         exit_id, from_entry, limit_price, stop_price, trail_points, trail_offset,
-        trail_price, qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks, 0);
+        trail_price, qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks, 0, intent_percent);
 }
 
 namespace {
@@ -14335,7 +14343,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         double trail_offset, double trail_price, double qty_percent,
         const std::string& prior_comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
-        bool prearm_rearm, std::uint64_t placement_evaluation) {
+        double intent_percent, bool prearm_rearm, std::uint64_t placement_evaluation) {
     // A whole-bracket rearm may have started from either leg's effective text.
     const auto exit_comments = issuing_comments(trade_scratch_run_);
     const auto& comment = exit_comments ? exit_comments->common : prior_comment;
@@ -14627,7 +14635,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         && per_entry_exit_call(exit_id, from_entry, limit_price, stop_price, source_trail_points,
                                source_trail_offset, source_trail_price, qty_percent, comment,
                                named_call ? requested_qty : qty, oca_name,
-                               profit_ticks, loss_ticks, command_sequence)) {
+                               profit_ticks, loss_ticks, command_sequence, intent_percent)) {
         return;
     }
     // At the opening entry fill a bracket with both prices exactly on the
@@ -14844,6 +14852,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         pending.trail_offset = source_trail_offset;
         pending.trail_price = source_trail_price;
         pending.qty_percent = qty_percent;
+        pending.requested_qty_percent = intent_percent;
         pending.comment = comment;
         const auto notes_key = comment_key(ExitCommentOwner::Relative, exit_id, from_entry);
         pending.qty = qty;
@@ -14933,6 +14942,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             shadow.oca_name = oca_name;
             shadow.requested_qty = qty;
             shadow.qty_percent = qty_percent;
+            shadow.requested_qty_percent = intent_percent;
             shadow.command_sequence = command_sequence;
             save_comments(trade_scratch_run_, comment_key(shadow), exit_comments);
             // Each call's projection takes the next source sequence, as the
@@ -15056,8 +15066,9 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 exit_id + "\x1f" + from_entry + std::to_string(static_cast<int>(family))));
             if (live == live_by_source_key_.end()) continue;
             if (const auto row = placement_.find(live->second.incarnation);
-                row != placement_.end() && row->second.void_issue) {
-                unvoid_exit(row->second);
+                row != placement_.end()) {
+                row->second.requested_qty_percent = intent_percent;
+                if (row->second.void_issue) unvoid_exit(row->second);
             }
         }
         return;
@@ -15807,6 +15818,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             snapshot.oca_name = oca_name;
             snapshot.requested_qty = qty;
             snapshot.qty_percent = qty_percent; snapshot.deferred_cohort = host_sized;
+            snapshot.requested_qty_percent = intent_percent;
             snapshot.reservation_deferred_to_pending_entry =
                 binds_pending_reversal_entry;
             snapshot.void_issue = void_issue;
@@ -16726,6 +16738,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         snapshot.requested_qty = qty;
         snapshot.projection_remaining_qty = reserved_exit_qty;
         snapshot.qty_percent = qty_percent;
+        snapshot.requested_qty_percent = intent_percent;
         snapshot.command_sequence = command_sequence;
         save_comments(trade_scratch_run_, comment_key(snapshot), exit_comments);
         snapshot.source_sequence = ++source_sequence_;
@@ -18188,7 +18201,7 @@ PineExecutionAdapter::materialize_relative_exits(
                     ? value.profit_ticks : kNaN,
                 value.from_entry.empty() && !(market_fill && value.has_priced_stop)
                     ? value.loss_ticks : kNaN,
-                value.reservation_sequence, false, value.placement_evaluation);
+                value.reservation_sequence, value.requested_qty_percent, false, value.placement_evaluation);
         } catch (...) {
             materializing_relative_ = false;
             materializing_parent_ = {};
@@ -29135,7 +29148,7 @@ bool PineExecutionAdapter::per_entry_exit_call(
         const SourceId& exit_id, const SourceId& from_entry, double limit, double stop,
         double trail_points, double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
-        double profit_ticks, double loss_ticks, std::uint64_t command_sequence) {
+        double profit_ticks, double loss_ticks, std::uint64_t command_sequence, double intent_percent) {
     const auto exit_comments = issuing_comments(trade_scratch_run_);
     const auto notes_key = comment_key(ExitCommentOwner::PerEntry, exit_id, from_entry);
     const auto tracked = [&] {
@@ -29231,6 +29244,7 @@ bool PineExecutionAdapter::per_entry_exit_call(
         added.long_side = long_side;
         added.profit_ticks = profit_ticks;
         added.loss_ticks = loss_ticks;
+        added.requested_qty_percent = intent_percent;
         added.set_text(oca_name, comment);
         save_comments(trade_scratch_run_, notes_key, exit_comments);
         for (const auto& entry : entries) added.children.push_back(entry);
@@ -29249,6 +29263,8 @@ bool PineExecutionAdapter::per_entry_exit_call(
     const bool same_profit = same(record->profit_ticks, profit_ticks);
     const bool same_loss = same(record->loss_ticks, loss_ticks);
     const bool same_definition = same_profit && same_loss && same_text;
+    const bool new_intent = !same(record->requested_qty_percent, intent_percent);
+    record->requested_qty_percent = intent_percent;
     record->profit_ticks = profit_ticks;
     record->loss_ticks = loss_ticks;
     if (!same_text) {
@@ -29268,6 +29284,10 @@ bool PineExecutionAdapter::per_entry_exit_call(
         const PerEntryExitChild child = per_entry_exits_[index].children[position];
         if (child.consumed) continue;
         const auto legs = scoped_per_entry_child_legs(exit_id, child.origin, from_entry);
+        if (new_intent) {
+            for (const auto& leg : legs)
+                placement_.at(leg.incarnation).requested_qty_percent = intent_percent;
+        }
         if (!legs.empty() && config_.calc_on_order_fills && same_text
             && (same_profit != same_loss)) {
             // Repricing one leg does not give its still-working sibling a
@@ -29345,6 +29365,7 @@ void PineExecutionAdapter::submit_per_entry_child(const PerEntryExit& exit,
         snapshot.oca_name = shared;
         snapshot.comment = request.comment;
         snapshot.qty_percent = 100.0;
+        snapshot.requested_qty_percent = exit.requested_qty_percent;
         snapshot.deferred_cohort = true;
         snapshot.is_long = false;
         snapshot.command_sequence = command_sequence;
@@ -29516,6 +29537,7 @@ void PineExecutionAdapter::per_entry_exits_at_entry_fill(
         if (!own) continue;
         PerEntryExit exit;
         exit.exit_id = first->source_id;
+        exit.requested_qty_percent = first->requested_qty_percent;
         exit.cycle = current_position_cycle_;
         exit.long_side = long_side;
         exit.profit_ticks = profit_ticks;
@@ -31881,7 +31903,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     rearm->requested_qty, rearm->oca_name,
                     rearm->exit_levels.profit_ticks,
                     rearm->exit_levels.loss_ticks,
-                    0, /*prearm_rearm=*/!source_market_entry(*placement_snapshot)
+                    0, rearm->requested_qty_percent, /*prearm_rearm=*/!source_market_entry(*placement_snapshot)
                         || rearm->projection_position_side == static_cast<std::int32_t>(
                             long_position ? PositionSide::LONG : PositionSide::SHORT));
                 // A leg's place is the one it held before the re-issue or, for
@@ -34465,11 +34487,15 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
                         out->pine_frozen_market_instruction_target_id,
                         &out->pine_frozen_market_instruction_target_id_truncated,
                         &out->pine_frozen_market_instruction_target_id_hash64);
-    const bool explicit_units = has_requested_units(snapshot);
-    const bool percentage = !explicit_units && std::isfinite(snapshot.qty_percent);
+    const bool has_percent_request = std::isfinite(snapshot.requested_qty_percent);
+    const bool explicit_units = !has_percent_request && has_requested_units(snapshot);
+    const double percent = has_percent_request ? snapshot.requested_qty_percent : snapshot.qty_percent;
+    // A recorded 100 asks for all; a legacy stored 100 reported a fraction.
+    const bool percentage = !explicit_units
+        && (has_percent_request ? percent != 100.0 : std::isfinite(percent));
     out->quantity_intent_kind = explicit_units ? 2U : (percentage ? 3U : 1U);
     out->quantity_intent_units = explicit_units ? snapshot.requested_qty : 0.0;
-    out->quantity_intent_numerator = percentage ? snapshot.qty_percent : 0.0;
+    out->quantity_intent_numerator = percentage ? percent : 0.0;
     out->quantity_intent_denominator = percentage ? 100.0 : 0.0;
     const double exposure = snapshot.from_entry.empty() ? 0.0
         : owner_->cohort_exposure_for(snapshot.from_entry);

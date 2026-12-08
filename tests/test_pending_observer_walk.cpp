@@ -1124,11 +1124,16 @@ int serialize_old(const RawRow& selected, const std::vector<RawRow>& rows,
                         out->pine_frozen_market_instruction_target_id,
                         &out->pine_frozen_market_instruction_target_id_truncated,
                         &out->pine_frozen_market_instruction_target_id_hash64);
-    const bool explicit_units = std::isfinite(snapshot.requested_qty);
-    const bool percentage = !explicit_units && std::isfinite(snapshot.qty_percent);
+    const bool has_percent_request = std::isfinite(snapshot.requested_qty_percent);
+    const bool explicit_units = !has_percent_request && std::isfinite(snapshot.requested_qty)
+        && (snapshot.family != PineOrderFamily::Entry || snapshot.qty_type < 0
+            || snapshot.qty_type == static_cast<int>(QtyType::FIXED));
+    const double percent = has_percent_request ? snapshot.requested_qty_percent : snapshot.qty_percent;
+    const bool percentage = !explicit_units
+        && (has_percent_request ? percent != 100.0 : std::isfinite(percent));
     out->quantity_intent_kind = explicit_units ? 2U : (percentage ? 3U : 1U);
     out->quantity_intent_units = explicit_units ? snapshot.requested_qty : 0.0;
-    out->quantity_intent_numerator = percentage ? snapshot.qty_percent : 0.0;
+    out->quantity_intent_numerator = percentage ? percent : 0.0;
     out->quantity_intent_denominator = percentage ? 100.0 : 0.0;
     const double exposure = snapshot.from_entry.empty() ? 0.0
         : facts.exposure(snapshot.from_entry);
