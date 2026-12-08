@@ -1,3 +1,4 @@
+// Not measured on TradingView: invented bars; the expected values follow the rule stated in #1454.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
