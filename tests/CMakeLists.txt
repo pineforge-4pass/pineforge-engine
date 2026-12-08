@@ -8011,6 +8011,21 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         COMMAND test_history_tick_adapter declared_switch_market_fill_point)
     add_test(NAME test_history_tick_intraday_market_fill_point
         COMMAND test_history_tick_adapter intraday_market_fill_point)
+
+    add_executable(test_history_tick_order_cases test_history_tick_order_cases.cpp)
+    target_link_libraries(test_history_tick_order_cases PRIVATE pineforge)
+    target_compile_options(test_history_tick_order_cases PRIVATE -ffp-contract=off)
+    add_test(NAME test_history_tick_reversal_control
+        COMMAND test_history_tick_order_cases reversal_control)
+    add_test(NAME test_history_tick_reentry_control
+        COMMAND test_history_tick_order_cases reentry_control)
+    add_test(NAME test_history_tick_limit_control
+        COMMAND test_history_tick_order_cases limit_control)
+    add_test(NAME test_history_tick_session_four_fills
+        COMMAND test_history_tick_order_cases session_four_fills)
+    add_test(NAME test_history_tick_session_four_fills_control
+        COMMAND test_history_tick_order_cases session_control)
+
     # Issue #1451: same-timeframe input runs as served, one chart bar per input bar.
     add_executable(test_history_tick_same_timeframe test_history_tick_same_timeframe.cpp)
     target_link_libraries(test_history_tick_same_timeframe PRIVATE pineforge)
