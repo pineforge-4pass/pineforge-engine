@@ -24,10 +24,18 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pineforge {
 namespace internal {
+
+// Build the chart partition from ordered calendar days, given as open and
+// exclusive close. The caller supplies a nonempty calendar.
+void build_calendar_day_partition(
+    NativeDayPartition& out, const std::string& tz, const std::string& session,
+    const std::vector<std::pair<int64_t, int64_t>>& days,
+    std::size_t projection_cache_bytes, const std::string& scratch_directory);
 
 // Shared quantity-comparison epsilons. Both values are unchanged from the
 // bare literals they replaced — they exist purely to name the magic numbers
