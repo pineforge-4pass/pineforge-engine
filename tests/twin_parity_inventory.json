@@ -423,7 +423,7 @@
     },
     "test_strategy_commands_extra": {
       "baseAssertions": 26,
-      "reason": "#1484: the trade-start gate admits the start bar itself, as TradingView does; the base's trade-start buffer case pinned the old one-script-interval buffer (a market order placed on the bar before the start filled at the start bar's open, base lines 194-195), and the twin now expects that bar gated like any earlier bar (no trade, flat position); the other 24 assertions match the base literally",
+      "reason": "#1484: the trade-start gate admits the start bar itself, as TradingView does (derived from a TradingView reference tape captured 2026-12-08); the base's trade-start buffer case pinned the old one-script-interval buffer (a market order placed on the bar before the start filled at the start bar's open, base lines 194-195), and the twin now expects that bar gated like any earlier bar (no trade, flat position); the other 24 assertions match the base literally",
       "twin": "test_strategy_commands_extra_l4d.cpp",
       "twinAssertionSha256": "a01505a9193e04b1189dce89aefa90d0c04fda1cd188ab8a66028e53f82cb412",
       "twinAssertions": 26

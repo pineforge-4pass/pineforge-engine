@@ -14,6 +14,7 @@ import run_strategy
 
 
 class StartGateTests(unittest.TestCase):
+    # Derived from a TradingView reference tape captured 2026-12-08; bars and prices here are invented.
     def test_first_market_fill_after_warmup(self):
         interval = 15 * 60_000
         bars = [interval * i for i in range(96, 104)]

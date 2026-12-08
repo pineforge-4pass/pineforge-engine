@@ -6,6 +6,16 @@
 #include <cstdio>
 #include <limits>
 
+// A same-bar reversal (an opposite entry at 100% of equity, then a
+// close of the held id and a close_all) whose next open gaps above
+// the signal close costs more there than the equity it was sized
+// from. TradingView refuses the whole reversal and holds the
+// position through that bar; neither close fills (TradingView
+// reference tape, captured 2026-12-01). The repository records the
+// rule on a fractional lot grid
+// (tests/test_declined_reversal_close_leg.cpp,
+// tests/test_reversal_close_all_tapes.cpp); this file pins it on a
+// whole-unit grid.
 namespace {
 using namespace pineforge;
 

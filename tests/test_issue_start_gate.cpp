@@ -58,7 +58,9 @@ int main() {
         assert(entry == signal + chart);
         assert(placed == signal);
     };
+    // Derived from a TradingView reference tape captured 2026-12-08.
     check(15, signal);
+    // Engine-only rows below (a finer input feed naming the start); not measured on TradingView.
     // The last input of the signal bar can name the start.
     check(1, signal + chart - minute);
     // A start on a script open already names the whole signal bar.
