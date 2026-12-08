@@ -3550,17 +3550,17 @@ private:
     void refresh_configuration_scopes(const PineStrategyConfig& config) noexcept;
     bool bind_bracket_to_market_turn();
     void release_market_turn_brackets(const NativeDecisionContext&);
-    // After a source evaluation, queue this bar's marketable
-    // flat entries in TradingView's order at their shared fill point.
-    void order_same_point_entries();
+    void order_same_point_entries(); // Queue entries in order at their shared fill point.
+    void note_full_close_exit_cancel(const std::vector<std::pair<std::uint64_t, std::uint64_t>>&);
+    std::uint64_t reopen_after_full_close(native_order::RequestHandle, const SourceId&, bool) const;
     void order_same_cycle_opposite_market_entries();
     bool same_cycle_opposite_market_read_shape(
         const NativePhysicalPosition& base_pos, int cycle_bar, std::int64_t cycle_open_ms,
         bool candidates_unit_qty, const std::vector<NativeWorkingRequest>& live_requests,
         std::size_t long_count, std::size_t short_count, bool turn_called_before_reopen) const;
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
-    // The configurations those flat-pair rules cover,
-    // and whether a pair's opposite member fills next at the same price.
+    bool full_close_reopen_terms(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
+                                 native_order::ExecutionTerms&) const;
     bool same_point_pair_scope() const;
     bool same_point_two_leg_book(const SourceId& id, std::int64_t script_open_ms) const;
     bool same_point_pair_fill_follows(const PlacementSnapshot& filled,
