@@ -200,6 +200,10 @@ BAR_VIEW_READS = {
         ': data.bars.size;',
         'feed.bars.clear();',
         'feed.close_ms.clear();',
+        # has_native_daily_feed: asks only whether a bound "D" feed holds bars (a
+        # native daily feed makes the chart-only key redundant, #1123); it reads no
+        # bar and no close.
+        'return !feed.bars.empty()',
     ),
     'src/source/pine_strategy_host.cpp': (
         'if (args.n > 0 && args.bars == nullptr) {',
