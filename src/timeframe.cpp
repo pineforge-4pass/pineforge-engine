@@ -1482,6 +1482,9 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         const bool boundary = input_bucket.key != current_bucket.key;
 
         if (boundary) {
+            // The first input of a coarser bucket can also reach its end.
+            const bool reaches_bucket_end = input_seconds > 0 && target_seconds > input_seconds
+                && input_bar.timestamp + input_seconds * 1000 >= input_bucket.end_ms;
             if (s.current_emitted_complete) {
                 feed_reset_current(s, input_bar);
                 // The incoming bar can be both the first child of a fresh HTF
@@ -1524,9 +1527,6 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                         singleton_session_final = true;
                     }
                 }
-                // The bucket's first input can also close it by reaching its end.
-                const bool reaches_bucket_end = input_seconds > 0 && target_seconds > input_seconds
-                    && input_bar.timestamp + input_seconds * 1000 >= input_bucket.end_ms;
                 const bool complete = reaches_bucket_end || singleton_session_final
                     || (ratio > 1 && closed_by_caller(input_bucket));
                 if (complete) {
@@ -1545,6 +1545,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             result.is_complete = true;
             result.sub_bar_count = s.sub_bar_count;
             feed_reset_current(s, input_bar);
+            result.current_reached_end = reaches_bucket_end;
             return result;
         }
 
