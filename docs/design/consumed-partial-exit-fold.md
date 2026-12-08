@@ -56,12 +56,12 @@ The slab uses design (b), maintained transforms. Deferring the sort until a
 hash request would put the work on the per-bar path. The scheduler calls
 `scheduler_record_broker_hash` once per terminal script dispatch, including
 its quiet carried-callback branch
-(`src/source/pine_scheduler_native.cpp:844`,
-`src/source/pine_scheduler_native.cpp:805`). With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4555`).
+(`src/source/pine_scheduler_native.cpp:858`,
+`src/source/pine_scheduler_native.cpp:819`). With recording enabled this
+calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4573`).
 `on_native_bar` then refreshes the recorded row after the adapter's close
 (`src/source/pine_strategy_host.cpp:1070`); its `recording` guard
-(`src/source/pine_strategy_host.cpp:1095`) enables
+(`src/source/pine_strategy_host.cpp:1096`) enables
 `capture_script_continuation_hash`
 (`src/source/pine_strategy_host.cpp:990`). Thus an ordinary recorded script
 bar folds the table twice. Recorded magnifier sub-bars can refresh it too.
