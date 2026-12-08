@@ -3730,11 +3730,6 @@ function(pineforge_add_unit_test test_name)
     if(test_name STREQUAL "test_multi_day_periods_bounded")
         # Give the longest row priority over the command-after slices.
         set_tests_properties(${test_name} PROPERTIES COST 700)
-        get_test_property(${test_name} COST _pf_multi_day_cost)
-        if(NOT _pf_multi_day_cost GREATER 0)
-            message(FATAL_ERROR
-                "${test_name}: expected a positive CTest COST, got ${_pf_multi_day_cost}")
-        endif()
     endif()
 endfunction()
 

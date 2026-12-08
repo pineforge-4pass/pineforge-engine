@@ -280,7 +280,7 @@ def python_programs(cmake_path, line, name, args, unknown=None):
                 programs = []
                 operands = iter(words[1:])
                 for word in operands:
-                    if word in ('-p', '-k', '-m'):
+                    if word in ('-p', '-k', '-m', '--basetemp'):
                         if next(operands, None) is None:
                             raise SweepError(f'{where} has no argument for pytest {word}')
                     elif word.partition('::')[0].endswith('.py'):
