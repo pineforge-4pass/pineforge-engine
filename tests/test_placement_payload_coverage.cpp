@@ -35,8 +35,9 @@
 
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
 // expectation corrected: 2040 -> 2048, because #1223 adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
+// expectation corrected: 2048 -> 2056, because the placement retains the exit's requested percent.
 static_assert(
-    sizeof(pineforge::source::PlacementSnapshot) == 2048,
+    sizeof(pineforge::source::PlacementSnapshot) == 2056,
     "PlacementSnapshot size changed: add the new field to PAYLOAD_MEMBERS in "
     "src/source/exit_payload_codec.inc, payload_fields in "
     "src/source/exit_scratch_versions_production.cpp, and this test's field list");
@@ -333,6 +334,7 @@ Snapshot build_non_default_placement() {
     p.requested_qty = 11.25;
     p.projection_remaining_qty = 12.5;
     p.qty_percent = 37.5;
+    p.requested_qty_percent = 62.5;
     p.is_long = false;
     p.immediately = true;
     p.opening = true;
@@ -958,6 +960,13 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_double(view, "requested_qty", out.requested_qty, st);
     read_double(view, "projection_remaining_qty", out.projection_remaining_qty, st);
     read_double(view, "qty_percent", out.qty_percent, st);
+    pd::PayloadField requested;
+    const auto status = view.find("requested_qty_percent", requested);
+    if (status == Status::not_found)
+        out.requested_qty_percent = std::numeric_limits<double>::quiet_NaN();
+    else
+        record_status(st, "requested_qty_percent",
+                      status == Status::ok ? requested.real_value(out.requested_qty_percent) : status);
     read_bool(view, "is_long", out.is_long, st);
     read_bool(view, "immediately", out.immediately, st);
     read_bool(view, "opening", out.opening, st);
