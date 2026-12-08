@@ -36580,7 +36580,7 @@
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
     "if ( default_sized && reverses && is_long && current_point ) #1",
     "for ( const auto & handle : live_handles_ ) #1",
-    "if ( prior . family = = PineOrderFamily :: Entry && prior . opening && prior . is_long && prior . replaced_opening && prior . replacement_predecessor_market && current_evaluation ( prior ) && prior . placement_script_open_ms = = current_point -> decision . script_bar_open_ms ) #1"
+    "if ( prior . family = = PineOrderFamily :: Entry && prior . opening && prior . is_long && prior . source_id ! = id && prior . replaced_opening && prior . replacement_predecessor_market && current_evaluation ( prior ) && prior . placement_script_open_ms = = current_point -> decision . script_bar_open_ms && ! replaces_a_replacement ( handle ) ) #1"
    ],
    "cls": "grow",
    "spelling": "superseded_buy_replacements . push_back ( . . . )",
@@ -36666,6 +36666,34 @@
    ],
    "cls": "assign",
    "spelling": "oca_name = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "booked",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( coof_recalc_active_ && ! coof_first_open_ && ! coof_lower_path && priced ) #1",
+    "if ( ! reached && ( pure_limit || pure_stop ) && ! config_ . process_orders_on_close && ( waypoint_index = = 1 || waypoint_index = = 2 ) && finite_positive ( waypoint ) && finite_positive ( birth ) && ( ! coof_fill_on_path_point ( ) || forced_first_extreme ) && executable_at ( birth ) && executable_at ( waypoint ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "booked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "booked",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
+    "if ( coof_recalc_active_ && coof_lower_path && priced && ! config_ . process_orders_on_close ) #1",
+    "else if ( ( lower_limit || lower_stop ) && lower_next && finite_positive ( lower_next -> price ) && finite_positive ( lower_birth ) ) #1",
+    "if ( executable_at ( waypoint ) ) #1",
+    "else #1"
+   ],
+   "cls": "assign",
+   "spelling": "booked = . . .",
    "ordinal": 1
   },
   {
@@ -41205,6 +41233,17 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "booked",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "double PineExecutionAdapter :: lagged_margin_follow_up_units ( const std :: vector < NativeOpenLot > & lots , const SourceMarginMoney & money , double called , double fill , std :: int64_t sub_bar_open_ms ) const #1"
+   ],
+   "cls": "assign",
+   "spelling": "booked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "taken",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -41403,6 +41442,18 @@
    ],
    "cls": "grow",
    "spelling": "lots . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "booked",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "bool PineExecutionAdapter :: run_close_sized_open_calls ( double units , double opening_mark , const NativeDecisionContext & context ) #1",
+    "if ( rules . booked_open_recheck && detail :: run_position ( require_host ( ) ) . signed_units ! = 0 . 0 ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "booked = . . .",
    "ordinal": 1
   },
   {
@@ -44699,6 +44750,65 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "placed_before",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: on_applied ( const native_order :: ExecutionAppliedEvent & event , const NativeDecisionContext & context ) #1",
+    "if ( placement_snapshot && placement_snapshot -> opening && std :: abs ( event . opened_units ) > 0 . 0 ) #1",
+    "if ( ! partial_prearmed_parent ) #1",
+    "if ( rearm ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: pair < std :: uint64_t , std :: uint64_t > >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "placed_before",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: on_applied ( const native_order :: ExecutionAppliedEvent & event , const NativeDecisionContext & context ) #1",
+    "if ( placement_snapshot && placement_snapshot -> opening && std :: abs ( event . opened_units ) > 0 . 0 ) #1",
+    "if ( ! partial_prearmed_parent ) #1",
+    "if ( rearm ) #1",
+    "for ( const auto & at : reissue_host . native_working_requests ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "placed_before . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "booked",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: on_applied ( const native_order :: ExecutionAppliedEvent & event , const NativeDecisionContext & context ) #1",
+    "if ( placement_snapshot && placement_snapshot -> opening && std :: abs ( event . opened_units ) > 0 . 0 ) #1",
+    "if ( ! partial_prearmed_parent ) #1",
+    "if ( rearm ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < ReissuedLeg >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "booked",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: on_applied ( const native_order :: ExecutionAppliedEvent & event , const NativeDecisionContext & context ) #1",
+    "if ( placement_snapshot && placement_snapshot -> opening && std :: abs ( event . opened_units ) > 0 . 0 ) #1",
+    "if ( ! partial_prearmed_parent ) #1",
+    "if ( rearm ) #1",
+    "if ( zero_offset_trail ) #1",
+    "for ( const auto & at : reissue_host . native_working_requests ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "booked . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "pending",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -45580,6 +45690,19 @@
    ],
    "cls": "assign",
    "spelling": "queued = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "booked",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "int PendingIntentView :: probe_fill_qty ( int index , double fill_price , double * qty , int * close_only , int * partition ) const noexcept #1",
+    "if ( opposite && snapshot . family = = PineOrderFamily :: Order && ( host_resolved || std :: isfinite ( transaction ) ) ) #1",
+    "try #1"
+   ],
+   "cls": "assign",
+   "spelling": "booked = . . .",
    "ordinal": 1
   },
   {
@@ -46521,6 +46644,17 @@
    ],
    "cls": "grow",
    "spelling": "old_ . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "booked",
+   "scope": [
+    "namespace pineforge :: source #9",
+    "bool PineExecutionAdapter :: submit_long_tick_margin_units ( const Bar & bar , const double * path , int point , double mark , const NativeDecisionContext & context , double units ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "booked = . . .",
    "ordinal": 1
   },
   {
@@ -49351,6 +49485,54 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "symbol_calendar_legs",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #2"
+   ],
+   "cls": "decl",
+   "spelling": "SymbolCalendarLegs",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "legs",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #2",
+    "SymbolCalendarLegs symbol_calendar_legs ( const native_calendar :: SessionCalendar & session , std :: int64_t open , std :: int64_t close ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "SymbolCalendarLegs",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "legs",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #2",
+    "SymbolCalendarLegs symbol_calendar_legs ( const native_calendar :: SessionCalendar & session , std :: int64_t open , std :: int64_t close ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "legs . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "legs",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: int64_t source :: PineStrategyHost :: symbol_calendar_open_before ( std :: int64_t before ) const #1",
+    "if ( session_flag_calendar_ && session_flag_calendar_ -> windows ( ) . size ( ) > 1 ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "SymbolCalendarLegs",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "opens",
    "scope": [
     "namespace pineforge #1",
@@ -49439,6 +49621,41 @@
    ],
    "cls": "assign",
    "spelling": "symbol_calendar_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "legs",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: int64_t source :: PineStrategyHost :: symbol_calendar_open_from ( std :: int64_t at ) const #1"
+   ],
+   "cls": "assign",
+   "spelling": "legs = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "day_legs",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: int64_t source :: PineStrategyHost :: symbol_calendar_open_from ( std :: int64_t at ) const #1",
+    "+ + it ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "SymbolCalendarLegs",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "<temp:SymbolCalendarLegs>",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: int64_t source :: PineStrategyHost :: symbol_calendar_open_from ( std :: int64_t at ) const #1",
+    "+ + it ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "SymbolCalendarLegs",
    "ordinal": 1
   },
   {
@@ -49760,7 +49977,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
-    "namespace #2",
+    "namespace #3",
     "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
@@ -49774,7 +49991,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
-    "namespace #2",
+    "namespace #3",
     "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
@@ -49788,7 +50005,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
-    "namespace #2",
+    "namespace #3",
     "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
@@ -49802,7 +50019,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
-    "namespace #2",
+    "namespace #3",
     "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
@@ -49816,7 +50033,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "namespace #2",
+    "namespace #3",
     "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
@@ -49830,7 +50047,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
-    "namespace #2",
+    "namespace #3",
     "template < typename SecurityStates > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const std :: map < int , source :: PineSecurityEvalState > & pine_states ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"

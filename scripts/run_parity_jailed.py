@@ -360,6 +360,15 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
                     stamps, span[0], span[1], interval).start_ms
                 if stamps and signal - interval > stamps[0]:
                     signal_start = signal
+            elif served_range is None:
+                # As run_strategy.main(): a limit or stop entry can rest many bars
+                # before TV's first fill, so the first run trades from the first
+                # loaded bar TradingView is known to have computed and keeps the
+                # signal-bar start as its fallback (_tv_open_start).
+                opened = _strategy._tv_open_start(
+                    stamps, window, None if first is None else first[0], interval)
+                if opened is not None:
+                    trade_start, signal_start = opened.start_ms, window.start_ms
 
     # This helper is the same pre-trimmer used by the release runner. It
     # operates in trusted preparation, before the child has RLIMIT_FSIZE=0.
@@ -863,8 +872,9 @@ def run_cases(cases, output_dir, *, launcher, arena_bytes, report_mode="fd",
                     launched, prepared, launcher, result, harness_paths,
                     report_cap)
                 _check_report(report, raw_trades, prepared)
-                # Match the existing driver's retry when its first-bar gate
-                # admitted a fill TradingView never had.
+                # Match the existing driver's retry when its earlier gate (TV's
+                # first computed bar or _tv_open_start) admitted a fill
+                # TradingView never had.
                 if (prepared.signal_start is not None
                         and _strategy._entered_before_tv(
                             _convert(raw_trades, None), prepared.report_window[0]) is not None):

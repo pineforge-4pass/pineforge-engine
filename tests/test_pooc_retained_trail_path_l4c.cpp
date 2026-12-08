@@ -232,6 +232,108 @@ void test_realtime_ticks_keep_previously_observed_best() {
         CHECK(p.stream_end(false));
     }
 }
+
+// A process_orders_on_close strategy that re-issues strategy.exit at every
+// close of its position, each call with its own trail operands (an
+// ATR-scaled trail, say): 1.5 before `zero_offset_bar` (a two-tick
+// activation and a one-tick offset), 0.9 from it on (a one-tick activation
+// and an offset that floors to zero ticks). Invented one-tick moves on a
+// 0.01 grid, the short side mirrored around the 50.00 entry.
+struct ReissuedTrailStrategy final : pineforge::source::PineStrategyHost {
+    bool is_long = true;
+    int zero_offset_bar = 2;
+
+    ReissuedTrailStrategy() {
+        initial_capital_ = 25000;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1;
+        commission_value_ = 0;
+        slippage_ = 0;
+        pyramiding_ = 1;
+        process_orders_on_close_ = true;
+        calc_on_order_fills_ = false;
+        syminfo_mintick_ = 0.01;
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) strategy_entry("E", is_long, kNaN, kNaN, 1);
+        if (bar_index_ != 0 && position_side_ == PositionSide::FLAT) return;
+        const double trail = bar_index_ < zero_offset_bar ? 1.5 : 0.9;
+        strategy_exit("X", "E", kNaN, kNaN, trail, trail);
+    }
+
+    double position_size() const { return signed_position_size(); }
+
+    void run_fixture(std::vector<Bar> bars) {
+        for (size_t i = 0; i < bars.size(); ++i) {
+            bars[i].timestamp = 1000000LL + i * 900000;
+        }
+        run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(last_error().empty());
+    }
+};
+
+struct ReissueFeed {
+    bool is_long;
+    std::vector<Bar> bars;
+    double close_exit;  // bar 2's close, where the trail exits
+};
+
+// Bar 2's call re-issues the trail with an offset that floors to zero ticks
+// and an activation that bar 2's own close reaches, while the stop the
+// earlier calls left in force is not reached on bar 2's path. Under
+// process_orders_on_close TradingView fills that trail at bar 2's close, at
+// the close: the zero offset puts its stop at the best the close carries.
+// Left resting, it exits on bar 3 instead. Two shapes per side: the earlier
+// calls' trail not armed yet and the close exactly at the new activation;
+// and that trail armed at bar 2's open, its one-tick stop untouched, with
+// the close one tick past the new activation.
+void test_reissued_zero_offset_trail_fills_at_reaching_close() {
+    const ReissueFeed feeds[] = {
+        {true, {mk(50.00, 50.00, 50.00, 50.00), mk(50.01, 50.01, 50.01, 50.01),
+                mk(50.01, 50.01, 50.01, 50.01), mk(50.02, 50.02, 50.01, 50.01)}, 50.01},
+        {false, {mk(50.00, 50.00, 50.00, 50.00), mk(49.99, 49.99, 49.99, 49.99),
+                 mk(49.99, 49.99, 49.99, 49.99), mk(49.98, 49.99, 49.98, 49.99)}, 49.99},
+        {true, {mk(50.00, 50.00, 50.00, 50.00), mk(50.01, 50.01, 50.01, 50.01),
+                mk(50.02, 50.02, 50.02, 50.02), mk(50.03, 50.03, 50.02, 50.02)}, 50.02},
+        {false, {mk(50.00, 50.00, 50.00, 50.00), mk(49.99, 49.99, 49.99, 49.99),
+                 mk(49.98, 49.98, 49.98, 49.98), mk(49.97, 49.98, 49.97, 49.98)}, 49.98},
+    };
+    for (const ReissueFeed& feed : feeds) {
+        ReissuedTrailStrategy s;
+        s.is_long = feed.is_long;
+        s.run_fixture(feed.bars);
+        CHECK(s.trade_count() == 1);
+        if (s.trade_count() < 1) continue;
+        const Trade& trade = s.get_trade(0);
+        CHECK(trade.is_long == feed.is_long);
+        CHECK(trade.entry_bar_index == 0);
+        CHECK(std::abs(trade.entry_price - 50.00) < 1e-9);
+        CHECK(trade.exit_bar_index == 2);
+        CHECK(std::abs(trade.exit_price - feed.close_exit) < 1e-9);
+        CHECK(trade.exit_id == "X");
+        CHECK(std::abs(s.position_size()) < 1e-9);
+    }
+}
+
+// Control: the same calls, but bar 2 closes back at the entry, short of the
+// one-tick activation its call re-issues. Nothing fills at that close, nor
+// on bar 3, which stays there: the position is still held.
+void test_reissued_zero_offset_trail_rests_short_of_activation() {
+    const ReissueFeed feeds[] = {
+        {true, {mk(50.00, 50.00, 50.00, 50.00), mk(50.01, 50.01, 50.01, 50.01),
+                mk(50.00, 50.00, 50.00, 50.00), mk(50.00, 50.00, 50.00, 50.00)}, kNaN},
+        {false, {mk(50.00, 50.00, 50.00, 50.00), mk(49.99, 49.99, 49.99, 49.99),
+                 mk(50.00, 50.00, 50.00, 50.00), mk(50.00, 50.00, 50.00, 50.00)}, kNaN},
+    };
+    for (const ReissueFeed& feed : feeds) {
+        ReissuedTrailStrategy s;
+        s.is_long = feed.is_long;
+        s.run_fixture(feed.bars);
+        CHECK(s.trade_count() == 0);
+        CHECK(std::abs(s.position_size() - (feed.is_long ? 1.0 : -1.0)) < 1e-9);
+    }
+}
 }  // namespace
 
 int main() {
@@ -244,6 +346,8 @@ int main() {
     test_new_close_entry_does_not_inherit_pre_entry_extreme();
     test_same_bar_close_reentry_starts_new_position_cycle();
     test_realtime_ticks_keep_previously_observed_best();
+    test_reissued_zero_offset_trail_fills_at_reaching_close();
+    test_reissued_zero_offset_trail_rests_short_of_activation();
     std::printf("pooc_retained_trail_path: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

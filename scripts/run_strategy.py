@@ -4728,7 +4728,10 @@ def _tv_entry_emit_window(feed_ts: list[int], first_entry_ms: int, last_entry_ms
     enters nothing before the bar the tape reports from (TradingView's first
     entry less one bar interval), since TradingView filled nothing before its
     first entry (_entered_before_tv); a run that does is run again from the
-    signal bar. Reported trades are unchanged either way."""
+    signal bar. When neither record widens this window, main() opens the
+    first run on the first loaded bar TradingView is known to have computed,
+    with the same fallback (_tv_open_start). Reported trades are unchanged
+    either way."""
     report_start_ms = first_entry_ms - bar_interval_ms
     fill_index = -1
     for index, ts in enumerate(feed_ts):
@@ -4784,6 +4787,63 @@ def _describe_tv_entry_window(w: TvEntryWindow) -> str:
     return (f"start {_fmt_utc_ms(w.start_ms)} (the feed bar before TV's first "
             f"entry bar {_fmt_utc_ms(w.fill_bar_ms)} is "
             f"{_fmt_utc_ms(w.signal_bar_ms)}, not earlier: unchanged); {reported}")
+
+
+class TvOpenStart(NamedTuple):
+    """The first run's earlier trading start (_tv_open_start)."""
+    start_ms: int   # the first loaded bar TradingView is known to have computed
+    source: str     # which bar that is, for the log lines
+
+
+def _tv_open_start(feed_ts: list[int], window: TvEntryWindow,
+                   tv_first_bar_ms: int | None,
+                   bar_interval_ms: int) -> TvOpenStart | None:
+    """The first run's trading start when TradingView's trade list alone sets
+    the window: neither the served range nor the first-computed-bar rule of
+    _tv_entry_emit_window widened it, so ``window.start_ms`` is the signal bar
+    of TV's first entry.
+
+    A limit or stop entry rests from the bar it is placed on until a bar
+    reaches its price, any number of bars later, and the engine drops every
+    strategy command issued more than one script interval before the trading
+    start (trading_window_active, src/source/pine_strategy_commands.cpp). A
+    signal-bar start therefore drops an order TradingView placed several bars
+    before its first fill: TV's first trade is missing, and so is every later
+    trade that position shaped.
+
+    The earlier start is the first loaded bar TradingView is known to have
+    computed: the first loaded bar at or after its recorded first computed
+    bar (_tv_first_bar: TradingView runs no command before that bar), or the
+    loaded feed's first bar when none is recorded, since nothing then says
+    TradingView's history starts later than the loaded feed. TradingView ran
+    the script on every bar from there, so an order it placed there or later
+    is placed in this run too, however long it rests. main() keeps the
+    signal-bar start as the fallback, as for a feed that starts on TV's first
+    computed bar: a run from here that enters before the bar TV's entries are
+    reported from (_entered_before_tv) is not TradingView's run there, and it
+    is run again from the signal bar.
+
+    None when the earlier start would admit no loaded bar the signal-bar start
+    does not (both counted with the engine's one-interval allowance), so the
+    run would repeat today's; None also for an empty feed or for no loaded bar
+    at or after the recorded first computed bar."""
+    if not feed_ts:
+        return None
+    if tv_first_bar_ms is None:
+        start_ms = feed_ts[0]
+        source = "the loaded feed's first bar"
+    else:
+        start_ms = next((ts for ts in feed_ts if ts >= tv_first_bar_ms), None)
+        if start_ms is None:
+            return None
+        source = ("TV's first computed bar" if start_ms == tv_first_bar_ms
+                  else "the first loaded bar after TV's first computed bar")
+    # Loaded bars the engine's gate drops for each start.
+    open_dropped = sum(1 for ts in feed_ts if ts < start_ms - bar_interval_ms)
+    signal_dropped = sum(1 for ts in feed_ts if ts < window.start_ms - bar_interval_ms)
+    if open_dropped >= signal_dropped:
+        return None
+    return TvOpenStart(start_ms, source)
 
 
 def _infer_bar_interval_ms(csv_path: Path) -> int:
@@ -5472,8 +5532,10 @@ def _main_run(args, resources) -> int:
     tv_window_used = False
     tv_span: tuple[int, int] | None = None
     # The signal-bar start, when the window opens earlier on TradingView's
-    # first computed bar: the run falls back to it (_entered_before_tv).
+    # first computed bar or at _tv_open_start: the run falls back to it
+    # (_entered_before_tv). first_run_from names the earlier start's bar.
     signal_start_ms: int | None = None
+    first_run_from = "TV's first computed bar"
     # Whether this run declares the tape's first computed bar to the engine
     # as the series origin (_series_origin_plan): only with a tape in use.
     origin_declared = False
@@ -5561,6 +5623,21 @@ def _main_run(args, resources) -> int:
             print("  emit-window: this window may hide an order placed before it opens; "
                   "an earlier start can come from inputs.json tv_served_range_ms or "
                   "metrics.json rangeProvenance.returnedRange.from.")
+            # A limit or stop entry can rest many bars before TV's first fill:
+            # the first run trades from the first loaded bar TradingView is
+            # known to have computed and falls back to the window above.
+            open_start = _tv_open_start(
+                feed_ts, tv_window, None if tv_first_bar is None else tv_first_bar[0],
+                bar_interval_ms)
+            if open_start is not None:
+                emit_window = (open_start.start_ms, tv_window.end_ms)
+                signal_start_ms = tv_window.start_ms
+                first_run_from = open_start.source
+                print("  emit-window: the first run trades from "
+                      f"{_fmt_utc_ms(open_start.start_ms)} = {open_start.source}, so an "
+                      "order placed there or later and resting into TV's first entry bar "
+                      f"is live; it runs again from {_fmt_utc_ms(tv_window.start_ms)} if "
+                      "it enters before TV's first entry")
         if served_range is not None:
             print(f"  served-range: entries written from {_fmt_utc_ms(served_range[0])} "
                   f"to {_fmt_utc_ms(served_range[1])}, the chart range TradingView "
@@ -5754,7 +5831,7 @@ def _main_run(args, resources) -> int:
             # TradingView filled nothing before its first entry; a run that
             # entered before the tape's report bound is not TradingView's there,
             # so it runs as a warmed run does.
-            print(f"  emit-window: the run from TV's first computed bar entered at "
+            print(f"  emit-window: the run from {first_run_from} entered at "
                   f"{_fmt_utc_ms(early)}, before TV's first entry, where TV filled "
                   f"nothing: run again from {_fmt_utc_ms(signal_start_ms)}")
             trade_start_ms = signal_start_ms

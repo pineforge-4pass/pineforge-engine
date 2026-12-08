@@ -23,6 +23,14 @@
  * Unchanged in these modes; not measured: process_orders_on_close,
  * calc_on_order_fills, an intrabar feed, a working priced entry, an exit
  * placed on an earlier bar waiting for this entry.
+ *
+ * #1446 (rows T1-T3): the same-run strategy.exit holds a take-profit limit
+ * and a trail whose trail_offset floors to zero ticks, and the entry's fill
+ * reaches neither. When a later bar's open passes both the take-profit and
+ * the trail's activation, TradingView fills the take-profit at that open,
+ * unslipped. An open that passes the trail's activation alone fills the
+ * trail at the open less the slippage, and an open that passes the
+ * take-profit alone fills it at the open; both already match.
  */
 
 #include <cmath>
@@ -293,6 +301,106 @@ static void test_entry_bar_priced_entry_keeps_order() {
     CHECK(near(host.get_trade(0).exit_price, 1400.0));
 }
 
+namespace {
+
+// Long market entry on bar 0 and, in the same run, its strategy.exit with a
+// take-profit limit and a trail of trail_points ticks whose trail_offset
+// floors to zero ticks; no stop. Mintick 1, slippage 2, fixed quantity 1, no
+// commission.
+class TrailBracketHost : public pineforge::source::PineStrategyHost {
+public:
+    double limit_, trail_points_, trail_offset_;
+    TrailBracketHost(double limit, double trail_points, double trail_offset)
+        : limit_(limit), trail_points_(trail_points), trail_offset_(trail_offset) {
+        initial_capital_ = 1'000'000;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1.0;
+        slippage_ = 2;
+        commission_value_ = 0;
+        pyramiding_ = 1;
+        syminfo_mintick_ = 1.0;
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("Long", true, kNaN, kNaN, 1.0, "enter");
+            strategy_exit("LongX", "Long", /*limit=*/limit_, /*stop=*/kNaN,
+                          /*trail_points=*/trail_points_, /*trail_offset=*/trail_offset_);
+        }
+    }
+};
+
+}  // namespace
+
+// T1. #1446: at a later bar's open that passes both the take-profit and the
+// zero-offset trail's activation, TradingView fills the take-profit at that
+// open, unslipped. Take-profit 1006, trail_points 2, trail_offset 0.5 (zero
+// ticks). Bar 1 opens at 1000: entry 1000 + 2 ticks = 1002, which reaches no
+// level, and the trail activates 2 ticks above it, at 1004. Bar 1's high 1003
+// reaches neither level. Bar 2 opens at 1010, past both: the take-profit
+// fills at 1010. Before the #1446 change the trail filled there first, at the
+// open less 2 ticks, 1008.
+static void test_later_open_past_limit_and_trail_fills_limit() {
+    std::printf("test_later_open_past_limit_and_trail_fills_limit\n");
+    TrailBracketHost host(/*limit=*/1006.0, /*trail_points=*/2.0, /*trail_offset=*/0.5);
+    Bar bars[4] = {
+        mk(998, 1001, 997, 1000, 900'000),       // bar0: signal, closes at 1000
+        mk(1000, 1003, 999, 1001, 1'800'000),    // bar1: entry bar, below both levels
+        mk(1010, 1012, 1009, 1011, 2'700'000),   // bar2: opens past 1004 and 1006
+        mk(1011, 1012, 1010, 1011, 3'600'000),   // bar3: settle
+    };
+    host.run(bars, 4);
+    CHECK(host.trade_count() == 1);
+    if (host.trade_count() < 1) return;
+    CHECK(host.get_trade(0).entry_bar_index == 1);
+    CHECK(near(host.get_trade(0).entry_price, 1002.0));
+    CHECK(host.get_trade(0).exit_bar_index == 2);
+    CHECK(near(host.get_trade(0).exit_price, 1010.0));
+}
+
+// T2. T1's bracket and first two bars; bar 2 opens at 1005, past the trail's
+// activation 1004 and below the take-profit 1006. The trail alone fills at
+// that open, at the open less 2 ticks, 1003, as on TradingView. Scope guard;
+// passes with and without the #1446 change.
+static void test_later_open_past_trail_only_fills_trail() {
+    std::printf("test_later_open_past_trail_only_fills_trail\n");
+    TrailBracketHost host(/*limit=*/1006.0, /*trail_points=*/2.0, /*trail_offset=*/0.5);
+    Bar bars[4] = {
+        mk(998, 1001, 997, 1000, 900'000),       // bar0: signal, closes at 1000
+        mk(1000, 1003, 999, 1001, 1'800'000),    // bar1: entry bar, below both levels
+        mk(1005, 1005, 1003, 1004, 2'700'000),   // bar2: opens past 1004 only
+        mk(1004, 1005, 1003, 1004, 3'600'000),   // bar3: settle
+    };
+    host.run(bars, 4);
+    CHECK(host.trade_count() == 1);
+    if (host.trade_count() < 1) return;
+    CHECK(host.get_trade(0).entry_bar_index == 1);
+    CHECK(near(host.get_trade(0).entry_price, 1002.0));
+    CHECK(host.get_trade(0).exit_bar_index == 2);
+    CHECK(near(host.get_trade(0).exit_price, 1003.0));
+}
+
+// T3. The take-profit 1006 with trail_points 6, so the trail activates at
+// 1008; bar 2 opens at 1007, past the take-profit only. The take-profit fills
+// at that open, 1007, unslipped, as on TradingView. Scope guard; passes with
+// and without the #1446 change.
+static void test_later_open_past_limit_only_fills_limit() {
+    std::printf("test_later_open_past_limit_only_fills_limit\n");
+    TrailBracketHost host(/*limit=*/1006.0, /*trail_points=*/6.0, /*trail_offset=*/0.5);
+    Bar bars[4] = {
+        mk(998, 1001, 997, 1000, 900'000),       // bar0: signal, closes at 1000
+        mk(1000, 1003, 999, 1001, 1'800'000),    // bar1: entry bar, below both levels
+        mk(1007, 1007, 1005, 1006, 2'700'000),   // bar2: opens past 1006 only
+        mk(1006, 1007, 1005, 1006, 3'600'000),   // bar3: settle
+    };
+    host.run(bars, 4);
+    CHECK(host.trade_count() == 1);
+    if (host.trade_count() < 1) return;
+    CHECK(host.get_trade(0).entry_bar_index == 1);
+    CHECK(near(host.get_trade(0).entry_price, 1002.0));
+    CHECK(host.get_trade(0).exit_bar_index == 2);
+    CHECK(near(host.get_trade(0).exit_price, 1007.0));
+}
+
 int main() {
     test_entry_bar_tie_whole_tick_fills_stop();
     test_entry_bar_tie_quarter_tick_fills_stop();
@@ -302,6 +410,9 @@ int main() {
     test_entry_bar_off_grid_levels_fill_stop();
     test_entry_bar_levels_apart_fill_stop_on_path();
     test_entry_bar_priced_entry_keeps_order();
+    test_later_open_past_limit_and_trail_fills_limit();
+    test_later_open_past_trail_only_fills_trail();
+    test_later_open_past_limit_only_fills_limit();
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }

@@ -30,6 +30,25 @@
 //    the day's edges on both sides of the break: the input's next bar stands,
 //    as in 4. Not compared with TradingView: these rows pin the answer the
 //    24x7 reading leaves alone.
+// 7. A session of two legs with a break inside each day (#1452), 15 minutes,
+//    the second leg's open off the first leg's grid, with and without a
+//    symbol calendar whose days run from the first leg's open the evening
+//    before to the second leg's close (one weekday closed, one early close,
+//    Monday's day opening on Friday evening): the bar after a leg's last bar
+//    is the next leg's open, never a slot in the break, and a leg's slots are
+//    on its own grid.
+// 8. The same bars with the legs as separate sessions (the "session_legs"
+//    metadata): a leg's last bar is a last bar with and without the calendar,
+//    and the bar reaching an early close is one with the calendar.
+//    No TradingView side: checks the host's flags with separate leg metadata.
+// 9. The same bars with the session's flags per day: the calendar keeps the
+//    last bar the session gives before the weekend.
+//    No TradingView side: control for the host's per-day flags.
+// 10. A session of one window with a calendar: the last bar the input prints
+//     on a day well before the calendar day's close is no last bar (the
+//     calendar day goes on), while the bar reaching a full day's close is one.
+//     No TradingView side: this partial input and supplied calendar are an
+//     invented boundary for the host's last-bar flag.
 //
 // Source-bound (includes pineforge/source): release profile only.
 
@@ -117,6 +136,9 @@ struct Reading {
     std::int64_t prior_open = 0;     // time("", bars_back = 1)
     std::int64_t ten_open = 0;       // time("10", 0, -1)
     std::int64_t ten_close = 0;      // time_close("10", 0, -1)
+    std::int64_t step_back_open = 0; // time("", 0, 1)
+    bool islastbar = false;          // session.islastbar
+    bool islastbar_regular = false;  // session.islastbar_regular
 };
 
 class SlotHost final : public source::PineStrategyHost {
@@ -145,6 +167,9 @@ public:
         r.prior_open = pine_time_offset(t, 1, none, none, none, 0, false);
         r.ten_open = pine_time_offset(t, 0, ten, none, none, -1, false);
         r.ten_close = pine_time_offset(t, 0, ten, none, none, -1, true);
+        r.step_back_open = pine_time_offset(t, 0, none, none, none, 1, false);
+        r.islastbar = session_islastbar_;
+        r.islastbar_regular = session_islastbar_regular_;
         seen[t] = r;
     }
     std::map<std::int64_t, Reading> seen;
@@ -152,11 +177,14 @@ public:
 
 // Runs a chart of `timeframe` (five minutes unless named) holding one bar at
 // each of `opens`, on a symbol whose session is `symbol_session` (0900-1000
-// unless named); `calendar`, when given, is installed as the symbol calendar.
+// unless named); `calendar`, when given, is installed as the symbol calendar;
+// `separate_legs` names the session's comma-separated ranges separate sessions
+// (the "session_legs" metadata).
 std::map<std::int64_t, Reading> read(const std::vector<std::int64_t>& opens,
                                      const Sessions* calendar = nullptr,
                                      const char* timeframe = "5",
-                                     const char* symbol_session = kSession) {
+                                     const char* symbol_session = kSession,
+                                     bool separate_legs = false) {
     std::vector<Bar> bars;
     double close = 4.0;
     for (const std::int64_t ts : opens) {
@@ -168,6 +196,7 @@ std::map<std::int64_t, Reading> read(const std::vector<std::int64_t>& opens,
         close += 1.0;
     }
     SlotHost host(symbol_session);
+    if (separate_legs) host.set_syminfo_metadata("session_legs", 1.0);
     if (calendar != nullptr) CHECK(host.set_symbol_calendar(*calendar));
     host.run(bars.data(), static_cast<int>(bars.size()), timeframe, timeframe);
     CHECK(host.last_error().empty());
@@ -325,6 +354,147 @@ void test_overnight_break_stands() {
     });
 }
 
+// Two legs every day of the week, the first across midnight: 20:00-01:00,
+// then 03:10-07:10. The second leg opens 130 minutes after the first closes,
+// off the first leg's grid of 15-minute steps.
+const char* const kTwoLegs = "2000-0100,0310-0710:1234567";
+
+// A 15-minute chart on kTwoLegs. Wednesday's day (from Tuesday 20:00) at both
+// legs' edges; Friday's day (from Thursday 20:00, Thursday's day closed) up to
+// the bar reaching its early close; Monday's day, from Friday 20:00, with the
+// first leg's last bar early on Saturday and the second leg on Monday.
+std::vector<std::int64_t> two_leg_bars() {
+    return {at(0, 20, 0), at(1, 0, 30), at(1, 0, 45), at(1, 3, 10), at(1, 3, 25),
+            at(1, 6, 40), at(1, 6, 55),
+            at(2, 20, 0), at(3, 0, 45), at(3, 3, 10), at(3, 4, 55),
+            at(3, 20, 0), at(4, 0, 30), at(4, 0, 45), at(6, 3, 10), at(6, 3, 25),
+            at(6, 6, 55)};
+}
+
+// The symbol calendar of two_leg_bars(): a day runs from its first leg's open
+// the evening before to its second leg's close. Thursday's day is not held;
+// Friday's closes early, at 05:10; Monday's opens on Friday evening.
+Sessions two_leg_calendar() {
+    return {{at(0, 20, 0), at(1, 7, 10)},
+            {at(2, 20, 0), at(3, 5, 10)},
+            {at(3, 20, 0), at(6, 7, 10)}};
+}
+
+void expect_flag(const char* what, std::int64_t bar, bool got, bool want) {
+    ++checks;
+    if (got == want) return;
+    ++failures;
+    std::printf("  FAIL [%s] bar %s %s: host %d, expected %d\n", scenario, spell(bar).c_str(),
+                what, got ? 1 : 0, want ? 1 : 0);
+}
+
+// The bar after each leg edge of two_leg_bars(), and the bar before a second
+// leg's first bar. The input holds each of them, so the calendar and the
+// input's next bar give one answer.
+void check_two_leg_slots(const std::map<std::int64_t, Reading>& seen) {
+    struct Row {
+        std::int64_t bar, next_open, next_close;
+    };
+    const Row rows[] = {
+        // A first leg's last bar: the second leg's open, past the break.
+        {at(1, 0, 45), at(1, 3, 10), at(1, 3, 25)},
+        // A second leg's first bar: the next step of that leg's own grid.
+        {at(1, 3, 10), at(1, 3, 25), at(1, 3, 40)},
+        // The last bar before the closed day: the next day's first open.
+        {at(1, 6, 55), at(2, 20, 0), at(2, 20, 15)},
+        // The bar reaching the early close: the next day's first open.
+        {at(3, 4, 55), at(3, 20, 0), at(3, 20, 15)},
+        // The last first-leg bar before the weekend: Monday's second leg.
+        {at(4, 0, 45), at(6, 3, 10), at(6, 3, 25)},
+    };
+    for (const Row& row : rows) {
+        const Reading* r = reading_at(seen, row.bar);
+        if (r == nullptr) continue;
+        expect("time(\"\", -1)", row.bar, r->next_open, row.next_open);
+        expect("time_close(\"\", -1)", row.bar, r->next_close, row.next_close);
+        expect("time(\"\", 0, -1)", row.bar, r->step_open, row.next_open);
+        expect("time_close(\"\", 0, -1)", row.bar, r->step_close, row.next_close);
+    }
+    // A second leg's first bar steps back to the first leg's last bar, on the
+    // same day and across the weekend.
+    if (const Reading* r = reading_at(seen, at(1, 3, 10)))
+        expect("time(\"\", 0, 1)", at(1, 3, 10), r->step_back_open, at(1, 0, 45));
+    if (const Reading* r = reading_at(seen, at(6, 3, 10)))
+        expect("time(\"\", 0, 1)", at(6, 3, 10), r->step_back_open, at(4, 0, 45));
+}
+
+void test_two_legs_next_bar() {
+    scenario = "two legs with a break, no calendar";
+    check_two_leg_slots(read(two_leg_bars(), nullptr, "15", kTwoLegs));
+    scenario = "two legs with a break, the calendar's days";
+    const Sessions calendar = two_leg_calendar();
+    check_two_leg_slots(read(two_leg_bars(), &calendar, "15", kTwoLegs));
+}
+
+struct LastBarRow {
+    std::int64_t bar;
+    bool last;
+};
+
+void check_last_bars(const std::map<std::int64_t, Reading>& seen,
+                     const std::vector<LastBarRow>& rows) {
+    for (const LastBarRow& row : rows) {
+        const Reading* r = reading_at(seen, row.bar);
+        if (r == nullptr) continue;
+        expect_flag("session.islastbar", row.bar, r->islastbar, row.last);
+        expect_flag("session.islastbar_regular", row.bar, r->islastbar_regular, row.last);
+    }
+}
+
+void test_two_legs_last_bars() {
+    // The rows both runs share: a bar inside the first leg, both legs' last
+    // bars of Wednesday's day, and the first leg's last bar before the weekend.
+    const std::vector<LastBarRow> rows = {
+        {at(1, 0, 30), false},
+        {at(1, 0, 45), true},
+        {at(1, 6, 55), true},
+        {at(4, 0, 45), true},
+    };
+    scenario = "two legs as separate sessions, no calendar";
+    check_last_bars(read(two_leg_bars(), nullptr, "15", kTwoLegs, true), rows);
+    scenario = "two legs as separate sessions, the calendar's days";
+    const Sessions calendar = two_leg_calendar();
+    const auto seen = read(two_leg_bars(), &calendar, "15", kTwoLegs, true);
+    check_last_bars(seen, rows);
+    // The bar reaching Friday's early close ends its day.
+    check_last_bars(seen, {{at(3, 4, 55), true}});
+}
+
+void test_calendar_keeps_last_bar() {
+    // Flags per session day: the first leg's last bar early on Saturday is the
+    // last bar the session gives (the next bar is on Monday's session day).
+    // The calendar's day goes on to Monday's second leg; it does not clear it.
+    const std::vector<LastBarRow> rows = {{at(4, 0, 45), true}};
+    scenario = "flags per day, no calendar";
+    check_last_bars(read(two_leg_bars(), nullptr, "15", kTwoLegs), rows);
+    scenario = "flags per day, the calendar's days";
+    const Sessions calendar = two_leg_calendar();
+    check_last_bars(read(two_leg_bars(), &calendar, "15", kTwoLegs), rows);
+}
+
+void test_one_window_feed_stops_early() {
+    // 0900-1000, five minutes. Tuesday holds the whole day. Wednesday's bars
+    // stop at 09:20, well before its calendar day closes at 10:00, and the
+    // next bar is Thursday's 09:00. On one window the calendar's day goes on
+    // past Wednesday's 09:20, so that bar is no last bar; Tuesday's 09:55
+    // reaches the day's close and is one.
+    std::vector<std::int64_t> opens;
+    for (int minute = 0; minute < 60; minute += 5) opens.push_back(at(0, 9, minute));
+    for (int minute = 0; minute <= 20; minute += 5) opens.push_back(at(1, 9, minute));
+    opens.push_back(at(2, 9, 0));
+    opens.push_back(at(2, 9, 5));
+    const Sessions calendar = {{at(0, 9, 0), at(0, 10, 0)},
+                               {at(1, 9, 0), at(1, 10, 0)},
+                               {at(2, 9, 0), at(2, 10, 0)}};
+    scenario = "one window, the calendar's days: the input stops early";
+    check_last_bars(read(opens, &calendar), {{at(0, 9, 55), true}, {at(1, 9, 20), false}});
+}
+
 }  // namespace
 
 int main() {
@@ -335,6 +505,10 @@ int main() {
     test_next_session_day_stands();
     test_slot_across_the_day_roll();
     test_overnight_break_stands();
+    test_two_legs_next_bar();
+    test_two_legs_last_bars();
+    test_calendar_keeps_last_bar();
+    test_one_window_feed_stops_early();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

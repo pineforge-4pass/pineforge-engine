@@ -828,6 +828,40 @@ void source::PineStrategyHost::on_native_run_begin() {
     }
 }
 
+namespace {
+
+using SymbolCalendarLegs = std::vector<std::pair<std::int64_t, std::int64_t>>;
+
+// #1452: use the session day holding the calendar day's last instant to
+// lay out the legs, and clip them to the calendar day. Each leg's grid
+// starts at the resulting leg open. If the calendar day opens before
+// the first leg, move that leg's start and grid to the calendar open.
+// Keep its length if the new start plus that length is at or before the
+// old start. Otherwise keep its old end, stretching the leg. The other
+// legs are only clipped to the calendar day.
+// If the session holds no day at the last instant, use the calendar
+// day's own steps.
+SymbolCalendarLegs symbol_calendar_legs(const native_calendar::SessionCalendar& session,
+                                        std::int64_t open, std::int64_t close) {
+    SymbolCalendarLegs legs;
+    const auto day = native_calendar::session_day_at(session, close - 1);
+    if (!day) return legs;
+    for (std::size_t i = 0; i < day->spans.size(); ++i) {
+        std::int64_t start = day->spans[i].first;
+        std::int64_t end = day->spans[i].second;
+        if (i == 0 && open < start) {
+            if (open + (end - start) <= start) end = open + (end - start);
+            start = open;
+        }
+        start = std::max(start, open);
+        end = std::min(end, close);
+        if (start < end) legs.emplace_back(start, end);
+    }
+    return legs;
+}
+
+}  // namespace
+
 std::int64_t source::PineStrategyHost::symbol_calendar_open_before(std::int64_t before) const {
     if (symbol_calendar_.empty() || before <= symbol_calendar_.front().first
         || before > symbol_calendar_.back().second) {
@@ -844,6 +878,16 @@ std::int64_t source::PineStrategyHost::symbol_calendar_open_before(std::int64_t 
     const auto& day = *std::prev(it);
     const std::int64_t last = std::min(before, day.second) - 1;
     if (step <= 0) return day.first;
+    // A session of several windows: the last slot of the last leg that opens
+    // by `last`, on that leg's grid (#1452).
+    if (session_flag_calendar_ && session_flag_calendar_->windows().size() > 1) {
+        const SymbolCalendarLegs legs =
+            symbol_calendar_legs(*session_flag_calendar_, day.first, day.second);
+        for (auto leg = legs.rbegin(); leg != legs.rend(); ++leg) {
+            if (last < leg->first) continue;
+            return leg->first + (std::min(last, leg->second - 1) - leg->first) / step * step;
+        }
+    }
     return day.first + (last - day.first) / step * step;
 }
 
@@ -915,9 +959,26 @@ std::int64_t source::PineStrategyHost::symbol_calendar_open_from(std::int64_t at
         [](std::int64_t value, const std::pair<std::int64_t, std::int64_t>& day) {
             return value < day.second;
         });
+    // A session of several windows: a day's slots are its legs' (#1452), so
+    // the slot after a leg's last is the next leg's open, in this day or a
+    // later one; the break between them holds none.
+    const bool legs = step > 0 && session_flag_calendar_
+        && session_flag_calendar_->windows().size() > 1;
     for (; it != symbol_calendar_.end(); ++it) {
         if (at <= it->first) return it->first;
         if (step <= 0) continue;
+        const SymbolCalendarLegs day_legs = legs
+            ? symbol_calendar_legs(*session_flag_calendar_, it->first, it->second)
+            : SymbolCalendarLegs{};
+        if (!day_legs.empty()) {
+            for (const auto& leg : day_legs) {
+                if (at <= leg.first) return leg.first;
+                if (at >= leg.second) continue;
+                const std::int64_t slot = leg.first + (at - leg.first + step - 1) / step * step;
+                if (slot < leg.second) return slot;
+            }
+            continue;
+        }
         const std::int64_t slot = it->first + (at - it->first + step - 1) / step * step;
         if (slot < it->second) return slot;
     }
@@ -1500,6 +1561,15 @@ double source::PineStrategyHost::open_entry_fees_paid() const {
 }
 
 double source::PineStrategyHost::signed_position_size() const {
+    // A close that fills at its call can keep the script's view of the position
+    // at its value from before the close for the rest of that bar's calculation.
+    // That view is for the run's own calculations. Once the run has finished,
+    // none of them is left to read it, so a read then gets the real book.
+    if (detail::run_kind(*this) == NativeLifecycleKind::Completed) {
+        if (position_side_ == PositionSide::LONG) return position_qty_;
+        if (position_side_ == PositionSide::SHORT) return -position_qty_;
+        return 0.0;
+    }
     return scheduler_.script_position_view(bar_index_, position_side_, position_qty_);
 }
 
@@ -3826,13 +3896,24 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     // the calendar goes on (te_session_calendar_xau15-jul4). The first bar of a
     // day stays the one the run holds (isfirstbar is the bar after a bar of
     // another day, on the calendar and off it).
+    // That is the rule for a session of one window. On a session of several
+    // windows the calendar never clears a last bar the session gives (#1452: a
+    // leg that ends before a break inside a calendar day stays a last bar); it
+    // only ends a day early, at the bar that reaches the calendar day's close.
     if (facts.in_session && calendar_period_for(script_tf_) == CalendarPeriod::NONE
         && script_tf_seconds_ > 0) {
         if (const auto* day = symbol_calendar_day(facts.script_bar_open_ms)) {
             const bool last = facts.script_bar_open_ms
                 + static_cast<std::int64_t>(script_tf_seconds_) * 1000 >= day->second;
-            session_islastbar_regular_ = last;
-            session_islastbar_ = last;
+            if (session_flag_calendar_ && session_flag_calendar_->windows().size() > 1) {
+                if (last) {
+                    session_islastbar_regular_ = true;
+                    session_islastbar_ = true;
+                }
+            } else {
+                session_islastbar_regular_ = last;
+                session_islastbar_ = last;
+            }
         } else if (session_islastbar_regular_ && session_flag_calendar_
                    && session_flag_calendar_->windows().size() > 1) {
             // A single window ends on its last print. With several windows,

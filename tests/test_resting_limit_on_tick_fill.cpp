@@ -223,18 +223,27 @@ int main() {
          {bar(0, 97, 98, 96, 97), bar(1, 97, 98, 96, 97),
           bar(2, 98, 99.97, 97.8, 99), bar(3, 99, 99.5, 98, 99),
           bar(4, 100, 101, 99, 100), bar(5, 100, 101, 99, 100)}, 2, 100},
-        // An on-grid buy strategy.order limit crossed by a later sample keeps that sample's price.
-        // No TradingView side: a boundary control on synthesized samples; it keeps the existing
-        // sample-quote booking of a strategy.order limit, which this change leaves alone.
+        // An on-grid buy strategy.order limit at 80 rests from bar 0; bar 1 opens above it and its
+        // falling leg H 103 -> L 70 crosses it, so it fills at its own price.
+        // expectation corrected: 70 -> 80, because on a synthesized path a strategy.order limit
+        // priced strictly inside the bar and crossed by a later sample fills at its own level, as
+        // an entry limit does, not at the crossing sample's price (the shape of
+        // order_limit_buy_inside in tests/test_issue_1265_inside_bar_own_price.cpp).
+        // No TradingView side for this row's own values: a boundary control on synthesized samples.
         {"boundary_order_keeps_sample_quote", Kind::Order, true, 80,
-         {bar(0, 100, 101, 99, 100), bar(1, 100, 103, 70, 97)}, 1, 70,
+         {bar(0, 100, 101, 99, 100), bar(1, 100, 103, 70, 97)}, 1, 80,
          0.05, true},
-        // An on-grid sell exit limit crossed by a later sample keeps that sample's price.
-        // No TradingView side: a boundary control on synthesized samples; it keeps the existing
-        // sample-quote booking of a strategy.exit limit, which this change leaves alone.
+        // An on-grid sell exit limit at 120, placed on bar 1 after its long filled at bar 1's open,
+        // rests into bar 2; bar 2 opens below it and its rising leg L 99 -> H 130 crosses it, so
+        // it fills at its own price.
+        // expectation corrected: 130 -> 120, because on a synthesized path a strategy.exit limit
+        // resting from an earlier bar, priced strictly inside the bar and crossed by a later
+        // sample, fills at its own level, not at the crossing sample's price (the shape of
+        // exit_limit_sell_held_inside in tests/test_issue_1265_inside_bar_own_price.cpp).
+        // No TradingView side for this row's own values: a boundary control on synthesized samples.
         {"boundary_exit_keeps_sample_quote", Kind::Exit, false, 120,
          {bar(0, 100, 101, 99, 100), bar(1, 100, 102, 98, 101),
-          bar(2, 101, 130, 99, 104)}, 2, 130, 0.05, true},
+          bar(2, 101, 130, 99, 104)}, 2, 120, 0.05, true},
         // An entry limit on the same sampled shape still books its own level.
         // No TradingView side: a boundary control on synthesized samples. The limit is on the
         // grid, so this change leaves the entry's existing level booking as is.

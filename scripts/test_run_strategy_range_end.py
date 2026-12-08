@@ -1044,8 +1044,11 @@ class ServedRangeCutTests(unittest.TestCase):
                 printed = _run_main(d, feed, out, trades)
                 self.assertEqual([r["Date and time"] for r in _csv_trades(out)
                                   if r["Type"] == "Entry long"], written)
-                # One run: the record moves the cut, not the engine's gate.
-                self.assertEqual(len(_FakeStrategy.calls), 1)
+                # One run with the record: it moves the cut, not the engine's gate.
+                # expectation corrected: 1 -> 2 runs without it, because _tv_open_start opens
+                # the first run on the feed's first bar, and its entry before TV's first entry
+                # runs it again from the signal bar.
+                self.assertEqual(len(_FakeStrategy.calls), 1 if inputs else 2)
                 if inputs:
                     self.assertIn("  served-range: entries written from 2026-04-29 12:00 UTC "
                                   "to 2026-05-01 00:00 UTC", printed)
@@ -1430,8 +1433,12 @@ class ServedRangeGateTests(unittest.TestCase):
     # Harness guard, no TradingView side: the log notice.
     def test_notice_depends_on_whether_the_first_computed_bar_opens_the_gate(self) -> None:
         for first_computed, start, notice in (
-            (None, self.SIGNAL_START, [self.EARLY_ORDER_NOTICE]),
-            (self.RANGE_START, self.SIGNAL_START, [self.EARLY_ORDER_NOTICE]),
+            # expectation corrected: SIGNAL_START -> FRIDAY_OPEN, because _tv_open_start
+            # opens the first run on the loaded feed's first bar when nothing is recorded.
+            (None, self.FRIDAY_OPEN, [self.EARLY_ORDER_NOTICE]),
+            # expectation corrected: SIGNAL_START -> RANGE_START, because _tv_open_start
+            # opens the first run on the recorded first computed bar when it is loaded.
+            (self.RANGE_START, self.RANGE_START, [self.EARLY_ORDER_NOTICE]),
             (self.FRIDAY_OPEN, self.FRIDAY_OPEN, []),
         ):
             with self.subTest(first_computed=first_computed), \
@@ -1474,7 +1481,10 @@ class ServedRangeGateTests(unittest.TestCase):
     def test_jailed_command_uses_the_same_gate_start(self) -> None:
         import run_parity_jailed
 
-        for inputs, start in ((self.SERVED, self.RANGE_START), ({}, self.SIGNAL_START)):
+        # expectation corrected: SIGNAL_START -> FRIDAY_OPEN without a record, because both
+        # runners open the first run with _tv_open_start and keep SIGNAL_START as the fallback.
+        for inputs, start, fallback in ((self.SERVED, self.RANGE_START, None),
+                                        ({}, self.FRIDAY_OPEN, self.SIGNAL_START)):
             with self.subTest(served=bool(inputs)), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 self._reference(d, inputs)
@@ -1489,7 +1499,9 @@ class ServedRangeGateTests(unittest.TestCase):
                     gate = request.argv[request.argv.index("--trade-start-ms") + 1]
                     self.assertEqual(gate, str(start),
                                      "jailed --trade-start-ms should use the shared start")
-                    self.assertIsNone(request.signal_start)
+                    # expectation corrected: None -> SIGNAL_START without a record, the
+                    # fallback run's start that _tv_open_start keeps.
+                    self.assertEqual(request.signal_start, fallback)
                 finally:
                     work.chmod(0o755)
 

@@ -7,6 +7,41 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A short market `strategy.entry` placed while flat, sized at a default percent of equity under
+  100, no longer fills at the next bar's opening print when its units cost more there than the
+  equity they were sized from, however small the excess, as on TradingView: the order is refused
+  there and is gone. Before, an excess under one lot was filled and margin-called at the fill. A
+  long market entry placed while flat keeps the previous allowance until it is measured. (#1465)
+- A market `strategy.entry` placed against a held position (a turn), sized at a default percent of
+  equity under 100, now fills at the next bar's opening print when its own units cost no more
+  there than the equity they were sized from, even when the held side's loss leaves the equity
+  marked at that print short of them. The margin check at the fill then calls the excess, as on
+  TradingView. Before, the turn was refused there and the position was held. (#1465)
+- After a run ends, the position a script reads is the real book, not a view kept from the last
+  bar. A close that fills at its call under `process_orders_on_close` still keeps the script's
+  view of the position from before the close for the rest of that bar while the run is going.
+- At an opening print that reaches a held position's own whole `strategy.exit` stop, while a
+  `strategy.entry` stop or limit order of the other side waits, the exit now fills first, whole, at
+  that print, and no margin call is taken on the position before it, as TradingView does. Before,
+  any waiting opposite entry held the exit back, and the open's own margin check called a slice of
+  the position first. A waiting opposite market entry keeps the earlier order: the call comes
+  first, and a declined turn still suspends the position's brackets.
+- A long `strategy.entry` stop order placed while short that fills from flat at a bar's opening
+  print (the short closed by its own stop at that print) is now checked for margin at its fill
+  when the symbol's point value is not 1, as a market entry placed while short is: it opens with
+  its placed size (the short's size plus its own) and the margin call takes the excess there, on
+  that bar. Before, no check ran at that fill and the long was held.
+- A qualifying full-margin market entry at a non-unit point value can now get its margin check
+  at the next bar's open when the run has slippage. This covers entries from flat and reversals,
+  including cases with a cash-per-order fee. When the check finds a shortfall after the fill
+  and its fee, a margin call runs on that bar.
+- Under `process_orders_on_close`, a bar that closes an entry with `strategy.close`, cancels that entry's exit with `strategy.cancel` and then places an opposite market `strategy.entry` with an explicit quantity now opens the entry's own quantity plus the position held before the close at every pyramiding setting, as TradingView does; a second lot on the closed side, from `strategy.order` or `strategy.entry`, closes at the new entry's fill. Before, this held only at pyramiding 0. (#1156)
+- With the bar magnifier on the chart's own bars (a synthesized intrabar path), a `strategy.order`
+  limit and the limit of a `strategy.exit` priced strictly inside the bar now fill at their own
+  price when a later sample of the bar crosses them, as entries already do. Previously they filled
+  at that sample's price. A limit at the bar's exact high or low, one the bar opens past, or an
+  exit limit its entry's fill on the same bar already puts past its limit (no later sample crosses
+  it), fills as before; `calc_on_order_fills` runs are unchanged. (#1265)
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books

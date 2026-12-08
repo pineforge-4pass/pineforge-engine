@@ -315,15 +315,15 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     }
     const std::size_t missing = std::numeric_limits<std::size_t>::max();
     const bool empty_slice = begin == missing || end == missing;
-    // The chart supplies its own intraday candle even inside a finer-feed gap.
-    // Longer fixed periods keep their fallback before the first finer bar.
+    // The chart supplies its own intraday candle even inside a finer-feed gap. Longer
+    // fixed periods, and a coarser request's bucket, take it only before the feed starts.
     const bool use_chart_for_empty_slice = empty_slice && script_tf_seconds_ > 0
         && calendar_period_for(script_tf_) == CalendarPeriod::NONE
         && !aux_security_bars_.empty()
         && (script_tf_seconds_ < kSecPerDay
             || calling_bar->timestamp < aux_security_bars_.front().timestamp);
-    const bool five_second_gap = use_chart_for_empty_slice
-        && internal::tf_to_clock_seconds(aux_security_input_tf_) == 5;
+    const bool before_feed = use_chart_for_empty_slice
+        && calling_bar->timestamp < aux_security_bars_.front().timestamp;
     for (std::size_t state_index = 0; state_index < security_eval_states_.size();
          ++state_index) {
         auto& state = security_eval_states_[state_index];
@@ -341,7 +341,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 }
                 chart_series = requested_seconds == script_tf_seconds_
                     && calendar_period_for(state.tf) == CalendarPeriod::NONE;
-                if (five_second_gap && requested_seconds > script_tf_seconds_ && !site.lookahead_on) {
+                if (before_feed && requested_seconds > script_tf_seconds_ && !site.lookahead_on) {
                     const auto period = calendar_period_for(state.tf);
                     chart_bucket_input = period == CalendarPeriod::NONE
                         || period == CalendarPeriod::DAY;
