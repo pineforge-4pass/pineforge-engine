@@ -1,3 +1,4 @@
+// Not measured on TradingView: invented bars; the expected values follow the rule stated in #1387.
 // request.security("W", (high - low)[1], lookahead off) on a chart with two session legs.
 #include <pineforge/na.hpp>
 #include <pineforge/series.hpp>

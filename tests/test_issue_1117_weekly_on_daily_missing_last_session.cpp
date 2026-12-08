@@ -1,3 +1,4 @@
+// Not measured on TradingView: invented bars; the expected values follow the rule stated in #1117.
 // request.security on a daily chart: read close[1] in the confirmed weekly context.
 #include <pineforge/na.hpp>
 #include <pineforge/series.hpp>
