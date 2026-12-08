@@ -1,18 +1,7 @@
-// R18 covered TV controls (OANDA:XAUUSD, 2025-04-01..2026-05-01):
-// same-id default-percent short replacement is a plain sell transaction.
-// Seed 4.54, First 4.53 => 0.01 LONG; seed 10 => 5.47 LONG;
-// seed 3 => 1.53 SHORT under First; equal quantities => FLAT. A later
-// same-direction MARKET does not fill. The old long bracket stays dormant
-// until reissued. The buy-side mirror is deliberately outside this fix.
-// Lane R1-CONSOLIDATE widened the rule on TradingView's tapes
-// (tests/fixtures/same_bar_reissue): the same-bar reissue of a reversing
-// MARKET entry is a plain transaction on either side and for every
-// quantity kind, so the explicit-qty row below now expects it.
-// Small synthetic unit bars below scale that arithmetic to 3 - 2 = 1.
-// The rows of the TradingView measurement 2026-12-07 (arms A to D, at the
-// end of the file) pin the buy side over a held short: the later call's own
-// quantity, a default size or an explicit one, larger or smaller than the
-// earlier call's.
+// A same-bar reissue of a reversing market entry transacts its own quantity
+// on either side, with default sizing or an explicit quantity. The rule was
+// measured on TradingView with an owned script. The record and its values
+// are kept in the private fixtures. The bars and inputs here are invented.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -191,10 +180,8 @@ void test_excluded_lanes() {
     CHECK(mirror.seen[3].side==PositionSide::LONG);
     CHECK(near(mirror.seen[3].qty,2));
     CHECK(mirror.seen[3].id=="Last");
-    // An explicit qty re-issued the same way is TradingView's plain
-    // transaction too: 3 - 2 = 1 LONG (lab tv tapes w8a-dbl-p10 cell C and
-    // w8a-dbl-scope3 cells G and H, tests/fixtures/same_bar_reissue); this
-    // row pinned a full reversal to SHORT 2 that no tape backed.
+    // With an explicit quantity the same rule leaves one unit long:
+    // the replacement sells two of the three held units.
     Probe explicit_order; explicit_order.explicit_qty=true;
     explicit_order.sibling=false; run(explicit_order);
     CHECK(explicit_order.seen[3].side==PositionSide::LONG);
@@ -216,11 +203,12 @@ void test_excluded_lanes() {
 // strategy.exit, as in a script whose several blocks each enter with one id
 // and then attach that entry's bracket. The bracket call materializes the
 // staged entry, so every later call meets a live order of its id placed on
-// this bar. TradingView books each later call, the third as well as the
-// second, as a plain buy of its own default size against the short: the short
-// closes and only the difference opens long, never the full reversal. The
-// seed is sized at 101 (1.98 short); each call at 100 with the seed's profit
-// (2.00), so the plain buy leaves 0.02 long and a full reversal 2.00.
+// this bar. Each later call is a plain buy of its own default size: the short
+// closes and only the difference opens long. The rule was measured on
+// TradingView with an owned script. The record and its values are kept in
+// the private fixtures. The seed is sized at 101 (1.98 short); each call is
+// sized at 100 with the seed's profit (2.00), so the plain buy leaves 0.02
+// long and a full reversal leaves 2.00.
 void run_buy_reissue_after_exits(Probe& p, int calls) {
     p.mirror=true; p.sibling=false; p.default_seed=true; p.calls=calls;
     auto bars=feed();
@@ -258,30 +246,18 @@ void test_third_buy_reissue_after_exit() {
     }
 }
 
-// TradingView measurement 2026-12-07 (BINANCE:ETHUSDT.P, 15 minutes,
-// 2026-04-29 UTC; capital 100000, default size 10 % of equity, lot 0.0001,
-// tick 0.01). Four arms on one chart, each counted from its own first bar
-// k0: a short "S" on k0 (filled at the next open), strategy.entry("L", long)
-// on k2, and a close of everything on k4.
-//   arm A (01:00): one call, default size -- the control;
-//   arm B (03:00): two calls, default size both;
-//   arm C (05:00): S is qty 2; qty 1, then qty 3;
-//   arm D (07:00): S is qty 2; qty 3, then qty 1.
-// One call reverses: the whole short closes and a default-size long opens.
-// A second call of "L" on the bar replaces the first call's order, and the
-// replacement fills as a plain order of its own quantity against the short;
-// nothing is added for the short. B only shrinks the short, by one default
-// size; C closes 2 and opens 1; D takes the short from 2 to 1.
-// Every fill bar below opens at the measured fill price. Each default-size
-// signal bar closes where 10 % of the marked equity floors to the measured
-// lots, 0.3 lot or more inside that floor: arm B's call bar closes at
-// 2313.07, under the 2313.10 open its order fills at.
-constexpr std::int64_t kReissueDay = 1777420800000LL;  // 2026-04-29 00:00 UTC
-constexpr std::int64_t kReissueStep = 900000LL;        // 15 minutes
-constexpr double kReissueLot = 0.0001;
-constexpr double kReissueTick = 0.01;
-std::int64_t reissue_at(int hour, int minute) {
-    return kReissueDay + (hour * 60LL + minute) * 60000LL;
+// Four arms on an invented feed, each counted from its own first bar.
+// A short entry is placed on k0, one or two same-id buys on k2, and
+// a close of the remaining position on k4. Each fills at the next open.
+// One buy call reverses; a second call on the same bar replaces the first
+// and transacts only its own quantity. The rule was measured on TradingView
+// with an owned script. The record and its values are kept in the private
+// fixtures.
+constexpr std::int64_t kReissueStep = 120'000LL;
+constexpr double kReissueLot = 1.0;
+constexpr double kReissueTick = 0.001;
+std::int64_t reissue_at(int arm, int bar) {
+    return (12LL + 8LL * arm + bar) * kReissueStep;
 }
 long long reissue_lots(double qty) { return std::llround(qty / kReissueLot); }
 long long reissue_ticks(double price) { return std::llround(price / kReissueTick); }
@@ -291,9 +267,9 @@ public:
     // The position each arm's k4 bar sees, before its close.
     double position_at_k4[4] = {nan, nan, nan, nan};
     ReissuedEntryArms() {
-        initial_capital_ = 100000;
+        initial_capital_ = 3'000;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
-        default_qty_value_ = 10;
+        default_qty_value_ = 25;
         pyramiding_ = 1;
         commission_value_ = 0;
         slippage_ = 0;
@@ -301,16 +277,16 @@ public:
     }
     void on_source_bar(const Bar& bar) override {
         for (int arm = 0; arm < 4; ++arm) {
-            const std::int64_t k0 = reissue_at(1 + 2 * arm, 0);
+            const std::int64_t k0 = reissue_at(arm, 0);
             if (bar.timestamp < k0 || bar.timestamp >= k0 + 5 * kReissueStep) continue;
             const std::int64_t k = (bar.timestamp - k0) / kReissueStep;
             const std::string name(1, static_cast<char>('A' + arm));
-            if (k == 0) strategy_entry("S", false, nan, nan, arm >= 2 ? 2 : nan, "S");
+            if (k == 0) strategy_entry("S", false, nan, nan, arm >= 2 ? 7 : nan, "S");
             if (k == 2) {
-                strategy_entry("L", true, nan, nan, arm == 2 ? 1 : arm == 3 ? 3 : nan,
+                strategy_entry("L", true, nan, nan, arm == 2 ? 4 : arm == 3 ? 10 : nan,
                                name + "-c1");
                 if (arm != 0)
-                    strategy_entry("L", true, nan, nan, arm == 2 ? 3 : arm == 3 ? 1 : nan,
+                    strategy_entry("L", true, nan, nan, arm == 2 ? 10 : arm == 3 ? 4 : nan,
                                    name + "-c2");
             }
             if (k == 4) {
@@ -328,54 +304,29 @@ struct ArmsRun {
 };
 
 ArmsRun run_reissued_entry_arms() {
-    // Each 15-minute bar: hour, minute, open, close (high and low half a
-    // point outside them). The notes name the arm's bar k.
-    struct Row { int hour, minute; double open, close; };
-    const Row rows[] = {
-        {0, 45, 2283.00, 2283.20},
-        {1, 0, 2283.20, 2283.39},   // A k0: S sized at 2283.39, 4.3794
-        {1, 15, 2283.37, 2284.50},  // S fills
-        {1, 30, 2284.50, 2285.96},  // A k2: L sized at 2285.96, 4.374
-        {1, 45, 2285.96, 2288.00},  // L fills
-        {2, 0, 2288.00, 2291.69},   // A k4
-        {2, 15, 2291.69, 2291.00},  // the close fills
-        {2, 30, 2291.00, 2290.50},
-        {2, 45, 2290.50, 2290.60},
-        {3, 0, 2290.60, 2290.77},   // B k0: S sized at 2290.77, 4.3659
-        {3, 15, 2290.77, 2300.00},
-        {3, 30, 2300.00, 2313.07},  // B k2: each call sized at 2313.07, 4.3196
-        {3, 45, 2313.10, 2310.00},
-        {4, 0, 2310.00, 2308.61},   // B k4
-        {4, 15, 2308.61, 2315.00},
-        {4, 30, 2315.00, 2320.00},
-        {4, 45, 2320.00, 2324.00},
-        {5, 0, 2324.00, 2324.43},   // C k0
-        {5, 15, 2324.43, 2325.00},
-        {5, 30, 2325.00, 2325.64},  // C k2
-        {5, 45, 2325.64, 2328.00},
-        {6, 0, 2328.00, 2330.15},   // C k4
-        {6, 15, 2330.15, 2328.00},
-        {6, 30, 2328.00, 2326.00},
-        {6, 45, 2326.00, 2325.80},
-        {7, 0, 2325.80, 2325.53},   // D k0
-        {7, 15, 2325.53, 2326.00},
-        {7, 30, 2326.00, 2326.14},  // D k2
-        {7, 45, 2326.14, 2324.00},
-        {8, 0, 2324.00, 2323.34},   // D k4
-        {8, 15, 2323.34, 2323.00},
-        {8, 30, 2323.00, 2322.50},
-        {8, 45, 2322.50, 2322.80},
+    // Invented open and close pairs for k0 through k5, with the first pair
+    // repeated for one warmup bar and the last for two idle bars per arm.
+    // The high and low run half a point outside the pair.
+    struct Row { double open, close; };
+    const Row rows[4][6] = {
+        {{140, 140}, {140, 140}, {140, 120}, {130, 130}, {130, 140}, {140, 140}},
+        {{150, 150}, {150, 150}, {150, 170}, {175, 175}, {175, 160}, {160, 160}},
+        {{180, 180}, {180, 180}, {180, 190}, {190, 190}, {190, 195}, {195, 195}},
+        {{200, 200}, {200, 200}, {200, 210}, {210, 210}, {210, 205}, {205, 205}},
     };
     std::vector<Bar> bars;
-    for (const Row& row : rows) {
-        Bar b{};
-        b.open = row.open;
-        b.high = std::max(row.open, row.close) + 0.5;
-        b.low = std::min(row.open, row.close) - 0.5;
-        b.close = row.close;
-        b.volume = 1000;
-        b.timestamp = reissue_at(row.hour, row.minute);
-        bars.push_back(b);
+    for (int arm = 0; arm < 4; ++arm) {
+        for (int k = arm == 0 ? -1 : 0; k < 8; ++k) {
+            const Row& row = rows[arm][std::clamp(k, 0, 5)];
+            Bar b{};
+            b.open = row.open;
+            b.high = std::max(row.open, row.close) + 0.5;
+            b.low = std::min(row.open, row.close) - 0.5;
+            b.close = row.close;
+            b.volume = 1000;
+            b.timestamp = reissue_at(arm, k);
+            bars.push_back(b);
+        }
     }
     ReissuedEntryArms host;
     host.run(bars.data(), static_cast<int>(bars.size()));
@@ -404,58 +355,53 @@ bool arm_position_is(const ArmsRun& run, int arm, double signed_qty) {
     return std::isfinite(seen) && reissue_lots(seen) == reissue_lots(signed_qty);
 }
 
-// TradingView measurement 2026-12-07, arm A (the control): one call closes
-// the whole short, 4.3794, and opens a default-size long, 4.374.
+// One call closes the five-unit short and opens the six-unit default long.
 void test_one_entry_call_reverses_the_short(const ArmsRun& run) {
-    CHECK(lots_closed_by_l(run, reissue_at(1, 45)) == reissue_lots(4.3794));
-    CHECK(lots_opened_by_l(run, reissue_at(1, 45)) == reissue_lots(4.374));
-    CHECK(arm_position_is(run, 0, 4.374));
+    CHECK(lots_closed_by_l(run, reissue_at(0, 3)) == reissue_lots(5));
+    CHECK(lots_opened_by_l(run, reissue_at(0, 3)) == reissue_lots(6));
+    CHECK(arm_position_is(run, 0, 6));
 }
-// TradingView measurement 2026-12-07, arm B: the second default-size call
-// replaces the first; its order takes one default size, 4.3196, off the
-// 4.3659 short, opens nothing, and 0.0463 stays short.
+// The second default-size call buys four units, leaving one unit short.
 void test_second_default_call_reduces_the_short(const ArmsRun& run) {
     CHECK(run.position_at_k4[1] < 0.0);
-    CHECK(lots_closed_by_l(run, reissue_at(3, 45)) == reissue_lots(4.3196));
-    CHECK(lots_opened_by_l(run, reissue_at(3, 45)) == 0);
-    CHECK(arm_position_is(run, 1, -0.0463));
+    CHECK(lots_closed_by_l(run, reissue_at(1, 3)) == reissue_lots(4));
+    CHECK(lots_opened_by_l(run, reissue_at(1, 3)) == 0);
+    CHECK(arm_position_is(run, 1, -1));
 }
-// TradingView measurement 2026-12-07, arm C: qty 1, then qty 3, over a short
-// of 2: the qty-3 order closes 2 and opens 1.
+// The ten-unit replacement closes seven short and opens three long.
 void test_larger_second_qty_crosses(const ArmsRun& run) {
-    CHECK(lots_closed_by_l(run, reissue_at(5, 45)) == reissue_lots(2));
-    CHECK(lots_opened_by_l(run, reissue_at(5, 45)) == reissue_lots(1));
-    CHECK(arm_position_is(run, 2, 1));
+    CHECK(lots_closed_by_l(run, reissue_at(2, 3)) == reissue_lots(7));
+    CHECK(lots_opened_by_l(run, reissue_at(2, 3)) == reissue_lots(3));
+    CHECK(arm_position_is(run, 2, 3));
 }
-// TradingView measurement 2026-12-07, arm D: qty 3, then qty 1, over a short
-// of 2: the qty-1 order closes 1 and a short of 1 stays.
+// The four-unit replacement closes four short and leaves three short.
 void test_smaller_second_qty_reduces(const ArmsRun& run) {
-    CHECK(lots_closed_by_l(run, reissue_at(7, 45)) == reissue_lots(1));
-    CHECK(lots_opened_by_l(run, reissue_at(7, 45)) == 0);
-    CHECK(arm_position_is(run, 3, -1));
+    CHECK(lots_closed_by_l(run, reissue_at(3, 3)) == reissue_lots(4));
+    CHECK(lots_opened_by_l(run, reissue_at(3, 3)) == 0);
+    CHECK(arm_position_is(run, 3, -3));
 }
-// The eight trades TradingView served for the four arms, in its order:
-// entry time, side, entry price, quantity, exit time and exit price.
+// At k3 each buy closes all or part of the k1 short at that bar's open.
+// At k5 the close takes the remaining short or the long opened at k3.
 void test_reissued_entry_served_trades(const ArmsRun& run) {
-    struct Served {
+    struct Expected {
         std::int64_t entry_ms; bool is_long; double entry_price; double qty;
         std::int64_t exit_ms; double exit_price;
     };
-    const Served served[] = {
-        {reissue_at(1, 15), false, 2283.37, 4.3794, reissue_at(1, 45), 2285.96},
-        {reissue_at(1, 45), true, 2285.96, 4.374, reissue_at(2, 15), 2291.69},
-        {reissue_at(3, 15), false, 2290.77, 4.3196, reissue_at(3, 45), 2313.10},
-        {reissue_at(3, 15), false, 2290.77, 0.0463, reissue_at(4, 15), 2308.61},
-        {reissue_at(5, 15), false, 2324.43, 2, reissue_at(5, 45), 2325.64},
-        {reissue_at(5, 45), true, 2325.64, 1, reissue_at(6, 15), 2330.15},
-        {reissue_at(7, 15), false, 2325.53, 1, reissue_at(7, 45), 2326.14},
-        {reissue_at(7, 15), false, 2325.53, 1, reissue_at(8, 15), 2323.34},
+    const Expected expected[] = {
+        {reissue_at(0, 1), false, 140, 5, reissue_at(0, 3), 130},
+        {reissue_at(0, 3), true, 130, 6, reissue_at(0, 5), 140},
+        {reissue_at(1, 1), false, 150, 4, reissue_at(1, 3), 175},
+        {reissue_at(1, 1), false, 150, 1, reissue_at(1, 5), 160},
+        {reissue_at(2, 1), false, 180, 7, reissue_at(2, 3), 190},
+        {reissue_at(2, 3), true, 190, 3, reissue_at(2, 5), 195},
+        {reissue_at(3, 1), false, 200, 4, reissue_at(3, 3), 210},
+        {reissue_at(3, 1), false, 200, 3, reissue_at(3, 5), 205},
     };
-    const std::size_t count = sizeof(served) / sizeof(served[0]);
+    const std::size_t count = sizeof(expected) / sizeof(expected[0]);
     CHECK(run.trades.size() == count);
     for (std::size_t i = 0; i < count && i < run.trades.size(); ++i) {
         const Trade& t = run.trades[i];
-        const Served& s = served[i];
+        const Expected& s = expected[i];
         const bool same = t.entry_time == s.entry_ms && t.is_long == s.is_long
             && reissue_ticks(t.entry_price) == reissue_ticks(s.entry_price)
             && reissue_lots(t.qty) == reissue_lots(s.qty) && t.exit_time == s.exit_ms
