@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 using namespace pineforge;
@@ -43,14 +44,27 @@ private:
     bool is_long_;
 };
 
-std::vector<Bar> two_legs_after_weekend(bool is_long) {
+// A losing trade in the night leg opened on night_day, a losing trade in the day leg of
+// day_day, then a third entry at day_day's 15:00 night-leg open (local times, UTC+8; kBase is
+// a Monday).
+std::vector<Bar> night_then_day_legs(bool is_long, int night_day, int day_day) {
     const double adverse = is_long ? 90.0 : 110.0;
-    return {flat(kBase + 4 * kDay + 7 * kHour, 100.0),
-            flat(kBase + 4 * kDay + 16 * kHour, adverse),
-            flat(kBase + 7 * kDay + 45 * 60'000, 100.0),
-            flat(kBase + 7 * kDay + 105 * 60'000, adverse),
-            flat(kBase + 7 * kDay + 7 * kHour, 100.0),
-            flat(kBase + 7 * kDay + 8 * kHour, adverse)};
+    return {flat(kBase + night_day * kDay + 7 * kHour, 100.0),
+            flat(kBase + night_day * kDay + 16 * kHour, adverse),
+            flat(kBase + day_day * kDay + 45 * 60'000, 100.0),
+            flat(kBase + day_day * kDay + 105 * 60'000, adverse),
+            flat(kBase + day_day * kDay + 7 * kHour, 100.0),
+            flat(kBase + day_day * kDay + 8 * kHour, adverse)};
+}
+
+// Friday's night leg, then Monday's day leg.
+std::vector<Bar> two_legs_after_weekend(bool is_long) {
+    return night_then_day_legs(is_long, 4, 7);
+}
+
+// Monday's night leg, then Tuesday's day leg: two session legs of one trading day.
+std::vector<Bar> two_legs_one_trading_day(bool is_long) {
+    return night_then_day_legs(is_long, 0, 1);
 }
 
 bool compare_count(const char* row, int actual, int expected) {
@@ -58,17 +72,19 @@ bool compare_count(const char* row, int actual, int expected) {
     return actual == expected;
 }
 
-bool check_loss_counter(bool is_long, const char* setting, int expected) {
+bool check_loss_counter(bool is_long, const char* setting, bool one_trading_day, int expected) {
     LossScript script(is_long, "1500-0500,0845-1345", setting);
-    const auto bars = two_legs_after_weekend(is_long);
+    const auto bars = one_trading_day ? two_legs_one_trading_day(is_long)
+                                      : two_legs_after_weekend(is_long);
     script.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
     if (!script.last_error().empty()) {
         std::printf("loss counter: run error actual=%s expected=empty\n",
                     script.last_error().c_str());
         return false;
     }
-    return compare_count(setting == nullptr ? "loss default" : setting,
-                         script.trade_count(), expected);
+    std::string row = setting == nullptr ? "loss default" : setting;
+    if (one_trading_day) row = "one trading day, " + row;
+    return compare_count(row.c_str(), script.trade_count(), expected);
 }
 
 bool check_single_leg_guard(bool is_long) {
@@ -129,9 +145,18 @@ bool check_fill_counter(const char* setting, int expected) {
 int main() {
     bool ok = true;
     for (bool is_long : {true, false}) {
-        ok = check_loss_counter(is_long, nullptr, 2) && ok;
-        ok = check_loss_counter(is_long, "leg", 2) && ok;
-        ok = check_loss_counter(is_long, "day", 3) && ok;
+        ok = check_loss_counter(is_long, nullptr, false, 2) && ok;
+        ok = check_loss_counter(is_long, "leg", false, 2) && ok;
+        // expectation corrected: 3 -> 2. Engine-only, no TradingView side: the session declares no
+        // trading days, so all seven trade, and Friday's night leg and Monday's day leg are two
+        // trading days.
+        ok = check_loss_counter(is_long, "day", false, 2) && ok;
+        // Two losing session legs of one trading day: each leg is its own day by default and
+        // under "leg" (the limit of 2 halts the third entry); under the declared "day" setting
+        // they are one day, and the third entry trades.
+        ok = check_loss_counter(is_long, nullptr, true, 2) && ok;
+        ok = check_loss_counter(is_long, "leg", true, 2) && ok;
+        ok = check_loss_counter(is_long, "day", true, 3) && ok;
         ok = check_single_leg_guard(is_long) && ok;
     }
     ok = check_fill_counter(nullptr, 2) && ok;

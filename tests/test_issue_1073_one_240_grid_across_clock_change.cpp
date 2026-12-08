@@ -57,6 +57,14 @@ bool check_row(const Row& row) {
 }
 
 bool check_non_change(const Row& row) {
+    // engine-only grid check: the probe step equals the cell. A cell that ends within one hour
+    // of its sample (the fall-back day's last cell, 21:00-22:00 UTC) has no later point inside
+    // it; check_row checks its close.
+    if (row.close <= row.sample + 60 * 60'000) {
+        std::printf("timeframe.change inside sample=%lld skipped: cell ends within the step\n",
+                    static_cast<long long>(row.sample));
+        return true;
+    }
     const bool changed = tf_change(
         row.sample, row.sample + 60 * 60'000, "240", zone, session);
     std::printf("timeframe.change inside sample=%lld actual=%d expected=0\n",

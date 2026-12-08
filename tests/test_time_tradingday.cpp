@@ -109,8 +109,11 @@ static void test_nyse_rth_dst_transition_bar() {
           == utc_ms(2024, 3, 10, 5, 30, 0));
     // Monday 00:30 EDT is before the new session. Subtracting 24 elapsed
     // hours would land on *Saturday* 23:30 EST and skip Sunday's open.
+    // The open instant is unchanged (Sunday 13:30 UTC), written out: `expected` above is
+    // the trading date's midnight.
     CHECK(session_trading_day_open_ms(utc_ms(2024, 3, 11, 4, 30, 0),
-                                      "0930-1600", "America/New_York") == expected);
+                                      "0930-1600", "America/New_York")
+          == utc_ms(2024, 3, 10, 13, 30, 0));
 }
 
 static void test_havana_dst_spring_forward() {
