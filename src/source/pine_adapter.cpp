@@ -8649,20 +8649,33 @@ void PineExecutionAdapter::begin_coof_recalc(
     coof_market_fill_depth_ = event.opened_units != 0.0 && placement != placement_.end()
             && placement->second.birth.bar() == context.coordinate.interval_index
         ? placement->second.market_cascade_depth : 0;
+    auto fill_phase = context.coordinate.path_phase;
     coof_fill_target_print_ = kNaN;
     if (!bar_magnifier_ && placement != placement_.end()
         && finite_positive(placement->second.forced_execution_price)
-        && finite_positive(placement->second.forced_waypoint_print)
         && placement->second.placement_script_open_ms == context.script_bar_open_ms) {
         const double tick = staged_.syminfo.mintick;
         const double target = placement->second.forced_waypoint_print;
         const double slippage = config_.slippage * tick;
         const double forced_price = placement->second.forced_execution_price;
-        const bool paired = same_double_bits(forced_price, nearest_tick(target, tick) + slippage)
-            || same_double_bits(forced_price, nearest_tick(target, tick) - slippage)
-            || same_double_bits(forced_price, source_bar_fill_tick(target, tick) + slippage)
-            || same_double_bits(forced_price, source_bar_fill_tick(target, tick) - slippage);
-        if (paired) coof_fill_target_print_ = target;
+        if (coof_script_bar_valid_ && placement->second.family == PineOrderFamily::Close
+            && std::holds_alternative<native_order::Market>(event.request().trigger)
+            && (target == -1.0 || target == -2.0)) {
+            // A market close on an equal print retains the native cursor.
+            // The stored waypoint index gives its next recalculation the
+            // phase of the point it actually consumed in the source walk.
+            const bool high_first = source_path_uses_high_first(coof_script_bar_);
+            fill_phase = (target == -1.0) == high_first
+                ? NativePathPhase::High : NativePathPhase::Low;
+            coof_fill_target_print_ = fill_phase == NativePathPhase::High
+                ? coof_script_bar_.high : coof_script_bar_.low;
+        } else if (finite_positive(target)) {
+            const bool paired = same_double_bits(forced_price, nearest_tick(target, tick) + slippage)
+                || same_double_bits(forced_price, nearest_tick(target, tick) - slippage)
+                || same_double_bits(forced_price, source_bar_fill_tick(target, tick) + slippage)
+                || same_double_bits(forced_price, source_bar_fill_tick(target, tick) - slippage);
+            if (paired) coof_fill_target_print_ = target;
+        }
     }
     coof_open_stop_next_waypoint_ = placement != placement_.end()
         && placement->second.coof_open_stop_next_waypoint;
@@ -8693,6 +8706,7 @@ void PineExecutionAdapter::begin_coof_recalc(
         && (finite_positive(placement->second.forced_execution_price)
             || armed_limit_gap_fill);
     coof_context_ = context;
+    coof_context_.coordinate.path_phase = fill_phase;
     coof_open_bracket_fill_ = placement == placement_.end() ? OpenBracketFill::Other
         : open_bracket_fill(event, context, placement->second);
 }
@@ -13054,8 +13068,21 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         coof_close_fill = fixture_adapter_execution_value("slippage.recalc.close", coof_close_fill);
 #endif
         check_slippage_fill_price(coof_close_fill, std::isfinite(next_waypoint));
-        if (finite_positive(coof_close_fill) && finite_positive(current_quote)
-            && !source_same_point(current_quote, coof_close_fill, staged_.syminfo.mintick)) {
+        const bool extreme_target = next_waypoint_index == 1 || next_waypoint_index == 2;
+        const bool valid_prices = finite_positive(coof_close_fill) && finite_positive(current_quote);
+        const bool same_price = valid_prices
+            && source_same_point(current_quote, coof_close_fill, staged_.syminfo.mintick);
+        if (same_price && extreme_target && !bar_magnifier_
+            && !coof_context_.driver_statistics.intrabar_path_enabled) {
+            const bool high_first = source_path_uses_high_first(coof_script_bar_);
+            const auto phase = coof_context_.coordinate.path_phase;
+            const int current_path_index = phase == NativePathPhase::Open ? 0
+                : phase == (high_first ? NativePathPhase::High : NativePathPhase::Low) ? 1 : 2;
+            // A price trigger cannot separate these prints. Keep the market
+            // fill and carry the point index in the forced print.
+            if (next_waypoint_index > current_path_index)
+                coof_close_target = -static_cast<double>(next_waypoint_index);
+        } else if (valid_prices && !same_price) {
             // ab9714be pine_scheduler.cpp:541-563 fills the recalc's market
             // close AT the next EXTREME waypoint POINT (W1/W2) and books
             // bar_fill_price(waypoint) (pine_fills.cpp:7962-7966).  Arm that
@@ -13067,8 +13094,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             // 541-544, 616-620), so a C target keeps the booked level.
             // The booked tick may lie on the wrong side of that raw level,
             // so an extreme limit is a touch trigger (fill-through).
-            const bool extreme_target = next_waypoint_index == 1
-                || next_waypoint_index == 2;
             const double level = extreme_target ? next_waypoint : coof_close_fill;
             const native_order::Limit limit{level,
                 extreme_target && coof_close_fill != level};
