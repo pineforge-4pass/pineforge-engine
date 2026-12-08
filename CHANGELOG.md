@@ -7,6 +7,9 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Schedule the slow multi-day test early in parallel CTest runs (#1315).
+- Test peer credentials with user and group IDs above the signed integer range (#1313).
+- Give each pytest CTest entry its own temporary directory under the build tree (#1312).
 - A flat moving average no longer keeps a last-bit difference from older inputs. (#1373)
 - When a held position's bar sends a market add-on entry on the held side, then `strategy.close` orders, then a market entry on the other side, all filling at the next open, the closes now fill first, then the long-side entry, then the short-side entry, each entry sized in call order, as on TradingView. Before, they filled in call order, and under a held short the add-on's zero-length lot was booked as a short lot instead of a long one.
 - CI: the release run with the private overlay now runs only what the overlay can make fail (its pinned rows, the two-world registration row, the overlay-reading guard, twin parity and the ABI providers), on a build of their targets only; every public row and stage runs in the release run without the overlay on the same head. (#1535)

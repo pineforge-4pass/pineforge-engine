@@ -125,7 +125,8 @@ bool check(const char* name, const Clock& clock, bool buy, int cap, std::size_t 
 
 int main() {
     bool ok = true;
-    // Rule rows: A's entry and exit days both lose, so B never fills. Short row: sell to open, buy to close, same fee.
+    // A's entry and exit fees make both days lose, so B never fills.
+    // The short row sells to open and buys to close with the same fees.
     ok &= check("overnight session long", overnight, true, 2, 1);
     ok &= check("overnight session short", overnight, false, 2, 1);
     ok &= check("24x7 UTC long", all_day, true, 2, 1);

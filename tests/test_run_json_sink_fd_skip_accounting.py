@@ -14,9 +14,10 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).absolute().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_lanes_cmake_d as checker
-from test_run_pytest_no_skips import declared_inputs
+from test_run_pytest_no_skips import declared_inputs, pass_basetemp
 
 ARTIFACTS = None
+BASETEMP = None
 
 
 class NativeSkipAccountingControls(unittest.TestCase):
@@ -50,6 +51,7 @@ class NativeSkipAccountingControls(unittest.TestCase):
                 "${CMAKE_CURRENT_BINARY_DIR}": str(self.work),
                 "${CMAKE_BINARY_DIR}": str(self.work)}.items():
             driver = [word.replace(old, new) for word in driver]
+        pass_basetemp(driver, BASETEMP or self.work / "pytest-tmp")
         # Plain pytest on the base must also produce its own evidence. The
         # fixed wrapper owns its report path and refuses a caller-supplied one.
         if "-m" in driver and "pytest" in driver:
@@ -105,6 +107,8 @@ class NativeSkipAccountingControls(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts", type=Path, default=ARTIFACTS)
+    parser.add_argument("--basetemp", type=lambda value: Path(value).absolute())
     arguments, remaining = parser.parse_known_args()
     ARTIFACTS = arguments.artifacts
+    BASETEMP = arguments.basetemp
     unittest.main(argv=[sys.argv[0], *remaining], verbosity=2)
