@@ -4625,9 +4625,9 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     * The engine's ``series_origin_ms`` also enables the request.security
       range-start warm-up. If the chart feed starts on ``tv_first_bar``, the
       driver lets the engine derive that warm-up for chart-only runs, even
-      when magnified. With native or auxiliary feeds, the chart must be daily
-      or the only feed must be a same-symbol D or 1D request. Either request
-      route also requires no running magnifier and no probe requests.
+      when magnified. Requests supplied by native or auxiliary bars use the
+      same origin regardless of their periods, the chart period, or whether
+      a magnifier is running. A run with only separately supplied requests keeps its own history.
       Other declared runs set ``security_range_start_na_warmup`` to 0 after
       the origin. The probe's explicit value always wins.
     * The probe's own metadata is applied after the origin, so its
@@ -5710,7 +5710,6 @@ def _main_run(args, resources) -> int:
             trade_start_ms = emit_window[0]
 
     run_ohlcv = ohlcv_path   # the feed the engine reads (a declared magnifier's 1m feed)
-    magnified_feed = False
     if args.runner == "docker":
         if args.trace_json is not None:
             sys.exit("error: --trace-json needs --emit-plots (deferred); not supported with --runner docker.")
@@ -5823,7 +5822,6 @@ def _main_run(args, resources) -> int:
             # feed's (above); the engine's input may become the 1m feed.
             plan = _declared_magnifier_plan(params, ohlcv_path, run_kwargs)
             run_ohlcv, run_kwargs = plan.ohlcv_path, plan.run_kwargs
-            magnified_feed = plan.status == "declared"
             print(f"  magnifier: {plan.status}: {plan.detail}")
 
         def run_engine(start_ms):
@@ -5846,22 +5844,13 @@ def _main_run(args, resources) -> int:
         # series_origin_ms, whatever bar the window above opens on and wherever
         # the loaded feed starts. Classify the feeds after the magnifier
         # plan because a daily magnifier can install a native request feed.
-        has_aux_feed = run_kwargs.get("aux_security_ohlcv_csv") is not None
-        native_feeds = run_kwargs.get("native_security_feeds") or {}
-        has_request_feed = has_aux_feed or bool(native_feeds)
+        has_request_feed = (run_kwargs.get("aux_security_ohlcv_csv") is not None
+                            or bool(run_kwargs.get("native_security_feeds")))
         has_probe_requests = run_kwargs.get("probe_requests") is not None
-        same_symbol_daily_feed = (
-            (has_aux_feed and not native_feeds
-             and run_kwargs.get("aux_security_input_tf") in ("D", "1D"))
-            or (not has_aux_feed and len(native_feeds) == 1
-                and next(iter(native_feeds)) in ("D", "1D"))
-        )
         origin_plan = _series_origin_plan(
             run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts,
             chart_only=not (has_request_feed or has_probe_requests),
-            request_feed_uses_origin=(
-                has_request_feed and not magnified_feed and not has_probe_requests
-                and (same_symbol_daily_feed or chart_interval_ms == 86_400_000)))
+            request_feed_uses_origin=has_request_feed)
         run_kwargs["syminfo_metadata"] = origin_plan.metadata
         origin_declared = origin_plan.declared
         print(f"  series-origin: {origin_plan.detail}")
