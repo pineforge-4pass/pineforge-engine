@@ -58,7 +58,7 @@ hash request would put the work on the per-bar path. The scheduler calls
 its quiet carried-callback branch
 (`src/source/pine_scheduler_native.cpp:844`,
 `src/source/pine_scheduler_native.cpp:805`). With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4555`).
+calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4550`).
 `on_native_bar` then refreshes the recorded row after the adapter's close
 (`src/source/pine_strategy_host.cpp:1070`); its `recording` guard
 (`src/source/pine_strategy_host.cpp:1095`) enables
