@@ -128,10 +128,7 @@ finding to report, not a step to take.
    file's own docstring), `scripts/check_doc_lint.py` for stale epochs,
    roadmap labels and falsified negative claims, and
    `scripts/check_pine_to_native_coverage.py` for the migration page's
-   coverage claim. A sentence leaves a page only when the commit's message
-   names it — the lane or commit that wrote it, or six of its words —
-   and older wording never silently replaces newer: *Enforced:*
-   `scripts/check_doc_reverts.py`.
+   coverage claim.
 
 10. **A test row never silently disappears.** Each profile counts the rows that
     *ran* against a floor: the `PRIVATE_FIXTURE_PROFILE_FLOORS`

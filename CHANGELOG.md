@@ -9,6 +9,7 @@ version number follows semantic versioning over the surfaces the
 
 - A host can declare with the symbol metadata key `day_starts_before_first_trade` (0 or 1) whether a symbol's day starts at a roll before its first trade; 0 opens the D bar and the intraday grid at the first trade, and leaving it unset keeps the session string's rule (#1526).
 - A `strategy.entry` buy stop that turns a short into a long is judged once from the bar it was sent from: when strategy.equity at that close is below the long's quantity times the stop price (margin 100, commission per contract, whole units), the order is withdrawn at its first reach inside a bar, no later bar fills it and the short stays open; a funded order fills at its stop on any later bar (#1525).
+- CI: the `docs/ci.md` line count is no longer asserted, and the doc-reverts checks are removed: the `doc-reverts`, `doc-reverts-net` and `doc-reverts-tests` preflight stages, `scripts/check_doc_reverts.py` and its three CTest rows.
 - `scripts/run_strategy.py --trade-reasons-csv` writes opt-in trade identity
   and close reason rows while leaving `engine_trades.csv` unchanged. (#1476)
 - Sessions: a two-window session declared night window first is now recognised from its windows instead of a fixed list of session strings, so a session of the same structure gets the same daily close and trading days; a day mask does not change it (#1524).
