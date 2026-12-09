@@ -155,6 +155,65 @@ class TradeReasonsCsvTests(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertFalse(reasons.exists())
 
+    def _refused_code(self, root: Path, output: Path, feed: Path, reasons: Path):
+        strategy_dir = root / "strategy"
+        strategy_dir.mkdir()
+        argv = [
+            "run_strategy.py", str(strategy_dir), "--ohlcv", str(feed),
+            "--no-trim-output", "-o", str(output),
+            "--trade-reasons-csv", str(reasons),
+        ]
+        stdout = io.StringIO()
+        with mock.patch.dict(os.environ, {run_strategy.REPORT_SINK_ENV: ""}), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(stdout):
+            with self.assertRaises(SystemExit) as refused:
+                run_strategy.main()
+        self.assertEqual(stdout.getvalue(), "")
+        return refused.exception.code
+
+    def test_reasons_path_equal_to_output_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "engine_trades.csv"
+            feed = root / "bars.csv"
+            feed.write_text("unused\n", encoding="utf-8")
+            code = self._refused_code(root, output, feed, output)
+            self.assertEqual(code, "error: --trade-reasons-csv must not name the -o output "
+                                   "or the --ohlcv input.")
+            self.assertFalse(output.exists())
+
+    def test_reasons_path_equal_to_ohlcv_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "engine_trades.csv"
+            feed = root / "bars.csv"
+            feed.write_text("unused\n", encoding="utf-8")
+            # Another spelling of the same file is the same file.
+            code = self._refused_code(root, output, feed, root / "strategy" / ".." / "bars.csv")
+            self.assertEqual(code, "error: --trade-reasons-csv must not name the -o output "
+                                   "or the --ohlcv input.")
+            self.assertEqual(feed.read_text(encoding="utf-8"), "unused\n")
+            self.assertFalse(output.exists())
+
+    def test_reasons_csv_is_written_as_utf8(self) -> None:
+        real_open = Path.open
+        encodings = []
+
+        def spy(path, *args, **kwargs):
+            encodings.append(kwargs.get("encoding"))
+            return real_open(path, *args, **kwargs)
+
+        trades = _invented_trades()
+        trades[1]["exit_comment"] = "Stop été"
+        with tempfile.TemporaryDirectory() as tmp:
+            reasons = Path(tmp) / "trade-reasons.csv"
+            with mock.patch.object(Path, "open", spy):
+                write_trade_reasons_csv(trades, reasons)
+            text = reasons.read_bytes().decode("utf-8")
+        self.assertEqual(encodings, ["utf-8"])
+        self.assertIn("second-entry,second-exit,Stop été,9", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4322,7 +4322,7 @@ def write_trade_reasons_csv(trades, path: Path) -> None:
         raise RuntimeError(
             "error: --trade-reasons-csv requires report fields: "
             + ", ".join(missing))
-    with path.open("w", newline="") as f:
+    with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(_TRADE_REASONS_HEADER)
         for n, trade in enumerate(trades, 1):
@@ -5534,6 +5534,13 @@ def _main_run(args, resources) -> int:
         if os.environ.get(REPORT_SINK_ENV) == "1":
             sys.exit(
                 "error: --trade-reasons-csv is not supported with report sink.")
+        # The reasons file must not overwrite the engine CSV or the bars it reads.
+        engine_csv = (args.output.resolve() if args.output
+                      else args.strategy_dir.resolve() / "engine_trades.csv")
+        bars = args.ohlcv.resolve() if args.ohlcv is not None else None
+        if args.trade_reasons_csv.resolve() in (engine_csv, bars):
+            sys.exit("error: --trade-reasons-csv must not name the -o output "
+                     "or the --ohlcv input.")
     strategy_dir = args.strategy_dir.resolve()
     out_path = (args.output.resolve() if args.output
                 else strategy_dir / "engine_trades.csv")
