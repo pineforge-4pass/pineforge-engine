@@ -7631,6 +7631,7 @@ exit "$lookup_exit"
                           'docs.yml': {'authz': 'ubuntu-24.04', 'build': 'ubuntu-24.04'},
                           'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
                           'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
+                          'docs-parity.yml': {'docs-parity': 'ubuntu-24.04'},
                           'docs-post.yml': {'authz': HOSTED_X86, 'build': HOSTED_X86},
                           'native-live.yml': {'authz': HOSTED_X86,
                                               **EXPECTED_GKE_JOBS['native-live.yml'],
