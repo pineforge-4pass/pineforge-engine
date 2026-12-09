@@ -1,5 +1,8 @@
 # PROPOSED replay CI steps
 
+**Status:** the extension is in the tree. No workflow or `ci_verify.py` profile configures the
+baseline build below, so `test_replay_off_identity` runs only when someone configures it.
+
 This is a test-integration draft. No workflow is changed by these instructions
 and no verification was run on the authoring Mac. The engine extension is
 implemented in this tree. The supervisor must obtain verification results
@@ -103,6 +106,6 @@ record applicability; the bound mode additionally checks associations and
 the exact settlement fold before completion. Check primary binding before
 using a companion from another run.
 
-This row is the C4 proof of DELTA.md:205–212. It is separate from the
+This row is the C4 proof. It is separate from the
 maintainers' full C++/corpus verification and private `pineforge/verify` and
 `pineforge/parity` statuses; this lane posts none of those results.

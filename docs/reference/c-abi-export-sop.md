@@ -19,7 +19,8 @@ Checklist when touching runtime exports — update ALL of these together:
 4. Python ctypes harnesses if consumers must call it
    (`scripts/run_strategy.py`, `tutorial/run*.py`, `docker/run_json.py`,
    `benchmarks/throughput/grid_search_repro.py`).
-5. README symbol table if it enumerates exports.
+5. Pages that state the export counts, for example `docs/coverage.md`
+   (`scripts/check_doc_lint.py` checks the counts under `docs/`).
 
 Update the independent count assertions in `scripts/test_ci_verify.py` and
 `scripts/test_emit_abi_export_list.py` too. The latter checks the TSV emitted
