@@ -1145,6 +1145,12 @@ The merge ruleset requires `pineforge/verify` and
 `pineforge/parity`, posted by the maintainers' `lab verify` tooling after
 full verification on the PR head's exact tree.
 
+On a docs-only pull request, `.github/workflows/docs-parity.yml` posts
+`pineforge/parity` itself ("docs-only: no behaviour change"), because a
+change to documentation alone cannot move a trade. It runs the base tree's
+`scripts/ci_docs_only.py` on the PR's compare list, as `gke-pr`'s `admit`
+does, and posts nothing for any other head.
+
 What the subset does not prove, and what therefore stays with the nightly
 sweep: the other 258 probes, and the tier headline —
 `scripts/verify_corpus.py` grades the whole population, so 54 re-runs cannot

@@ -1,0 +1,95 @@
+name: Docs-only parity
+
+# A docs-only pull request changes no engine behaviour, so this workflow posts
+# the required pineforge/parity status itself. The base tree's classifier
+# decides, as gke-pr's admit does; any other head gets nothing here and the
+# maintainers' verification posts the status as before.
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: docs-parity-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  docs-parity:
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    permissions: {contents: read, statuses: write}
+    steps:
+      - name: Checkout the base classifier
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read the payload-bound compare file list
+        env:
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          PATH_FILE: ${{ runner.temp }}/docs-parity-paths
+        shell: python3 {0}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+          if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+              raise SystemExit("payload SHA is invalid")
+          paths = []
+          endpoint = f"repos/{os.environ['REPO']}/compare/{base}...{head}"
+          response = json.loads(subprocess.run(["gh", "api", endpoint], check=True,
+                                               capture_output=True, text=True).stdout)
+          rows = response.get("files")
+          if not isinstance(rows, list):
+              raise SystemExit("compare response has no readable files list")
+          if len(rows) >= 300:
+              raise SystemExit("PR changes 300+ files: the compare list is truncated")
+          for row in rows:
+              if not isinstance(row, dict):
+                  raise SystemExit("compare response has an unreadable file row")
+              names = [row.get("filename")]
+              if row.get("status") == "renamed" and "previous_filename" not in row:
+                  raise SystemExit("compare response is missing a rename origin")
+              if "previous_filename" in row:
+                  names.append(row["previous_filename"])
+              for name in names:
+                  if (not isinstance(name, str) or "\x00" in name
+                          or any(part in ("", ".", "..") for part in name.split("/"))):
+                      raise SystemExit("compare response has an unreadable filename")
+                  paths.append(name)
+          if not paths:
+              raise SystemExit("compare response has no changed paths")
+          Path(os.environ["PATH_FILE"]).write_bytes(
+              b"\0".join(path.encode("utf-8") for path in paths) + b"\0")
+
+      - name: Classify with the base tree
+        id: classify
+        env:
+          PATH_FILE: ${{ runner.temp }}/docs-parity-paths
+        run: python3 scripts/ci_docs_only.py --paths "$PATH_FILE" --github-output "$GITHUB_OUTPUT"
+
+      - name: Post pineforge/parity for the docs-only head
+        if: ${{ steps.classify.outputs.docs_only == 'true' }}
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" \
+            -f state=success -f context=pineforge/parity \
+            -f description='docs-only: no behaviour change' -f target_url="$RUN_URL"
