@@ -129,10 +129,13 @@ INPUT                  = groups.dox \
                          pages/streaming.md \
                          pages/live-surface.md \
                          pages/report-schema.md \
+                         pages/report-replay-rq.md \
+                         pages/sink-vectors.md \
                          pages/run-failure-codes.md \
                          pages/metrics.md \
                          pages/configuration.md \
                          pages/scratch-tables.md \
+                         pages/memory-management.md \
                          pages/magnifier.md \
                          pages/timeframes.md \
                          pages/mtf.md \
