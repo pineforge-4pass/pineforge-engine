@@ -36,6 +36,7 @@ SLOW_CLASSES = frozenset({
     'ReceiptRecipe',
     'NativeLiveEquivalenceCTest',
     'CTestTargetMapping',  # Real generator/build controls; runtime not measured yet.
+    'SharedCcache',  # No measured serial runtime yet.
 })
 
 

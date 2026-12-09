@@ -236,7 +236,7 @@ public-report path, its whole-report read at every input and, under
 (`trades_`: a fixed window and cache in memory, older rows in the engine's
 scratch files) and, with broker-state hash recording on, one 8-byte hash per
 script bar (`broker_state_hashes_` include/pineforge/engine.hpp:877, appended
-at `broker_state_hashes_` src/native_execution_consumer.cpp:10054 and not
+at `broker_state_hashes_` src/native_execution_consumer.cpp:10056 and not
 released on this route); the selected,
 sink and whole-array routes, which first put the curve back in the engine; a
 ledger on a memory filesystem, where under `window` the curve scratch is refused and the

@@ -95,7 +95,7 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Three eight-row splits plus four report rows: 910 + 28 = 938, 337 + 28 = 365.
 # Three public Linux scratch cases were added: 941/368 full, 634/337 absent.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-LAB_SHARD_FLOORS = {'release': {False: 640, True: 949},  # expectation corrected: 636/945 -> 643/952 -> 640/949, because seven public rows register, then the documentation revert check's three rows are removed.
+LAB_SHARD_FLOORS = {'release': {False: 645, True: 954},  # expectation corrected: 640/949 -> 645/954, because five public rows register.
                     'kernel': {False: 334, True: 365}}  # expectation corrected: 337/368 -> 334/365, because the documentation revert check's three rows are removed.
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
@@ -578,8 +578,12 @@ class Scripted:
             # A real, empty CTest inventory proves the no-test exit policy.
             # Configure/build remain scripted; no engine executable is run.
             (self.build_dir / 'CTestTestfile.cmake').write_text('# deliberately empty inventory\n')
+        # The selected builds: live-sanitizers, a sanitizers shard and the private
+        # leg, release with the overlay (ci_verify.narrowed_private_release).
         if (self.profile == 'live-sanitizers'
-                or self.profile == 'sanitizers' and 'ctest_shard_inventory' in self.exits):
+                or self.profile == 'sanitizers' and 'ctest_shard_inventory' in self.exits
+                or (self.profile == 'release' and 'ctest_shard_inventory' in self.exits
+                    and ci_verify.private_fixtures_overlay())):
             # Discovery and generated producers must describe the same rows.
             registry = self.exits.get('ctest_shard_inventory', ())
             if self.profile == 'live-sanitizers' and 'ctest_shard_inventory' not in self.exits:
@@ -1040,23 +1044,23 @@ class RowFloorConfig(unittest.TestCase):
                           '--parallel', '4', '--timeout', '0'])
 
     def test_sharded_full_floors_bind_registry_in_both_fixture_worlds(self):
-        for profile in ('release', 'kernel'):
-            for overlay in (False, True):
-                with self.subTest(profile=profile, overlay=overlay):
-                    with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES':
-                                                     '1' if overlay else ''}):
-                        driver = self.shard_driver(profile)
-                        floor = LAB_SHARD_FLOORS[profile][overlay]
-                        registry = tuple(f'public_{index}' for index in range(floor - 1))
-                        selected = registry[:1]
-                        with mock.patch.object(driver, 'pinned_private_fixture_rows',
-                                               return_value=frozenset()):
-                            driver.enforce_sharded_test_floor(
-                                Completed(0, named_ctest_output(selected)),
-                                registry, registry, selected)
-                    self.assertIn('ctest-floor', failure_stages(driver.summary))
-                    self.assertTrue(any('below the floor' in failure.get('error', '')
-                                        for failure in driver.failures))
+        # The sharded private leg (release with the overlay) is not a case: no recipe shards it; test_green_overlay_present_all_private_rows_run and test_kernel_and_release_carry_a_row_floor_and_the_others_do_not hold it unsharded.
+        for profile, overlay in (('release', False), ('kernel', False), ('kernel', True)):
+            with self.subTest(profile=profile, overlay=overlay):
+                with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES':
+                                                 '1' if overlay else ''}):
+                    driver = self.shard_driver(profile)
+                    floor = LAB_SHARD_FLOORS[profile][overlay]
+                    registry = tuple(f'public_{index}' for index in range(floor - 1))
+                    selected = registry[:1]
+                    with mock.patch.object(driver, 'pinned_private_fixture_rows',
+                                           return_value=frozenset()):
+                        driver.enforce_sharded_test_floor(
+                            Completed(0, named_ctest_output(selected)),
+                            registry, registry, selected)
+                self.assertIn('ctest-floor', failure_stages(driver.summary))
+                self.assertTrue(any('below the floor' in failure.get('error', '')
+                                    for failure in driver.failures))
 
     def test_sharded_registry_capacity_cannot_count_a_pinned_placeholder_as_public(self):
         for profile in ('release', 'kernel'):
@@ -1092,20 +1096,21 @@ class RowFloorConfig(unittest.TestCase):
                     self.shard_driver(profile, extra=('--exclude-label', 'slow'))
 
     def test_sharded_config_cannot_divide_or_lower_the_lab_profile_floor(self):
-        for profile, floors in LAB_SHARD_FLOORS.items():
-            for overlay, floor in floors.items():
-                with self.subTest(profile=profile, overlay=overlay):
-                    with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES':
-                                                     '1' if overlay else ''}):
-                        for lowered in (floor // 4, floor - 1):
-                            with self.assertRaisesRegex(ConfigError, 'undivided profile floor'):
-                                self.shard_driver(profile, shard='1/4',
-                                                  extra=('--min-tests', str(lowered)))
-                        driver = self.shard_driver(profile, shard='1/4')
-                        self.assertEqual(driver.summary['minTests'], floor)
-                        raised = self.shard_driver(profile, shard='1/4',
-                                                   extra=('--min-tests', str(floor + 1)))
-                        self.assertEqual(raised.summary['minTests'], floor + 1)
+        # The sharded private leg (release with the overlay) is not a case: no recipe shards it; test_green_overlay_present_all_private_rows_run and test_kernel_and_release_carry_a_row_floor_and_the_others_do_not hold it unsharded.
+        for profile, overlay in (('release', False), ('kernel', False), ('kernel', True)):
+            floor = LAB_SHARD_FLOORS[profile][overlay]
+            with self.subTest(profile=profile, overlay=overlay):
+                with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES':
+                                                 '1' if overlay else ''}):
+                    for lowered in (floor // 4, floor - 1):
+                        with self.assertRaisesRegex(ConfigError, 'undivided profile floor'):
+                            self.shard_driver(profile, shard='1/4',
+                                              extra=('--min-tests', str(lowered)))
+                    driver = self.shard_driver(profile, shard='1/4')
+                    self.assertEqual(driver.summary['minTests'], floor)
+                    raised = self.shard_driver(profile, shard='1/4',
+                                               extra=('--min-tests', str(floor + 1)))
+                    self.assertEqual(raised.summary['minTests'], floor + 1)
 
     def test_sharded_accounting_refuses_not_run_disabled_and_unpermitted_skips(self):
         selection = ('a', 'b', *(f'public_{row}' for row in range(1024)))
@@ -1920,12 +1925,14 @@ class RowFloorConfig(unittest.TestCase):
             ci_verify.validate_ctest_shard_union(within)
 
     def test_real_summaries_match_lab_stages_and_floors_in_both_fixture_worlds(self):
-        for profile in ('release', 'debug', 'sanitizers', 'kernel'):
-            for overlay in (False, True):
-                with self.subTest(profile=profile, overlay=overlay):
-                    summaries = self.shard_summaries(2, profile=profile, overlay=overlay)
-                    self.assert_lab_shard_contract(summaries)
-                    self.assertIsNone(ci_verify.validate_ctest_shard_union(summaries))
+        # The sharded private leg (release with the overlay) is not a case: no recipe shards it; test_green_overlay_present_all_private_rows_run and test_kernel_and_release_carry_a_row_floor_and_the_others_do_not hold it unsharded.
+        for profile, overlay in (('release', False), ('debug', False), ('debug', True),
+                                 ('sanitizers', False), ('sanitizers', True),
+                                 ('kernel', False), ('kernel', True)):
+            with self.subTest(profile=profile, overlay=overlay):
+                summaries = self.shard_summaries(2, profile=profile, overlay=overlay)
+                self.assert_lab_shard_contract(summaries)
+                self.assertIsNone(ci_verify.validate_ctest_shard_union(summaries))
 
     def test_private_union_requires_the_private_checks_on_every_shard(self):
         summaries = self.shard_summaries(2, profile='native', overlay=True, labelled=())
@@ -2183,16 +2190,17 @@ class RowFloorConfig(unittest.TestCase):
             ci_verify.validate_ctest_shard_union(summaries)
 
     def test_ctest_union_rejects_divided_floors_even_when_all_shards_agree(self):
-        for profile, floors in LAB_SHARD_FLOORS.items():
-            for overlay, floor in floors.items():
-                with self.subTest(profile=profile, overlay=overlay):
-                    summaries = self.shard_summaries(4, profile=profile, overlay=overlay)
-                    self.assert_lab_shard_contract(summaries)
-                    for summary in summaries:
-                        self.assertEqual(summary['minTests'], floor)
-                        summary['minTests'] //= 4
-                    with self.assertRaisesRegex(ValueError, 'lowered the registration floor'):
-                        ci_verify.validate_ctest_shard_union(summaries)
+        # The sharded private leg (release with the overlay) is not a case: no recipe shards it; test_green_overlay_present_all_private_rows_run and test_kernel_and_release_carry_a_row_floor_and_the_others_do_not hold it unsharded.
+        for profile, overlay in (('release', False), ('kernel', False), ('kernel', True)):
+            floor = LAB_SHARD_FLOORS[profile][overlay]
+            with self.subTest(profile=profile, overlay=overlay):
+                summaries = self.shard_summaries(4, profile=profile, overlay=overlay)
+                self.assert_lab_shard_contract(summaries)
+                for summary in summaries:
+                    self.assertEqual(summary['minTests'], floor)
+                    summary['minTests'] //= 4
+                with self.assertRaisesRegex(ValueError, 'lowered the registration floor'):
+                    ci_verify.validate_ctest_shard_union(summaries)
 
     def test_ctest_union_rejects_deferred_stages_with_the_wrong_owner_or_exit_code(self):
         for changes in ({'ownerShard': 2}, {'ownerShard': True}, {'exitCode': 0}):
@@ -2388,12 +2396,14 @@ class RowFloorConfig(unittest.TestCase):
                 self.assertEqual(ci_verify.PROFILE[name].min_tests, FULL_FLOOR[name])
                 # The module runs in the fixture-absent world: the effective
                 # default is the table's absent floor. With the overlay set it
-                # is the full population (proved in PrivateFixtureFloors).
+                # is the full population (proved in PrivateFixtureFloors), but
+                # for release, the private leg, it is the pinned count.
                 self.assertEqual(validate_config(parse_args([name])).min_tests,
                                  ABSENT_FLOOR[name])
                 with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': '1'}):
                     self.assertEqual(validate_config(parse_args([name])).min_tests,
-                                     FULL_FLOOR[name])
+                                     FULL_FLOOR[name] - ABSENT_FLOOR[name]
+                                     if name == 'release' else FULL_FLOOR[name])
                 self.assertEqual(
                     validate_config(parse_args([name, '--min-tests', '9'])).min_tests, 9)
         for name in ('debug', 'sanitizers', 'native'):
@@ -3765,14 +3775,16 @@ class DriverOrderingAndAggregation(unittest.TestCase):
     def test_red_overlay_present_a_source_guard_skip_is_refused(self):
         # RED half of the R2-F3 control: with PINEFORGE_PRIVATE_FIXTURES set
         # the guard's private input is in the tree, so the same 77 + literal is
-        # a failure -- and configure never runs.
+        # a failure -- and configure never runs. Release with the overlay and
+        # no excluded label is the private leg, which runs only the guard that
+        # reads the overlay.
         with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': '1'}):
             code, summary, scripted, _ = self.run_profile(
-                **{'source-guard-c-abi': 'skip-77'})
+                **{'source-guard-native-versions': 'skip-77'})
         self.assertEqual(code, 1)
-        self.assertIn('source-guard-c-abi', failure_stages(summary))
+        self.assertIn('source-guard-native-versions', failure_stages(summary))
         stage = next(stage for stage in summary['stages']
-                     if stage['name'] == 'source-guard-c-abi')
+                     if stage['name'] == 'source-guard-native-versions')
         self.assertEqual(stage['status'], 'failed')
         self.assertFalse(any(argv[0] == 'cmake' and '-S' in argv for argv in scripted.calls))
 
@@ -3788,11 +3800,16 @@ class DriverOrderingAndAggregation(unittest.TestCase):
     def test_red_overlay_present_an_abi_preparer_skip_is_refused(self):
         # RED half: with the overlay present the providers' manifests are in
         # the tree, so a preparer that reports one absent did not receive the
-        # overlay -- a failure (R2-F3).
+        # overlay -- a failure (R2-F3). Release with the overlay and no
+        # excluded label is the private leg: it runs the ABI providers and
+        # CTest over the registered pinned rows, so its registry holds them.
+        pinned = tuple(sorted(ci_verify.private_fixture_rows(ROOT))[
+            :FULL_FLOOR['release'] - ABSENT_FLOOR['release']])
         with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': '1'}):
             # The real fixture-absent guard is scripted out so the run reaches
             # the ABI providers; its own refusal is the control above.
             code, summary, _, _ = self.run_profile(
+                ctest_shard_inventory=pinned,
                 **{'v14-prepare': 'skip-77', 'source-guard-native-versions': 0})
         self.assertEqual(code, 1)
         self.assertIn('abi-v14', failure_stages(summary))
@@ -4496,12 +4513,17 @@ class RowFloorDriver(unittest.TestCase):
 
     the full PRIVATE_FIXTURE_PROFILE_FLOORS population must run, and a skip
     of any row is a lost row. The absent-world controls live in
-    PrivateFixtureFloors, which sets the flag itself.
+    PrivateFixtureFloors, which sets the flag itself. The release cases run
+    WITHOUT the overlay: with it and no excluded label the release run is the
+    private leg, which runs only its pinned rows, and the release floor over
+    every public row, install and the smoke consumer belong to the release
+    run without the overlay.
     """
 
     def run_profile(self, profile='release', extra=None, **exits):
         exits.setdefault('source-guard-native-versions', 0)
-        with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': '1'}):
+        overlay = '' if profile == 'release' else '1'
+        with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': overlay}):
             return DriverOrderingAndAggregation.run_profile(self, profile, extra=extra, **exits)
 
     def test_real_ctest_shards_escape_names_and_keep_failed_rows_as_run(self):
@@ -4655,24 +4677,24 @@ class RowFloorDriver(unittest.TestCase):
         self.assertIsNone(summary['ctestRows'])
 
     def test_release_floor_fails_below_it_without_hiding_package_checks(self):
-        code, summary, scripted, _ = self.run_profile('release', ctest_rows=FULL_FLOOR['release'] - 1)
+        code, summary, scripted, _ = self.run_profile('release', ctest_rows=ABSENT_FLOOR['release'] - 1)
         self.assertEqual(code, 1)
         self.assertIn('ctest-floor', failure_stages(summary))
         self.assertNotIn('ctest', failure_stages(summary))
         self.assertIn('install', scripted.names())
         self.assertIn('smoke-version', scripted.names())
         error = next(item['error'] for item in summary['failures'] if item['stage'] == 'ctest-floor')
-        self.assertIn(str(FULL_FLOOR['release'] - 1), error)
-        self.assertIn(str(FULL_FLOOR['release']), error)
+        self.assertIn(str(ABSENT_FLOOR['release'] - 1), error)
+        self.assertIn(str(ABSENT_FLOOR['release']), error)
         self.assertIn('release profile', error)
-        self.assertEqual(summary['minTests'], FULL_FLOOR['release'])
+        self.assertEqual(summary['minTests'], ABSENT_FLOOR['release'])
 
     def test_release_floor_passes_at_it_and_fails_closed_without_a_row_count(self):
         code, summary, _, _ = self.run_profile('release')
         self.assertEqual(code, 0, summary['failures'])
         names = stage_names(summary)
         self.assertLess(names.index('ctest'), names.index('ctest-floor'))
-        self.assertEqual(summary['ctestRows'], FULL_FLOOR['release'])
+        self.assertEqual(summary['ctestRows'], ABSENT_FLOOR['release'])
         code, summary, _, _ = self.run_profile('release', ctest_rows='absent')
         self.assertEqual(code, 1)
         self.assertIn('ctest-floor', failure_stages(summary))
@@ -4700,7 +4722,8 @@ class RowFloorDriver(unittest.TestCase):
         # CTest's own count includes a skipped row, so before lane Q12 a row
         # that began to skip left the count at the floor and passed.
         for profile in ('kernel', 'release'):
-            floor = FULL_FLOOR[profile]
+            # run_profile runs release without the overlay, at its absent floor.
+            floor = ABSENT_FLOOR[profile] if profile == 'release' else FULL_FLOOR[profile]
             with self.subTest(profile=profile):
                 code, summary, scripted, _ = self.run_profile(
                     profile, ctest_rows=floor, ctest_skipped=['test_quietly_skipping'])
@@ -5247,9 +5270,9 @@ class PrivateFixtureFloors(unittest.TestCase):
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,  # expectation corrected: 952/368 -> 949/365 full, 643/337 -> 640/334 absent, because the documentation revert check's three rows are removed.
-                         {'release': (949, 309), 'kernel': (365, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 949, 'kernel': 365})
-        self.assertEqual(ABSENT_FLOOR, {'release': 640, 'kernel': 334})
+                         {'release': (954, 309), 'kernel': (365, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 954, 'kernel': 365})
+        self.assertEqual(ABSENT_FLOOR, {'release': 645, 'kernel': 334})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -5311,11 +5334,44 @@ class PrivateFixtureFloors(unittest.TestCase):
 
     def test_green_overlay_present_all_private_rows_run(self):
         # GREEN (flag set): every private_fixtures row runs, so the run passes.
+        # Release with the overlay and no excluded label is the private leg:
+        # it runs the registered pinned rows only, held to the pinned count,
+        # and leaves the public row to the release run without the overlay.
+        pinned = tuple(sorted(ci_verify.private_fixture_rows(ROOT))[
+            :FULL_FLOOR['release'] - ABSENT_FLOOR['release']])
         with self.overlay_present():
-            code, summary, _, _ = self.run_profile('release')
+            code, summary, _, _ = self.run_profile(
+                'release', ctest_shard_inventory=(*pinned, 'test_public_row'))
         self.assertEqual(code, 0, summary['failures'])
         self.assertIn('ctest-private-fixtures', stage_names(summary))
-        self.assertEqual(summary['ctestRows'], FULL_FLOOR['release'])
+        self.assertEqual(summary['ctestRows'], FULL_FLOOR['release'] - ABSENT_FLOOR['release'])
+
+    def test_red_overlay_present_the_two_world_row_does_not_stand_in_for_a_pinned_row(self):
+        # The narrowed leg selects the registered pinned rows and the two-world
+        # registration row, which every build registers. GREEN: every pinned
+        # row and the two-world row run; the floor counts the pinned ones (and
+        # floor + 1 rows ran, so the two-world row is not one of them).
+        # RED: one pinned row left the registry, so the leg still selects the
+        # pinned count of rows, the two-world row among them; that row must
+        # not stand in for the lost pinned row.
+        floor = FULL_FLOOR['release'] - ABSENT_FLOOR['release']
+        two_world = ci_verify.TWO_WORLD_REGISTRATION_ROW
+        pinned = tuple(self.pinned_probe(floor))
+        with self.overlay_present():
+            code, summary, _, _ = self.run_profile(
+                'release', ctest_shard_inventory=(*pinned, two_world, 'test_public_row'))
+        self.assertEqual(code, 0, summary['failures'])
+        self.assertEqual(summary['ctestRows'], floor + 1)
+        with self.overlay_present():
+            code, summary, _, _ = self.run_profile(
+                'release', ctest_shard_inventory=(*pinned[1:], two_world, 'test_public_row'))
+        self.assertEqual(summary['ctestRows'], floor)
+        self.assertEqual(code, 1)
+        errors = [failure['error'] for failure in summary['failures']
+                  if failure['stage'] == 'ctest-floor']
+        self.assertEqual(len(errors), 1, summary['failures'])
+        self.assertIn(two_world, errors[0])
+        self.assertIn(f'floor of {floor}', errors[0])
 
     def test_red_overlay_present_a_private_row_that_skips_fails(self):
         # CTest does not print a skipped test's stdout with --output-on-failure.
@@ -6255,7 +6311,7 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    'RELEASE_MIN_TESTS': 949, 'KERNEL_MIN_TESTS': 365,  # expectation corrected: 952/368 -> 949/365, because the documentation revert check's three rows are removed.
+                    'RELEASE_MIN_TESTS': 954, 'KERNEL_MIN_TESTS': 365,  # expectation corrected: 952/368 -> 949/365, because the documentation revert check's three rows are removed; 949/365 -> 954/365, because five public rows register.
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}
@@ -7125,6 +7181,136 @@ def ci_verify_test_main():
         return 0
     result = unittest.TextTestRunner().run(unittest.TestSuite(tests))
     return int(not result.wasSuccessful())
+
+
+class SharedCcache(unittest.TestCase):
+    @staticmethod
+    def _which(tool):
+        return '/usr/bin/ccache' if tool == 'ccache' else f'/usr/bin/{tool}'
+
+    def _config(self, profile='release', *, shared=False, local=False,
+                build_dir='tmp-build'):
+        argv = [profile, '--build-dir', str(build_dir)]
+        if shared:
+            argv.append('--shared-ccache')
+        if local:
+            argv.append('--ccache')
+        args = ci_verify.parse_args(argv, source=ci_verify.ROOT)
+        return ci_verify.validate_config(
+            args, source=ci_verify.ROOT, which=self._which)
+
+    def test_shared_ccache_on_cmake_and_step_environment(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_PRIVATE_FIXTURES': ''}, clear=False):
+            for name in ci_verify.PROFILES:
+                with self.subTest(profile=name), tempfile.TemporaryDirectory() as temporary:
+                    cfg = self._config(name, shared=True, build_dir=temporary)
+                    seen = []
+
+                    def runner(argv, **kwargs):
+                        seen.append(kwargs.get('extra_env'))
+                        return Completed(0)
+
+                    cfg.runner = runner
+                    values = ci_verify.cmake_cache_definitions(cfg)
+                    ci_verify.Driver(cfg).invoke('compile-check', ['compile'])
+                    self.assertEqual(
+                        values['CMAKE_C_COMPILER_LAUNCHER'], cfg.ccache_path)
+                    self.assertEqual(
+                        values['CMAKE_CXX_COMPILER_LAUNCHER'], cfg.ccache_path)
+                    self.assertEqual(seen, [{
+                        'CCACHE_COMPILERCHECK': 'content',
+                        'CCACHE_NAMESPACE': cfg.profile.name,
+                        'CCACHE_REMOTE_ONLY': 'false',
+                    }])
+
+    def test_shared_ccache_environment_form_enables_flag(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': '1',
+                             'PINEFORGE_PRIVATE_FIXTURES': ''}, clear=False):
+            cfg = self._config()
+            self.assertTrue(cfg.shared_ccache)
+            self.assertEqual(
+                ci_verify.ccache_environment(cfg)['CCACHE_NAMESPACE'],
+                cfg.profile.name)
+
+    def test_shared_ccache_on_namespaces_all_profiles(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_PRIVATE_FIXTURES': ''}, clear=False):
+            configs = [self._config(name, shared=True) for name in ci_verify.PROFILES]
+            namespaces = {
+                ci_verify.ccache_environment(cfg)['CCACHE_NAMESPACE']
+                for cfg in configs
+            }
+        self.assertEqual(namespaces, set(ci_verify.PROFILES))
+
+    def test_shared_ccache_private_namespace_is_separate(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_PRIVATE_FIXTURES': 'enabled'}, clear=False):
+            cfg = self._config(shared=True)
+            self.assertEqual(
+                ci_verify.ccache_environment(cfg)['CCACHE_NAMESPACE'],
+                'release-private')
+
+    def test_shared_ccache_on_preserves_ctest_selection(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': ''}, clear=False):
+            for name in ci_verify.PROFILES:
+                with self.subTest(profile=name):
+                    off = self._config(name)
+                    on = self._config(name, shared=True)
+                    test_dir = ci_verify.ROOT / 'build'
+                    self.assertEqual(
+                        ci_verify.ctest_command(off, test_dir, jobs=4, junit=False),
+                        ci_verify.ctest_command(on, test_dir, jobs=4, junit=False))
+
+    def test_shared_ccache_off_preserves_cmake_and_environment(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': ''}, clear=False):
+            for name in ci_verify.PROFILES:
+                with self.subTest(profile=name), tempfile.TemporaryDirectory() as temporary:
+                    cfg = self._config(name, build_dir=temporary)
+                    seen = []
+
+                    def runner(argv, **kwargs):
+                        seen.append(kwargs.get('extra_env'))
+                        return Completed(0)
+
+                    cfg.runner = runner
+                    values = ci_verify.cmake_cache_definitions(cfg)
+                    ci_verify.Driver(cfg).invoke('compile-check', ['compile'])
+                    self.assertNotIn('CMAKE_C_COMPILER_LAUNCHER', values)
+                    self.assertNotIn('CMAKE_CXX_COMPILER_LAUNCHER', values)
+                    self.assertEqual(seen, [None])
+
+    def test_shared_ccache_local_option_still_binds_and_requires_tool(self):
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': ''}, clear=False):
+            with tempfile.TemporaryDirectory() as temporary:
+                cfg = self._config(local=True, build_dir=temporary)
+                values = ci_verify.cmake_cache_definitions(cfg)
+                seen = []
+
+                def runner(argv, **kwargs):
+                    seen.append(kwargs.get('extra_env'))
+                    return Completed(0)
+
+                cfg.runner = runner
+                ci_verify.Driver(cfg).invoke('compile-check', ['compile'])
+        self.assertEqual(values['CMAKE_C_COMPILER_LAUNCHER'], cfg.ccache_path)
+        self.assertEqual(values['CMAKE_CXX_COMPILER_LAUNCHER'], cfg.ccache_path)
+        self.assertEqual(seen, [{'CCACHE_COMPILERCHECK': 'content'}])
+
+        def no_ccache(tool):
+            return None if tool == 'ccache' else f'/usr/bin/{tool}'
+
+        with mock.patch.dict(
+                os.environ, {'PINEFORGE_VERIFY_SHARED_CCACHE': ''}, clear=False):
+            args = ci_verify.parse_args(['release', '--ccache'])
+            with self.assertRaisesRegex(
+                    ci_verify.ConfigError, 'optional --ccache requires'):
+                ci_verify.validate_config(
+                    args, source=ci_verify.ROOT, which=no_ccache)
 
 
 if __name__ == '__main__':

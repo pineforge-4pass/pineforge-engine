@@ -9682,7 +9682,9 @@ void NativeExecutionConsumer::deliver_intrabar_script(
     if (lower) {
         // A D bar's moved label walks the bar's own sub-bars (day_label_origin).
         const int64_t begin = day_label_origin(base.open_ms);
-        const int64_t end = script_.interval.next_input_open_ms;
+        // The next tradable input can skip closed periods that the feed still has bars for.
+        const int64_t end = std::min(script_.interval.next_input_open_ms,
+                                     script_.interval.next_period_open_ms);
         // preflight_intrabar_path refused this feed unless its stamps strictly
         // increase (NotStrictlyIncreasing, under either label policy), so the
         // bars of [begin, end) are one contiguous run of it, in feed order:

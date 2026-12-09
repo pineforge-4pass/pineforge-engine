@@ -1499,22 +1499,22 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         else if (input_bar.timestamp + width <= day->second && (next_ms > 0 || known))
             close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
     }
-    // A "W" or "M" bucket ends on the calendar's last trading day of its period. On that day's
-    // last slot, whole or cut short by the day's close, when the calendar's next day trades for a
-    // later period, the bucket completes as if the next input opened that day. A calendar day
-    // trades for the period of its own trading date, the date it closes on, not the date of its
-    // open instant: a day that opens on the evening before a closed weekday and closes after it
-    // belongs to the period of its close. So the next day is read at its last instant, and that
-    // instant goes on as the next input. An input bar outside the calendar's days (a print on a
-    // closed day of the same week) does not keep the period open, and an input whose last bar is
-    // that slot still confirms it. Without a calendar nothing changes.
+    // A single week or month ends on the final chart slot of its last dated trading day.
+    // A whole or clipped slot can reach that close. With a finer feed the chart can reach
+    // it even if the final input slot is empty, but every child shares the chart close.
+    // Stop at the next known print so the evaluator includes all inputs before the dated end.
+    const int64_t chart_horizon = next_ms > 0 ? std::min(close_ms, next_ms) : close_ms;
+    // A calendar day trades for the date of its close. Its evening open can belong to
+    // the preceding week or month, so compare the next day's last instant with this input.
+    // The calendar can supply that successor even if this is the last bar in the feed
+    // or the next print falls on a closed day.
     const CalendarPeriod period = calendar_period_for(state.tf);
-    const auto single = period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH
-        ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
-    const auto* last = bar_dated_days && !close_ms && width > 0 && single && single->count() == 1
+    const auto single = (period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH)
+        && !symbol_calendar().empty() ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
+    const auto* last = bar_dated_days && width > 0 && single && single->count() == 1
         ? symbol_calendar_day(input_bar.timestamp) : nullptr;
     if (last && last + 1 != symbol_calendar().data() + symbol_calendar().size()
-        && input_bar.timestamp + width >= last->second
+        && (close_ms > 0 ? chart_horizon : input_bar.timestamp + width) >= last->second
         && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->second - 1)) {
         close_ms = next_ms = (last + 1)->second - 1;
     }
@@ -2556,8 +2556,8 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     // needs a full lookback, counting the bars delivered from UTC midnight.
     if (security_range_start_na_warmup_) return true;
     // A declared chart-only range window: the run carries the syminfo
-    // metadata key security_chart_only_range (a value above 0), and no request
-    // feed is attached. The run states it; no feed bar is read to decide it.
+    // metadata key security_chart_only_range (a value above 0), and neither an
+    // auxiliary feed nor a native daily feed is attached.
     // A run with a request feed keeps the rule below, whatever the key says.
     // A run that declares nothing about the request's seeding is such a
     // window too (#1192): its requested series is built from the chart feed
@@ -2565,9 +2565,9 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     // a key nobody injected (na) from a declared 0: neither
     // security_chart_only_range nor security_range_start_na_warmup was
     // written. A declared 0 for either keeps the first-value seed.
-    bool chart_only_range = true;
+    bool chart_only_range = !has_native_daily_feed();
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    chart_only_range = !aux_security_feed_enabled();
+    if (aux_security_feed_enabled()) chart_only_range = false;
 #endif
     if (chart_only_range && !security_chart_only_range_) {
         // The store is asked last, and only on a run without a request feed.
@@ -2646,3 +2646,11 @@ BacktestEngine::SecurityEvalAmbient source::PineStrategyHost::security_eval_ambi
 }
 
 }  // namespace pineforge
+
+bool pineforge::source::PineStrategyHost::has_native_daily_feed() const {
+    return std::any_of(native_security_feeds_.begin(), native_security_feeds_.end(),
+        [](const auto& feed) {
+            return !feed.bars.empty()
+                && internal::native_feed_period(feed.tf) == internal::daily_feed_period;
+        });
+}

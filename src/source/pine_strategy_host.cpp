@@ -3155,6 +3155,9 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     capture_security_timeframe_warnings(
         *this, security_input_tf_, security_eval_states_, pine_security_states_);
     security_first_chart_bar_ms_ = bars.empty() ? 0 : bars.front().timestamp;
+    // The installed calendar, if any, goes to the kernel on every run: it dates
+    // the trading day of a "D" feed's final stamp, whatever the session (#1533).
+    daily_stamp_calendar_ = symbol_calendar_;
     // The chart's day partition first: the routing below reads it.
     if (!bars.empty() && !symbol_calendar_.empty()
         && calendar_period_for(input_tf_) == CalendarPeriod::NONE
@@ -3299,7 +3302,7 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         || (historical_security_lookahead_projection_explicit_
             && historical_security_lookahead_projection_)
         || historical_security_lookahead_projection_active_
-        || security_chart_only_range_)
+        || (security_chart_only_range_ && !has_native_daily_feed()))
         return false;
     // A run with a chart day partition keeps its sites on this host's own
     // drive: the partition is in force while a site of the chart's own symbol
@@ -3343,14 +3346,14 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             return false;
         }
         if (otc_daily_pins && (state.tf == "D" || state.tf == "1D")) return false;
-        // The native subscription has no chart range cut. Keep the site on
-        // this host when its first input belongs to an absent requested bar.
-        // It asks on the aggregator's clock: a masked overnight D stays here.
+        const auto unit = calendar_period_for(state.tf);
+        const bool dated = !symbol_calendar_.empty() && calendar_period_for(input_tf_) < unit;
+        // The host applies the range cut, reads dated closes and counts trading dates for N days.
         if (security_input_precedes_range_start(state, security_first_chart_bar_ms_, true))
             return false;
-        // TradingView's N-day bars restart every year and count the symbol's
-        // trading dates (make_multi_day_period_source); the kernel's are a
-        // fixed grid of calendar days.
+        const auto tf = dated && (unit == CalendarPeriod::WEEK || unit == CalendarPeriod::MONTH)
+            ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
+        if (tf && tf->count() == 1) return false;
         if (multi_day_count(state.tf) != 0) return false;
         NativeTimeframeSubscription subscription;
         subscription.tf = state.tf;
@@ -5387,6 +5390,21 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
         return pineforge::tf_change(prev_ms, curr_ms, tf, tz, session);
     }
     return prev_open != curr_open;
+}
+
+// A calendar day is named by the exchange-local date it closes on: an open day's
+// session day opens with the first session after the previous open day's, so a
+// night session that opens before exchange holidays belongs to the next open day.
+// No calendar day holding the bar leaves the session string's own trading day.
+std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {
+    const auto* day = symbol_calendar_day(bar_ms);
+    if (day == nullptr)
+        return pineforge::pine_time_tradingday(bar_ms, syminfo_.session, syminfo_.timezone);
+    std::tm local{};
+    pineforge::decompose_ms_local(day->second - 1, syminfo_.timezone, local);
+    const std::int64_t date =
+        native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+    return date * 86400 * 1000;
 }
 
 }  // namespace pineforge

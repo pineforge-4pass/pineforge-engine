@@ -23,6 +23,13 @@ TOOL = HERE / "pineforge_sink_finalize.py"
 MARKERS = ("PF_RUN_QUOTA_MODE", "PF_RUN_QUOTA_NATIVE_FD", "PF_RUN_QUOTA_PYTHON_FD")
 LIMITS = ("PF_RUN_SCRATCH_BYTES", "PF_RUN_SCRATCH_FILES",
           "PF_RUN_OUTPUT_BYTES", "PF_RUN_DESCRIPTOR_LIMIT")
+PEER_CREDENTIALS = struct.Struct("=iII")
+
+
+def test_peer_credentials_preserve_high_uid_and_gid():
+    pid, uid, gid = 123, 1 << 31, (1 << 31) + 1
+    packed = b"".join(value.to_bytes(4, sys.byteorder) for value in (pid, uid, gid))
+    assert PEER_CREDENTIALS.unpack(packed) == (pid, uid, gid)
 
 
 def encoded(value):
@@ -153,11 +160,10 @@ class QuotaHost:
             q, ledger, actor = self.q, self.ledger, None
             tickets = {}
             sequence = 0
-            credentials = struct.Struct("3i")
             try:
                 while True:
                     data, controls, flags, _ = self.server.recvmsg(
-                        q.WIRE_SIZE + 1, socket.CMSG_SPACE(credentials.size))
+                        q.WIRE_SIZE + 1, socket.CMSG_SPACE(PEER_CREDENTIALS.size))
                     if not data:
                         return
                     assert not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
@@ -165,7 +171,7 @@ class QuotaHost:
                     peers = [value for level, kind, value in controls
                              if level == socket.SOL_SOCKET and kind == socket.SCM_CREDENTIALS]
                     assert len(peers) == 1
-                    assert credentials.unpack(peers[0]) == (
+                    assert PEER_CREDENTIALS.unpack(peers[0]) == (
                         process.pid, os.getuid(), os.getgid())
                     assert request.sequence == sequence + 1
                     sequence = request.sequence

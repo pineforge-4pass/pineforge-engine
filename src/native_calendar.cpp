@@ -2,6 +2,7 @@
 #include <pineforge/run_failure.hpp>
 
 #include "native_calendar_memo.hpp"
+#include "runtime_ambient.hpp"
 #include "session_grid_policy.hpp"
 #include "timezone.hpp"
 
@@ -76,6 +77,9 @@ struct FixedGridLeads {
     int64_t stamp_ms;
     int64_t grid_ms;  // Relative to the stamp.
     bool window_grid;
+    // A stamp lead the declared day roll removed: no cell crosses the instant
+    // that lead would have stamped before the next origin.
+    int64_t roll_ms;
 };
 
 bool mul_ok(int64_t a, int64_t b, int64_t& out) {
@@ -580,6 +584,8 @@ struct IntervalDays {
     SessionCalendar calendar;
     SessionDayMemo memo;
     std::string zone_root;
+    // The effective fixed-grid stamp lead the days were resolved under.
+    int64_t stamp_lead_ms = 0;
     // The newest instant asked about, and how many times the instant asked
     // about has changed: every question about one instant carries one number.
     bool asked = false;
@@ -655,8 +661,13 @@ bool same_calendar_value(const SessionCalendar& a, const SessionCalendar& b) {
 IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     const char* const root_text = tz_util::environment_value("TZDIR");
     const std::string_view root(root_text != nullptr ? root_text : "");
+    // The lead the fixed grids use under the run's declared day roll.
+    const int64_t stamp_lead_ms =
+        static_cast<int64_t>(::pineforge::internal::declared_stamp_lead(
+            session_grid_policy::stamp_lead_minutes(calendar.literal()))) * kMsPerMinute;
     for (const std::unique_ptr<IntervalDays>& held : tl_interval_days) {
         if (std::string_view(held->zone_root) == root
+            && held->stamp_lead_ms == stamp_lead_ms
             && same_calendar_value(held->calendar, calendar)) {
             return *held;
         }
@@ -664,6 +675,7 @@ IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     auto fresh = std::make_unique<IntervalDays>();
     fresh->calendar = calendar;
     fresh->zone_root.assign(root.data(), root.size());
+    fresh->stamp_lead_ms = stamp_lead_ms;
     tl_interval_days.push_back(std::move(fresh));
     return *tl_interval_days.back();
 }
@@ -927,10 +939,14 @@ EpochSpan fixed_grid_window(const SessionCalendar& cal, const SessionDay& day, i
 // For 1800-1700 the closed hour before the open belongs to the next
 // stamp day; a cell there is tradable only if it extends into the real
 // session. For 0930-1200,1300-1600 only the grid leads the open.
+// Where the declared day roll removed the stamp lead, the cells start at the
+// origin and break at the roll: the last traded cell ends there and the closed
+// time after it starts there.
 std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const SessionDay& day, int64_t ms,
                                          int64_t bucket, FixedGridLeads leads) {
     const int64_t stamp = day.origin_ms - leads.stamp_ms;
     const int64_t next_stamp = day.next_origin_ms - leads.stamp_ms;
+    const int64_t roll = next_stamp - leads.roll_ms;
     const EpochSpan grid_window = leads.window_grid && bucket < 24 * kMsPerHour
         ? fixed_grid_window(cal, day, ms) : EpochSpan{};
     const bool from_window = grid_window.end_ms > grid_window.start_ms;
@@ -941,17 +957,22 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
     if (!mul_ok(idx, bucket, offset) || !add_ok(grid, offset, open)) return std::nullopt;
     if (from_window && open == last_open) raw_end = grid_window.end_ms;
     else if (!add_ok(open, bucket, raw_end)) return std::nullopt;
-    const bool led = (leads.stamp_ms != 0 || leads.grid_ms != 0) && stamp <= ms && ms < next_stamp;
-    const int64_t cell_open = led ? std::max(open, stamp) : open;
-    const int64_t cell_end = led ? std::min(raw_end, next_stamp) : raw_end;
+    const bool led = (leads.stamp_ms != 0 || leads.grid_ms != 0 || leads.roll_ms != 0)
+        && stamp <= ms && ms < next_stamp;
+    const bool rolled = ms >= roll;
+    const int64_t cell_open = led ? std::max(open, rolled ? roll : stamp) : open;
+    const int64_t cell_end = led ? std::min(raw_end, rolled ? next_stamp : roll) : raw_end;
     return PeriodCore{cell_open, first_overlap_open(cell_open, cell_end, day.spans),
                       overlap_end(day.spans, cell_open, cell_end), cell_end};
 }
 
 FixedGridLeads fixed_grid_leads(const SessionCalendar& cal) {
-    return {session_grid_policy::stamp_lead_minutes(cal.literal()) * kMsPerMinute,
+    const int lead = session_grid_policy::stamp_lead_minutes(cal.literal());
+    const int stamp = ::pineforge::internal::declared_stamp_lead(lead);
+    return {stamp * kMsPerMinute,
             session_grid_policy::grid_lead_minutes(cal.literal()) * kMsPerMinute,
-            session_grid_policy::windows_anchor_own_grid(cal.literal())};
+            session_grid_policy::windows_anchor_own_grid(cal.literal()),
+            (lead - stamp) * kMsPerMinute};
 }
 
 std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,

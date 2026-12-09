@@ -1425,6 +1425,8 @@ private:
     }
     // Drops the entries of sec_ids the evaluator registry no longer holds.
     void prune_pine_security_states();
+    // True if a native request feed with bars has the daily period.
+    bool has_native_daily_feed() const;
     // True if an installed request feed has prices before the chart start.
     // Used at the first requested bucket and when choosing the native route.
     bool request_feed_precedes_chart() const;
@@ -1913,6 +1915,12 @@ public:
                                              int call_site,
                                              const std::string& account_currency,
                                              std::int64_t at_ms);
+    // time_tradingday through the symbol calendar (set_symbol_calendar): where a calendar day
+    // holds `bar_ms` (symbol_calendar_day), 00:00 UTC of the exchange-local date (syminfo
+    // timezone) of that day's last instant, so a night session that opens before exchange
+    // holidays names the next open day; with no calendar, or outside its days,
+    // pine_time_tradingday(bar_ms, syminfo session, syminfo timezone), unchanged.
+    std::int64_t pine_time_tradingday_calendar(std::int64_t bar_ms) const;
 
 protected:
     // strategy.opentrades.max_runup_percent / max_drawdown_percent and
@@ -1989,3 +1997,5 @@ protected:
 // PineStrategyHost::strategy_convert_identity_or_warn is declared (#376).
 #define PINEFORGE_HOST_CONVERT_IDENTITY_OR_WARN 1
 #define PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1 1
+// PineStrategyHost::pine_time_tradingday_calendar is declared.
+#define PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1 1

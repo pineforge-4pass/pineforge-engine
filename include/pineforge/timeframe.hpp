@@ -5,6 +5,7 @@
 #include <vector>
 #include <memory>
 #include <optional>
+#include <utility>
 #include "bar.hpp"
 #include <pineforge/detail/feed_projection.hpp>
 #include <pineforge/owned_storage.hpp>
@@ -334,12 +335,25 @@ bool build_native_day_partition(NativeDayPartition& out,
 /// As above, with an inclusive optional cache budget for EACH of the three
 /// projection columns. Zero/sub-page budgets read directly from backing.
 /// Stamps, late opens and caller input bars retain their existing ownership.
+/// With the trading days `days` of an exchange calendar ({open, close} real
+/// ms, sorted and disjoint), the last stamp, which has no next stamp, takes
+/// calendar_trade_instant() as its trade instant; empty `days`: no dating.
 bool build_native_day_partition(NativeDayPartition& out,
                                 const std::string& tz,
                                 const std::string& session,
                                 const std::vector<int64_t>& stamps,
                                 const Bar* input_bars, int n_input,
-                                std::size_t projection_cache_bytes, const std::string& scratch_directory = {});
+                                std::size_t projection_cache_bytes,
+                                const std::string& scratch_directory = {},
+                                const std::vector<std::pair<int64_t, int64_t>>& days = {});
+
+/// The trade instant of a daily stamp under the calendar `days` ({open,
+/// close} real ms, sorted and disjoint): the last instant of the first listed
+/// day that closes after `stamp` -- the day whose session holds it, or the
+/// next one for a stamp between two days (a night window before a non-trading
+/// day). `fallback` when no listed day closes after `stamp`.
+int64_t calendar_trade_instant(const std::vector<std::pair<int64_t, int64_t>>& days,
+                               int64_t stamp, int64_t fallback);
 
 /// Index of the native period holding `ms` under `p`: -1 before the first
 /// stamp and at / after the last stamp's nominal session-day close.

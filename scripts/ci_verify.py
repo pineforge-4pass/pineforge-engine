@@ -810,7 +810,8 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # Both fixture worlds gain three public Linux rows; pinned populations stay fixed.
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
-RELEASE_MIN_TESTS = 949
+# expectation corrected: Release 949 -> 954, because five same-bar history rows are public.
+RELEASE_MIN_TESTS = 954
 KERNEL_MIN_TESTS = 365
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
@@ -819,7 +820,7 @@ PRIVATE_FIXTURE_PROFILE_FLOORS = {
 
 # The earlier manifest-controls split replaced one public row with four shards (+3
 # registered/run rows in every engine profile, in either fixture world).
-# The absent minimums are 949 - 309 = 640 and 365 - 31 = 334.
+# The absent minimums are 954 - 309 = 645 and 365 - 31 = 334.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 
@@ -852,6 +853,31 @@ def overlay_aware_floor(profile: 'Profile') -> 'int | None':
     if private_fixtures_overlay():
         return full
     return full - min(pinned, PRIVATE_FIXTURE_ROW_COUNT)
+
+
+# The private leg (#1535): the release profile run WITH the overlay and no
+# excluded label runs only what the overlay can make fail. Every other row and
+# stage runs in the release run WITHOUT the overlay on the same head, which the
+# merge gate requires beside a narrowed private release (the lab's
+# release-absent step); its judge refuses the pair unless that run ran every
+# row the private run left out.
+# The private rows are the label's population: tests/private_fixture_rows.txt,
+# which test_pinned_rows_are_exactly_the_labelled_ctest_rows holds equal to
+# every LABELS private_fixtures registration. The label itself cannot select
+# them here: with the overlay present a guarded row registers its real test,
+# and only the overlay-absent placeholder carries the label. One more row runs
+# in this leg only: test_two_world_registration, whose overlay half executes
+# only when the overlay is present.
+# The one source guard that reads the overlay: check_native_cpp_versions.py
+# authenticates the historical host manifests the overlay carries and, without
+# them, skips that half (exit 77). The other guards read public sources only.
+OVERLAY_SOURCE_GUARD = 'source-guard-native-versions'
+TWO_WORLD_REGISTRATION_ROW = 'test_two_world_registration'
+
+
+def narrowed_private_release(profile: str, exclude_label: 'str | None') -> bool:
+    """Is this the private leg: release with the overlay and no excluded label?"""
+    return profile == 'release' and exclude_label is None and private_fixtures_overlay()
 
 
 def expand_equivalence_test_names(names: set[str] | frozenset[str], source: Path) -> frozenset[str]:
@@ -2008,6 +2034,7 @@ class VerifyConfig:
     require_websocket: bool
     runner: Runner
     stream_output: bool = True
+    shared_ccache: bool = False
     exclude_label: str | None = None
     explicit_exclusion: bool = False
     # The effective CTest row floor: --min-tests, else the profile's own.
@@ -2025,6 +2052,24 @@ class Parser(argparse.ArgumentParser):
 
 def cmake_on(value: str | None) -> bool:
     return (value or '').strip().upper() in {'1', 'ON', 'TRUE', 'YES', 'Y'}
+
+
+SHARED_CCACHE_ENV = 'PINEFORGE_VERIFY_SHARED_CCACHE'
+
+
+def ccache_environment(cfg: VerifyConfig) -> dict[str, str]:
+    if not cfg.ccache_path:
+        return {}
+    environment = {'CCACHE_COMPILERCHECK': 'content'}
+    if cfg.shared_ccache:
+        namespace = cfg.profile.name
+        if private_fixtures_overlay():
+            namespace += '-private'
+        environment.update({
+            'CCACHE_NAMESPACE': namespace,
+            'CCACHE_REMOTE_ONLY': 'false',
+        })
+    return environment
 
 
 def expected_version(source: Path) -> str:
@@ -2263,6 +2308,10 @@ def parse_args(argv: list[str] | None, *, source: Path = ROOT) -> argparse.Names
                         help='CURL CMake package dir (native WS-enabled curl install)')
     parser.add_argument('--ccache', action='store_true',
                         help='require installed ccache and bind CMAKE_*_COMPILER_LAUNCHER')
+    parser.add_argument(
+        '--shared-ccache', action='store_true',
+        default=cmake_on(os.environ.get(SHARED_CCACHE_ENV)),
+        help='use the inherited ccache remote store with a profile namespace')
     parser.add_argument('--require-websocket', action='store_true',
                         help='native/live-sanitizers/live-tsan: execute test_native_live_websocket and '
                              'refuse skip (77); automatic in runner sanitizer profiles while transport.cpp exists')
@@ -2330,10 +2379,11 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
             raise ConfigError('--ctest-shard must not lower the undivided profile floor '
                               f'of {minimum}')
     ccache_path = None
-    if args.ccache:
+    if args.ccache or args.shared_ccache:
         found = which('ccache')
         if not found:
-            raise ConfigError('optional --ccache requires an installed ccache tool')
+            option = '--shared-ccache' if args.shared_ccache else 'optional --ccache'
+            raise ConfigError(f'{option} requires an installed ccache tool')
         ccache_path = str(Path(found).resolve())
     for tool in ('cmake', 'ctest', 'git'):
         if not which(tool):
@@ -2351,13 +2401,19 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
         generator=args.generator,
         curl_dir=args.curl_dir.resolve() if args.curl_dir is not None else None,
         ccache_path=ccache_path,
+        shared_ccache=bool(args.shared_ccache),
         require_websocket=bool(args.require_websocket or
                                (args.profile in LIVE_ONLY_PROFILES and
                                 (source / 'runner' / 'transport.cpp').is_file())),
         runner=default_runner,
         exclude_label=exclude_label,
         explicit_exclusion=args.exclude_label is not None,
+        # The narrowed leg runs the release profile's pinned rows and the two-world
+        # row: its floor is the table's `pinned` count (full minus absent), never
+        # the full one, held against the pinned rows only (enforce_test_floor).
         min_tests=(args.min_tests if args.min_tests is not None else
+                   PRIVATE_FIXTURE_PROFILE_FLOORS['release'][1]
+                   if narrowed_private_release(args.profile, exclude_label) else
                    profile_min_tests(PROFILE[args.profile], source)),
         min_tests_explicit=args.min_tests is not None,
         ctest_shard=args.ctest_shard,
@@ -2657,6 +2713,8 @@ def tool_version_commands(cfg: VerifyConfig) -> list[list[str]]:
 class Driver:
     def __init__(self, cfg: VerifyConfig):
         self.cfg = cfg
+        # The private leg (narrowed_private_release): decided once, at start.
+        self.narrowed = narrowed_private_release(cfg.profile.name, cfg.exclude_label)
         self.logs = cfg.build_dir / 'ci-logs'
         self.install_prefix = cfg.build_dir / 'ci-install'
         self.smoke_dir = cfg.build_dir / 'ci-smoke'
@@ -2876,6 +2934,14 @@ class Driver:
                 if labelled.returncode:
                     raise ValueError('CTest excluded-label discovery command failed')
                 excluded = ctest_registry(labelled.stdout + labelled.stderr)
+            if self.narrowed:
+                # The private leg: its pinned rows only, every other row
+                # left to the release run without the overlay.
+                private = self.private_selection(registry, 'ctest-shard-discovery')
+                if private is None:
+                    return None
+                selection = private
+                excluded = tuple(name for name in registry if name not in set(private))
             self.summary['ctestExcludedNames'] = sorted(excluded)
             if (not set(excluded) <= set(registry)
                     or set(selection) != set(registry) - set(excluded)):
@@ -2924,8 +2990,9 @@ class Driver:
         expression, shard = discovery.expression, self.cfg.ctest_shard
         command = ctest_command(self.cfg, test_dir, jobs=jobs,
                                 junit=ctest_supports_junit(self.cfg.runner))
-        # 1/1 keeps the unsharded execution command and accounting.
-        if shard.count != 1:
+        # 1/1 keeps the unsharded execution command and accounting; the
+        # private leg always runs its selection only.
+        if shard.count != 1 or self.narrowed:
             command += ['-R', expression]
         ran = self.invoke('ctest', command, extra_env=self.sanitizer_env())
         try:
@@ -3078,7 +3145,7 @@ class Driver:
         if self.cfg.profile.thread_sanitizers and name in {'ctest', 'native-help', 'require-websocket'}:
             argv = ['setarch', os.uname().machine, '-R', *argv]
         if self.cfg.ccache_path:
-            extra_env = {**(extra_env or {}), 'CCACHE_COMPILERCHECK': 'content'}
+            extra_env = {**(extra_env or {}), **ccache_environment(self.cfg)}
         log = self.logs / f'{name}.log'
         log.parent.mkdir(parents=True, exist_ok=True)
         started = time.time()
@@ -3403,7 +3470,8 @@ class Driver:
             argv=[str(binary)])
 
     def enforce_native_include_independence(self) -> bool:
-        if self.cfg.profile.name not in NATIVE_INCLUDE_INDEPENDENCE_PROFILES:
+        # Public headers only: the release run without the overlay proves it.
+        if self.cfg.profile.name not in NATIVE_INCLUDE_INDEPENDENCE_PROFILES or self.narrowed:
             return True
         if not self.shared_stage('native-include-independence'):
             return True
@@ -3433,13 +3501,20 @@ class Driver:
                 return self.finish('failed', 1)
         if not self.collect_tool_versions():
             return self.finish('failed', 1)
-        if not self.ensure_corpus_submodule():
+        # The private leg builds no corpus strategy and reads no corpus file;
+        # the release run without the overlay checks the pin on the same head.
+        if not self.narrowed and not self.ensure_corpus_submodule():
             return self.finish('failed', 1)
         guard_failed = False
         # A guard's exit 77 with the pinned literal is the absent-overlay
         # contract, accepted only while the overlay is absent: with
         # PINEFORGE_PRIVATE_FIXTURES set every guard must produce a verdict.
+        # The private leg runs only the guard that reads the overlay; the
+        # others read public sources and run in preflight and in the release
+        # run without the overlay.
         for name, argv in source_guard_commands(self.cfg.source):
+            if self.narrowed and name != OVERLAY_SOURCE_GUARD:
+                continue
             if not self.shared_stage(name):
                 continue
             result = self.invoke(name, argv,
@@ -3503,8 +3578,10 @@ class Driver:
             self.pass_stage('runner-thread-sanitizer-coverage',
                             f'{len(coverage)} runner compile units use ThreadSanitizer and frame pointers:\n' + '\n'.join(coverage))
         # The examples (release, kernel) and the live runner's two modules
-        # built from example sources (kernel, native).
-        if self.cfg.profile.name in EXAMPLES_PROFILES or self.cfg.profile.live_runner:
+        # built from example sources (kernel, native). Public sources: the
+        # private leg leaves them to the release run without the overlay.
+        if ((self.cfg.profile.name in EXAMPLES_PROFILES or self.cfg.profile.live_runner)
+                and not self.narrowed):
             try:
                 targets, with_ndebug = example_targets_with_ndebug(
                     self.cfg.build_dir, self.cfg.source)
@@ -3522,7 +3599,9 @@ class Driver:
             self.pass_stage('examples-assert-live',
                             f'assert() is live in all {len(targets)} targets built from '
                             'examples/native sources: ' + ', '.join(targets))
+        # The private leg builds only the targets of the rows it runs.
         selected_build = (self.cfg.profile.name == 'live-sanitizers'
+                          or self.narrowed
                           or (self.cfg.profile.name == 'sanitizers'
                               and self.cfg.ctest_shard is not None
                               and self.cfg.ctest_shard.count > 1))
@@ -3545,6 +3624,10 @@ class Driver:
             except (OSError, ValueError) as error:
                 self.fail_stage('ctest-build-mapping', str(error))
                 return self.finish('failed', 1)
+            if self.narrowed:
+                build_selected = self.private_selection(registry, 'ctest-build-mapping')
+                if build_selected is None:
+                    return self.finish('failed', 1)
             if self.cfg.ctest_shard is not None:
                 # The existing discovery/partition code runs before compilation.
                 # Its exact expression and ownership are reused for execution.
@@ -3720,6 +3803,22 @@ class Driver:
                     return self.finish('failed', 1)
             ctest = ctest_command(self.cfg, test_dir, jobs=ctest_jobs,
                                   junit=ctest_supports_junit(self.cfg.runner))
+            if self.narrowed:
+                # The private leg runs its selection only; the summary names
+                # what it left out, so the gate can pair it with the release
+                # run without the overlay that ran those rows.
+                private = tuple(build_inventory['selectedNames'])
+                names = ctest_registry(all_rows.stdout + all_rows.stderr)
+                excluded_names = frozenset(names) - frozenset(private)
+                selected = len(private)
+                self.summary.update({
+                    'ctestRegisteredNames': sorted(names),
+                    'ctestExcludedNames': sorted(excluded_names),
+                    'ctestUnshardedSelected': len(private),
+                    'ctestUnshardedSelectedNames': sorted(private),
+                    'ctestSelected': len(private),
+                })
+                ctest += ['-R', '^(' + '|'.join(re.escape(name) for name in private) + ')$']
             ran = self.invoke('ctest', ctest, extra_env=self.sanitizer_env())
             registered_names = (ctest_list_names(all_rows.stdout + all_rows.stderr)
                                 if all_rows.returncode == 0 else None)
@@ -3776,7 +3875,11 @@ class Driver:
                 self.fail_stage('live-test-skips', str(error))
 
         installed = None
-        if self.shared_stage('install'):
+        if self.narrowed:
+            # The install tree and the smoke consumer are public: the release
+            # run without the overlay proves them on the same head.
+            pass
+        elif self.shared_stage('install'):
             installed = self.invoke(
                 'install',
                 ['cmake', '--install', str(self.cfg.build_dir), '--prefix', str(self.install_prefix)])
@@ -3979,6 +4082,22 @@ class Driver:
         counted = rows.ran + len(tolerated) if rows is not None else 0
         clause = (f' ({WEBSOCKET_SKIP_ROW} skipped: exit 77 without WebSocket '
                   f'support, counted as run, allowed as on main)' if tolerated else '')
+        # The narrowed leg is held to the table's pinned count, and it selects
+        # one row beyond the pinned ones: the two-world registration row, which
+        # tests/CMakeLists.txt registers in every build. Counted, that row's
+        # own run would stand in for a pinned row that left the registry, so
+        # the floor counts the pinned rows only. The two-world row comes off
+        # the count unless this run shows it did not run: named outside the
+        # selection, or listed skipped, not run or disabled. Without the row
+        # names it comes off too, so an unreadable listing cannot lift the count.
+        if self.narrowed and rows is not None:
+            outside = (registered_names is not None and excluded_names is not None
+                       and TWO_WORLD_REGISTRATION_ROW not in registered_names - excluded_names)
+            listed = {*rows.skipped, *rows.not_run, *rows.disabled}
+            if not outside and TWO_WORLD_REGISTRATION_ROW not in listed:
+                counted -= 1
+                clause += (f'; {TWO_WORLD_REGISTRATION_ROW} is not a pinned row and is '
+                           f'not counted: the floor of {effective} counts the pinned rows only')
         if unreadable:
             self.fail_stage(
                 'ctest-floor',
@@ -3999,6 +4118,24 @@ class Driver:
             self.pass_stage('ctest-floor',
                             f'ctest ran {rows.ran} rows (floor {effective})'
                             f'{rows.not_counted()}{note}{clause}')
+
+    def private_selection(self, registry: 'tuple[str, ...]',
+                          stage: str) -> 'tuple[str, ...] | None':
+        """The private leg's rows: the registered pinned rows and the two-world row.
+
+        None after failing `stage` closed: an unreadable or truncated pin, or a
+        registry holding no pinned row, cannot select the private population.
+        """
+        pinned = self.pinned_private_fixture_rows(stage)
+        if pinned is None:
+            return None
+        selection = tuple(name for name in registry
+                          if name in pinned or name == TWO_WORLD_REGISTRATION_ROW)
+        if not set(selection) & pinned:
+            self.fail_stage(stage, 'NOT COMPARED: the private leg found no pinned private '
+                            'row in the CTest registry')
+            return None
+        return selection
 
     def pinned_private_fixture_rows(self, stage: str) -> 'frozenset[str] | None':
         """The pinned row names, or None after failing `stage` closed.
