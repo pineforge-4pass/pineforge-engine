@@ -2011,7 +2011,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
     site.close_ms = close_ms;
     site.last_input = foreign_input_index_;
     // The requested context answers pine_bar_index(), time_close() and
-    // syminfo_ while its payload runs, and the chart's once it returns.
+    // syminfo_ while its payload runs, and the chart's once it returns; the chart's declared day roll stays out.
     struct ContextScope {
         PineStrategyHost& host;
         ForeignSecuritySite& site;
@@ -2029,7 +2029,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
             host.syminfo_mintick_ = previous_mintick;
             std::swap(host.syminfo_, site.syminfo);
         }
-    } scope(*this, site);
+    } scope(*this, site); const internal::DayRollScope requested_day_roll(internal::kDayRollUnset);
     internal::AmbientEmaSeedingScope warmup(
         NativeExecutionConsumer::bound(*this).pump_ambient(),
         chart_takes_pre_chart_rules() ? security_ema_na_warmup(site.series_selected_timeframe)
