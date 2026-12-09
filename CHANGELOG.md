@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- CI: a docs-only pull request gets the required `pineforge/parity` status from GitHub Actions (`.github/workflows/docs-parity.yml`, judged by the base tree's `scripts/ci_docs_only.py`), and that classifier no longer counts a Markdown file under `src/` or `include/`, or a CMake file name in any letter case, as documentation.
 - A declared series origin starts chart script history at the first chart bar it includes. (#1421)
 - A default full-equity market reversal on a whole-unit lot grid now holds the position when the next open cannot fund the turn, even when the script follows the entry with `strategy.close` and `strategy.close_all`.
 - **Modules built against ABI 6 must be rebuilt.** `PF_ABI_VERSION` is 7 because the public source-adapter placement struct gains the exit's requested percentage, and the loader refuses libraries stamped 6 (#1461, #1462).

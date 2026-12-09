@@ -18,8 +18,11 @@ under ``docs/``, unless
 * it lies under ``.github/``, ``benchmarks/``, ``scripts/`` or ``tests/``: a CI
   change runs CI, and the Markdown there is read by the proof jobs' own rows
   (the benchmark provenance README, the twin-parity ledger, fixture READMEs);
-* it is a CMake file or a git control file (``.gitattributes`` decides how a
-  checkout writes the files beside it); or
+* it lies under ``src/`` or ``include/`` in any letter case: the merge gate
+  counts engine source and headers as code, and a docs-only change earns the
+  ``pineforge/parity`` status from .github/workflows/docs-parity.yml;
+* it is a CMake file (any letter case) or a git control file
+  (``.gitattributes`` decides how a checkout writes the files beside it); or
 * it is listed in PROOF_READS (each with its check's home).
 
 A change is docs-only when it changes at least one path and every path it
@@ -66,6 +69,9 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 # CI itself, and Markdown the proof jobs' own rows read: never documentation.
 NOT_DOCUMENTATION_DIRS = ('.github/', 'benchmarks/', 'scripts/', 'tests/')
+# Engine source and headers, in any letter case: a docs-only change earns the
+# pineforge/parity status, and the merge gate never counts these as documentation.
+SOURCE_DIRS = ('src/', 'include/')
 ARM_SOURCE_DIRS = ('tests/', 'runner/', 'include/', 'src/', 'docker/')
 ARM_SOURCE_EXTENSIONS = ('.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.cmake')
 # Documentation inputs whose checks run outside preflight, in a proof job's
@@ -100,8 +106,10 @@ class Doubt(Exception):
 
 def is_documentation(path: str) -> bool:
     name = path.rsplit('/', 1)[-1]
-    if (path.startswith(NOT_DOCUMENTATION_DIRS) or path in PROOF_READS
-            or name == 'CMakeLists.txt' or name.endswith('.cmake') or name.startswith('.git')):
+    folded = name.lower()
+    if (path.startswith(NOT_DOCUMENTATION_DIRS) or path.lower().startswith(SOURCE_DIRS)
+            or path in PROOF_READS or folded == 'cmakelists.txt' or folded.endswith('.cmake')
+            or name.startswith('.git')):
         return False
     return path.startswith('docs/') or name.endswith('.md')
 
