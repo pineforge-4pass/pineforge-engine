@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- CI: the release run with the private overlay now runs only what the overlay can make fail (its pinned rows, the two-world registration row, the overlay-reading guard, twin parity and the ABI providers), on a build of their targets only; every public row and stage runs in the release run without the overlay on the same head. (#1535)
 - CI: a docs-only pull request gets the required `pineforge/parity` status from GitHub Actions (`.github/workflows/docs-parity.yml`, judged by the base tree's `scripts/ci_docs_only.py`), and that classifier no longer counts a Markdown file under `src/` or `include/`, or a CMake file name in any letter case, as documentation.
 - CI: a docs-only pull request no longer runs the native x86 GNU 13.3.0 build in `gke-pr`; `result` accepts that skip only for a head admission classified docs-only and still requires the build's success on every other head.
 - CI: the `docs/ci.md` line count is no longer asserted, and the doc-reverts checks are removed: the `doc-reverts`, `doc-reverts-net` and `doc-reverts-tests` preflight stages, `scripts/check_doc_reverts.py` and its three CTest rows.
