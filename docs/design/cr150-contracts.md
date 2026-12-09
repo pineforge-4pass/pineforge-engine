@@ -318,7 +318,7 @@ L17c/d and L8c use one report path. `fill_trades_section`
 open rows for a sink. `report_closed_net_profit`
 (`src/engine_report.cpp:539`) starts at `ClosedTradePrefix::pnl` and adds the
 resident suffix in order. `finish_streamed_trade_metrics`
-(`src/native_execution_consumer.cpp:15308`) finishes copies of the sealed
+(`src/native_execution_consumer.cpp:15310`) finishes copies of the sealed
 accumulators over resident closed rows, then the presented open rows. The
 source host's terminal-quote presentation continues that same closed-row PnL
 fold before adding its edited open rows (`net_profit`

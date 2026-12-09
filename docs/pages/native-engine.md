@@ -2106,7 +2106,7 @@ host that marks its own equity keeps this default and owns the whole series.
 through `max_drawdown_percent()` (`engine.hpp:1992`), `max_runup_percent()`
 (`engine.hpp:1383`) and `max_contracts_held_all/long/short()`
 (`max_contracts_held_all` `engine.hpp:2405-2407`) — are a property of the RUN: what it drew down, what
-it ran up, the most it ever held. The kernel folds them (`update_equity_extremes`, `engine.hpp:1802`) at every script
+it ran up, the most it ever held. The kernel folds them (`update_equity_extremes`, `engine.hpp:1808`) at every script
 calculation under `HostRecorded` and `KernelRecorded`. Under
 `KernelRecordedAtHostMarks`, it folds them at the host-mark callbacks instead, so
 the host controls the cadence. A `HostRecorded` host reads them truthfully without
@@ -3128,7 +3128,7 @@ declared subscription does: an `authoritative_bars` feed, the `gaps` and
 series' place in the run's continuous identity. Prefer `subscriptions` unless
 you want none of those.
 
-`set_native_security_feed` (`engine.hpp:2240`) is the host ingress for
+`set_native_security_feed` (`engine.hpp:2246`) is the host ingress for
 `authoritative_bars` installed before a run — see *Authoritative bars* above —
 and not a way to register a series: registration is
 `NativeRunSpec::subscriptions` or `declare_timeframe_subscriptions`. In-run the
