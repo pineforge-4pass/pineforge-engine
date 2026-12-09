@@ -33087,20 +33087,21 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && !priced_opening_waypoint && !slipped_long_called_at_next_open
                 && !sibling_fill_follows && !add_fill_follows && !pooc_add_book
                 && !flat_dual_stop_member && !prearmed_entry_bar_margin
-                // Without the magnifier a stop that turns the position inside
-                // the bar takes no fill-price check on its fill bar
-                // (TradingView, magnifier off, measured 2026-12-04); with the
-                // magnifier the check runs at its fill.
-                && (!stop_turn || chart_open_fill || bar_magnifier_)
                 && ((market_after_close && !contract_entry && contract_deficit) || !non_unit_long
                     || open_turn_shortfall
                     || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
-            // A stop that turns the position inside the bar keeps the check at
-            // its fill. It is judged on the marked equity at the fill with the
-            // closed side's share of the turn's ticket given back: the new side
-            // pays its own opening commission, not the exit commission of the
-            // side it closes (TradingView class measured 2026-12-05). The share
-            // follows the engine's split of one ticket by units
+            const bool inside_stop_turn = stop_turn && !chart_open_fill && !bar_magnifier_;
+            // No check at the fill price itself (TradingView, magnifier off,
+            // measured 2026-12-04); the bar's later path points are checked
+            // (measured 2026-12-09). A magnified fill keeps its fill check.
+            // A stop that turns the position inside the bar is therefore
+            // handed to schedule_margin_call_path below.
+            // A non-inside stop turn is judged on the marked equity at the fill
+            // with the closed side's share of the turn's ticket given back:
+            // the new side pays its own opening commission, not the exit
+            // commission of the side it closes (TradingView class measured
+            // 2026-12-05). The share follows the engine's split of one ticket
+            // by units
             // (quote_execution_commissions). A turn that paid no ticket is
             // judged on the equity read already.
             std::optional<double> turn_funds;
@@ -33114,7 +33115,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 if (fill_money.valid && std::isfinite(before_exit_fee))
                     turn_funds = before_exit_fee;
             }
-            if (opening_check_due && !short_preempted_by_priced_exit
+            if (opening_check_due && !inside_stop_turn && !short_preempted_by_priced_exit
                 && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                  event.resolved_price)) {
                 run_opening_checkpoint(
@@ -33125,7 +33126,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         : (((new_book_at_open && !contract_entry && std::isfinite(paid_equity))
                             || (contract_entry && order_fee))
                             ? std::optional<double>(paid_equity) : std::nullopt));
-            } else if (opening_check_due && exit_first_at_open
+            } else if (opening_check_due && !inside_stop_turn && exit_first_at_open
                        && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                         event.resolved_price)) {
                 // The exit legs marketable at this open fill there first: the
@@ -33143,11 +33144,29 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 if (priced_opening_waypoint) {
                     (void)schedule_priced_opening_margin(
                         policy_script_bar_, context, event.resolved_price);
-                } else if (long_full_margin) {
+                } else if (long_full_margin && (!nonunit || !inside_stop_turn)) {
                     (void)schedule_tv_money_long_margin_before_trail(
                         policy_script_bar_, context);
                 } else {
-                    schedule_margin_call_path(policy_script_bar_, context);
+                    bool inside_stop_long_path = false;
+                    if (inside_stop_turn && long_full_margin && nonunit) {
+                        inside_stop_long_path = true;
+                        const auto path = intraday_waypoints(
+                            policy_script_bar_, source_path_uses_high_first(policy_script_bar_));
+                        const auto current = intraday_fill_point(context, path);
+                        for (std::size_t index = current; index < path.size(); ++index) {
+                            const double mark = path[index].price;
+                            if (!finite_positive(mark)) continue;
+                            const auto money = source_margin_money(
+                                mark, context.sub_bar_open_ms);
+                            const double units = source_margin_units(money, false);
+                            if (!(units > 0.0)) continue;
+                            (void)submit_margin_call_slice(mark, context, false, mark);
+                            break;
+                        }
+                    }
+                    if (!inside_stop_long_path)
+                        schedule_margin_call_path(policy_script_bar_, context);
                 }
             }
         } else if (!full_margin_opening && !placement_snapshot->has_full_entry_bracket

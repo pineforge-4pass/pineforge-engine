@@ -7,6 +7,9 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A stop entry that reverses a position now receives its fill-bar margin
+  check after an inside-bar fill, including on a non-unit point value, so a
+  shortfall is reduced on that bar as TradingView does.
 - A `request.security` of the chart's own symbol cuts and completes its bars under the chart's day partition only when the chart's own bars date that partition (no "D" feed) or the session is night window first. On any other session a "D" feed's partition stays out of the request, so a sub-day bucket that a mid-day halt cuts short completes on the halt's last chart bar, not on the reopen bar after it; the chart's own daily readers keep the "D" feed's days. (#1519)
 - A host can declare with the symbol metadata key `day_starts_before_first_trade` (0 or 1) whether a symbol's day starts at a roll before its first trade; 0 opens the D bar and the intraday grid at the first trade, and leaving it unset keeps the session string's rule (#1526).
 - A `strategy.entry` buy stop that turns a short into a long is judged once from the bar it was sent from: when strategy.equity at that close is below the long's quantity times the stop price (margin 100, commission per contract, whole units), the order is withdrawn at its first reach inside a bar, no later bar fills it and the short stays open; a funded order fills at its stop on any later bar (#1525).
