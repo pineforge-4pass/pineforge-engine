@@ -3409,7 +3409,9 @@ class PostFleetRunnerPolicy(unittest.TestCase):
         # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
         # expectation corrected: 2211 -> 2219, because the retired test-source guard section
         # adds eight lines to docs/ci.md (#1206).
-        self.assertEqual(len(docs.splitlines()), 2219)
+        # expectation corrected: 2219 -> 2225, because the docs-only parity
+        # paragraph adds six lines to docs/ci.md.
+        self.assertEqual(len(docs.splitlines()), 2225)
         # The test-owned job catalog defines the protected label inventory.
         tables = re.findall(
             r"^\| Workflow \| Events/callers \| Inline jobs' `runs-on` \|\n"
@@ -5932,7 +5934,9 @@ class PreflightFailures(unittest.TestCase):
         # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
         # expectation corrected: 2211 -> 2219, because the retired test-source guard section
         # adds eight lines to docs/ci.md (#1206).
-        self.assertEqual(len(text.splitlines()), 2219)
+        # expectation corrected: 2219 -> 2225, because the docs-only parity
+        # paragraph adds six lines to docs/ci.md.
+        self.assertEqual(len(text.splitlines()), 2225)
         slices = tuple(name for name in EXPECTED_PR_SLOW_ROWS
                        if name.startswith('test_ci_verify_slice_'))
         self.assertTrue(slices, 'verifier slice inventory must not be empty')
@@ -7631,6 +7635,7 @@ exit "$lookup_exit"
                           'docs.yml': {'authz': 'ubuntu-24.04', 'build': 'ubuntu-24.04'},
                           'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
                           'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
+                          'docs-parity.yml': {'docs-parity': 'ubuntu-24.04'},
                           'docs-post.yml': {'authz': HOSTED_X86, 'build': HOSTED_X86},
                           'native-live.yml': {'authz': HOSTED_X86,
                                               **EXPECTED_GKE_JOBS['native-live.yml'],
