@@ -609,8 +609,8 @@ public:
         if (hold) return current_ = previous_;
         if (is_na(source) || is_na(high) || is_na(low)) return current_ = na<double>();
         const double range = high - low;
-        // With no previous result the first flat window stays na: not measured on TradingView.
-        if (range == 0.0) return current_ = previous_;
+        // Zero range: 0 / 0 holds the previous result (none: na, not measured on TradingView); x / 0 is na.
+        if (range == 0.0) return current_ = source == low ? previous_ : na<double>();
         // Multiply first to preserve the rounding of the stochastic formula.
         return current_ = 100.0 * (source - low) / range;
     }
