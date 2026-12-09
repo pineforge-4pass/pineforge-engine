@@ -3338,6 +3338,13 @@
 // includes the requested exit percentage in its placement and exit state.
 // The source fold, recorded hash rows and final broker hash moved; trade
 // digests (including fills and P&L) and all three counts did not move.
+// expectation corrected (#900 account-currency conversion, 2 of 276 rows, in AccountFx without the
+// magnifier), because these runs hold a long under a timestamped account FX series and #900 converts
+// their account-currency values through it. Harvested with PINEFORGE_QUIET_BAR_HARVEST on 14322393
+// (every row equal to the table) and on 03666f33 with #900. The boundary digest and all three counts
+// stay; the other 274 runs are unchanged:
+//   AccountFx/0/1: rows 0xda02f0952530cffdull -> 0x6f487ae9a9d303b5ull; trades 0x3b853d0c008c3078ull -> 0x6fad55c92ec2de28ull; final 0xff029d83a1023955ull -> 0x41abff67514016feull
+//   AccountFx/0/0: trades 0x3b853d0c008c3078ull -> 0x6fad55c92ec2de28ull; final 0xff029d83a1023955ull -> 0x41abff67514016feull
 constexpr Pinned kPinned[] = {
     {"Quiet", 0, 1, 0x6486974c8aa22a4dull, 0x75fef146c22067f9ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 40, 0},
     {"Quiet", 0, 0, 0x6486974c8aa22a4dull, 0x14650fb0739d0383ull, 0x47fe0d7eaf8e51e3ull, 0x794360eb0dadec3aull, 40, 0, 0},
@@ -3419,8 +3426,8 @@ constexpr Pinned kPinned[] = {
     {"CommissionedShort", 0, 0, 0x0e032cad5e4d67acull, 0x14650fb0739d0383ull, 0x35b634c9ced2d3caull, 0x15b5dd82ab03c701ull, 32, 0, 1},
     {"CommissionedShort", 1, 1, 0x2658be7b577483ebull, 0x8974f4cfbbbd8606ull, 0x35b634c9ced2d3caull, 0xf031fdd5c680447cull, 32, 32, 1},
     {"CommissionedShort", 1, 0, 0x2658be7b577483ebull, 0x14650fb0739d0383ull, 0x35b634c9ced2d3caull, 0xf031fdd5c680447cull, 32, 0, 1},
-    {"AccountFx", 0, 1, 0xa8df3ef884fd565eull, 0xda02f0952530cffdull, 0x3b853d0c008c3078ull, 0xff029d83a1023955ull, 48, 48, 1},
-    {"AccountFx", 0, 0, 0xa8df3ef884fd565eull, 0x14650fb0739d0383ull, 0x3b853d0c008c3078ull, 0xff029d83a1023955ull, 48, 0, 1},
+    {"AccountFx", 0, 1, 0xa8df3ef884fd565eull, 0x6f487ae9a9d303b5ull, 0x6fad55c92ec2de28ull, 0x41abff67514016feull, 48, 48, 1},
+    {"AccountFx", 0, 0, 0xa8df3ef884fd565eull, 0x14650fb0739d0383ull, 0x6fad55c92ec2de28ull, 0x41abff67514016feull, 48, 0, 1},
     {"Stream", 0, 1, 0x15c03e1d8698ab4dull, 0x444d743d91adcbc3ull, 0xbe44c66b6a388e22ull, 0x95caf29ffd6a26b2ull, 40, 40, 5},
     {"Stream", 0, 0, 0x15c03e1d8698ab4dull, 0x14650fb0739d0383ull, 0xbe44c66b6a388e22ull, 0x95caf29ffd6a26b2ull, 40, 0, 5},
     {"Random01", 0, 1, 0x3351bf587479bddeull, 0xfc1dc92f053b803eull, 0xe6d673a2f0d40429ull, 0x9a9eea1462b68795ull, 55, 55, 15},
