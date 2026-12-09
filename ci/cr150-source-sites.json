@@ -49477,6 +49477,17 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "stamps . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
