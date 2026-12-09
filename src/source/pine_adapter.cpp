@@ -19491,12 +19491,12 @@ bool declined_stop_from_flat(const PlacementSnapshot& row, double book,
 // withdrawn at its first reach inside a bar: nothing fills, the short stays
 // open, no trade is written, and a later bar that opens beyond the stop
 // cannot fill it. An order sent again is judged from its own new bar
-// (TradingView, measured 2026-12-09, #1525). Only that setting is judged
-// here: a fixed quantity on a whole-unit grid at margin 100 under a
-// commission per contract, without process_orders_on_close or
-// calc_on_order_fills. A first reach at the opening print keeps its earlier
-// terms, as do a market order, an entry from flat, a short-side entry, a
-// limit or stop-limit entry and every other margin or commission.
+// (TradingView, measured 2026-12-09, #1525). Only that setting is judged: a
+// fixed quantity, no process_orders_on_close or calc_on_order_fills, these:
+constexpr double kStopTurnMeasuredGrid = 1.0;       // whole-unit quantity grid
+constexpr double kStopTurnMeasuredMargin = 100.0;   // margin_long and margin_short
+constexpr double kStopTurnMarginTolerance = 1e-12;  // how near each margin must be
+constexpr double kStopTurnCommissionFloor = 0.0;    // per-contract commission above it
 // This predicate names that setting. The withdraw when the order is reached
 // and the verdict at its fill both read it, so the two halves judge the same
 // orders: a held short, a long entry priced as a reversal, a stop trigger
@@ -19516,12 +19516,12 @@ bool stop_turn_long_judged_at_order(const PlacementSnapshot& row, double held_un
         || !std::holds_alternative<native_order::Stop>(definition->request.trigger)
         || cursor.point.path_phase == NativePathPhase::Open
         || !fixed_units || !finite_positive(row.requested_qty)
-        || !quantity_grid || *quantity_grid != 1.0
+        || !quantity_grid || *quantity_grid != kStopTurnMeasuredGrid
         || config.process_orders_on_close || config.calc_on_order_fills
         || config.commission_type != static_cast<int>(CommissionType::CASH_PER_CONTRACT)
-        || !(config.commission_value > 0.0)
-        || std::abs(config.margin_long - 100.0) > 1e-12
-        || std::abs(config.margin_short - 100.0) > 1e-12) {
+        || !(config.commission_value > kStopTurnCommissionFloor)
+        || std::abs(config.margin_long - kStopTurnMeasuredMargin) > kStopTurnMarginTolerance
+        || std::abs(config.margin_short - kStopTurnMeasuredMargin) > kStopTurnMarginTolerance) {
         return false;
     }
     return true;
