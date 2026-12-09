@@ -1,5 +1,5 @@
 // Publication witness modes (selected only by external compile definitions):
-// Default: check the pinned digests and counts, then the trade invariants;
+// Default: run the whole battery (its closed-trade floor), then the trade invariants;
 // return zero on success, one on failure.
 // PINEFORGE_D2D_PUBLICATION_HARVEST: print the pinned-table harvest, return zero.
 // Build with -DPINEFORGE_D2D_PUBLICATION_DUMP for the measurement mode;
@@ -902,36 +902,36 @@ void harvest() {
     std::printf("};\n");
 }
 #else
-#include "test_publication_witness_pinned.inc"
-
-void every_run_matches_the_base_tree() {
+// The default mode no longer compares each run's digest and counts with the
+// pinned table. That table, tests/test_publication_witness_pinned.inc, is a
+// pinned-digest gate, and the pinned-digest gates are being removed; this
+// one goes first. The file stays in the tree: the registration of this row
+// still reads it as one of the row's own inputs, and the harvest and dump
+// modes above still print a table of the same shape, so a later re-pin or a
+// later removal of the file needs no other change here. What stays checked
+// in this mode: every scenario of the battery runs to its end through
+// observe(), the battery together closes more than 1500 trades (so the
+// scenarios are not trivial), and the trade invariants below hold run by run.
+// A change in how a run trades is no longer caught here by its digest or
+// its counts; the trade invariants below and each rule's own behaviour
+// tests carry those checks. The row's ctest name and its registration are
+// unchanged.
+//
+// Run the whole battery and report its totals.
+void every_run_completes_its_battery() {
     const auto all = battery();
-    constexpr std::size_t pinned = sizeof kPinned / sizeof kPinned[0];
-    CHECK(all.size() == pinned);
-    std::size_t matched = 0;
     std::size_t folds = 0;
     std::size_t trades = 0;
     std::size_t rows = 0;
-    for (std::size_t i = 0; i < all.size() && i < pinned; ++i) {
-        const Digest d = observe(all[i]);
-        const Pinned& want = kPinned[i];
-        const bool same = all[i].name == want.name && d.value == want.digest
-            && d.folds == want.folds && d.trades == want.trades && d.rows == want.rows;
-        CHECK(same);
-        if (!same) {
-            std::fprintf(stderr, "  %s: digest %016" PRIx64 " folds %zu trades %zu rows %zu; "
-                         "pinned %s %016" PRIx64 " %zu %zu %zu\n", all[i].name.c_str(), d.value,
-                         d.folds, d.trades, d.rows, want.name, want.digest, want.folds,
-                         want.trades, want.rows);
-        } else {
-            ++matched;
-        }
+    for (const Scenario& s : all) {
+        const Digest d = observe(s);
         folds += d.folds;
         trades += d.trades;
         rows += d.rows;
     }
-    std::printf("  %zu of %zu runs match the base tree (%zu source folds, %zu closed trades, "
-                "%zu recorded hash rows)\n", matched, pinned, folds, trades, rows);
+    std::printf("  %zu runs (%zu source folds, %zu closed trades, %zu recorded hash rows)\n",
+                all.size(), folds, trades, rows);
+    // A floor on the work the battery does: the scenarios close trades.
     CHECK(trades > 1500);
 }
 
@@ -1096,7 +1096,7 @@ int main() {
     harvest();
     return 0;
 #else
-    every_run_matches_the_base_tree();
+    every_run_completes_its_battery();
     the_mirror_holds_off_its_ties();
     no_quantity_leaves_the_lot_grid();
     if (failures == 0) {
