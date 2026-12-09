@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- CI: the release run with the private overlay now runs only what the overlay can make fail (its pinned rows, the two-world registration row, the overlay-reading guard, twin parity and the ABI providers), on a build of their targets only; every public row and stage runs in the release run without the overlay on the same head. (#1535)
 - CI: a docs-only pull request gets the required `pineforge/parity` status from GitHub Actions (`.github/workflows/docs-parity.yml`, judged by the base tree's `scripts/ci_docs_only.py`), and that classifier no longer counts a Markdown file under `src/` or `include/`, or a CMake file name in any letter case, as documentation.
 - A host can declare with the symbol metadata key `day_starts_before_first_trade` (0 or 1) whether a symbol's day starts at a roll before its first trade; 0 opens the D bar and the intraday grid at the first trade, and leaving it unset keeps the session string's rule (#1526).
 - CI: the `docs/ci.md` line count is no longer asserted, and the doc-reverts checks are removed: the `doc-reverts`, `doc-reverts-net` and `doc-reverts-tests` preflight stages, `scripts/check_doc_reverts.py` and its three CTest rows.
