@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- When a held position's bar sends a market add-on entry on the held side, then `strategy.close` orders, then a market entry on the other side, all filling at the next open, the closes now fill first, then the long-side entry, then the short-side entry, each entry sized in call order, as on TradingView. Before, they filled in call order, and under a held short the add-on's zero-length lot was booked as a short lot instead of a long one.
 - CI: the release run with the private overlay now runs only what the overlay can make fail (its pinned rows, the two-world registration row, the overlay-reading guard, twin parity and the ABI providers), on a build of their targets only; every public row and stage runs in the release run without the overlay on the same head. (#1535)
 - Sessions: with a daily feed installed, an installed symbol calendar now dates the trading day of the feed's final daily stamp, so a week that ends before a non-trading weekday completes on its last trading day even when the data ends inside the night window before that weekday; without a calendar nothing changes (#1533).
 - Pine adapter: under `process_orders_on_close`, a carried short's margin follow-up that falls on the bar's close is now booked after the script even when orders rest beside the short, so a `strategy.close` or `strategy.close_all` there buys the units the script saw and opens the follow-up's units on the other side, as it already did for a short with nothing resting.
