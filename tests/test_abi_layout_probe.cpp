@@ -265,14 +265,16 @@ int main() {
     // and adapter_ 6440 -> 6488 (+48 each), because SymInfo's price tick table (#1189, 48 bytes) sits ahead of them.
     // expectation corrected: pine_view_ 89160 -> 89216, retired_row_scratch_ 89168 -> 89224, staged_scopes_ 89840 -> 89896
     // (+56 each), because #1223's history-tick state grows the adapter ahead of them; adapter_ stays at 6488.
+    // #1533 then moves adapter_ to 6512 (+24 B, below).
     pins_hold &= pin("PineExecutionAdapter::pine_view_",
                      member_offset(adapter, access(BeforeScratch{})), 89216);
     pins_hold &= pin("PineExecutionAdapter::retired_row_scratch_",
                      member_offset(adapter, access(RetiredScratch{})), 89224);
     pins_hold &= pin("PineExecutionAdapter::staged_scopes_",
                      member_offset(adapter, access(AfterScratch{})), 89896);
+    // #1533 adds an engine member ahead of adapter_: +24 B, measured on the Linux x86_64 libstdc++ build.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 6488);
+                     member_offset(host, access(HostAdapter{})), 6512);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");
