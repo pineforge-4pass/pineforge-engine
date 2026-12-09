@@ -24826,6 +24826,20 @@ void PineExecutionAdapter::follow_margin_call(
             close_margin_follow_up_units_ = units;
             return;
         }
+        // A carried process_orders_on_close short's follow-up that falls on
+        // the close is owed there and booked after the script, ahead of the
+        // fills of the orders the script placed (book_owed_close_follow_up),
+        // as the path walk's is: orders resting beside the short do not book
+        // it before the script, so the script reads the book before it.
+        if (next_phase == NativePathPhase::Close && short_book
+            && config_.process_orders_on_close && !config_.calc_on_order_fills
+            && !coof_recalc_active_ && !bar_magnifier_ && modeled_input()
+            && PF_RARE(detail::margin_schedule_switches().close_follow_up_after_script)) {
+            owed_follow_up_bar_ = context.script_bar_open_ms;
+            owed_follow_up_point_ = 3;
+            owed_follow_up_units_ = units;
+            return;
+        }
         if (!submit_margin_call_units(next, context, units, true)) return;
         fill = source_margin_fill_price(next, short_book);
         called = units;
