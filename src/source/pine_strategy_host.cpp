@@ -3155,6 +3155,9 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     capture_security_timeframe_warnings(
         *this, security_input_tf_, security_eval_states_, pine_security_states_);
     security_first_chart_bar_ms_ = bars.empty() ? 0 : bars.front().timestamp;
+    // The installed calendar, if any, goes to the kernel on every run: it dates
+    // the trading day of a "D" feed's final stamp, whatever the session (#1533).
+    daily_stamp_calendar_ = symbol_calendar_;
     // The chart's day partition first: the routing below reads it.
     if (!bars.empty() && !symbol_calendar_.empty()
         && calendar_period_for(input_tf_) == CalendarPeriod::NONE
