@@ -284,7 +284,7 @@ void check_chart(const char* row, const char* kind, const RunResult& got, std::s
 std::vector<Bar> hourly_bars() {
     std::vector<Bar> bars;
     constexpr std::int64_t first_hour = 400008LL * kHourMs;
-    for (int index = 0; index < 48; ++index) {
+    for (int index = 0; index < 49; ++index) {
         const double close = 1000.0 + static_cast<double>(index);
         bars.push_back({close - 0.5, close + 1.0, close - 1.0, close, 10.0,
                         first_hour + static_cast<std::int64_t>(index) * kHourMs});
@@ -296,14 +296,15 @@ std::vector<Bar> hourly_bars() {
 // is derived by hand here.
 // daily = request.security(syminfo.tickerid, "D", close, lookahead = barmerge.lookahead_on)
 // The non-repainting control changes only the expression to close[1].
-// There are 48 hourly bars in two aligned days. Their closes are 1,000
-// through 1,047, so the first daily final is bar 23 = 1,023 and the second
-// is bar 47 = 1,047. The projected row therefore expects 24 copies of 1,023
-// followed by 24 copies of 1,047. The previous-close row expects 24 `na`
-// values followed by 24 copies of 1,023. The projected row has two chart
-// closes equal to the visible daily final; the previous row has none. The
-// final requested day is still forming at the range end, so its dispatch is
-// partial: there is one complete and one partial dispatch.
+// There are 49 hourly bars: two complete aligned days and the first bar of a
+// forming third day. Their closes are 1,000 through 1,048, so the first
+// daily final is bar 23 = 1,023 and the second is bar 47 = 1,047. The
+// projected row expects 24 copies of 1,023, 24 copies of 1,047, then 1,048.
+// The previous-close row expects 24 `na`, 24 copies of 1,023, then 1,047.
+// The projected row has three chart closes equal to the visible daily final;
+// the previous row has none. The final requested day is forming, so there are
+// two complete and one partial dispatch.
+// The real feed ended inside the last day; the tail flag reproduces it.
 void check_daily_close(const std::vector<Bar>& bars, bool previous) {
     const char* row = previous ? "previous-daily-close" : "daily-close";
     Site site = site_of(true, false, true);
@@ -316,6 +317,7 @@ void check_daily_close(const std::vector<Bar>& bars, bool previous) {
         host.set_syminfo_session("24x7");
         host.set_syminfo_timezone("UTC");
         host.set_syminfo_type("crypto");
+        host.set_realtime_tail(true, static_cast<int>(input.size()));
         host.run(input.data(), static_cast<int>(input.size()), "60", "60");
         return RunResult{host.last_error(), host.observed(), host.seven_argument()};
     };
@@ -323,6 +325,7 @@ void check_daily_close(const std::vector<Bar>& bars, bool previous) {
     for (int index = 0; index < 24; ++index)
         want.push_back(previous ? na<double>() : 1023.0);
     for (int index = 0; index < 24; ++index) want.push_back(previous ? 1023.0 : 1047.0);
+    want.push_back(previous ? 1047.0 : 1048.0);
 
     const RunResult got = run(bars);
     const bool present = !got.sites.empty();
@@ -345,8 +348,8 @@ void check_daily_close(const std::vector<Bar>& bars, bool previous) {
     const auto complete = std::count_if(observed.dispatches.begin(), observed.dispatches.end(),
                                        [](const Dispatch& d) { return d.complete; });
     const auto partial = observed.dispatches.size() - static_cast<std::size_t>(complete);
-    const std::size_t expected_defined = previous ? 24 : 48;
-    const std::size_t expected_chart_closes = previous ? 0 : 2;
+    const std::size_t expected_defined = previous ? 25 : 49;
+    const std::size_t expected_chart_closes = previous ? 0 : 3;
     const bool shape = values.size() == want.size();
     if (!shape)
         std::printf("ROW %s NOT COMPARED: observed bars=%zu, expected bars=%zu\n",
@@ -354,13 +357,13 @@ void check_daily_close(const std::vector<Bar>& bars, bool previous) {
     const bool baseline_pass = got.error.empty() && present && shape
         && same_values(values, want) && matching == want.size()
         && defined == expected_defined && chart_closes == expected_chart_closes
-        && complete == 1 && partial == 1;
+        && complete == 2 && partial == 1;
     std::printf("ROW %s OBSERVED chart=%s bars=%zu matched=%zu defined=%zu "
                 "chart_closes=%zu complete=%zu partial=%zu error=\"%s\"\n", row,
                 text_of(values).c_str(), values.size(), matching, defined, chart_closes,
                 static_cast<std::size_t>(complete), partial, got.error.c_str());
-    std::printf("ROW %s EXPECTED chart=%s bars=48 matched=48 defined=%zu "
-                "chart_closes=%zu complete=1 partial=1\n", row, text_of(want).c_str(),
+    std::printf("ROW %s EXPECTED chart=%s bars=49 matched=49 defined=%zu "
+                "chart_closes=%zu complete=2 partial=1\n", row, text_of(want).c_str(),
                 expected_defined, expected_chart_closes);
     finish(row, baseline_pass);
 
