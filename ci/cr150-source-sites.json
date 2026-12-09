@@ -3839,6 +3839,18 @@
   },
   {
    "file": "include/pineforge/engine.hpp",
+   "symbol": "daily_stamp_calendar_",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v20 #2",
+    "class BacktestEngine #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: pair < int64_t , int64_t > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
    "symbol": "trace_buffer_",
    "scope": [
     "namespace pineforge #1",
@@ -45916,6 +45928,18 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "candidates",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order_same_cycle_opposite_market_entries ( ) #1",
+    "if ( waiting_candidate ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "candidates . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "closes",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -45936,6 +45960,19 @@
    ],
    "cls": "grow",
    "spelling": "closes . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
+   "symbol": "queued",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "void PineExecutionAdapter :: order_same_cycle_opposite_market_entries ( ) #1",
+    "for ( const auto & candidate : candidates ) #1",
+    "if ( candidate . waiting ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "queued = . . .",
    "ordinal": 1
   },
   {
@@ -50273,6 +50310,17 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "daily_stamp_calendar_",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: scheduler_prepare_security_sequence ( PineScheduler :: InputView bars ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "daily_stamp_calendar_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "declared",
    "scope": [
     "namespace pineforge #1",
@@ -53105,7 +53153,7 @@
    "symbol": "tz",
    "scope": [
     "namespace pineforge #1",
-    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
+    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory , const std :: vector < std :: pair < int64_t , int64_t > > & days ) #1"
    ],
    "cls": "assign",
    "spelling": "tz = . . .",
@@ -53116,7 +53164,7 @@
    "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
+    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory , const std :: vector < std :: pair < int64_t , int64_t > > & days ) #1"
    ],
    "cls": "assign",
    "spelling": "stamps = . . .",
@@ -53127,7 +53175,7 @@
    "symbol": "late_opens",
    "scope": [
     "namespace pineforge #1",
-    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
+    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory , const std :: vector < std :: pair < int64_t , int64_t > > & days ) #1"
    ],
    "cls": "assign",
    "spelling": "late_opens = . . .",
