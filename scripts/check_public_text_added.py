@@ -19,8 +19,8 @@ import subprocess
 import sys
 from typing import Iterator
 
-from check_doc_reverts import GitError, default_base
 from check_public_role_words import ROLE_WORD_RE
+from git_main_base import GitError, default_base
 
 ROOT = Path(__file__).resolve().parent.parent
 E1_RE = re.compile(r'\b[A-Z][A-Z0-9]*-(?:CX|TOP|NEXT)\b')
