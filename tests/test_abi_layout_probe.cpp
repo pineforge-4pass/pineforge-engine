@@ -73,7 +73,8 @@ using Scratch = std::remove_reference_t<
 static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
 // expectation corrected: 90760 -> 90808, because the merged adapter members grew the measured layout.
 // expectation corrected: 90808 -> 90864, because the history-tick execution state of #1223 adds 56 bytes to PineExecutionAdapter.
-static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
+// expectation corrected: 90864 -> 90880, because two PyramidEntry fields add 16 bytes.
+static_assert(sizeof(Adapter) == 90880, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
@@ -84,7 +85,9 @@ static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
 // expectation corrected: 110048 -> 110160, because the parsed session calendar of #1391 (the scheduled last-slot check of islastbar_regular) adds 112 bytes to PineStrategyHost; it is declared after the adapter, so no pinned offset moves.
 // expectation corrected: 110160 -> 110176, because the scheduler gains the chart origin and
 // prefix members, #1421.
-static_assert(sizeof(Host) == 110176, "PineStrategyHost size changed; measure and pin the final layout");
+// expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
+static_assert(sizeof(Host) == 110312,
+              "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
@@ -101,8 +104,10 @@ static_assert(sizeof(Host) == 110176, "PineStrategyHost size changed; measure an
 // set_aux_security_finer_feed (#1339) and NativeCoordinate::distribution_point (#1262).
 // expectation corrected: 16 -> 17, because ta::ExtremeRing keeps the first bar of the current run of calls (#1329).
 // expectation corrected: 17 -> 18, because native_calendar::SessionDay keeps the nominal date of a masked session (#1391).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 18u,
-              "the merged engine layout requires layout stamp 18");
+// expectation corrected: 18 -> 19, because PyramidEntry and Trade keep the sampled run-up
+// and drawdown (#900).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 19u,
+              "the merged engine layout requires layout stamp 19");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -170,9 +175,11 @@ int main() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
     bool pins_hold = true;
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90864);
+    // expectation corrected: 90864 -> 90880, because two PyramidEntry fields add 16 bytes.
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90880);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110176);
+    // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110312);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;

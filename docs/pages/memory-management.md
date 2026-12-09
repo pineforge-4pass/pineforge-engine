@@ -32,7 +32,7 @@ begin. Read or finalize the report first if you need the sink's output.
 Default C/C++ and Python callers without a report sink keep the native equity
 curve on the heap: **24 B per script bar plus vector spare capacity**
 (`pf_equity_point_t` include/pineforge/pineforge.h:329-333;
-`equity_curve_` include/pineforge/engine.hpp:853).
+`equity_curve_` include/pineforge/engine.hpp:868).
 Building the default FULL report then adds an owning **24 B per script bar**
 copy (`equity_curve` src/engine_report.cpp:792-795).
 
@@ -235,8 +235,8 @@ public-report path, its whole-report read at every input and, under
 `--native-config`, the kernel's whole event record; the engine's closed trades
 (`trades_`: a fixed window and cache in memory, older rows in the engine's
 scratch files) and, with broker-state hash recording on, one 8-byte hash per
-script bar (`broker_state_hashes_` include/pineforge/engine.hpp:862, appended
-at `broker_state_hashes_` src/native_execution_consumer.cpp:10048 and not
+script bar (`broker_state_hashes_` include/pineforge/engine.hpp:877, appended
+at `broker_state_hashes_` src/native_execution_consumer.cpp:10054 and not
 released on this route); the selected,
 sink and whole-array routes, which first put the curve back in the engine; a
 ledger on a memory filesystem, where under `window` the curve scratch is refused and the

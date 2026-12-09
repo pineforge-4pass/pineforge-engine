@@ -12,7 +12,7 @@
  * the final value by default too, whether or not another site of the run has the
  * seventh argument (R2, #1107); explicit option 0 and streams keep the developing value.
  *
- * The daily rows use the reported BTCUSDT hourly feed and TradingView readings.
+ * The daily rows use invented hourly bars and hand-derived expectations.
  * Smaller feeds distinguish evaluator dispatch, history slots and chart reads.
  *
  * The file compiles against a tree without the seventh argument: there the
@@ -34,9 +34,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -284,88 +281,106 @@ void check_chart(const char* row, const char* kind, const RunResult& got, std::s
     finish(row, pass);
 }
 
-std::vector<Bar> btc_hourly_bars() {
-    const std::string source = __FILE__;
-    const auto path = source.substr(0, source.find_last_of("/\\") + 1)
-        + "fixtures/requested_bar_grid/btc60/feed/bars.csv";
-    std::ifstream input(path);
-    std::string line;
-    if (!std::getline(input, line) || line != "timestamp,open,high,low,close,volume")
-        throw std::runtime_error("missing or invalid BTCUSDT hourly feed header");
-
+std::vector<Bar> hourly_bars() {
     std::vector<Bar> bars;
-    std::int64_t next_hour = 1704067200000;  // 2024-01-01 00:00 UTC
-    while (std::getline(input, line)) {
-        if (std::count(line.begin(), line.end(), ',') != 5)
-            throw std::runtime_error("invalid BTCUSDT hourly feed columns");
-        std::replace(line.begin(), line.end(), ',', ' ');
-        std::istringstream row(line);
-        Bar b{};
-        if (!(row >> b.timestamp >> b.open >> b.high >> b.low >> b.close >> b.volume)
-            || !(row >> std::ws).eof() || b.timestamp != next_hour
-            || !(b.low <= b.close && b.close <= b.high && b.low <= b.open && b.open <= b.high))
-            throw std::runtime_error("invalid or missing BTCUSDT hourly bar");
-        bars.push_back(b);
-        next_hour += kHourMs;
+    constexpr std::int64_t first_hour = 400008LL * kHourMs;
+    for (int index = 0; index < 49; ++index) {
+        const double close = 1000.0 + static_cast<double>(index);
+        bars.push_back({close - 0.5, close + 1.0, close - 1.0, close, 10.0,
+                        first_hour + static_cast<std::int64_t>(index) * kHourMs});
     }
-    if (!input.eof() || input.bad() || bars.size() != 1441 || bars[10].close != 42691.10
-        || bars[23].close != 44179.55 || bars[1439].close != 61130.98)
-        throw std::runtime_error("BTCUSDT hourly feed does not match the reported range or prices");
     return bars;
 }
 
+// Not measured on TradingView: the bars are invented and every expected value
+// is derived by hand here.
 // daily = request.security(syminfo.tickerid, "D", close, lookahead = barmerge.lookahead_on)
 // The non-repainting control changes only the expression to close[1].
+// There are 49 hourly bars: two complete aligned days and the first bar of a
+// forming third day. Their closes are 1,000 through 1,048, so the first
+// daily final is bar 23 = 1,023 and the second is bar 47 = 1,047. The
+// projected row expects 24 copies of 1,023, 24 copies of 1,047, then 1,048.
+// The previous-close row expects 24 `na`, 24 copies of 1,023, then 1,047.
+// The projected row has three chart closes equal to the visible daily final;
+// the previous row has none. The final requested day is forming, so there are
+// two complete and one partial dispatch.
+// The real feed ended inside the last day; the tail flag reproduces it.
 void check_daily_close(const std::vector<Bar>& bars, bool previous) {
     const char* row = previous ? "previous-daily-close" : "daily-close";
     Site site = site_of(true, false, true);
     site.previous_close = previous;
-    SiteHost host({site}, "D");
-    source::StrategyOverrides overrides{};
-    overrides.initial_capital = 10000;
-    host.set_strategy_override(overrides);
-    host.set_syminfo_string("tickerid", "BINANCE:BTCUSDT");
-    host.set_syminfo_session("24x7");
-    host.set_syminfo_timezone("UTC");
-    host.set_syminfo_type("crypto");
-    host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
-    const auto& observed = host.observed()[0];
+    const auto run = [&](const std::vector<Bar>& input) {
+        SiteHost host({site}, "D");
+        source::StrategyOverrides overrides{};
+        overrides.initial_capital = 10000;
+        host.set_strategy_override(overrides);
+        host.set_syminfo_session("24x7");
+        host.set_syminfo_timezone("UTC");
+        host.set_syminfo_type("crypto");
+        host.set_realtime_tail(true, static_cast<int>(input.size()));
+        host.run(input.data(), static_cast<int>(input.size()), "60", "60");
+        return RunResult{host.last_error(), host.observed(), host.seven_argument()};
+    };
+    std::vector<double> want;
+    for (int index = 0; index < 24; ++index)
+        want.push_back(previous ? na<double>() : 1023.0);
+    for (int index = 0; index < 24; ++index) want.push_back(previous ? 1023.0 : 1047.0);
+    want.push_back(previous ? 1047.0 : 1048.0);
+
+    const RunResult got = run(bars);
+    const bool present = !got.sites.empty();
+    const Observed empty;
+    const Observed& observed = present ? got.sites[0] : empty;
     const auto& values = observed.chart;
-    std::printf("ROW %s RUN kind=%s registration=%s\n", row, previous ? "control" : "red-on-base",
-                form_name(host.seven_argument()));
+    std::printf("ROW %s RUN kind=%s registration=%s\n", row,
+                previous ? "control" : "red-on-base", form_name(got.seven_argument));
+    if (!present)
+        std::printf("ROW %s NOT COMPARED: observed sites=%zu, expected sites=1\n",
+                    row, got.sites.size());
     std::size_t defined = 0;
     std::size_t matching = 0;
     std::size_t chart_closes = 0;
-    for (std::size_t i = 0; i < values.size() && i < bars.size(); ++i) {
-        const std::size_t day_start = i - i % 24;
-        const std::size_t last_hour = std::min(day_start + 23, bars.size() - 1);
-        double wanted = bars[last_hour].close;
-        if (previous) wanted = day_start > 0 ? bars[day_start - 1].close : na<double>();
+    for (std::size_t i = 0; i < values.size(); ++i) {
         if (!is_na(values[i])) ++defined;
-        if (values[i] == bars[i].close) ++chart_closes;
-        if (same(values[i], wanted)) ++matching;
-        else if (matching == i)
-            std::printf("ROW %s first mismatch at bar %zu: expected %.2f, got %.2f\n",
-                        row, i, wanted, values[i]);
+        if (i < bars.size() && values[i] == bars[i].close) ++chart_closes;
+        if (i < want.size() && same(values[i], want[i])) ++matching;
     }
     const auto complete = std::count_if(observed.dispatches.begin(), observed.dispatches.end(),
                                        [](const Dispatch& d) { return d.complete; });
     const auto partial = observed.dispatches.size() - static_cast<std::size_t>(complete);
-    if (values.size() == 1441)
-        std::printf("ROW %s OBSERVED bar0=%.2f bar10=%.2f bar1440=%.2f\n", row,
-                    values.front(), values[10], values.back());
-    std::printf("ROW %s OBSERVED bars=%zu matched=%zu defined=%zu chart_closes=%zu "
-                "complete=%zu partial=%zu error=\"%s\"\n", row, values.size(), matching,
-                defined, chart_closes, static_cast<std::size_t>(complete),
-                partial, host.last_error().c_str());
-    const bool prices = values.size() == 1441 && (previous ? values[1440] == 61130.98
-        : values[0] == 44179.55 && values[10] == 44179.55 && chart_closes == 61);
-    std::printf("ROW %s EXPECTED matched=1441 defined=%d %s\n", row, previous ? 1417 : 1441,
-                previous ? "bar1440=61130.98"
-                         : "bar0=bar10=44179.55 chart_closes=61 complete=60 partial=1");
-    finish(row, host.last_error().empty() && prices && matching == 1441
-                && (previous || (complete == 60 && partial == 1))
-                && defined == (previous ? 1417u : 1441u));
+    const std::size_t expected_defined = previous ? 25 : 49;
+    const std::size_t expected_chart_closes = previous ? 0 : 3;
+    const bool shape = values.size() == want.size();
+    if (!shape)
+        std::printf("ROW %s NOT COMPARED: observed bars=%zu, expected bars=%zu\n",
+                    row, values.size(), want.size());
+    const bool baseline_pass = got.error.empty() && present && shape
+        && same_values(values, want) && matching == want.size()
+        && defined == expected_defined && chart_closes == expected_chart_closes
+        && complete == 2 && partial == 1;
+    std::printf("ROW %s OBSERVED chart=%s bars=%zu matched=%zu defined=%zu "
+                "chart_closes=%zu complete=%zu partial=%zu error=\"%s\"\n", row,
+                text_of(values).c_str(), values.size(), matching, defined, chart_closes,
+                static_cast<std::size_t>(complete), partial, got.error.c_str());
+    std::printf("ROW %s EXPECTED chart=%s bars=49 matched=49 defined=%zu "
+                "chart_closes=%zu complete=2 partial=1\n", row, text_of(want).c_str(),
+                expected_defined, expected_chart_closes);
+    finish(row, baseline_pass);
+
+    auto changed = bars;
+    changed[23].high += 10.0;
+    changed[23].close += 10.0;
+    const RunResult control = run(changed);
+    const bool control_present = !control.sites.empty();
+    const std::vector<double> control_values = control_present
+        ? control.sites[0].chart : std::vector<double>{};
+    const bool control_pass = got.error.empty() && control.error.empty() && present
+        && control_present && !same_values(values, control_values);
+    std::printf("ROW %s CONTROL changed_close=%.2f baseline_close=%.2f "
+                "expected_different=1 error=\"%s\"\n", row, changed[23].close, bars[23].close,
+                control.error.c_str());
+    std::printf("ROW %s CONTROL %s\n", row, control_pass ? "PASS" : "FAIL");
+    if (!control_pass) ++rows_failed;
 }
 
 void check_native_forming_tail() {
@@ -431,7 +446,7 @@ void check_foreign_literal() {
     class ForeignHost final : public source::PineStrategyHost {
     public:
         void configure_security_evaluators() override {
-            register_security_eval(0, "TEST:OTHER", "60", "15", true, false, false);
+            register_security_eval(0, "synthetic-input", "60", "15", true, false, false);
         }
         void evaluate_security(int, const Bar& bar, bool) override { value = bar.close; }
         void on_source_bar(const Bar&) override { chart.push_back(value); }
@@ -442,7 +457,7 @@ void check_foreign_literal() {
     const Bar foreign[] = {{500, 501, 499, 500, 10, kHourMs},
                            {900, 901, 899, 900, 20, 2 * kHourMs}};
     const std::int64_t closes[] = {2 * kHourMs, 3 * kHourMs};
-    const bool installed = host.set_symbol_feed("TEST:OTHER", "60", foreign, closes, 2);
+    const bool installed = host.set_symbol_feed("synthetic-input", "60", foreign, closes, 2);
     host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
     const char* row = "literal-input-timeframe-reads-foreign-feed";
     std::printf("ROW %s OBSERVED chart=%s error=\"%s\" EXPECTED chart=[500,500,500,500,900,900]\n",
@@ -484,15 +499,7 @@ void check_suppressed_tail() {
 }  // namespace
 
 int main() {
-    std::vector<Bar> hourly;
-    try {
-        hourly = btc_hourly_bars();
-    } catch (const std::exception& error) {
-        for (const char* row : {"daily-close", "previous-daily-close"}) {
-            std::printf("ROW %s NOT COMPARED: %s\n", row, error.what());
-            finish(row, false);
-        }
-    }
+    const std::vector<Bar> hourly = hourly_bars();
     if (!hourly.empty()) {
         check_daily_close(hourly, false);
         check_daily_close(hourly, true);

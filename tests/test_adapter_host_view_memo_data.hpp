@@ -213,11 +213,14 @@
 // expectation corrected (kPinned, 6 of 13 rows), because the adapter now
 // includes the requested exit percentage when it hashes placement records.
 // The trade counts, trade fingerprints, net profit and errors did not move.
+// expectation corrected: old hashes -> new hashes, because PyramidEntry samples are hashed.
 constexpr Pinned kPinned[] = {
     {"batch/A",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=5462751313852847489 error=''"},
+     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 "
+     "hash=1527522993355702669 error=''"},
     {"batch/B",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=15009737712780927293 error=''"},
+     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 "
+     "hash=18157902021519050650 error=''"},
     {"stream/A",
      "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
     {"stream/B",
@@ -233,11 +236,15 @@ constexpr Pinned kPinned[] = {
     {"round_robin/A2",
      "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
     {"rebuilt/0",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=5462751313852847489 error=''"},
+     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 "
+     "hash=1527522993355702669 error=''"},
     {"rebuilt/1",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=15009737712780927293 error=''"},
+     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 "
+     "hash=18157902021519050650 error=''"},
     {"rebuilt/2",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 hash=5462751313852847489 error=''"},
+     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 "
+     "hash=1527522993355702669 error=''"},
     {"rebuilt/3",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 hash=15009737712780927293 error=''"},
+     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 "
+     "hash=18157902021519050650 error=''"},
 };

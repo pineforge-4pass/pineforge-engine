@@ -223,6 +223,27 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     trade.max_drawdown = std::max(
         0.0, drawdown * pv * fx
                  + entry_commission);
+    // A lot whose carried pair a host re-expressed keeps its sampled pair
+    // (PyramidEntry::sampled_max_runup); the row takes the same terms from it,
+    // in the same order, so they are the magnitudes the sampled pair gives.
+    if (!std::isnan(pe.sampled_max_runup) || !std::isnan(pe.sampled_max_drawdown)) {
+        const double sampled_carried_runup =
+            std::isnan(pe.sampled_max_runup) ? pe.max_runup : pe.sampled_max_runup;
+        const double sampled_carried_drawdown =
+            std::isnan(pe.sampled_max_drawdown) ? pe.max_drawdown : pe.sampled_max_drawdown;
+        double sampled_runup = std::max(sampled_carried_runup * slice, fill_fav);
+        const double sampled_drawdown = std::max(sampled_carried_drawdown * slice, -fill_fav);
+        if (context.preceding_exit_trail_peak) {
+            const double peak = *context.preceding_exit_trail_peak;
+            const double peak_fav = (was_long ? (peak - pe.price) : (pe.price - peak)) * close_qty;
+            sampled_runup = std::max(sampled_runup, peak_fav);
+        }
+        trade.sampled_max_runup = std::max(
+            0.0, sampled_runup * pv * fx - entry_commission);
+        trade.sampled_max_drawdown = std::max(
+            0.0, sampled_drawdown * pv * fx
+                     + entry_commission);
+    }
     return trade;
 }
 
@@ -374,6 +395,9 @@ struct TradeLedger::State {
         std::uint64_t entry_incarnation = 0;
         execution::CloseCause close_cause = execution::CloseCause::Unspecified;
         bool is_long = false, exit_from_bracket = false, open_at_end = false;
+        // Trade::sampled_max_runup / sampled_max_drawdown (NaN: none).
+        double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
+        double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
     };
     static_assert(std::is_trivially_copyable_v<Record>);
     static_assert(TradeLedger::kRecordBytes == sizeof(Record));
@@ -1154,6 +1178,8 @@ struct TradeLedger::State {
                                           : put_string(row.exit_id);
             }
             record.max_runup = row.max_runup; record.max_drawdown = row.max_drawdown;
+            record.sampled_max_runup = row.sampled_max_runup;
+            record.sampled_max_drawdown = row.sampled_max_drawdown;
             record.commission = row.commission; record.entry_incarnation = row.entry_incarnation;
             record.close_cause = row.close_cause; record.is_long = row.is_long;
             record.exit_from_bracket = row.exit_from_bracket; record.open_at_end = row.open_at_end;
@@ -1312,6 +1338,8 @@ struct TradeLedger::State {
         row.qty = record.qty; row.pnl = record.pnl; row.pnl_pct = record.pnl_pct;
         row.entry_bar_index = record.entry_bar_index; row.exit_bar_index = record.exit_bar_index;
         row.max_runup = record.max_runup; row.max_drawdown = record.max_drawdown;
+        row.sampled_max_runup = record.sampled_max_runup;
+        row.sampled_max_drawdown = record.sampled_max_drawdown;
         row.commission = record.commission; row.entry_incarnation = record.entry_incarnation;
         row.close_cause = record.close_cause; row.is_long = record.is_long;
         row.exit_from_bracket = record.exit_from_bracket; row.open_at_end = record.open_at_end;
@@ -1778,6 +1806,12 @@ double TradeLedger::max_runup_at(size_type global) const {
 }
 double TradeLedger::max_drawdown_at(size_type global) const {
     return state_->numeric_field<&State::Record::max_drawdown>(global);
+}
+double TradeLedger::sampled_max_runup_at(size_type global) const {
+    return state_->numeric_field<&State::Record::sampled_max_runup>(global);
+}
+double TradeLedger::sampled_max_drawdown_at(size_type global) const {
+    return state_->numeric_field<&State::Record::sampled_max_drawdown>(global);
 }
 bool TradeLedger::is_long_at(size_type global) const {
     return state_->numeric_field<&State::Record::is_long>(global);

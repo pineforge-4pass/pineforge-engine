@@ -1263,7 +1263,7 @@ public:
 // PineFixedVwma (PineVwma), PineFixedMfi (PineMfi) and PineFixedDmi
 // (PineDmiReference).
 using PineFixedRma = PineFixedLength<ta::RMA>;
-using PineFixedSma = PineFixedLength<ta::SMA>;
+class PineFixedSma;  // defined after the aliases below
 using PineFixedRsi = PineFixedLength<ta::RSI>;
 using PineFixedAtr = PineFixedLength<ta::ATR>;
 using PineFixedHma = PineFixedLength<ta::HMA>;
@@ -1277,6 +1277,27 @@ using PineFixedRange = PineFixedLength<ta::Range>;
 using PineFixedStoch = PineFixedLength<ta::Stoch>;
 using PineFixedWpr = PineFixedLength<ta::WPR>;
 using PineFixedDmi = PineFixedDmiLengths<PineDmiReference>;
+
+// ta.sma with a constant or input length. TradingView reads a quotient with a zero divisor
+// (positive or negative infinity) as na inside the average: it enters no window and the mean
+// of the earlier bars holds (recorded with an average of three bars over five such bars).
+// ta::SMA keeps an infinite source in its window, as IEEE addition does, so this call reads
+// such a source as na before it reaches ta::SMA. The series-length call (SeriesSma) is not
+// changed: no recording covers it.
+class PineFixedSma : public PineFixedLength<ta::SMA> {
+    static double finite_or_na(double source) {
+        return std::isfinite(source) ? source : na<double>();
+    }
+
+public:
+    using PineFixedLength<ta::SMA>::PineFixedLength;
+    double compute(double source) {
+        return PineFixedLength<ta::SMA>::compute(finite_or_na(source));
+    }
+    double recompute(double source) {
+        return PineFixedLength<ta::SMA>::recompute(finite_or_na(source));
+    }
+};
 
 }  // namespace source
 }  // namespace pineforge

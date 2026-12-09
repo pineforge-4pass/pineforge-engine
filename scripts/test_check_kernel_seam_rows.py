@@ -13,9 +13,9 @@ bare or a name quoted in a later cell is not a row, and a field of an object
 that is not one of the kernel's rows is not a row write.
 
 The excursion writers have cases of their own. A tree whose rows declare
-`max_runup` and `max_drawdown` passes with the two functions
-``gate.EXCURSION_WRITERS`` names and fails on a third writer of a lot's
-excursion, one planted write per case, in the object spellings and write
+`max_runup` and `max_drawdown` passes with the three functions
+``gate.EXCURSION_WRITERS`` names (two for a lot, one for a `Trade`) and fails
+on a further writer of a lot's excursion, one planted write per case, in the object spellings and write
 forms the gate's docstring says it reads: a lot of the book taken with `[i]`,
 `.back()`, `.front()` and `.at(i)`, a range-for over the book, an iterator, a
 reference of the row type, a local reference to the book, a pointer, a const
@@ -215,6 +215,14 @@ void source::PineStrategyHost::order_global_exit_children(
         emit_row(row);
     });
 }
+void source::PineStrategyHost::carry_lot_excursions_to_bar_factor(
+        const NativeDecisionContext& context) {
+    const double scale = carried / factor;
+    for (auto& lot : pyramid_entries_) {
+        lot.max_runup *= scale;
+        lot.max_drawdown *= scale;
+    }
+}
 """
 
 EXCURSION_ROWS = (
@@ -333,8 +341,14 @@ class ExcursionWriters(unittest.TestCase):
     def test_the_two_named_writers_pass(self) -> None:
         code, out = self.run_tree(excursion_files())
         self.assertEqual(code, 0, out)
-        self.assertIn("row excursions: 6 source-layer writes of a row's run-up or drawdown, "
+        # expectation corrected: 6 -> 8, because the tree's host now carries the
+        # second named writer of a lot's excursion, the re-expression at a factor
+        # change (carry_lot_excursions_to_bar_factor), which writes both fields.
+        self.assertIn("row excursions: 8 source-layer writes of a row's run-up or drawdown, "
                       "0 findings against the writers ADR-0001 names ... OK", out)
+        self.assertIn("excursion PyramidEntry::max_runup (written at "
+                      "src/source/pine_strategy_host.cpp:16, in "
+                      "source::PineStrategyHost::carry_lot_excursions_to_bar_factor)", out)
         self.assertIn("excursion PyramidEntry::max_runup (written at "
                       "src/source/pine_adapter.cpp:17, in "
                       "PineExecutionAdapter::submit_long_tick_margin_units)", out)
@@ -357,7 +371,9 @@ class ExcursionWriters(unittest.TestCase):
              ("PyramidEntry", "max_runup", "src/source/pine_adapter.cpp:24"),
              ("PyramidEntry", "max_drawdown", "src/source/pine_adapter.cpp:25"),
              ("Trade", "max_runup", "src/source/pine_strategy_host.cpp:7"),
-             ("Trade", "max_drawdown", "src/source/pine_strategy_host.cpp:8")])
+             ("Trade", "max_drawdown", "src/source/pine_strategy_host.cpp:8"),
+             ("PyramidEntry", "max_runup", "src/source/pine_strategy_host.cpp:16"),
+             ("PyramidEntry", "max_drawdown", "src/source/pine_strategy_host.cpp:17")])
         self.assertEqual(gate.excursion_findings(found), [])
 
     def test_a_third_writer_of_a_lots_excursion(self) -> None:
@@ -522,14 +538,18 @@ class ExcursionWriters(unittest.TestCase):
                 "    saved.max_drawdown = 2.0;\n")
         code, out = self.run_tree(excursion_files(adapter=adapter_with(body)))
         self.assertEqual(code, 0, out)
-        self.assertIn("row excursions: 6 source-layer writes", out)
+        # expectation corrected: 6 -> 8, because the tree's host carries the
+        # re-expression at a factor change, the second named writer of a lot.
+        self.assertIn("row excursions: 8 source-layer writes", out)
 
     def test_a_comment_or_a_string_writes_nothing(self) -> None:
         body = ('    // lot.max_runup = 0.0;\n'
                 '    log("lot.max_drawdown = 0.0; }");\n')
         code, out = self.run_tree(excursion_files(adapter=adapter_with(body)))
         self.assertEqual(code, 0, out)
-        self.assertIn("row excursions: 6 source-layer writes", out)
+        # expectation corrected: 6 -> 8, because the tree's host carries the
+        # re-expression at a factor change, the second named writer of a lot.
+        self.assertIn("row excursions: 8 source-layer writes", out)
 
 
 class RepositoryExcursionWriters(unittest.TestCase):
@@ -547,15 +567,17 @@ class RepositoryExcursionWriters(unittest.TestCase):
         self.assertEqual(sorted(found.guarded), sorted(gate.EXCURSION_WRITERS))
         self.assertEqual(gate.excursion_findings(found), [])
         self.assertEqual({(write.struct, write.relative, write.function) for write in found.writes},
-                         {(struct, *where) for struct, where in gate.EXCURSION_WRITERS.items()})
+                         {(struct, *where) for struct, writers in gate.EXCURSION_WRITERS.items()
+                          for where in writers})
         for struct in gate.EXCURSION_WRITERS:
             self.assertEqual({write.name for write in found.writes if write.struct == struct},
                              set(gate.EXCURSION_FIELDS), struct)
 
     def test_a_third_writer_planted_in_a_copy_of_the_adapter(self) -> None:
-        adapter = gate.EXCURSION_WRITERS["PyramidEntry"][0]
+        adapter = gate.EXCURSION_WRITERS["PyramidEntry"][0][0]
         copied = [gate.ENGINE, *gate.coverage.SOURCE_CLASSES,
-                  *sorted({where[0] for where in gate.EXCURSION_WRITERS.values()})]
+                  *sorted({where[0] for writers in gate.EXCURSION_WRITERS.values()
+                           for where in writers})]
         with tempfile.TemporaryDirectory(prefix="pineforge-seam-rows-") as name:
             root = Path(name)
             for relative in copied:

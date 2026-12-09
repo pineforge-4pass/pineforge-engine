@@ -32,7 +32,9 @@ static_assert(population > 100000 && population > TradeLedger::kDefaultCacheRows
 static_assert(TradeLedger::kDefaultCacheRows == 65536);
 static_assert(TradeLedger::kSinkCacheRows == TradeLedger::kDefaultCacheRows);
 static_assert(TradeLedger::kMaxCacheRows == 1048576);
-static_assert(TradeLedger::kLedgerEntryBytes == 312);
+// Layout arithmetic: 328 = 184 + 2 * sizeof(Size) + 128, with
+// 184 = 168 + 2 * sizeof(double).
+static_assert(TradeLedger::kLedgerEntryBytes == 328);
 
 using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
 struct AllocationBytes {
@@ -404,7 +406,7 @@ void identical_files(std::FILE* expected_file, std::FILE* actual_file) {
         compared += actual_bytes;
         if (expected_bytes == 0) break;
     }
-    // Every row includes its key and all 168 descriptor bytes' logical fields
+    // Every row includes its key and all 184 descriptor bytes' logical fields
     // except scratch extents, plus length-prefixed strings; this coarse lower
     // bound additionally rejects an empty/truncated comparison fixture.
     CHECK(compared > 2 * population * TradeLedger::kRecordBytes);

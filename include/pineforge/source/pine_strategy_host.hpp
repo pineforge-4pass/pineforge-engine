@@ -1311,6 +1311,17 @@ private:
     };
 
     StagedConfiguration staged_configuration() const;
+    // A magnified run over lower-timeframe bars converts each chart bar at
+    // the rate in force at its open: the series it runs with has every step
+    // that falls inside a chart bar moved to the next chart bar's open, and
+    // the next begin puts the caller's series back (pine_strategy_host.cpp).
+    void stage_chart_bar_fx_series();
+    void restore_caller_fx_series() noexcept;
+    // Each bar's excursion of an open lot converts at that bar's factor: when
+    // a bar opens at another factor, the open lots' carried extremes are
+    // re-expressed in its units, after each lot's never re-expressed copy is
+    // taken (pine_strategy_host.cpp).
+    void carry_lot_excursions_to_bar_factor(const NativeDecisionContext& context);
     bool historical_tail_enabled() const noexcept { return realtime_tail_ || probe_suppress_tail_logic_; }
     static PineStrategyConfig apply_overrides(PineStrategyConfig,
                                               const StrategyOverrides&);
@@ -1651,6 +1662,22 @@ protected:
     // fold like the other configuration slots.
     bool margin_call_enabled_ = true;
 
+    // The caller's timestamped account-currency series while a magnified run
+    // converts with its chart-bar copy, and that copy as it was staged
+    // (stage_chart_bar_fx_series): the next begin puts the caller's series
+    // back unless the caller has set another one since. Provider
+    // configuration, not book state; the run's own series is folded where
+    // the engine folds it.
+    std::vector<std::int64_t> caller_fx_timestamps_;
+    std::vector<double> caller_fx_rates_;
+    std::vector<std::int64_t> chart_bar_fx_timestamps_;
+    std::vector<double> chart_bar_fx_rates_;
+    bool chart_bar_fx_staged_ = false;
+    // The account factor the open lots' carried extremes are expressed in:
+    // the rate in force at the last bar open, kept by
+    // carry_lot_excursions_to_bar_factor; NaN until the run's first bar opens.
+    double lot_excursion_fx_ = std::numeric_limits<double>::quiet_NaN();
+
     // Live-runtime tail overrides (spec §3.1 / §3.2), provider configuration
     // like margin_call_enabled_ above: consumed at begin and by the
     // scheduler's publication of the last script bar, never by broker
@@ -1886,6 +1913,20 @@ public:
                                              int call_site,
                                              const std::string& account_currency,
                                              std::int64_t at_ms);
+
+protected:
+    // strategy.opentrades.max_runup_percent / max_drawdown_percent and
+    // strategy.closedtrades.max_runup_percent / max_drawdown_percent: the
+    // kernel's ratio of a lot's extreme to its entry cost, taken on the
+    // kernel's never re-expressed copy of the extremes (PyramidEntry and
+    // Trade sampled_max_runup / sampled_max_drawdown) where a factor change
+    // re-expressed the carried pair (carry_lot_excursions_to_bar_factor). A
+    // lot or row without a copy reads exactly the kernel's value. Protected,
+    // like the kernel reads they stand in for.
+    double open_trade_max_runup_percent(int idx) const;
+    double open_trade_max_drawdown_percent(int idx) const;
+    double closed_trade_max_runup_percent(int idx) const;
+    double closed_trade_max_drawdown_percent(int idx) const;
 
 private:
     // One conversion decided under the rule above: the supplied rate it reads,

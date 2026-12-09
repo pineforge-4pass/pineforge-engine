@@ -571,6 +571,8 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     validate_source_begin_bars(args);
     // Admission refuses reentry; preserve the outer call's source state.
     if (native_state().kind == NativeLifecycleKind::Running) return;
+    // The caller's own timestamped series, before anything below reads it.
+    restore_caller_fx_series();
     if (args.syminfo) {
         syminfo_ = *args.syminfo;
         syminfo_mintick_ = syminfo_.mintick;
@@ -659,13 +661,12 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         throw coded<std::logic_error>(
             RunFailureCode::run_mode_unsupported, {{"feature", "fx_series_calc_on_order_fills"}},
             "timestamped account-currency FX does not support calc_on_order_fills");
-    if (!effective.calc_on_every_history_tick && !staged.account_fx_effective_from_ms.empty()
-        && args.bar_magnifier)
-        throw coded<std::logic_error>(
-            RunFailureCode::run_mode_unsupported, {{"feature", "fx_series_bar_magnifier"}},
-            "timestamped account-currency FX is not supported with bar magnifier");
+    // A magnified run converts with a timestamped series too. Each chart bar
+    // has one factor, the rate in force at its open, whichever intrabar a fill
+    // or a margin check falls in (stage_chart_bar_fx_series, at the end).
 
     adapter_.reset_for_run();
+    lot_excursion_fx_ = std::numeric_limits<double>::quiet_NaN();
     adapter_.set_cache_policy_for_run(cache_policy_for_run());
     for (auto& tape : recorded_series_)
         tape.second.rows.set_capacity_bytes(tape.second.cache_capacity_override.value_or(
@@ -715,6 +716,9 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
             throw;
         }
     }();
+    // Whether the magnifier walks lower-timeframe bars at their own instants
+    // (a synthesized path walks its chart bar at the bar's own open).
+    const bool lower_intrabar_path = args.bar_magnifier && spec.intrabar.lower() != nullptr;
     const bool failed_before = native_state().kind == NativeLifecycleKind::Failed;
     NativeSetupResult setup;
     try {
@@ -755,6 +759,70 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         source_configuration_ = {true, false, config_.process_orders_on_close, config_.calc_on_order_fills};
     source_configuration_.history_tick_fallback = fallback;
     config_ = effective;
+    if (lower_intrabar_path && !effective.calc_on_every_history_tick && !account_fx_identity_)
+        stage_chart_bar_fx_series();
+}
+
+// A magnified run walks a chart bar's lower-timeframe bars at their own
+// instants, and the kernel converts each fill and each check at the instant
+// it falls at. The chart has one factor per bar: the rate in force at the
+// bar's open, whichever of its intrabars a fill or a margin check falls in.
+// So the run converts with a copy of the series in which every step that
+// falls inside a chart bar takes effect at the next chart bar's open, and a
+// step at an open stays where it is; several steps inside one bar leave the
+// last of them. The copy becomes the engine's series, which the consumer
+// stages right after this begin; restore_caller_fx_series puts the caller's
+// series back at the next begin. A rate read at a chart bar's open or close
+// is the same in both series.
+void source::PineStrategyHost::stage_chart_bar_fx_series() {
+    const std::size_t count = account_currency_fx_timestamps_.size();
+    if (count == 0 || count != account_currency_fx_rates_.size()) return;
+    const auto& consumer = NativeExecutionConsumer::bound(*this);
+    std::vector<std::int64_t> stamps;
+    std::vector<double> rates;
+    stamps.reserve(count);
+    rates.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        std::int64_t at = account_currency_fx_timestamps_[i];
+        const auto interval = consumer.script_calendar_interval(at);
+        if (interval && interval->open_ms < at && interval->next_period_open_ms > at)
+            at = interval->next_period_open_ms;
+        if (!stamps.empty() && at <= stamps.back()) {
+            rates.back() = account_currency_fx_rates_[i];
+            continue;
+        }
+        stamps.push_back(at);
+        rates.push_back(account_currency_fx_rates_[i]);
+    }
+    // Every step already at an open: the run converts with the caller's series.
+    if (stamps == account_currency_fx_timestamps_) return;
+    std::vector<std::int64_t> caller_stamps = account_currency_fx_timestamps_;
+    std::vector<double> caller_rates = account_currency_fx_rates_;
+    std::vector<std::int64_t> held_stamps = stamps;
+    std::vector<double> held_rates = rates;
+    account_currency_fx_timestamps_.swap(stamps);
+    account_currency_fx_rates_.swap(rates);
+    caller_fx_timestamps_.swap(caller_stamps);
+    caller_fx_rates_.swap(caller_rates);
+    chart_bar_fx_timestamps_.swap(held_stamps);
+    chart_bar_fx_rates_.swap(held_rates);
+    chart_bar_fx_staged_ = true;
+}
+
+// The caller's series back in place of the chart-bar copy the last magnified
+// run converted with, unless the caller has set another series since.
+void source::PineStrategyHost::restore_caller_fx_series() noexcept {
+    if (!chart_bar_fx_staged_) return;
+    if (account_currency_fx_timestamps_ == chart_bar_fx_timestamps_
+        && account_currency_fx_rates_ == chart_bar_fx_rates_) {
+        account_currency_fx_timestamps_.swap(caller_fx_timestamps_);
+        account_currency_fx_rates_.swap(caller_fx_rates_);
+    }
+    caller_fx_timestamps_.clear();
+    caller_fx_rates_.clear();
+    chart_bar_fx_timestamps_.clear();
+    chart_bar_fx_rates_.clear();
+    chart_bar_fx_staged_ = false;
 }
 
 void source::PineStrategyHost::on_native_run_begin() {
@@ -1035,6 +1103,8 @@ void source::PineStrategyHost::on_native_tick(
 void source::PineStrategyHost::on_native_bar_open(
         const Bar& bar, const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
+    // Before anything fills or samples at this open.
+    carry_lot_excursions_to_bar_factor(context);
     // A price-banded tick table stages this bar's tick before anything reads
     // it; with no table this is one branch.
     stage_tick_band(bar);
@@ -1059,6 +1129,83 @@ void source::PineStrategyHost::on_native_bar_open(
     selected_replay_at_open(bar, context);
     adapter_.on_bar_open(bar, context);
     scheduler_.bar_open(bar, context, *this);
+}
+
+// Each bar's excursion of an open lot converts at that bar's factor, and the
+// lot's row reports the largest of them. The kernel carries a lot's extremes
+// in quote units and converts them once, at the rate of the fill that closes
+// the lot (or of the range-end mark). So when a bar opens at another factor
+// while lots are open, their carried extremes are re-expressed in the new
+// factor's units: an extreme reached under the old factor keeps the account
+// value it had there, and the closing conversion yields the largest per-bar
+// value. Nothing moves on a run whose factor never changes under an open lot.
+//
+// The percent reads keep the ratio of a lot's extreme, as the kernel sampled
+// it, to its entry cost. So before a lot's first re-expression, its never
+// re-expressed copy (PyramidEntry::sampled_max_runup and sampled_max_drawdown)
+// is taken from the pair as it stands; from then on the kernel samples, scales
+// and closes the copy beside the pair, and only the pair is re-expressed.
+void source::PineStrategyHost::carry_lot_excursions_to_bar_factor(
+        const NativeDecisionContext& context) {
+    if (account_fx_identity_ || account_currency_fx_timestamps_.empty()) return;
+    const double factor = account_currency_fx_at(context.sub_bar_open_ms);
+    const double carried = lot_excursion_fx_;
+    lot_excursion_fx_ = factor;
+    if (!std::isfinite(carried) || !std::isfinite(factor) || !(factor > 0.0)
+        || carried == factor)
+        return;
+    const double scale = carried / factor;
+    for (auto& lot : pyramid_entries_) {
+        if (std::isnan(lot.sampled_max_runup)) lot.sampled_max_runup = lot.max_runup;
+        if (std::isnan(lot.sampled_max_drawdown)) lot.sampled_max_drawdown = lot.max_drawdown;
+        lot.max_runup *= scale;
+        lot.max_drawdown *= scale;
+    }
+}
+
+// The kernel's percent reads, taken on the never re-expressed copy of the
+// extremes: an open lot's copy over its entry cost, and a closed row's copy
+// (converted once, at the exit factor, as the row's own magnitudes are) over
+// its entry cost times the point value. A lot or row without a copy never had
+// its extremes re-expressed, so it reads exactly the kernel's value.
+double source::PineStrategyHost::open_trade_max_runup_percent(int idx) const {
+    if (position_side_ == PositionSide::FLAT || idx < 0
+        || idx >= static_cast<int>(pyramid_entries_.size()))
+        return BacktestEngine::open_trade_max_runup_percent(idx);
+    const PyramidEntry& lot = pyramid_entries_[static_cast<std::size_t>(idx)];
+    if (std::isnan(lot.sampled_max_runup))
+        return BacktestEngine::open_trade_max_runup_percent(idx);
+    const double cost = lot.price * lot.qty;
+    return (cost > 0.0) ? (lot.sampled_max_runup / cost) * 100.0 : 0.0;
+}
+
+double source::PineStrategyHost::open_trade_max_drawdown_percent(int idx) const {
+    if (position_side_ == PositionSide::FLAT || idx < 0
+        || idx >= static_cast<int>(pyramid_entries_.size()))
+        return BacktestEngine::open_trade_max_drawdown_percent(idx);
+    const PyramidEntry& lot = pyramid_entries_[static_cast<std::size_t>(idx)];
+    if (std::isnan(lot.sampled_max_drawdown))
+        return BacktestEngine::open_trade_max_drawdown_percent(idx);
+    const double cost = lot.price * lot.qty;
+    return (cost > 0.0) ? (lot.sampled_max_drawdown / cost) * 100.0 : 0.0;
+}
+
+double source::PineStrategyHost::closed_trade_max_runup_percent(int idx) const {
+    const double value = BacktestEngine::closed_trade_max_runup_percent(idx);
+    if (idx < 0 || static_cast<std::size_t>(idx) >= trades_.size()) return value;
+    const double sampled = trades_.sampled_max_runup_at(static_cast<std::size_t>(idx));
+    if (std::isnan(sampled)) return value;
+    const double cost = trades_.entry_price_at(idx) * trades_.qty_at(idx) * syminfo_.pointvalue;
+    return (cost > 0.0) ? (sampled / cost) * 100.0 : 0.0;
+}
+
+double source::PineStrategyHost::closed_trade_max_drawdown_percent(int idx) const {
+    const double value = BacktestEngine::closed_trade_max_drawdown_percent(idx);
+    if (idx < 0 || static_cast<std::size_t>(idx) >= trades_.size()) return value;
+    const double sampled = trades_.sampled_max_drawdown_at(static_cast<std::size_t>(idx));
+    if (std::isnan(sampled)) return value;
+    const double cost = trades_.entry_price_at(idx) * trades_.qty_at(idx) * syminfo_.pointvalue;
+    return (cost > 0.0) ? (sampled / cost) * 100.0 : 0.0;
 }
 
 void source::PineStrategyHost::on_native_sub_bar(

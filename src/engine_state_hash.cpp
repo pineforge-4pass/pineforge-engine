@@ -7,6 +7,8 @@
 
 #include <pineforge/query_refusal.hpp>
 
+#include <cmath>
+
 namespace pineforge {
 
 // A host that overrides nothing keeps the bytes it always folded: the generic
@@ -109,6 +111,17 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
         f.b(e.skip_entry_bar_high); f.b(e.skip_entry_bar_low);
         f.d(e.entry_commission_account);
         f.u(e.entry_incarnation);
+        // The lot's sampled extremes (PyramidEntry::sampled_max_runup), folded
+        // only where they differ from the carried pair: every lot whose carried
+        // pair no host re-expressed folds exactly as before.
+        const bool sampled_runup_differs =
+            !std::isnan(e.sampled_max_runup) && e.sampled_max_runup != e.max_runup;
+        const bool sampled_drawdown_differs =
+            !std::isnan(e.sampled_max_drawdown) && e.sampled_max_drawdown != e.max_drawdown;
+        if (sampled_runup_differs || sampled_drawdown_differs) {
+            f.d(sampled_runup_differs ? e.sampled_max_runup : e.max_runup);
+            f.d(sampled_drawdown_differs ? e.sampled_max_drawdown : e.max_drawdown);
+        }
     }
 
     // A31 residue: these stage-coordinator inputs remain physical/generic.

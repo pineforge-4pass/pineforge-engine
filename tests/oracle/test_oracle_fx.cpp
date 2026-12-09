@@ -915,8 +915,9 @@ int main() {
         CHECK(magnifier.set_account_currency_fx_series(timestamps, rates, 2));
         magnifier.run(bars.data(), (int)bars.size(), "1", "1", true, 4,
                       MagnifierDistribution::ENDPOINTS);
-        CHECK(magnifier.last_error().find("bar magnifier") != std::string::npos);
-        CHECK(magnifier.on_bar_calls() == 0);
+        // expectation corrected: refusal/0 -> empty/2, because magnifier refusal was removed.
+        CHECK(magnifier.last_error().empty());
+        CHECK(magnifier.on_bar_calls() == 2);
 
         CarriedFxRolloverOrderingProbe stream;
         CHECK(stream.set_account_currency_fx_series(timestamps, rates, 2));
