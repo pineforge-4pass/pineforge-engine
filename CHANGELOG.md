@@ -141,6 +141,7 @@ version number follows semantic versioning over the surfaces the
 - The source state hash folds the filled-order cap's session-leg setting only
   when the run sets `session_legs` to `leg`; otherwise it keeps its bytes.
   (#1364)
+- CI: the release run with the private overlay now runs only what the overlay can make fail (its pinned rows, the two-world registration row, the overlay-reading guard, twin parity and the ABI providers), on a build of their targets only; every public row and stage runs in the release run without the overlay on the same head. (#1535)
 
 ## 1.15.0 — 2026-12-02
 
