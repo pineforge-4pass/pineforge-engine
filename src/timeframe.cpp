@@ -1849,7 +1849,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         }
         if (complete && !calling_close_ms && s.confirmation.confirm
             && cal_period == CalendarPeriod::DAY) {
-            // A confirmed day of a recorded two-leg session ends on the bar
+            // A confirmed day of a night-first two-leg session ends on the bar
             // that fills its last whole input slot, as without a native feed
             // (#1285): a day whose last slot holds no bar completes on the
             // next day's first input, not on its own last bar (#1421). Other
@@ -2487,7 +2487,7 @@ int tf_to_seconds(const std::string& tf) {
 
 namespace {
 
-/// On a two-leg session of the recorded list declared night leg first
+/// On a two-leg session whose windows put the night leg first
 /// (session_grid_policy::night_leg_first): the close of the
 /// session-day holding the input bar at `ms` when that bar fills the
 /// session-day's last whole input slot (no further whole slot fits between
