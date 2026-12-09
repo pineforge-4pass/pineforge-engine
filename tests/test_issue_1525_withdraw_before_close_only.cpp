@@ -9,20 +9,21 @@
 // A strategy.entry buy stop that turns a short into a long and whose long
 // costs more at its sending bar's close than the equity there is placed as a
 // close-only order: a reversal whose opening cannot be funded keeps only its
-// closing leg (src/source/pine_adapter.cpp:10889-10891, set at :10968-10971).
-// The same order is a buy stop turn its sending bar cannot fund. The stated
-// rule for that turn: when strategy.equity at the sending bar's close is below
-// the long's quantity times the stop price, the order is withdrawn at its
-// first reach inside a bar, nothing fills, the short stays open and no trade is
-// written (CHANGELOG.md:13; src/source/pine_adapter.cpp:19606-19614). In
-// resolve_source_terms that withdraw runs before the close-only branch
-// (src/source/pine_adapter.cpp:20785-20794), so the close-only order does not
-// close the short at its stop. Before the withdraw existed the close-only
+// closing leg (place_entry in src/source/pine_adapter.cpp). The same order is
+// a buy stop turn its sending bar cannot fund. The stated rule for that turn:
+// when strategy.equity at the sending bar's close is below the long's
+// quantity times the stop price, the order is withdrawn at its first reach
+// inside a bar, nothing fills, the short stays open and no trade is written
+// (the buy stop turn entry of CHANGELOG.md; the rule comment above
+// stop_turn_long_judged_at_order in src/source/pine_adapter.cpp). In
+// resolve_source_terms the stop_turn_long_unfunded_at_order withdraw runs
+// before the affordability_close_only branch, so the close-only order does
+// not close the short at its stop. Before the withdraw existed the close-only
 // branch closed the short at the stop on the reach bar. The row rests on the
 // stated rule: TradingView was measured at a quantity whose long the sending
-// bar's close still covers (tests/test_issue_1525_buy_stop_order_funds.cpp:193-200),
-// not at this one. Owned script and bars: margin 100, whole units, a
-// commission per contract (#1525).
+// bar's close still covers (unfunded_turn_leaves_no_fill in
+// tests/test_issue_1525_buy_stop_order_funds.cpp), not at this one. Owned
+// script and bars: margin 100, whole units, a commission per contract (#1525).
 namespace {
 using namespace pineforge;
 
