@@ -1165,7 +1165,7 @@ corpus's own Git-LFS pointer before running the probes.
 ## Documentation guards
 
 The documentation guards run fail-closed. Source-only `ci_preflight` stages include
-`doc-anchors`, `doc-lint`, `doc-reverts`, `design-inventory`, `doc-pine-coverage`,
+`doc-anchors`, `doc-lint`, `design-inventory`, `doc-pine-coverage`,
 their self-tests, and the detached-comment ceiling. The migration worked example is an executed
 CTest row, and the Doxygen documentation build runs in CI for pull requests,
 main pushes and manual dispatch. `.github/workflows/docs.yml` builds and
@@ -1230,36 +1230,6 @@ python3 scripts/ci_preflight.py        # doc-anchors and doc-lint among its stag
 
 Their own self-tests are binding as well and register as CTest rows
 (`test_doc_anchors`, `test_doc_lint`).
-
-`scripts/check_doc_reverts.py` (`doc-reverts` and `doc-reverts-net`, with `doc-reverts-tests`) holds
-what the other two cannot see: a sentence that leaves a published page, or older
-text put back over newer text, cites nothing wrong. Each commit it judges is
-compared with its parent sentence by sentence — paragraphs, list items and table
-cells of `README.md`, `CONTRIBUTING.md` and `docs/**/*.md`, anchor digits and
-content pins normalised away — and every sentence the commit deletes, or reverts
-to a wording the page held before, must be named by the commit's message: by the
-lane label or the hash of the commit that introduced it, by six consecutive
-words of it, or by the key of its table row (`OL7`). A fresh rewrite and a
-re-anchor need no name. It judges the non-merge commits since the merge base
-with `main`; with no `main` ref (a checkout with no branch refs) since the newest
-ancestor whose subject ends in a pull request number (`... (#N)`, the commit a
-merged pull request left on `main`, whose branch was judged commit by commit
-before it merged), else it walks back from `HEAD`; a commit whose tree predates
-the gate is never judged.
-Fast preflight also runs `doc-reverts-net` with `--head HEAD` against the same
-resolved base, judging the net change including merge resolutions with all
-branch commit messages available to name a removal.
-`--base R --head R [--message-file F]` judges one replayed change instead:
-lane B-C-SURFACE's pages replayed onto `db98990c` (the rebase that dropped
-V19-D's `keep_handle` row and put D2-C's runtime-block wording back) fail it,
-and `e3e20cb5`, V19-A's stated revert of PERF-P1's continuation view, passes with
-its own message.
-
-```sh
-python3 scripts/check_doc_reverts.py                          # commits since the merge base
-python3 scripts/check_doc_reverts.py --base db98990c --head 597a4367 --message-from 597a4367 \
-    --files docs/adr/0001-kernel-adapter-boundary.md docs/pages/native-engine.md   # a replay
-```
 
 The kernel-residual gate's ruled counts have floors beside the CTest floors
 (`ADR_RULED_IDENTIFIERS_MIN`, `ADR_RULED_TEXTS_MIN` in `scripts/ci_verify.py`), so
@@ -1570,7 +1540,7 @@ A pull request or a push to `main` whose change is documentation only runs
 `preflight` and the documentation build and skips every proof job: `build`
 (three legs on a pull request, four on `main`), `sanitizers`, `kernel-only`,
 `native-live` and `corpus-parity-subset`. Every other check that reads the
-pages is a `preflight` stage: `doc-anchors`, `doc-lint`, `doc-reverts`,
+pages is a `preflight` stage: `doc-anchors`, `doc-lint`,
 `public-role-words` (public working-name check over `docs/`, `README.md`, `CHANGELOG.md`, `src/`, `include/` and the two retained arena-bound files), `public-text-added` (added tracked content, added or renamed paths and commit messages; also runs for documentation-only and GitHub-only pull requests), `doc-pine-coverage`, `design-inventory`, `kernel-seam-rows`, the native C
 surface table (`source-guard-native-c-surface`) and their self-tests, beside
 the workflow wiring guards. The `build` job's `Build site` step in
@@ -2111,7 +2081,7 @@ Each stamp is judged alone, so a range that moves both layouts needs both raised
 
 The stage reads source text and cannot see a layout that moves for another reason. The CTest row `test_stream_engine_layout` (`tests/test_stream_engine_layout.cpp`) measures it: on real objects it takes `sizeof` of both classes and the offset and size of each member that the stamped reader touches (`runner/main.cpp` casts the handle, `src/live_report.cpp` reads it), and compares them with the pins. A member or a class size that moved under an unchanged stamp fails the row; so do pins measured for another stamp, a member without a pin and a pin without a member. The two checks close on each other: the row refuses a layout its pins do not describe, and the stage refuses pins edited to follow a layout while the stamp stays. The row prints the measured table in the pin file's own syntax on every run, so raising the stamp and replacing the pin rows with that table is the whole repair. The pins are measured on Linux x86_64 with GNU libstdc++; `tests/lanes.d/stream-engine-layout.cmake` registers the row on Linux x86_64 only, in every profile that builds tests there, and the row fails instead of passing where it is built with another C++ library. No other machine compares; `scripts/check_design_inventory.py` reads that registration condition.
 
-The stage takes no argument. A pull request run reads the base and head commits of its event payload and requires the head to be the checked-out commit; a push run reads `before` and `after` the same way. Any other run uses the commit named by `PINEFORGE_DOC_REVERT_BASE`, else the merge base of `HEAD` with `origin/main` or `main`. The change judged is merge base to head, and where the base's tip is not an ancestor of the head a required stamp must also exceed the tip's value. A range that cannot be established, a pull request or push range that holds no commit, a stamp with more than one definition and a head without readable pins exit 2. Outside a pull request or a push, a `HEAD` already contained in its base has nothing to compare: the stage prints the same notice as `doc-reverts`, and preflight records it as skipped, never as passed.
+The stage takes no argument. A pull request run reads the base and head commits of its event payload and requires the head to be the checked-out commit; a push run reads `before` and `after` the same way. Any other run uses the commit named by `PINEFORGE_DOC_REVERT_BASE`, else the merge base of `HEAD` with `origin/main` or `main`. The change judged is merge base to head, and where the base's tip is not an ancestor of the head a required stamp must also exceed the tip's value. A range that cannot be established, a pull request or push range that holds no commit, a stamp with more than one definition and a head without readable pins exit 2. Outside a pull request or a push, a `HEAD` already contained in its base has nothing to compare: the stage prints the same notice as `retired-test-sources`, and preflight records it as skipped, never as passed.
 
 The stage and the row run from the checkout they judge, like every other preflight stage and CTest row, so a change to `scripts/check_abi_pin_guard.py`, to its registration in `scripts/ci_preflight.py`, to the row or to its registration is judged by review and not by either check. `scripts/test_ci_preflight.py` holds the stage in the plan, drives it over real commit pairs and holds the pins to the members the row names. `--root` lets a copy of the script kept outside a change judge that change's commits as data. Each row of the `RULES` table in the script names one stamp and one comparison; a further guarded type is a further row.
 

@@ -1076,7 +1076,7 @@ What "without Pine" still does **not** mean:
   detached comment residue Section A lists are gone: the detached-comment and mask cleanup deleted them.)
 
 The gates run in different places. `check_doc_anchors.py`, `check_doc_lint.py`,
-`check_design_inventory.py`, `check_pine_to_native_coverage.py`, `check_doc_reverts.py` and
+`check_design_inventory.py`, `check_pine_to_native_coverage.py` and
 `check_kernel_seam_rows.py` are binding `ci_preflight` stages. `check_kernel_residuals.py` runs in
 the kernel profile and its CTest self-test; `check_native_feature_rulings.py` runs as CTest rows in
 the profiles. `check_kernel_seam_rows.py` holds the inventory of kernel seams and adapter-written
