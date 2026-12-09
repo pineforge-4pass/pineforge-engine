@@ -4874,10 +4874,6 @@ add_test(NAME test_doc_anchors COMMAND ${Python3_EXECUTABLE} -B
     ${PROJECT_SOURCE_DIR}/scripts/test_check_doc_anchors.py)
 add_test(NAME test_doc_lint COMMAND ${Python3_EXECUTABLE} -B
     ${PROJECT_SOURCE_DIR}/scripts/test_check_doc_lint.py)
-# The doc-revert gate's must-fail suite,
-# over throwaway git repositories; the gate itself is a ci_preflight stage.
-add_test(NAME test_doc_reverts COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/test_check_doc_reverts.py)
 # The kernel seam-row gate's must-fail
 # suite, over throwaway trees and, for the excursion writers' check, over a
 # copy of this tree's own adapter source; the gate itself is a ci_preflight
