@@ -14,9 +14,10 @@
 // that equity does not cover never fills while it rests: its first reach
 // inside a bar withdraws it, the short stays open, and a later bar that
 // opens beyond the stop does not fill it. An order it covers fills in full
-// at the stop on whichever bar reaches it. A first reach at the opening print
-// is left as before. Owned script and bars: margin 100, whole units, a
-// commission per contract (#1525).
+// at the stop on whichever bar reaches it; the margin check after that fill,
+// the turning commission included, then calls any shortfall at the bar's
+// high. A first reach at the opening print is left as before. Owned script
+// and bars: margin 100, whole units, a commission per contract (#1525).
 namespace {
 using namespace pineforge;
 
@@ -26,6 +27,7 @@ constexpr double kFeePerUnit = 0.5;
 constexpr double kShortUnits = 60.0;
 constexpr double kOrderClose = 100.0;
 constexpr double kStop = 101.0;
+constexpr double kFillHigh = 102.0;
 constexpr int kOrderBar = 1;
 constexpr int kFillBar = 2;
 constexpr int kLaterBar = 3;
@@ -207,6 +209,33 @@ int funded_turn_fills_in_full_at_stop() {
     return expect_turn_at_stop(row, kFillBar);
 }
 
+// TradingView, measured 2026-12-09: after that fill the margin check holds
+// the turning commission. At the high the long needs 98 x 102 = 9996, and
+// equity is 10000 - 60 - 30 - 30 - 49 + 98 = 9929 (the short's loss to the
+// stop, its two fees, the long's fee, the long's open profit): 67 short.
+// 4 x trunc(67 / 102) is 0, so 1 unit is called, at the bar's high.
+int funded_turn_margin_call_at_high() {
+    const Case row{"funded turn margin call", kFundedLong, kStop, kFillBar, kFillBar,
+                   kReachOnNextBar, 4};
+    Host host(row);
+    if (!run_case(row, host)) return 1;
+    int failures = 0;
+    failures += expect(row.name, "position after the stop bar", host.after, kFundedLong - 1.0);
+    failures += expect(row.name, "position on the next bar", host.next, kFundedLong - 1.0);
+    if (host.trade_count() != 2) {
+        std::fprintf(stderr, "%s: NOT COMPARED: margin call, %d trades expected 2\n",
+                     row.name, host.trade_count());
+        return failures + 1;
+    }
+    const Trade called = host.get_trade(1);
+    failures += expect(row.name, "called side", called.is_long ? 1.0 : 0.0, 1.0);
+    failures += expect(row.name, "called units", called.qty, 1.0);
+    failures += expect(row.name, "called entry", called.entry_price, kStop);
+    failures += expect(row.name, "called price", called.exit_price, kFillHigh);
+    failures += expect(row.name, "called bar", called.exit_bar_index, kFillBar);
+    return failures;
+}
+
 // Guard: main already gives no fill here (precommit_verdict refuses the turn).
 // TradingView, measured 2026-12-09: an order unfunded on its sending bar stays unfilled
 // when its stop is first reached on a later bar; the short stays open.
@@ -239,6 +268,7 @@ int main() {
     int failures = 0;
     failures += unfunded_turn_leaves_no_fill();
     failures += funded_turn_fills_in_full_at_stop();
+    failures += funded_turn_margin_call_at_high();
     failures += unfunded_turn_first_reached_later();
     failures += unfunded_turn_reached_then_gapped_open();
     failures += funded_turn_fills_after_funds_turn_short();
