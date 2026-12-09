@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_issue_1524_session_structure)
+pineforge_add_unit_test(test_issue_1524_session_structure)
