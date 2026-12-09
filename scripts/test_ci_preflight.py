@@ -5184,7 +5184,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'corpus-parity-subset-cover-tests', 'corpus-sha-validation-tests',
             'corpus-gitlink-result-tests', 'corpus-file-digest-tests',
             'corpus-admission-variant-tests', 'report-schema-key-tests',
-            'selected-window-ownership-tests', 'report-outputs-key-tests', 'release-version-tests',
+            'selected-window-ownership-tests', 'report-outputs-key-tests', 'run-strategy-trade-reasons-tests', 'release-version-tests',
             'release-gate-tests', 'rerun-preempted-tests', 'prebuilt-bookworm-tests', 'prebuilt-glibc-tests',
             'run-failure-diff-tests', 'run-json-harness-tests', 'promote-guard-lookup-tests',
             'docs-only-tests', 'design-inventory-tests', 'design-inventory',
@@ -5214,8 +5214,8 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # expectation corrected: 77 -> 79 and 70 -> 72 (68 -> 70 off Linux),
             # because verify-corpus-metrics-tests and verify-corpus-money-tests
             # run in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 79)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 72)
+            self.assertEqual(len(expected) + 1, 77)  # expectation corrected: 79 -> 77, because the three doc-reverts stages left and run-strategy-trade-reasons-tests came in
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)  # expectation corrected: 72 -> 70, because all four of those stages are fast-tier
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5224,7 +5224,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 68)  # expectation corrected: 70 -> 68, because of the same four fast-tier stages
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
