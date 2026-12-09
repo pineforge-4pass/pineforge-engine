@@ -7,7 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
-- The native calendar's fixed grids now follow a host's declared `day_starts_before_first_trade` value, as the timeframe reader does, and keep their retained state per effective stamp lead; a run that declares nothing does not change (#1530).
+- The native calendar's fixed grids now follow a host's declared `day_starts_before_first_trade` value, as the timeframe reader does, and keep their retained state per effective stamp lead; with 0, no fixed bucket crosses the roll that the session string's lead marks, so the day's last bucket ends at the close and the closed time after it starts a bucket of its own; a run that declares nothing does not change (#1530).
 - A stop entry that reverses a position now receives its fill-bar margin
   check after an inside-bar fill, including on a non-unit point value, so a
   shortfall is reduced on that bar as TradingView does.
