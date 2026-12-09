@@ -8,6 +8,8 @@ version number follows semantic versioning over the surfaces the
 ## Unreleased (1.16.0)
 
 - A `strategy.entry` buy stop that turns a short into a long is judged once from the bar it was sent from: when strategy.equity at that close is below the long's quantity times the stop price (margin 100, commission per contract, whole units), the order is withdrawn at its first reach inside a bar, no later bar fills it and the short stays open; a funded order fills at its stop on any later bar (#1525).
+- `scripts/run_strategy.py --trade-reasons-csv` writes opt-in trade identity
+  and close reason rows while leaving `engine_trades.csv` unchanged. (#1476)
 - Sessions: a two-window session declared night window first is now recognised from its windows instead of a fixed list of session strings, so a session of the same structure gets the same daily close and trading days; a day mask does not change it (#1524).
 - After a margin call at a bar's open, a short that is still under margin at that call's own fill price is called again at the next favourable point of the bar's path (#1244).
 - A declared series origin starts chart script history at the first chart bar it includes. (#1421)
