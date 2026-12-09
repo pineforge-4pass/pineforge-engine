@@ -763,6 +763,23 @@ profiles with an explicit label exclusion use N only in the registration
 bound on plain and 1/1 runs; full Release/kernel runs retain their execution
 floors.
 
+The private leg is the `release` profile run with the private overlay present
+and no `--exclude-label`. It runs only what the overlay can make fail:
+`private-fixture-paths`, `tool-versions`, the one source guard that reads the
+overlay (`source-guard-native-versions`), `source-guard-twin-parity`,
+`configure`, `profile-options`, a build of only the targets its rows need,
+`stale-binaries`, the seven ABI providers, and CTest over the pinned rows of
+`tests/private_fixture_rows.txt` that the registry holds (the population of the
+`private_fixtures` label) plus `test_two_world_registration`, with the
+`ctest-private-fixtures` and `ctest-floor` checks. Its floor is the table's
+pinned count for `release`. Its summary names every row it left out
+(`ctestExcludedNames`, no exclude label). Everything else (the other eleven
+guards, the corpus submodule checks, the examples, native-include
+independence, install and the smoke consumer, and every public row) runs in
+the release run without the overlay, which the merge gate requires on the same
+head beside a narrowed private run and which must have run every row the
+private leg left out.
+
 The two run floors are overlay-aware, keyed on `PINEFORGE_PRIVATE_FIXTURES`.
 Both numbers are constants of the profile, from the campaign's two-world
 counts plus registered row changes, including scratch attribution's `(1 + 12) - (1 + 9) = 3`; they never move with the run's own `ctest -N` count or its
