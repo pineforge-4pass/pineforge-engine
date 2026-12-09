@@ -780,7 +780,7 @@ int64_t aggregate_grid_close_ms(int64_t ms, int64_t bucket_sec, const std::strin
 /// the chart's first bar dates a session-day that opened before it, and reads this instead.
 int64_t session_day_stamp_open_ms(int64_t ms, const std::string& tz, const std::string& session);
 
-/// The trading-day stamps of a chart on a two-leg session of the recorded list, night leg first
+/// The trading-day stamps of a chart on a two-leg session whose windows put the night leg first
 /// (session_grid_policy::night_leg_first), from the chart's own bars: what
 /// BacktestEngine::prepare_chart_day_partition builds the chart's day partition from when the run
 /// has no native daily feed. A trading day opens with a night leg and holds the day leg that

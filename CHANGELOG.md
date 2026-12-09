@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Sessions: a two-window session declared night window first is now recognised from its windows instead of a fixed list of session strings, so a session of the same structure gets the same daily close and trading days; a day mask does not change it (#1524).
 - After a margin call at a bar's open, a short that is still under margin at that call's own fill price is called again at the next favourable point of the bar's path (#1244).
 - A declared series origin starts chart script history at the first chart bar it includes. (#1421)
 - `ta.stoch` (`ta::Stoch`, `PineFixedStoch`, `SeriesStoch`) now answers positive or negative infinity when its window range is 0 and the source is off the lowest low (a division by zero, which a call such as `ta.stoch(high, low, close, 14)` can reach), as on TradingView, which orders that value by its sign. Before, the previous value was held through it. A zero range with the source on the lowest low (0 / 0) keeps holding the previous value. A fixed-length `ta.sma` (`PineFixedSma`) now reads an infinite source as `na`: it enters no window and the mean of the earlier bars holds, as on TradingView; `ta::SMA` itself and the series-length `ta.sma` keep an infinity in their window. (#1521)
