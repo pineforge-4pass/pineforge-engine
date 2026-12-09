@@ -175,7 +175,8 @@ class GkeCorpusAdmissionVariantTests(unittest.TestCase):
         for anchor, addition in (
                 ('          X86_RESULT: ${{ needs.build-x86-gcc133.result }}\n',
                  '          CORPUS_RESULT: ${{ needs.corpus-gitlink-result.result }}\n'),
-                ('          test "$X86_RESULT" = success || fail "native x86 GNU 13.3.0 build did not pass"\n',
+                ('            test "$X86_RESULT" = success || fail "native x86 GNU 13.3.0 build did not pass"\n'
+                 '          fi\n',
                  '          test "$CORPUS_RESULT" = success || fail "corpus validation did not pass"\n')):
             changed = self.replace_job(changed, 'result', anchor, anchor + addition)
         return changed

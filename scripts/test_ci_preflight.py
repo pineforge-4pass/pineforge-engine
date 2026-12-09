@@ -8598,7 +8598,7 @@ finally:
                                'Require an independently consistent successful result')
         for class_name in ('docs', 'github', 'code'):
             base = {'ADMIT_RESULT': 'success', 'ALLOWED': 'true', 'PREFLIGHT_RESULT': 'success',
-                    'X86_RESULT': 'success',
+                    'X86_RESULT': 'skipped' if class_name == 'docs' else 'success',
                     'LEGS_RESULT': 'success' if class_name == 'code' else 'skipped',
                     'ADMIT_DOCS_ONLY': 'true' if class_name == 'docs' else 'false',
                     'SECOND_DOCS_ONLY': 'true' if class_name == 'docs' else 'false',
@@ -8611,7 +8611,8 @@ finally:
                 for outcome in dict.fromkeys((base[field], 'success', 'skipped', 'failure', 'cancelled', '')):
                     values = {**base, field: outcome}
                     expected = (values['ADMIT_RESULT'] == values['PREFLIGHT_RESULT'] == 'success'
-                                and values['X86_RESULT'] == 'success'
+                                and values['X86_RESULT'] == (
+                                    'skipped' if values['ADMIT_DOCS_ONLY'] == 'true' else 'success')
                                 and values['ALLOWED'] == 'true'
                                 and values['ADMIT_DOCS_ONLY'] == values['SECOND_DOCS_ONLY']
                                 and values['ADMIT_GITHUB_ONLY'] == values['SECOND_GITHUB_ONLY']
