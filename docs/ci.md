@@ -17,7 +17,7 @@ The current PR admission and post-merge trigger map is:
 The admission workflow is defined on `main` and runs on hosted `ubuntu-24.04`
 runners with no runner-group allowlist entry. Its proof legs use the same hosted
 Release, Debug and parity images as the post workflow; the hosted result is red for refusal,
-failure, cancellation, disagreement or an unanswered class. The native x86 GNU 13.3.0 job runs for every admitted PR and every post event, including documentation-only and GitHub-only changes: it checks out the exact head, configures a fresh C++17 Release tree with the source layer enabled and optional targets and tests disabled, then invokes the ordinary all-target Unix Makefiles build with the runner's parallelism, and retains the configure and build logs, the compiler identity, CMake cache and compile commands as failure diagnostics.
+failure, cancellation, disagreement or an unanswered class. The native x86 GNU 13.3.0 job runs for every admitted PR except a documentation-only one (the result then requires its skip), GitHub-only PRs included, and for every post event, documentation-only changes included: it checks out the exact head, configures a fresh C++17 Release tree with the source layer enabled and optional targets and tests disabled, then invokes the ordinary all-target Unix Makefiles build with the runner's parallelism, and retains the configure and build logs, the compiler identity, CMake cache and compile commands as failure diagnostics.
 
 The nightly CI schedule is 01:30 UTC. The existing docs-only classification
 still skips the existing code proof jobs on a documentation-only PR or main push; the native x86 build remains required. Both
