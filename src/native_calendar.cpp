@@ -2,6 +2,7 @@
 #include <pineforge/run_failure.hpp>
 
 #include "native_calendar_memo.hpp"
+#include "runtime_ambient.hpp"
 #include "session_grid_policy.hpp"
 #include "timezone.hpp"
 
@@ -580,6 +581,8 @@ struct IntervalDays {
     SessionCalendar calendar;
     SessionDayMemo memo;
     std::string zone_root;
+    // The effective fixed-grid stamp lead the days were resolved under.
+    int64_t stamp_lead_ms = 0;
     // The newest instant asked about, and how many times the instant asked
     // about has changed: every question about one instant carries one number.
     bool asked = false;
@@ -655,8 +658,13 @@ bool same_calendar_value(const SessionCalendar& a, const SessionCalendar& b) {
 IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     const char* const root_text = tz_util::environment_value("TZDIR");
     const std::string_view root(root_text != nullptr ? root_text : "");
+    // The lead the fixed grids use under the run's declared day roll.
+    const int64_t stamp_lead_ms =
+        static_cast<int64_t>(::pineforge::internal::declared_stamp_lead(
+            session_grid_policy::stamp_lead_minutes(calendar.literal()))) * kMsPerMinute;
     for (const std::unique_ptr<IntervalDays>& held : tl_interval_days) {
         if (std::string_view(held->zone_root) == root
+            && held->stamp_lead_ms == stamp_lead_ms
             && same_calendar_value(held->calendar, calendar)) {
             return *held;
         }
@@ -664,6 +672,7 @@ IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     auto fresh = std::make_unique<IntervalDays>();
     fresh->calendar = calendar;
     fresh->zone_root.assign(root.data(), root.size());
+    fresh->stamp_lead_ms = stamp_lead_ms;
     tl_interval_days.push_back(std::move(fresh));
     return *tl_interval_days.back();
 }
@@ -949,7 +958,8 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
 }
 
 FixedGridLeads fixed_grid_leads(const SessionCalendar& cal) {
-    return {session_grid_policy::stamp_lead_minutes(cal.literal()) * kMsPerMinute,
+    return {::pineforge::internal::declared_stamp_lead(
+                session_grid_policy::stamp_lead_minutes(cal.literal())) * kMsPerMinute,
             session_grid_policy::grid_lead_minutes(cal.literal()) * kMsPerMinute,
             session_grid_policy::windows_anchor_own_grid(cal.literal())};
 }
