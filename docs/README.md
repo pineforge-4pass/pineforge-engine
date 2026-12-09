@@ -9,8 +9,8 @@ and hosted on Cloudflare Pages.
 
 ```
 docs/
-├── Doxyfile              # Doxygen config: INPUT, theme, options. Every page
-│                         # under pages/ is listed there; the order is ours.
+├── Doxyfile              # Doxygen config: INPUT, theme, options. The pages the
+│                         # site publishes are listed there; the order is ours.
 ├── build.sh              # one-shot: fetch theme, run doxygen -> docs/site/html/,
 │                         # then fail on a warning in the guarded public surface
 ├── groups.dox            # the two layer groups, kernel and Pine adapter
@@ -18,7 +18,7 @@ docs/
 ├── coverage.md           # the canonical Pine v6 coverage map
 ├── pine_v6_audit_master.md, pine_v6_coverage_detail.md
 │                         # the per-builtin inventory the coverage map summarises
-├── pages/                # the narrative pages (33 files; see the site index)
+├── pages/                # the narrative pages (see the site index)
 │   ├── index.md             # @mainpage, and the index of every page
 │   ├── public-contract.md   # what the version number promises from 1.0.0
 │   ├── native-engine.md     # the native host reference
@@ -94,12 +94,15 @@ python3 scripts/check_pine_to_native_coverage.py # every Pine builtin has a migr
 ```
 
 All three run as binding stages in `scripts/ci_preflight.py`. The design
-inventory guard and detached-comment ceiling run there too.
+inventory guard and detached-comment ceiling run there too, and so do the
+guards on removed sentences (`check_doc_reverts.py`) and public wording
+(`check_public_role_words.py`, `check_public_text_added.py`).
 
 ## Deployment (Cloudflare Pages)
 
-The `.github/workflows/docs.yml` workflow builds and deploys on every push to
-`main` and every `v*` tag.
+`.github/workflows/docs.yml` builds the site on pull requests, and
+`.github/workflows/docs-post.yml` builds and deploys it on every push to
+`main`.
 
 ### One-time setup
 
@@ -115,8 +118,8 @@ The `.github/workflows/docs.yml` workflow builds and deploys on every push to
    | Secret | `CLOUDFLARE_ACCOUNT_ID` | Found in the right sidebar of the Cloudflare dashboard. |
    | Variable | `CF_PAGES_PROJECT` | Pages project name. Optional — defaults to `pineforge-docs`. |
 
-3. Push to `main` (or run **Actions → docs → Run workflow**). The site appears
-   at `https://<project>.pages.dev/`.
+3. Push to `main` (or run **Actions → docs post-merge → Run workflow**). The
+   site appears at `https://<project>.pages.dev/`.
 
 ### Custom domain
 
