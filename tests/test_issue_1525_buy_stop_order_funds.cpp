@@ -190,7 +190,7 @@ int expect_turn_at_stop(const Case& row, int reach_bar) {
     return failures;
 }
 
-// Guard: main already gives no fill here (2722a946^ pine_adapter.cpp:22374, :22411-22412).
+// Guard: main already gives no fill here (precommit_verdict refuses the turn).
 // TradingView, measured 2026-12-09: a reached buy stop whose sending bar's equity is below
 // its quantity times the stop price does not execute: no fill, no trade, the short open.
 int unfunded_turn_leaves_no_fill() {
@@ -207,7 +207,7 @@ int funded_turn_fills_in_full_at_stop() {
     return expect_turn_at_stop(row, kFillBar);
 }
 
-// Guard: main already gives no fill here (2722a946^ pine_adapter.cpp:22374, :22411-22412).
+// Guard: main already gives no fill here (precommit_verdict refuses the turn).
 // TradingView, measured 2026-12-09: an order unfunded on its sending bar stays unfilled
 // when its stop is first reached on a later bar; the short stays open.
 int unfunded_turn_first_reached_later() {
@@ -216,7 +216,7 @@ int unfunded_turn_first_reached_later() {
     return expect_withdrawn(row);
 }
 
-// Guard: main already gives no fill here (2722a946^ pine_adapter.cpp:22374, :22411-22412).
+// Guard: main already gives no fill here (precommit_verdict refuses the turn).
 // TradingView, measured 2026-12-09: an order unfunded on its sending bar, reached inside a
 // bar and then met by a later bar that opens beyond the stop, fills on neither; short open.
 int unfunded_turn_reached_then_gapped_open() {
