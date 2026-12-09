@@ -1142,8 +1142,13 @@ after the base classifier proves docs-only or GitHub-only. `ci-post.yml`
 retains the subset through `corpus-parity.yml` (`mode: subset`) and makes no
 full-parity call: the full parity is the lab's `parity` step.
 The merge ruleset requires `pineforge/verify` and
-`pineforge/parity`, posted by the maintainers' `lab verify` tooling after
-full verification on the PR head's exact tree.
+`pineforge/parity`. The maintainers' `lab verify` tooling posts both after
+full verification on the PR head's exact tree, with one exception: on a
+docs-only pull request, `.github/workflows/docs-parity.yml` posts
+`pineforge/parity` itself ("docs-only: no behaviour change"), because a
+change to documentation alone cannot move a trade. It runs the base tree's
+`scripts/ci_docs_only.py` on the PR's compare list, as `gke-pr`'s `admit`
+does, and posts nothing for any other head.
 
 What the subset does not prove, and what therefore stays with the nightly
 sweep: the other 258 probes, and the tier headline —
