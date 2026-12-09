@@ -1632,6 +1632,12 @@ protected:
     // read TradingView's trade-date daily bars (timeframe.hpp). Empty on a
     // run without the feed or on a calendar chart: every rule nominal.
     NativeDayPartition chart_day_partition_;
+    // Trading days {open, close} of an exchange calendar a front end hands
+    // over, sorted and disjoint. When given, a "D" feed's final stamp (no
+    // next stamp) takes its trade instant from the listed day that holds it
+    // (calendar_trade_instant), in the request partition and in the chart's.
+    // Empty: every rule as before.
+    std::vector<std::pair<int64_t, int64_t>> daily_stamp_calendar_;
 
     // --- Runtime trace state ---
     // Gated by ``trace_enabled_`` (default false) so production strategies
