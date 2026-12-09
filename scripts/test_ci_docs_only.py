@@ -141,6 +141,24 @@ class RuleTests(unittest.TestCase):
                              documentation)
         self.assertEqual(sorted(path for path in documentation if is_documentation(path)), [])
 
+    def test_the_docs_class_stays_inside_the_merge_gate_docs_category(self) -> None:
+        """A docs-only change earns pineforge/parity from GitHub Actions, so the
+        class accepts only what the merge gate also counts as documentation: the
+        gate refuses src/ and include/ and CMake names in any letter case."""
+        for paths, docs_only in (
+                (['docs/pages/getting-started.md'], True),
+                (['CONTRIBUTING.md'], True),
+                (['src/notes.md'], False),
+                (['include/notes.md'], False),
+                (['SRC/notes.md'], False),
+                (['Include/pineforge/notes.md'], False),
+                (['docs/cmakelists.txt'], False),
+                (['docs/pages/x.CMake'], False),
+                (['docs/ci.md', 'src/engine.cpp'], False),
+                (['docs/pages/native-engine.md'], False)):
+            with self.subTest(paths=paths):
+                self.assertEqual(classify_paths(paths)[0], docs_only)
+
 
 class EventTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -198,8 +216,9 @@ class EventTests(unittest.TestCase):
     def test_both_sides_of_a_rename_count(self) -> None:
         for move, docs_only_expected, not_documentation in (
                 ({'docs/ci.md': 'src/ci.txt'}, False, ['  src/ci.txt']),
-                # Any Markdown file is documentation, wherever it moves.
-                ({'docs/ci.md': 'src/ci.md'}, True, []),
+                # expectation corrected: True -> False, because a Markdown file
+                # under src/ is engine source to the merge gate, never documentation.
+                ({'docs/ci.md': 'src/ci.md'}, False, ['  src/ci.md']),
                 ({'src/engine.cpp': 'docs/engine.cpp'}, False, ['  src/engine.cpp']),
                 ({'docs/ci.md': 'docs/pages/ci.md'}, True, [])):
             with self.subTest(move=move):
