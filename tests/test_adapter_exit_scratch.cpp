@@ -6,7 +6,7 @@
 // No baseline run or after-run was performed on the executor Mac. The
 // supervisor must record fail-before, pass-after and the full parity result.
 // Versioned object payloads, E13 visitors and the retained native openings
-// owner remain integration requests in docs/o1inv-a7-cx-handoff-LAB-x5.md.
+// owner remain integration requests; that handoff page is not kept in the tree.
 #include <pineforge/source/pine_adapter.hpp>
 
 #if __has_include(<pineforge/source/exit_scratch.hpp>)
