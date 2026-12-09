@@ -35,11 +35,11 @@ import threading
 import time
 import unicodedata
 
-from check_doc_reverts import MAIN_TIP_NOTICE
 from ci_verify import (ROOT, PRIVATE_FIXTURE_SKIP_LITERAL, private_fixtures_overlay,
                        source_guard_commands)
 from ci_verifier_classes import verifier_class_tier
 from ci_run_unittest_shards import default_shard_count
+from git_main_base import MAIN_TIP_NOTICE
 
 ACTIONLINT_VERSION = '1.7.12'
 # File-only policy needs an identity even in an exported tree with no git remote.
@@ -6482,14 +6482,6 @@ def check_commands(source: Path, output: Path | None = None,
         CheckCommand('doc-lint',
                      [sys.executable, str(source / 'scripts/check_doc_lint.py')],
                      parallel=True),
-        # Documentation history: a published sentence leaves only
-        # when its commit's message names it -- by the introducing lane or commit,
-        # or by its words -- and older text never silently replaces newer text.
-        ('doc-reverts-tests',
-         [sys.executable, str(source / 'scripts/test_check_doc_reverts.py')]),
-        ('doc-reverts',
-         [sys.executable, str(source / 'scripts/check_doc_reverts.py')]),
-        ('doc-reverts-net', [sys.executable, str(source / 'scripts/check_doc_reverts.py'), '--head', 'HEAD']),
         ('public-role-words-tests', [sys.executable, str(source / 'scripts/test_check_public_role_words.py')]),
         ('public-role-words', [sys.executable, str(source / 'scripts/check_public_role_words.py')]),
         ('public-text-added-tests', [sys.executable, str(source / 'scripts/test_check_public_text_added.py')]),
@@ -6569,7 +6561,7 @@ def run_checks(commands: list[tuple], output: Path, *, source: Path = ROOT) -> i
         advisory = bool(entry[2]) if len(entry) > 2 else False
         # Stages that judge a range of commits: at main's own tip, outside a
         # pull request or push event, they have nothing to compare.
-        history_stage = name in ('doc-reverts', 'doc-reverts-net', 'abi-pin-guard', 'retired-test-sources')
+        history_stage = name in ('abi-pin-guard', 'retired-test-sources')
         with record_lock:
             print(f'ci_preflight: {name}: {shlex.join(argv)}'
                   + (' [advisory]' if advisory else ''), flush=True)

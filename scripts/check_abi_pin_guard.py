@@ -101,7 +101,7 @@ import re
 import subprocess
 import sys
 
-from check_doc_reverts import MAIN_TIP_NOTICE
+from git_main_base import MAIN_TIP_NOTICE
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = 'include/pineforge/pineforge.h'
