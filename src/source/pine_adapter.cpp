@@ -33141,7 +33141,14 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && position_open_phase_ == NativePathPhase::Close;
             if (!terminal_pooc_open && !flat_dual_stop_member
                 && !prearmed_entry_bar_margin) {
-                if (inside_stop_turn && long_full_margin && nonunit) {
+                // A long stop turn judged on its sending bar's funds walks the
+                // same later path points at any point value: its shortfall is
+                // called on the fill bar (TradingView, measured 2026-12-09).
+                const bool judged_at_order = inside_stop_turn && long_full_margin
+                    && stop_turn_long_judged_at_order(
+                        *placement_snapshot, -event.closed_units, event.definition,
+                        event.cursor, config_, staged_.quantity_grid);
+                if (inside_stop_turn && long_full_margin && (nonunit || judged_at_order)) {
                     // Checked ahead of the priced opening waypoint, which an
                     // unsized stop entry also meets: the later path points of
                     // the fill bar are walked from the first one still ahead
