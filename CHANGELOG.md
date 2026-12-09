@@ -150,6 +150,7 @@ version number follows semantic versioning over the surfaces the
 - Not in this release: three order changes leave merge train 1 as well. They are the open fill-order change (#1287), the same-bar close changes built on it (#1332) and the stop and re-entry cycle change for `calc_on_order_fills` (#1326). None added an entry of its own here or a layout stamp of its own.
 - When a reversal entry and a market close of the held position wait at the same open, TradingView fills the reversal first and closes the held short as one trade; the engine now does the same instead of first taking a one-contract margin call off the short (#1372).
 - With orders processed on the bar's close, a reversal entry placed after a close of the held position keeps its closing part when the account cannot pay for the entry's own quantity: as on TradingView, it now opens the held quantity on the new side instead of being dropped (#1375).
+- Corpus: the regeneration script `scripts/regen_corpus_cpp.sh` walks every case directory, including the one level deeper `special-validation/<category>/<name>/` cases; seven `generated.cpp` files are refreshed for the current transpiler, and the paired codegen pin moves with them (#1388).
 
 ### State hashes
 - Historical execution at each OHLC point includes the Pine declaration,

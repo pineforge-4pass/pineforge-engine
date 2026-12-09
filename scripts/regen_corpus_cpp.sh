@@ -6,7 +6,8 @@
 # toolchain is needed for this step.
 #
 # This closes the reproducibility loop: the shipped corpus/*/*/generated.cpp
-# can be re-derived from corpus/*/*/strategy.pine through the public
+# (and corpus/special-validation/<category>/<name>/generated.cpp) can be
+# re-derived from the strategy.pine next to it through the public
 # pineforge-release image (engine runtime + bundled pineforge-codegen),
 # in transpile-only mode. The image's bundled transpiler is deliberately
 # shadowed by PYTHONPATH=/codegen, whose HEAD is authenticated below.
@@ -35,7 +36,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 IMAGE="${IMAGE:-ghcr.io/pineforge-4pass/pineforge-release@sha256:a69c3700e44868d9657697f43e3f3954a7ed8bde039b55b52ec901538720ac05}"
-CODEGEN_COMMIT="4ee92342120cb4aec956ce1a8f90b7ceb159ed07"
+CODEGEN_COMMIT="546f822b9650aa4d4e90ebbe0533df764687060c"
 CODEGEN_REPO="${CODEGEN_REPO:-https://github.com/pineforge-4pass/pineforge-codegen-oss.git}"
 VERIFY="${VERIFY:-0}"
 
@@ -86,7 +87,8 @@ trap cleanup EXIT
 
 n=0; drifted=(); failed=()
 
-for pine in corpus/*/*/strategy.pine; do
+# special-validation keeps one more level (<category>/<name>/).
+for pine in corpus/*/*/strategy.pine corpus/special-validation/*/*/strategy.pine; do
     [[ -f "$pine" ]] || continue
     strat_dir="$(dirname "$pine")"
     if [[ -n "${ONLY:-}" && "$strat_dir" != *"$ONLY"* ]]; then
