@@ -19532,9 +19532,9 @@ bool declined_stop_from_flat(const PlacementSnapshot& row, double book,
 // open, no trade is written, and a later bar that opens beyond the stop
 // cannot fill it. An order sent again is judged from its own new bar
 // (TradingView, measured 2026-12-09, #1525). Only that setting is judged: a
-// fixed quantity, no process_orders_on_close or calc_on_order_fills, no
-// commission (any commission type at zero, a percent of zero included) or a
-// commission per contract above the floor, and these:
+// fixed quantity, no process_orders_on_close or calc_on_order_fills, a
+// commission per contract above the floor (zero commission is not measured
+// on TradingView), and these:
 constexpr double kStopTurnMeasuredGrid = 1.0;       // whole-unit quantity grid
 constexpr double kStopTurnMeasuredMargin = 100.0;   // margin_long and margin_short
 constexpr double kStopTurnMarginTolerance = 1e-12;  // how near each margin must be
@@ -19550,10 +19550,10 @@ bool stop_turn_long_judged_at_order(const PlacementSnapshot& row, double held_un
                                     const std::optional<double>& quantity_grid) noexcept {
     const bool fixed_units = row.qty_type < 0
         || row.qty_type == static_cast<int>(QtyType::FIXED);
-    // No commission of any type, or a commission per contract.
-    const bool judged_commission = config.commission_value == 0.0
-        || (config.commission_type == static_cast<int>(CommissionType::CASH_PER_CONTRACT)
-            && config.commission_value > kStopTurnCommissionFloor);
+    // A commission per contract only: zero commission is not measured.
+    const bool judged_commission =
+        config.commission_type == static_cast<int>(CommissionType::CASH_PER_CONTRACT)
+        && config.commission_value > kStopTurnCommissionFloor;
     if (row.family != PineOrderFamily::Entry || !row.is_long || !row.terms_priced_reverse
         || !(held_units < 0.0)
         || row.projection_position_side != static_cast<std::int32_t>(PositionSide::SHORT)

@@ -117,14 +117,9 @@ int check_case(const Case& row) {
 
 int main() {
     const Case cases[] = {
-        // Equity 2035 - 10 x 101 x 2 = 15 at the order bar's close and -5 at
-        // the fill: a buy stop turn filled inside the bar with its funds short
-        // at the fill is called on the fill bar at the bar's high, 4 x
-        // trunc(5 / 103) = 0 raised to 1 unit. TradingView, measured
-        // 2026-12-09 (run 78). Known limit: rule R4 measured with a
-        // per-contract commission.
-        {"long stop reversal inside bar", false, 2035.0, 10.0, 101.0, 103.0, true,
-         "owned-script TradingView reading measured on TradingView 2026-12-09"},
+        // Not measured on TradingView: zero commission. The long stop
+        // reversal inside the bar was measured only with a commission per
+        // contract, so this zero-percent book holds no row for it.
         // Owned-script TradingView reading measured on TradingView 2026-12-09.
         {"short stop reversal inside bar", true, 2000.0, 9.0, 99.0, 103.0, true,
          "owned-script TradingView reading measured on TradingView 2026-12-09"},
