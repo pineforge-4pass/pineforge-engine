@@ -489,7 +489,7 @@ migration decision:
    engine.hpp:1380, `current_equity` engine.hpp:1381 and the rest. They are
    reachable from inside your host exactly as they are from inside a generated
    Pine strategy, and `native_open_lots_strategy.cpp` reads every one of them.
-3. **The report, after the run** — `fill_report` engine.hpp:2412 into a
+3. **The report, after the run** — `fill_report` engine.hpp:2418 into a
    `pf_report_t` pineforge.h:439, which is what a C host reads.
 
 One rule governs the whole table, in two scopes. The equity **series** is
@@ -1126,7 +1126,7 @@ closes the stop at `101 - 20 × 0.25 = 96`.
    `fee_value = 0.1`, and a `NativeLossLimit` whose `percent`
    native_run_spec.hpp:263 is set, so `20.0` is twenty percent.
 5. **The equity curve is opt-in; the rest of the report is not.** `trade_count`
-   engine.hpp:2344 and `get_trade` engine.hpp:2345 are always complete, and so
+   engine.hpp:2344 and `get_trade` engine.hpp:2351 are always complete, and so
    are the equity extremes and the position-size peaks, which every report
    policy folds. Only the recorded equity **series**, and the
    `pf_equity_stats_t` figures walked out of it, arrive with
