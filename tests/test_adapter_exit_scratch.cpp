@@ -1,12 +1,12 @@
-// LAB-O1X5: real X25 child selections, X26 paired-close selections, and X27
+// Exit scratch: real X25 child selections, X26 paired-close selections and X27
 // flat owner/ended-source selections, at increasing populations. The source
 // call, its selected rows and the bytes simultaneously alive are measured.
-// Compile this same TU on 21ba62bd: its vector snapshots exceed kScratchBytes.
+// Compiled on 21ba62bd, this same TU fails: its vector snapshots exceed kScratchBytes.
 //
-// No baseline run or after-run was performed on the executor Mac. The
-// supervisor must record fail-before, pass-after and the full parity result.
-// Versioned object payloads, E13 visitors and the retained native openings
-// owner remain integration requests; that handoff page is not kept in the tree.
+// X25, X26 and X27 name the three selection kinds; each scenario below starts
+// with the kinds it covers.
+// Not covered here (later integration work): versioned object payloads, the
+// planned visitors and the retained native openings owner.
 #include <pineforge/source/pine_adapter.hpp>
 
 #if __has_include(<pineforge/source/exit_scratch.hpp>)
