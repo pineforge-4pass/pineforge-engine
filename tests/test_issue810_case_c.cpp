@@ -1,4 +1,4 @@
-// Percentage exits belong to each opening order; closed rows are booked FIFO.
+// Percentage exits on two openings: target fills and report rows against hand-derived values.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -190,15 +190,15 @@ std::string check_targets(const Replay& host, const Expected& want) {
                   << " got bar " << fill.bar << '@' << fill.price << " units "
                   << fill.units << "; expected bar " << target.exit << '@'
                   << target.price << " units " << target.units << '\n';
-        if (!match) return "target fill differs from its opening order";
+        if (!match) return "target fill differs from the hand-derived fill";
     }
     return {};
 }
 
 int failures = 0;
 constexpr const char* count_row = "control.report-count";
-constexpr const char* order_row = "percentage.order-per-opening";
-constexpr const char* fifo_row = "percentage.fifo-bookings";
+constexpr const char* order_row = "percentage.target-fills";
+constexpr const char* fifo_row = "percentage.report-rows";
 constexpr const char* control_row = "control.target-touch";
 
 void verdict(const char* name, const std::string& problem, const char* reason) {
@@ -226,8 +226,8 @@ void compare(const std::vector<Bar>& bars, bool partial) {
     verdict(count_row, host.report_trade_count() == static_cast<int>(want.rows.size())
                 ? "" : "wrong hand-derived report count",
             partial ? "three hand-derived rows" : "two hand-derived rows");
-    verdict(order_row, check_targets(host, want), "one target order per opening");
-    verdict(fifo_row, compare_rows(host, want.rows, bars), "FIFO rows retain target ownership");
+    verdict(order_row, check_targets(host, want), "distinct handles, hand-derived target fills");
+    verdict(fifo_row, compare_rows(host, want.rows, bars), "report rows match the hand-derived rows");
 
     auto changed = bars;
     changed[2].high = bars.at(1).open * 1.01 - 0.01;

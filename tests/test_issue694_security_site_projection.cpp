@@ -595,7 +595,7 @@ int main() {
                                         bars, false, false);
         check_chart("B5.per-site.asking-site-reads-final-hour-close", "red-on-base", got, 0,
                     projected, true);
-        // the other site keeps the same projected reading.
+        // the value R2 gives; measured on TradingView with owned scripts (2026-12-04)
         check_chart("B5.control.per-site.other-site-reads-developing-close", "control", got, 1,
                     projected, false);
     }

@@ -40,11 +40,12 @@ struct ExitRow {
 };
 
 const ExitRow kRows[] = {
-    // The issue's reported TradingView trade list: after a margin call the stop fills the rest
-    // at the gap open.
+    // The issue's reported TradingView trade list (2026-12-08): after a margin call the stop
+    // fills the rest at the gap open. Invented bars; derived from the measured rule; not
+    // measured: the numbers.
     {"margin_call_then_gap", false, 100, true},
-    // The issue's reported TradingView trade list, with the opposite signal it had on the entry
-    // bar.
+    // The issue's reported TradingView trade list (2026-12-08), with the opposite signal it had on
+    // the entry bar. Invented bars; derived from the measured rule; not measured: the numbers.
     {"margin_call_and_refused_turn", true, 100, true},
 };
 

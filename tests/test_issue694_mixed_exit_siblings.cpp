@@ -333,7 +333,6 @@ void check_crossover_exit(const std::vector<Bar>& bars, bool priced_target) {
         std::string error;
         int reports = 0;
         int closed = 0;
-        int passed_stops = 0;
         int witness_count = 0;
         Trade witness{};
     };
@@ -356,11 +355,7 @@ void check_crossover_exit(const std::vector<Bar>& bars, bool priced_target) {
                 || !near(trade.entry_price, input[entry].open)) {
                 continue;
             }
-            const double stop = input[entry - 1].close * 0.99;
-            if (std::any_of(input.begin() + entry, input.begin() + exit,
-                            [stop](const Bar& bar) { return bar.low <= stop; })) {
-                ++result.passed_stops;
-            }
+            // Passed stops are the B1 rows' check: this row's trade opens and exits on bar 22.
             if (entry == 22) {
                 result.witness = trade;
                 ++result.witness_count;
@@ -373,18 +368,18 @@ void check_crossover_exit(const std::vector<Bar>& bars, bool priced_target) {
     const Result baseline = run(bars);
     const double expected_exit = priced_target ? 1113.2 : 1600.0;
     const bool baseline_pass = baseline.error.empty() && baseline.reports == 1
-        && baseline.closed == 1 && baseline.passed_stops == 0
+        && baseline.closed == 1
         && baseline.witness_count == 1 && baseline.witness.entry_bar_index == 22
         && baseline.witness.exit_bar_index == 22
         && near(baseline.witness.entry_price, 1100.0)
         && near(baseline.witness.exit_price, expected_exit);
     std::printf("ROW %s RUN kind=synthetic\n", row);
-    std::printf("ROW %s OBSERVED reports=%d closed=%d passed_stops=%d witness=%d "
+    std::printf("ROW %s OBSERVED reports=%d closed=%d witness=%d "
                 "entry=%.2f exit_bar=%d exit=%.2f error=\"%s\"\n", row, baseline.reports,
-                baseline.closed, baseline.passed_stops, baseline.witness_count,
+                baseline.closed, baseline.witness_count,
                 baseline.witness.entry_price, baseline.witness.exit_bar_index,
                 baseline.witness.exit_price, baseline.error.c_str());
-    std::printf("ROW %s EXPECTED reports=1 closed=1 passed_stops=0 witness=1 "
+    std::printf("ROW %s EXPECTED reports=1 closed=1 witness=1 "
                 "entry=1100.00 exit_bar=22 exit=%.2f\n", row, expected_exit);
     std::printf("ROW %s %s\n", row, baseline_pass ? "PASS" : "FAIL");
     ++rows_run;

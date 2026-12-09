@@ -18,8 +18,9 @@
 // have a range of their own, and its quotient can be x / 0 as well as 0 / 0.
 //
 // TradingView reads x / 0 as an infinity that is also na (recorded on a synthetic script, versions 5
-// and 6 alike). Values pinned here come from that record (synthetic note lines) and from the recorded
-// run of an eight-term script that makes the call (terms note line 13); the bars are invented:
+// and 6 alike; measured on TradingView, 2026-12-09). Values pinned here come from that record
+// (synthetic note lines) and from the recorded run of an eight-term script that makes the call
+// (measured on TradingView, 2026-12-09; terms note line 13); the bars are invented:
 //   * K is x / 0 with a positive numerator on every bar of the flat stretch, not 0 / 0 (lines 10, 11).
 //     It keeps its sign: +infinity for a positive numerator (line 14, 15; the same holds for a
 //     negative one, which only K is checked on here).
