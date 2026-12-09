@@ -190,9 +190,9 @@ int expect_turn_at_stop(const Case& row, int reach_bar) {
     return failures;
 }
 
-// TradingView, measured 2026-12-09: a reached buy stop whose sending bar's
-// equity is below its quantity times the stop price does not execute. No
-// fill, no close of the short, no trade; the short stays open.
+// Guard: main already gives no fill here (2722a946^ pine_adapter.cpp:22374, :22411-22412).
+// TradingView, measured 2026-12-09: a reached buy stop whose sending bar's equity is below
+// its quantity times the stop price does not execute: no fill, no trade, the short open.
 int unfunded_turn_leaves_no_fill() {
     const Case row{"unfunded turn", kUnfundedLong, kStop, kFillBar, kFillBar,
                    kReachOnNextBar, 4};
@@ -207,18 +207,18 @@ int funded_turn_fills_in_full_at_stop() {
     return expect_turn_at_stop(row, kFillBar);
 }
 
-// TradingView, measured 2026-12-09: an order unfunded on its sending bar
-// stays unfilled when its stop is first reached on a later bar; the short
-// stays open.
+// Guard: main already gives no fill here (2722a946^ pine_adapter.cpp:22374, :22411-22412).
+// TradingView, measured 2026-12-09: an order unfunded on its sending bar stays unfilled
+// when its stop is first reached on a later bar; the short stays open.
 int unfunded_turn_first_reached_later() {
     const Case row{"unfunded turn reached later", kUnfundedLong, kStop, kNoCancel, kLaterBar,
                    kReachOnLaterBar, 5};
     return expect_withdrawn(row);
 }
 
-// TradingView, measured 2026-12-09: an order unfunded on its sending bar,
-// reached inside a bar and then met by a later bar that opens beyond the
-// stop, fills on neither; the short stays open.
+// Guard: main already gives no fill here (2722a946^ pine_adapter.cpp:22374, :22411-22412).
+// TradingView, measured 2026-12-09: an order unfunded on its sending bar, reached inside a
+// bar and then met by a later bar that opens beyond the stop, fills on neither; short open.
 int unfunded_turn_reached_then_gapped_open() {
     const Case row{"unfunded turn then gapped open", kUnfundedLong, kStop, kNoCancel,
                    kLaterBar, kReachThenGappedOpen, 5};
