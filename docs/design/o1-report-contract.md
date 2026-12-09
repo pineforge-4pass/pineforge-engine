@@ -600,7 +600,7 @@ The additive `pf_report_cache_stats` query reads command-cache and ledger
 resident bytes and optional-allocation bypasses without changing any envelope
 or existing C struct.
 The separate native-C inventory is now 44 declarations / 44 implementations.
-The envelope changes no existing C struct, README symbol table or legacy
+The envelope changes no existing C struct and no legacy
 ctypes report stride.
 
 If the HPO/transport host requires a runtime C bridge, its implementation

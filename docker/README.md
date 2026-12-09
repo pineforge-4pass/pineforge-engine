@@ -14,11 +14,11 @@ never leaves the container**. A pre-transpiled `strategy.cpp` is still
 accepted for back-compat. JSON report on stdout, build/transpile noise on
 stderr.
 
-This checkout documents the **1.4.0 release (2026-10-08)**, pairing engine
-1.4.0 with codegen 1.4.0. The release adds typed/unresolved provenance
-and coded failures, and the harness uses checked settings when the strategy
-exports that API. Use the same-version engine/codegen pair,
-regenerate the C++ and relink; an older image keeps its own harness behavior.
+This page documents the harness of this source tree (release number in
+`VERSION`). The harness reports typed/unresolved provenance and coded
+failures, and uses checked settings when the strategy exports that API.
+Use the same-version engine/codegen pair, regenerate the C++ and relink;
+an older image keeps its own harness behavior.
 
 ## Pull (prebuilt)
 
@@ -32,7 +32,7 @@ pair; same-version pairing starts at 1.0.0), for Linux `amd64` and `arm64`.
 docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
 # or pin a hub release (its own X.Y.Z) or an engine/codegen pair:
 docker pull ghcr.io/pineforge-4pass/pineforge-release:X.Y.Z
-docker pull ghcr.io/pineforge-4pass/pineforge-release:engine1.0.0-codegen1.0.0
+docker pull ghcr.io/pineforge-4pass/pineforge-release:engineX.Y.Z-codegenX.Y.Z
 ```
 
 A stable release is tagged `X.Y.Z`, `X.Y`, `latest`,
@@ -247,17 +247,14 @@ The launcher observes the engine's own exit status. The engine step returns
 0, 1 or 2, plus death by a signal: 0 means the report was written and the run
 completed; 1 means a failed run, harness fault or report that could not be
 written whole; 2 means argparse refused the command line or explicit request
-validation failed. The module describes failures and incomplete publication
-at `docker/run_json.py:117` and `docker/run_json.py:136`; `main()` describes
-its status contract at `docker/run_json.py:5477` and propagates typed failure
-statuses at `docker/run_json.py:5495` and `docker/run_json.py:5504`.
-The argparse error exits 2 at `docker/run_json.py:4739`; explicit sink-option
-refusals also use 2 at `docker/run_json.py:6218`. The standalone `csv2bin`
-refusal returns 2 at `docker/run_json.py:5463`, but the entrypoint never
-selects that subcommand. `_host_main()` returns 1 on report-channel setup
-failure at `docker/run_json.py:8896`, propagates the run status at
-`docker/run_json.py:8929`, and the process exits through
-`sys.exit(_host_main())` at `docker/run_json.py:9889`.
+validation failed. The module docstring of `docker/run_json.py` describes
+failures and incomplete publication; the `main()` docstring states its status
+contract, and `main()` returns a typed failure's own `exit_status`.
+An argparse usage error exits 2 (`_ArgumentParser.error`); explicit sink-option
+refusals also use 2. The standalone `csv2bin` refusal (`_csv2bin_main`)
+returns 2, but the entrypoint never selects that subcommand. `_host_main()`
+returns 1 on report-channel setup failure, otherwise returns the run status,
+and the process exits through `sys.exit(_host_main())`.
 
 Statuses 3 (compile or bind failure) and 5 (transpile failure) are
 build-phase-only; the engine step never returns them. Status 4 is only the
