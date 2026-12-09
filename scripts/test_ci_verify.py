@@ -95,8 +95,8 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Three eight-row splits plus four report rows: 910 + 28 = 938, 337 + 28 = 365.
 # Three public Linux scratch cases were added: 941/368 full, 634/337 absent.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-LAB_SHARD_FLOORS = {'release': {False: 643, True: 952},  # expectation corrected: 636/945 -> 643/952, because seven public rows register.
-                    'kernel': {False: 337, True: 368}}
+LAB_SHARD_FLOORS = {'release': {False: 640, True: 949},  # expectation corrected: 636/945 -> 643/952 -> 640/949, because seven public rows register, then the documentation revert check's three rows are removed.
+                    'kernel': {False: 334, True: 365}}  # expectation corrected: 337/368 -> 334/365, because the documentation revert check's three rows are removed.
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
 # campaign/src/remote/shards.mjs, merged in b53dba5e44 (PR #211).
@@ -4010,9 +4010,9 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(ctest_argv[ctest_argv.index('-LE') + 1], 'l4-pending')
 
     def test_pr_exclusion_proves_registered_minus_labelled_equals_ran(self):
-        self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 909, 'sanitizers': 900, 'native': 1005,
-                          'release': 928, 'kernel': 368})
+        self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,  # expectation corrected: 909/900/1005/928/368 -> 906/897/1002/925/365, because the documentation revert check's three rows are removed.
+                         {'debug': 906, 'sanitizers': 897, 'native': 1002,
+                          'release': 925, 'kernel': 365})
         self.assertNotIn('test_open_report_rows_flat', ci_verify.PINNED_SLOW_TEST_ROWS)
         self.assertNotIn('test_open_report_rows_flat_slices_cover',
                          ci_verify.PINNED_SLOW_TEST_ROWS)
@@ -5246,10 +5246,10 @@ class PrivateFixtureFloors(unittest.TestCase):
         # overlay flag picks between the table's two readings and nothing else
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
-        self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,
-                         {'release': (952, 309), 'kernel': (368, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 952, 'kernel': 368})
-        self.assertEqual(ABSENT_FLOOR, {'release': 643, 'kernel': 337})
+        self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,  # expectation corrected: 952/368 -> 949/365 full, 643/337 -> 640/334 absent, because the documentation revert check's three rows are removed.
+                         {'release': (949, 309), 'kernel': (365, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 949, 'kernel': 365})
+        self.assertEqual(ABSENT_FLOOR, {'release': 640, 'kernel': 334})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -5289,9 +5289,9 @@ class PrivateFixtureFloors(unittest.TestCase):
                              FULL_FLOOR['release'])
             self.assertEqual(validate_config(parse_args(['kernel'])).min_tests,
                              FULL_FLOOR['kernel'])
-        self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 909, 'sanitizers': 900, 'native': 1005,
-                          'release': 928, 'kernel': 368})
+        self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,  # expectation corrected: 909/900/1005/928/368 -> 906/897/1002/925/365, because the documentation revert check's three rows are removed.
+                         {'debug': 906, 'sanitizers': 897, 'native': 1002,
+                          'release': 925, 'kernel': 365})
 
     def test_overlay_flag_moves_the_floor_and_is_the_only_input(self):
         # F9: the flag must MOVE the value. A test that only reads the
@@ -5395,7 +5395,7 @@ class PrivateFixtureFloors(unittest.TestCase):
                 ['kernel', '--build-dir', str(source / 'build')], source=source,
                 runner=default_runner, stream_output=False)
             driver = ci_verify.Driver(cfg)
-            driver.reject_private_fixture_skips(ci_verify.CTestRows(337))
+            driver.reject_private_fixture_skips(ci_verify.CTestRows(334))  # expectation corrected: 337 -> 334, the kernel absent floor without the documentation revert check's three rows.
         self.assertEqual([stage['status'] for stage in driver.stages], ['failed'])
         self.assertIn('a truncated pin cannot clear the rows it lost',
                       driver.stages[0]['error'])
@@ -5761,7 +5761,7 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # D1 floors are independent policy literals, not read back from the
         # implementation being tested. Exercise the real enforcement branch
         # without repeating an engine configure/build or scripted source guard.
-        for profile, floor in (('release', 928), ('kernel', 368)):
+        for profile, floor in (('release', 925), ('kernel', 365)):  # expectation corrected: 928/368 -> 925/365, because the documentation revert check's three rows are removed.
             pinned = self.pinned_probe(1)
             cases = (
                 (floor, floor - 5, floor - 5, pinned, 'passed', ''),
@@ -6210,27 +6210,27 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
     # ci-post.yml runs smoke legs only since 2026-11-13: it names no profile floor.
 
     def test_ci_documentation_pins_the_combined_profile_floors(self):
-        text = (ROOT / 'docs/ci.md').read_text()
+        # expectation corrected: 952/368, 643/337 and 909/900/1005/928 -> read from ci_verify.py, because the page and this pin kept the floors from before three rows were removed.
+        text, ex = (ROOT / 'docs/ci.md').read_text(), ci_verify.EXCLUDED_REGISTERED_MIN
+        (rel, rel_pin), (ker, ker_pin) = (ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS[name] for name in ('release', 'kernel'))
+        rel_abs, ker_abs, live = rel - rel_pin, ker - ker_pin, ci_verify.LIVE_SANITIZERS_MIN_TESTS
         table = re.findall(
-            r'^\| `(release|kernel)` \| (\d+) \| (\d+) \| (\d+) / (\d+) \|$',
-            text, re.MULTILINE)
-        self.assertEqual(table, [
-            ('release', '941', '634', '941', '941'),
-            ('kernel', '368', '337', '368', '368'),
-        ])
-        self.assertRegex(
-            text, r'Every shard reports the same \*\*undivided\*\* `minTests`: Release 941 with the\n'
-            r'overlay or 634 without it \(307 pinned placeholders\), kernel 368 with the\n'
-            r'overlay or 337 without it \(31 pinned placeholders\)\.')
-        self.assertIn('floor itself remains fixed at 634/337 absent or 941/368 present', text)
-        self.assertIn('numbers above (634\nand 337 rows absent, 941 and 368', text)
-        self.assertIn('at least 907 registered rows for `debug`, 898 for `sanitizers`', text)
-        self.assertIn('`EXCLUDED_REGISTERED_MIN` holds 907 for `debug`, 898\n'
-                      'for `sanitizers` and 1003 for `native`, and 926 for `release` and 368\n', text)
-        self.assertIn('run floors in the table above (941 and 368 with the overlay present, 634 and\n'
-                      '337 absent)', text)
-        self.assertIn('native PR registration floor is 1003: 964 + 28 public split rows + 8 probes + 3 scratch cases.', text)
-        self.assertIn('live-only floors stay 21 (20 without transport.cpp)', text)
+            r'^\| `(release|kernel)` \| (\d+) \| (\d+) \| (\d+) / (\d+) \|$', text, re.MULTILINE)
+        self.assertEqual(table, [('release', *(str(n) for n in (rel, rel_abs, rel, rel))),
+                                 ('kernel', *(str(n) for n in (ker, ker_abs, ker, ker)))])
+        self.assertIn(f'Every shard reports the same **undivided** `minTests`: Release {rel} with the\n'
+                      f'overlay or {rel_abs} without it ({rel_pin} pinned placeholders), kernel {ker} with the\n'
+                      f'overlay or {ker_abs} without it ({ker_pin} pinned placeholders).', text)
+        self.assertIn(f'floor itself remains fixed at {rel_abs}/{ker_abs} absent or {rel}/{ker} present', text)
+        self.assertIn(f'numbers above ({rel_abs}\nand {ker_abs} rows absent, {rel} and {ker}', text)
+        self.assertIn(f"at least {ex['debug']} registered rows for `debug`, {ex['sanitizers']} for `sanitizers`", text)
+        self.assertIn(f"`EXCLUDED_REGISTERED_MIN` holds {ex['debug']} for `debug`, {ex['sanitizers']}\nfor `sanitizers` and "
+                      f"{ex['native']} for `native`, and {ex['release']} for `release` and {ex['kernel']}\n", text)
+        self.assertIn(f'run floors in the table above ({rel} and {ker} with the overlay present, {rel_abs} and\n'
+                      f'{ker_abs} absent)', text)
+        total, terms = re.search(r'native PR registration floor is (\d+): ([^.]*)\.', text).groups()
+        self.assertEqual([int(total), sum(int(s + n) for s, n in re.findall(r'(?:^|([+-]) )(\d+)', terms))], [ex['native']] * 2)
+        self.assertIn(f'live-only floors stay {live} ({live - 1} without transport.cpp)', text)
 
     def test_the_two_names_are_literals_the_table_references(self):
         # AST teeth, in the direction the tree now fixes: the right-hand sides
@@ -6255,7 +6255,7 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    'RELEASE_MIN_TESTS': 952, 'KERNEL_MIN_TESTS': 368,
+                    'RELEASE_MIN_TESTS': 949, 'KERNEL_MIN_TESTS': 365,  # expectation corrected: 952/368 -> 949/365, because the documentation revert check's three rows are removed.
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}

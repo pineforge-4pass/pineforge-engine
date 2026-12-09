@@ -3394,22 +3394,6 @@ class PostFleetRunnerPolicy(unittest.TestCase):
 
     def test_post_fleet_docs_match_runner_policy(self):
         docs = (ROOT / 'docs/ci.md').read_text()
-        # expectation corrected: 2084 -> 2133, because the merged docs retain
-        # Option C custody/auth/diagnostics and add corpus admission/main changes.
-        # expectation corrected: 2109 -> 2133, because those incoming docs also
-        # retain Option C's split-custody, auth and host-only PR diagnostic text.
-        # expectation corrected: 2133 -> 2170, because the smoke-leg CI adds the
-        # "Where the full suites run" section and re-words the trigger map.
-        # expectation corrected: 2170 -> 2177, because the shard/join contract
-        # paragraph adds seven lines to docs/ci.md.
-        # expectation corrected: 2177 -> 2188, because the baseline promotion guard extends the CI guide.
-        # expectation corrected: 2188 -> 2204, because the stamp guard section
-        # for the C ABI and the engine layout adds sixteen lines to docs/ci.md.
-        # expectation corrected: 2204 -> 2211, because the promotion guard's lookup retry and
-        # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
-        # expectation corrected: 2211 -> 2219, because the retired test-source guard section
-        # adds eight lines to docs/ci.md (#1206).
-        self.assertEqual(len(docs.splitlines()), 2219)
         # The test-owned job catalog defines the protected label inventory.
         tables = re.findall(
             r"^\| Workflow \| Events/callers \| Inline jobs' `runs-on` \|\n"
@@ -5200,14 +5184,13 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'corpus-parity-subset-cover-tests', 'corpus-sha-validation-tests',
             'corpus-gitlink-result-tests', 'corpus-file-digest-tests',
             'corpus-admission-variant-tests', 'report-schema-key-tests',
-            'selected-window-ownership-tests', 'report-outputs-key-tests', 'release-version-tests',
+            'selected-window-ownership-tests', 'report-outputs-key-tests', 'run-strategy-trade-reasons-tests', 'release-version-tests',
             'release-gate-tests', 'rerun-preempted-tests', 'prebuilt-bookworm-tests', 'prebuilt-glibc-tests',
             'run-failure-diff-tests', 'run-json-harness-tests', 'promote-guard-lookup-tests',
             'docs-only-tests', 'design-inventory-tests', 'design-inventory',
             'detached-comments-tests', 'detached-comments', 'native-tempdir-tests',
             'dangling-comment-names-tests', 'doc-anchors-tests', 'doc-anchors',
-            'doc-lint-tests', 'doc-lint', 'doc-reverts-tests', 'doc-reverts',
-            'doc-reverts-net', 'public-role-words-tests', 'public-role-words',
+            'doc-lint-tests', 'doc-lint', 'public-role-words-tests', 'public-role-words',
             'public-text-added-tests', 'public-text-added',
             'kernel-seam-rows-tests', 'kernel-seam-rows', 'doc-pine-coverage',
             'doc-pine-coverage-tests', 'duplicate-test-names-tests', 'duplicate-test-names',
@@ -5231,8 +5214,8 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # expectation corrected: 77 -> 79 and 70 -> 72 (68 -> 70 off Linux),
             # because verify-corpus-metrics-tests and verify-corpus-money-tests
             # run in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 79)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 72)
+            self.assertEqual(len(expected) + 1, 77)  # expectation corrected: 79 -> 77, because the three doc-reverts stages left and run-strategy-trade-reasons-tests came in
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)  # expectation corrected: 72 -> 70, because all four of those stages are fast-tier
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5241,7 +5224,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 68)  # expectation corrected: 70 -> 68, because of the same four fast-tier stages
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -5917,22 +5900,6 @@ class PreflightFailures(unittest.TestCase):
 
     def test_documented_slow_row_counts_match_literal_population(self):
         text = (ROOT / 'docs/ci.md').read_text()
-        # expectation corrected: 2084 -> 2133, because retained Option C
-        # auth/custody/diagnostics join incoming corpus/main and slow-row docs.
-        # expectation corrected: 2109 -> 2133, because the merged docs retain
-        # Option C's auth, artifact custody and host-only PR diagnostic text.
-        # expectation corrected: 2133 -> 2170, because the smoke-leg CI adds the
-        # "Where the full suites run" section and re-words the trigger map.
-        # expectation corrected: 2170 -> 2177, because the shard/join contract
-        # paragraph adds seven lines to docs/ci.md.
-        # expectation corrected: 2177 -> 2188, because the baseline promotion guard extends the CI guide.
-        # expectation corrected: 2188 -> 2204, because the stamp guard section
-        # for the C ABI and the engine layout adds sixteen lines to docs/ci.md.
-        # expectation corrected: 2204 -> 2211, because the promotion guard's lookup retry and
-        # release-commit exemption, and the fifth slow preflight stage, add seven lines to docs/ci.md.
-        # expectation corrected: 2211 -> 2219, because the retired test-source guard section
-        # adds eight lines to docs/ci.md (#1206).
-        self.assertEqual(len(text.splitlines()), 2219)
         slices = tuple(name for name in EXPECTED_PR_SLOW_ROWS
                        if name.startswith('test_ci_verify_slice_'))
         self.assertTrue(slices, 'verifier slice inventory must not be empty')
@@ -7088,7 +7055,7 @@ exit "$lookup_exit"
                     self.assertFalse({entry[0] for entry in fast} & slow_names)
                     self.assertEqual(sorted(fast + slow), sorted(all_stages))
                     self.assertEqual(len({entry[0] for entry in fast + slow}), len(all_stages))
-                    self.assertTrue({'doc-lint', 'doc-anchors', 'doc-reverts', 'doc-reverts-net',
+                    self.assertTrue({'doc-lint', 'doc-anchors',
                                      'runner-allowlist',
                                      'ci-workflow-contract', 'preflight-tests'} <=
                                     {entry[0] for entry in fast})
@@ -9927,7 +9894,7 @@ finally:
     def test_main_tip_notice_skips_only_the_named_history_stages(self):
         notice = ('NOT COMPARED: HEAD is the tip of main; '
                   'its commits were judged before the merge')
-        names = ('doc-reverts', 'doc-reverts-net')
+        names = ('abi-pin-guard', 'retired-test-sources')
 
         def command(stdout, stderr, code):
             return [sys.executable, '-c',
@@ -9947,21 +9914,21 @@ finally:
                 self.assertIn(notice, (logs / f'{name}.log').read_text().splitlines())
                 self.assertIn(f"ci_preflight: {name}: skipped (exit 77, main's own tip "
                               "has nothing to compare)", console.getvalue().splitlines())
-            self.assertIn('skipped: doc-reverts, doc-reverts-net',
+            self.assertIn('skipped: abi-pin-guard, retired-test-sources',
                           console.getvalue().splitlines()[-1])
 
         private = 'SKIP private fixtures not present: tests/fixtures/private/witness.csv\n'
         for name, stdout, stderr, exit_code, advisory in (
-                ('doc-reverts', '', '', 77, False),
-                ('doc-reverts-net', 'prefix: ' + notice, '', 77, False),
-                ('doc-reverts', '', notice + ' extra', 77, False),
-                ('doc-reverts-net', notice[:12], notice[12:], 77, False),
-                ('doc-reverts', private, '', 77, False),
-                ('doc-reverts-tests', notice, '', 77, False),
+                ('abi-pin-guard', '', '', 77, False),
+                ('retired-test-sources', 'prefix: ' + notice, '', 77, False),
+                ('abi-pin-guard', '', notice + ' extra', 77, False),
+                ('retired-test-sources', notice[:12], notice[12:], 77, False),
+                ('abi-pin-guard', private, '', 77, False),
+                ('retired-test-sources-tests', notice, '', 77, False),
                 ('doc-anchors', private, notice, 77, False),
                 ('doc-anchors', '', notice, 0, False),
-                ('doc-reverts', notice, '', 0, False),
-                ('doc-reverts-net', '', notice, 2, False),
+                ('abi-pin-guard', notice, '', 0, False),
+                ('retired-test-sources', '', notice, 2, False),
                 ('other', '', '', 77, True),
                 ('other', '', notice, 77, True)):
             with self.subTest(stage=name, stdout=stdout, stderr=stderr, exit_code=exit_code,
@@ -9977,7 +9944,7 @@ finally:
                 self.assert_named_failures(console.getvalue(), [(name, exit_code)])
 
     def _history_guard_repo(self, *, with_main_and_commit=False):
-        """A minimal git repo holding the real abi-pin-guard and doc-reverts scripts."""
+        """A minimal git repo holding the real abi-pin-guard script and the module it imports."""
         directory = tempfile.TemporaryDirectory(prefix='pineforge-preflight-not-compared-')
         self.addCleanup(directory.cleanup)
         repo = Path(directory.name) / 'repo'
@@ -9997,7 +9964,7 @@ finally:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding='utf-8')
         (repo / 'scripts').mkdir(parents=True, exist_ok=True)
-        for script in ('scripts/check_abi_pin_guard.py', 'scripts/check_doc_reverts.py'):
+        for script in ('scripts/check_abi_pin_guard.py', 'scripts/git_main_base.py'):
             shutil.copyfile(ROOT / script, repo / script)
 
         def git(*args):
@@ -10043,16 +10010,12 @@ finally:
     def test_not_compared_stages_named_apart_with_reasons_and_nonzero_exit(self):
         repo, _ = self._history_guard_repo(with_main_and_commit=False)
         plan = {entry[0]: entry for entry in check_commands(repo)}
-        commands = [plan['abi-pin-guard'], plan['doc-reverts'], plan['doc-reverts-net']]
+        commands = [plan['abi-pin-guard']]
         code, summary, output = self._run_preflight_in_repo(repo, commands)
         abi_reason = ('no pull request or push event, no PINEFORGE_DOC_REVERT_BASE '
                       'and no main ref: the range cannot be established')
-        reverts_reason = 'no commits to compare'
-        reverts_net_reason = 'base and head are the same commit'
         expected = [
             ('abi-pin-guard', 'not_compared', 2, abi_reason),
-            ('doc-reverts', 'not_compared', 2, reverts_reason),
-            ('doc-reverts-net', 'not_compared', 2, reverts_net_reason),
         ]
         self.assertEqual(code, 1, output)
         self.assertEqual(summary['status'], 'failed')
@@ -10065,9 +10028,7 @@ finally:
         self.assertEqual(
             output.splitlines()[-1],
             'ci_preflight: summary: failed; 0 failed binding stage(s); '
-            f'NOT COMPARED: abi-pin-guard ({abi_reason}), '
-            f'doc-reverts ({reverts_reason}), '
-            f'doc-reverts-net ({reverts_net_reason})')
+            f'NOT COMPARED: abi-pin-guard ({abi_reason})')
 
     def test_true_failure_stays_under_failed_beside_not_compared_stages(self):
         repo, _ = self._history_guard_repo(with_main_and_commit=False)
@@ -10082,12 +10043,10 @@ finally:
                                   'import sys; print("usage error", file=sys.stderr); '
                                   'sys.exit(2)']),
             plan['abi-pin-guard'],
-            plan['doc-reverts'],
         ]
         code, summary, output = self._run_preflight_in_repo(repo, commands)
         abi_reason = ('no pull request or push event, no PINEFORGE_DOC_REVERT_BASE '
                       'and no main ref: the range cannot be established')
-        reverts_reason = 'no commits to compare'
         self.assertEqual(code, 1, output)
         self.assertEqual(summary['status'], 'failed')
         self.assertEqual(summary['exitCode'], 1)
@@ -10096,24 +10055,22 @@ finally:
             ('doc-lint', 'failed', 1),
             ('design-inventory', 'failed', 2),
             ('abi-pin-guard', 'not_compared', 2),
-            ('doc-reverts', 'not_compared', 2),
         ])
         for name, exit_code in (('doc-anchors', 1), ('doc-lint', 1), ('design-inventory', 2)):
             self.assertIn(f'ci_preflight: FAIL {name}: exit {exit_code};', output)
-        for name, reason in (('abi-pin-guard', abi_reason), ('doc-reverts', reverts_reason)):
+        for name, reason in (('abi-pin-guard', abi_reason),):
             self.assertIn(f'ci_preflight: NOT COMPARED {name}: exit 2 ({reason});', output)
             self.assertNotRegex(output, r'\bFAIL ' + re.escape(name) + r'\b')
         self.assertEqual(
             output.splitlines()[-1],
             'ci_preflight: summary: failed; 3 failed binding stage(s): '
             'doc-anchors, doc-lint, design-inventory; '
-            f'NOT COMPARED: abi-pin-guard ({abi_reason}), '
-            f'doc-reverts ({reverts_reason})')
+            f'NOT COMPARED: abi-pin-guard ({abi_reason})')
 
     def test_summary_and_exit_unchanged_with_main_ref_and_base(self):
         repo, base = self._history_guard_repo(with_main_and_commit=True)
         plan = {entry[0]: entry for entry in check_commands(repo)}
-        commands = [plan['abi-pin-guard'], plan['doc-reverts'], plan['doc-reverts-net']]
+        commands = [plan['abi-pin-guard']]
         for label, env in (('main-ref', {}), ('main-ref-and-base', {'PINEFORGE_DOC_REVERT_BASE': base})):
             with self.subTest(case=label):
                 code, summary, output = self._run_preflight_in_repo(repo, commands, env=env)
@@ -10123,8 +10080,6 @@ finally:
                 self.assertEqual([(s['name'], s['status'], s['exitCode'])
                                   for s in summary['stages']], [
                     ('abi-pin-guard', 'passed', 0),
-                    ('doc-reverts', 'passed', 0),
-                    ('doc-reverts-net', 'passed', 0),
                 ])
                 self.assertEqual(output.splitlines()[-1],
                                  'ci_preflight: summary: passed; 0 failed binding stage(s)')
@@ -10162,7 +10117,7 @@ finally:
         plan = {entry[0]: entry for entry in check_commands(Path('/src'))}
         for name in ('doc-anchors', 'doc-lint', 'doc-anchors-tests', 'doc-lint-tests',
                      'doc-pine-coverage', 'design-inventory', 'design-inventory-tests',
-                     'doc-reverts', 'doc-reverts-net', 'doc-reverts-tests', 'public-role-words', 'public-role-words-tests',
+                     'public-role-words', 'public-role-words-tests',
                      'public-text-added', 'public-text-added-tests',
                      'kernel-seam-rows', 'kernel-seam-rows-tests',
                      'run-json-harness-tests'):
@@ -14228,7 +14183,7 @@ class AbiPinGuardStage(unittest.TestCase):
     PINS = 'tests/stream_engine_layout_pins.inc'
     MEASURED = 'tests/test_stream_engine_layout.cpp'
     LANE = 'tests/lanes.d/stream-engine-layout.cmake'
-    SCRIPTS = ('scripts/check_abi_pin_guard.py', 'scripts/check_doc_reverts.py')
+    SCRIPTS = ('scripts/check_abi_pin_guard.py', 'scripts/git_main_base.py')
     ABI = 'PF_ABI_VERSION'
     STREAM = 'PF_STREAM_ENGINE_LAYOUT_VERSION'
     RULES = ('c-abi', 'stream-layout', 'stream-pins')

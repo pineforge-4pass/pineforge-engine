@@ -54008,6 +54008,18 @@
    "cls": "decl",
    "spelling": "std :: string",
    "ordinal": 1
+  },
+  {
+   "file": "src/runtime_ambient.hpp",
+   "symbol": "key",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #1",
+    "inline const std :: string & day_roll_key ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
   }
  ]
 }

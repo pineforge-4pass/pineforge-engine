@@ -4301,6 +4301,32 @@ _ENGINE_TRADES_HEADER = [
     "Cumulative PnL", "Engine entry incarnation",
     ENGINE_RANGE_END_COLUMN,
 ]
+_TRADE_REASONS_HEADER = [
+    "Trade #", "entry_id", "exit_id", "exit_comment", "close_cause",
+]
+_TRADE_REASON_FIELDS = ("entry_id", "exit_id", "exit_comment", "close_cause")
+
+
+def _missing_trade_reason_fields(trades) -> list[str]:
+    for trade in trades:
+        missing = [field for field in _TRADE_REASON_FIELDS if field not in trade]
+        if missing:
+            return missing
+    return []
+
+
+def write_trade_reasons_csv(trades, path: Path) -> None:
+    """Write one reason row for each trade in the engine CSV input order."""
+    missing = _missing_trade_reason_fields(trades)
+    if missing:
+        raise RuntimeError(
+            "error: --trade-reasons-csv requires report fields: "
+            + ", ".join(missing))
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(_TRADE_REASONS_HEADER)
+        for n, trade in enumerate(trades, 1):
+            w.writerow([n] + [trade[field] for field in _TRADE_REASON_FIELDS])
 
 
 def _engine_trade_csv_rows(n, trade, cumulative):
@@ -5353,6 +5379,9 @@ def main() -> int:
                     help="Skip if the destination CSV already exists.")
     ap.add_argument("--trace-json", type=Path, default=None,
                     help="Enable @pf-trace capture and write per-bar trace records to JSON.")
+    ap.add_argument("--trade-reasons-csv", type=Path, default=None,
+                    metavar="PATH",
+                    help="Write per-trade ids, exit comments, and close causes to PATH.")
     ap.add_argument("--emit-window-ohlcv", type=Path, default=None,
                     help="Trim emitted trades/traces to entries inside this OHLCV window. "
                          "Defaults to the strategy TV trade window when available, else the reference OHLCV window.")
@@ -5498,6 +5527,20 @@ def _corpus_parity_magnifier_feed(chart_ohlcv: Path, overrides, env) -> str:
 
 
 def _main_run(args, resources) -> int:
+    if args.trade_reasons_csv is not None:
+        if args.runner == "docker":
+            sys.exit(
+                "error: --trade-reasons-csv is not supported with --runner docker.")
+        if os.environ.get(REPORT_SINK_ENV) == "1":
+            sys.exit(
+                "error: --trade-reasons-csv is not supported with report sink.")
+        # The reasons file must not overwrite the engine CSV or the bars it reads.
+        engine_csv = (args.output.resolve() if args.output
+                      else args.strategy_dir.resolve() / "engine_trades.csv")
+        bars = args.ohlcv.resolve() if args.ohlcv is not None else None
+        if args.trade_reasons_csv.resolve() in (engine_csv, bars):
+            sys.exit("error: --trade-reasons-csv must not name the -o output "
+                     "or the --ohlcv input.")
     strategy_dir = args.strategy_dir.resolve()
     out_path = (args.output.resolve() if args.output
                 else strategy_dir / "engine_trades.csv")
@@ -5855,6 +5898,9 @@ def _main_run(args, resources) -> int:
             trade_start_ms = signal_start_ms
             emit_window = (signal_start_ms, emit_window[1])
             report = run_with_coverage(trade_start_ms)
+    if isinstance(report, _SinkReport) and args.trade_reasons_csv is not None:
+        sys.exit(
+            "error: --trade-reasons-csv is not supported with report sink.")
     if isinstance(report, _SinkReport):
         # The final report only: a discarded rerun's sink is always unlinked.
         # Set before the outputs, so a probe that fails after this point still
@@ -5886,7 +5932,16 @@ def _main_run(args, resources) -> int:
     # no report JSON — and the summary line below counts what was written,
     # the range-end close rows among them.
     range_end_rows = sum(1 for t in trades_to_write if t.get("open_at_end"))
+    if args.trade_reasons_csv is not None:
+        missing = _missing_trade_reason_fields(trades_to_write)
+        if missing:
+            sys.exit(
+                "error: --trade-reasons-csv requires report fields: "
+                + ", ".join(missing))
     write_engine_trades_csv(trades_to_write, out_path)
+    if args.trade_reasons_csv is not None:
+        args.trade_reasons_csv.parent.mkdir(parents=True, exist_ok=True)
+        write_trade_reasons_csv(trades_to_write, args.trade_reasons_csv)
     diagnostics = report.get("diagnostics", {})
     if "history_tick_coverage" in diagnostics or expects_coverage or coverage_path.exists():
         write_coverage(diagnostics.get("history_tick_coverage"))

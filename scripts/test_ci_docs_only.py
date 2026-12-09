@@ -89,7 +89,7 @@ BASE_FILES = {'README.md': 'readme\n', 'docs/ci.md': 'ci\n', 'docs/build.sh': 'e
 
 class RuleTests(unittest.TestCase):
     def test_markdown_and_the_docs_tree_are_documentation(self) -> None:
-        for path in ('README.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'docs/ci.md',
+        for path in ('README.md', 'CONTRIBUTING.md', 'docs/ci.md',
                      'docs/pages/getting-started.md', 'docs/adr/0002-next-ruling.md',
                      'docs/design/native-feature-parity.md', 'docs/Doxyfile', 'docs/groups.dox',
                      'docs/_theme/custom.css', 'runner/README.md', 'tutorial/README.md',
@@ -112,7 +112,7 @@ class RuleTests(unittest.TestCase):
 
     def test_what_a_proof_job_reads_is_not_documentation(self) -> None:
         self.assertEqual(sorted(PROOF_READS), [
-            'docs/adr/0001-kernel-adapter-boundary.md', 'docs/build.sh',
+            'CHANGELOG.md', 'docs/adr/0001-kernel-adapter-boundary.md', 'docs/build.sh',
             'docs/pages/native-engine.md', 'docs/pages/pine-to-native.md',
             'docs/seo_postprocess.py', 'tools/selected_admit/DESCRIPTOR-V1.md'])
         for path in PROOF_READS:
@@ -120,6 +120,17 @@ class RuleTests(unittest.TestCase):
                 self.assertFalse(is_documentation(path))
                 # A rename would leave the new path documentation.
                 self.assertTrue((ROOT / path).is_file(), f'{path} is gone; update PROOF_READS')
+
+    def test_the_changelog_is_read_by_a_ctest_row(self) -> None:
+        """test_changelog_release_sections reads CHANGELOG.md through a quoted
+        compile definition, which the CMake scan below does not parse: a change
+        to it alone must run the proof jobs."""
+        self.assertIn('"PINEFORGE_CHANGELOG_PATH=\\"${PROJECT_SOURCE_DIR}/CHANGELOG.md\\""',
+                      (ROOT / 'tests' / 'CMakeLists.txt').read_text(encoding='utf-8'))
+        self.assertFalse(is_documentation('CHANGELOG.md'))
+        self.assertEqual(classify_paths(['CHANGELOG.md'])[0], False)
+        self.assertEqual(classify_paths(['CHANGELOG.md', 'docs/ci.md'])[0], False)
+        self.assertTrue(is_documentation('docs/CHANGELOG.md'))
 
     def test_no_cmake_file_reads_documentation(self) -> None:
         """A CTest row that reads a page (the worked-example rows do) is a proof

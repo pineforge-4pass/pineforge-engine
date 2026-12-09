@@ -19481,6 +19481,68 @@ bool declined_stop_from_flat(const PlacementSnapshot& row, double book,
     return book == 0.0 && finite_positive(row.frozen_reversal_transaction)
         && declined_default_stop_reversal(row, trigger);
 }
+
+// A buy stop entry that turns a short into a long is judged once, from the
+// bar it was sent from: strategy.equity at that bar's close (the open
+// short's entry fee charged, its open profit marked at the close) must cover
+// the long's quantity at the stop price times the margin. No commission
+// enters the check, and the funds at a later close do not change it. A
+// funded order fills on whichever bar reaches its stop. An unfunded one is
+// withdrawn at its first reach inside a bar: nothing fills, the short stays
+// open, no trade is written, and a later bar that opens beyond the stop
+// cannot fill it. An order sent again is judged from its own new bar
+// (TradingView, measured 2026-12-09, #1525). Only that setting is judged: a
+// fixed quantity, no process_orders_on_close or calc_on_order_fills, these:
+constexpr double kStopTurnMeasuredGrid = 1.0;       // whole-unit quantity grid
+constexpr double kStopTurnMeasuredMargin = 100.0;   // margin_long and margin_short
+constexpr double kStopTurnMarginTolerance = 1e-12;  // how near each margin must be
+constexpr double kStopTurnCommissionFloor = 0.0;    // per-contract commission above it
+// This predicate names that setting. The withdraw when the order is reached
+// and the verdict at its fill both read it, so the two halves judge the same
+// orders: a held short, a long entry priced as a reversal, a stop trigger
+// reached inside the bar, and the quantity, grid, margin and commission above.
+bool stop_turn_long_judged_at_order(const PlacementSnapshot& row, double held_units,
+                                    const native_order::DefinitionRef& definition,
+                                    const native_order::MatchCursor& cursor,
+                                    const PineStrategyConfig& config,
+                                    const std::optional<double>& quantity_grid) noexcept {
+    const bool fixed_units = row.qty_type < 0
+        || row.qty_type == static_cast<int>(QtyType::FIXED);
+    if (row.family != PineOrderFamily::Entry || !row.is_long || !row.terms_priced_reverse
+        || !(held_units < 0.0)
+        || row.projection_position_side != static_cast<std::int32_t>(PositionSide::SHORT)
+        || !std::isnan(row.exit_levels.limit) || !finite_positive(row.exit_levels.stop)
+        || !definition
+        || !std::holds_alternative<native_order::Stop>(definition->request.trigger)
+        || cursor.point.path_phase == NativePathPhase::Open
+        || !fixed_units || !finite_positive(row.requested_qty)
+        || !quantity_grid || *quantity_grid != kStopTurnMeasuredGrid
+        || config.process_orders_on_close || config.calc_on_order_fills
+        || config.commission_type != static_cast<int>(CommissionType::CASH_PER_CONTRACT)
+        || !(config.commission_value > kStopTurnCommissionFloor)
+        || std::abs(config.margin_long - kStopTurnMeasuredMargin) > kStopTurnMarginTolerance
+        || std::abs(config.margin_short - kStopTurnMeasuredMargin) > kStopTurnMarginTolerance) {
+        return false;
+    }
+    return true;
+}
+
+// The order-time half: inside that setting, an order its sending bar cannot
+// fund is withdrawn.
+bool stop_turn_long_unfunded_at_order(const PlacementSnapshot& row,
+                                      const NativeExecutionTermsFacts& facts,
+                                      const PineStrategyConfig& config, double pointvalue,
+                                      const std::optional<double>& quantity_grid) noexcept {
+    if (!stop_turn_long_judged_at_order(row, facts.position.signed_units, facts.definition,
+                                        facts.cursor, config, quantity_grid)) {
+        return false;
+    }
+    const double equity = row.sizing.strategy_equity;
+    const double cost = row.requested_qty * row.exit_levels.stop * pointvalue * row.sizing.fx
+        * config.margin_long / 100.0;
+    if (!std::isfinite(equity) || !std::isfinite(cost)) return false;
+    return cost > equity + std::max(1e-9, std::abs(equity) * 1e-12);
+}
 } // namespace
 
 native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
@@ -20599,6 +20661,15 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
     if (source.family == PineOrderFamily::Entry && source.terms_priced_reverse) {
         const bool opposite_now = facts.position.signed_units != 0.0
             && ((facts.position.signed_units > 0.0) != source.is_long);
+        // A buy stop turn its sending bar could not fund is withdrawn (#1525).
+        if (opposite_now
+            && stop_turn_long_unfunded_at_order(source, facts, config_,
+                                                staged_.syminfo.pointvalue,
+                                                staged_.quantity_grid)) {
+            result.units = 0.0;
+            result.shape = native_order::OpeningShape::Transact;
+            return result;
+        }
         if (source.affordability_close_only) {
             const bool stopped_flat_reversal = !opposite_now
                 && facts.position.signed_units == 0.0
@@ -22251,6 +22322,17 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
         double equity = reversal || !finite_positive(source.sizing.equity)
             ? view.account.marked_equity : source.sizing.equity;
         if (stop_turn) equity = strategy_equity_at(add_price, fx);
+        // The fill-time half of the buy stop turn judged when it was sent: an
+        // order whose sending bar's strategy.equity covers the long fills at
+        // its stop even when the book marked at the stop is short, and that
+        // shortfall is called after the fill (TradingView, measured
+        // 2026-12-09, #1525). The withdraw in resolve_source_terms reads the
+        // same predicate and the same equity.
+        if (stop_turn
+            && stop_turn_long_judged_at_order(source, physical.signed_units, view.definition,
+                                              view.cursor, config_, staged_.quantity_grid)
+            && std::isfinite(source.sizing.strategy_equity))
+            equity = source.sizing.strategy_equity;
         const bool pooc_slipped_signal = config_.process_orders_on_close
             && source.projection_created_bar == projection_bar_index(view.cursor.point)
             && source.projection_position_side

@@ -15,6 +15,7 @@
 #include "../engine_internal.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
+#include "../session_grid_policy.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_run_failure.hpp"
 
@@ -988,13 +989,16 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     //   covers every evaluate_security() dispatch below); (c) plain expressions (e.g. `close`) read na
     //   until the first COMPLETED HTF bar from the range start, a consequence of (a).
     // Flag unset: the default cut keeps (a), and security_ema_na_warmup (b), on a split-feed run.
-    // A chart day partition dated by the chart's own bars (no "D" feed: a two-leg session's trading
-    // days) holds while a request of the chart's own symbol is cut, fed and completed below.
+    // The chart day partition holds while a request of the chart's own symbol is cut, fed and
+    // completed below only when the chart's own bars date it (no "D" feed) or the session is night
+    // window first. Days dated by the chart's own bars also end the symbol calendar's buckets.
     const bool bar_dated_days = foreign_context_ == nullptr && std::none_of(
         native_security_feeds_.begin(), native_security_feeds_.end(), [](const auto& feed) {
             return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });
     const detail::RequestedDayPartitionScope chart_days(
-        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_, bar_dated_days);
+        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+        bar_dated_days || (foreign_context_ == nullptr
+                           && session_grid_policy::night_leg_first(chart_day_partition_.session)));
     if (security_input_precedes_range_start(state, input_bar.timestamp)) {
         return;
     }
@@ -2009,7 +2013,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
     site.close_ms = close_ms;
     site.last_input = foreign_input_index_;
     // The requested context answers pine_bar_index(), time_close() and
-    // syminfo_ while its payload runs, and the chart's once it returns.
+    // syminfo_ while its payload runs, and the chart's once it returns; the chart's declared day roll stays out.
     struct ContextScope {
         PineStrategyHost& host;
         ForeignSecuritySite& site;
@@ -2027,7 +2031,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
             host.syminfo_mintick_ = previous_mintick;
             std::swap(host.syminfo_, site.syminfo);
         }
-    } scope(*this, site);
+    } scope(*this, site); const internal::DayRollScope requested_day_roll(internal::kDayRollUnset);
     internal::AmbientEmaSeedingScope warmup(
         NativeExecutionConsumer::bound(*this).pump_ambient(),
         chart_takes_pre_chart_rules() ? security_ema_na_warmup(site.series_selected_timeframe)

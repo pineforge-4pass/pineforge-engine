@@ -297,7 +297,7 @@ static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_inst
 /// trades in the 17:00-18:00 hour the two clocks attribute differently.
 /// The lead applies to the complete window list, with or without a day mask.
 static int session_day_stamp_offset_minutes(const std::string& session) {
-    return session_open_offset_minutes(session) - session_grid_policy::stamp_lead_minutes(session);
+    return session_open_offset_minutes(session) - internal::declared_stamp_lead(session_grid_policy::stamp_lead_minutes(session));
 }
 
 /// Session clock: exchange-tz milliseconds since (local-midnight + the symbol's day stamp).
@@ -1849,7 +1849,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         }
         if (complete && !calling_close_ms && s.confirmation.confirm
             && cal_period == CalendarPeriod::DAY) {
-            // A confirmed day of a recorded two-leg session ends on the bar
+            // A confirmed day of a night-first two-leg session ends on the bar
             // that fills its last whole input slot, as without a native feed
             // (#1285): a day whose last slot holds no bar completes on the
             // next day's first input, not on its own last bar (#1421). Other
@@ -2487,7 +2487,7 @@ int tf_to_seconds(const std::string& tf) {
 
 namespace {
 
-/// On a two-leg session of the recorded list declared night leg first
+/// On a two-leg session whose windows put the night leg first
 /// (session_grid_policy::night_leg_first): the close of the
 /// session-day holding the input bar at `ms` when that bar fills the
 /// session-day's last whole input slot (no further whole slot fits between
@@ -2536,5 +2536,11 @@ std::vector<int64_t> internal::two_leg_trading_day_stamps(const std::string& tz,
     stamps.push_back(session_day_stamp_real_ms(prev_day + 1, tz, session));
     return stamps;
 }
+
+namespace internal {
+// The calling thread's declared day roll (runtime_ambient.hpp, DayRollScope):
+// kDayRollUnset outside every scope, the session string's rule.
+thread_local signed char tl_day_roll = kDayRollUnset;
+}  // namespace internal
 
 } // namespace pineforge

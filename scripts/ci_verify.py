@@ -652,7 +652,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    'debug': 909, 'sanitizers': 900, 'native': 1005,
+    'debug': 906, 'sanitizers': 897, 'native': 1002,  # expectation corrected: 909/900/1005 -> 906/897/1002, because the documentation revert check's three rows are removed.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
     # (selected + 29 then; the current slow pin covers 60): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
@@ -663,7 +663,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 928, 'kernel': 368,
+    'release': 925, 'kernel': 365,  # expectation corrected: 928/368 -> 925/365, because the documentation revert check's three rows are removed.
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -809,9 +809,9 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # Scratch attribution: aggregate stays one row; nine individual cases become twelve (+3).
 # Both fixture worlds gain three public Linux rows; pinned populations stay fixed.
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
-# expectation corrected: Release 945 -> 950 -> 952, because five history tick rows and two fallback rows are public.
-RELEASE_MIN_TESTS = 952
-KERNEL_MIN_TESTS = 368
+# expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
+RELEASE_MIN_TESTS = 949
+KERNEL_MIN_TESTS = 365
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
     'kernel': (KERNEL_MIN_TESTS, 31),
@@ -819,7 +819,7 @@ PRIVATE_FIXTURE_PROFILE_FLOORS = {
 
 # The earlier manifest-controls split replaced one public row with four shards (+3
 # registered/run rows in every engine profile, in either fixture world).
-# The absent minimums are 952 - 309 = 643 and 368 - 31 = 337.
+# The absent minimums are 949 - 309 = 640 and 365 - 31 = 334.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 

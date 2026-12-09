@@ -286,7 +286,7 @@ The declared exclusion and summary accounting apply equally to `debug` and
 full registry minus those names, and only selection is partitioned.
 The registry hash still covers every registered name. Both profiles retain
 null default execution floors. Their default runs now enter strict exclusion
-accounting: at least 907 registered rows for `debug`, 898 for `sanitizers`,
+accounting: at least 906 registered rows for `debug`, 897 for `sanitizers`,
 a nonempty exclusion that leaves selected rows, and exact accounting of that
 selection. Verifier 8 + preflight 8 + command-after 8 + report 4 + scratch attribution 3 add 31 public rows;
 plain Debug-type runs enforce the increased registration floors. An explicit
@@ -363,9 +363,9 @@ fail the multi-shard accounting. Excluded runs use the strict skip policy
 above, including when `minTests` is null. The unsupported-WebSocket allowance
 remains confined to full runs without the overlay.
 
-Every shard reports the same **undivided** `minTests`: Release 941 with the
-overlay or 634 without it (307 pinned placeholders), kernel 368 with the
-overlay or 337 without it (31 pinned placeholders). Debug, sanitizers and native
+Every shard reports the same **undivided** `minTests`: Release 949 with the
+overlay or 640 without it (309 pinned placeholders), kernel 365 with the
+overlay or 334 without it (31 pinned placeholders). Debug, sanitizers and native
 default to JSON null; live-only floors stay 21 (20 without transport.cpp). An explicit
 floor can raise minimums; a multi-shard run refuses a lower profile floor.
 Registry capacity is checked locally against that global floor, subtracting
@@ -502,7 +502,7 @@ For `N > 1`, global floors and local accounting are separate obligations:
   registry's runnable capacity. Without the overlay, capacity is the full
   registered count minus the registered pinned private-fixture names;
   with the overlay it is the full registered count. The
-  floor itself remains fixed at 634/337 absent or 941/368 present for
+  floor itself remains fixed at 640/334 absent or 949/365 present for
   Release/kernel, or the explicit `--min-tests` value. It is never divided by
   the shard count or lowered by an observed skip.
 * Each shard requires `ran + permitted skips = its own selected count`, with
@@ -710,8 +710,8 @@ cleanup as the genuine-retry witness, including cleanup on the skip path.
 
 Each probe row keeps the `private_fixtures` label and `SKIP_RETURN_CODE 77`.
 `tests/private_fixture_rows.txt` retains the parent pin; `ci_verify.py` expands
-it into all eight probe names after checking the unchanged 376-entry raw pin
-count, giving 383 effective labelled names. The cover row has no private label.
+it into all eight row names after checking the 382-entry raw pin
+count, giving 389 effective labelled names. The cover row has no private label.
 Live profiles select the runner directory, so the label hides none of these
 rows from either sanitizer profile or the native profile's `slow` exclusion.
 Direct CTest records missing prerequisites as a skip. Both live sanitizer
@@ -719,7 +719,7 @@ profiles reject a skip for every required probe, even a pinned row and without
 `PINEFORGE_PRIVATE_FIXTURES`; other pinned-placeholder skips keep their policy.
 Replacing one row with eight probes plus the cover adds eight rows: the live
 run floor grows from 13 to 21, or 12 to 20 without transport, in both fixture
-worlds. The native PR registration floor is 1003: 964 + 28 public split rows + 8 probes + 3 scratch cases.
+worlds. The native PR registration floor is 1002: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows - 3 rows of a removed check.
 Release, debug and sanitizers build no runner; kernel omits this source-layer registration.
 
 `runner_e2e_test_names()` expands the equivalence driver into all eight rows.
@@ -770,8 +770,8 @@ observed skips:
 
 | profile | floor, overlay present | floor, overlay absent | registered floor basis (present / absent) |
 |---|---|---|---|
-| `release` | 941 | 634 | 941 / 941 |
-| `kernel` | 368 | 337 | 368 / 368 |
+| `release` | 949 | 640 | 949 / 949 |
+| `kernel` | 365 | 334 | 365 / 365 |
 
 With the variable set and non-empty (the private-fixture overlay is present in
 the tree) the floor is the full population and EVERY row of it must run: a row
@@ -810,8 +810,8 @@ The PR registration floors are the keys of `EXCLUDED_REGISTERED_MIN` in
 `scripts/ci_verify.py`, one for each profile whose pull-request leg excludes
 the label; their values are in
 [PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where).
-The full-run release and kernel floors are the table's own numbers above (634
-and 337 rows absent, 941 and 368 with the overlay present). A pull request's
+The full-run release and kernel floors are the table's own numbers above (640
+and 334 rows absent, 949 and 365 with the overlay present). A pull request's
 release and kernel legs exclude the label and are held to the registration
 floor instead; the full runs on push and dispatch exclude no label and are
 held to these run floors.
@@ -933,8 +933,8 @@ gates the ratio, including hosted arm64. The former macOS lane had registered
 `--candidate-only` because its wall clock was no stable timing host (one tree
 read 12.8x and 17.2x an hour apart), and CPU time removed that reason.
 `PINEFORGE_RUNTIME_BUDGET_CANDIDATE_ONLY=1` in a Release configure's
-environment is the escape back to a correctness sample. `.github/workflows/ci.yml`
-sets it to `0` on every lane, and `RuntimeBudgetLanes` in
+environment is the escape back to a correctness sample. No `ci.yml` job
+sets it to anything but `0`, and `RuntimeBudgetLanes` in
 `scripts/test_ci_verify.py` holds that; the one reason to set it is a runner
 whose CPU accounting cannot time the replay, and that reason, with the log
 lines that show it, belongs here. In the `build (ubuntu-24.04-arm, Release)` job the
@@ -1159,7 +1159,7 @@ corpus's own Git-LFS pointer before running the probes.
 ## Documentation guards
 
 The documentation guards run fail-closed. Source-only `ci_preflight` stages include
-`doc-anchors`, `doc-lint`, `doc-reverts`, `design-inventory`, `doc-pine-coverage`,
+`doc-anchors`, `doc-lint`, `design-inventory`, `doc-pine-coverage`,
 their self-tests, and the detached-comment ceiling. The migration worked example is an executed
 CTest row, and the Doxygen documentation build runs in CI for pull requests,
 main pushes and manual dispatch. `.github/workflows/docs.yml` builds and
@@ -1224,36 +1224,6 @@ python3 scripts/ci_preflight.py        # doc-anchors and doc-lint among its stag
 
 Their own self-tests are binding as well and register as CTest rows
 (`test_doc_anchors`, `test_doc_lint`).
-
-`scripts/check_doc_reverts.py` (`doc-reverts` and `doc-reverts-net`, with `doc-reverts-tests`) holds
-what the other two cannot see: a sentence that leaves a published page, or older
-text put back over newer text, cites nothing wrong. Each commit it judges is
-compared with its parent sentence by sentence — paragraphs, list items and table
-cells of `README.md`, `CONTRIBUTING.md` and `docs/**/*.md`, anchor digits and
-content pins normalised away — and every sentence the commit deletes, or reverts
-to a wording the page held before, must be named by the commit's message: by the
-lane label or the hash of the commit that introduced it, by six consecutive
-words of it, or by the key of its table row (`OL7`). A fresh rewrite and a
-re-anchor need no name. It judges the non-merge commits since the merge base
-with `main`; with no `main` ref (a checkout with no branch refs) since the newest
-ancestor whose subject ends in a pull request number (`... (#N)`, the commit a
-merged pull request left on `main`, whose branch was judged commit by commit
-before it merged), else it walks back from `HEAD`; a commit whose tree predates
-the gate is never judged.
-Fast preflight also runs `doc-reverts-net` with `--head HEAD` against the same
-resolved base, judging the net change including merge resolutions with all
-branch commit messages available to name a removal.
-`--base R --head R [--message-file F]` judges one replayed change instead:
-lane B-C-SURFACE's pages replayed onto `db98990c` (the rebase that dropped
-V19-D's `keep_handle` row and put D2-C's runtime-block wording back) fail it,
-and `e3e20cb5`, V19-A's stated revert of PERF-P1's continuation view, passes with
-its own message.
-
-```sh
-python3 scripts/check_doc_reverts.py                          # commits since the merge base
-python3 scripts/check_doc_reverts.py --base db98990c --head 597a4367 --message-from 597a4367 \
-    --files docs/adr/0001-kernel-adapter-boundary.md docs/pages/native-engine.md   # a replay
-```
 
 The kernel-residual gate's ruled counts have floors beside the CTest floors
 (`ADR_RULED_IDENTIFIERS_MIN`, `ADR_RULED_TEXTS_MIN` in `scripts/ci_verify.py`), so
@@ -1511,18 +1481,18 @@ that profile's `EXCLUDED_REGISTERED_MIN` key and its overlay-aware run floor,
 the selection must remove some rows and leave some, and, with the overlay
 absent, the rows that ran plus the pinned skips must equal the selection with
 no other skip (the `--exclude-label` branch of `enforce_test_floor` in
-`scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 907 for `debug`, 898
-for `sanitizers` and 1003 for `native`, and 926 for `release` and 368
-for `kernel`: +31 public rows in each (28 split rows + 3 scratch cases), plus eight native probes. The original `release` key was the
-registered count in the sampled public pull-request runs (957) less the 62 rows
-by which the Debug key sits below the Debug registry in the same runs (938 less
-876); that also equals its own registry at the vintage of the other keys. The
-same offset would give 309 for `kernel`, 17 rows below the kernel registry at
-that vintage (326), so the original `kernel` key took 337: 34 below the 371
-registered in every sampled pull-request and push run. The lab job's `ctest -N`
-confirms both or moves them. The
-run floors in the table above (941 and 368 with the overlay present, 634 and
-337 absent) are not read on an excluded run; push, dispatch and every other
+`scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 906 for `debug`, 897
+for `sanitizers` and 1002 for `native`, and 925 for `release` and 365
+for `kernel`: +31 public rows in each (28 split rows + 3 scratch cases), plus 8 equivalence
+rows in `native` and 2 exit rows outside `kernel`, less 3 rows of a removed check in each. The original `release` key was the registered
+count in the sampled public pull-request runs (957) less the 62 rows by which the Debug key
+sits below the Debug registry in the same runs (938 less 876); that also equals its own
+registry at the vintage of the other keys. The same offset would give 309 for `kernel`,
+17 rows below the kernel registry at that vintage (326), so the original `kernel` key took
+337: 34 below the 371 registered in every sampled pull-request and push run. The lab job's
+`ctest -N` confirms both or moves them. The
+run floors in the table above (949 and 365 with the overlay present, 640 and
+334 absent) are not read on an excluded run; push, dispatch and every other
 full run still enforce them.
 
 **2026-10-24 supersedes the exclusion skip wording above:** the sole named
@@ -1564,7 +1534,7 @@ A pull request or a push to `main` whose change is documentation only runs
 `preflight` and the documentation build and skips every proof job: `build`
 (three legs on a pull request, four on `main`), `sanitizers`, `kernel-only`,
 `native-live` and `corpus-parity-subset`. Every other check that reads the
-pages is a `preflight` stage: `doc-anchors`, `doc-lint`, `doc-reverts`,
+pages is a `preflight` stage: `doc-anchors`, `doc-lint`,
 `public-role-words` (public working-name check over `docs/`, `README.md`, `CHANGELOG.md`, `src/`, `include/` and the two retained arena-bound files), `public-text-added` (added tracked content, added or renamed paths and commit messages; also runs for documentation-only and GitHub-only pull requests), `doc-pine-coverage`, `design-inventory`, `kernel-seam-rows`, the native C
 surface table (`source-guard-native-c-surface`) and their self-tests, beside
 the workflow wiring guards. The `build` job's `Build site` step in
@@ -1632,10 +1602,10 @@ manual dispatch and builds and verifies its own tarballs,
 and reads the `pineforge/verify` and `pineforge/parity` statuses on that PR's
 head, no workflow here starts on `workflow_run`,
 and the ruleset requires only those two statuses. A documentation merge
-therefore does not rebuild; the `ci.yml` run on its commit is `preflight` and
-the skip. That run is `main`'s latest, the one the README badge shows, so after
-a documentation merge the badge reports the documentation guards, and the last
-full run on `main` holds the code's verdict.
+therefore does not rebuild the test legs: the `ci-post.yml` run on its commit
+runs `preflight` and `build-x86-gcc133` and skips the smoke, sanitizer and
+parity jobs. After a documentation merge, the last run on `main` that ran
+those jobs holds the code's verdict.
 
 `scripts/test_ci_docs_only.py` (`docs-only-tests`, a `ci_preflight` stage)
 holds the rule against real git histories, pull request merges and pushes
@@ -2105,7 +2075,7 @@ Each stamp is judged alone, so a range that moves both layouts needs both raised
 
 The stage reads source text and cannot see a layout that moves for another reason. The CTest row `test_stream_engine_layout` (`tests/test_stream_engine_layout.cpp`) measures it: on real objects it takes `sizeof` of both classes and the offset and size of each member that the stamped reader touches (`runner/main.cpp` casts the handle, `src/live_report.cpp` reads it), and compares them with the pins. A member or a class size that moved under an unchanged stamp fails the row; so do pins measured for another stamp, a member without a pin and a pin without a member. The two checks close on each other: the row refuses a layout its pins do not describe, and the stage refuses pins edited to follow a layout while the stamp stays. The row prints the measured table in the pin file's own syntax on every run, so raising the stamp and replacing the pin rows with that table is the whole repair. The pins are measured on Linux x86_64 with GNU libstdc++; `tests/lanes.d/stream-engine-layout.cmake` registers the row on Linux x86_64 only, in every profile that builds tests there, and the row fails instead of passing where it is built with another C++ library. No other machine compares; `scripts/check_design_inventory.py` reads that registration condition.
 
-The stage takes no argument. A pull request run reads the base and head commits of its event payload and requires the head to be the checked-out commit; a push run reads `before` and `after` the same way. Any other run uses the commit named by `PINEFORGE_DOC_REVERT_BASE`, else the merge base of `HEAD` with `origin/main` or `main`. The change judged is merge base to head, and where the base's tip is not an ancestor of the head a required stamp must also exceed the tip's value. A range that cannot be established, a pull request or push range that holds no commit, a stamp with more than one definition and a head without readable pins exit 2. Outside a pull request or a push, a `HEAD` already contained in its base has nothing to compare: the stage prints the same notice as `doc-reverts`, and preflight records it as skipped, never as passed.
+The stage takes no argument. A pull request run reads the base and head commits of its event payload and requires the head to be the checked-out commit; a push run reads `before` and `after` the same way. Any other run uses the commit named by `PINEFORGE_DOC_REVERT_BASE`, else the merge base of `HEAD` with `origin/main` or `main`. The change judged is merge base to head, and where the base's tip is not an ancestor of the head a required stamp must also exceed the tip's value. A range that cannot be established, a pull request or push range that holds no commit, a stamp with more than one definition and a head without readable pins exit 2. Outside a pull request or a push, a `HEAD` already contained in its base has nothing to compare: the stage prints the same notice as `retired-test-sources`, and preflight records it as skipped, never as passed.
 
 The stage and the row run from the checkout they judge, like every other preflight stage and CTest row, so a change to `scripts/check_abi_pin_guard.py`, to its registration in `scripts/ci_preflight.py`, to the row or to its registration is judged by review and not by either check. `scripts/test_ci_preflight.py` holds the stage in the plan, drives it over real commit pairs and holds the pins to the members the row names. `--root` lets a copy of the script kept outside a change judge that change's commits as data. Each row of the `RULES` table in the script names one stamp and one comparison; a further guarded type is a further row.
 
