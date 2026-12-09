@@ -12589,6 +12589,19 @@ class GkePrArmProofTests(unittest.TestCase):
     def test_native_x86_result_gates_every_coherent_class_with_its_named_refusal(self):
         step = 'Require an independently consistent successful result'
         refusal = '::error title=gke-pr result::native x86 GNU 13.3.0 build did not pass\n'
+        docs_refusal = ('::error title=gke-pr result::native x86 GNU 13.3.0 build was not '
+                        'skipped for a docs-only head\n')
+        line = ('          test "$X86_RESULT" = success || '
+                'fail "native x86 GNU 13.3.0 build did not pass"\n')
+        # The docs-only shape: only a head admit classified docs-only skips the
+        # build; every other class still needs its success, as before.
+        docs_lines = ('          if test "$ADMIT_DOCS_ONLY" = true; then\n'
+                      '            test "$X86_RESULT" = skipped || fail "native x86 GNU 13.3.0 '
+                      'build was not skipped for a docs-only head"\n'
+                      '          else\n'
+                      '  ' + line +
+                      '          fi\n')
+        docs_skip = 'skipped for a docs-only head' in job_script(self.workflow, 'result', step)
         # Coherent metadata per class; only the native outcome varies.
         classes = (
             ('normal, arm relevant', 'true', 'success', {}),
@@ -12597,22 +12610,25 @@ class GkePrArmProofTests(unittest.TestCase):
             ('github-only', 'false', 'skipped', {'github_only': 'true'}),
         )
         for name, relevant, arm, klass in classes:
-            with self.subTest(klass=name, native='success'):
-                _, result = self.arm_result(relevant, arm, **klass)
+            skips = docs_skip and klass.get('docs_only') == 'true'
+            passing = 'skipped' if skips else 'success'
+            with self.subTest(klass=name, native=passing):
+                _, result = self.arm_result(relevant, arm, native=passing, **klass)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for native in ('failure', 'cancelled', 'skipped', ''):
+            for native in ('success', 'failure', 'cancelled', 'skipped', ''):
+                if native == passing:
+                    continue
                 with self.subTest(klass=name, native=native):
                     _, result = self.arm_result(relevant, arm, native=native, **klass)
                     # The one named refusal, with no setup failure beside it.
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertEqual(result.stdout, refusal)
+                    self.assertEqual(result.stdout, docs_refusal if skips else refusal)
                     self.assertEqual(result.stderr, '')
-        # Control: the same step without its native line ignores the input and
-        # passes a failed native build, so the refusals above come from that line.
-        line = ('          test "$X86_RESULT" = success || '
-                'fail "native x86 GNU 13.3.0 build did not pass"\n')
+        # Control: the same step without its native decision ignores the input and
+        # passes a failed native build, so the refusals above come from that decision.
         self.assertEqual(job_script(self.workflow, 'result', step).count(line.strip()), 1)
-        self.workflow = in_step(self.workflow, 'result', step, line, '')
+        self.workflow = in_step(self.workflow, 'result', step,
+                                docs_lines if docs_skip else line, '')
         _, result = self.arm_result('true', 'success', native='failure')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -12876,6 +12892,61 @@ class GkeArmAdmissionVariantTests(unittest.TestCase):
         self.assertEqual(gke_admit_workflow_findings(self.original), [])
         self.assertEqual(ci_preflight.runner_findings({'gke-pr.yml': self.original}), [])
         self.assertEqual(self.admission_findings(self.original), [])
+
+    def test_native_x86_skips_only_a_docs_only_head_and_only_as_a_pair(self) -> None:
+        """Today's x86 if and result step stay admitted, and so does the docs-only
+        pair; half a pair, or a skip wider than a docs-only head, is refused."""
+        x86, step = 'build-x86-gcc133', 'Require an independently consistent successful result'
+        today_if = "    if: ${{ needs.admit.outputs.allowed == 'true' }}\n"
+        docs_if = ("    if: ${{ needs.admit.outputs.allowed == 'true' && "
+                   "needs.admit.outputs.docs_only != 'true' }}\n")
+        today_line = ('          test "$X86_RESULT" = success || '
+                      'fail "native x86 GNU 13.3.0 build did not pass"\n')
+        docs_lines = ('          if test "$ADMIT_DOCS_ONLY" = true; then\n'
+                      '            test "$X86_RESULT" = skipped || fail "native x86 GNU 13.3.0 '
+                      'build was not skipped for a docs-only head"\n'
+                      '          else\n'
+                      '  ' + today_line +
+                      '          fi\n')
+        result_refusal = ('gke-pr.yml result must require admission, preflight, native x86 '
+                          'and consistent proof results')
+        x86_refusal = 'gke-pr.yml build-x86-gcc133 must follow admission and keep its path policy'
+        wider_ifs = (
+            # A github-only head would skip the build too.
+            "    if: ${{ needs.admit.outputs.allowed == 'true' && "
+            "needs.admit.outputs.docs_only != 'true' && "
+            "needs.admit.outputs.github_only != 'true' }}\n",
+            # A code head would skip the build.
+            "    if: ${{ needs.admit.outputs.allowed == 'true' && "
+            "needs.admit.outputs.arm_relevant != 'true' }}\n")
+        loose_lines = docs_lines.replace(
+            'if test "$ADMIT_DOCS_ONLY" = true; then',
+            'if test "$ADMIT_DOCS_ONLY" = true || test "$ADMIT_GITHUB_ONLY" = true; then')
+        for variant, live in (('OLD', self.original), ('NEW', self.workflow)):
+            # Either live shape reduces to today's pair first.
+            today = live
+            if docs_if in _jobs(today)[x86]:
+                today = in_job(today, x86, docs_if, today_if)
+            if 'skipped for a docs-only head' in today:
+                today = in_step(today, 'result', step, docs_lines, today_line)
+            docs = in_step(in_job(today, x86, today_if, docs_if), 'result', step,
+                           today_line, docs_lines)
+            for shape, workflow in (('today', today), ('docs-only', docs)):
+                with self.subTest(variant=variant, admitted=shape):
+                    self.assertEqual(gke_admit_workflow_findings(workflow), [])
+                    self.assertEqual(self.admission_findings(workflow), [])
+            for shape, workflow, refusal in (
+                    ('docs-only if with today\'s result', in_job(today, x86, today_if, docs_if),
+                     result_refusal),
+                    ('today\'s if with the docs-only result',
+                     in_step(today, 'result', step, today_line, docs_lines), result_refusal),
+                    ('github-only skip', in_job(docs, x86, docs_if, wider_ifs[0]), x86_refusal),
+                    ('code-head skip', in_job(docs, x86, docs_if, wider_ifs[1]), x86_refusal),
+                    ('skip accepted without docs_only',
+                     in_step(docs, 'result', step, docs_lines, loose_lines), result_refusal)):
+                with self.subTest(variant=variant, refused=shape):
+                    self.assertIn(refusal, gke_admit_workflow_findings(workflow))
+                    self.assertIn(refusal, self.admission_findings(workflow))
 
     def test_both_variants_pass_rules_over_all_real_workflows(self) -> None:
         # Include the real post call graph, reusable edges and per-label cap.
