@@ -157,7 +157,6 @@ What each gate refuses:
 | `check_doc_anchors.py` | a `path:line` citation that no longer points at the symbol it claims |
 | `check_doc_lint.py` | a stale epoch, a roadmap label or a "there is no … yet" claim the tree has falsified | <!-- verified HEAD -->
 | `check_pine_to_native_coverage.py` | a Pine builtin with no row on the migration page |
-| `check_doc_reverts.py` | a published sentence deleted, or older wording restored over newer, by a commit whose message does not name it (by the lane label or hash of the commit that wrote it, or by six of its words) |
 | the CTest row **floors** | a test row that vanished from a profile |
 
 ### The floors
