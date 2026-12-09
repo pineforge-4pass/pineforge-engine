@@ -81,6 +81,7 @@ void PineScheduler::reset_language() {
     language_.coof_checkpoint_src_hlcc4_.clear();
     current_script_open_ms_ = 0; saw_open_fill_ = false; open_point_fills_ = 0;
     current_script_bar_ = {}; current_script_bar_valid_ = false;
+    chart_prefix_bars_ = 0;
     source_bar_count_ = 0; expected_source_bars_ = 0; applied_cursor_ = 0;
     coof_callback_script_open_ = std::numeric_limits<std::int64_t>::min();
     last_published_script_open_ms_ = std::numeric_limits<std::int64_t>::min();
@@ -195,6 +196,8 @@ int selected_executed_source_bars(const PineStrategyHost& host, const NativeRunS
 
 void PineScheduler::run_begin(PineStrategyHost& host) {
     reset_language();
+    const double origin = host.get_syminfo_metadata("series_origin_ms");
+    chart_origin_ms_ = origin > 0.0 && origin < 0x1p63 ? std::llround(origin) : 0;
     history_mode_ = host.config_.calc_on_every_history_tick;
     const bool static_eligible = !history_mode_ && !retained_.is_stream && !retained_.bar_magnifier
         && retained_.input_tf.empty() && retained_.script_tf.empty();
@@ -313,8 +316,16 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
             selected_executed_source_bars(host, state.spec, selected_window, retained_.bars);
     if (history_mode_) expected_source_bars_ = static_cast<int>(host.history_tick_coverage().size());
     host.stream_warmup_mode_ = retained_.is_stream;
-    host.scheduler_prepare_script_run(retained_.bars, static_eligible,
-                                      expected_source_bars_, !needs_aggregation);
+    // Static indicators use the chart suffix, while request setup uses all inputs.
+    InputView chart_input = retained_.bars;
+    if (!needs_aggregation && !chart_input.empty()
+        && !evaluates_chart_at(chart_input.front().timestamp)) {
+        const auto first = std::lower_bound(chart_input.begin(), chart_input.end(),
+            chart_origin_ms_, [](const Bar& bar, std::int64_t at) { return bar.timestamp < at; });
+        chart_input = InputView(first, static_cast<std::size_t>(chart_input.end() - first));
+    }
+    host.scheduler_prepare_script_run(chart_input, static_eligible, expected_source_bars_,
+                                      !needs_aggregation);
     // ab9714be pine_scheduler.cpp:717-804 (legacy_run_simple) never configures
     // the request.security evaluator surface; :1249-1323 (run_tf_impl, reached
     // by every timeframe-aware, magnified or stream overload, including the
@@ -730,7 +741,9 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
 
 void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& context,
                              PineStrategyHost& host) {
-    if (history_mode_ && (!history_checkpoint_valid_ || current_script_open_ms_ != context.script_bar_open_ms)) {
+    const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
+    if (history_mode_ && evaluate_chart
+        && (!history_checkpoint_valid_ || current_script_open_ms_ != context.script_bar_open_ms)) {
         snapshot_coof_script_state(host);
         history_checkpoint_valid_ = true;
         history_bodies_ = history_sample_ = 0;
@@ -742,7 +755,7 @@ void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& cont
         saw_open_fill_ = false;
         open_point_fills_ = 0;
         coof_callback_script_open_ = std::numeric_limits<std::int64_t>::min();
-        if (host.scheduler_coof_enabled()) snapshot_coof_script_state(host);
+        if (evaluate_chart && host.scheduler_coof_enabled()) snapshot_coof_script_state(host);
     }
     if (!retained_.is_stream) {
         current_script_bar_ = value;
@@ -752,6 +765,7 @@ void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& cont
 }
 
 void PineScheduler::history_tick(const NativeDecisionContext& context, PineStrategyHost& host) {
+    if (!evaluates_chart_at(context.script_bar_open_ms)) return;
     if (!history_checkpoint_valid_ || current_script_open_ms_ != context.script_bar_open_ms
         || context.coordinate.ordinal <= history_point_ordinal_)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -844,6 +858,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         host.scheduler_record_broker_hash();
         return;
     }
+    const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
     const bool coof = host.scheduler_coof_enabled();
     const bool close_from_fill = coof && fill_supplies_close(context.script_bar_open_ms);
     const bool had_coof_recalc = close_from_fill
@@ -905,31 +920,38 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     const int chart_index = context.coordinate.input_interval_index;
     // A calc_on_order_fills recalculation of this bar before this callback
     // fed its slice already (recalculate).
-    if (uses_aux_security_feed_ && !had_coof_recalc) host.scheduler_feed_aux_security(chart_index);
-    if (coof && !close_from_fill) {
+    if (uses_aux_security_feed_ && !had_coof_recalc)
+        host.scheduler_feed_aux_security(chart_index, evaluate_chart);
+    if (coof && evaluate_chart && !close_from_fill) {
         restore_coof_script_state(host);
         language_.is_first_tick_ = true;
         language_.is_last_tick_ = true;
         language_.history_slot_is_new_ =
             !language_.coof_checkpoint_contains_current_bar_;
     }
-    if (!history_mode_) {
-        publish_series(script_bar, host);
+    if (!history_mode_ && evaluate_chart) publish_series(script_bar, host);
+    if (!history_mode_ || !evaluate_chart)
         host.scheduler_finish_native_fixed_security(script_bar);
-    }
     // The session flags belong to the script bar, not to a callback: a
     // calc_on_order_fills recalculation that already published this bar set
     // them (recalculate below) and its close reads the same answer (lane F1).
     // They are the kernel's session-day facts of the bar (lane F5), which
     // every callback of the bar carries alike.
     if (const NativeRunSpec* spec = detail::run_spec(host); spec
-        && !spec->timeframe_undetected && !had_coof_recalc && !history_mode_) {
+        && !spec->timeframe_undetected && !had_coof_recalc && !history_mode_ && evaluate_chart) {
         host.scheduler_update_session_state();
     }
     const bool suppress_probe_tail = host.probe_suppress_tail_logic()
         && expected_source_bars_ > 0
         && source_bar_count_ + 1 >= expected_source_bars_;
-    if (suppress_probe_tail && !close_from_fill) {
+    if (!evaluate_chart) {
+        ++chart_prefix_bars_;
+        if (!host.realtime_tail() || host.realtime_tail_horizon_bars_ <= 0)
+            host.source_last_bar_index_ = --host.last_bar_index_;
+        // The chart has no history slot here, but requests and the report
+        // still follow the retained feed's clock.
+        host.scheduler_mark_report_point(script_bar.timestamp);
+    } else if (suppress_probe_tail && !close_from_fill) {
         host.scheduler_publish_suppressed_tail(script_bar);
     } else {
         if (history_mode_) history_body(script_bar, context, true, host);
@@ -940,7 +962,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         if (had_coof_recalc) host.prev_bar_timestamp_ = script_bar.timestamp;
         last_published_script_open_ms_ = context.script_bar_open_ms;
     }
-    if (coof) commit_coof_script_state(host);
+    if (coof && evaluate_chart) commit_coof_script_state(host);
     if (uses_aux_security_feed_) host.scheduler_feed_deferred_aux_security(chart_index);
     if (deferred_boundary_input_.active
         && deferred_boundary_input_.prior_script_open_ms == context.script_bar_open_ms) {
@@ -968,7 +990,8 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     }
     if (!had_coof_recalc) ++source_bar_count_;
     if (terminal_source_bar()) {
-        if (!suppress_probe_tail && !history_mode_) host.scheduler_record_range_end(current_script_bar_);
+        if (evaluate_chart && !suppress_probe_tail && !history_mode_)
+            host.scheduler_record_range_end(current_script_bar_);
         if (!retained_.is_stream) host.scheduler_finish_security_sequence();
     }
     host.scheduler_record_broker_hash();
@@ -986,6 +1009,7 @@ bool PineScheduler::coof_recalculation_due(
     // drain iteration. A replayed ordinal never scheduled a source callback.
     if (event.ordinal != applied_cursor_) return false;
     if (!host.scheduler_coof_enabled()) return false;
+    if (!evaluates_chart_at(context.script_bar_open_ms)) return false;
     if (host.config_.process_orders_on_close
         && (context.coordinate.provenance == NativePriceProvenance::Calculation
             || context.coordinate.provenance == NativePriceProvenance::AfterCalculationClose
@@ -1059,7 +1083,7 @@ void PineScheduler::recalculate(const native_order::ExecutionAppliedEvent& event
     // recalculation after the close callback (a fill the close booked) finds
     // the slice that callback fed.
     if (uses_aux_security_feed_ && callback_advances_source_bar)
-        host.scheduler_feed_aux_security(context.coordinate.input_interval_index);
+        host.scheduler_feed_aux_security(context.coordinate.input_interval_index, true);
     // COOF re-evaluates the source script against the full script bar while
     // the native current-execution coordinate still supplies the fill price
     // for sizing/placement.  A one-price synthetic callback erases high/low,

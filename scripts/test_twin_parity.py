@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import contextlib
+import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -13,6 +15,8 @@ import unittest
 from unittest import mock
 
 import check_twin_parity as checker
+import update_twin_parity_fixtures as fixture_tool
+from check_private_fixture_reads import load_removed
 
 
 BASE = '''#define CHECK(x) do {} while (0)
@@ -31,6 +35,8 @@ class TwinParity(unittest.TestCase):
         root = Path(temporary.name) / "repo"
         tests = root / "tests"
         tests.mkdir(parents=True)
+        (tests / "private_fixture_paths.txt").write_text(
+            "D tests/invented_private\nF tests/invented_private/helper.hpp\n")
         (tests / "test_case_l4d.cpp").write_text(twin)
         inventory = tests / "inventory.json"
         inventory.write_text(
@@ -47,6 +53,268 @@ class TwinParity(unittest.TestCase):
         return checker.check_inventory(
             root=root, inventory=inventory, ledger=ledger,
             base_reader=lambda _: base, names=["test_case"])
+
+    def test_fixture_refresh_keeps_every_observable_rewrite(self) -> None:
+        root, inventory, ledger = self.fixture(BASE, "")
+        names = [f"test_invented_rewrite_{index:02d}" for index in range(1, 24)]
+        entries = {}
+        expected = {}
+        git_output = {("rev-parse", checker.BASE + "^{tree}"): "0" * 40}
+        for index, name in enumerate(names, 1):
+            base_count = 1 + index % 3
+            base_calls = " ".join(f"CHECK(before == {row});" for row in range(base_count))
+            git_output["show", f"{checker.BASE}:tests/{name}.cpp"] = (
+                f"void test() {{ {base_calls} }}\n")
+            twin_name = f"{name}_l4d.cpp"
+            calls = [f"CHECK(value == {index})"]
+            if index % 2:
+                calls.append(f"REQUIRE(sequence == {index + 1})")
+            source = "void test() {\n    " + ";\n    ".join(calls) + ";\n}\n"
+            (root / "tests" / twin_name).write_text(source)
+            reason = f"  Invented reason {index}.\n  Keep these spaces. "
+            entries[name] = {
+                "twin": "stale.cpp",
+                "baseAssertions": 10,
+                "twinAssertions": 11,
+                "twinAssertionSha256": "0" * 64,
+                "reason": reason,
+            }
+            expected[name] = {
+                "twin": twin_name,
+                "baseAssertions": base_count,
+                "twinAssertions": len(calls),
+                "twinAssertionSha256": hashlib.sha256(
+                    ("\n".join(calls) + "\n").encode()).hexdigest(),
+                "reason": reason,
+            }
+        inventory.write_text(json.dumps({"removed": names, "observableRewrites": entries}))
+
+        def fake_git(*args: str) -> str:
+            return git_output[args]
+
+        # Give the base tool a fixed map made only of invented names. Both runs
+        # carry it, so a tool that rebuilds the entries from that map instead of
+        # from the inventory it reads keeps only those twenty, with its reason.
+        legacy_map = {name: "Old invented reason." for name in names[:20]}
+
+        def run_tool(inventory_path: Path, ledger_path: Path) -> None:
+            argv = ["fixture_tool", "--inventory", str(inventory_path),
+                    "--ledger", str(ledger_path)]
+            with mock.patch.object(fixture_tool, "ROOT", root), \
+                    mock.patch.object(fixture_tool, "git", side_effect=fake_git), \
+                    mock.patch.object(fixture_tool, "assertion_lines", return_value=[1, 2, 3]), \
+                    mock.patch.object(fixture_tool, "OBSERVABLE_REWRITES", legacy_map,
+                                      create=True), \
+                    mock.patch.object(sys, "argv", argv):
+                fixture_tool.main()
+
+        def identity_rows(path: Path) -> int:
+            return sum(
+                line.startswith("| tests/test_pending_order_identity.cpp:")
+                for line in path.read_text().splitlines()
+            )
+
+        written_inventory = root / "tests/twin_parity_inventory.json"
+        written_base = root / "tests/twin_parity_base.json"
+        written_ledger = root / "tests/twin_parity_ledger.md"
+
+        # The round trip goes through the tool's own entry point, main(); the
+        # expected entries are computed above from the invented twins.
+        run_tool(inventory, ledger)
+        rewrites = json.loads(written_inventory.read_text())["observableRewrites"]
+        print("Expected rewrite entries:", len(expected), "got:", len(rewrites))
+        for name in sorted(set(expected) | set(rewrites)):
+            print("Rewrite entry", name)
+            print("  expected:", json.dumps(expected.get(name), sort_keys=True))
+            print("  got:     ", json.dumps(rewrites.get(name), sort_keys=True))
+        print("Identity rows after first run:", identity_rows(written_ledger))
+        self.assertEqual(sorted(rewrites), sorted(expected))
+        self.assertEqual(rewrites, expected)
+
+        first_files = [
+            written_inventory.read_bytes(),
+            written_base.read_bytes(),
+            written_ledger.read_bytes(),
+        ]
+        run_tool(written_inventory, written_ledger)
+        second_files = [
+            written_inventory.read_bytes(),
+            written_base.read_bytes(),
+            written_ledger.read_bytes(),
+        ]
+        print("Identity rows after second run:", identity_rows(written_ledger))
+        self.assertEqual(second_files[0], first_files[0])
+        self.assertEqual(second_files[1], first_files[1])
+        self.assertEqual(second_files[2], first_files[2])
+
+    def test_fixture_refresh_keeps_record_and_adds_new_names(self) -> None:
+        root, inventory, ledger = self.fixture(BASE, "")
+        tests = root / "tests"
+        changed, extra, retained, new = (
+            "test_case", "test_record_only", "test_recorded_include", "test_unrecorded")
+        header = "invented_unavailable.hpp"
+        (tests / "private_fixture_paths.txt").write_text(
+            f"D tests/invented_private\nF tests/{header}\n")
+        # Let the extractor resolve a local include if the recorded source is fetched.
+        (tests / f"{retained}.cpp").write_text("")
+        inventory.write_text(json.dumps({
+            "removed": [changed, new, retained],
+            "observableRewrites": {changed: {"reason": "Invented rewrite."}},
+        }))
+        kept = {
+            name: {
+                "sourceSha256": str(index) * 64,
+                "assertions": [{"line": index, "text": f"  CHECK(saved == {index})  "}],
+            }
+            for index, name in enumerate((changed, extra, retained), 1)
+        }
+        written_inventory = tests / "twin_parity_inventory.json"
+        written_base = tests / "twin_parity_base.json"
+        written_ledger = tests / "twin_parity_ledger.md"
+        written_base.write_text(json.dumps({
+            "schema": "pineforge-r4-d-twin-base/v2", "base": checker.BASE, "tests": kept,
+        }))
+
+        new_source = "void test() {\n    CHECK(fresh == 7);\n}\n"
+        show_new = ("show", f"{checker.BASE}:tests/{new}.cpp")
+        rev_parse = ("rev-parse", checker.BASE + "^{tree}")
+        git_output = {
+            ("show", f"{checker.BASE}:tests/{changed}.cpp"): BASE,
+            ("show", f"{checker.BASE}:tests/{retained}.cpp"): f'#include "{header}"\n' + BASE,
+            show_new: new_source,
+            rev_parse: "0" * 40,
+        }
+        fake_git = mock.Mock(side_effect=lambda *args: git_output[args])
+
+        def run_tool(inventory_path: Path, ledger_path: Path) -> None:
+            argv = ["fixture_tool", "--inventory", str(inventory_path),
+                    "--ledger", str(ledger_path)]
+            output = io.StringIO()
+            with mock.patch.object(fixture_tool, "ROOT", root), \
+                    mock.patch.object(checker, "ROOT", root), \
+                    mock.patch.object(fixture_tool, "git", fake_git), \
+                    mock.patch.object(fixture_tool, "assertion_lines", return_value=[1, 2, 3]), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                try:
+                    result = fixture_tool.main()
+                except SystemExit:
+                    result = None
+            self.assertEqual(result, 0, "refresh stopped with a recorded entry")
+            self.assertTrue(header not in output.getvalue(), "refresh named a declared include")
+
+        run_tool(inventory, ledger)
+        self.assertEqual(fake_git.call_args_list, [mock.call(*show_new), mock.call(*rev_parse)])
+        written_tests = json.loads(written_base.read_text())["tests"]
+        self.assertEqual(written_tests[new].get("base"), checker.BASE)
+        self.assertEqual(written_tests, {
+            **kept,
+            new: {
+                "base": checker.BASE,
+                "sourceSha256": hashlib.sha256(new_source.encode()).hexdigest(),
+                "assertions": [{"line": 2, "text": "CHECK(fresh == 7)"}],
+            },
+        })
+        rewrites = json.loads(written_inventory.read_text())["observableRewrites"]
+        self.assertEqual(rewrites[changed]["baseAssertions"], 1)
+
+        outputs = (written_inventory, written_base, written_ledger)
+        first_bytes = [path.read_bytes() for path in outputs]
+        fake_git.reset_mock()
+        run_tool(written_inventory, written_ledger)
+        fake_git.assert_called_once_with(*rev_parse)
+        self.assertEqual([path.read_bytes() for path in outputs], first_bytes)
+
+    def test_fixture_refresh_reports_missing_includes_for_new_names(self) -> None:
+        root, inventory, ledger = self.fixture(BASE, "")
+        tests = root / "tests"
+        directory = "invented_private"
+        header = "invented_unavailable.hpp"
+        (tests / directory).mkdir()
+        (tests / "private_fixture_paths.txt").write_text(
+            f"F tests/{header}\nD tests/{directory}\n")
+        (tests / "twin_parity_base.json").write_text(json.dumps({"tests": {}}))
+        argv = ["fixture_tool", "--inventory", str(inventory), "--ledger", str(ledger)]
+        for declaration, name, include in (
+            ("file", "test_missing_case", header),
+            ("directory", f"{directory}/test_missing_case", header),
+            ("undeclared", "test_missing_case", "invented_unlisted.hpp"),
+        ):
+            with self.subTest(declaration=declaration):
+                inventory.write_text(json.dumps({"removed": [name]}))
+                (tests / f"{name}.cpp").write_text("")
+                fake_git = mock.Mock(return_value=f'#include "{include}"\n' + BASE)
+                output = io.StringIO()
+                with mock.patch.object(fixture_tool, "ROOT", root), \
+                        mock.patch.object(checker, "ROOT", root), \
+                        mock.patch.object(fixture_tool, "git", fake_git), \
+                        mock.patch.object(sys, "argv", argv), \
+                        contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    with self.assertRaises(SystemExit) as caught:
+                        fixture_tool.main()
+                expected_call = mock.call("show", f"{checker.BASE}:tests/{name}.cpp")
+                self.assertTrue(fake_git.call_args_list == [expected_call],
+                                "refresh did not fetch just the new source")
+                message = str(caught.exception)
+                if declaration == "undeclared":
+                    self.assertEqual(
+                        message, f"cannot read base assertions for {name}: "
+                        f"missing local include in tests/{name}.cpp: {include}")
+                else:
+                    self.assertTrue(
+                        message == "cannot read base assertions for test_missing_case: "
+                        "missing declared private include",
+                        "declared include error should name only the test")
+                    self.assertTrue(include not in output.getvalue(),
+                                    "refresh named a declared include")
+
+    def test_refresh_omits_only_evidence_from_declared_private_twins(self) -> None:
+        root, inventory, ledger = self.fixture(BASE, "")
+        tests = root / "tests"
+        public, pinned, present, absent = (
+            "test_invented_public", "test_invented_row", "test_invented_here",
+            "nested/test_invented_away")
+        names = (public, pinned, present, absent)
+        twins = {name: f"{name}_l4d.cpp" for name in names}
+        (tests / "private_fixture_paths.txt").write_text(
+            f"F tests/{twins[present]}\nD tests/nested\n")
+        (tests / "private_fixture_rows.txt").write_text(f"{pinned}_l4d\n")
+        for name in (public, pinned, present):
+            (tests / twins[name]).write_text("void test() { CHECK(current == 9); }\n")
+        reason = "  Preserve this reason.\n "
+        entries = {name: {"reason": reason, "baseAssertions": 10, "twin": "stale.cpp",
+                          "twinAssertions": 11, "twinAssertionSha256": "stale"} for name in names}
+        inventory.write_text(json.dumps({"removed": names, "observableRewrites": entries}))
+
+        # The present case exposes the old writer even before lookup of the absent twin.
+        projection = fixture_tool.refresh_observable_rewrites(
+            {present: entries[present]}, tests, {present: [{}, {}]})
+        self.assertEqual(set(projection[present]), {"baseAssertions", "reason"})
+
+        mixed_line = f"| covering | tests/{twins[public]}:91 and tests/{twins[absent]}:92 |\n"
+        ledger.write_text(ledger.read_text() + mixed_line)
+        git_output = {("show", f"{checker.BASE}:tests/{name}.cpp"): BASE for name in names}
+        git_output["rev-parse", checker.BASE + "^{tree}"] = "0" * 40
+        argv = ["fixture_tool", "--inventory", str(inventory), "--ledger", str(ledger)]
+        fake_git = mock.Mock(side_effect=lambda *args: git_output[args])
+        with mock.patch.object(fixture_tool, "ROOT", root), \
+                mock.patch.object(fixture_tool, "git", fake_git), \
+                mock.patch.object(fixture_tool, "assertion_lines", return_value=[1, 2, 3]), \
+                mock.patch.object(sys, "argv", argv):
+            fixture_tool.main()
+        rewrites = json.loads((tests / "twin_parity_inventory.json").read_text())[
+            "observableRewrites"]
+        self.assertEqual(set(rewrites), set(names))
+        for name in (present, absent):
+            self.assertEqual(set(rewrites[name]), {"baseAssertions", "reason"})
+            self.assertEqual(rewrites[name], {"baseAssertions": 2, "reason": reason})
+        for name in (public, pinned):
+            self.assertEqual(rewrites[name], {
+                "twin": twins[name], "baseAssertions": 2, "twinAssertions": 1,
+                "twinAssertionSha256": hashlib.sha256(b"CHECK(current == 9)\n").hexdigest(),
+                "reason": reason,
+            })
+        self.assertTrue(mixed_line in (tests / "twin_parity_ledger.md").read_text())
 
     def test_pinned_family_can_skip_only_without_the_overlay(self):
         root, inventory, ledger = self.fixture(BASE, "")
@@ -424,5 +692,72 @@ void test() {
                 base_reader=lambda _: base_with_include, names=["test_case"])
 
 
+PRIVATE_FIXTURE_SKIP_LITERAL = "SKIP private fixtures not present: "
+
+
+def committed_private_rewrites(entries: dict) -> dict:
+    """Select from the public path pin without consulting the writer or the stored twin key."""
+    dirs, files = load_removed(checker.ROOT)
+    return {name: entry for name, entry in entries.items()
+            if any(path.match(f"tests/{name}_l4*.cpp") for path in map(Path, files))
+            or any(parent.as_posix() in dirs for parent in (Path("tests") / name).parents)}
+
+
+class CommittedTwinParity(unittest.TestCase):
+    def test_public_inventory_omits_private_twin_fields(self) -> None:
+        entries = json.loads(checker.INVENTORY.read_text())["observableRewrites"]
+        private = committed_private_rewrites(entries)
+        fields = {"twin", "twinAssertions", "twinAssertionSha256"}
+        offenders = [sorted(fields.intersection(entry)) for entry in private.values()
+                     if not fields.isdisjoint(entry)]
+        print("Private rewrite entries:", len(private))
+        for keys in offenders:
+            print(", ".join(keys))
+        self.assertTrue(private, "NOT COMPARED: no declared private rewrite entries")
+        self.assertFalse(offenders, "private rewrite contains twin fields")
+
+    def test_public_round_trip(self) -> None:
+        tests_dir = checker.ROOT / "tests"
+        inventory_bytes = checker.INVENTORY.read_bytes()
+        inventory = json.loads(inventory_bytes)
+        entries = inventory["observableRewrites"]
+        base = json.loads(checker.BASE_MANIFEST.read_text())
+        base_rows = {name: test["assertions"] for name, test in base["tests"].items()}
+        rewrites = fixture_tool.refresh_observable_rewrites(entries, tests_dir, base_rows)
+        print(f"Committed rewrite entries: {len(entries)}; recomputed: {len(rewrites)}")
+        self.assertTrue(rewrites == entries, "public rewrite entries differ")
+
+        inventory["observableRewrites"] = rewrites
+        encoded = fixture_tool.serialize_inventory(inventory).encode()
+        self.assertTrue(encoded == inventory_bytes, "public inventory bytes differ")
+
+        ledger_bytes = checker.LEDGER.read_bytes()
+        rebuilt = fixture_tool.refresh_ledger(ledger_bytes.decode())
+        self.assertTrue(rebuilt.encode() == ledger_bytes, "public ledger bytes differ")
+
+    def test_fixture_round_trip(self) -> None:
+        tests_dir = checker.ROOT / "tests"
+        entries = json.loads(checker.INVENTORY.read_text())["observableRewrites"]
+        private = committed_private_rewrites(entries)
+        if not checker.private_fixtures_overlay():
+            self.skipTest(PRIVATE_FIXTURE_SKIP_LITERAL + f"{len(private)} private twins")
+        for name in private:
+            field = "twin"
+            try:
+                twin = checker.find_twin(tests_dir, name)
+                field = "twinAssertions"
+                rows = checker.extract_assertions(twin.read_text(), twin.name, root=tests_dir)
+                self.assertTrue(len(rows) > 0, "NOT COMPARED: twinAssertions")
+                field = "twinAssertionSha256"
+                checker._assertion_digest(rows)
+            except (OSError, UnicodeError, checker.ParityError):
+                raise self.failureException("NOT COMPARED: " + field) from None
+
+
 if __name__ == "__main__":
-    unittest.main()
+    result = unittest.main(exit=False).result
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    if result.skipped and len(result.skipped) == result.testsRun:
+        print(result.skipped[0][1])
+        raise SystemExit(77)

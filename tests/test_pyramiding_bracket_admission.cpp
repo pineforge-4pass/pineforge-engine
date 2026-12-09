@@ -6,11 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -203,34 +200,27 @@ void check_slot(const Book& book, Exit exit, bool is_long, bool any, double step
     check_lots(host.after, want, "after the third call");
 }
 
-std::vector<Bar> btc_bars() {
-    const auto path = std::filesystem::path(__FILE__).parent_path()
-        / "fixtures/qty_step_mincontract/btc60/feed/bars.csv";
-    std::ifstream input(path);
-    std::string line;
-    require(std::getline(input, line) && line == "timestamp,open,high,low,close,volume",
-            "missing or invalid BTCUSDT hourly feed");
+std::vector<Bar> hourly_bars() {
+    constexpr std::int64_t first_hour = 400000 * hour;
     std::vector<Bar> bars;
-    while (std::getline(input, line)) {
-        std::replace(line.begin(), line.end(), ',', ' ');
-        std::istringstream row(line);
-        Bar bar{};
-        require(static_cast<bool>(row >> bar.timestamp >> bar.open >> bar.high >> bar.low
-                                      >> bar.close >> bar.volume), "invalid hourly bar");
-        const auto expected_time = start + hour * static_cast<std::int64_t>(bars.size());
-        require((row >> std::ws).eof() && bar.timestamp == expected_time
-                && bar.low > 0.0 && bar.low <= std::min(bar.open, bar.close)
-                && std::max(bar.open, bar.close) <= bar.high, "invalid hourly feed");
-        bars.push_back(bar);
-    }
-    require(input.eof() && bars.size() == 1441, "expected the full Jan 1 to Mar 1 window");
+    const auto add = [&](double open, double high, double low, double close) {
+        bars.push_back({open, high, low, close, 10.0,
+                        first_hour + static_cast<std::int64_t>(bars.size()) * hour});
+    };
+    for (int i = 0; i < 21; ++i) add(2000, 2000, 2000, 2000);
+    add(2000, 2200, 2000, 2200);  // 21: first signal
+    add(2300, 2320, 2000, 2020);  // 22: first entry
+    add(2020, 2500, 2020, 2500);  // 23: add signal
+    add(2600, 2650, 2400, 2500);  // 24: second entry if admitted
+    add(2400, 2450, 2050, 2200);  // 25: reaches 2100 only
+    add(2150, 2250, 1750, 1950);  // 26: reaches 1800
+    add(1950, 1950, 1950, 1950);
     return bars;
 }
 
 class ReportHost final : public Host {
 public:
     explicit ReportHost(int cap) : Host(cap, false, 0.0, 10000.0) {
-        // TradingView starts these chart EMAs at the beginning of the supplied window.
         set_syminfo_metadata("chart_ema_na_warmup", 1.0);
     }
 
@@ -251,33 +241,55 @@ private:
     ta::Crossover add_;
 };
 
+// Not measured on TradingView: the bars are invented and every expected value
+// is derived by hand here.
+// Both EMAs seed at 2000. At 21, the fast rises by 200/5 = 40 and the slow
+// by 200/11, giving the first signal. The close at 22 (2020) is below fast
+// (2036); at 23 the close (2500) crosses above fast (2128.8), giving the add.
+// The two sizes are 1000/2200 (about 0.45) and
+// 0.1 * (10000 + 200 * (1000/2200)) / 2500 (about 0.40). The second is
+// smaller, so its stop takes only part of the first lot.
+// The first bracket is 2300 +/- 500; the second is 2600 +/- 500. No target
+// is touched. On 25, 2050 <= 2100 < 2400, and 2050 > 1800. With cap two,
+// FIFO closes part of entry 22 at 2100. On 26, 1750 <= 1800 < 2150. The
+// first bracket closes the rest of entry 22 and all of entry 24 at 1800.
+// That is three rows, two at another entry's level. With cap one the add
+// is refused, so only entry 22 closes, at its own level on 26.
 void check_report(int cap) {
-    ReportHost host(cap);
-    host.replay(btc_bars());
-    const int count = host.trade_count();
-    const int expected = cap == 1 ? 30 : 63;
-    require(count == expected, "expected " + std::to_string(expected) + " closed rows, saw "
-            + std::to_string(count));
-    // The two stops on bar 126 and all closed rows in the three affected groups.
     struct Fill {
         int entry_bar;
         double entry;
         int exit_bar;
         double exit;
     };
-    const std::vector<Fill> reported{
-        {118, 43946.26, 126, 43446.26}, {124, 43931.10, 126, 43431.10},
-        {415, 42807.04, 418, 42415.32}, {415, 42807.04, 424, 42307.04},
-        {416, 42915.32, 424, 42307.04}, {423, 42738.70, 424, 42238.70},
-        {553, 40179.53, 555, 39679.53}, {554, 39769.98, 559, 40154.39},
-        {557, 39654.39, 559, 40154.39}, {557, 39654.39, 562, 40269.98},
-        {808, 43119.06, 835, 42619.06}, {826, 42942.73, 838, 42442.73},
-        {837, 42880.79, 838, 42380.79},
+    const auto fills = cap == 1 ? std::vector<Fill>{{22, 2300, 26, 1800}} : std::vector<Fill>{
+        {22, 2300, 25, 2100}, {22, 2300, 26, 1800}, {24, 2600, 26, 1800},
     };
+    auto bars = hourly_bars();
+    const auto replay = [&](ReportHost& host, const char* label) {
+        host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        const auto& error = host.last_error();
+        std::cerr << "cap " << cap << ' ' << label << " run error '" << error
+                  << "', expected empty\n";
+        require(error.empty(), "NOT COMPARED: run error '" + error + "', expected empty");
+    };
+    ReportHost host(cap);
+    replay(host, "baseline");
+    const int count = host.trade_count();
+    const int expected = static_cast<int>(fills.size());
+    std::cerr << "cap " << cap << " closed rows " << count << ", expected " << expected << '\n';
+    require(count == expected, "NOT COMPARED: " + std::to_string(count) + " closed rows, expected "
+            + std::to_string(expected));
+
     int other_level = 0;
     std::vector<Trade> trades;
     for (int i = 0; i < count; ++i) {
         const auto trade = host.get_trade(i);
+        std::cerr << "  " << trade.entry_bar_index << '@' << trade.entry_price << " -> "
+                  << trade.exit_bar_index << '@' << trade.exit_price << ": long " << trade.is_long
+                  << ", IDs '" << trade.entry_id << "'/'" << trade.exit_id
+                  << "', size " << trade.qty << ", open " << trade.open_at_end
+                  << "; expected long 1, IDs 'Long'/'Long exit', positive size, open 0\n";
         require(trade.is_long && trade.entry_id == "Long" && trade.exit_id == "Long exit"
                 && trade.qty > 0.0 && !trade.open_at_end, "unexpected trade side, id or size");
         if (!near(std::abs(trade.exit_price - trade.entry_price), distance)) ++other_level;
@@ -290,19 +302,38 @@ void check_report(int cap) {
             return owner.entry_bar_index <= trade.exit_bar_index
                 && near(std::abs(trade.exit_price - owner.entry_price), distance);
         };
-        require(std::any_of(trades.begin(), trades.end(), owns_level),
-                "exit off every entry's bracket at bar " + std::to_string(trade.exit_bar_index));
+        const bool has_owner = std::any_of(trades.begin(), trades.end(), owns_level);
+        std::cerr << "  exit " << trade.exit_bar_index << '@' << trade.exit_price
+                  << " has an earlier or equal entry " << distance << " away: " << has_owner
+                  << ", expected 1\n";
+        require(has_owner, "exit off every entry's bracket");
     }
-    require(other_level == (cap == 1 ? 0 : 20), "wrong number of FIFO rows at another level");
-    if (cap == 1) return;
-    for (const auto& fill : reported) {
+    const int expected_other = cap == 1 ? 0 : 2;
+    std::cerr << "  rows at another entry's level " << other_level
+              << ", expected " << expected_other << '\n';
+    require(other_level == expected_other, "wrong number of FIFO rows at another level");
+    for (const auto& fill : fills) {
         const auto matches = [&](const Trade& trade) {
             return trade.entry_bar_index == fill.entry_bar && near(trade.entry_price, fill.entry)
                 && trade.exit_bar_index == fill.exit_bar && near(trade.exit_price, fill.exit);
         };
-        require(std::count_if(trades.begin(), trades.end(), matches) == 1,
-                "missing or duplicate reported fill from bar " + std::to_string(fill.entry_bar));
+        const auto matched = std::count_if(trades.begin(), trades.end(), matches);
+        std::cerr << "  " << fill.entry_bar << '@' << fill.entry << " -> "
+                  << fill.exit_bar << '@' << fill.exit << " matches " << matched
+                  << ", expected 1\n";
+        require(matched == 1, "missing or duplicate fill");
     }
+
+    // Raising the low to 1850 skips the 1800 stop, removing one row at cap
+    // one or two at cap two. The 2100 stop on 25 still closes one row at cap two.
+    bars[26].low = 1850;
+    ReportHost control(cap);
+    replay(control, "control");
+    const int changed = control.trade_count();
+    const int expected_changed = cap == 1 ? 0 : 1;
+    std::cerr << "  control closed rows " << changed << ", expected " << expected_changed
+              << ", baseline " << count << '\n';
+    require(changed == expected_changed && changed != count, "missing stop must change row count");
 }
 
 int failures = 0;
@@ -351,7 +382,7 @@ int main() {
     row("newer stop then 256 unrounded partial closes", [] {
         check_slot(newer_first, Exit::Ticks, true, false, 0.0, 256);
     });
-    row("BTCUSDT hourly, pyramiding 2", [] { check_report(2); });
-    row("BTCUSDT hourly, pyramiding 1", [] { check_report(1); });
+    row("hourly bars, pyramiding 2", [] { check_report(2); });
+    row("hourly bars, pyramiding 1", [] { check_report(1); });
     return failures == 0 ? 0 : 1;
 }

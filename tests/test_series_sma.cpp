@@ -9,15 +9,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
-// Unit vectors use independent arithmetic, finite TV captures where cited,
-// and a full-feed comparison with real fixed SMA for numeric alignment.
+// Unit vectors use independent arithmetic and reference values where cited.
+// The long comparison with fixed SMA uses invented closes.
 // All compute sequences below represent ordinary successive bar updates.
 namespace {
 
@@ -390,40 +387,20 @@ void retained_history_and_storage() {
 }
 
 void constant_length_corpus_comparison() {
-    // Existing checked-in BTCUSDT 60m corpus-feed copy, FULL 1441-row series:
-    // tests/fixtures/qty_step_mincontract/btc60/feed/bars.csv (header + 1441).
-    // This fixed-N=20 exercise of the VARIABLE adapter is not coverage of a
-    // generated constant-length script or proof of its codegen routing.
-    // Report the numeric difference from fixed SMA across every numeric row.
-    // This feed does not provide independent TradingView expectations.
-    const std::string file = __FILE__;
-    const auto slash = file.find_last_of("/\\");
-    assert(slash != std::string::npos);
-    std::ifstream input(file.substr(0, slash) +
-        "/fixtures/qty_step_mincontract/btc60/feed/bars.csv");
-    assert(input.is_open());
-    std::string line;
-    assert(static_cast<bool>(std::getline(input, line)));
-    assert(line == "timestamp,open,high,low,close,volume");
-    struct Source {
-        std::int64_t time;
-        double close;
-    };
-    std::vector<Source> sources;
-    while (std::getline(input, line)) {
-        std::istringstream row(line);
-        std::string cell;
-        assert(static_cast<bool>(std::getline(row, cell, ',')));
-        std::size_t used = 0;
-        const auto time = std::stoll(cell, &used);
-        assert(used == cell.size());
-        for (int field = 1; field != 5; ++field)
-            assert(static_cast<bool>(std::getline(row, cell, ',')));
-        const double close = std::stod(cell, &used);
-        assert(used == cell.size() && std::isfinite(close));
-        sources.push_back({time, close});
-    }
-    assert(input.eof() && sources.size() == 1441);
+    // Not measured on TradingView: the bars are invented and every expected
+    // value is derived by hand here.
+    // For hour i starting at zero, close = 100 + i % 21, for 336 hours.
+    // The first full window needs 20 closes: 20 - 1 = 19 warm-up hours, then 336 - 19 = 317 means.
+    // A full ramp sums to 21 * 100 + (20 * 21) / 2 = 2310.
+    // The last 20 closes omit the next phase m = (i + 1) % 21, so their sum
+    // is 2310 - (100 + m) = 2210 - m. Both sums stay exact as small integers.
+    // Both divide by 20, so any rounding of the mean is shared and the distance is zero.
+    constexpr std::size_t hours = 336;
+    constexpr std::size_t period = 21;
+    constexpr int length = 20;
+    constexpr std::size_t expected_warmup = length - 1;
+    constexpr std::size_t expected_numeric = hours - expected_warmup;
+    constexpr double close_change = 20;
 
     static_assert(sizeof(double) == sizeof(std::uint64_t));
     static_assert(std::numeric_limits<double>::is_iec559 &&
@@ -438,70 +415,99 @@ void constant_length_corpus_comparison() {
         return (bits & sign) ? ~bits : (bits ^ sign);
     };
     struct Difference {
-        std::size_t row = 0; // zero-based data row, excluding the CSV header
-        std::int64_t time = 0;
+        std::size_t hour = 0;
         double source = 0;
         double variable = 0;
         double fixed = 0;
         std::uint64_t ulp = 0;
     };
+    const auto require_output = [](int result) {
+        if (result < 0 || std::fflush(stdout) != 0 || std::ferror(stdout))
+            throw std::runtime_error("SMA comparison stdout write failed");
+    };
+
     Difference first, maximum;
-    SeriesSma actual;
-    pineforge::ta::SMA fixed(20);
-    std::size_t numeric = 0, warmup_na = 0, differences = 0;
-    for (std::size_t i = 0; i != sources.size(); ++i) {
-        const auto& source = sources[i];
-        const double value = actual.compute(source.close, 20);
-        const double expected = fixed.compute(source.close);
-        if (std::isnan(expected)) {
-            assert(std::isnan(value));
+    SeriesSma variable, changed_variable;
+    pineforge::ta::SMA fixed(length), changed_fixed(length);
+    double variable_mean = na<double>(), fixed_mean = na<double>();
+    double changed_variable_mean = na<double>(), changed_fixed_mean = na<double>();
+    std::size_t numeric = 0, warmup_na = 0, differences = 0, wrong_means = 0;
+    for (std::size_t i = 0; i != hours; ++i) {
+        const double close = 100.0 + static_cast<double>(i % period);
+        const double changed_close = i + 1 == hours ? close + close_change : close;
+        variable_mean = variable.compute(close, length);
+        fixed_mean = fixed.compute(close);
+        changed_variable_mean = changed_variable.compute(changed_close, length);
+        changed_fixed_mean = changed_fixed.compute(changed_close);
+
+        const bool warmup = i < expected_warmup;
+        const double omitted_phase = static_cast<double>((i + 1) % period);
+        const double expected = warmup ? na<double>() : (2210.0 - omitted_phase) / length;
+        const bool state_matches = warmup
+            ? std::isnan(variable_mean) && std::isnan(fixed_mean)
+            : std::isfinite(variable_mean) && std::isfinite(fixed_mean);
+        require_output(std::printf(
+            "SMA hour=%zu variable=%a fixed=%a expected=%a expected_state=%s%s\n",
+            i, variable_mean, fixed_mean, expected, warmup ? "NaN" : "finite",
+            state_matches ? "" : " NOT COMPARED: result state differs"));
+        assert(state_matches);
+        if (std::isnan(fixed_mean)) {
             ++warmup_na;
-        } else {
-            assert(std::isfinite(value) && std::isfinite(expected));
-            const auto value_key = ordered_key(value);
-            const auto fixed_key = ordered_key(expected);
-            const auto ulp = value_key >= fixed_key
-                ? value_key - fixed_key : fixed_key - value_key;
-            if (ulp != 0) {
-                const Difference difference{i, source.time, source.close, value, expected, ulp};
-                if (differences == 0) first = difference;
-                if (ulp > maximum.ulp) maximum = difference; // earliest maximum on ties
-                ++differences;
-            }
-            ++numeric;
+            continue;
+        }
+        ++numeric;
+        if (variable_mean != expected || fixed_mean != expected) ++wrong_means;
+
+        const auto value_key = ordered_key(variable_mean);
+        const auto fixed_key = ordered_key(fixed_mean);
+        const auto ulp = value_key >= fixed_key ? value_key - fixed_key : fixed_key - value_key;
+        if (ulp != 0) {
+            const Difference difference{i, close, variable_mean, fixed_mean, ulp};
+            if (differences == 0) first = difference;
+            if (ulp > maximum.ulp) maximum = difference; // earliest maximum on ties
+            ++differences;
         }
     }
-    assert(numeric == 1441 - 20 + 1 && numeric > 0);
-    assert(warmup_na == 19 && numeric + warmup_na == sources.size());
 
-    const auto require_output = [](int result) {
-        if (result < 0)
-            throw std::runtime_error("ARITHMETIC_DIFFERENCE stdout write failed");
-    };
+    const bool counts_match = numeric == expected_numeric && warmup_na == expected_warmup;
     require_output(std::printf(
-        "ARITHMETIC_DIFFERENCE scope=variable_adapter_fixed_N_exercise "
-        "generated_constant_script_coverage=false length=20 rows=%zu numeric=%zu "
-        "warmup_na=%zu differences=%zu max_ulp=%" PRIu64 " row_ids=zero_based\n",
-        sources.size(), numeric, warmup_na, differences, maximum.ulp));
+        "SMA hours=%zu warmup_na=%zu expected_warmup_na=%zu numeric=%zu expected_numeric=%zu%s\n",
+        hours, warmup_na, expected_warmup, numeric, expected_numeric,
+        counts_match ? "" : " NOT COMPARED: row counts differ"));
+    assert(counts_match);
+
     const auto emit_difference = [&](const char* kind, const Difference& difference) {
         require_output(std::printf(
-            "ARITHMETIC_DIFFERENCE kind=%s row=%zu csv_line=%zu time=%" PRId64
+            "ARITHMETIC_DIFFERENCE kind=%s hour=%zu"
             " source=%a variable=%a fixed=%a ulp=%" PRIu64 "\n",
-            kind, difference.row, difference.row + 2, difference.time,
-            difference.source, difference.variable, difference.fixed, difference.ulp));
+            kind, difference.hour, difference.source, difference.variable,
+            difference.fixed, difference.ulp));
     };
     if (differences != 0) {
         emit_difference("first", first);
         emit_difference("maximum", maximum);
     } else {
         require_output(std::printf(
-            "ARITHMETIC_DIFFERENCE kind=first row=none\n"
-            "ARITHMETIC_DIFFERENCE kind=maximum row=none\n"));
+            "ARITHMETIC_DIFFERENCE kind=first hour=none\n"
+            "ARITHMETIC_DIFFERENCE kind=maximum hour=none\n"));
     }
-    if (std::fflush(stdout) != 0 || std::ferror(stdout))
-        throw std::runtime_error("ARITHMETIC_DIFFERENCE stdout flush failed");
-    // Both classes made the same two-sum updates in the same order.
-    assert(differences == 0);
+    require_output(std::printf(
+        "ARITHMETIC_DIFFERENCE length=%d differences=%zu max_ulp=%" PRIu64
+        " expected_max_ulp=0 wrong_means=%zu expected_wrong_means=0\n",
+        length, differences, maximum.ulp, wrong_means));
+    assert(maximum.ulp == 0 && wrong_means == 0);
+
+    // At hour 335 the omitted phase is 0, so the original mean is 2210 / 20 = 110.5.
+    // Raising only that close from 120 to 140 adds 20 / 20 = 1 to both means.
+    constexpr double expected_change = close_change / length;
+    const double variable_change = changed_variable_mean - variable_mean;
+    const double fixed_change = changed_fixed_mean - fixed_mean;
+    require_output(std::printf(
+        "SMA control hour=%zu variable=%a changed_variable=%a fixed=%a changed_fixed=%a "
+        "variable_change=%a fixed_change=%a expected_change=%a\n",
+        hours - 1, variable_mean, changed_variable_mean, fixed_mean, changed_fixed_mean,
+        variable_change, fixed_change, expected_change));
+    assert(variable_change == expected_change && fixed_change == expected_change);
 }
 
 }  // namespace

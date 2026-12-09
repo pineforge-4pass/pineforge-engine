@@ -18,6 +18,7 @@ import re
 import sys
 from typing import Callable, Iterable
 
+from check_private_fixture_reads import is_removed, load_removed
 from private_fixture_policy import fixture_revision, private_fixtures_overlay
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,8 +31,8 @@ LEDGER = ROOT / "tests/twin_parity_ledger.md"
 # executable code means a ledger/inventory rewrite cannot silently redefine
 # what the guard proves.
 BASE_MANIFEST_SHA256 = "17b16210aeb1d0f64f64c14845bbcf42c956a9cdcf7e0f564e7d4de0393ad3dd"
-INVENTORY_SHA256 = "31e4f7282f0ea1001a01d748259c6fb16a5559b9b20a5821fe397565970d24b9"
-LEDGER_SHA256 = "321a557353dfd94cf0896704e233606cd1b8458b94f41c998214ccb9f55e2a36"
+INVENTORY_SHA256 = "1798b43d51dd07b5ffceaf45f93e3e4ca35266726ee5a3a295a2d7548c6d49c5"
+LEDGER_SHA256 = "ce1246c0dc4f8986427e4248b0ecbf70b629410ac16d17e4126a989ee0a3cac6"
 
 APPENDIX_HEADING = "## Appendix 5 — CHECK-parity unobservable literal ledger"
 TABLE_HEADING = "| base file:line | CHECK text | reason unobservable | covering twin row |"
@@ -540,6 +541,14 @@ def _skip_or_fail_private(
     skipped_private.append((name, missing))
 
 
+def declared_private_twin(name: str, paths: tuple[set[str], set[str]]) -> bool:
+    """Apply find_twin's filename pattern to the declarations, even without an overlay."""
+    pattern = Path("tests") / (name + "_l4*.cpp")
+    dirs, files = paths
+    return is_removed(pattern.as_posix(), dirs, files) or any(
+        path.parent == pattern.parent and path.match(pattern.name) for path in map(Path, files))
+
+
 def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
                     ledger: Path = LEDGER, base_manifest: Path = BASE_MANIFEST,
                     base_reader: Callable[[str], str] | None = None,
@@ -558,17 +567,39 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
     rewrites = inventory_data.get("observableRewrites", {})
     if not isinstance(rewrites, dict):
         raise ParityError("twin inventory observableRewrites must be an object")
+    private_paths = load_removed(root)
+
+    def check_covering(row: LedgerLiteral | RangeLedgerLiteral) -> None:
+        try:
+            validate_covering_row(root, row)
+        except (OSError, UnicodeError, ParityError):
+            citations = COVERING_ROW.finditer(row.covering)
+            if any(is_removed(match["path"], *private_paths) for match in citations):
+                raise ParityError("NOT COMPARED: twinAssertions") from None
+            raise
+
     total_base = total_matched = total_ledgered = total_rewritten = total_extra = 0
     used_exact: set[tuple[str, str]] = set()
     used_ranges: set[tuple[str, int, int]] = set()
     restored_fingerprints: dict[str, str] = {}
     skipped_private: list[tuple[str, str]] = []
     for name in selected:
+        private = declared_private_twin(name, private_paths)
+        private_rewrite = private and name in rewrites
+        if private_rewrite and isinstance(rewrites[name], dict):
+            for field in ("twin", "twinAssertions", "twinAssertionSha256"):
+                if field in rewrites[name]:
+                    raise ParityError("unexpected private rewrite field: " + field)
         removed = removed_private_test(root, name)
         if removed:
+            if private:
+                removed = "twin"
+                if private_fixtures_overlay():
+                    raise ParityError("NOT COMPARED: twin")
             _skip_or_fail_private(name, removed, skipped_private)
             continue
         base_path = "tests/" + name + ".cpp"
+        field = "baseAssertions"
         try:
             if base_reader is not None:
                 # base_reader resolves includes in the current tree's tests/, not the recorded commit's.
@@ -577,16 +608,31 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
                 if manifest is None or name not in manifest:
                     raise ParityError("base manifest lacks " + name)
                 base = manifest[name]
+            field = "twin"
             twin = find_twin(root / "tests", name)
             twin_path = "tests/" + twin.name
+            field = "twinAssertions"
             twin_assertions = extract_assertions(twin.read_text(), twin_path, root=root)
         except MissingLocalIncludeError as error:
-            if not has_pinned_private_row(root, name):
+            pinned = has_pinned_private_row(root, name)
+            if private and (not pinned or private_fixtures_overlay()):
+                raise ParityError("NOT COMPARED: " + field) from None
+            if not pinned:
                 raise
-            _skip_or_fail_private(name, error.missing_path, skipped_private)
+            _skip_or_fail_private(name, field if private else error.missing_path, skipped_private)
             continue
+        except (OSError, UnicodeError, ParityError):
+            if private:
+                raise ParityError("NOT COMPARED: " + field) from None
+            raise
+        if private_rewrite:
+            if len(twin_assertions) == 0:
+                raise ParityError("NOT COMPARED: twinAssertions")
+            _assertion_digest(twin_assertions)
         if name in RESTORED_CLONE_TWINS:
             if len(twin_assertions) < MIN_RESTORED_ASSERTIONS:
+                if private:
+                    raise ParityError("insufficient evidence: twinAssertions")
                 raise ParityError(
                     f"restored twin {name} has only {len(twin_assertions)} assertions; "
                     f"requires at least {MIN_RESTORED_ASSERTIONS}")
@@ -594,6 +640,8 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             duplicate = next((other for other, value in restored_fingerprints.items()
                               if value == fingerprint), None)
             if duplicate:
+                if private:
+                    raise ParityError("duplicate evidence: twin")
                 raise ParityError(f"restored twins share one body: {duplicate}, {name}")
             restored_fingerprints[name] = fingerprint
 
@@ -611,7 +659,7 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
                 raise ParityError("Appendix 5 literal does not uniquely match base assertion: "
                                   + row.location + " " + row.text)
             remaining.discard(matches[0])
-            validate_covering_row(root, row)
+            check_covering(row)
             used_exact.add(key)
 
         ordered_ranges = sorted(relevant_ranges.values(),
@@ -628,7 +676,7 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             # partly observable claim.
             if len(available) == row.count:
                 remaining.difference_update(available)
-                validate_covering_row(root, row)
+                check_covering(row)
                 used_ranges.add((row.path, row.first_line, row.last_line))
 
         remaining_by_text: dict[str, list[int]] = {}
@@ -663,6 +711,8 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
                 matched += 1
             else:
                 if _is_obvious_tautology(assertion):
+                    if private:
+                        raise ParityError("tautological assertion: twinAssertions")
                     raise ParityError("tautological additional twin assertion: "
                                       + assertion.location + " " + assertion.text)
                 extra += 1
@@ -675,35 +725,44 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
                           if base[index].path == row.path
                           and row.first_line <= base[index].line <= row.last_line]
             if len(candidates) < row.count:
+                if private:
+                    raise ParityError("insufficient evidence: twinAssertions")
                 raise ParityError(
                     f"Appendix 5 range {row.location} requires {row.count} unmatched "
                     f"assertions, found only {len(candidates)}")
             remaining.difference_update(candidates[:row.count])
-            validate_covering_row(root, row)
+            check_covering(row)
             used_ranges.add(key)
 
         if remaining:
             rewrite = rewrites.get(name)
             if not isinstance(rewrite, dict):
+                if private:
+                    raise ParityError("missing evidence: observableRewrites")
                 first = base[min(remaining)]
                 raise ParityError(
                     f"literal parity mismatch for {name}: uncovered {first.location} {first.text}; "
                     f"base={len(base)} matched={matched} ledgered="
                     f"{len(relevant) + sum(row.count for row in relevant_ranges.values())} "
                     f"extra={extra}")
-            expected = {
-                "twin": twin.name,
-                "baseAssertions": len(base),
-                "twinAssertions": len(twin_assertions),
-                "twinAssertionSha256": _assertion_digest(twin_assertions),
-            }
+            expected = {"baseAssertions": len(base)}
+            if not private:
+                expected.update({
+                    "twin": twin.name,
+                    "twinAssertions": len(twin_assertions),
+                    "twinAssertionSha256": _assertion_digest(twin_assertions),
+                })
             for key, value in expected.items():
                 if rewrite.get(key) != value:
+                    if private:
+                        raise ParityError("observable rewrite evidence changed: " + key)
                     raise ParityError(
                         f"observable rewrite evidence changed for {name}: "
                         f"{key} expected {rewrite.get(key)!r}, got {value!r}")
             reason = rewrite.get("reason")
             if not isinstance(reason, str) or not reason.strip():
+                if private:
+                    raise ParityError("missing evidence: reason")
                 raise ParityError("observable rewrite lacks a reason: " + name)
             total_rewritten += len(remaining)
             remaining.clear()
@@ -713,6 +772,9 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
         total_extra += extra
 
     for name, removed in skipped_private:
+        if removed in ("twin", "twinAssertions", "baseAssertions"):
+            print("check_twin_parity: NOT COMPARED: " + removed, file=sys.stderr)
+            continue
         print(f"check_twin_parity: private fixtures not present: {removed} "
               f"(family {name})", file=sys.stderr)
     skipped_names = {name for name, _ in skipped_private}

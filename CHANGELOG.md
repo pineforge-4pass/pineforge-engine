@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A declared series origin starts chart script history at the first chart bar it includes. (#1421)
 - A default full-equity market reversal on a whole-unit lot grid now holds the position when the next open cannot fund the turn, even when the script follows the entry with `strategy.close` and `strategy.close_all`.
 - **Modules built against ABI 6 must be rebuilt.** `PF_ABI_VERSION` is 7 because the public source-adapter placement struct gains the exit's requested percentage, and the loader refuses libraries stamped 6 (#1461, #1462).
 - A multi-window session with an installed symbol calendar now clears a
@@ -52,6 +53,15 @@ version number follows semantic versioning over the surfaces the
   The chart reads the newer bucket, with the earlier bucket in the request's history. (#1477)
 - After an intraday request bucket has completed, the next bucket now completes on its only
   input when that bar's close reaches the bucket's end. (#1475)
+- A run graded against a TradingView range whose tape records `openTradeNumbers` ends where
+  TradingView's range ends: the range is [from, to). `scripts/run_strategy.py` fed the chart bar
+  that opens at `to`, kept request rows one chart interval past it and wrote an engine entry on the
+  bar that opens at a recorded served range's `to`; for such a tape it now feeds the bars that open
+  before `to`, stops request rows at `to` and writes no entry on or after the served `to`. A tape
+  that lacks `openTradeNumbers` keeps the bar opening at the range end, its request rows and its
+  entries. The end-of-range position row is written only when the tape's range metadata
+  (`rangeMode`, `openTradeNumbers`) says the tape has one. A tape's last trade row, the fallback
+  when no range is recorded, still bounds the feed inclusively. (#1456)
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books

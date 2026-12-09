@@ -10,32 +10,10 @@ import re
 import subprocess
 
 import check_twin_parity as parity
+from check_private_fixture_reads import is_removed, load_removed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-
-OBSERVABLE_REWRITES = {
-    "test_direct_short_reversal_affordability": "owner-seeded margin fixtures are rebuilt as public command tapes",
-    "test_engine_risk": "protected risk-latch reads are rewritten to public trade and position outcomes",
-    "test_entry_bar_margin_path": "owner-seeded margin checkpoints are rewritten to public margin rows",
-    "test_exit_activation_routes": "retired pending-leg reads are rewritten to public bracket trades",
-    "test_exit_leg_activation": "owner activation bounds are rewritten to public pending/trade projections",
-    "test_exit_leg_lifecycle_integration": "private lifecycle drives are rewritten to source commands",
-    "test_exit_lifecycle_availability": "private lifecycle availability is rewritten to public trade timing",
-    "test_exit_lifecycle_clock": "fixture-owner clock reads are rewritten through the fixture facade",
-    "test_exit_lifecycle_reflection": "retired reflection fields are rewritten to the live lifecycle facade",
-    "test_integration": "legacy owner reads in the integration TU are rewritten to source-host projections",
-    "test_live_order_derived": "the invented short-seed book and its fixture probe answers are removed (the final-short probe is checked against a real replay in the probe differential), the predecessor stub becomes a read of the exported row bit, and the default stop partition follows the shipped value 1",
-    "test_live_pending_order_mirror": "PendingOrder reads are rewritten to the frozen public C row",
-    "test_live_state_hash": "retired source-book mutations are rewritten to adapter-owned state transitions",
-    "test_margin_admission_gate": "private admission-book mutations are rewritten to public command outcomes",
-    "test_margin_call": "owner-seeded margin scenarios are rewritten to public trade and liquidation rows",
-    "test_order_birth_provenance": "retired order objects are rewritten to adapter birth receipts",
-    "test_percent_equity_open_entry_fee": "owner sizing reads are rewritten to public fills and fee rows",
-    "test_reservation_expansion": "private reservation objects are rewritten to pending and trade projections",
-    "test_settlement_observation_boundary": "private settlement seams are rewritten to Applied trade observations",
-    "test_small_money_margin_residual": "owner-seeded residual state is rewritten to a real opening tape",
-}
 
 
 def git(*args: str) -> str:
@@ -48,14 +26,15 @@ def git(*args: str) -> str:
 
 def assertion_lines(path: Path) -> list[int]:
     return [row.line for row in parity.extract_assertions(
-        path.read_text(), "tests/" + path.name)]
+        path.read_text(), path.relative_to(ROOT).as_posix(), root=ROOT)]
 
 
 def rewrite_covering_lines(section: str) -> str:
+    private_paths = load_removed(ROOT)
     counters: dict[str, int] = {}
     cache: dict[str, list[int]] = {}
     pattern = re.compile(
-        r"(?P<path>tests/test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):\d+")
+        r"(?P<path>tests/(?:[\w-]+/)*test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):\d+")
 
     def replace(match: re.Match[str]) -> str:
         relative = match["path"]
@@ -66,7 +45,112 @@ def rewrite_covering_lines(section: str) -> str:
         counters[relative] = index + 1
         return relative + ":" + str(lines[index % len(lines)])
 
-    return pattern.sub(replace, section)
+    lines = []
+    for line in section.splitlines(keepends=True):
+        if not any(is_removed(match["path"], *private_paths) for match in pattern.finditer(line)):
+            line = pattern.sub(replace, line)
+        lines.append(line)
+    return "".join(lines)
+
+
+def refresh_observable_rewrites(
+    entries: dict[str, dict], tests_dir: Path, base_rows: dict[str, list[dict]]
+) -> dict[str, dict]:
+    if not isinstance(entries, dict):
+        raise parity.ParityError("twin inventory observableRewrites must be an object")
+    private_paths = load_removed(tests_dir.parent)
+    rewrites = {}
+    for name, entry in entries.items():
+        rows = base_rows.get(name)
+        if not rows:
+            raise parity.ParityError("observable rewrite lacks base rows: " + name)
+        reason = entry.get("reason") if isinstance(entry, dict) else None
+        if not isinstance(reason, str):
+            raise parity.ParityError("observable rewrite lacks a reason: " + name)
+        rewrites[name] = {"baseAssertions": len(rows), "reason": reason}
+        if parity.declared_private_twin(name, private_paths):
+            continue
+        try:
+            twin = parity.find_twin(tests_dir, name)
+            twin_rows = parity.extract_assertions(twin.read_text(), twin.name, root=tests_dir)
+        except (OSError, UnicodeError, parity.ParityError) as error:
+            raise parity.ParityError(
+                f"cannot refresh observable rewrite {name}: {error}") from error
+        rewrites[name].update({
+            "twin": twin.name,
+            "twinAssertions": len(twin_rows),
+            "twinAssertionSha256": parity._assertion_digest(twin_rows),
+        })
+    return rewrites
+
+
+def serialize_inventory(inventory: dict) -> str:
+    return json.dumps(inventory, indent=2, sort_keys=True) + "\n"
+
+
+def refresh_ledger(ledger: str) -> str:
+    start = ledger.find(parity.APPENDIX_HEADING)
+    if start < 0:
+        raise SystemExit("source ledger lacks Appendix 5")
+    section = ledger[start:]
+    ending = "\n"
+    following = re.search(r"^##\s+", section[len(parity.APPENDIX_HEADING):], re.M)
+    if following:
+        end = len(parity.APPENDIX_HEADING) + following.start()
+        section = section[:end]
+        ending = ledger[start + len(section.rstrip()):]
+    section = rewrite_covering_lines(section)
+    identity_twin = ROOT / "tests/test_pending_order_identity_l4d.cpp"
+    identity_lines = assertion_lines(identity_twin)
+    if len(identity_lines) < 3:
+        raise SystemExit("pending-order identity twin lacks public assertions")
+    identity_row = (
+        "| tests/test_pending_order_identity.cpp:93-463 | 97 CHECKs | "
+        "retired pending-owner/OCA mutation matrix | the base drives the deleted "
+        "PendingOrder book and private matcher directly; the switched twin uses "
+        "real source commands and observes request incarnations, OCA identity, "
+        "trade rows and live lots | "
+        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[0]} public request identity; "
+        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[1]} public incarnation; "
+        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[2]} public cohort identity |\n")
+    if identity_row not in section:
+        section = section.rstrip() + "\n" + identity_row
+    preamble = (
+        "# R4-D twin-parity ledger (repo-local CI fixture)\n\n"
+        "Extracted from the root-approved deletion ledger for base `" + parity.BASE
+        + "`. This file is consumed directly by CI; it has no campaign-path dependency.\n\n")
+    return preamble + section.rstrip() + ending
+
+
+def collect_base_tests(path: Path, names: list[str]) -> dict[str, dict]:
+    try:
+        record = path.read_text()
+    except FileNotFoundError:
+        tests = {}
+    else:
+        tests = json.loads(record)["tests"]
+
+    for name in names:
+        if name in tests:
+            continue
+        source_path = f"tests/{name}.cpp"
+        try:
+            source = git("show", f"{parity.BASE}:{source_path}")
+            rows = parity.extract_assertions(source, source_path)
+        except (SystemExit, parity.ParityError) as error:
+            if (isinstance(error, parity.MissingLocalIncludeError)
+                    and is_removed(error.missing_path, *load_removed(ROOT))):
+                test_name = Path(name).name
+                raise SystemExit(
+                    f"cannot read base assertions for {test_name}: "
+                    "missing declared private include") from None
+            raise SystemExit(f"cannot read base assertions for {name}: {error}") from error
+        tests[name] = {
+            "base": parity.BASE,
+            "sourceSha256": hashlib.sha256(source.encode()).hexdigest(),
+            "assertions": [{"line": row.line, "text": row.text} for row in rows],
+        }
+    return tests
 
 
 def main() -> int:
@@ -78,27 +162,15 @@ def main() -> int:
     inventory["schema"] = "pineforge-r4-d-twin-inventory/v2"
     inventory["base"] = parity.BASE
     names = [name for name in inventory["removed"] if name not in parity.A24_NAMES]
-    tests: dict[str, dict] = {}
-    for name in names:
-        source = git("show", f"{parity.BASE}:tests/{name}.cpp")
-        rows = parity.extract_assertions(source, "tests/" + name + ".cpp")
-        tests[name] = {
-            "sourceSha256": hashlib.sha256(source.encode()).hexdigest(),
-            "assertions": [{"line": row.line, "text": row.text} for row in rows],
-        }
-    rewrites = {}
-    for name, reason in OBSERVABLE_REWRITES.items():
-        twin = parity.find_twin(ROOT / "tests", name)
-        twin_rows = parity.extract_assertions(twin.read_text(), "tests/" + twin.name)
-        base_rows = tests[name]["assertions"]
-        rewrites[name] = {
-            "twin": twin.name,
-            "baseAssertions": len(base_rows),
-            "twinAssertions": len(twin_rows),
-            "twinAssertionSha256": parity._assertion_digest(twin_rows),
-            "reason": reason,
-        }
-    inventory["observableRewrites"] = rewrites
+    base_path = ROOT / "tests/twin_parity_base.json"
+    tests = collect_base_tests(base_path, names)
+    try:
+        inventory["observableRewrites"] = refresh_observable_rewrites(
+            inventory.get("observableRewrites", {}), ROOT / "tests",
+            {name: test["assertions"] for name, test in tests.items()},
+        )
+    except parity.ParityError as error:
+        raise SystemExit(str(error)) from error
     tree = git("rev-parse", parity.BASE + "^{tree}").strip()
     manifest = {
         "schema": "pineforge-r4-d-twin-base/v2",
@@ -107,37 +179,10 @@ def main() -> int:
         "assertionSyntax": "CHECK*/REQUIRE*/EXPECT*/assert; definitions excluded",
         "tests": tests,
     }
-    ledger = args.ledger.read_text()
-    start = ledger.find(parity.APPENDIX_HEADING)
-    if start < 0:
-        raise SystemExit("source ledger lacks Appendix 5")
-    section = ledger[start:]
-    following = re.search(r"^##\s+", section[len(parity.APPENDIX_HEADING):], re.M)
-    if following:
-        section = section[:len(parity.APPENDIX_HEADING) + following.start()]
-    section = rewrite_covering_lines(section)
-    identity_twin = ROOT / "tests/test_pending_order_identity_l4d.cpp"
-    identity_lines = assertion_lines(identity_twin)
-    if len(identity_lines) < 3:
-        raise SystemExit("pending-order identity twin lacks public assertions")
-    section = section.rstrip() + (
-        "\n| tests/test_pending_order_identity.cpp:93-463 | 97 CHECKs | "
-        "retired pending-owner/OCA mutation matrix | the base drives the deleted "
-        "PendingOrder book and private matcher directly; the switched twin uses "
-        "real source commands and observes request incarnations, OCA identity, "
-        "trade rows and live lots | "
-        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[0]} public request identity; "
-        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[1]} public incarnation; "
-        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[2]} public cohort identity |\n")
-    preamble = (
-        "# R4-D twin-parity ledger (repo-local CI fixture)\n\n"
-        "Extracted from the root-approved deletion ledger for base `" + parity.BASE
-        + "`. This file is consumed directly by CI; it has no campaign-path dependency.\n\n")
-    (ROOT / "tests/twin_parity_inventory.json").write_text(
-        json.dumps(inventory, indent=2, sort_keys=True) + "\n")
-    (ROOT / "tests/twin_parity_base.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    (ROOT / "tests/twin_parity_ledger.md").write_text(preamble + section.rstrip() + "\n")
+    ledger = refresh_ledger(args.ledger.read_text())
+    (ROOT / "tests/twin_parity_inventory.json").write_text(serialize_inventory(inventory))
+    base_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    (ROOT / "tests/twin_parity_ledger.md").write_text(ledger)
     print("wrote repo-local twin parity fixtures for", len(names), "tests")
     return 0
 
