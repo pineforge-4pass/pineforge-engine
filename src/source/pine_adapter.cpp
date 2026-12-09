@@ -35837,6 +35837,40 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         else has_short_candidate = true;
         if (has_long_candidate && has_short_candidate) break;
     }
+    // A market entry of the other side, called after a strategy.close of the
+    // held position, waits in pending_entries_ for that close's fill
+    // (flush_pending_entries). The rank reads it as that side's candidate. It
+    // leaves the queue only where the bar's order is rewritten below, so on
+    // every other return it keeps waiting.
+    bool waiting_candidate = false;
+    if (has_long_candidate != has_short_candidate && pending_entries_.size() == 1U
+        && delayed_market_orders_.empty() && pending_same_bar_commands_.empty()
+        && !config_.process_orders_on_close && !bar_magnifier_ && book_start != 0.0) {
+        const auto& entry = pending_entries_[0];
+        const auto& row = entry.snapshot;
+        const auto parent = placement_.find(row.paired_reversal_parent.incarnation);
+        waiting_candidate = row.paired_reversal_parent.incarnation != 0
+            && parent != placement_.end() && parent->second.family == PineOrderFamily::Close
+            && std::find(live_handles_.begin(), live_handles_.end(),
+                         row.paired_reversal_parent) != live_handles_.end()
+            && row.family == PineOrderFamily::Entry && row.opening
+            && row.is_long == !has_long_candidate && row.is_long == (book_start < 0.0)
+            && row.placement_script_open_ms == script_open_ms
+            && std::holds_alternative<native_order::Market>(entry.request.trigger)
+            && !finite_positive(row.exit_levels.limit) && !finite_positive(row.exit_levels.stop)
+            && !finite_positive(row.exit_levels.trail_points)
+            && !finite_positive(row.exit_levels.trail_price)
+            && !finite_positive(row.exit_levels.trail_offset)
+            && !row.birth.from_fill() && !row.birth.at_terminal_fill()
+            && row.oca_name.empty() && row.oca_type == 0
+            && row.cancellation.cause == PineCancellationCause::None
+            && !row.direction_gate && !row.affordability_close_only
+            && !row.replaced_opening && !row.frozen_market_instruction
+            && finite_positive(row.requested_qty)
+            && (row.qty_type < 0 || row.qty_type == static_cast<int>(QtyType::FIXED));
+        if (waiting_candidate && row.is_long) has_long_candidate = true;
+        else if (waiting_candidate) has_short_candidate = true;
+    }
     if (!has_long_candidate || !has_short_candidate) return;
     const auto working = host.native_working_requests();
     const auto definition_of = [&](const native_order::RequestHandle& handle) {
@@ -35858,6 +35892,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         std::size_t call_order_index = 0;
         double projected_before = 0.0;
         double held_opposite = 0.0;
+        bool waiting = false;
     };
     std::vector<Candidate> candidates;
     std::uint64_t min_queue = std::numeric_limits<std::uint64_t>::max();
@@ -35930,12 +35965,73 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         candidates.push_back({handle, queue, row.command_sequence, row.source_sequence,
                               row.is_long, own_units, 0.0, 0U, 0.0, 0.0});
     }
+    // The waiting entry was called after its close, so after every live
+    // candidate of the bar; it has no queue place until it is released.
+    if (waiting_candidate) {
+        const auto& row = pending_entries_[0].snapshot;
+        if (!have_first_candidate || row.command_sequence < first_cand_cmd_seq) return;
+        const double own_units = explicit_entry_quantity_floor(row.requested_qty, staged_.quantity_grid);
+        if (!finite_positive(own_units)) return;
+        if (own_units != 1.0) candidates_unit_qty = false;
+        if (row.is_long) ++long_count;
+        else ++short_count;
+        candidates.push_back({native_order::RequestHandle{},
+                              std::numeric_limits<std::uint64_t>::max(), row.command_sequence,
+                              row.source_sequence, row.is_long, own_units, 0.0, 0U, 0.0, 0.0,
+                              true});
+    }
     if (long_count == 0 || short_count == 0) return;
     const bool turn_called_before_reopen = book_start != 0.0
         && ((book_start > 0.0) != first_cand_is_long);
-    if (!same_cycle_opposite_market_read_shape(
+    // A held book whose bar also sends strategy.close orders, filling at the
+    // next open (TradingView, measured 2026-12-09): the closes fill first,
+    // then the long-side entry, then the short-side entry, each entry sized
+    // at the order bar in call order. Admitted for one market entry per
+    // side, the first called on the held side, with every other request of
+    // the book a market close of this bar called before the last entry and
+    // at least one called after the first.
+    bool next_open_closes = false;
+    if (!config_.process_orders_on_close && !bar_magnifier_ && book_start != 0.0
+        && long_count == 1U && short_count == 1U
+        && first_cand_is_long == (book_start > 0.0)) {
+        std::uint64_t last_queue = 0;
+        for (const auto& candidate : candidates)
+            last_queue = std::max(last_queue, candidate.queue);
+        bool close_between = false;
+        bool other_request = false;
+        for (const auto& handle : live_handles_) {
+            const bool is_candidate = std::any_of(candidates.begin(), candidates.end(),
+                [&](const Candidate& c) { return c.handle == handle; });
+            if (is_candidate) continue;
+            const auto* live = definition_of(handle);
+            const auto found = placement_.find(handle.incarnation);
+            if (!live || found == placement_.end()) {
+                other_request = true;
+                break;
+            }
+            const auto& row = found->second;
+            const auto* reduce = std::get_if<native_order::Reduce>(&live->request.intent);
+            const std::uint64_t queue = live->priority != 0
+                ? live->priority : live->handle.incarnation;
+            if (row.family != PineOrderFamily::Close || row.immediately
+                || row.projection_created_bar != bar
+                || row.placement_script_open_ms != script_open_ms
+                || !std::holds_alternative<native_order::Market>(live->request.trigger)
+                || !std::holds_alternative<native_order::Independent>(live->request.owner)
+                || !reduce || !std::get_if<native_order::ExplicitUnits>(&reduce->size)
+                || queue > last_queue
+                || (waiting_candidate
+                    && row.command_ordinal > pending_entries_[0].snapshot.command_ordinal)) {
+                other_request = true;
+                break;
+            }
+            if (queue > min_queue) close_between = true;
+        }
+        next_open_closes = close_between && !other_request;
+    }
+    if (!next_open_closes && (waiting_candidate || !same_cycle_opposite_market_read_shape(
             physical_start, bar, script_open_ms, candidates_unit_qty, working,
-            long_count, short_count, turn_called_before_reopen)) return;
+            long_count, short_count, turn_called_before_reopen))) return;
 
     struct PrecedingClose {
         std::uint64_t queue = 0;
@@ -35952,7 +36048,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
             continue;
         const std::uint64_t queue = live->priority != 0
             ? live->priority : live->handle.incarnation;
-        if (queue > min_queue) return;
+        if (queue > min_queue && !next_open_closes) return;
         const auto found = placement_.find(handle.incarnation);
         if (found == placement_.end()) continue;
         const auto& row = found->second;
@@ -35968,8 +36064,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
               });
 
     double projected = book_start;
-    for (const auto& close : closes) {
-        if (projected == 0.0) break;
+    const auto close_projection = [&](const PrecedingClose& close) {
         if (std::holds_alternative<native_order::Flatten>(close.definition->request.intent)) {
             projected = 0.0;
         } else if (const auto* reduce = std::get_if<native_order::Reduce>(
@@ -35979,7 +36074,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
                 projected += projected > 0.0 ? -delta : delta;
                 if (std::abs(projected) <= internal::kQtyEpsilon) projected = 0.0;
             } else {
-                return;
+                return false;
             }
         } else if (finite_positive(close.snapshot->projection_remaining_qty)) {
             const double delta = std::min(std::abs(projected),
@@ -35987,9 +36082,18 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
             projected += projected > 0.0 ? -delta : delta;
             if (std::abs(projected) <= internal::kQtyEpsilon) projected = 0.0;
         } else {
-            return;
+            return false;
         }
+        return true;
+    };
+    for (const auto& close : closes) {
+        if (close.queue > min_queue || projected == 0.0) break;
+        if (!close_projection(close)) return;
     }
+    // Closes called after the first entry (next_open_closes only) size the
+    // entries called after them.
+    std::size_t later_close = 0;
+    while (later_close < closes.size() && closes[later_close].queue <= min_queue) ++later_close;
 
     std::sort(candidates.begin(), candidates.end(),
               [](const Candidate& left, const Candidate& right) {
@@ -36001,6 +36105,10 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
               });
     for (std::size_t idx = 0; idx < candidates.size(); ++idx) {
         auto& candidate = candidates[idx];
+        for (; later_close < closes.size() && closes[later_close].queue < candidate.queue;
+             ++later_close) {
+            if (projected != 0.0 && !close_projection(closes[later_close])) return;
+        }
         candidate.call_order_index = idx;
         candidate.projected_before = projected;
         const bool opposite = projected != 0.0
@@ -36072,6 +36180,27 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
     native_order::ReplaceOptions in_place;
     in_place.keep_handle = true;
     for (const auto& candidate : candidates) {
+        if (candidate.waiting) {
+            // Released as release_paired_entries releases it at the close's
+            // fill, but here, so that it ranks after the bar's closes.
+            if (pending_entries_.size() != 1U
+                || pending_entries_[0].snapshot.command_sequence != candidate.command_sequence)
+                return;
+            auto queued = std::move(pending_write(pending_entries_));
+            pending_write(pending_entries_).clear();
+            auto& entry = queued[0];
+            entry.snapshot.paired_reversal_parent = {};
+            entry.snapshot.market_admission = {};
+            entry.snapshot.reverse_to = false;
+            entry.request.owner = native_order::Independent{};
+            entry.request.intent = native_order::Transact{
+                candidate.is_long ? candidate.transaction_units : -candidate.transaction_units};
+            const auto accepted = submit_or_replace(
+                std::move(entry.request), std::move(entry.snapshot), true,
+                entry.replacement_key);
+            if (!accepted) return;
+            continue;
+        }
         const auto* live = definition_of(candidate.handle);
         if (!live) return;
         native_order::Request request = live->request;
