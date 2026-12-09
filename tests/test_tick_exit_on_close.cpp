@@ -29,7 +29,8 @@ struct Slice { int entry; int bracket; double units; };
 // at 700 on that bar.
 // The second window uses close prices 1300, 900 and 1100. Its lower levels
 // are 800, 400 and 600. Bars 11, 12 and 13 reach those levels in that order;
-// the two-unit third entry therefore supplies two report rows.
+// with pyramiding three, the two-unit third entry is admitted and supplies
+// two report rows.
 // In the last window, bar 14 closes at 1000 after its low reaches 400.
 // That preceding range is ignored, and bar 16 reaches the later upper level
 // 1500.
@@ -206,7 +207,7 @@ int main() {
         ok &= check("only newer edit marketable", bars, buy, true, 2,
                     {{1, 1}, {2, 1}}, 6,
                     {{0, 1, 1}, {1, 0, 1}}, 5);
-        ok &= check("bracket outlives FIFO lot", bars, buy, true, 2,
+        ok &= check("bracket outlives FIFO lot", bars, buy, true, 3,
                     {{8, 1}, {9, 1}, {10, 2}}, 13,
                     {{0, 0, 1}, {1, 2, 1}, {2, 2, 1}, {2, 1, 1}});
         ok &= check("first eligible bar", bars, buy, true, 2,
