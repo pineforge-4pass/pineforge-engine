@@ -284,7 +284,7 @@ jobs:
 
   build-x86-gcc133:
     needs: [admit]
-    if: ${{ needs.admit.outputs.allowed == 'true' }}
+    if: ${{ needs.admit.outputs.allowed == 'true' && needs.admit.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     permissions: {contents: read}
     steps:
@@ -611,7 +611,11 @@ jobs:
           test "$ADMIT_RESULT" = success || fail "admission refused"
           test "$ALLOWED" = true || fail "admission did not allow the head"
           test "$PREFLIGHT_RESULT" = success || fail "preflight did not pass"
-          test "$X86_RESULT" = success || fail "native x86 GNU 13.3.0 build did not pass"
+          if test "$ADMIT_DOCS_ONLY" = true; then
+            test "$X86_RESULT" = skipped || fail "native x86 GNU 13.3.0 build was not skipped for a docs-only head"
+          else
+            test "$X86_RESULT" = success || fail "native x86 GNU 13.3.0 build did not pass"
+          fi
           test "$SECOND_DOCS_ONLY" = "$ADMIT_DOCS_ONLY" || fail "docs-only classification changed"
           test "$SECOND_GITHUB_ONLY" = "$ADMIT_GITHUB_ONLY" || fail "github-only classification changed"
           test "$SECOND_ARM_RELEVANT" = "$ADMIT_ARM_RELEVANT" || fail "arm relevance classification changed"
