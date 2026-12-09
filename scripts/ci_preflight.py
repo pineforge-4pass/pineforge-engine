@@ -6403,6 +6403,8 @@ def check_commands(source: Path, output: Path | None = None,
         # "outputs" block, with no engine (docs/outputs.md).
         ('report-outputs-key-tests',
          [sys.executable, str(source / 'scripts/test_report_outputs_keys.py')]),
+        ('run-strategy-trade-reasons-tests',
+         [sys.executable, str(source / 'scripts/test_run_strategy_trade_reasons.py')]),
         ('release-version-tests',
          [sys.executable, str(source / 'scripts/test_release_version.py')]),
         # Includes the single App-only main pull_request barrier, complete
