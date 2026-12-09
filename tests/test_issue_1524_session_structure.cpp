@@ -59,7 +59,7 @@ int main() {
     for (const Recorded& list : recorded) {
         const std::string windows = list.windows;
         for (const std::string& session : {windows, windows + ":23456"}) {
-            expect(trading_days(session) == opens_at(list.open), session + ": its trading days");
+            expect(trading_days(session) == opens_at(list.open), session + ": its trading days");  // engine rule, not measured
         }
     }
 

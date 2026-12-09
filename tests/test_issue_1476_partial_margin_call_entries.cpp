@@ -156,14 +156,14 @@ void check(const Row& row) {
 
 int main() {
     const Row rows[] = {
-        // TradingView, measured 2026-12-09 (run 0): the reversal's long after a partial margin
-        // call, the rest of the short closed below the call's price, slack after the turn 112.74
-        // against a held-back 118.14; the long opened at the asked quantity with no margin call.
+        // TradingView, measured 2026-12-09: the reversal's long after a partial margin call,
+        // the rest of the short closed below the call's price, the slack after the turn below
+        // the held-back money; the long opened at the asked quantity with no margin call.
         // Here: 11 units cost 990 against 1020, above the 900 left after a hold-back.
         {"reversal long inside the held-back money", true, 11.0, 0.0},
-        // TradingView, measured 2026-12-09 (run 6): a plain close below the call's price, then a
-        // flat long a bar later, slack 2.75 against a held-back 3545.40; the long opened at the
-        // asked quantity with no margin call. Here: the same 11 units at 90 a bar later.
+        // TradingView, measured 2026-12-09: a plain close below the call's price, then a flat
+        // long a bar later, the slack after the close below the held-back money; the long opened
+        // at the asked quantity with no margin call. Here: the same 11 units at 90 a bar later.
         {"flat long a bar later inside the held-back money", false, 11.0, 0.0},
     };
     for (const auto& row : rows) check(row);

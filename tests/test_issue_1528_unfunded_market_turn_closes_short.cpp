@@ -2,7 +2,7 @@
 // costs more at the order bar's close than the equity there, closes the short
 // only at its fill. No long opens and no margin call follows.
 //
-// Rule (TradingView, measured 2026-12-09 (run 102)): a market turn from short
+// Rule (TradingView, measured 2026-12-09): a market turn from short
 // to long is judged at the order bar's close with
 //   g = equity there - asked quantity x that close.
 // g >= 0 opens the long in full; g < 0 closes the short only.

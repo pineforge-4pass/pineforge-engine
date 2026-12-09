@@ -96,7 +96,7 @@ int expect(const char* row, const char* what, double actual, double expected) {
     return 1;
 }
 
-// TradingView, measured 2026-12-09 (run 61, run 91 of the flat-entry class):
+// TradingView, measured 2026-12-09 on entries from flat:
 // an order the sending bar's equity does not cover never fills; no trade.
 // This row does not assert a bar that opens beyond the stop, slippage, or the
 // margin call after a fill because those cases were not measured here. The
@@ -122,7 +122,7 @@ int unfunded_flat_buy_stop_is_refused() {
     return failures;
 }
 
-// TradingView, measured 2026-12-09 (run 76 of the flat-entry class): an order
+// TradingView, measured 2026-12-09 on an entry from flat: an order
 // the sending bar's equity covers fills in full at its stop.
 // This row does not assert a bar that opens beyond the stop or slippage because
 // those cases were not measured here. The engine checks quantity times the fill
