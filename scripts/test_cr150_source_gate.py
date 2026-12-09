@@ -2202,7 +2202,9 @@ class RealTree(unittest.TestCase):
         # and #1452 adds four in src/source/pine_strategy_host.cpp (U2081-U2084, the
         # symbol calendar legs and their temporaries). They remain OPEN.
         # expectation corrected: 1735 -> 1736, because U2085 adds one open stamp-growth group.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2 + 2 + 4 + 1
+        # expectation corrected: 1736 -> 1745, because U2086-U2094 add nine open
+        # chart-bar FX groups (#900). They remain OPEN.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2 + 2 + 4 + 1 + 9
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
