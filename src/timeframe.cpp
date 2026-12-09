@@ -297,7 +297,7 @@ static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_inst
 /// trades in the 17:00-18:00 hour the two clocks attribute differently.
 /// The lead applies to the complete window list, with or without a day mask.
 static int session_day_stamp_offset_minutes(const std::string& session) {
-    return session_open_offset_minutes(session) - session_grid_policy::stamp_lead_minutes(session);
+    return session_open_offset_minutes(session) - internal::declared_stamp_lead(session_grid_policy::stamp_lead_minutes(session));
 }
 
 /// Session clock: exchange-tz milliseconds since (local-midnight + the symbol's day stamp).
@@ -2536,5 +2536,11 @@ std::vector<int64_t> internal::two_leg_trading_day_stamps(const std::string& tz,
     stamps.push_back(session_day_stamp_real_ms(prev_day + 1, tz, session));
     return stamps;
 }
+
+namespace internal {
+// The calling thread's declared day roll (runtime_ambient.hpp, DayRollScope):
+// kDayRollUnset outside every scope, the session string's rule.
+thread_local signed char tl_day_roll = kDayRollUnset;
+}  // namespace internal
 
 } // namespace pineforge
