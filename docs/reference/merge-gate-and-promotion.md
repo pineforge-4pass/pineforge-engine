@@ -4,7 +4,8 @@ The `PineForge strict CI base` ruleset requires `pineforge/verify` (full
 `ci_verify.py` profiles on the PR head's exact tree) and `pineforge/parity`
 (no parity regression, or no engine behaviour change). The maintainers'
 private verification tooling posts both commit statuses; GitHub Actions does not post them.
-Its PR jobs provide faster advisory feedback and a documentation-only change runs preflight alone among verification jobs; otherwise push-to-main and manual
+Its PR jobs provide faster advisory feedback (a documentation-only change runs the workflow
+checks, the native x86 build and the documentation build); push-to-main and manual
 dispatch run the full CI profiles. A campaign PASS verdict still binds the
 exact engine and codegen HEADs for baseline promotion.
 

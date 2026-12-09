@@ -4905,7 +4905,7 @@ Other CMake options (unchanged defaults): `PINEFORGE_BUILD_TESTS` ON,
 `PINEFORGE_BUILD_TUTORIAL` ON, `PINEFORGE_BUILD_EXAMPLES` OFF (ON in the
 `release` and `kernel` CI profiles), `PINEFORGE_ENABLE_SANITIZERS` OFF,
 `PINEFORGE_STRICT_WARNINGS` OFF. The
-runner also needs SQLite3, libcurl 7.86+, and OpenSSL Crypto.
+runner also needs SQLite3, libcurl 8.14.1+, and OpenSSL Crypto.
 
 The C ABI query `strategy_execution_contract` identifies `NativeMarketV1`; the
 runner then uses `strategy_configure_native_v1` to apply its versioned run

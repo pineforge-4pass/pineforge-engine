@@ -2,7 +2,7 @@
 
 - **Status:** Accepted — 2026-09-20
 - **Applies to:** `pineforge-engine` (this repo) and the `pineforge-codegen` transpiler (separate; public source `pineforge-codegen-oss`)
-- **Companion:** `README.md` "Architecture: kernel vs. parity"; `docs/pages/native-engine.md`;
+- **Companion:** `CONTRIBUTING.md` (the two-layer rule); `docs/pages/native-engine.md`;
   `docs/design/native-feature-parity.md` (gap inventory + lane roadmap)
 - **Reconciled against:** this tree. Every concrete claim below was re-read off the working
   copy and is cited `path:line` in the grammar `scripts/check_doc_anchors.py` enforces, so a

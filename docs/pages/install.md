@@ -54,25 +54,24 @@ ${prefix}/
 A release attaches the library prebuilt to its GitHub release. From 1.8.0,
 only Linux x86_64 and arm64 archives are published.
 The prebuilt archives need glibc 2.35 or newer (for example Ubuntu 22.04 or Debian 12 and later).
-Releases up to 1.7.0 also carry a macOS archive. For
-[v1.3.0](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v1.3.0)
-they are `pineforge-v1.3.0-linux-x86_64.tar.gz`,
-`pineforge-v1.3.0-linux-aarch64.tar.gz` and
-`pineforge-v1.3.0-macos-universal.tar.gz` (one archive for arm64 and x86_64),
+Releases up to 1.7.0 also carry a macOS archive. For release `X.Y.Z`
+they are `pineforge-vX.Y.Z-linux-x86_64.tar.gz` and
+`pineforge-vX.Y.Z-linux-aarch64.tar.gz`,
 each with a `.sha256`. A tarball unpacks to one directory,
-`pineforge-v1.3.0-<platform>/`, laid out as the install above (both archives,
+`pineforge-vX.Y.Z-<platform>/`, laid out as the install above (both archives,
 `include/pineforge/`, `lib/cmake/PineForge/`), with `LICENSE`, `NOTICE` and
 `VERSION` beside them:
 
 ```bash
-curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v1.3.0/pineforge-v1.3.0-linux-x86_64.tar.gz
-curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v1.3.0/pineforge-v1.3.0-linux-x86_64.tar.gz.sha256
-sha256sum -c pineforge-v1.3.0-linux-x86_64.tar.gz.sha256   # macOS (for releases up to 1.7.0): shasum -a 256 -c
-tar -xzf pineforge-v1.3.0-linux-x86_64.tar.gz
+V=1.15.0   # the release you want
+curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz
+curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz.sha256
+sha256sum -c pineforge-v$V-linux-x86_64.tar.gz.sha256
+tar -xzf pineforge-v$V-linux-x86_64.tar.gz
 ```
 
 A CMake consumer finds it with
-`-DCMAKE_PREFIX_PATH=$PWD/pineforge-v1.3.0-linux-x86_64` (@ref integration_cmake).
+`-DCMAKE_PREFIX_PATH=$PWD/pineforge-v$V-linux-x86_64` (@ref integration_cmake).
 The package config asks for Eigen 3.3 or later (`find_dependency(Eigen3 3.3)`):
 install it on Linux (`libeigen3-dev` on Debian and Ubuntu); for releases up to
 1.7.0, the macOS tarball carries Eigen 3.4.0's headers and CMake package, which
@@ -93,7 +92,7 @@ with the hub's own version (`X.Y.Z`, `X.Y`, and `latest` for the newest stable
 one), with `engine<E>-codegen<C>` naming the pair it carries, and with
 `sha-<short>`; a release candidate gets no `latest`. Pin the
 `engine<E>-codegen<C>` tag of the engine release you build against: for
-v1.3.0, `engine1.3.0-codegen1.3.0`, the image the hub also tags `1.3.0`.
+release `X.Y.Z`, `engineX.Y.Z-codegenX.Y.Z`.
 
 ```bash
 docker pull ghcr.io/pineforge-4pass/pineforge-release:latest

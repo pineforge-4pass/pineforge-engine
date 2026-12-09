@@ -65,7 +65,7 @@ Two consequences that are easy to miss:
 | Add a generic broker/matching capability | the kernel (`src/engine_*`, `src/native_*`) | make it opt-in, add its ADR 0001 ruling row, add a kernel-only test, and add an `examples/native/` host if the ruling is *native-only* |
 | Add or change a TA class | the right `ta_*.cpp` partition + its declaration in `<pineforge/ta.hpp>` | add a unit test against a hand-computed series |
 | Change what codegen may emit | the contract, not this repo's runtime | say so in the PR; the transpiler lives in `pineforge-codegen-oss` |
-| Add a runtime `PF_API` export | `src/c_abi.cpp` + `include/pineforge/pineforge.h` | update `EXPECTED_RUNTIME` check_c_abi_runtime.py:35 and its two declaration counts, the ctypes harnesses, the README symbol table and every page that states the export counts — all in the same commit |
+| Add a runtime `PF_API` export | `src/c_abi.cpp` + `include/pineforge/pineforge.h` | update `EXPECTED_RUNTIME` check_c_abi_runtime.py:35 and its two declaration counts, the ctypes harnesses and every page that states the export counts — all in the same commit |
 | Add a C kernel-driving export | `src/native_c_host.cpp` + `include/pineforge/native_c_api.h` | add it to `EXPECTED_NATIVE_C_API` (and its two counts) in `scripts/check_c_abi_runtime.py`, update that header's COVERAGE block, and retire the 1.0 C boundary row the export closes; `scripts/check_native_c_api_surface.py` proves the block is exactly the host's public surface and fails on a closed gap |
 | Document something | `docs/pages/`, `README.md`, this file | cite the tree by `path:line`; the anchor guard checks that the line still holds the symbol |
 
@@ -88,7 +88,7 @@ Python 3 and Eigen 3.3+ (fetched automatically if absent). The corpus's 1m
 feed is a Git LFS object, so install Git LFS (`git lfs install`) before the
 submodule update; `ci_preflight.py` needs actionlint 1.7.12 and ShellCheck;
 the `kernel` profile of `ci_verify.py` also builds the native live runner,
-which needs SQLite3, libcurl ≥ 7.86 and OpenSSL. On Debian/Ubuntu also
+which needs SQLite3, libcurl 8.14.1 or later and OpenSSL. On Debian/Ubuntu also
 install `tzdata-legacy` (`sudo apt-get install -y tzdata-legacy`): noble split
 the backward zone links out of `tzdata`, and `test_native_calendar` resolves
 `US/Eastern`, `Japan` and `GB`.
@@ -129,8 +129,8 @@ out of the run you are trying to justify.
 Run these before you push. Each one refuses a specific way of being wrong.
 
 ```bash
-# 1. Fast wiring and source checks. No build. Run this first: it is seconds.
-python3 scripts/ci_preflight.py --output-dir build-ci-preflight
+# 1. Fast wiring, source and documentation checks. No build. Run this first.
+python3 scripts/ci_preflight.py --output-dir build-ci-preflight --tier fast
 
 # 2. The full verifier, per profile. Configure, build, ctest, the source
 #    guards, the historical-ABI matrix, the installed-package smoke check.
@@ -204,7 +204,7 @@ match keeps its own key, even if that key has only one Signal or none; a
 non-exact price must be within the strict entry tolerance of only one key
 to count there. Overlap with another key, missing identities and count
 mismatches refuse `excellent`. Fragment consolidation and all other gates
-remain unchanged. See [Distinct-entry identity](README.md#distinct-entry-identity)
+remain unchanged. See `scripts/verify_corpus.py` for the rule itself,
 and the private fixture set `coof_cascade_identity`'s README for the nearby-price
 regression and the extra-entry and ambiguity guards.
 
@@ -294,7 +294,7 @@ Read `git log --format=%s -40` before your first commit; the convention is
 visible and consistent:
 
 ```
-<Area>: <what changed, named by mechanism> (<lane or scope>, item <n>)
+<Area>: <what changed, named by mechanism>
 ```
 
 `<Area>` is `Docs`, `Tests`, `Kernel`, `Examples`, `Rulings`, `Integration`, or
@@ -316,24 +316,16 @@ The merge gate is two commit statuses on the PR head, `pineforge/verify` and
 `ci_verify.py` profiles and their parity verification on it. The GitHub Actions
 jobs (Linux x86_64 and arm64, Release and Debug; sanitizers, ctest, the source
 guards, the install/`find_package` smoke test and the parity subset) are advisory. A change
-that touches documentation only runs the preflight guards and the documentation
-build and skips the rest; `docs/ci.md` names the rule.
+that touches documentation only runs the workflow checks, the native x86 build
+and the documentation build before merge; the other documentation guards first
+run after it, so run the fast preflight yourself. `docs/ci.md` names the rule.
 
 ### How a parity campaign gates a merge
 
-For changes measured against the closed TradingView test set, a sweep is run
-before and after over a **fixed** population, and two rules must both hold. On
-the hard surface (ETHUSDT.P at 15 minutes) **no probe may regress**: none may
-lose a grade, stop reporting a metric or become an engine error. Every other
-market and timeframe is pooled and scored over two bands, excellent and
-excellent+strong: +1 each time a probe enters a band, −1 each time one leaves
-it. A score above 0 passes, as long as no probe that leaves a band falls more
-than one grade. A score of exactly 0 passes only if no probe lost a grade or
-became an engine error and no hard-surface probe got worse on a graded metric;
-it is flagged *no-improve-no-regression*, or *improved* when a probe got better
-where the bands cannot see it (a grade rising below them or on the hard
-surface, or an engine error fixed). Any other 0 fails, and so does a negative
-score.
+For changes measured against the closed TradingView test set, the maintainers
+run a **fixed** population before and after the change and post
+`pineforge/parity` on the PR head. It passes when there is no parity
+regression, or when the change moves no engine behaviour.
 
 ## Reporting a bug
 
