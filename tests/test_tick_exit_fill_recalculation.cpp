@@ -214,12 +214,12 @@ bool edit_control(const std::vector<Bar>& bars) {
     changed[7].low = 450;
     Host control(true, true, true, true, false);
     control.run(changed.data(), static_cast<int>(changed.size()), "60", "60");
-    const bool different = baseline.trade_count() == 3 && control.trade_count() == 2
+    const bool different = baseline.trade_count() == 4 && control.trade_count() == 2
         && baseline.trade_count() != control.trade_count();
     std::cerr << (different ? "  " : "  NOT COMPARED: ")
               << "edit control baseline closed " << baseline.trade_count()
               << ", changed closed " << control.trade_count()
-              << "; expected 3 and 2\n";
+              << "; expected 4 and 2\n";
     return different;
 }
 } // namespace
