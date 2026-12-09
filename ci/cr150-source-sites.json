@@ -12739,6 +12739,50 @@
   },
   {
    "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "caller_fx_timestamps_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "caller_fx_rates_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < double >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "chart_bar_fx_timestamps_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "chart_bar_fx_rates_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < double >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
    "symbol": "symbol_calendar_",
    "scope": [
     "namespace pineforge :: source #1",
@@ -49482,8 +49526,109 @@
     "namespace pineforge #1",
     "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
    ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "rates",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < double >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
+   ],
    "cls": "grow",
    "spelling": "stamps . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "rates",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rates . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "stamps . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "rates",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rates . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "caller_stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "caller_rates",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < double >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "held_stamps",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "held_rates",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < double >",
    "ordinal": 1
   },
   {

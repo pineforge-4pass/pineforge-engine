@@ -420,7 +420,10 @@ ceilings:
   # U2080 placed_before (queue ranks before reissue).
   # src/source/pine_strategy_host.cpp: U2081 empty SymbolCalendarLegs fallback,
   # U2082 day_legs, U2083 legs, and U2084 symbol_calendar_legs.
-  unreviewed: 1555
+  # ceiling raised: 1555 -> 1565 for the ten #900 chart-bar FX groups,
+  # U2085-U2094 in src/source/pine_strategy_host.cpp and its header.
+  # They remain OPEN.
+  unreviewed: 1565
   pending-flat-memory: 180
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
