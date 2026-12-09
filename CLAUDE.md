@@ -124,7 +124,7 @@ exact engine and codegen HEADs for baseline promotion.
 - **No debug output in a merged change.** No `printf` left behind, no commented-out experiment, no `test.skip`.
 - A pinned number changes only with a note: `expectation corrected: <old> -> <new>, because <what actually changed>`.
 - Docs cite the tree as `path:line`; `scripts/check_doc_anchors.py` checks the line still holds the symbol.
-- A runtime `PF_API` export changes `src/c_abi.cpp`, `include/pineforge/pineforge.h`, `scripts/check_c_abi_runtime.py` (`EXPECTED_RUNTIME` and both counts), the ctypes harnesses and the README table together, or preflight stage `source-guard-c-abi` fails ([checklist](docs/reference/c-abi-export-sop.md)).
+- A runtime `PF_API` export changes `src/c_abi.cpp`, `include/pineforge/pineforge.h`, `scripts/check_c_abi_runtime.py` (`EXPECTED_RUNTIME` and both counts), the ctypes harnesses and the symbol inventory in `docs/pages/abi-stability.md` together, or preflight stage `source-guard-c-abi` fails ([checklist](docs/reference/c-abi-export-sop.md)).
 - More: [`CONTRIBUTING.md`](CONTRIBUTING.md), [`docs/pages/contributing-llm.md`](docs/pages/contributing-llm.md) (rules for agents, each with its guard), [`docs/ci.md`](docs/ci.md), and [`docs/reference/`](docs/reference/README.md) (text moved out of this file: C ABI export checklist, native-refactor rules, runner routing, merge gate and promotion).
 
 ## Safety rules
