@@ -106,8 +106,10 @@ static_assert(sizeof(Host) == 110312,
 // expectation corrected: 17 -> 18, because native_calendar::SessionDay keeps the nominal date of a masked session (#1391).
 // expectation corrected: 18 -> 19, because PyramidEntry and Trade keep the sampled run-up
 // and drawdown (#900).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 19u,
-              "the merged engine layout requires layout stamp 19");
+// expectation corrected: 19 -> 20, because native_calendar::FixedGridLeads keeps the stamp
+// lead the declared day roll removed (#1530).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 20u,
+              "the merged engine layout requires layout stamp 20");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
