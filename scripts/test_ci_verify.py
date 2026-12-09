@@ -5346,6 +5346,33 @@ class PrivateFixtureFloors(unittest.TestCase):
         self.assertIn('ctest-private-fixtures', stage_names(summary))
         self.assertEqual(summary['ctestRows'], FULL_FLOOR['release'] - ABSENT_FLOOR['release'])
 
+    def test_red_overlay_present_the_two_world_row_does_not_stand_in_for_a_pinned_row(self):
+        # The narrowed leg selects the registered pinned rows and the two-world
+        # registration row, which every build registers. GREEN: every pinned
+        # row and the two-world row run; the floor counts the pinned ones (and
+        # floor + 1 rows ran, so the two-world row is not one of them).
+        # RED: one pinned row left the registry, so the leg still selects the
+        # pinned count of rows, the two-world row among them; that row must
+        # not stand in for the lost pinned row.
+        floor = FULL_FLOOR['release'] - ABSENT_FLOOR['release']
+        two_world = ci_verify.TWO_WORLD_REGISTRATION_ROW
+        pinned = tuple(self.pinned_probe(floor))
+        with self.overlay_present():
+            code, summary, _, _ = self.run_profile(
+                'release', ctest_shard_inventory=(*pinned, two_world, 'test_public_row'))
+        self.assertEqual(code, 0, summary['failures'])
+        self.assertEqual(summary['ctestRows'], floor + 1)
+        with self.overlay_present():
+            code, summary, _, _ = self.run_profile(
+                'release', ctest_shard_inventory=(*pinned[1:], two_world, 'test_public_row'))
+        self.assertEqual(summary['ctestRows'], floor)
+        self.assertEqual(code, 1)
+        errors = [failure['error'] for failure in summary['failures']
+                  if failure['stage'] == 'ctest-floor']
+        self.assertEqual(len(errors), 1, summary['failures'])
+        self.assertIn(two_world, errors[0])
+        self.assertIn(f'floor of {floor}', errors[0])
+
     def test_red_overlay_present_a_private_row_that_skips_fails(self):
         # CTest does not print a skipped test's stdout with --output-on-failure.
         # Model its result log; never associate a neighbour's path with it.

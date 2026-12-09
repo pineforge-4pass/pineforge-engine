@@ -2408,8 +2408,9 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
         runner=default_runner,
         exclude_label=exclude_label,
         explicit_exclusion=args.exclude_label is not None,
-        # The private leg runs only the release profile's pinned rows: its floor
-        # is the table's `pinned` count (full minus absent), never the full one.
+        # The narrowed leg runs the release profile's pinned rows and the two-world
+        # row: its floor is the table's `pinned` count (full minus absent), never
+        # the full one, held against the pinned rows only (enforce_test_floor).
         min_tests=(args.min_tests if args.min_tests is not None else
                    PRIVATE_FIXTURE_PROFILE_FLOORS['release'][1]
                    if narrowed_private_release(args.profile, exclude_label) else
@@ -4081,6 +4082,22 @@ class Driver:
         counted = rows.ran + len(tolerated) if rows is not None else 0
         clause = (f' ({WEBSOCKET_SKIP_ROW} skipped: exit 77 without WebSocket '
                   f'support, counted as run, allowed as on main)' if tolerated else '')
+        # The narrowed leg is held to the table's pinned count, and it selects
+        # one row beyond the pinned ones: the two-world registration row, which
+        # tests/CMakeLists.txt registers in every build. Counted, that row's
+        # own run would stand in for a pinned row that left the registry, so
+        # the floor counts the pinned rows only. The two-world row comes off
+        # the count unless this run shows it did not run: named outside the
+        # selection, or listed skipped, not run or disabled. Without the row
+        # names it comes off too, so an unreadable listing cannot lift the count.
+        if self.narrowed and rows is not None:
+            outside = (registered_names is not None and excluded_names is not None
+                       and TWO_WORLD_REGISTRATION_ROW not in registered_names - excluded_names)
+            listed = {*rows.skipped, *rows.not_run, *rows.disabled}
+            if not outside and TWO_WORLD_REGISTRATION_ROW not in listed:
+                counted -= 1
+                clause += (f'; {TWO_WORLD_REGISTRATION_ROW} is not a pinned row and is '
+                           f'not counted: the floor of {effective} counts the pinned rows only')
         if unreadable:
             self.fail_stage(
                 'ctest-floor',
