@@ -33095,7 +33095,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             // measured 2026-12-04); the bar's later path points are checked
             // (measured 2026-12-09). A magnified fill keeps its fill check.
             // A stop that turns the position inside the bar is therefore
-            // handed to schedule_margin_call_path below.
+            // handed to the path checks below.
             // A non-inside stop turn is judged on the marked equity at the fill
             // with the closed side's share of the turn's ticket given back:
             // the new side pays its own opening commission, not the exit
@@ -33141,32 +33141,40 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && position_open_phase_ == NativePathPhase::Close;
             if (!terminal_pooc_open && !flat_dual_stop_member
                 && !prearmed_entry_bar_margin) {
-                if (priced_opening_waypoint) {
+                if (inside_stop_turn && long_full_margin && nonunit) {
+                    // Checked ahead of the priced opening waypoint, which an
+                    // unsized stop entry also meets: the later path points of
+                    // the fill bar are walked from the first one still ahead
+                    // of the fill. The waypoint matched by phase is ahead only
+                    // when the fill lies on the segment into it.
+                    const auto path = intraday_waypoints(
+                        policy_script_bar_, source_path_uses_high_first(policy_script_bar_));
+                    std::size_t current = intraday_fill_point(context, path);
+                    if (current > 0 && current < path.size()) {
+                        const double from = path[current - 1].price;
+                        const double to = path[current].price;
+                        if (!(std::min(from, to) <= event.resolved_price
+                              && event.resolved_price <= std::max(from, to)))
+                            ++current;
+                    }
+                    for (std::size_t index = current; index < path.size(); ++index) {
+                        const double mark = path[index].price;
+                        if (!finite_positive(mark)) continue;
+                        const auto money = source_margin_money(
+                            mark, context.sub_bar_open_ms);
+                        const double units = source_margin_units(money, false);
+                        if (!(units > 0.0)) continue;
+                        (void)submit_margin_call_slice(mark, context, false, mark);
+                        break;
+                    }
+                } else if (priced_opening_waypoint) {
                     (void)schedule_priced_opening_margin(
                         policy_script_bar_, context, event.resolved_price);
-                } else if (long_full_margin && (!nonunit || !inside_stop_turn)) {
+                } else if (long_full_margin) {
                     (void)schedule_tv_money_long_margin_before_trail(
                         policy_script_bar_, context);
                 } else {
-                    bool inside_stop_long_path = false;
-                    if (inside_stop_turn && long_full_margin && nonunit) {
-                        inside_stop_long_path = true;
-                        const auto path = intraday_waypoints(
-                            policy_script_bar_, source_path_uses_high_first(policy_script_bar_));
-                        const auto current = intraday_fill_point(context, path);
-                        for (std::size_t index = current; index < path.size(); ++index) {
-                            const double mark = path[index].price;
-                            if (!finite_positive(mark)) continue;
-                            const auto money = source_margin_money(
-                                mark, context.sub_bar_open_ms);
-                            const double units = source_margin_units(money, false);
-                            if (!(units > 0.0)) continue;
-                            (void)submit_margin_call_slice(mark, context, false, mark);
-                            break;
-                        }
-                    }
-                    if (!inside_stop_long_path)
-                        schedule_margin_call_path(policy_script_bar_, context);
+                    schedule_margin_call_path(policy_script_bar_, context);
                 }
             }
         } else if (!full_margin_opening && !placement_snapshot->has_full_entry_bracket
