@@ -86,7 +86,8 @@ static_assert(sizeof(Adapter) == 90880, "PineExecutionAdapter size changed");
 // expectation corrected: 110160 -> 110176, because the scheduler gains the chart origin and
 // prefix members, #1421.
 // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
-static_assert(sizeof(Host) == 110312,
+// #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
+static_assert(sizeof(Host) == 110336,
               "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
@@ -181,7 +182,8 @@ int main() {
     pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90880);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
     // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110312);
+    // #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110336);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
