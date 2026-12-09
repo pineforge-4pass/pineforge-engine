@@ -25,7 +25,7 @@ import re
 import sys
 
 from check_abi_pin_guard import NotCompared, Range, find_range, git
-from check_doc_reverts import MAIN_TIP_NOTICE
+from git_main_base import MAIN_TIP_NOTICE
 
 ROOT = Path(__file__).resolve().parent.parent
 CMAKE_PATH = 'tests/CMakeLists.txt'
