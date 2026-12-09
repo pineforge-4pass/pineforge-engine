@@ -417,10 +417,6 @@ class SMA {
     // The window also owns the warm-up count, so replacing a source can
     // move the current bar across the seed boundary in either direction.
     KahanWindowSum window_;
-    double flat_value_ = 0.0;
-    double saved_flat_value_ = 0.0;
-    int flat_count_ = 0;
-    int saved_flat_count_ = 0;
 
 public:
     explicit SMA(int length);

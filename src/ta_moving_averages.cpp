@@ -204,40 +204,16 @@ double SMA::compute(double src) {
     // A length of zero or less has no window: no source enters it (the
     // window sum takes a positive length only) and the value is na on every
     // bar.
-    const int length = window_.length();
-    if (length <= 0) {
+    if (window_.length() <= 0) {
         return na<double>();
     }
-    const bool missing = is_na(src);
-    if (missing) {
+    if (is_na(src)) {
         // A missing bar holds the seeded mean and consumes no slot.
         window_.note_no_push();
     } else {
         window_.push(src);
     }
-    saved_flat_value_ = flat_value_;
-    saved_flat_count_ = flat_count_;
-    if (!missing) {
-        if (src != flat_value_) {
-            flat_value_ = src;
-            flat_count_ = 1;
-        } else if (flat_count_ < length) {
-            ++flat_count_;
-        }
-    }
-    if (!window_.seeded()) return na<double>();
-    const double total = window_.sum();
-    const double mean = total / length;
-    if (length > 1 && flat_count_ == length && mean != flat_value_ && std::isfinite(total)) {
-        // Repair residue from older inputs, leaving the running state intact.
-        // Keep the division's rounding when the total itself is already right.
-        const double flat_total = flat_value_ * length;
-        if (total != flat_total && std::isfinite(flat_total)
-            && std::nextafter(mean, flat_value_) == flat_value_) {
-            return flat_value_;
-        }
-    }
-    return mean;
+    return window_.seeded() ? window_.sum() / window_.length() : na<double>();
 }
 
 // --- EMA ---
@@ -634,8 +610,6 @@ double EMA::recompute(double src, bool input_ready) {
 // --- SMA ---
 double SMA::recompute(double src) {
     window_.unpush();
-    flat_value_ = saved_flat_value_;
-    flat_count_ = saved_flat_count_;
     return compute(src);
 }
 
