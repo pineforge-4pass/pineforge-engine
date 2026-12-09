@@ -2734,6 +2734,12 @@ add_test(
 )
 
 add_test(
+    NAME test_run_strategy_trade_reasons
+    COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_trade_reasons.py
+)
+
+add_test(
     NAME test_run_strategy_aux_feed
     COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_aux_feed.py
