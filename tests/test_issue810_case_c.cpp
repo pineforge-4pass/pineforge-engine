@@ -26,10 +26,12 @@ std::vector<Bar> hourly_bars() {
                         first_hour + static_cast<std::int64_t>(bars.size()) * hour});
     };
     add(100.00, 100.00, 100.00, 100.00);  // 0: signal the first opening.
-    add(100.00, 100.20, 99.80, 100.00);    // 1: fill the first, signal the second.
-    add(100.50, 101.10, 100.50, 100.80);   // 2: fill the second and touch 101.00.
-    add(100.50, 100.80, 100.40, 100.60);   // 3: request the remaining close.
-    add(99.00, 99.00, 99.00, 99.00);       // 4: fill that market close.
+    add(100.00, 100.20, 99.80, 100.00);    // 1: fill the first opening.
+    add(100.00, 101.10, 100.00, 100.80);   // 2: touch the first target.
+    add(100.00, 100.50, 99.50, 100.00);    // 3: signal the second opening.
+    add(94.00, 94.50, 93.50, 94.00);       // 4: fill below both targets.
+    add(94.50, 98.10, 94.00, 98.00);       // 5: touch the second target.
+    add(94.00, 94.00, 94.00, 94.00);       // 6: fill the remaining close.
     return bars;
 }
 
@@ -59,7 +61,7 @@ public:
     void on_source_bar(const Bar&) override {
         const int i = pine_bar_index();
         ++bar_count;
-        if (i == 0 || i == 1)
+        if (i == 0 || i == 3)
             strategy_entry("Long", true, no_price, no_price, entry_qty);
         const double limit = signed_position_size() == 0
             ? no_price : position_avg_price() * 1.01;
@@ -67,7 +69,7 @@ public:
             strategy_exit("TP", "Long", limit, no_price, no_price, no_price, no_price, 50);
         else
             strategy_exit("TP", "Long", limit, no_price);
-        if (i == 3) strategy_close("Long");
+        if (i == 5) strategy_close("Long");
     }
 
     int bar_count = 0;
@@ -101,27 +103,36 @@ struct Expected {
     std::vector<Target> targets;
 };
 
-// Not measured on TradingView: the bars are invented and every expected value is derived by hand here.
-// The first signal fills at bar 1 open 100.00. The second fills at bar 2
-// open 100.50, so the first standing target is 100.00 * 1.01 = 101.00.
-// Bar 2 high 101.10 reaches that target. Each 0.02 opening contributes
-// 0.01 to the 50% target, and FIFO closes the first opening before the
-// second. The remaining units close at bar 4 open 99.00. Without the
-// percentage, each target closes its full 0.02 opening at 101.00.
-Expected expected(bool partial) {
+// Not measured on TradingView: the bars are invented and every expected
+// value is derived by hand here.
+// The first signal fills at bar 1 open 100.00 and bar 2 high 101.10 reaches
+// bar[1].open * 1.01. The second signal fills at bar 4 open 94.00, below
+// the first target, and bar 4 high 94.50 cannot reach it. In the full-exit
+// case bar 5 reaches bar[4].open * 1.01. In the 50% case, after the first
+// 0.01 closes, the remaining average is
+// (0.01 * bar[1].open + 0.02 * bar[4].open) / 0.03; its 1% target is that
+// average * 1.01, and FIFO closes the first remaining 0.01 before the
+// second opening. The final 0.02 closes at bar 6 open bar[6].open.
+Expected expected(const std::vector<Bar>& bars, bool partial) {
+    const double first_target = bars.at(1).open * 1.01;
+    const double partial_average = (share * bars.at(1).open
+                                    + entry_qty * bars.at(4).open)
+        / (share + entry_qty);
+    const double partial_target = partial_average * 1.01;
+    const double full_target = bars.at(4).open * 1.01;
+    const double close_price = bars.at(6).open;
     if (partial) {
         return {
-            {{1, 2, share, 101.00, true, false},
-             {2, 2, share, 101.00, true, false},
-             {1, 4, share, 99.00, false, false},
-             {2, 4, share, 99.00, false, false}},
-            {{1, 2, 101.00, share}, {2, 2, 101.00, share}}
+            {{1, 2, share, first_target, true, false},
+             {1, 5, share, partial_target, true, false},
+             {4, 6, entry_qty, close_price, false, false}},
+            {{1, 2, first_target, share}, {4, 5, partial_target, share}}
         };
     }
     return {
-        {{1, 2, entry_qty, 101.00, true, false},
-         {2, 2, entry_qty, 101.00, true, false}},
-        {{1, 2, 101.00, entry_qty}, {2, 2, 101.00, entry_qty}}
+        {{1, 2, entry_qty, first_target, true, false},
+         {4, 5, entry_qty, full_target, true, false}},
+        {{1, 2, first_target, entry_qty}, {4, 5, full_target, entry_qty}}
     };
 }
 
@@ -168,17 +179,18 @@ std::string check_targets(const Replay& host, const Expected& want) {
                   << ", price " << fill.price << '\n';
         if (!unique) return "repeated target order handle";
     }
-    for (const auto& target : want.targets) {
-        const auto match = [&] (const Fill& fill) {
-            return fill.bar == target.exit && std::abs(fill.price - target.price) < 1e-8
-                && std::abs(fill.units - target.units) < 1e-8;
-        };
-        const int matches = static_cast<int>(
-            std::count_if(host.targets.begin(), host.targets.end(), match));
-        std::cerr << (matches == 1 ? "  " : "  NOT COMPARED: ")
-                  << "target at bar " << target.exit << '@' << target.price
-                  << " matches " << matches << ", expected 1\n";
-        if (matches != 1) return "missing target fill";
+    for (std::size_t index = 0; index < want.targets.size(); ++index) {
+        const auto& target = want.targets[index];
+        const auto& fill = host.targets[index];
+        const bool match = fill.bar == target.exit
+            && std::abs(fill.price - target.price) < 1e-8
+            && std::abs(fill.units - target.units) < 1e-8;
+        std::cerr << (match ? "  " : "  NOT COMPARED: ")
+                  << "target " << index << " for opening " << target.owner
+                  << " got bar " << fill.bar << '@' << fill.price << " units "
+                  << fill.units << "; expected bar " << target.exit << '@'
+                  << target.price << " units " << target.units << '\n';
+        if (!match) return "target fill differs from its opening order";
     }
     return {};
 }
@@ -196,7 +208,7 @@ void verdict(const char* name, const std::string& problem, const char* reason) {
 }
 
 void compare(const std::vector<Bar>& bars, bool partial) {
-    const auto want = expected(partial);
+    const auto want = expected(bars, partial);
     Replay host(partial);
     host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
     const auto native = host.native_state();
@@ -213,18 +225,33 @@ void compare(const std::vector<Bar>& bars, bool partial) {
     }
     verdict(count_row, host.report_trade_count() == static_cast<int>(want.rows.size())
                 ? "" : "wrong hand-derived report count",
-            partial ? "four hand-derived rows" : "two hand-derived rows");
+            partial ? "three hand-derived rows" : "two hand-derived rows");
     verdict(order_row, check_targets(host, want), "one target order per opening");
     verdict(fifo_row, compare_rows(host, want.rows, bars), "FIFO rows retain target ownership");
 
     auto changed = bars;
-    changed[2].high = 100.90;
+    changed[2].high = bars.at(1).open * 1.01 - 0.01;
     Replay control(partial);
     control.run(changed.data(), static_cast<int>(changed.size()), "60", "60");
-    const bool changed_result = control.targets.size() != host.targets.size();
+    const bool same_count = control.targets.size() == host.targets.size();
+    bool same_targets = true;
+    const std::size_t compared = std::min(host.targets.size(), control.targets.size());
+    for (std::size_t index = 0; index < compared; ++index) {
+        const auto& baseline = host.targets[index];
+        const auto& changed_target = control.targets[index];
+        const bool same_fill = baseline.bar == changed_target.bar
+            && std::abs(baseline.price - changed_target.price) < 1e-8;
+        std::cerr << "  "
+                  << "control target " << index << " changed "
+                  << changed_target.bar << '@' << changed_target.price
+                  << ", baseline " << baseline.bar << '@' << baseline.price
+                  << "; expected different bar or price " << !same_fill << '\n';
+        same_targets &= same_fill;
+    }
+    const bool changed_result = !same_count || !same_targets;
     std::cerr << (changed_result ? "  " : "  NOT COMPARED: ")
               << "control target fills " << control.targets.size() << ", baseline "
-              << host.targets.size() << "; expected different\n";
+              << host.targets.size() << "; expected different count or bar/price\n";
     verdict(control_row, changed_result ? "" : "changed bar did not change target fills",
             "lower target-touch high changes the result");
 }
