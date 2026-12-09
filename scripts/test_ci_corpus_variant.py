@@ -65,8 +65,6 @@ COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_ci_verify_split.py', 'unnamed before this change'),
     ('scripts/test_cmake_version_source.py', 'unnamed before this change'),
     ('scripts/test_doc_anchor_table_rows.py', 'runs as the CTest row test_doc_anchor_table_rows'),
-    ('scripts/test_doc_history_rename.py', 'runs as the CTest row test_doc_history_rename'),
-    ('scripts/test_doc_history_unreadable.py', 'runs as the CTest row test_doc_history_unreadable'),
     ('scripts/test_emit_abi_export_list.py', 'unnamed before this change'),
     ('scripts/test_example_runner.py', 'unnamed before this change'),
     ('scripts/test_market_admission_schema.py', 'unnamed before this change'),

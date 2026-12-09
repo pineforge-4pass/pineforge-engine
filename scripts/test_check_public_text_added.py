@@ -14,9 +14,9 @@ import sys
 import tempfile
 import unittest
 
-import check_doc_reverts as reverts
 import check_public_role_words as previous
 import check_public_text_added as guard
+import git_main_base
 
 ROOT = Path(__file__).resolve().parent.parent
 GATE = Path(guard.__file__).resolve()
@@ -316,7 +316,7 @@ class Coverage(RepoCase):
         self.assertNotIn('tests/shared.txt:', out)
 
     def test_default_base_is_imported_and_honors_the_existing_override(self) -> None:
-        self.assertIs(guard.default_base, reverts.default_base)
+        self.assertIs(guard.default_base, git_main_base.default_base)
         self.write('tests/sample.txt', 'Public text.\n')
         self.commit('Add public text')
         env = {**self.env, 'PINEFORGE_DOC_REVERT_BASE': self.base}
