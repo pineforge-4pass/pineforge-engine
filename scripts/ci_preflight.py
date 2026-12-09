@@ -438,6 +438,10 @@ GKE_PROOF_IF = ("${{ needs.admit.outputs.allowed == 'true' && "
                 "needs.admit.outputs.docs_only != 'true' && "
                 "needs.admit.outputs.github_only != 'true' }}")
 NATIVE_X86_PR_IF = "${{ needs.admit.outputs.allowed == 'true' }}"
+# The docs-only shape: the x86 build also skips a head admit classified docs-only,
+# and only paired with the result step that accepts that skip (and nothing else).
+NATIVE_X86_PR_DOCS_SKIP_IF = ("${{ needs.admit.outputs.allowed == 'true' && "
+                              "needs.admit.outputs.docs_only != 'true' }}")
 GKE_ARM_PROOF_IF = GKE_PROOF_IF.replace(
     ' }}', " && needs.admit.outputs.arm_relevant == 'true' }}")
 GKE_PREFLIGHT_TIER = ("${{ (needs.admit.outputs.docs_only == 'true' || "
@@ -601,6 +605,21 @@ GKE_ARM_CORPUS_RESULT_STEP = GKE_ARM_RESULT_STEP
 for _anchor, _addition in _GKE_CORPUS_RESULT_INSERTIONS:
     GKE_CORPUS_RESULT_STEP = GKE_CORPUS_RESULT_STEP.replace(_anchor, _anchor + _addition, 1)
     GKE_ARM_CORPUS_RESULT_STEP = GKE_ARM_CORPUS_RESULT_STEP.replace(_anchor, _anchor + _addition, 1)
+_X86_SUCCESS_LINE = _GKE_CORPUS_RESULT_INSERTIONS[1][0]
+_X86_DOCS_SKIP_LINES = (
+    '          if test "$ADMIT_DOCS_ONLY" = true; then\n'
+    '            test "$X86_RESULT" = skipped || fail "native x86 GNU 13.3.0 build was not skipped '
+    'for a docs-only head"\n'
+    '          else\n'
+    '  ' + _X86_SUCCESS_LINE +
+    '          fi\n')
+
+
+def x86_docs_skip_result_step(template: str) -> str:
+    """The result step paired with NATIVE_X86_PR_DOCS_SKIP_IF: a skipped x86 build
+    passes only when admit classified the head docs-only; any other head still
+    needs the build's success, exactly as in ``template``."""
+    return template.replace(_X86_SUCCESS_LINE, _X86_DOCS_SKIP_LINES, 1)
 BUILD_CACHE_KEY = 'ccache-main-${{ runner.os }}-${{ runner.arch }}-${{ matrix.build_type }}-'
 PREFLIGHT_LINTER_RUN = ' '.join(r'''|
 set -euo pipefail
@@ -2092,6 +2111,13 @@ def gke_admit_workflow_findings(workflow: str, name: str = 'gke-pr.yml') -> list
         result_needs.insert(-1, 'corpus-gitlink-result')
         result_dependency += ', corpus-gitlink-result'
         result_template = GKE_ARM_CORPUS_RESULT_STEP if arm_variant else GKE_CORPUS_RESULT_STEP
+    # Today's pair, or the docs-only pair: an x86 if that also skips a docs-only
+    # head binds the result step that accepts that skip, and no other pairing.
+    x86_if = (NATIVE_X86_PR_DOCS_SKIP_IF
+              if _job_values(jobs.get(NATIVE_X86_JOB, ''), 'if') == [NATIVE_X86_PR_DOCS_SKIP_IF]
+              else NATIVE_X86_PR_IF)
+    if x86_if == NATIVE_X86_PR_DOCS_SKIP_IF:
+        result_template = x86_docs_skip_result_step(result_template)
     if not required <= set(jobs):
         findings.append(f'{name}: required jobs are missing')
     if set(jobs) != required:
@@ -2222,7 +2248,7 @@ def gke_admit_workflow_findings(workflow: str, name: str = 'gke-pr.yml') -> list
         body = jobs.get(job, '')
         condition = ("${{ needs.admit.outputs.allowed == 'true' }}"
                      if job in ('preflight', 'corpus-gitlink-result') else
-                     NATIVE_X86_PR_IF if job == NATIVE_X86_JOB else
+                     x86_if if job == NATIVE_X86_JOB else
                      GKE_ARM_PROOF_IF if job == 'build-arm' else GKE_PROOF_IF)
         expected_needs = ['admit']
         if (_needs(body) != expected_needs or _job_values(body, 'if') != [condition]):
@@ -5652,8 +5678,10 @@ def native_x86_job_findings(job: str, name: str, *, pr: bool) -> list[str]:
 
     findings = []
     expected_needs = ['admit'] if pr else ['authz']
-    expected_if = NATIVE_X86_PR_IF if pr else AUTHZ_ALWAYS
-    if (_needs(job) != expected_needs or _job_values(job, 'if') != [expected_if]):
+    # gke_admit_workflow_findings pairs the docs-only if with its result step.
+    expected_ifs = ([[NATIVE_X86_PR_IF], [NATIVE_X86_PR_DOCS_SKIP_IF]] if pr
+                    else [[AUTHZ_ALWAYS]])
+    if (_needs(job) != expected_needs or _job_values(job, 'if') not in expected_ifs):
         findings.append(f'{name} {NATIVE_X86_JOB} must start after its admission gate '
                         'and run on every admitted path')
     expected_permissions = ['{contents: read}'] if pr else ['contents: read']
