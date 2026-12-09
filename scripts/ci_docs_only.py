@@ -72,6 +72,9 @@ ARM_SOURCE_EXTENSIONS = ('.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.cma
 # CTest row or the docs workflow, with each input's check home. These inputs
 # remain excluded from docs-only skips.
 PROOF_READS = {
+    'CHANGELOG.md':
+        'test_changelog_release_sections reads it through PINEFORGE_CHANGELOG_PATH '
+        '(tests/CMakeLists.txt)',
     'docs/adr/0001-kernel-adapter-boundary.md':
         'test_kernel_residuals and test_native_feature_rulings hold the kernel against '
         "its tables, and so does the kernel profile's kernel-residuals stage",
