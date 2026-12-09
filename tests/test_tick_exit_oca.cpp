@@ -34,7 +34,7 @@ std::vector<Bar> hourly_bars() {
     add(800, 820, 750, 800);       // 6: lower later entry fills.
     add(900, 920, 850, 900);       // 7: ordinary newer entry fills.
     add(700, 720, 650, 700);       // 8: independent market close fills.
-    add(600, 620, 350, 500);       // 9: reaches 500 and 400, not 300.
+    add(600, 620, 350, 550);       // 9: reaches 500 and 400, not 300.
     add(550, 570, 250, 300);       // 10: reaches the 300 level.
     return bars;
 }
@@ -80,8 +80,8 @@ bool check(const std::vector<Bar>& bars, bool buy, bool group, int entries, bool
     std::vector<int> origins{1};
     if (entries == 3) origins.push_back(later_entry);
     origins.push_back(newer);
-    // Bar 9 reaches the higher entry's lower levels first. Bar 10 opens above
-    // every lower level and reaches the later entry's level.
+    // Bar 9 reaches the higher entry's lower levels first and closes at 550.
+    // Bar 10 opens above every lower level and reaches the later entry's level.
     for (const int entry : origins) {
         const double lower = bars.at(entry).open - distance;
         const int first = entry == later_entry ? 10 : first_touch;
