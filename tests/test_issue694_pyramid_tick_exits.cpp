@@ -310,6 +310,30 @@ std::vector<Bar> priced_stop_bars() {
     };
 }
 
+// The hourly bars, traced by hand under CrossoverHost's script below. The entry
+// condition is `cross || (held > 0 && rally)`; `rally` is evaluated only on bars
+// where `cross` is false and a position is open. Each entry is 10 % of the
+// equity at its signal bar, divided by that bar's close and floored to
+// 0.00001. Each fill's bracket is 500.00 from its own price. EMA weights: fast
+// 2/10, slow 2/22.
+//   0-20  close 1,000: both EMAs are 1,000.
+//   21    close 1,100: fast 1,020 crosses slow 1,009.09. Entry 1 is asked for:
+//         10 % of 10,000 at 1,100 is 0.90909.
+//   22    entry 1 fills at its open, 1,100: stop 600. Close 1,000: fast 1,016,
+//         and rally's first value is false.
+//   23    close 1,100: fast 1,032.8; rally crosses (1,000 <= 1,016, then
+//         1,100 > 1,032.8). Entry 2 is asked for, one entry is open, cap two.
+//         Its open profit is 0.90909 * (1,100 - 1,100) = 0, so entry 2 is 10 %
+//         of 10,000 at 1,100 again: 0.90909, the same size as entry 1.
+//   24    entry 2 fills at its open, 1,200: stop 700. Close 1,000 is below
+//         fast 1,026.24: no rally.
+//   25    low 650: entry 2's stop 700 fills for 0.90909 and, first in, first
+//         out, closes all of entry 1 at 700. 600 is not reached. Close 1,000 is
+//         below fast 1,020.99: no rally.
+//   26    low 550: entry 1's stop 600 fills for 0.90909 and closes all of
+//         entry 2 at 600. Close 1,000 is below fast 1,016.79: no rally.
+// The sizes are equal, so each stop closes one whole trade: two closed trades.
+// Unequal sizes would split entry 1 into two closed rows.
 std::vector<Bar> hourly_bars() {
     std::vector<Bar> bars;
     const auto add = [&](double open, double high, double low, double close) {
@@ -319,11 +343,11 @@ std::vector<Bar> hourly_bars() {
     };
     for (int index = 0; index < 21; ++index) add(1000, 1000, 1000, 1000);
     add(1000, 1100, 1000, 1100);  // 21: first crossover.
-    add(1100, 1110, 1090, 1000);  // 22: first fill, no second crossover.
-    add(1000, 1200, 1000, 1200);  // 23: second crossover.
-    add(1200, 1250, 1150, 1200);  // 24: second fill.
-    add(1200, 1210, 650, 700);    // 25: reaches only the 700 stop.
-    add(700, 710, 550, 600);      // 26: reaches the 600 stop.
+    add(1100, 1110, 1000, 1000);  // 22: first fill, no second crossover.
+    add(1000, 1200, 1000, 1100);  // 23: second crossover, sized like the first.
+    add(1200, 1250, 1000, 1000);  // 24: second fill, no rally entry.
+    add(1200, 1210, 650, 1000);   // 25: reaches only the 700 stop.
+    add(700, 1000, 550, 1000);    // 26: reaches the 600 stop.
     return bars;
 }
 
@@ -374,18 +398,14 @@ private:
 };
 
 // Not measured on TradingView: the bars are invented and every expected value
-// is derived by hand here.
-// Bars 0 through 20 close at 1,000, so the 9-period and 21-period EMAs seed
-// there. Bar 21 closes at 1,100: the fast EMA is 1,020 and the slow EMA is
-// 1,000 + 100 / 11 = 1,009.09, so the first entry fills at bar 22 open,
-// 1,100. Bar 22 closes at 1,000, making the fast EMA 1,016. Bar 23 closes
-// at 1,200, making it 1,016 + (1,200 - 1,016) / 5 = 1,052.8; the second
-// crossover entry fills at bar 24 open, 1,200. Each tick bracket is
-// 50,000 * 0.01 = 500: the two stops are 600 and 700. Bar 25 reaches 700
-// but not 600, and bar 26 reaches 600. FIFO therefore reports the older
-// entry at 700 on bar 25 and the newer entry at 600 on bar 26 when the cap
-// is two. With cap one the add is refused, so the first entry closes at 600
-// on bar 26.
+// is derived by hand here, from the trace above hourly_bars(). Both entries
+// are 0.90909, and each tick bracket is 50,000 * 0.01 = 500: the stops are 600
+// (fill 1,100) and 700 (fill 1,200). Bar 25 reaches 700 but not 600, and bar
+// 26 reaches 600. FIFO therefore reports the older entry at 700 on bar 25 and
+// the newer entry at 600 on bar 26 when the cap is two. With cap one the add
+// on bar 23 is refused, so the first entry closes at 600 on bar 26. The
+// control sets bar 26's low to 650: the 600 stop is not reached, so one fewer
+// trade closes.
 void check_crossover(const std::vector<Bar>& bars, int pyramiding) {
     CrossoverHost host(pyramiding);
     host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
