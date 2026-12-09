@@ -19,8 +19,7 @@ a **kernel** that matches triggers, prices fills, books lots and settles, and a
 **Pine adapter** that reproduces TradingView's execution semantics on top of
 it. A separate project transpiles PineScript into C++ that attaches the
 adapter. The engine's value is that its output is *byte-reproducible* and graded
-*trade for trade against TradingView* on a fixed population (<!-- pf:scoreboard.population|int -->10,368<!-- /pf --> probes at
-the current baseline; <!-- pf:scoreboard.excellent|int -->10,110<!-- /pf --> of the <!-- pf:scoreboard.graded|int -->10,350<!-- /pf --> graded are excellent, <!-- pf:scoreboard.strong|int -->147<!-- /pf --> strong), so
+*trade for trade against TradingView* on a fixed population, so
 almost every rule below exists to keep a change from quietly moving a byte.
 
 ## Repo map
@@ -97,7 +96,7 @@ finding to report, not a step to take.
    branch, find what changed in the C++ representation. Adding a runtime
    `PF_API` export means the implementation, the declaration,
    `EXPECTED_RUNTIME` check_c_abi_runtime.py:35, the ctypes harnesses and the
-   README table, all in one commit. *Enforced:*
+   pages that state the export counts, all in one commit. *Enforced:*
    `scripts/check_c_abi_runtime.py`.
 
 7. **The corpus is byte-identical.** Not "still excellent" — byte-identical to
@@ -182,7 +181,7 @@ stop.
 One commit per step of the brief. The subject names the mechanism:
 
 ```
-<Area>: <what changed, named by mechanism> (<lane>, item <n>)
+<Area>: <what changed, named by mechanism>
 ```
 
 Read `git log --format=%s -40` and match what you see. Do not invent a new
@@ -309,15 +308,9 @@ oracle.
 to decide a merge. The public corpus is 312 probes; the closed TradingView test
 set is larger and is not redistributed.
 
-**band 1 / band 2** — the grade bands a campaign's merge rule is stated in:
-*excellent* and *excellent-or-strong*. Each entry into a band scores +1 and
-each exit −1, summed over both. With no regression on the hard surface
-(ETHUSDT.P at 15 minutes), a score above 0 passes if no probe that leaves a band
-falls more than one grade;
-exactly 0 passes only if no probe lost a grade or became an engine error and no
-hard-surface probe got worse on a graded metric (flagged
-*no-improve-no-regression*, or *improved* when a probe got better where the
-bands cannot see it); any other 0 fails, and so does a negative score.
+**parity gate** — the `pineforge/parity` commit status. It passes when the
+change causes no parity regression against the fixed population, or moves no
+engine behaviour.
 
 ## Where to read next
 

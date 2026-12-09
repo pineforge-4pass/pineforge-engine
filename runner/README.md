@@ -338,7 +338,7 @@ retry after startup replay, before new inputs. Later opens add no startup copy
 when a checkpoint already exists.
 Startup and post-replay checkpoints intentionally have no input reservation
 behind them (`Ledger::checkpoint_recovered_report`, `runner/store.cpp:1497`;
-the post-replay call is `checkpoint_recovered_report`, `runner/main.cpp:1384`).
+the post-replay call is `checkpoint_recovered_report`, `runner/main.cpp`).
 With a large budget, either can spend most of the remaining headroom on an
 O(T) payload before the first live input. The run can stop sooner, never over
 budget; this is the intended cost of preparing the report shortcut at startup.

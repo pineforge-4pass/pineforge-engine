@@ -1,3 +1,5 @@
+**Status: done.** The change this note handed off is in the tree; the rest records that handoff.
+
 LAB-o1bk edit-only handoff. HEAD remains
 `28bb6b459b20f65ff79851e27e8272dfe4f51a40`.
 No staging, commit, build, test, Python, Node, lab, or network command was run.
