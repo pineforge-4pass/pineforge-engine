@@ -6215,21 +6215,21 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
             r'^\| `(release|kernel)` \| (\d+) \| (\d+) \| (\d+) / (\d+) \|$',
             text, re.MULTILINE)
         self.assertEqual(table, [
-            ('release', '941', '634', '941', '941'),
+            ('release', '952', '643', '952', '952'),
             ('kernel', '368', '337', '368', '368'),
         ])
         self.assertRegex(
-            text, r'Every shard reports the same \*\*undivided\*\* `minTests`: Release 941 with the\n'
-            r'overlay or 634 without it \(307 pinned placeholders\), kernel 368 with the\n'
+            text, r'Every shard reports the same \*\*undivided\*\* `minTests`: Release 952 with the\n'
+            r'overlay or 643 without it \(309 pinned placeholders\), kernel 368 with the\n'
             r'overlay or 337 without it \(31 pinned placeholders\)\.')
-        self.assertIn('floor itself remains fixed at 634/337 absent or 941/368 present', text)
-        self.assertIn('numbers above (634\nand 337 rows absent, 941 and 368', text)
-        self.assertIn('at least 907 registered rows for `debug`, 898 for `sanitizers`', text)
-        self.assertIn('`EXCLUDED_REGISTERED_MIN` holds 907 for `debug`, 898\n'
-                      'for `sanitizers` and 1003 for `native`, and 926 for `release` and 368\n', text)
-        self.assertIn('run floors in the table above (941 and 368 with the overlay present, 634 and\n'
+        self.assertIn('floor itself remains fixed at 643/337 absent or 952/368 present', text)
+        self.assertIn('numbers above (643\nand 337 rows absent, 952 and 368', text)
+        self.assertIn('at least 909 registered rows for `debug`, 900 for `sanitizers`', text)
+        self.assertIn('`EXCLUDED_REGISTERED_MIN` holds 909 for `debug`, 900\n'
+                      'for `sanitizers` and 1005 for `native`, and 928 for `release` and 368\n', text)
+        self.assertIn('run floors in the table above (952 and 368 with the overlay present, 643 and\n'
                       '337 absent)', text)
-        self.assertIn('native PR registration floor is 1003: 964 + 28 public split rows + 8 probes + 3 scratch cases.', text)
+        self.assertIn('native PR registration floor is 1005: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows.', text)
         self.assertIn('live-only floors stay 21 (20 without transport.cpp)', text)
 
     def test_the_two_names_are_literals_the_table_references(self):

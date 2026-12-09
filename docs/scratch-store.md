@@ -55,14 +55,14 @@ is refused.
 
 The native order and market admission journals reject an imported record with
 an undeclared enum value, even when the number fits its field. Both
-`append_journal_record` (`src/native_order.cpp:2210`, `src/source/market_admission.cpp:182`)
-and `decode_journal_record` (`src/native_journal_codec.cpp:407`, `src/source/admission_journal_codec.cpp:587`)
-return `ScratchStatus::corrupt`. The native ordinal or the outstanding admission
-sequence remains available for a valid retry.
+`append_journal_record` (`src/native_order.cpp`, `src/source/market_admission.cpp`)
+and `decode_journal_record` (`src/native_journal_codec.cpp`,
+`src/source/admission_journal_codec.cpp`) return `ScratchStatus::corrupt`. The native ordinal or
+the outstanding admission sequence remains available for a valid retry.
 
-`fold_journal_record` (`src/source/admission_journal_codec.cpp:646`) checks the
+`fold_journal_record` (`src/source/admission_journal_codec.cpp`) checks the
 admission fields before updating the digest. `fold_validated_journal_record`
-(`src/source/admission_journal_codec.cpp:641`) also checks enum values in records
+(`src/source/admission_journal_codec.cpp`) also checks enum values in records
 at or below the window frontier. A failed fold publishes neither a digest nor
 a summary. When `submit` rejects a native request, the core's own history keeps
 the attempted input even after cache eviction. Importing that rejection as a
@@ -348,7 +348,7 @@ remain nonallocating and `noexcept`.
 
 When a C++ caller appends a raw record to a bound journal, the journal checks
 the pending value before committing it (`put_checked` at
-`include/pineforge/detail/journal_codec.hpp:236`). A native record's ordinal
+`include/pineforge/detail/journal_codec.hpp`). A native record's ordinal
 must be greater than the last committed ordinal. An admission record's sequence
 must match the key chosen for the append. The journal uses the stored outcome
 and sequence to decide whether to update the last rejected command bar.

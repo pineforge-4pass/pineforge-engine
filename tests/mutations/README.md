@@ -4,6 +4,9 @@ These patches deliberately introduce dormant-book defects so the named tests
 must fail. They replace product preprocessor hooks and are applied only in
 scratch worktrees, never as build definitions or runtime switches.
 Every failure expectation below is a layout estimate from source, not measured.
+The manifest (`MANIFEST.tsv`) also holds patches for
+`test_retirement_work_scaling` and `test_exit_group_reorder_scaling`; the table
+below lists the dormant-book patches only.
 
 For each manifest row, start a separate scratch worktree at the unmodified
 revision being checked. Run `git apply --check` on that row's patch, apply only
