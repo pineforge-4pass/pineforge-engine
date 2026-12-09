@@ -117,13 +117,19 @@ int check_case(const Case& row) {
 
 int main() {
     const Case cases[] = {
-        // Not measured on TradingView: zero commission. Long stop turns on
-        // this zero-percent book (the reversal inside the bar, the fill with
-        // no later breach, the inside stop already short at the fill) have no
-        // TradingView reading at zero commission, so they hold no rows here.
+        // Not measured on TradingView: zero commission. The long stop
+        // reversal inside the bar was measured only with a commission per
+        // contract, so this zero-percent book holds no row for it.
         // Owned-script TradingView reading measured on TradingView 2026-12-09.
         {"short stop reversal inside bar", true, 2000.0, 9.0, 99.0, 103.0, true,
          "owned-script TradingView reading measured on TradingView 2026-12-09"},
+        // Owned-script TradingView reading measured on TradingView 2026-12-09.
+        {"stop fill without later breach", false, 2060.0, 10.0, 101.0, 0.0, false,
+         "owned-script TradingView reading measured on TradingView 2026-12-09"},
+        // Owned-script TradingView readings measured on TradingView 2026-12-04
+        // and 2026-12-09.
+        {"inside stop already short at fill", false, 2030.0, 10.0, 101.0, 103.0, true,
+         "owned-script TradingView reading measured on TradingView 2026-12-04 and 2026-12-09"},
     };
     int failures = 0;
     for (const auto& row : cases) failures += check_case(row);
