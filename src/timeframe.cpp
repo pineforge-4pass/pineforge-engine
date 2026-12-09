@@ -941,12 +941,22 @@ bool build_native_day_partition(NativeDayPartition& out,
                                       n_input, detail::kFeedProjectionCacheBytes, scratch_directory);
 }
 
+int64_t calendar_trade_instant(const std::vector<std::pair<int64_t, int64_t>>& days,
+                               int64_t stamp, int64_t fallback) {
+    for (const auto& day : days) {
+        if (day.second > stamp) return day.second - 1;
+    }
+    return fallback;
+}
+
 bool build_native_day_partition(NativeDayPartition& out,
                                 const std::string& tz,
                                 const std::string& session,
                                 const std::vector<int64_t>& stamps,
                                 const Bar* input_bars, int n_input,
-                                std::size_t projection_cache_bytes, const std::string& scratch_directory) {
+                                std::size_t projection_cache_bytes,
+                                const std::string& scratch_directory,
+                                const std::vector<std::pair<int64_t, int64_t>>& days) {
     out = NativeDayPartition{};
     if (stamps.empty()) return false;
     for (std::size_t k = 1; k < stamps.size(); ++k) {
@@ -977,6 +987,11 @@ bool build_native_day_partition(NativeDayPartition& out,
             }
             ++j;
         }
+        // The last stamp has no next stamp to end its day: a given calendar
+        // dates it by the listed day holding it, so a night window before a
+        // non-trading day is the next trading day's.
+        if (k + 1 == n && !days.empty())
+            last_in_period = calendar_trade_instant(days, stamp, last_in_period);
         return session_day_index_nominal(last_in_period, tz, session);
     }, projection_cache_bytes, scratch_directory);
     p.late_opens = native_late_day_opens(tz, session, p.stamps, input_bars, n_input);

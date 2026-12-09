@@ -236,6 +236,15 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 }
                 ++j;
             }
+            // The daily stamp with no next stamp: a given exchange calendar
+            // dates it by the listed day holding it (the next trading day for
+            // a night window before a non-trading day), as the chart's own
+            // partition does (prepare_chart_day_partition).
+            if (k + 1 == bars.size() && np.key == internal::daily_feed_period
+                && !daily_stamp_calendar_.empty()) {
+                last_in_period =
+                    calendar_trade_instant(daily_stamp_calendar_, stamp, last_in_period);
+            }
             np.stamps.push_back(stamp);
             np.trade_instants.push_back(last_in_period);
         }
@@ -410,8 +419,9 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
         stamps.reserve(feed.bars.size());
         for (const Bar& bar : feed.bars) stamps.push_back(bar.timestamp);
         build_native_day_partition(chart_day_partition_, syminfo_.timezone,
-                                   syminfo_.session, stamps, input_bars,
-                                   n_input, cache_policy_for_run().feed_calendar_pages.capacity_bytes, report_scratch_directory());
+                                   syminfo_.session, stamps, input_bars, n_input,
+                                   cache_policy_for_run().feed_calendar_pages.capacity_bytes,
+                                   report_scratch_directory(), daily_stamp_calendar_);
         return;
     }
     // No "D" feed: on a two-leg session of the recorded window-grid list the
