@@ -32628,6 +32628,30 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     && position_open_phase_ == NativePathPhase::Close
                     && position_open_script_bar_ != context.script_bar_open_ms
                     && finite_positive(event.resolved_price) && !sequence_call;
+                // An opening call on a carried short can leave a follow-up
+                // due at the next path point even when that point's direct
+                // mark is already covered. Run that source rule before the
+                // remaining-path scheduler, which otherwise jumps to the
+                // adverse extreme when it sees no direct call at the first
+                // waypoint.
+                const bool opening_call = context.coordinate.path_phase == NativePathPhase::Open
+                    && finite_positive(event.raw_price)
+                    && policy_script_bar_valid_
+                    && policy_script_bar_.timestamp == context.script_bar_open_ms
+                    && source_same_point(event.raw_price, policy_script_bar_.open,
+                                         staged_.syminfo.mintick)
+                    && !placement_snapshot->waypoint_margin_call
+                    && !(event.definition
+                         && event.definition->origin
+                                == native_order::RequestOrigin::KernelLiquidation)
+                    && after_margin.signed_units < 0.0
+                    && position_open_script_bar_ != context.script_bar_open_ms
+                    && !config_.process_orders_on_close
+                    && !config_.calc_on_order_fills && !coof_recalc_active_
+                    && !bar_magnifier_;
+                if (opening_call)
+                    follow_margin_call(event.closed_units, event.resolved_price,
+                                       event.raw_price, context);
                 // ab9714be pine_fills.cpp:2525-2678 then :1266-1751:
                 // after an opening slice, the survivor is checked over the
                 // unconsumed bar suffix.  Submission from this Applied point
