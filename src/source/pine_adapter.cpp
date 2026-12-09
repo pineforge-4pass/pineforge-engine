@@ -14221,6 +14221,23 @@ bool source_stop_entry(const PlacementSnapshot& row) noexcept {
         && !price_present(row.exit_levels.limit) && finite_positive(row.exit_levels.stop);
 }
 
+// A pure stop entry whose trigger was already reached at the close that sent
+// it. One basis for the flush and on_applied: the close its sizing recorded
+// (the tick-built mark of sizing_snapshot) against the trigger its native
+// request carries, the stop on the tick grid (source_trigger_threshold), so
+// one order never reads as resting in one place and through in the other.
+bool stop_entry_through_at_send(const PlacementSnapshot& entry, double tick) {
+    if (!source_stop_entry(entry) || !std::isfinite(entry.sizing.mark)
+        || finite_positive(entry.exit_levels.trail_points)
+        || finite_positive(entry.exit_levels.trail_price)
+        || finite_positive(entry.exit_levels.trail_offset)) {
+        return false;
+    }
+    const double trigger =
+        source_trigger_threshold(entry.exit_levels.stop, tick, entry.is_long, false);
+    return entry.is_long ? entry.sizing.mark >= trigger : entry.sizing.mark <= trigger;
+}
+
 // `bracketed` also accepts an entry whose own stop and limit exit rest beside it.
 bool plain_reversal_at_open(const PlacementSnapshot& row, const NativeDecisionContext& context,
                             double closing_units, bool bracketed = false) {
@@ -17606,6 +17623,14 @@ void PineExecutionAdapter::flush_pending_entries() {
         if (!entry.opening || !source_stop_entry(entry)
             || entry.projection_position_side != held_side
             || entry.projection_after_close || entry.close_first_entry) {
+            return;
+        }
+        // A stop already through at its sending bar's close
+        // (stop_entry_through_at_send) is a next-open market order: the held
+        // side's exit called after it keeps its older place and fills first at
+        // that opening; the entry then trades from flat. Only a resting stop
+        // moves ahead of the later legs.
+        if (stop_entry_through_at_send(entry, staged_.syminfo.mintick)) {
             return;
         }
         const std::uint64_t entry_sequence = entry.command_sequence;
@@ -31345,11 +31370,19 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         && event.opened_units == 0.0 && finite_positive(event.closed_units)
         && placement_snapshot->is_long == (current_position_sign_ < 0)
         && !chart_open_fill && policy_script_bar_valid_;
+    // A stop entry already through at its sending bar's close
+    // (stop_entry_through_at_send, the basis flush_pending_entries reads)
+    // trades as a next-open market order and kept no place ahead of the held
+    // side's exit: after its turn none of the old side's exit legs is
+    // replayed, and that exit never fills.
+    const bool turned_through_at_send = placement_snapshot && placement_snapshot->opening
+        && stop_entry_through_at_send(*placement_snapshot, staged_.syminfo.mintick);
     // Keep the old stops until their turn to fill, through flat or reversal cleanup.
     // A close-only turn leaves its legs the new side's only lots, with the bar
     // magnifier too; an admitted turn keeps them off the magnified path.
     std::vector<std::pair<native_order::RequestHandle, PlacementSnapshot>> turned_side_stop_legs;
     if (((flipped_position && event.closed_units > 0.0 && !bar_magnifier_) || unfunded_stop_flatten)
+        && !turned_through_at_send
         && !config_.process_orders_on_close && !config_.calc_on_order_fills) {
         for (const auto& handle : live_handles_) {
             const auto row = placement_.find(handle.incarnation);
@@ -33284,7 +33317,11 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }
             // Replay the old stop after the entry opens. Its own fill checks
             // the margin of the combined book at this point.
-            if (stop_turn && !chart_open_fill && opened_position.signed_units != 0.0)
+            // A resting stop reversal that the opening print gaps past fills
+            // ahead of the held side's later stop leg (the re-queue in
+            // flush_pending_entries); that leg then opens its own lot at the
+            // same print.
+            if (stop_turn && opened_position.signed_units != 0.0)
                 fill_turned_side_stops(opened_position.signed_units > 0.0);
         } else if (!full_margin_opening && !placement_snapshot->has_full_entry_bracket
                    && !preopen_margin_already_scheduled && stable_opening_fx
