@@ -3707,6 +3707,8 @@ private:
 #ifndef NDEBUG
     std::array<std::uint64_t, 3> retirement_validation_state() const;
 #endif
+    // Whether a margin call of the refusal's bar and position was booked before it; no state.
+    bool margin_call_came_first(const native_order::MatchRejectedEvent& event) const;
 };
 
 namespace detail {

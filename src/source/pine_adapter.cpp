@@ -2454,7 +2454,7 @@ bool PineExecutionAdapter::bracket_belongs_to_reversal(
 
 void PineExecutionAdapter::suspend_declined_reversal_brackets(
         const native_order::MatchRejectedEvent& event) {
-    if (!is_declined_market_reversal(event)) return;
+    if (!is_declined_market_reversal(event) || margin_call_came_first(event)) return;
     const auto reversal = placement_.find(event.handle().incarnation);
     if (reversal == placement_.end()) return;
     const auto domain = config_.calc_on_order_fills ? exit_legs::Domain::FillRecalc
@@ -38161,6 +38161,14 @@ bool PineExecutionAdapter::submit_long_tick_margin_units(
     }
     restore();
     return called;
+}
+
+// A margin call of this bar ahead of the refusal was these exits' revival: they stay pending.
+bool PineExecutionAdapter::margin_call_came_first(
+        const native_order::MatchRejectedEvent& event) const {
+    return policy_script_bar_valid_ && last_margin_call_script_bar_ == policy_script_bar_.timestamp
+        && last_margin_call_position_cycle_ == current_position_cycle_
+        && last_margin_call_event_ordinal_ < event.ordinal;
 }
 
 namespace {
