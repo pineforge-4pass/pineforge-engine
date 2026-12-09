@@ -6210,27 +6210,27 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
     # ci-post.yml runs smoke legs only since 2026-11-13: it names no profile floor.
 
     def test_ci_documentation_pins_the_combined_profile_floors(self):
-        text = (ROOT / 'docs/ci.md').read_text()
+        # expectation corrected: 952/368, 643/337 and 909/900/1005/928 -> read from ci_verify.py, because the page and this pin kept the floors from before three rows were removed.
+        text, ex = (ROOT / 'docs/ci.md').read_text(), ci_verify.EXCLUDED_REGISTERED_MIN
+        (rel, rel_pin), (ker, ker_pin) = (ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS[name] for name in ('release', 'kernel'))
+        rel_abs, ker_abs, live = rel - rel_pin, ker - ker_pin, ci_verify.LIVE_SANITIZERS_MIN_TESTS
         table = re.findall(
-            r'^\| `(release|kernel)` \| (\d+) \| (\d+) \| (\d+) / (\d+) \|$',
-            text, re.MULTILINE)
-        self.assertEqual(table, [
-            ('release', '952', '643', '952', '952'),
-            ('kernel', '368', '337', '368', '368'),
-        ])
-        self.assertRegex(
-            text, r'Every shard reports the same \*\*undivided\*\* `minTests`: Release 952 with the\n'
-            r'overlay or 643 without it \(309 pinned placeholders\), kernel 368 with the\n'
-            r'overlay or 337 without it \(31 pinned placeholders\)\.')
-        self.assertIn('floor itself remains fixed at 643/337 absent or 952/368 present', text)
-        self.assertIn('numbers above (643\nand 337 rows absent, 952 and 368', text)
-        self.assertIn('at least 909 registered rows for `debug`, 900 for `sanitizers`', text)
-        self.assertIn('`EXCLUDED_REGISTERED_MIN` holds 909 for `debug`, 900\n'
-                      'for `sanitizers` and 1005 for `native`, and 928 for `release` and 368\n', text)
-        self.assertIn('run floors in the table above (952 and 368 with the overlay present, 643 and\n'
-                      '337 absent)', text)
-        self.assertIn('native PR registration floor is 1005: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows.', text)
-        self.assertIn('live-only floors stay 21 (20 without transport.cpp)', text)
+            r'^\| `(release|kernel)` \| (\d+) \| (\d+) \| (\d+) / (\d+) \|$', text, re.MULTILINE)
+        self.assertEqual(table, [('release', *(str(n) for n in (rel, rel_abs, rel, rel))),
+                                 ('kernel', *(str(n) for n in (ker, ker_abs, ker, ker)))])
+        self.assertIn(f'Every shard reports the same **undivided** `minTests`: Release {rel} with the\n'
+                      f'overlay or {rel_abs} without it ({rel_pin} pinned placeholders), kernel {ker} with the\n'
+                      f'overlay or {ker_abs} without it ({ker_pin} pinned placeholders).', text)
+        self.assertIn(f'floor itself remains fixed at {rel_abs}/{ker_abs} absent or {rel}/{ker} present', text)
+        self.assertIn(f'numbers above ({rel_abs}\nand {ker_abs} rows absent, {rel} and {ker}', text)
+        self.assertIn(f"at least {ex['debug']} registered rows for `debug`, {ex['sanitizers']} for `sanitizers`", text)
+        self.assertIn(f"`EXCLUDED_REGISTERED_MIN` holds {ex['debug']} for `debug`, {ex['sanitizers']}\nfor `sanitizers` and "
+                      f"{ex['native']} for `native`, and {ex['release']} for `release` and {ex['kernel']}\n", text)
+        self.assertIn(f'run floors in the table above ({rel} and {ker} with the overlay present, {rel_abs} and\n'
+                      f'{ker_abs} absent)', text)
+        total, terms = re.search(r'native PR registration floor is (\d+): ([^.]*)\.', text).groups()
+        self.assertEqual([int(total), sum(int(s + n) for s, n in re.findall(r'(?:^|([+-]) )(\d+)', terms))], [ex['native']] * 2)
+        self.assertIn(f'live-only floors stay {live} ({live - 1} without transport.cpp)', text)
 
     def test_the_two_names_are_literals_the_table_references(self):
         # AST teeth, in the direction the tree now fixes: the right-hand sides
