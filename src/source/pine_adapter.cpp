@@ -17657,10 +17657,15 @@ void PineExecutionAdapter::flush_pending_entries() {
         };
         const auto rows = host.native_working_requests();
         std::uint64_t entry_rank = 0;
+        double entry_stop = std::numeric_limits<double>::quiet_NaN();
         for (const auto& row : rows) {
-            if (row.definition->handle == accepted) entry_rank = queue_rank(*row.definition);
+            if (row.definition->handle != accepted) continue;
+            entry_rank = queue_rank(*row.definition);
+            const auto* stop = std::get_if<native_order::Stop>(&row.definition->request.trigger);
+            if (stop) entry_stop = stop->price;
         }
         if (entry_rank == 0) return;
+        const double held_units = std::abs(detail::run_position(host).signed_units);
         std::vector<std::pair<std::uint64_t, native_order::RequestHandle>> later_legs;
         for (const auto& row : rows) {
             const auto& def = *row.definition;
@@ -17679,6 +17684,24 @@ void PineExecutionAdapter::flush_pending_entries() {
                 || price_present(leg.exit_levels.trail_points)
                 || price_present(leg.exit_levels.trail_offset)
                 || queue_rank(def) >= entry_rank) {
+                continue;
+            }
+            // An entry whose own opening was refused at placement can only
+            // flatten the held side. Filled first, it takes the held trade's
+            // exit and opens nothing there, unless the leg then opens its own
+            // lot at that point (fill_turned_side_stops in on_applied). Only
+            // such a leg moves behind it; any other leg keeps its place and
+            // closes the held trade as a bracket exit.
+            if (entry.affordability_close_only
+                && (leg.family != PineOrderFamily::ExitStop
+                    || (std::isfinite(leg.requested_qty) && !finite_positive(leg.requested_qty))
+                    || (std::isfinite(leg.qty_percent)
+                        && leg.qty_percent < 100.0 - internal::kFullPercentEps)
+                    || leg.placement_cycle != entry.placement_cycle
+                    || leg.projection_tv_carry_qty != held_units
+                    || !finite_positive(leg.exit_levels.stop)
+                    || source_trigger_threshold(leg.exit_levels.stop, staged_.syminfo.mintick,
+                                                entry.is_long, false) != entry_stop)) {
                 continue;
             }
             later_legs.push_back({queue_rank(def), def.handle});
@@ -33030,8 +33053,13 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 || !finite_positive(leg.exit_levels.stop)
                 || (new_side_long ? turn_price < leg.exit_levels.stop
                                   : turn_price > leg.exit_levels.stop)
-                || std::isfinite(leg.requested_qty)
-                || (std::isfinite(leg.qty_percent)
+                // A leg with its own quantity books its lot at that quantity,
+                // after an admitted or a close-only turn; see lot_units below.
+                || (std::isfinite(leg.requested_qty) && !finite_positive(leg.requested_qty))
+                // The percentage of a leg with its own quantity is derived
+                // from that quantity (compute_exit_reservation); only a leg
+                // without one is refused for a part of the trade.
+                || (!std::isfinite(leg.requested_qty) && std::isfinite(leg.qty_percent)
                     && leg.qty_percent < 100.0 - internal::kFullPercentEps)
                 || leg.projection_tv_carry_qty != turned_units
                 || price_present(leg.exit_levels.profit_ticks)
@@ -33054,6 +33082,12 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             const native_order::RequestHandle handle = turned_leg->first;
             const SourceId leg_id = turned_leg->second.source_id;
             const std::string leg_comment = turned_leg->second.comment;
+            // The lot is the leg's own quantity, at most the closed side; a
+            // leg without one takes the whole side, which the carry filter
+            // above holds equal to the side when the leg was called.
+            const double leg_qty = turned_leg->second.requested_qty;
+            const double lot_units = std::isfinite(leg_qty)
+                ? std::min(leg_qty, turned_units) : turned_units;
             // The old exposure is gone. Use the leg's label and comment for its own opening.
             const auto cancelled = require_host().cancel(handle);
             if (cancelled.status == native_order::CancelStatus::Cancelled) {
@@ -33063,7 +33097,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }
             native_order::Request request;
             request.intent = native_order::Transact{
-                new_side_long ? turned_units : -turned_units};
+                new_side_long ? lot_units : -lot_units};
             request.label = leg_id;
             request.comment = leg_comment;
             request.owner = native_order::Independent{};
@@ -33073,7 +33107,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             crossing.comment = leg_comment;
             crossing.is_long = new_side_long;
             crossing.opening = true;
-            crossing.requested_qty = turned_units;
+            crossing.requested_qty = lot_units;
             crossing.forced_execution_price = turn_price;
             crossing.sizing = sizing_snapshot();
             const auto accepted = submit_or_replace(
