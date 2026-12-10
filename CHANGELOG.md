@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Pine adapter: a full-margin long opened from flat by a market entry at the bar's opening print, under a percent commission and a point value other than 1, that its own fee leaves short of margin and that no fill-time check covered (an order placed after the entry on its signal bar, such as its exit, makes it no single-contract entry) is now called on its entry bar, at the first later point of the bar's path away from the fill price, as TradingView does (#1357).
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.
 - A full-margin long charged a fixed fee per order is checked again after each margin call on the bar it opened, on the equity with every paid fee charged, and is called again while a deficit remains.
 - Schedule the slow multi-day test early in parallel CTest runs (#1315).

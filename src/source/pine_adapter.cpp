@@ -33263,8 +33263,42 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     (void)schedule_priced_opening_margin(
                         policy_script_bar_, context, event.resolved_price);
                 } else if (long_full_margin) {
-                    (void)schedule_tv_money_long_margin_before_trail(
+                    const bool scheduled = schedule_tv_money_long_margin_before_trail(
                         policy_script_bar_, context);
+                    // A long opened from flat by a market entry at the chart's
+                    // opening print, under a percent commission, that no check
+                    // above was owed (a command placed after the entry makes it
+                    // no single contract entry) and that its own fee leaves
+                    // short of margin at the fill: no call at the fill's price
+                    // itself; the first later path point of the fill bar away
+                    // from that price takes the call (TradingView trade list:
+                    // the bar opens at its high, the call is at its low, #1357).
+                    const bool fee_long_from_flat_at_open = !scheduled && non_unit_long
+                        && market_from_flat && chart_open_fill && event.closed_units == 0.0
+                        && opened_position.lot_count == 1 && !placed_add
+                        && !opening_check_due && !contract_entry && !exit_first_at_open
+                        && config_.commission_value > 0.0
+                        && config_.commission_type
+                            == static_cast<int>(CommissionType::PERCENT)
+                        && !config_.process_orders_on_close && !config_.calc_on_order_fills
+                        && !bar_magnifier_ && staged_.account_fx_effective_from_ms.empty()
+                        && last_margin_call_script_bar_ != context.script_bar_open_ms
+                        && fill_shortfall();
+                    if (fee_long_from_flat_at_open) {
+                        const auto path = intraday_waypoints(
+                            policy_script_bar_, source_path_uses_high_first(policy_script_bar_));
+                        for (std::size_t index = 1; index < path.size(); ++index) {
+                            const double mark = path[index].price;
+                            if (!finite_positive(mark) || mark == event.raw_price
+                                || mark == event.resolved_price)
+                                continue;
+                            const auto money = source_margin_money(
+                                mark, context.sub_bar_open_ms);
+                            if (!(source_margin_units(money, false) > 0.0)) continue;
+                            (void)submit_margin_call_slice(mark, context, false, mark);
+                            break;
+                        }
+                    }
                 } else {
                     schedule_margin_call_path(policy_script_bar_, context);
                 }
