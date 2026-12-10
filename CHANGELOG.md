@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Pine adapter: when a short is under margin by less than one contract, a buy stop reached at the open or a market turn beside unreached stop and `trail_points` exits can close the whole short first. The margin call then takes one contract of the new long at its fill. (#1357)
 - Pine adapter: a full-margin long opened from flat by a market entry at the bar's opening print, under a percent commission and a point value other than 1, that its own fee leaves short of margin and that no fill-time check covered (an order placed after the entry on its signal bar, such as its exit, makes it no single-contract entry) is now called on its entry bar, at the first later point of the bar's path away from the fill price, as TradingView does (#1357).
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.
 - A full-margin long charged a fixed fee per order is checked again after each margin call on the bar it opened, on the equity with every paid fee charged, and is called again while a deficit remains.
