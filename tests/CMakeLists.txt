@@ -9175,6 +9175,50 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         COMMAND $<TARGET_FILE:test_exit_bracket_pending_entry_leg> unequal-percent-after-fill)
 endif()
 # --- lane unequal-percent-after-fill end ---
+# --- lane reversal-rules-c begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_reversal_rules_c test_reversal_rules_c.cpp)
+    target_link_libraries(test_reversal_rules_c PRIVATE pineforge)
+    target_compile_options(test_reversal_rules_c PRIVATE -ffp-contract=off)
+    if(PINEFORGE_ENABLE_COVERAGE)
+        target_compile_options(test_reversal_rules_c PRIVATE ${_pf_cov_test_flags})
+    endif()
+    if(TARGET test_reversal_rules_c)
+        add_test(NAME reversal_rules_c_unfunded_stop_keeps_short
+            COMMAND test_reversal_rules_c reversal_rules_c_unfunded_stop_keeps_short)
+        add_test(NAME reversal_rules_c_funded_stop_opens_before_call
+            COMMAND test_reversal_rules_c reversal_rules_c_funded_stop_opens_before_call)
+        add_test(NAME reversal_rules_c_unfunded_market_turn_only_closes
+            COMMAND test_reversal_rules_c reversal_rules_c_unfunded_market_turn_only_closes)
+        add_test(NAME reversal_rules_c_funded_market_turn_is_cut_at_open
+            COMMAND test_reversal_rules_c reversal_rules_c_funded_market_turn_is_cut_at_open)
+        add_test(NAME reversal_rules_c_gap_short_by_less_than_one_lot
+            COMMAND test_reversal_rules_c reversal_rules_c_gap_short_by_less_than_one_lot)
+        add_test(NAME reversal_rules_c_gap_refuses_entry_and_both_closes
+            COMMAND test_reversal_rules_c reversal_rules_c_gap_refuses_entry_and_both_closes)
+        add_test(NAME reversal_rules_c_gapped_percent_turn_keeps_short
+            COMMAND test_reversal_rules_c reversal_rules_c_gapped_percent_turn_keeps_short)
+        add_test(NAME reversal_rules_c_percent_turn_loses_one_new_unit
+            COMMAND test_reversal_rules_c reversal_rules_c_percent_turn_loses_one_new_unit)
+        add_test(NAME reversal_rules_c_repeated_unfunded_stop_stays_flat
+            COMMAND test_reversal_rules_c reversal_rules_c_repeated_unfunded_stop_stays_flat)
+        add_test(NAME reversal_rules_c_slipped_tick_above_rounded_budget
+            COMMAND test_reversal_rules_c reversal_rules_c_slipped_tick_above_rounded_budget)
+        add_test(NAME reversal_rules_c_reversal_books_short_before_call
+            COMMAND test_reversal_rules_c reversal_rules_c_reversal_books_short_before_call)
+        add_test(NAME reversal_rules_c_call_takes_four_times_whole_shortfall
+            COMMAND test_reversal_rules_c reversal_rules_c_call_takes_four_times_whole_shortfall)
+        add_test(NAME reversal_rules_c_buy_stop_called_at_fill_bar_high
+            COMMAND test_reversal_rules_c reversal_rules_c_buy_stop_called_at_fill_bar_high)
+        add_test(NAME reversal_rules_c_close_then_turn_with_magnifier
+            COMMAND test_reversal_rules_c reversal_rules_c_close_then_turn_with_magnifier)
+        add_test(NAME reversal_rules_c_whole_close_books_one_short_trade
+            COMMAND test_reversal_rules_c reversal_rules_c_whole_close_books_one_short_trade)
+        add_test(NAME reversal_rules_c_lot_opens_and_ends_at_one_print
+            COMMAND test_reversal_rules_c reversal_rules_c_lot_opens_and_ends_at_one_print)
+    endif()
+endif()
+# --- lane reversal-rules-c end ---
 
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
