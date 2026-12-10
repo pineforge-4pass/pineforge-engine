@@ -26552,6 +26552,11 @@ void PineExecutionAdapter::defer_declined_reversal_exits_at_adverse(
         double units = candidate.sizing.frozen_units;
         if (!finite_positive(units)) units = config_.default_qty_value;
         const double fill = nearest_tick(bar.open, staged_.syminfo.mintick);
+        // A stop entry the open does not reach is not declined at the open: it is decided
+        // at its own trigger, and a close-only fill there leaves the held trade's stop legs
+        // to fill behind it (measured on TradingView with owned scripts (2026-12-09)).
+        if (source_stop_entry(candidate) && !pure_stop_entry_marketable_at(candidate, fill))
+            continue;
         const double margin = candidate.is_long ? config_.margin_long : config_.margin_short;
         const double required = units * fill * staged_.syminfo.pointvalue
             * active_staged_fx(bar.timestamp) * margin / 100.0;
