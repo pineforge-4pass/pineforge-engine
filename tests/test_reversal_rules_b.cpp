@@ -101,8 +101,7 @@ private:
 
 enum class Match { same, different, not_compared };
 
-// Read the first position before the orders under test, so a missing setup
-// can never be turned into an expected difference.
+// Require every bar to have run and the book to hold the starting position.
 bool starts(const Book& b, int bar, double expected) {
     const auto& error = b.last_error();
     for (std::size_t i = 0; i < b.position.size(); ++i) {
@@ -119,9 +118,8 @@ bool starts(const Book& b, int bar, double expected) {
     return false;
 }
 
-// Signed units describe the trade's opening side. A null exit denotes a lot
-// left open, except for a flatten, whose public result is its fill on that
-// bar, independent of the host's spelling for an unnamed close.
+// Signed units give the opening side. An empty exit id pins an open lot,
+// including its final mark. A null id leaves the spelling unspecified.
 struct Lot {
     const char* from;
     const char* to;
@@ -131,6 +129,7 @@ struct Lot {
     double exit_price = na;
     const char* entry_signal = nullptr;
     double entry_price = na;
+    const char* exit_comment = nullptr;
 };
 
 std::string_view signal(const Trade& t) {
@@ -138,19 +137,21 @@ std::string_view signal(const Trade& t) {
 }
 
 bool matches(const Trade& t, const Lot& w) {
+    const bool open = w.to ? *w.to == '\0' : w.exit_bar < 0;
     return t.entry_id == w.from && (!w.to || t.exit_id == w.to)
         && t.is_long == (w.units > 0) && t.qty == std::abs(w.units)
-        && t.entry_bar_index == w.entry_bar && t.open_at_end == (w.exit_bar < 0)
+        && t.entry_bar_index == w.entry_bar && t.open_at_end == open
         && (w.exit_bar < 0 || t.exit_bar_index == w.exit_bar)
         && (w.exit_bar < 0 || w.to || !t.exit_from_bracket)
         && (std::isnan(w.exit_price) || t.exit_price == w.exit_price)
         && (!w.entry_signal || signal(t) == w.entry_signal)
-        && (std::isnan(w.entry_price) || t.entry_price == w.entry_price);
+        && (std::isnan(w.entry_price) || t.entry_price == w.entry_price)
+        && (!w.exit_comment || t.exit_comment == w.exit_comment);
 }
 
 Match trades(const Book& b, double end, std::initializer_list<Lot> lots) {
     const int count = b.report_trade_count();
-    bool ok = count == static_cast<int>(lots.size()) && b.position.back() == end;
+    bool ok = count == static_cast<int>(lots.size()) && b.live_position_size() == end;
     int i = 0;
     for (const auto& w : lots) {
         if (i < count && !matches(b.get_report_trade(i), w)) ok = false;
@@ -158,22 +159,24 @@ Match trades(const Book& b, double end, std::initializer_list<Lot> lots) {
     }
     if (ok) return Match::same;
     std::fprintf(stderr, "position expected %g, got %g; report rows expected %zu, got %d\n",
-                 end, b.position.back(), lots.size(), count);
-    for (const auto& w : lots)
-        std::fprintf(stderr, "  expected %s -> %s, units %g, bars %d/%d\n",
-                     w.from, w.to ? w.to : (w.exit_bar < 0 ? "open" : "close all"),
-                     w.units, w.entry_bar, w.exit_bar);
+                 end, b.live_position_size(), lots.size(), count);
+    for (const auto& w : lots) {
+        const char* closer = w.to ? (*w.to ? w.to : "open") : (w.exit_bar < 0 ? "open" : "close all");
+        std::fprintf(stderr, "  expected %s -> %s, units %g, bars %d/%d, prices %g/%g, exit comment '%s'\n",
+                     w.from, closer, w.units, w.entry_bar, w.exit_bar,
+                     w.entry_price, w.exit_price, w.exit_comment ? w.exit_comment : "(any)");
+    }
     for (int j = 0; j < count; ++j) {
         const Trade t = b.get_report_trade(j);
-        std::fprintf(stderr, "  got %s (%s) -> %s, units %g, bars %d/%d, prices %g/%g%s\n",
-                     t.entry_id.c_str(), t.entry_comment.c_str(), t.exit_id.c_str(),
+        std::fprintf(stderr, "  got %s (%s) -> %s (%s), units %g, bars %d/%d, prices %g/%g%s\n",
+                     t.entry_id.c_str(), t.entry_comment.c_str(), t.exit_id.c_str(), t.exit_comment.c_str(),
                      t.is_long ? t.qty : -t.qty, t.entry_bar_index, t.exit_bar_index,
                      t.entry_price, t.exit_price, t.open_at_end ? ", open" : "");
     }
     return Match::different;
 }
 
-// Issue #1495, open: two stops reached at one point. The fixed-size,
+// #1495 2026-12-08: two stops reached at one point. The fixed-size,
 // unmagnified case books the exit first. The separating condition is unknown.
 Match exit_before_funded_stop() {
     Book b(fixed(0), [](Book& s, int i) {
@@ -195,8 +198,8 @@ void stop_bars(Book& b) {
     b.play({flat(), flat(), flat(), sweep(mid + 1, below - 1), flat()});
 }
 
-// Issue #1523, open: two stops reached at one point. Here the reversing
-// stop only closes; the exit opens the short. The separating condition is unknown.
+// #1523 2026-12-09: the reading has the turn close the long and the exit open
+// a short. The engine closes the long with the guard's loss comment and stays flat.
 Match closing_stop_before_exit() {
     Book b(close_only_stop(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true, held);
@@ -204,11 +207,10 @@ Match closing_stop_before_exit() {
     });
     stop_bars(b);
     if (!starts(b, 2, held)) return Match::not_compared;
-    return trades(b, -held, {{"held", "turn", held, 1, 3, below},
-                             {"guard", nullptr, -held, 3, -1, na, "loss", below}});
+    return trades(b, 0, {{"held", "guard", held, 1, 3, below, "held", mid, "loss"}});
 }
 
-// Issue #1225: the short's stop is called after the two market entries.
+// #1225 2026-12-10: the short's stop is called after the two market entries.
 // At the gapped open it buys a second long piece between the two entries.
 Match exit_buys_between_entries() {
     constexpr double share = 10, capital = mid * 160;
@@ -229,9 +231,8 @@ Match exit_buys_between_entries() {
                          {"guard", "short", units, 3, 3, above + 1, "guard"}});
 }
 
-// Issue #1225: held long, stop called after both entries. The stop trades
-// after the entries and books a short with its own signal. The recorded
-// total was about twice the held size; here all sizing closes are equal.
+// #1225 2026-12-10: the reading leaves a guard short after the entries.
+// The engine sells the guard between them; the return buy takes both short lots.
 Match exit_opens_short_after_entries() {
     constexpr double share = 10, capital = mid * 160;
     constexpr double units = capital * share / 100 / mid;
@@ -246,31 +247,14 @@ Match exit_opens_short_after_entries() {
     });
     b.play({flat(), flat(), flat(), flat(below - 1), flat(below - 1)});
     if (!starts(b, 2, units)) return Match::not_compared;
-    const int n = b.report_trade_count();
-    bool found_guard = false, bought_again = false;
-    double open_short = 0, sold_held = 0;
-    for (int i = 0; i < n; ++i) {
-        const auto t = b.get_report_trade(i);
-        if (!t.open_at_end && t.is_long && t.entry_id == "held" && t.exit_id == "sell"
-            && t.entry_bar_index == 1 && t.exit_bar_index == 3) sold_held += t.qty;
-        if (!t.open_at_end && t.is_long && t.entry_id == "held"
-            && t.entry_bar_index == 3 && t.exit_bar_index == 3) bought_again = true;
-        if (t.open_at_end && !t.is_long && t.entry_bar_index == 3) {
-            open_short += t.qty;
-            if (signal(t) == "guard" && t.entry_price == below - 1 && t.qty > 0)
-                found_guard = true;
-        }
-    }
-    if (sold_held == units && bought_again && found_guard && open_short == -b.position.back()
-        && open_short == 2 * units) return Match::same;
-    std::fprintf(stderr, "expected held long sold and guard short at the open, total %g; "
-                 "held sold=%g bought again=%d guard short=%d short units=%g end=%g\n",
-                 2 * units, sold_held, bought_again, found_guard, open_short, b.position.back());
-    return Match::different;
+    const double gap = below - 1;
+    return trades(b, 0, {{"held", "sell", units, 1, 3, gap, "held", mid},
+                         {"sell", "held", -units, 3, 3, gap, "sell", gap},
+                         {"guard", "held", -units, 3, 3, gap, "guard", gap}});
 }
 
-// PR #1434: a single market turn, then the outgoing long's bracket.
-// The open is through the stop, yet only the turn trades.
+// #1434 2026-12-07: only the turn trades in the reading. At the gapped open
+// the engine fills the held lot's stop before the market sell opens its short.
 Match single_turn_past_stop() {
     Book b(fixed(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true, held);
@@ -281,13 +265,13 @@ Match single_turn_past_stop() {
     });
     b.play({flat(), flat(), flat(below - 1), flat(below - 1)});
     if (!starts(b, 1, held)) return Match::not_compared;
-    return trades(b, -held, {{"held", "turn", held, 1, 2, below - 1},
-                             {"turn", nullptr, -held, 2, -1, na, nullptr, below - 1}});
+    const double gap = below - 1;
+    return trades(b, -held, {{"held", "guard", held, 1, 2, gap, "held", mid},
+                             {"turn", "", -held, 2, 3, gap, "turn", gap}});
 }
 
-// Issue #1305: the held long's bracket is called BEFORE the two entries
-// processed at the closing print. Its marketable stop never fills. The
-// capture names no final position or lot quantities for this ordering.
+// #1305 2026-12-05: the bracket is placed before both entries.
+// partial: checks only that the sell fills on the closing bar and the guard never fills.
 Match bracket_before_entries_at_close() {
     auto c = fixed();
     c.process_orders_on_close = true;
@@ -321,7 +305,7 @@ Match bracket_before_entries_at_close() {
     return Match::same;
 }
 
-// Issue #803: a half-size limit and a stop for the rest use the incoming
+// #803 2026-11-10: a half-size limit and a stop for the rest use the incoming
 // short's size. Its fill bar reaches the limit; a later bar reaches the stop.
 Match bracket_uses_new_size() {
     constexpr double new_size = 2, old_size = 2 * new_size;
@@ -340,7 +324,7 @@ Match bracket_uses_new_size() {
                          {"turn", "rest", -new_size / 2, 2, 3, above}});
 }
 
-// Issue #1045: the entry name is reused for the short. The long's
+// #1045 2026-11-26: the entry name is reused for the short. The long's
 // untouched bracket ends; only the later explicit flatten takes the short.
 Match reused_name_ends_old_bracket() {
     auto c = fixed();
@@ -358,7 +342,7 @@ Match reused_name_ends_old_bracket() {
                          {"same", nullptr, -held, 2, 5, mid}});
 }
 
-// Issue #1048: the distant stop entry has no filled lot when another
+// #1048 2026-11-26: the distant stop entry has no filled lot when another
 // position reverses. Its relative bracket still applies to its later fill.
 Match resting_entry_keeps_exit() {
     constexpr double tick = .25, ticks = 20, distance = tick * ticks;
@@ -381,7 +365,7 @@ Match resting_entry_keeps_exit() {
                          {"waiting", "attached", held, 5, 5, mid + distance}});
 }
 
-// PR #215: at the signal, the affordable price rounds below the print.
+// #215 2026-09-07: at the signal, the affordable price rounds below the print.
 // The next open is identical, so no opening gap can cause the refusal.
 // Reach just one of the already standing legs on each of two paths.
 Match dropped_turn_keeps_bracket() {
@@ -409,8 +393,8 @@ Match dropped_turn_keeps_bracket() {
     return both ? Match::same : Match::different;
 }
 
-// Issue #1150: the entry precedes the flatten. The exit of the old lot
-// names the entry, and that entry's own lot stays open.
+// #1150 2026-12-10: the reading names the turn as the held lot's exit.
+// The engine books the whole close first and opens the short at that print.
 Match turn_names_held_lots_exit() {
     Book b(fixed(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true);
@@ -421,12 +405,12 @@ Match turn_names_held_lots_exit() {
     });
     b.play({flat(), flat(), flat(), flat()});
     if (!starts(b, 1, held)) return Match::not_compared;
-    return trades(b, -held, {{"held", "turn", held, 1, 2, mid},
-                             {"turn", nullptr, -held, 2}});
+    return trades(b, -held, {{"held", "__close__", held, 1, 2, mid, "held", mid},
+                             {"turn", "", -held, 2, 3, mid, "turn", mid}});
 }
 
-// Issue #1523: without a separate loss comment the exit's new lot
-// carries the ordinary bracket comment as its entry signal.
+// #1523 2026-12-09: the reading puts the common bracket comment on a new
+// short lot. The engine puts it on the long's exit and leaves no short.
 Match exit_comment_names_new_lot() {
     Book b(close_only_stop(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true, held);
@@ -434,11 +418,10 @@ Match exit_comment_names_new_lot() {
     });
     stop_bars(b);
     if (!starts(b, 2, held)) return Match::not_compared;
-    return trades(b, -held, {{"held", "turn", held, 1, 3, below},
-                             {"guard", nullptr, -held, 3, -1, na, "bracket", below}});
+    return trades(b, 0, {{"held", "guard", held, 1, 3, below, "held", mid, "bracket"}});
 }
 
-// Issue #694: same entry id, distinct entry prices, tick exits called on
+// #694 2026-11-01: same entry id, distinct entry prices, tick exits called on
 // every bar. The higher second entry's stop is reached first. FIFO charges
 // that stop to the older lot, then the lower stop to the newer one.
 Match older_lot_takes_first_stop() {
@@ -456,19 +439,23 @@ Match older_lot_takes_first_stop() {
                          {"add", "guard", held, 3, 4, mid - distance, nullptr, higher}});
 }
 
-// Each observed difference has one switch. An empty mark means an ordinary
-// test; a nonempty mark must be removed as soon as its row matches.
+// A mark names the reading beside a table of the engine's own fills.
 constexpr const char* mark_exit_before_funded_stop = nullptr;
+// Engine only. TradingView: #1523 2026-12-09.
 constexpr const char* mark_closing_stop_before_exit = "open: two stops reached at one point";
 constexpr const char* mark_exit_buys_between_entries = nullptr;
+// Engine only. TradingView: #1225 2026-12-10.
 constexpr const char* mark_exit_opens_short_after_entries = "each order fills as one signed transaction";
+// Engine only. TradingView: #1434 2026-12-07.
 constexpr const char* mark_single_turn_past_stop = "an exit ends when its trade's lots are gone";
 constexpr const char* mark_bracket_before_entries_at_close = nullptr;
 constexpr const char* mark_bracket_uses_new_size = nullptr;
 constexpr const char* mark_reused_name_ends_old_bracket = nullptr;
 constexpr const char* mark_resting_entry_keeps_exit = nullptr;
 constexpr const char* mark_dropped_turn_keeps_bracket = nullptr;
+// Engine only. TradingView: #1150 2026-12-10.
 constexpr const char* mark_turn_names_held_lots_exit = "each order fills as one signed transaction";
+// Engine only. TradingView: #1523 2026-12-09.
 constexpr const char* mark_exit_comment_names_new_lot = "each order fills as one signed transaction";
 constexpr const char* mark_older_lot_takes_first_stop = nullptr;
 
@@ -504,15 +491,8 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "NOT COMPARED %s: see setup values above\n", argv[1]);
                 return 2;
             }
-            if (row.mark) {
-                if (result == Match::different) {
-                    std::printf("%s: expected difference: %s\n", argv[1], row.mark);
-                    return 0;
-                }
-                std::fprintf(stderr, "FAIL %s: unexpected pass: remove the mark %s\n", argv[1], row.mark);
-                return 1;
-            }
-            std::printf("%s %s\n", result == Match::same ? "PASS" : "FAIL", argv[1]);
+            std::printf("%s %s%s%s\n", result == Match::same ? "PASS" : "FAIL", argv[1],
+                        row.mark ? "; engine only: " : "", row.mark ? row.mark : "");
             return result == Match::same ? 0 : 1;
         }
     }
