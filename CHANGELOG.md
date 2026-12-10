@@ -96,6 +96,16 @@ version number follows semantic versioning over the surfaces the
   reaches there now fills too, at the quantity it had when it was placed, and opens a second lot
   on the new side, as TradingView does. With full margin the doubled position takes its margin
   check at that fill's price. Previously the leg was dropped and the new side held one lot.
+- Where a stop `strategy.entry` that reverses the held position and that position's later
+  `strategy.exit` stop leg are both reached at one opening print, the order now follows where the
+  entry's stop stood at the close of the bar that sent it. A stop already through at that close
+  is a market order for the next open: the leg keeps its older place and closes the position
+  first, and the entry then trades from flat one lot of its own units plus the held size. A stop
+  that rested there fills first, as a reversal, and the leg then opens its own lot of the held
+  size at that print too. After a reversal by an entry whose stop was already through at its
+  sending bar's close, the old position's exit legs no longer fill later. TradingView fills them
+  this way. Previously the entry filled first in both cases and the leg opened nothing at the
+  opening print.
 - A stop `strategy.entry` whose own opening was refused, so that it can only close the held
   position, now moves ahead only of the stop leg at its level that opens its own lot there; a
   leg at another level keeps its place and closes the position as a bracket exit. After such a
