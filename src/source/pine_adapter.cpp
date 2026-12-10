@@ -33180,16 +33180,30 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }
             crossing_legs.push_back(&turned_leg);
         }
+        // Each leg's lot, read before any lot fills: the leg's own quantity,
+        // at most the closed side; a leg without one takes its own trade,
+        // the units of the leg's entry among the rows this turn closed, not
+        // the whole side.
+        std::vector<double> lot_sizes;
+        lot_sizes.reserve(crossing_legs.size());
+        for (const auto* turned_leg : crossing_legs) {
+            const double leg_qty = turned_leg->second.requested_qty;
+            double own_trade = 0.0;
+            if (!std::isfinite(leg_qty)) {
+                for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
+                    const auto lot = require_host().closed_trade(event.first_trade_index + i);
+                    if (lot.entry_id == turned_leg->second.from_entry) own_trade += std::abs(lot.qty);
+                }
+            }
+            lot_sizes.push_back(std::isfinite(leg_qty) ? std::min(leg_qty, turned_units) : own_trade);
+        }
+        std::size_t next_lot = 0;
         for (const auto* turned_leg : crossing_legs) {
             const native_order::RequestHandle handle = turned_leg->first;
             const SourceId leg_id = turned_leg->second.source_id;
             const std::string leg_comment = turned_leg->second.comment;
-            // The lot is the leg's own quantity, at most the closed side; a
-            // leg without one takes the whole side, which the carry filter
-            // above holds equal to the side when the leg was called.
-            const double leg_qty = turned_leg->second.requested_qty;
-            const double lot_units = std::isfinite(leg_qty)
-                ? std::min(leg_qty, turned_units) : turned_units;
+            const double lot_units = lot_sizes[next_lot++];
+            if (!finite_positive(lot_units)) continue;
             // The old exposure is gone. Use the leg's label and comment for its own opening.
             const auto cancelled = require_host().cancel(handle);
             if (cancelled.status == native_order::CancelStatus::Cancelled) {
@@ -33624,14 +33638,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     schedule_margin_call_path(policy_script_bar_, context);
                 }
             }
-            // Replay the old stop after the entry opens. Its own fill checks
-            // the margin of the combined book at this point.
-            // A resting stop reversal that the opening print gaps past fills
-            // ahead of the held side's later stop leg (the re-queue in
-            // flush_pending_entries); that leg then opens its own lot at the
-            // same print.
-            if (stop_turn && opened_position.signed_units != 0.0)
-                fill_turned_side_stops(opened_position.signed_units > 0.0);
         } else if (!full_margin_opening && !placement_snapshot->has_full_entry_bracket
                    && !preopen_margin_already_scheduled && stable_opening_fx
                    && leveraged_entry_bar_checked()
@@ -33677,6 +33683,18 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     nearest_tick(policy_script_bar_.open, staged_.syminfo.mintick), context);
             }
             (void)schedule_margin_call_path(policy_script_bar_, context);
+        }
+        // Replay the old stop after the entry opens, after whichever margin
+        // branch above ran: the leg's lot does not depend on the margin rate
+        // or on how the entry's own check is scheduled; the leg's own fill
+        // checks the margin of the combined book at this point.
+        // A resting stop reversal that the opening print gaps past fills
+        // ahead of the held side's later stop leg (the re-queue in
+        // flush_pending_entries); that leg then opens its own lot at the
+        // same print.
+        if (finite_positive(event.closed_units) && source_stop_entry(*placement_snapshot)
+            && opened_position.signed_units != 0.0) {
+            fill_turned_side_stops(opened_position.signed_units > 0.0);
         }
         const auto settle_reached_endpoint = [&] {
             // C2 checks the first path point after a priced entry. A sample
