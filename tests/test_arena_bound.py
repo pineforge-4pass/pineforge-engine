@@ -564,7 +564,7 @@ def data_before_run(runner, bars_csv: Path, kwargs: dict,
         start, end = selected_window
         window_count = sum(start <= int(bars[i].timestamp) < end for i in range(count))
     settings = {key: value for key, value in kwargs.items()
-                if key not in ("preloaded_bars", "on_report")}
+                if key not in ("preloaded_bars", "on_report", "loop_timing")}
     settings["selectedWindow"] = selected_window
     settings["effectiveInputTf"] = input_tf
     settings["effectiveScriptTf"] = script_tf
