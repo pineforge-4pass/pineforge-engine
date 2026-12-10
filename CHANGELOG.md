@@ -94,6 +94,10 @@ version number follows semantic versioning over the surfaces the
   it. Where the entry and such a leg are reached at one point of a bar, the entry fills first, as
   TradingView fills them. Previously the entry, which is submitted after the script has run, sat
   behind those legs, so the leg closed the position first and the entry then opened from flat.
+- After such a reversal fills inside a bar, the closed position's own stop leg that the bar
+  reaches there now fills too, at the quantity it had when it was placed, and opens a second lot
+  on the new side, as TradingView does. With full margin the doubled position takes its margin
+  check at that fill's price. Previously the leg was dropped and the new side held one lot.
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books
