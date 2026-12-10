@@ -105,6 +105,11 @@ version number follows semantic versioning over the surfaces the
   take-profit already used its quantity opens none, as TradingView does. Previously the entry
   took the held trade's exit at a point where nothing opened, and a leg with its own quantity
   opened no lot. (#1485)
+- With the bar magnifier on, a stop `strategy.entry` that can only close the held position and
+  reaches the held position's own stop leg at its level now keeps that bar's new-side lot: the
+  leg opens it at that price, of the full closed size and under the leg's id, as without the
+  magnifier and as TradingView does. Previously the magnified run left the position flat on that
+  bar.
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books

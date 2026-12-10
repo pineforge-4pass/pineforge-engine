@@ -31486,9 +31486,11 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         && placement_snapshot->is_long == (current_position_sign_ < 0)
         && !chart_open_fill && policy_script_bar_valid_;
     // Keep the old stops until their turn to fill, through flat or reversal cleanup.
+    // A close-only turn leaves its legs the new side's only lots, with the bar
+    // magnifier too; an admitted turn keeps them off the magnified path.
     std::vector<std::pair<native_order::RequestHandle, PlacementSnapshot>> turned_side_stop_legs;
-    if (((flipped_position && event.closed_units > 0.0) || unfunded_stop_flatten)
-        && !config_.process_orders_on_close && !config_.calc_on_order_fills && !bar_magnifier_) {
+    if (((flipped_position && event.closed_units > 0.0 && !bar_magnifier_) || unfunded_stop_flatten)
+        && !config_.process_orders_on_close && !config_.calc_on_order_fills) {
         for (const auto& handle : live_handles_) {
             const auto row = placement_.find(handle.incarnation);
             if (row != placement_.end() && row->second.family == PineOrderFamily::ExitStop)
