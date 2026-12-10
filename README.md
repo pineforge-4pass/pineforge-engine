@@ -16,12 +16,12 @@ A compiled strategy can run again on the same handle with new inputs, without re
 
 ## Release and C ABI
 
-The current release is **[1.15.0](VERSION)**. See the [changelog](CHANGELOG.md)
+The current release is **[1.16.0](VERSION)**. See the [changelog](CHANGELOG.md)
 for release notes and [Releases][releases] for downloads.
 
 This source tree defines **`PF_ABI_VERSION` 7** in
-[`include/pineforge/pineforge.h`](include/pineforge/pineforge.h). Release 1.15.0
-predates this value, so a strategy built for 1.15.0 must be rebuilt against this
+[`include/pineforge/pineforge.h`](include/pineforge/pineforge.h). Release 1.16.0
+introduces this value, so a strategy built for 1.15.0 must be rebuilt against this
 tree. Before running a compiled strategy, check that its `pf_abi_version()`
 matches the header used to build the calling program. This module version is
 separate from the native C host API version, `PF_NATIVE_API_VERSION`, which is 1
