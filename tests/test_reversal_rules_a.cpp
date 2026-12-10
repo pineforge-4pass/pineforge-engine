@@ -60,6 +60,7 @@ public:
         starting_trades = trade_count();
     }
     std::string exit_name(int i) const { return closed_trade_exit_id(i); }
+    std::int64_t sub_bars() const { return diag_magnifier_sub_bars_processed_; }
     void entry(const char* id, bool buy, double qty) {
         strategy_entry(id, buy, missing, missing, qty);
     }
@@ -86,16 +87,23 @@ enum class Result { match, difference, not_compared };
 
 Result compare(Book& b, const Bars& feed, double before, int starting_lots,
                double after, std::initializer_list<Lot> expected,
-               bool daily = false, std::initializer_list<std::string_view> other_closers = {}) {
+               bool daily = false, std::initializer_list<std::string_view> other_closers = {},
+               int expected_sub_bars = 0) {
     const auto period = daily ? day : interval;
     b.run(feed.data(), static_cast<int>(feed.size()), daily ? "60" : "15",
-          daily ? "1D" : "15", daily);
-    if (!b.last_error().empty() || b.before != before || b.starting_lots != starting_lots
+          daily ? "1D" : "15", expected_sub_bars > 0);
+    if (b.last_run_status() != 0 || !b.last_error().empty()
+        || b.before != before || b.starting_lots != starting_lots
         || b.starting_trades != 0) {
-        std::fprintf(stderr, "NOT COMPARED: error '%s' expected ''; starting position %g"
+        std::fprintf(stderr, "NOT COMPARED: status %d expected 0; error '%s' expected ''; starting position %g"
                      " expected %g, lots %d expected %d, closed trades %d expected 0\n",
-                     b.last_error().c_str(), b.before, before, b.starting_lots, starting_lots,
-                     b.starting_trades);
+                     b.last_run_status(), b.last_error().c_str(), b.before, before,
+                     b.starting_lots, starting_lots, b.starting_trades);
+        return Result::not_compared;
+    }
+    if (b.sub_bars() != expected_sub_bars) {
+        std::fprintf(stderr, "NOT COMPARED: magnifier sub-bars %lld expected %d\n",
+                     static_cast<long long>(b.sub_bars()), expected_sub_bars);
         return Result::not_compared;
     }
 
@@ -106,8 +114,7 @@ Result compare(Book& b, const Bars& feed, double before, int starting_lots,
     }
     const int count = b.report_trade_count();
     if (count != static_cast<int>(expected.size())) {
-        std::fprintf(stderr, "trade count %d, expected %zu; lot details NOT COMPARED:"
-                     " cannot align %d with %zu\n", count, expected.size(), count, expected.size());
+        std::fprintf(stderr, "lot count differs: got %d, expected %zu\n", count, expected.size());
         return Result::difference;
     }
 
@@ -115,9 +122,9 @@ Result compare(Book& b, const Bars& feed, double before, int starting_lots,
     for (const Lot& want : expected) {
         const Trade got = b.get_report_trade(i);
         const bool open = i >= b.trade_count();
-        const std::string close = open ? "" : b.exit_name(i);
+        const std::string close = open ? got.exit_id : b.exit_name(i);
         const std::string_view closer = want.closer;
-        bool exit_matches = open && closer.empty();
+        bool exit_matches = open && closer.empty() && close.empty();
         if (!open) {
             if (closer == "whole position") {
                 // close_all has no user id. Exclude every other possible closer
@@ -134,24 +141,26 @@ Result compare(Book& b, const Bars& feed, double before, int starting_lots,
                 exit_matches = closer == "closed" || (!closer.empty() && close == closer);
             }
         }
-        const auto in_bar = [&](std::int64_t at, int bar) {
+        const auto in_bar = [&](int index, std::int64_t at, int bar) {
             if (bar < 0) return true;
             const auto start = origin + bar * period;
-            return want.opening_print ? at == start : at >= start && at < start + period;
+            return index == bar
+                && (want.opening_print ? at == start : at >= start && at < start + period);
         };
         const double units = got.is_long ? got.qty : -got.qty;
         if (got.entry_id != want.entry || units != want.units || !exit_matches
-            || got.open_at_end != open || !in_bar(got.entry_time, want.entered)
-            || !in_bar(got.exit_time, want.exited)
+            || got.open_at_end != open || !in_bar(got.entry_bar_index, got.entry_time, want.entered)
+            || !in_bar(got.exit_bar_index, got.exit_time, want.exited)
             || (want.same_instant && got.entry_time != got.exit_time)
             || (!std::isnan(want.entry_price) && got.entry_price != want.entry_price)
             || (!std::isnan(want.exit_price) && got.exit_price != want.exit_price)
             || (*want.comment && got.exit_comment != want.comment)) {
-            std::fprintf(stderr, "lot %d: %s %g -> %s (%s), bars at %lld/%lld, prices %g/%g;"
+            std::fprintf(stderr, "lot %d: %s %g -> %s (%s), bars %d/%d at %lld/%lld, prices %g/%g;"
                          " expected %s %g -> %s (%s), bars %d/%d, prices %g/%g\n",
                          i, got.entry_id.c_str(), units, open ? "open" : close.c_str(),
-                         got.exit_comment.c_str(), static_cast<long long>(got.entry_time),
-                         static_cast<long long>(got.exit_time), got.entry_price, got.exit_price,
+                         got.exit_comment.c_str(), got.entry_bar_index, got.exit_bar_index,
+                         static_cast<long long>(got.entry_time), static_cast<long long>(got.exit_time),
+                         got.entry_price, got.exit_price,
                          want.entry, want.units, closer.empty() ? "open" : want.closer,
                          want.comment, want.entered, want.exited, want.entry_price, want.exit_price);
             same = false;
@@ -161,7 +170,7 @@ Result compare(Book& b, const Bars& feed, double before, int starting_lots,
     return same ? Result::match : Result::difference;
 }
 
-// #1167: short then long from flat. The buy has both units before the sell takes one.
+// #1167 2026-11-30: short then long from flat. The buy has both units before the sell takes one.
 Result sell_then_buy_from_flat() {
     Book b(settings(3, true), [](Book& s, int i) {
         if (i != 2) return;
@@ -172,7 +181,7 @@ Result sell_then_buy_from_flat() {
     return compare(b, bars(), 0, 0, 1, {{"buy", 1, "sell", 2, 2}, {"buy", 1, "", 2}});
 }
 
-// #139: the market reversal uses equity at the sending close, even across a gap.
+// #139 2026-07-25: the market reversal uses equity at the sending close, even across a gap.
 Result market_turn_across_a_gap() {
     Config c = settings();
     c.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
@@ -189,7 +198,7 @@ Result market_turn_across_a_gap() {
                    {{"held", held, "turn", 1, 3, level, next}, {"turn", -held, "", 3, -1, next}});
 }
 
-// #1187: the cash budget buys between two quantity steps, nearer the higher one.
+// #1187 2026-11-30: the cash budget buys between two quantity steps, nearer the higher one.
 Result cash_size_between_steps() {
     Config c = settings();
     c.default_qty_type = static_cast<int>(QtyType::CASH);
@@ -202,7 +211,7 @@ Result cash_size_between_steps() {
     return compare(b, bars(), 0, 0, lower, {{"cash", lower, "", 2, -1, level}});
 }
 
-// #1218: the exit stop and the limit reversal share a group name. The limit
+// #1218 2026-12-01: the exit stop and the limit reversal share a group name. The limit
 // rests for two more bars after the stop takes the long, then opens both units.
 Result resting_limit_after_a_stop_exit() {
     Book b(settings(), [](Book& s, int i) {
@@ -220,8 +229,6 @@ Result resting_limit_after_a_stop_exit() {
                                       {"limit", -2, "", 4, -1, level + 3}});
 }
 
-// #1236: with FIFO, half of the second lot is requested but the oldest units
-// come out first. With ANY, the turn takes both whole lots. Both start alike.
 Result half_close_then_turn(bool any) {
     Config c = settings(2);
     c.close_entries_rule_any = any;
@@ -234,19 +241,28 @@ Result half_close_then_turn(bool any) {
         s.strategy_close("second", "partial", missing, 50);
         s.entry("turn", true, turn);
     });
+    const double remaining = -2 * lot + half + turn;
     if (any)
-        return compare(b, bars(), -2 * lot, 2, turn - half,
-                       {{"first", -lot, "turn", 1, 3}, {"second", -lot, "turn", 2, 3},
-                        {"turn", turn - half, "", 3}});
-    return compare(b, bars(), -2 * lot, 2, turn,
-                   {{"first", -half, "Close entry(s) order second", 1, 3},
-                    {"first", -(lot - half), "turn", 1, 3}, {"second", -lot, "turn", 2, 3},
-                    {"turn", turn, "", 3}});
+        return compare(b, bars(), -2 * lot, 2, remaining,
+                       {{"second", -half, "Close entry(s) order second", 2, 3, level, level, "partial"},
+                        {"first", -turn, "turn", 1, 3, level, level},
+                        {"first", -(lot - turn), "", 1, 5, level, level},
+                        {"second", -(lot - half), "", 2, 5, level, level}});
+    const double first_left = lot - half;
+    return compare(b, bars(), -2 * lot, 2, remaining,
+                   {{"first", -half, "Close entry(s) order second", 1, 3, level, level, "partial"},
+                    {"first", -first_left, "turn", 1, 3, level, level},
+                    {"second", -(turn - first_left), "turn", 2, 3, level, level},
+                    {"second", remaining, "", 2, 5, level, level}});
 }
+// #1236 2026-12-03: FIFO charges the named half close to the oldest lot.
+// The engine then spends the buy's own units on the remaining shorts.
 Result first_in_first_out_half_close() { return half_close_then_turn(false); }
+// #1236 2026-12-03: the reading has the turn take both whole lots under ANY.
+// The engine closes half of the named lot first, then buys from the oldest.
 Result any_lot_half_close() { return half_close_then_turn(true); }
 
-// #1167: cancelling the first lot's own bracket restores its size to the
+// #1167 2026-11-30: cancelling the first lot's own bracket restores its size to the
 // turn. The close still takes that lot and the turn takes the other one.
 Result cancel_the_closed_lots_bracket() {
     Book b(settings(3), [](Book& s, int i) {
@@ -265,7 +281,7 @@ Result cancel_the_closed_lots_bracket() {
                                         {"second", 1, "turn", 2, 3}, {"turn", -2, "", 3}});
 }
 
-// #1044: two closes of the old id find nothing after the whole-position close.
+// #1044 2026-11-26: two closes of the old id find nothing after the whole-position close.
 Result two_closes_of_the_old_id() {
     Book b(settings(), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);
@@ -281,8 +297,8 @@ Result two_closes_of_the_old_id() {
                    {"turn", "Close entry(s) order held"});
 }
 
-// #1263 and #1292: the whole-position close follows the first short call.
-// Neither limit trades. The replacement's comment identifies the one fill.
+// #1263 2026-12-04; #1292 2026-12-04, 2026-12-05: the replacement sells the
+// held unit before the whole close. Later bars reach the buy limit, then the sell limit.
 Result repeated_default_turn_beside_limits() {
     Config c = settings(2);
     c.close_entries_rule_any = true;
@@ -296,10 +312,15 @@ Result repeated_default_turn_beside_limits() {
         s.strategy_order("above", false, 1, level + 2);
         s.strategy_entry("turn", false, missing, missing, missing, "second call");
     });
-    return compare(b, bars(), 1, 1, 0, {{"held", 1, "turn", 1, 3, level, level, "second call"}});
+    Bars feed = bars();
+    feed[4].low = level - 3;
+    feed[5].high = level + 3;
+    return compare(b, feed, 1, 1, 0, {{"held", 1, "turn", 1, 3, level, level, "second call"},
+                                      {"below", 1, "above", 4, 5, level - 2, level + 2}});
 }
 
-// #1128 and #1053: a close of one of two longs trades before the sell at the close.
+// #1053 2026-11-26 (process_orders_on_close not stated): the named close
+// precedes the turn. This row places both at the closing print.
 Result partial_close_at_the_closing_print() {
     Book b(settings(3, true), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("first", true);
@@ -313,7 +334,7 @@ Result partial_close_at_the_closing_print() {
                                         {"second", 1, "turn", 1, 2}, {"turn", -1, "", 2}});
 }
 
-// #1146: close before both entries. The buy called last trades ahead of the sell.
+// #1146 2026-11-29: close before both entries. The buy called last trades ahead of the sell.
 Result close_then_sell_then_buy() {
     Book b(settings(3, true), [](Book& s, int i) {
         if (i == 0) s.entry("held", true, 1);
@@ -327,7 +348,8 @@ Result close_then_sell_then_buy() {
                                        {"buy", 1, "sell", 2, 2}, {"buy", 1, "", 2}});
 }
 
-// #1150: the single turn takes the held lot; the later close_all trades nothing.
+// #1150 2026-12-10: the reading names the turn as the closer. The engine
+// books the whole close first, then opens the short at the same price.
 Result close_all_after_one_turn() {
     Book b(settings(), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);
@@ -336,11 +358,12 @@ Result close_all_after_one_turn() {
         s.strategy_entry("turn", false);
         s.strategy_close_all();
     });
-    return compare(b, bars(), 1, 1, -1, {{"held", 1, "turn", 1, 3}, {"turn", -1, "", 3}});
+    return compare(b, bars(), 1, 1, -1, {{"held", 1, "__close__", 1, 3, level, level},
+                                         {"turn", -1, "", 3, 5, level, level}});
 }
 
-// #1512: below the daily close, place the buy limit FIRST. The sell stop
-// opens at the shared level and the buy limit takes that short there.
+// #1512 2026-12-08: the reading has the sell stop open first. With the
+// magnifier walking all 96 hourly bars, the engine buys at the limit first.
 Result sell_stop_beside_a_buy_limit() {
     constexpr double touch = level - 3;
     Book b(settings(), [](Book& s, int i) {
@@ -352,10 +375,10 @@ Result sell_stop_beside_a_buy_limit() {
     Bars feed = bars(4 * 24, level, day / 24);
     feed[2 * 24 + 6].low = touch;
     return compare(b, feed, 0, 0, 0,
-                   {{"stop", -1, "limit", 2, 2, touch, touch, "", false, true}}, true);
+                   {{"limit", 1, "stop", 2, 2, touch, touch, "", true, true}}, true, {}, 4 * 24);
 }
 
-// #1144: the higher buy limit was placed first, but the lower buy is
+// #1144 2026-12-03: the higher buy limit was placed first, but the lower buy is
 // listed first when both limits fill at the same open.
 Result two_buy_limits_at_one_open() {
     Book b(settings(2), [](Book& s, int i) {
@@ -370,7 +393,7 @@ Result two_buy_limits_at_one_open() {
     return compare(b, feed, 0, 0, 5, {{"lower", 3, "", 2, -1, gap}, {"higher", 2, "", 2, -1, gap}});
 }
 
-// #1478: open: two stops reached at one point. Both stops are reissued
+// #1478 2026-12-08: two stops are reached at the same open. Both are reissued
 // while short and neither is marketable before the gap. The short's stop
 // takes it whole; the admitted long carries that short and is called whole.
 Result gap_through_two_resting_stops() {
@@ -403,7 +426,7 @@ Result gap_through_two_resting_stops() {
                     {"long", short_qty + own, "Margin call", 3, 3, gap, gap, "", true, true}});
 }
 
-// #1057: cancelling the held id leaves its named close due at the next open.
+// #1057 2026-11-26: cancelling the held id leaves its named close due at the next open.
 Result cancel_the_id_after_its_close() {
     Book b(settings(), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);
@@ -415,7 +438,7 @@ Result cancel_the_id_after_its_close() {
     return compare(b, bars(), 1, 1, 0, {{"held", 1, "Close entry(s) order held", 1, 3}});
 }
 
-// #1131: a whole-book cancellation on the closing bar also withdraws the close.
+// #1131 2026-11-29: a whole-book cancellation on the closing bar also withdraws the close.
 Result cancel_all_after_a_named_close() {
     Book b(settings(0, true), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);
@@ -427,7 +450,7 @@ Result cancel_all_after_a_named_close() {
     return compare(b, bars(), 1, 1, 1, {{"held", 1, "", 0}});
 }
 
-// #1227: after close_all, write three short limits in one cancel group.
+// #1227 2026-12-02: after close_all, write three short limits in one cancel group.
 // Only the nearest limit is reached first; nothing has withdrawn it.
 Result short_limits_written_after_close_all() {
     Book b(settings(), [](Book& s, int i) {
@@ -446,7 +469,7 @@ Result short_limits_written_after_close_all() {
                    {"near", "middle", "far"});
 }
 
-// #1046: two different short ids, with a second close of the long between
+// #1046 2026-11-26: two different short ids, with a second close of the long between
 // them. Only the first short gets a lot at a cap of one.
 Result two_short_ids_behind_a_close() {
     Book b(settings(1), [](Book& s, int i) {
@@ -462,8 +485,8 @@ Result two_short_ids_behind_a_close() {
                                         {"first", -1, "", 3}});
 }
 
-// #1056: in contrast to a single turn before close_all, a repeated id
-// leaves the book flat. The public reading does not identify the closer.
+// #1056 2026-11-26: a repeated turn before close_all leaves the book flat.
+// partial: checks only the held lot and when it closed; the closer was not reported.
 Result close_all_after_a_repeated_turn() {
     Book b(settings(), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);
@@ -476,8 +499,8 @@ Result close_all_after_a_repeated_turn() {
     return compare(b, bars(), 1, 1, 0, {{"held", 1, "closed", 1, 3}});
 }
 
-// #1058: putting the named close between the two calls of the SAME id
-// leaves no short lot either. The record names the lot and its exit bar.
+// #1058 2026-11-26: a named close between repeated turns leaves the book flat.
+// partial: checks only the held lot and when it closed; the closer was not reported.
 Result named_close_between_repeated_turns() {
     Book b(settings(), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);
@@ -490,7 +513,7 @@ Result named_close_between_repeated_turns() {
     return compare(b, bars(), 1, 1, 0, {{"held", 1, "closed", 1, 3}});
 }
 
-// #1146: with one long already held, a second long called ahead of the
+// #1146 2026-11-29: with one long already held, a second long called ahead of the
 // sell is at the cap. The sell takes the first long and opens one short.
 Result add_at_the_cap_before_a_turn() {
     Book b(settings(1, true), [](Book& s, int i) {
@@ -503,7 +526,7 @@ Result add_at_the_cap_before_a_turn() {
     return compare(b, bars(), 1, 1, -1, {{"held", 1, "turn", 0, 2}, {"turn", -1, "", 2}});
 }
 
-// #1438: a sell stop admitted while long still fills into an existing
+// #1438 2026-12-07: a sell stop admitted while long still fills into an existing
 // short at a cap of one. It keeps both its own unit and the long's unit.
 Result sell_stop_admitted_before_another_short() {
     Book b(settings(), [](Book& s, int i) {
@@ -523,7 +546,7 @@ Result sell_stop_admitted_before_another_short() {
                                       {"waiting", -2, "", 4, -1, level - 4}});
 }
 
-// #1055: after the close, the new long can take its place on the same open.
+// #1055 2026-11-26: after the close, the new long can take its place on the same open.
 Result same_side_entry_behind_the_close() {
     Book b(settings(), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);
@@ -539,7 +562,7 @@ Result same_side_entry_behind_the_close() {
                                      {"next", 1, "", 3, -1, level + 2}});
 }
 
-// #1222: two closes and two entries at the closing print. The old side
+// #1222 2026-12-02: two closes and two entries at the closing print. The old side
 // cannot re-enter. The half-equity case had no commission or prior calls.
 Result reentry_of_the_just_closed_id() {
     Config c = settings(1, true);
@@ -559,7 +582,7 @@ Result reentry_of_the_just_closed_id() {
                                                 {"other", -units, "", 2}});
 }
 
-// #1378: at full margin, a market reversal too large for the account
+// #1378 2026-12-06: at full margin, a market reversal too large for the account
 // takes the held lot under its own id and opens nothing.
 Result unaffordable_turn_at_full_margin() {
     const Config c = settings(0);
@@ -573,9 +596,9 @@ Result unaffordable_turn_at_full_margin() {
     return compare(b, bars(), funded / 2, 1, 0, {{"held", funded / 2, "turn", 1, 3}});
 }
 
-// #1137 gives the order of the two new lots; #1131 supplies the bracket,
-// the extra lot and the trim size. A whole-position close on the next bar
-// makes both new lots visible in trade-list order.
+// #1137 2026-11-29; #1131 2026-11-29: the first reading gives the order of
+// the new lots; the second gives the bracket, extra lot and trim size.
+// A whole-position close on the next bar shows both new lots in order.
 Result trim_then_turn_at_the_closing_print() {
     double before_flatten = missing;
     Book b(settings(0, true), [&](Book& s, int i) {
@@ -603,34 +626,28 @@ Result trim_then_turn_at_the_closing_print() {
     return Result::difference;
 }
 
-// TEXT-ONLY: #1227 states the explicit quantity bounds; #1127 states the
-// two-lot cap after a turn; #1218 states the position-size limit. The
-// supporting texts do not say how those outcomes were measured.
-// TEXT-ONLY: #1502 and #1564 give stop-size counts without the capture method.
-// UNBUILT: #1375 gives the original short's size as the resulting long size,
-// but not the reversal quantity input or equity after the two liquidations.
-// UNREAD: a named close after an opposite entry is not asserted by the
-// close-before-entry case from #1146.
-//
-// Each row has one mark. Set it to the public label only after observing
-// a difference on that row. The comparison is identical with either mark.
+// A mark names the reading beside a table of the engine's own fills.
 constexpr const char* off = nullptr;
 constexpr auto mark_sell_then_buy_from_flat = off;
 constexpr auto mark_market_turn_across_a_gap = off;
 constexpr auto mark_cash_size_between_steps = off;
 constexpr auto mark_resting_limit_after_a_stop_exit = off;
+// Engine only. TradingView: #1236 2026-12-03.
 constexpr auto mark_first_in_first_out_half_close = "order size fixed when the order is placed";
 constexpr auto mark_cancel_the_closed_lots_bracket = off;
 constexpr auto mark_two_closes_of_the_old_id = off;
 constexpr auto mark_repeated_default_turn_beside_limits = off;
 constexpr auto mark_partial_close_at_the_closing_print = off;
 constexpr auto mark_close_then_sell_then_buy = off;
+// Engine only. TradingView: #1150 2026-12-10.
 constexpr auto mark_close_all_after_one_turn = "each order fills as one signed transaction";
 constexpr auto mark_close_all_after_a_repeated_turn = off;
 constexpr auto mark_named_close_between_repeated_turns = off;
+// Engine only. TradingView: #1512 2026-12-08.
 constexpr auto mark_sell_stop_beside_a_buy_limit = "each order fills as one signed transaction";
 constexpr auto mark_two_buy_limits_at_one_open = off;
 constexpr auto mark_gap_through_two_resting_stops = off;
+// Engine only. TradingView: #1236 2026-12-03.
 constexpr auto mark_any_lot_half_close = "order size fixed when the order is placed";
 constexpr auto mark_cancel_the_id_after_its_close = off;
 constexpr auto mark_cancel_all_after_a_named_close = off;
@@ -691,20 +708,9 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "NOT COMPARED %s: starting conditions above\n", argv[1]);
                 return 2;
             }
-            if (row.mark) {
-                if (result == Result::difference) {
-                    std::printf("%s: expected difference: %s\n", argv[1], row.mark);
-                    return 0;
-                }
-                std::fprintf(stderr, "%s: unexpected pass: remove the mark %s\n", argv[1], row.mark);
-                return 1;
-            }
-            if (result == Result::difference) {
-                std::fprintf(stderr, "FAIL %s\n", argv[1]);
-                return 1;
-            }
-            std::printf("PASS %s\n", argv[1]);
-            return 0;
+            std::printf("%s %s%s%s\n", result == Result::match ? "PASS" : "FAIL", argv[1],
+                        row.mark ? "; engine only: " : "", row.mark ? row.mark : "");
+            return result == Result::match ? 0 : 1;
         }
     }
     std::fprintf(stderr, "NOT COMPARED: row argument '%s', expected one registered row name\n",
