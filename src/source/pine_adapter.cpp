@@ -31443,10 +31443,35 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         }
     };
     if (next_sign == 0 || flipped_position) expire_fill_facts();
-    // The closed side's stop legs as they stood before the reversal below
-    // cancels them. An inside-bar stop reversal reads them after its fill
-    // (the old stop leg's own lot, in the opening-margin block).
+    const bool chart_open_fill = event.cursor.point.path_phase == NativePathPhase::Open
+        && context.sub_index == 0 && finite_positive(event.raw_price)
+        && finite_positive(policy_script_bar_.open) && event.raw_price == policy_script_bar_.open;
+    // An entry whose opening failed the placement check can still flatten
+    // the book. Only its closing quantity was used in this fill.
+    const bool unfunded_stop_flatten = next_sign == 0 && current_position_sign_ != 0
+        && placement_snapshot && placement_snapshot->opening
+        && placement_snapshot->affordability_close_only
+        && !placement_snapshot->projection_after_close && !placement_snapshot->close_first_entry
+        && placement_snapshot->placement_cycle == prior_position_cycle
+        && static_cast<PositionSide>(placement_snapshot->projection_position_side)
+            == (current_position_sign_ > 0 ? PositionSide::LONG : PositionSide::SHORT)
+        && (placement_snapshot->is_long ? risk_.direction >= 0 : risk_.direction <= 0)
+        && source_stop_entry(*placement_snapshot)
+        && std::holds_alternative<native_order::Stop>(event.request().trigger)
+        && event.cycle_before > 0 && event.cycle_after == 0
+        && event.opened_units == 0.0 && finite_positive(event.closed_units)
+        && placement_snapshot->is_long == (current_position_sign_ < 0)
+        && !chart_open_fill && policy_script_bar_valid_;
+    // Keep the old stops until their turn to fill, through flat or reversal cleanup.
     std::vector<std::pair<native_order::RequestHandle, PlacementSnapshot>> turned_side_stop_legs;
+    if (((flipped_position && event.closed_units > 0.0) || unfunded_stop_flatten)
+        && !config_.process_orders_on_close && !config_.calc_on_order_fills && !bar_magnifier_) {
+        for (const auto& handle : live_handles_) {
+            const auto row = placement_.find(handle.incarnation);
+            if (row != placement_.end() && row->second.family == PineOrderFamily::ExitStop)
+                turned_side_stop_legs.emplace_back(handle, row->second);
+        }
+    }
     if (flipped_position && event.closed_units > 0.0) {
         for (auto it = opening_exit_facts_.begin(); it != opening_exit_facts_.end();) {
             if (!it->second.shadowed) it = opening_exit_facts_.erase(it);
@@ -31468,13 +31493,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }
         }
         std::sort(preserved_cohorts.begin(), preserved_cohorts.end());
-        if (!config_.process_orders_on_close && !config_.calc_on_order_fills && !bar_magnifier_) {
-            for (const auto& handle : live_handles_) {
-                const auto row = placement_.find(handle.incarnation);
-                if (row != placement_.end() && row->second.family == PineOrderFamily::ExitStop)
-                    turned_side_stop_legs.emplace_back(handle, row->second);
-            }
-        }
         // An empty, spilled cohort can still own queued exits. Membership uses
         // the logical table, not residency/exposure; the helper keeps the old
         // sorted owner order and exact successful scratch allocation.
@@ -32993,6 +33011,86 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         risk_.intraday_cancel_pending = false;
         cancel_all_except(keep_reentry);
     }
+    const auto fill_turned_side_stops = [&](bool new_side_long) {
+        if (turned_side_stop_legs.empty()) return;
+        const auto closed_side = static_cast<std::int32_t>(
+            new_side_long ? PositionSide::SHORT : PositionSide::LONG);
+        const auto& turn = *placement_snapshot;
+        const double turn_price = event.resolved_price;
+        const double turned_units = event.closed_units;
+        std::vector<const std::pair<native_order::RequestHandle, PlacementSnapshot>*>
+            crossing_legs;
+        for (const auto& turned_leg : turned_side_stop_legs) {
+            const PlacementSnapshot& leg = turned_leg.second;
+            if (leg.void_issue || leg.pending_bound_exit || leg.from_entry.empty()
+                || leg.from_entry == turn.source_id
+                || leg.command_sequence <= turn.command_sequence
+                || leg.placement_script_open_ms != turn.placement_script_open_ms
+                || leg.projection_position_side != closed_side
+                || !finite_positive(leg.exit_levels.stop)
+                || (new_side_long ? turn_price < leg.exit_levels.stop
+                                  : turn_price > leg.exit_levels.stop)
+                || std::isfinite(leg.requested_qty)
+                || (std::isfinite(leg.qty_percent)
+                    && leg.qty_percent < 100.0 - internal::kFullPercentEps)
+                || leg.projection_tv_carry_qty != turned_units
+                || price_present(leg.exit_levels.profit_ticks)
+                || price_present(leg.exit_levels.loss_ticks)
+                || price_present(leg.exit_levels.trail_price)
+                || price_present(leg.exit_levels.trail_points)
+                || price_present(leg.exit_levels.trail_offset)) {
+                continue;
+            }
+            if (unfunded_stop_flatten) {
+                const auto& stop = std::get<native_order::Stop>(event.request().trigger);
+                const double threshold = source_trigger_threshold(
+                    leg.exit_levels.stop, staged_.syminfo.mintick, new_side_long, false);
+                if (leg.placement_cycle != prior_position_cycle || threshold != stop.price)
+                    continue;
+            }
+            crossing_legs.push_back(&turned_leg);
+        }
+        for (const auto* turned_leg : crossing_legs) {
+            const native_order::RequestHandle handle = turned_leg->first;
+            const SourceId leg_id = turned_leg->second.source_id;
+            const std::string leg_comment = turned_leg->second.comment;
+            // The old exposure is gone. Use the leg's label and comment for its own opening.
+            const auto cancelled = require_host().cancel(handle);
+            if (cancelled.status == native_order::CancelStatus::Cancelled) {
+                retire(handle);
+            } else if (require_host().native_working_request(handle)) {
+                continue;
+            }
+            native_order::Request request;
+            request.intent = native_order::Transact{
+                new_side_long ? turned_units : -turned_units};
+            request.label = leg_id;
+            request.comment = leg_comment;
+            request.owner = native_order::Independent{};
+            PlacementSnapshot crossing;
+            crossing.family = PineOrderFamily::Order;
+            crossing.source_id = leg_id;
+            crossing.comment = leg_comment;
+            crossing.is_long = new_side_long;
+            crossing.opening = true;
+            crossing.requested_qty = turned_units;
+            crossing.forced_execution_price = turn_price;
+            crossing.sizing = sizing_snapshot();
+            const auto accepted = submit_or_replace(
+                std::move(request), std::move(crossing), true,
+                "__crossing_leg__" + leg_id);
+            if (accepted) {
+                (void)require_host().execute_current(
+                    {*accepted, NativeCurrentPriceRule::NearestTick});
+            }
+        }
+    };
+    if (unfunded_stop_flatten && !turned_side_stop_legs.empty() && !risk_.halted
+        && !intraday_loss_orders_blocked()
+        && detail::run_position(require_host()).signed_units == 0.0) {
+        // There is no entry opening to check. The leg starts the new book.
+        fill_turned_side_stops(placement_snapshot->is_long);
+    }
     if (placement_snapshot && placement_snapshot->opening
         && std::abs(event.opened_units) > 0.0 && policy_script_bar_valid_) {
         observe_long_tick_margin_bar(policy_script_bar_);
@@ -33193,10 +33291,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             // "NO call at the fill price on the fill bar" for an inside-bar
             // stop reversal. A stop reached at the opening print gets the open
             // check. Later lower-timeframe opens are inside the chart bar too.
-            const bool chart_open_fill = event.cursor.point.path_phase == NativePathPhase::Open
-                && context.sub_index == 0 && finite_positive(event.raw_price)
-                && finite_positive(policy_script_bar_.open)
-                && event.raw_price == policy_script_bar_.open;
             const bool stop_turn = finite_positive(event.closed_units)
                 && source_stop_entry(*placement_snapshot);
             // A new long counts as a turn if the fill closes a positive finite quantity or
@@ -33353,90 +33447,10 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     schedule_margin_call_path(policy_script_bar_, context);
                 }
             }
-            // An inside-bar stop reversal that the script called before the
-            // closed side's own stop leg on one bar fills ahead of that leg
-            // (flush_pending_entries re-queues the leg behind it). TradingView
-            // then fills the leg too, at this point, at the quantity it fixed
-            // when it was placed: the leg opens a second lot on the new side,
-            // and the doubled book takes its opening check at this print. A
-            // leg is taken only when this fill reaches its stop, it closes the
-            // whole closed side and that side has the size it had when the leg
-            // was placed; every other leg keeps its path.
-            if (stop_turn && !chart_open_fill && !bar_magnifier_
-                && !config_.process_orders_on_close && !config_.calc_on_order_fills
-                && opened_position.signed_units != 0.0 && finite_positive(event.closed_units)) {
-                const bool new_side_long = opened_position.signed_units > 0.0;
-                const auto closed_side = static_cast<std::int32_t>(
-                    new_side_long ? PositionSide::SHORT : PositionSide::LONG);
-                const std::uint64_t turn_sequence = placement_snapshot->command_sequence;
-                const std::int64_t turn_evaluation = placement_snapshot->placement_script_open_ms;
-                const SourceId turn_id = placement_snapshot->source_id;
-                const double turn_price = event.resolved_price;
-                const double turned_units = event.closed_units;
-                // The reversal's cleanup above has already cancelled the
-                // closed side's legs, so read them as they stood before it.
-                std::vector<const std::pair<native_order::RequestHandle, PlacementSnapshot>*>
-                    crossing_legs;
-                for (const auto& turned_leg : turned_side_stop_legs) {
-                    const PlacementSnapshot& leg = turned_leg.second;
-                    if (leg.family != PineOrderFamily::ExitStop || leg.void_issue
-                        || leg.pending_bound_exit || leg.from_entry.empty()
-                        || leg.from_entry == turn_id
-                        || leg.command_sequence <= turn_sequence
-                        || leg.placement_script_open_ms != turn_evaluation
-                        || leg.projection_position_side != closed_side
-                        || !finite_positive(leg.exit_levels.stop)
-                        || (new_side_long ? turn_price < leg.exit_levels.stop
-                                          : turn_price > leg.exit_levels.stop)
-                        || std::isfinite(leg.requested_qty)
-                        || (std::isfinite(leg.qty_percent)
-                            && leg.qty_percent < 100.0 - internal::kFullPercentEps)
-                        || leg.projection_tv_carry_qty != turned_units
-                        || price_present(leg.exit_levels.profit_ticks)
-                        || price_present(leg.exit_levels.loss_ticks)
-                        || price_present(leg.exit_levels.trail_price)
-                        || price_present(leg.exit_levels.trail_points)
-                        || price_present(leg.exit_levels.trail_offset)) {
-                        continue;
-                    }
-                    crossing_legs.push_back(&turned_leg);
-                }
-                for (const auto* turned_leg : crossing_legs) {
-                    const native_order::RequestHandle handle = turned_leg->first;
-                    const SourceId leg_id = turned_leg->second.source_id;
-                    const std::string leg_comment = turned_leg->second.comment;
-                    // The leg closes nothing now: take it off the book (or
-                    // find it already ended there) before its own lot fills.
-                    const auto cancelled = require_host().cancel(handle);
-                    if (cancelled.status == native_order::CancelStatus::Cancelled) {
-                        retire(handle);
-                    } else if (require_host().native_working_request(handle)) {
-                        continue;
-                    }
-                    native_order::Request request;
-                    request.intent = native_order::Transact{
-                        new_side_long ? turned_units : -turned_units};
-                    request.label = leg_id;
-                    request.comment = leg_comment;
-                    request.owner = native_order::Independent{};
-                    PlacementSnapshot crossing;
-                    crossing.family = PineOrderFamily::Order;
-                    crossing.source_id = leg_id;
-                    crossing.comment = leg_comment;
-                    crossing.is_long = new_side_long;
-                    crossing.opening = true;
-                    crossing.requested_qty = turned_units;
-                    crossing.forced_execution_price = turn_price;
-                    crossing.sizing = sizing_snapshot();
-                    const auto accepted = submit_or_replace(
-                        std::move(request), std::move(crossing), true,
-                        "__crossing_leg__" + leg_id);
-                    if (accepted) {
-                        (void)require_host().execute_current(
-                            {*accepted, NativeCurrentPriceRule::NearestTick});
-                    }
-                }
-            }
+            // Replay the old stop after the entry opens. Its own fill checks
+            // the margin of the combined book at this point.
+            if (stop_turn && !chart_open_fill && opened_position.signed_units != 0.0)
+                fill_turned_side_stops(opened_position.signed_units > 0.0);
         } else if (!full_margin_opening && !placement_snapshot->has_full_entry_bracket
                    && !preopen_margin_already_scheduled && stable_opening_fx
                    && leveraged_entry_bar_checked()
