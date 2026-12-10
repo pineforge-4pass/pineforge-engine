@@ -122,7 +122,7 @@ version number follows semantic versioning over the surfaces the
   leg opens it at that price, of the full closed size and under the leg's id, as without the
   magnifier and as TradingView does. Previously the magnified run left the position flat on that
   bar.
-- Below full margin, the held position's stop leg reached at the point where a stop `strategy.entry` reverses the position now opens its own lot on the new side too, as it does at full margin, as TradingView does. Previously the leg was dropped there and the new side held only the entry's lot.
+- Below full margin, the held position's stop leg reached at the point where a stop `strategy.entry` reverses the position now opens its own lot on the new side too, as it does at full margin, as TradingView does. Previously the leg was dropped there and the new side held only the entry's lot. (#1523)
 - After a stop `strategy.entry` reverses a position of several trades (pyramiding), each held stop leg without a quantity of its own that the reversal reaches opens a lot of its own trade's size, as TradingView does: two legs on two trades of 1 open one lot of 1 each. Previously each such leg opened a lot of the whole closed position.
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The

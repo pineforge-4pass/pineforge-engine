@@ -657,19 +657,34 @@
 // every closed-trade field, the equity curve and the market-admission journal are unchanged on
 // all 108 runs, and so are the trades, commands and rows placed below. No TradingView side:
 // this table is the engine's own transcript.
+// expectation corrected (#1485, kTranscriptDigests, 10 of 108 values), harvested with
+// PINEFORGE_V19E_HARVEST on this tree; every other value is retained byte for byte:
+//   reversals seed 209458: 14834891068035538950 -> 3134222054540018097 (125 trades, 379 commands, 419 rows placed -> 125 trades, 379 commands, 421 rows placed)
+//   reversals seed 942561: 4153702978131183870 -> 7744366114204534759 (99 trades, 408 commands, 363 rows placed -> 99 trades, 408 commands, 365 rows placed)
+//   reversals seed 1047290: 8757993731442994622 -> 22884170220144587 (137 trades, 390 commands, 398 rows placed -> 137 trades, 390 commands, 400 rows placed)
+//   reversals seed 1256748: 7708885121498642792 -> 13604817522392001552 (114 trades, 405 commands, 377 rows placed -> 114 trades, 405 commands, 379 rows placed)
+//   reversals seed 2408767: 8681138773242298886 -> 14606294187619448443 (138 trades, 418 commands, 419 rows placed -> 138 trades, 418 commands, 421 rows placed)
+//   reversals seed 2618225: 9609334740337453035 -> 13885302558781121838 (103 trades, 422 commands, 399 rows placed -> 103 trades, 422 commands, 401 rows placed)
+//   reversals seed 3141870: 13535830516332949158 -> 674668580179775967 (66 trades, 347 commands, 260 rows placed -> 66 trades, 347 commands, 262 rows placed)
+//   reversals seed 3351328: 1516575125218046665 -> 15735548469096534095 (101 trades, 414 commands, 364 rows placed -> 101 trades, 414 commands, 366 rows placed)
+//   reversals seed 3456057: 5151114504476772257 -> 5269709734438191916 (87 trades, 373 commands, 349 rows placed -> 87 trades, 373 commands, 353 rows placed)
+//   reversals seed 3560786: 1112674512218968213 -> 5713320216806599594 (154 trades, 403 commands, 453 rows placed -> 154 trades, 403 commands, 455 rows placed)
+//     A stop entry that reverses the held side now keeps its place ahead of the old side's later exit
+//     legs at one point of a bar, and the old side's own stop leg that the fill reaches opens its own lot on
+//     the new side. No TradingView side: this table is the engine's own transcript.
 constexpr std::uint64_t kTranscriptDigests[] = {
     10484575106627610933ull,  // reversals seed 104729, 111 trades, 388 commands, 429 rows placed
-    14834891068035538950ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
+    3134222054540018097ull,  // reversals seed 209458, 125 trades, 379 commands, 421 rows placed
     1560332053451322009ull,  // reversals seed 314187, 254 trades, 759 commands, 785 rows placed
     10780798674075800278ull,  // reversals seed 418916, 102 trades, 374 commands, 361 rows placed
     7045452669148249391ull,  // reversals seed 523645, 101 trades, 422 commands, 380 rows placed
     13767040196954754311ull,  // reversals seed 628374, 131 trades, 411 commands, 402 rows placed
     5827042249220337439ull,  // reversals seed 733103, 136 trades, 382 commands, 406 rows placed
     18137534486151253190ull,  // reversals seed 837832, 88 trades, 401 commands, 368 rows placed
-    4153702978131183870ull,  // reversals seed 942561, 99 trades, 408 commands, 363 rows placed
-    8757993731442994622ull,  // reversals seed 1047290, 137 trades, 390 commands, 398 rows placed
+    7744366114204534759ull,  // reversals seed 942561, 99 trades, 408 commands, 365 rows placed
+    22884170220144587ull,  // reversals seed 1047290, 137 trades, 390 commands, 400 rows placed
     9181469735500585481ull,  // reversals seed 1152019, 141 trades, 392 commands, 444 rows placed
-    7708885121498642792ull,  // reversals seed 1256748, 114 trades, 405 commands, 377 rows placed
+    13604817522392001552ull,  // reversals seed 1256748, 114 trades, 405 commands, 379 rows placed
     1888896217584708243ull,  // reversals seed 1361477, 94 trades, 410 commands, 379 rows placed
     8748120808643914734ull,  // reversals seed 1466206, 154 trades, 387 commands, 435 rows placed
     1875304251182007306ull,  // reversals seed 1570935, 69 trades, 344 commands, 269 rows placed
@@ -680,18 +695,18 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     5585910951086753177ull,  // reversals seed 2094580, 91 trades, 384 commands, 349 rows placed
     17704428141097979788ull,  // reversals seed 2199309, 118 trades, 401 commands, 392 rows placed
     12287066987437543674ull,  // reversals seed 2304038, 162 trades, 409 commands, 437 rows placed
-    8681138773242298886ull,  // reversals seed 2408767, 138 trades, 418 commands, 419 rows placed
+    14606294187619448443ull,  // reversals seed 2408767, 138 trades, 418 commands, 421 rows placed
     13424162528966327017ull,  // reversals seed 2513496, 103 trades, 396 commands, 385 rows placed
-    9609334740337453035ull,  // reversals seed 2618225, 103 trades, 422 commands, 399 rows placed
+    13885302558781121838ull,  // reversals seed 2618225, 103 trades, 422 commands, 401 rows placed
     7931512990799000630ull,  // reversals seed 2722954, 136 trades, 388 commands, 436 rows placed
     7036404911743384537ull,  // reversals seed 2827683, 45 trades, 340 commands, 197 rows placed
     17962420233508510384ull,  // reversals seed 2932412, 90 trades, 366 commands, 328 rows placed
     2716406233421659438ull,  // reversals seed 3037141, 110 trades, 405 commands, 399 rows placed
-    13535830516332949158ull,  // reversals seed 3141870, 66 trades, 347 commands, 260 rows placed
+    674668580179775967ull,  // reversals seed 3141870, 66 trades, 347 commands, 262 rows placed
     4241486495194426493ull,  // reversals seed 3246599, 157 trades, 467 commands, 538 rows placed
-    1516575125218046665ull,  // reversals seed 3351328, 101 trades, 414 commands, 364 rows placed
-    5151114504476772257ull,  // reversals seed 3456057, 87 trades, 373 commands, 349 rows placed
-    1112674512218968213ull,  // reversals seed 3560786, 154 trades, 403 commands, 453 rows placed
+    15735548469096534095ull,  // reversals seed 3351328, 101 trades, 414 commands, 366 rows placed
+    5269709734438191916ull,  // reversals seed 3456057, 87 trades, 373 commands, 353 rows placed
+    5713320216806599594ull,  // reversals seed 3560786, 154 trades, 403 commands, 455 rows placed
     14005058445344910826ull,  // reversals seed 3665515, 136 trades, 393 commands, 423 rows placed
     694722996320661303ull,  // reversals seed 3770244, 34 trades, 321 commands, 226 rows placed
     7631166344980683806ull,  // brackets seed 104730, 64 trades, 561 commands, 551 rows placed
