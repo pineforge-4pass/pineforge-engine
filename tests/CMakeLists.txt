@@ -9054,6 +9054,44 @@ if(TARGET test_issue_937_journal_comment)
     set_tests_properties(test_issue_937_spanning_page_seal PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 # --- lane issue-937 end ---
+# --- lane reversal-rules-b begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_reversal_rules_b test_reversal_rules_b.cpp)
+    target_link_libraries(test_reversal_rules_b PRIVATE pineforge)
+    target_compile_options(test_reversal_rules_b PRIVATE -ffp-contract=off)
+    if(PINEFORGE_ENABLE_COVERAGE)
+        target_compile_options(test_reversal_rules_b PRIVATE ${_pf_cov_test_flags})
+    endif()
+    if(TARGET test_reversal_rules_b)
+        add_test(NAME reversal_rules_b_exit_before_funded_stop
+            COMMAND test_reversal_rules_b reversal_rules_b_exit_before_funded_stop)
+        add_test(NAME reversal_rules_b_closing_stop_before_exit
+            COMMAND test_reversal_rules_b reversal_rules_b_closing_stop_before_exit)
+        add_test(NAME reversal_rules_b_exit_buys_between_entries
+            COMMAND test_reversal_rules_b reversal_rules_b_exit_buys_between_entries)
+        add_test(NAME reversal_rules_b_exit_opens_short_after_entries
+            COMMAND test_reversal_rules_b reversal_rules_b_exit_opens_short_after_entries)
+        add_test(NAME reversal_rules_b_single_turn_past_stop
+            COMMAND test_reversal_rules_b reversal_rules_b_single_turn_past_stop)
+        add_test(NAME reversal_rules_b_bracket_before_entries_at_close
+            COMMAND test_reversal_rules_b reversal_rules_b_bracket_before_entries_at_close)
+        add_test(NAME reversal_rules_b_bracket_uses_new_size
+            COMMAND test_reversal_rules_b reversal_rules_b_bracket_uses_new_size)
+        add_test(NAME reversal_rules_b_reused_name_ends_old_bracket
+            COMMAND test_reversal_rules_b reversal_rules_b_reused_name_ends_old_bracket)
+        add_test(NAME reversal_rules_b_resting_entry_keeps_exit
+            COMMAND test_reversal_rules_b reversal_rules_b_resting_entry_keeps_exit)
+        add_test(NAME reversal_rules_b_dropped_turn_keeps_bracket
+            COMMAND test_reversal_rules_b reversal_rules_b_dropped_turn_keeps_bracket)
+        add_test(NAME reversal_rules_b_turn_names_held_lots_exit
+            COMMAND test_reversal_rules_b reversal_rules_b_turn_names_held_lots_exit)
+        add_test(NAME reversal_rules_b_exit_comment_names_new_lot
+            COMMAND test_reversal_rules_b reversal_rules_b_exit_comment_names_new_lot)
+        add_test(NAME reversal_rules_b_older_lot_takes_first_stop
+            COMMAND test_reversal_rules_b reversal_rules_b_older_lot_takes_first_stop)
+    endif()
+endif()
+# --- lane reversal-rules-b end ---
 # --- lane issue-810-case-a begin ---
 # Each case runs the executable registered by the lane include above.
 if(TARGET test_issue810_case_a)
