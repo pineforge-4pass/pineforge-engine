@@ -98,6 +98,15 @@ version number follows semantic versioning over the surfaces the
   reaches there now fills too, at the quantity it had when it was placed, and opens a second lot
   on the new side, as TradingView does. With full margin the doubled position takes its margin
   check at that fill's price. Previously the leg was dropped and the new side held one lot.
+- A stop `strategy.entry` whose own opening was refused, so that it can only close the held
+  position, now moves ahead only of the stop leg at its level that opens its own lot there; a
+  leg at another level keeps its place and closes the position as a bracket exit. After such a
+  reversal, admitted or close-only, the held position's stop leg with its own quantity now opens
+  its separate lot on the new side too, of that quantity (at most the closed position); a leg
+  without a quantity opens one of the position's size when the leg was placed, and a leg whose
+  take-profit already used its quantity opens none, as TradingView does. Previously the entry
+  took the held trade's exit at a point where nothing opened, and a leg with its own quantity
+  opened no lot. (#1485)
 - `strategy.risk.max_cons_loss_days` now judges each day by the change of the strategy's net
   profit, which is charged an entry's commission when the entry fills, as TradingView does. The
   day an entry fills with a commission loses that commission, and the day its trade closes books
