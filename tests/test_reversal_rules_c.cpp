@@ -92,6 +92,7 @@ struct Closed {
     double units;  // Signed in the direction of the entry.
     int entry_bar, exit_bar;
     double entry_price, exit_price;
+    const char* exit_comment = nullptr;
 };
 struct Open {
     const char* id = "";
@@ -130,9 +131,11 @@ Result compare(std::string_view name, const source::PineStrategyConfig& config,
              magnify ? (daily ? "480" : "5") : chart_tf, chart_tf, magnify);
     const std::string context = std::string(name) + (magnify ? " (magnifier on)" : "");
     const char* row = context.c_str();
-    if ((magnify && book.sub_bars() <= 0) || (!magnify && book.sub_bars() != 0)) {
-        std::fprintf(stderr, "%s: NOT COMPARED: magnifier sub-bars %lld expected %s\n",
-                     row, static_cast<long long>(book.sub_bars()), magnify ? "positive" : "zero");
+    const auto expected_sub_bars = magnify ? 3 * static_cast<std::int64_t>(chart.size()) : 0;
+    if (book.sub_bars() != expected_sub_bars) {
+        std::fprintf(stderr, "%s: NOT COMPARED: magnifier sub-bars %lld expected %lld\n",
+                     row, static_cast<long long>(book.sub_bars()),
+                     static_cast<long long>(expected_sub_bars));
         return Result::NotCompared;
     }
     if (book.last_run_status() != 0 || !book.last_error().empty()
@@ -148,25 +151,26 @@ Result compare(std::string_view name, const source::PineStrategyConfig& config,
 
     const int count = book.trade_count();
     if (count != static_cast<int>(closed.size())) {
-        std::fprintf(stderr, "%s: closed trades %d expected %zu; trade details NOT COMPARED\n",
+        std::fprintf(stderr, "%s: closed trade count differs: got %d, expected %zu\n",
                      row, count, closed.size());
         return Result::Difference;
     }
     int i = 0;
     for (const Closed& want : closed) {
         const Trade trade = book.get_trade(i);
-        const std::string exit = trade.exit_comment == margin_call
+        const std::string exit = !want.exit_comment && trade.exit_comment == margin_call
             ? margin_call : book.closed_trade_exit_id(i);
         const double units = trade.is_long ? trade.qty : -trade.qty;
         if (trade.entry_id != want.entry || exit != want.exit || units != want.units
+            || (want.exit_comment && trade.exit_comment != want.exit_comment)
             || trade.entry_bar_index != want.entry_bar || trade.exit_bar_index != want.exit_bar
             || trade.entry_price != want.entry_price || trade.exit_price != want.exit_price
             || (want.entry_bar == want.exit_bar && want.entry_price == want.exit_price
                 && trade.entry_time != trade.exit_time)) {
-            std::fprintf(stderr, "%s: trade %d: %s -> %s, %g units, bars %d/%d, prices %.17g/%.17g, "
+            std::fprintf(stderr, "%s: trade %d: %s -> %s (%s), %g units, bars %d/%d, prices %.17g/%.17g, "
                          "times %lld/%lld; expected %s -> %s, %g units, bars %d/%d, prices %.17g/%.17g\n",
-                         row, i, trade.entry_id.c_str(), exit.c_str(), units, trade.entry_bar_index,
-                         trade.exit_bar_index, trade.entry_price, trade.exit_price,
+                         row, i, trade.entry_id.c_str(), exit.c_str(), trade.exit_comment.c_str(), units,
+                         trade.entry_bar_index, trade.exit_bar_index, trade.entry_price, trade.exit_price,
                          static_cast<long long>(trade.entry_time), static_cast<long long>(trade.exit_time),
                          want.entry, want.exit, want.units, want.entry_bar, want.exit_bar,
                          want.entry_price, want.exit_price);
@@ -193,11 +197,16 @@ Result compare(std::string_view name, const source::PineStrategyConfig& config,
     return Result::Match;
 }
 
-// #1525: the short's loss makes its equity at the sending close less than
-// the new stop's cost, although starting capital would cover that cost.
+// #1525 2026-12-09: the stop costs 648, or 651 with the new units' fee.
+// Starting capital covers both. The funds check uses sending equity (638,
+// after the short's entry fee and loss) and excludes the new units' fee.
+// partial: checks only that no trade closes and the original short stays open.
 Result unfunded_stop_keeps_short(std::string_view row) {
     constexpr double entry = 48, send = 50, stop = 54, held = 8, asked = 12;
-    return compare(row, fixed(650, 0.25), [](Book& b, int i) {
+    constexpr double capital = 656, fee = 0.25;
+    constexpr double send_equity = capital - held * fee - held * (send - entry);
+    static_assert(send_equity < asked * stop && capital > asked * (stop + fee));
+    return compare(row, fixed(capital, fee), [](Book& b, int i) {
         if (i == 0) b.market("held", false, held);
         if (i == 1) { b.at_signal(); b.buy_stop("turn", stop, asked); }
         if (i == 2) b.strategy_cancel("turn");
@@ -205,8 +214,9 @@ Result unfunded_stop_keeps_short(std::string_view row) {
     -held, {}, {"held", -held, 1, entry});
 }
 
-// #1525: send equity covers the whole buy stop. Covering the short at the
-// stop and paying both sides' fees leaves more than a unit's margin missing.
+// #1525 2026-12-09: sending equity is 4692. The funds check excludes the
+// new units' fee: 4680 fits, though 4702.5 would not. After the fill the
+// short's loss and the fees leave more than a unit of margin missing.
 Result funded_stop_opens_before_call(std::string_view row) {
     constexpr double send = 48, stop = 52, high = 54, held = 75, asked = 90, fee = 0.25;
     constexpr double capital = asked * stop + held * fee + 12;
@@ -222,7 +232,7 @@ Result funded_stop_opens_before_call(std::string_view row) {
     {"turn", asked - called, 2, stop});
 }
 
-// #1234: an explicit market reversal is too large at submission. Even a
+// #1234 2026-12-03: an explicit market reversal is too large at submission. Even a
 // cheaper next open that could fund the order fills only its closing leg.
 Result unfunded_market_turn_only_closes(std::string_view row) {
     constexpr double send = 45, next = 37, held = 3, asked = 18, point = 2;
@@ -233,7 +243,7 @@ Result unfunded_market_turn_only_closes(std::string_view row) {
     {{"held", "turn", -held, 1, 2, send, next}}, {}, 1, point);
 }
 
-// #1528: fixed whole units pass at the sending close. The gap and the
+// #1528 2026-12-09: fixed whole units pass at the sending close. The gap and the
 // commission leave less than a unit missing after the market turn fills.
 Result funded_market_turn_is_cut_at_open(std::string_view row) {
     constexpr double send = 48, next = 50, held = 8, asked = 20;
@@ -245,8 +255,8 @@ Result funded_market_turn_is_cut_at_open(std::string_view row) {
     {"turn", asked - 1, 2, next});
 }
 
-// PR #139: a gap makes the frozen percent size cost more than the sending
-// close's equity, by less than a whole lot. The attempted turn is refused.
+// #139 2026-07-25: the gap takes the order over budget by less than a lot.
+// partial: checks only that no trade closes and the original long stays open.
 Result gap_short_by_less_than_one_lot(std::string_view row) {
     constexpr double send = 48, next = 49, held = 12;
     return compare(row, equity_size(held * send + 3), [](Book& b, int i) {
@@ -255,7 +265,7 @@ Result gap_short_by_less_than_one_lot(std::string_view row) {
     }, {level(send), level(send), level(next)}, held, {}, {"held", held, 1, send});
 }
 
-// #1489: the named close and whole close follow the entry on the same bar.
+// #1489 2026-12-08: the named close and whole close follow the entry on the same bar.
 // The unaffordable gap keeps the old lot; a later, funded turn takes it.
 Result gap_refuses_entry_and_both_closes(std::string_view row) {
     constexpr double send = 48, gap = 54, held = 12;
@@ -272,8 +282,8 @@ Result gap_refuses_entry_and_both_closes(std::string_view row) {
     {{"held", "later", held, 1, 4, send, send}}, {"later", -held, 4, send});
 }
 
-// #1234: a single percent-sized reversal is within the equity at the
-// sending close but exceeds it at the fill. Its closing part cannot trade.
+// #1234 2026-12-03: a percent-sized reversal fits at the sending close but not at the fill.
+// partial: checks only that no trade closes and the original short stays open.
 Result gapped_percent_turn_keeps_short(std::string_view row) {
     constexpr double first = 52, send = 48, next = 50, held = 3;
     return compare(row, equity_size(756), [](Book& b, int i) {
@@ -283,7 +293,7 @@ Result gapped_percent_turn_keeps_short(std::string_view row) {
     {}, {"held", -held, 1, first});
 }
 
-// PR #132: the default all-in turn fits the equity at the last close.
+// #132 2026-07-22: the default all-in turn fits the equity at the last close.
 // The old short's loss at the new open puts the new long just under margin.
 Result percent_turn_loses_one_new_unit(std::string_view row) {
     constexpr double send = 64, tick = 1.0 / 1024, next = send + tick, held = 16;
@@ -296,8 +306,8 @@ Result percent_turn_loses_one_new_unit(std::string_view row) {
     {"turn", held - 1, 2, next}, tick);
 }
 
-// #1529: from flat the same buy stop is sent each bar, with a whole-unit
-// cost above equity. Both inside reaches leave no trade or open lot.
+// #1529 2026-12-09: the buy stop is sent twice, each time above budget.
+// partial: checks only that both reaches leave no closed trade or open lot.
 Result repeated_unfunded_stop_stays_flat(std::string_view row) {
     constexpr double send = 34, stop = 38, asked = 17;
     return compare(row, fixed(asked * stop - 11, 0.5), [](Book& b, int i) {
@@ -306,8 +316,8 @@ Result repeated_unfunded_stop_stays_flat(std::string_view row) {
     }, {level(send), {send, stop + 1, send, send}, {send, stop + 1, send, send}}, 0, {});
 }
 
-// PR #345: the unrounded equity per unit covers the slipped tick.
-// With ten significant digits the per-unit budget is the unslipped open.
+// #345 2026-10-05: rounding the per-unit budget puts it below the slipped tick.
+// partial: checks only that no trade closes or opens.
 Result slipped_tick_above_rounded_budget(std::string_view row) {
     constexpr double tick = 1e-9, send = 32, next = send, units = 8;
     auto config = fixed((send + 2 * tick) * units);
@@ -317,8 +327,8 @@ Result slipped_tick_above_rounded_budget(std::string_view row) {
     }, {level(send - 2 * tick), level(next)}, 0, {}, {}, tick);
 }
 
-// #1234: the whole short is booked to the reversal before a fee pushes
-// the new long below margin. The fee leaves less than one unit to restore.
+// #1234 2026-12-03: the reading charges the new long's fee at the margin
+// check. The engine adds its share of the order fee back and keeps the whole long.
 Result reversal_books_short_before_call(std::string_view row) {
     constexpr double price = 38, held = 8, asked = 24;
     auto config = fixed(935);
@@ -328,35 +338,34 @@ Result reversal_books_short_before_call(std::string_view row) {
         if (i == 0) b.market("held", false, held);
         if (i == 1) { b.at_signal(); b.market("turn", true, asked); }
     }, {level(price), level(price), level(price)}, -held,
-    {{"held", "turn", -held, 1, 2, price, price}, {"turn", margin_call, 1, 2, 2, price, price}},
-    {"turn", asked - 1, 2, price});
+    {{"held", "turn", -held, 1, 2, price, price}}, {"turn", asked, 2, price});
 }
 
-// #1529: the commission on an otherwise funded flat buy stop leaves
-// more than two units of margin missing. Truncate before multiplying.
+// #1529 2026-12-09: after the fee, the engine checks the flat buy stop at
+// its fill price. It floors the missing units before multiplying by four.
 Result call_takes_four_times_whole_shortfall(std::string_view row) {
     constexpr double send = 39, stop = 42, high = 44, asked = 30, fee = 4;
     constexpr double capital = asked * stop + 8;
-    constexpr int called = 4 * static_cast<int>((asked * (stop + fee) - capital) / high);
+    constexpr int called = 4 * static_cast<int>((asked * (stop + fee) - capital) / stop);
     static_assert(called == 8);
     return compare(row, fixed(capital, fee), [](Book& b, int i) {
         if (i == 0) { b.at_signal(); b.buy_stop("buy", stop, asked); }
     }, {level(send), {send, high, send, high}}, 0,
-    {{"buy", margin_call, called, 1, 1, stop, high}}, {"buy", asked - called, 1, stop});
+    {{"buy", "__margin_call__", called, 1, 1, stop, stop, margin_call}}, {"buy", asked - called, 1, stop});
 }
 
-// #1529: an inside fill of a buy stop owes less than a unit after its
-// commission. The call is on that bar at its high, away from the stop.
+// #1529 2026-12-09: the fee leaves less than one unit of margin missing.
+// The engine calls one unit at the stop price before the bar reaches its high.
 Result buy_stop_called_at_fill_bar_high(std::string_view row) {
     constexpr double send = 33, stop = 36, high = 41, asked = 18;
     return compare(row, fixed(asked * stop + 3, 1), [](Book& b, int i) {
         if (i == 0) { b.at_signal(); b.buy_stop("buy", stop, asked); }
     }, {level(send), {send, high, send, stop + 1}}, 0,
-    {{"buy", margin_call, 1, 1, 1, stop, high}}, {"buy", asked - 1, 1, stop});
+    {{"buy", "__margin_call__", 1, 1, 1, stop, stop, margin_call}}, {"buy", asked - 1, 1, stop});
 }
 
-// #1053: a named close sells the first long. The turn sells the second
-// long and opens one short, both with and without the bar magnifier.
+// #1053 2026-11-26: the named close sells the first long. The turn sells the
+// second and opens one short, with the magnifier off and with all 15 sub-bars.
 Result close_then_turn_with_magnifier(std::string_view row) {
     constexpr double price = 46;
     auto config = fixed(4000);
@@ -383,7 +392,7 @@ Result close_then_turn_with_magnifier(std::string_view row) {
     return both;
 }
 
-// #1372: a short opened by reversal, with no previous call, goes into
+// #1372 2026-12-06: a short opened by reversal, with no previous call, goes into
 // the trade list as one full lot when its named close fills.
 Result whole_close_books_one_short_trade(std::string_view row) {
     constexpr double price = 43, asked = 17;
@@ -396,8 +405,8 @@ Result whole_close_books_one_short_trade(std::string_view row) {
      {"held", "Close entry(s) order held", -asked, 2, 3, price + 1, price + 2}});
 }
 
-// #1512: place the sell limit before the buy stop at the same level.
-// The stop opens the lot and the limit ends it at the same magnified print.
+// #1512 2026-12-08: the reading has the buy stop open the lot. With the
+// magnifier walking all six sub-bars, the engine sells at the limit first.
 Result lot_opens_and_ends_at_one_print(std::string_view row) {
     constexpr double send = 37, touch = 40;
     return compare(row, fixed(1800), [](Book& b, int i) {
@@ -407,7 +416,7 @@ Result lot_opens_and_ends_at_one_print(std::string_view row) {
             b.buy_stop("stop", touch, 1);
         }
     }, {level(send), {send, touch + 1, send, touch}}, 0,
-    {{"stop", "limit", 1, 1, 1, touch, touch}}, {}, 1, 1, true, true);
+    {{"limit", "stop", -1, 1, 1, touch, touch}}, {}, 1, 1, true, true);
 }
 
 constexpr auto unfunded_stop_mark = off;
@@ -420,11 +429,15 @@ constexpr auto gapped_percent_mark = off;
 constexpr auto one_unit_mark = off;
 constexpr auto repeated_stop_mark = off;
 constexpr auto slipped_tick_mark = off;
+// Engine only. TradingView: #1234 2026-12-03.
 constexpr auto short_first_mark = "funds checked at submit, shortfall to the margin call";
+// Engine only. TradingView: #1529 2026-12-09.
 constexpr auto four_times_mark = "funds checked at submit, shortfall to the margin call";
+// Engine only. TradingView: #1529 2026-12-09.
 constexpr auto bar_high_mark = "funds checked at submit, shortfall to the margin call";
 constexpr auto magnifier_mark = off;
 constexpr auto whole_close_mark = off;
+// Engine only. TradingView: #1512 2026-12-08.
 constexpr auto one_print_mark = "booking of a reversal";
 
 struct Row {
@@ -458,17 +471,10 @@ int main(int argc, char** argv) {
             if (std::string_view(argv[1]) != row.name) continue;
             const Result result = row.check(row.name);
             if (result == Result::NotCompared) return 1;
-            if (!row.mark.empty()) {
-                if (result == Result::Difference) {
-                    std::printf("%s: expected difference: %.*s\n", row.name,
-                                static_cast<int>(row.mark.size()), row.mark.data());
-                    return 0;
-                }
-                std::fprintf(stderr, "FAIL %s: unexpected pass: remove the mark %.*s\n",
-                             row.name, static_cast<int>(row.mark.size()), row.mark.data());
-                return 1;
-            }
-            std::printf("%s %s\n", result == Result::Match ? "PASS" : "FAIL", row.name);
+            std::printf("%s %s", result == Result::Match ? "PASS" : "FAIL", row.name);
+            if (!row.mark.empty())
+                std::printf("; engine only: %.*s", static_cast<int>(row.mark.size()), row.mark.data());
+            std::printf("\n");
             return result == Result::Match ? 0 : 1;
         }
     }
