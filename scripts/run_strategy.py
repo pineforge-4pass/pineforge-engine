@@ -3030,7 +3030,8 @@ class Strategy:
             preloaded_bars: "tuple | None" = None,
             probe_requests: dict | None = None,
             ohlcv_tail_bar: "tuple | None" = None,
-            on_report=None) -> dict:
+            on_report=None,
+            loop_timing: dict | None = None) -> dict:
         """Read OHLCV from CSV, drive the engine, return a report dict.
 
         ``preloaded_bars`` (a ``(BarC[], n)`` tuple, already trimmed) lets a
@@ -3075,6 +3076,9 @@ class Strategy:
         after the engine-error check and BEFORE ``report_free``, so
         callers can read report fields the summary dict does not carry
         (``metrics.equity``, the raw ``equity_curve``, ...).
+
+        ``loop_timing`` (when given) receives ``engine_loop_seconds`` for
+        the native call, outside the returned report dict.
 
         ``dump_book`` adds ``pending_orders`` -- the post-run resting-order
         book as a list of dicts (read_pending_orders, ABI v4 task 7), each
@@ -3394,12 +3398,16 @@ class Strategy:
                         + (f": {detail}" if detail else "")), self.lib, state)
             if probe_requests is not None:
                 self._install_probe_requests(state, probe_requests)
+            t0 = time.perf_counter()
             self.lib.run_backtest_full(
                 state, bars, n,
                 input_tf_b, script_tf_b,  # empty -> auto-detect input_tf, default script_tf=input_tf
                 mag_on, mag_samples_int, mag_dist_int,
                 ctypes.byref(report),
             )
+            loop_seconds = time.perf_counter() - t0
+            if loop_timing is not None:
+                loop_timing["engine_loop_seconds"] = loop_seconds
             failure = _run_failure_text(self.lib, state)
             if failure is not None:
                 raise _with_run_failure_code(RuntimeError(
@@ -5710,6 +5718,7 @@ def _main_run(args, resources) -> int:
             trade_start_ms = emit_window[0]
 
     run_ohlcv = ohlcv_path   # the feed the engine reads (a declared magnifier's 1m feed)
+    loop_timing = {}
     if args.runner == "docker":
         if args.trace_json is not None:
             sys.exit("error: --trace-json needs --emit-plots (deferred); not supported with --runner docker.")
@@ -5825,6 +5834,7 @@ def _main_run(args, resources) -> int:
             print(f"  magnifier: {plan.status}: {plan.detail}")
 
         def run_engine(start_ms):
+            loop_timing.clear()
             result = strat.run(run_ohlcv, params=params,
                                trace_enabled=args.trace_json is not None,
                                trade_start_time_ms=start_ms,
@@ -5833,6 +5843,7 @@ def _main_run(args, resources) -> int:
                                path_order=args.path_order,
                                broker_state_hash_recording=args.broker_state_hash,
                                dump_book=args.dump_book is not None,
+                               loop_timing=loop_timing,
                                **request_bound,
                                **run_kwargs)
             if isinstance(result, _SinkReport):
@@ -6114,6 +6125,9 @@ def _main_run(args, resources) -> int:
         f"bars={report['input_bars_processed']}, "
         f"{elapsed:.2f}s -> {out_path.name}"
     )
+    if "engine_loop_seconds" in loop_timing:
+        loop_s = loop_timing["engine_loop_seconds"]
+        print(f"engine.loop: {loop_s:.6f}s")
     if run_warnings:
         print("diagnostics.warnings: " + json.dumps(run_warnings, separators=(",", ":")))
     return 0
