@@ -41192,6 +41192,18 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
+   "symbol": "lots",
+   "scope": [
+    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
+    "native_order :: ExecutionTerms PineExecutionAdapter :: resolve_source_terms ( const NativeExecutionTermsFacts & facts ) const #1",
+    "if ( bar_magnifier_ && ! config_ . process_orders_on_close && ! config_ . calc_on_order_fills && source . family = = PineOrderFamily :: Entry && source . opening && ! std :: isfinite ( source . requested_qty ) && config_ . default_qty_type = = static_cast < int > ( QtyType :: PERCENT_OF_EQUITY ) && finite_positive ( source . exit_levels . stop ) && ! finite_positive ( source . exit_levels . limit ) && own_side_at_fill && source . projection_position_side ! = static_cast < std :: int32_t > ( PositionSide :: FLAT ) && ( ( source . projection_position_side = = static_cast < std :: int32_t > ( PositionSide :: LONG ) ) ! = source . is_long ) && source . placement_cycle + 1 = = current_position_cycle_ && position_open_bar_index_ = = facts . cursor . point . interval_index && position_open_phase_ ! = NativePathPhase :: Open && result . units && finite_positive ( * result . units ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "lots = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_adapter.cpp",
    "symbol": "throttled_reopen_rearm_",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
