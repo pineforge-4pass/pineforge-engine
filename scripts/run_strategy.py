@@ -3394,12 +3394,14 @@ class Strategy:
                         + (f": {detail}" if detail else "")), self.lib, state)
             if probe_requests is not None:
                 self._install_probe_requests(state, probe_requests)
+            t0 = time.perf_counter()
             self.lib.run_backtest_full(
                 state, bars, n,
                 input_tf_b, script_tf_b,  # empty -> auto-detect input_tf, default script_tf=input_tf
                 mag_on, mag_samples_int, mag_dist_int,
                 ctypes.byref(report),
             )
+            self.engine_loop_seconds = time.perf_counter() - t0
             failure = _run_failure_text(self.lib, state)
             if failure is not None:
                 raise _with_run_failure_code(RuntimeError(
@@ -6114,6 +6116,9 @@ def _main_run(args, resources) -> int:
         f"bars={report['input_bars_processed']}, "
         f"{elapsed:.2f}s -> {out_path.name}"
     )
+    loop_s = getattr(strat, "engine_loop_seconds", None)
+    if loop_s is not None:
+        print(f"engine.loop: {loop_s:.6f}s")
     if run_warnings:
         print("diagnostics.warnings: " + json.dumps(run_warnings, separators=(",", ":")))
     return 0
