@@ -34,9 +34,22 @@
  *   - the spent exit: its take-profit closes 1 on an earlier bar; the turn then
  *     closes the other 2 in one row and opens its lot of 1; the exit opens no
  *     lot (C, the spent leg).
+ * Held 2, on TV's x25 shape read (12-10, margin 50): a turn of the default
+ * size that may open, then a second stop entry on the turn's side, then the
+ * exit for the whole trade with neither comment, its stop at the turn's
+ * level. The turn takes the held trade's exit and opens its own lot; the
+ * exit opens a lot of the held size 2, under the exit's id, as the next
+ * trade after the turn's lot:
+ *   - the second entry not reached (6 of the 14 records with a new long, 4
+ *     of the 11 with a new short);
+ *   - the second entry reached later on the bar, its lot after the exit's
+ *     (6 with a new long, 6 with a new short).
+ *   The read also names 3 records where the second entry is first in trade
+ *   order and takes the held trade's exit (2 with a new long, 1 with a new
+ *   short). It does not name what puts it first, so no row builds that
+ *   order.
  * Not in this test, not measured yet: a close-only turn whose exit rests at
- * another level that one opening gap reaches with it, and an exit with
- * neither comment.
+ * another level that one opening gap reaches with it.
  * Not in this test, measured but not fixed here: the close-only turn from a
  * held short with the exit for the whole trade (B q1 and C h3, short to
  * long). It is tracked in its own issue.
@@ -52,6 +65,14 @@
  * price 70 (130) leaves equity 1000 - 90 = 910 and needs 210 (390); after the
  * turn the lots of 1 and 3 need 280 (520) of 910. In the spent rows the
  * take-profit at 110 (90) first closes 1 of the 3 with a gain of 10.
+ * The x25 rows use margin 50 on both sides, a default size of 50% of equity
+ * and pyramiding 3, so the second entry may add to the new side. The turn's
+ * own lot is floor(500 / 70) = 7 units (floor(500 / 130) = 3), 350 (150) at
+ * the signal mark at margin 50, under the equity 1000, so the turn may open;
+ * its size is not checked. The exit's lot of 2 differs from that own size
+ * and from the own size plus the held size, 9 (5). The second entry's stop
+ * is at 60 (140); where the bar reaches it, all lots of the new side
+ * together stay under the equity at margin 50.
  */
 
 #include <cmath>
@@ -76,14 +97,17 @@ constexpr char kLegId[] = "Held Exit";
 constexpr char kLossComment[] = "Held Stop";
 constexpr char kComment[] = "Held Exit Note";
 constexpr char kNewExitId[] = "Turn Exit";
+constexpr char kSecondTurnId[] = "Second Turn";
 int failures = 0;
 
 // TurnWithBothLots: the exit goes to the entry, which opens its own lot, and
 // the leg opens a separate lot. TurnWithLegLot: the exit goes to the entry,
 // which opens no lot, and the leg opens the new side's only lot.
 // TurnWithEntryLot: the exit goes to the entry, which opens its own lot, and
-// the leg opens none.
-enum class Credit { TurnWithBothLots, TurnWithLegLot, TurnWithEntryLot };
+// the leg opens none. TurnThenLegLot: the exit goes to the entry, which opens
+// its own lot of any size, and the leg's lot of the held size is the next
+// trade after the entry's lot.
+enum class Credit { TurnWithBothLots, TurnWithLegLot, TurnWithEntryLot, TurnThenLegLot };
 
 struct Shape {
     std::string name;
@@ -106,6 +130,14 @@ struct Shape {
     double entry_lot = 1.0;         // the size of the entry's own lot
     double leg_lot = 1.0;           // the size of the exit's lot
     Credit expected = Credit::TurnWithBothLots;
+    // The x25 rows: their own money, a second stop entry on the turn's side
+    // and an exit with neither comment. The defaults keep the other rows.
+    double margin = 100.0;          // margin_long and margin_short
+    double default_percent = 150.0; // the default size, percent of equity
+    int pyramiding = 0;             // 0: the config's own default
+    double second_stop = kNaN;      // the second entry's stop (NaN: none)
+    bool second_fills = false;      // the turn's bar also reaches that stop
+    bool no_comment = false;        // the exit has neither comment: its id signs its lot
 };
 
 Bar mk_bar(int64_t ts, double o, double h, double l, double c) {
@@ -137,11 +169,12 @@ public:
         source::PineStrategyConfig config;
         config.initial_capital = 1000.0;
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
-        config.default_qty_value = 150.0;
+        config.default_qty_value = shape.default_percent;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
         config.commission_value = 0.0;
-        config.margin_long = 100.0;
-        config.margin_short = 100.0;
+        config.margin_long = shape.margin;
+        config.margin_short = shape.margin;
+        if (shape.pyramiding > 0) config.pyramiding = shape.pyramiding;
         config.process_orders_on_close = false;
         configure_pine_strategy(config);
     }
@@ -155,9 +188,16 @@ public:
         if (index == 0) {
             strategy_entry(kHeldId, shape_.held_long, kNaN, kNaN, shape_.held_qty);
         } else if (index == 1) {
-            // The reversing stop entry first, then the held trade's exit.
+            // The reversing stop entry first, then the held trade's exit (in
+            // the x25 rows a second stop entry on the turn's side comes
+            // between them).
             strategy_entry(kTurnId, !shape_.held_long, kNaN, shape_.turn_stop, shape_.turn_qty);
-            if (shape_.loss_comment) {
+            if (std::isfinite(shape_.second_stop))
+                strategy_entry(kSecondTurnId, !shape_.held_long, kNaN, shape_.second_stop);
+            if (shape_.no_comment) {
+                strategy_exit(kLegId, kHeldId, shape_.leg_limit, shape_.leg_stop, kNaN, kNaN,
+                              kNaN, 100.0, {}, shape_.leg_qty);
+            } else if (shape_.loss_comment) {
                 strategy_exit_with_leg_comments(
                     kLegId, kHeldId, shape_.leg_limit, shape_.leg_stop, kNaN, kNaN, kNaN, 100.0,
                     {}, shape_.leg_qty, {}, kNaN, kNaN, std::nullopt,
@@ -227,6 +267,31 @@ bool new_side_lot(const CreditScript& script, const std::string& lot_signal, int
     return false;
 }
 
+// The place of a new side's lot with this signal, opened at this bar and
+// price, among the open trades after the turn (trade order), or -1.
+int open_lot_place(const CreditScript& script, const std::string& lot_signal, int bar,
+                   double price, bool new_long) {
+    const int count = static_cast<int>(script.open_after_turn.size());
+    for (int i = 0; i < count; ++i) {
+        const OpenLot& lot = script.open_after_turn[static_cast<std::size_t>(i)];
+        if (lot.signal == lot_signal && lot.bar == bar && lot.price == price
+            && lot.is_long == new_long) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The open trades after the turn, in trade order, for the row's message.
+std::string open_lots_text(const CreditScript& script) {
+    std::string text;
+    for (const auto& lot : script.open_after_turn) {
+        text += " '" + lot.signal + "' " + std::to_string(lot.size) + " at "
+            + std::to_string(lot.price) + " on bar " + std::to_string(lot.bar);
+    }
+    return text.empty() ? " none" : text;
+}
+
 void run_row(const Shape& shape) {
     CreditScript script(shape);
     script.run(shape.bars.data(), static_cast<int>(shape.bars.size()));
@@ -252,7 +317,8 @@ void run_row(const Shape& shape) {
         const bool new_long = !shape.held_long;
         const int bar = shape.tie_bar;
         const double price = shape.exit_price;
-        const std::string leg_signal = shape.loss_comment ? kLossComment : kComment;
+        const std::string leg_signal = shape.no_comment ? kLegId
+            : (shape.loss_comment ? kLossComment : kComment);
         expect(held.is_long == shape.held_long, "held side");
         expect(held.entry_price == 100.0, "held entry price");
         expect(std::fabs(held.qty) == shape.held_exit_units, "held size");
@@ -282,6 +348,28 @@ void run_row(const Shape& shape) {
                 expect(to_turn && turn_lot && !leg_any,
                        "expected the reversal and its own lot only: " + credit);
                 break;
+            case Credit::TurnThenLegLot: {
+                // TradingView books the exit's lot as the next trade after the
+                // turn's lot, and a second entry reached later after both.
+                const int turn_place = open_lot_place(script, kTurnId, bar, price, new_long);
+                const int leg_place = open_lot_place(script, leg_signal, bar, price, new_long);
+                const std::string order = "open lots in trade order:" + open_lots_text(script);
+                std::printf("%s: held exit by '%s', from bracket %s; %s\n", shape.name.c_str(),
+                            std::string(held.exit_id).c_str(),
+                            held.exit_from_bracket ? "true" : "false", order.c_str());
+                expect(to_turn && turn_any && leg_lot,
+                       "expected the reversal, its lot and the leg's lot of the held size: "
+                           + credit);
+                expect(turn_place >= 0 && leg_place == turn_place + 1,
+                       "expected the leg's lot right after the turn's lot; " + order);
+                if (shape.second_fills) {
+                    const int second_place = open_lot_place(script, kSecondTurnId, bar,
+                                                            shape.second_stop, new_long);
+                    expect(second_place > leg_place,
+                           "expected the second entry's lot after the leg's lot; " + order);
+                }
+                break;
+            }
         }
         if (shape.spent_units > 0.0) {
             // The exit's take-profit closed part of the held trade before the turn.
@@ -350,6 +438,24 @@ Shape held_three(bool held_long) {
     Shape s = turn_shape(held_long);
     s.held_qty = 3.0;
     s.held_exit_units = 3.0;
+    return s;
+}
+
+// The x25 rows: held 2, a turn of the default size that may open, a second
+// stop entry on the turn's side and the exit for the whole trade with
+// neither comment; margin 50, a default size of 50% of equity, pyramiding 3.
+Shape x25_shape(bool held_long) {
+    Shape s = turn_shape(held_long);
+    s.held_qty = 2.0;
+    s.held_exit_units = 2.0;
+    s.turn_qty = kNaN;
+    s.leg_lot = 2.0;
+    s.margin = 50.0;
+    s.default_percent = 50.0;
+    s.pyramiding = 3;
+    s.second_stop = held_long ? 60.0 : 140.0;
+    s.no_comment = true;
+    s.expected = Credit::TurnThenLegLot;
     return s;
 }
 
@@ -467,6 +573,31 @@ std::vector<Shape> rows() {
                                    mk_bar(4000, 100, 130, 99, 115),   // the turn at 130
                                    mk_bar(5000, 115, 116, 114, 115)};
             out.push_back(named(s, "k_held3_spent_leg_"));
+        }
+        {
+            // TradingView basis: TV's x25 shape read (12-10), lines 2-13 (in
+            // every record the exit's lot is the held size, under the exit's
+            // id, right after the turn's lot), with the second entry not
+            // reached: lines 31-34 (a new long) and 47-50 (a new short).
+            Shape s = x25_shape(held_long);
+            out.push_back(named(s, "x25_exit_lot_after_turn_second_unreached_"));
+        }
+        {
+            // TradingView basis: TV's x25 shape read (12-10), lines 2-13, with
+            // the second entry filled after the exit's lot: lines 35-38 (a new
+            // long) and 15-18 (a new short).
+            Shape s = x25_shape(held_long);
+            s.second_fills = true;
+            s.bars = held_long
+                ? std::vector<Bar>{mk_bar(1000, 100, 100, 100, 100),
+                                   mk_bar(2000, 100, 101, 99, 100),
+                                   mk_bar(3000, 100, 100, 60, 65),    // 70, then the second at 60
+                                   mk_bar(4000, 65, 66, 64, 65)}
+                : std::vector<Bar>{mk_bar(1000, 100, 100, 100, 100),
+                                   mk_bar(2000, 100, 101, 99, 100),
+                                   mk_bar(3000, 100, 140, 99, 135),   // 130, then the second at 140
+                                   mk_bar(4000, 135, 136, 134, 135)};
+            out.push_back(named(s, "x25_exit_lot_before_second_turn_"));
         }
     }
     return out;
