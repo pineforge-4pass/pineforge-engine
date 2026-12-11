@@ -12,11 +12,6 @@ inline bool has_windows(std::string_view session, std::string_view windows) {
         (session.size() == windows.size() || session[windows.size()] == ':');
 }
 
-// Allow-list for the stamp lead relative to the first trading open (#1407).
-inline int stamp_lead_minutes(std::string_view session) {
-    return has_windows(session, "1800-1700") ? 60 : 0;
-}
-
 // Allow-list for the grid lead relative to the stamp (#1407).
 inline int grid_lead_minutes(std::string_view session) {
     return has_windows(session, "0930-1200,1300-1600") ? 30 : 0;
