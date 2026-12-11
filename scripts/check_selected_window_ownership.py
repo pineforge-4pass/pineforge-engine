@@ -182,6 +182,16 @@ class Cpp:
         start, end = self.block("struct", name)
         result = []
         for declaration in self.parts(start, end, separator=";", angles=True):
+            # In `struct Type { ... } member{};`, only the declarator
+            # after the nested definition is a field of the outer type.
+            if (len(declaration) >= 3 and declaration[0] in {"struct", "class", "union"}
+                    and declaration[2] == "{"):
+                depth = 1
+                for i in range(3, len(declaration)):
+                    depth += (declaration[i] == "{") - (declaration[i] == "}")
+                    if depth == 0:
+                        declaration = declaration[i + 1:]
+                        break
             # Initializers cannot turn a new public field into an old one.
             boundary = next((i for i, t in enumerate(declaration) if t in {"=", "{"}), len(declaration))
             head = declaration[:boundary]
