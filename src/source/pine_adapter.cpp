@@ -11360,7 +11360,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         || snapshot.pooc_old_exit_cancel_flip || (priced && snapshot.replaced_opening)
         || (config_.calc_on_order_fills && coof_recalc_active_)
         || (risk_.max_position_size > 0.0 && finite_positive(normalized_qty));
-    if ((snapshot.affordability_close_only || own_at_call == 0.0) && opposite_at_call > 0.0
+    if (pure_stop_entry && snapshot.affordability_close_only && opposite_at_call > 0.0) {
+        // Only the closing part was admitted. Keep its bound until the stop
+        // is reached, when the opposite lots may already have been closed.
+        snapshot.projection_remaining_qty = opposite_at_call;
+        request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
+            is_long ? native_order::Side::Long : native_order::Side::Short};
+    } else if ((snapshot.affordability_close_only || own_at_call == 0.0) && opposite_at_call > 0.0
         && !snapshot.pooc_old_exit_cancel_flip && !magnified_stop_size) {
         request.intent = native_order::Transact{-projected};
         snapshot.terms_priced_reverse = false;
@@ -20588,6 +20594,17 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         result.resolved_price = directional_tick(
             result.resolved_price + (facts.is_buy ? 1.0 : -1.0) * config_.slippage * tick,
             tick, facts.is_buy);
+    }
+    if (source.affordability_close_only && source_stop_entry(source)
+        && finite_positive(source.projection_remaining_qty)) {
+        if (facts.opposite_book_units > 0.0) {
+            result.units = std::min(source.projection_remaining_qty, facts.opposite_book_units);
+            result.shape = native_order::OpeningShape::CloseOpposite;
+        } else {
+            result.units = declined_stop_from_flat(source, facts.position.signed_units, trigger)
+                ? source.frozen_reversal_transaction : 0.0;
+        }
+        return result;
     }
     // A named close can spend its whole claim if a margin call actually
     // filled ahead of it on this bar. Otherwise it can only reduce.
