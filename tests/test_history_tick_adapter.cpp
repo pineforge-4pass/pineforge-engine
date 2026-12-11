@@ -453,33 +453,44 @@ void flat_intrabar_inside_chart_bar() {
 void incomplete_or_unmeasured_window() {
     flat_intrabar_inside_chart_bar();
     for (int which : {0, 1, 2, 3}) {
-        const bool late = which == 1, other = which == 2, no_print = which == 3;
+        const bool late = which == 1, seventeen_minutes = which == 2, flat = which == 3;
         std::vector<Bar> feed;
-        const int step = other || which == 0 ? 60000 : 10000;
-        for (int t = late ? 10000 : 0; t < (other ? 17 : 1) * 60000; t += step)
-            feed.push_back({10, 10, 10, 10, no_print && t == 0 ? 0.0 : 1.0, t});
+        const int step = late || flat ? 10000 : 60000;
+        for (int t = late ? 10000 : 0; t < (seventeen_minutes ? 17 : 1) * 60000; t += step)
+            feed.push_back({10, 10, 10, 10, flat && t == 0 ? 0.0 : 1.0, t});
         Client client(history_config());
-        client.walk(feed, step == 60000 ? "1" : "10S", other ? "17" : "1", true);
+        client.walk(feed, step == 60000 ? "1" : "10S", seventeen_minutes ? "17" : "1", true);
+        const auto& coverage = client.history_tick_coverage();
+        if (!expect_count("input admission rows", coverage.size(), 1)) continue;
+        const auto& row = coverage.front();
+        if (seventeen_minutes || flat) {
+            const int slots = seventeen_minutes ? 8 : 6;
+            const int points = seventeen_minutes
+                ? 33  // Eight slots give four prints each, plus the chart's closing print.
+                : 21; // Five slots give four prints each, and the flat slot gives one.
+            const char* name = seventeen_minutes ? "17-minute chart" : "one-minute chart with a flat intrabar";
+            if (row.bodies)
+                std::fprintf(stdout, "%s bodies: %d\n", name, *row.bodies);
+            else
+                std::fprintf(stdout, "%s bodies: NOT COMPARED (expected %d, got none)\n", name, points);
+            CHECK(client.last_run_status() == 0 && client.last_error().empty());
+            CHECK(row.reason.empty() && row.path_kind == "retained lower");
+            CHECK(row.required_slots == slots && row.actual_slots == slots);
+            CHECK(row.required_points == points && row.actual_points == points);
+            CHECK(row.bodies == points);
+            expect_count(std::string(name) + " reads", client.reads.size(), points);
+            continue;
+        }
         CHECK(run_failure_value_of(client).code == RunFailureCode::run_options_rejected);
         CHECK(!client.last_error().empty() && client.reads.empty() && client.snapshots == 0);
-        const auto& coverage = client.history_tick_coverage();
-        CHECK(coverage.size() == 1);
-        if (coverage.size() != 1) continue;
-        const auto& row = coverage.front();
         CHECK(!row.bodies.has_value());
-        if (other) {
-            CHECK(row.reason == "history magnifier sub-bars do not tile the chart bar; "
-                                "adjacent-bar TradingView ownership is unverified");
-            CHECK(client.last_error().find(row.reason) != std::string::npos);
-        } else if (no_print) {
-            CHECK(!row.reason.empty() && row.actual_points < row.required_points);
-        } else {
-            CHECK(row.required_input_clock == "10s" && row.actual_input_clock == (late ? "10s" : "1m"));
-            CHECK(row.required_slots == 6 && row.actual_slots == (late ? 5 : 0));
-            CHECK(row.required_points == 24 && row.actual_points == (late ? 20 : 4));
-            CHECK(row.path_kind == (late ? "partial lower" : "chart OHLC only"));
-            CHECK(row.missing_from_ms == 0 && row.missing_to_ms == (late ? 10000 : 60000));
-        }
+        CHECK(row.reason == (late ? "incomplete lower-timeframe feed" : "missing lower-timeframe feed"));
+        if (!row.reason.empty()) CHECK(client.last_error().find(row.reason) != std::string::npos);
+        CHECK(row.required_input_clock == "10s" && row.actual_input_clock == (late ? "10s" : "1m"));
+        CHECK(row.required_slots == 6 && row.actual_slots == (late ? 5 : 0));
+        CHECK(row.required_points == 24 && row.actual_points == (late ? 20 : 4));
+        CHECK(row.path_kind == (late ? "partial lower" : "chart OHLC only"));
+        CHECK(row.missing_from_ms == 0 && row.missing_to_ms == (late ? 10000 : 60000));
     }
 }
 
