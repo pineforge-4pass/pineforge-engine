@@ -9238,9 +9238,9 @@ void PineExecutionAdapter::entry(const SourceId& id, bool is_long, double limit_
 }
 
 // Start with the live book. A working market call from this execution owns
-// one signed movement; replacing or withdrawing it removes that movement.
+// one signed movement until its replacement or withdrawal takes effect.
 // Resting prices and calls from earlier executions do not enter the sum.
-double PineExecutionAdapter::position_at_call(double held, const SourceId* replacing) const {
+double PineExecutionAdapter::position_at_call(double held, const SourceId*) const {
     const auto* point = detail::callback_point(require_host());
     if (!point) return held;
     const auto birth = capture_order_birth();
@@ -9259,8 +9259,6 @@ double PineExecutionAdapter::position_at_call(double held, const SourceId* repla
         } else if (row.placement_script_open_ms != point->decision.script_bar_open_ms) {
             return;
         }
-        if (replacing && (row.family == PineOrderFamily::Entry || row.family == PineOrderFamily::Order)
-            && row.source_id == *replacing) return;
         if (row.frozen_market_targeted_close) {
             const double units = row.frozen_market_transaction_units;
             movements.emplace_back(row.command_ordinal,
@@ -9594,7 +9592,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // boundary.  In particular, finite values whose required margin
     // overflows must never become a live generic request that waits until a
     // later matching point to be rejected.
-    const double projected = position_at_call(current, &id);
+    // The predecessor still works when the replacement is sized.
+    const double projected = position_at_call(current);
     const double opposite_at_call = ((projected > 0.0) != is_long)
         ? std::abs(projected) : 0.0;
     const bool cash_sized = qty_type == static_cast<int>(QtyType::CASH);
@@ -11355,7 +11354,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // At the magnified stop, the fill quote still supplies the measured size.
     // Bracketed percent entries on one tick also retain their sequential settlement.
     const bool held_entry = magnified_stop_size || sequential_percent || full_close_cancel
-        || snapshot.pooc_old_exit_cancel_flip || snapshot.replaced_opening
+        || snapshot.pooc_old_exit_cancel_flip || (priced && snapshot.replaced_opening)
         || (config_.calc_on_order_fills && coof_recalc_active_)
         || (risk_.max_position_size > 0.0 && finite_positive(normalized_qty));
     if (snapshot.affordability_close_only && opposite_at_call > 0.0
