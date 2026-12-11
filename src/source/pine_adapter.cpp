@@ -19327,7 +19327,7 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
         limit_price, staged_.syminfo.mintick, value_field::order_limit_price);
     stop_price = source_level_on_price_grid(
         stop_price, staged_.syminfo.mintick, value_field::order_stop_price);
-    const bool default_sized = std::isnan(qty);
+    const bool default_sized = std::isnan(qty) || (oca_type == 1 && !std::isfinite(qty));
     const double normalized_qty = default_sized ? qty
         : floor_quantity_grid(std::abs(qty), staged_.quantity_grid);
     // The group governs the sibling's lifetime. The order itself transacts
