@@ -104,6 +104,8 @@ constexpr std::size_t kTapes = 266;
 constexpr std::size_t kTvRows = 602;
 constexpr std::size_t kRecordedTapes = 0;
 constexpr std::size_t kRecordedTvRows = 0;
+// Expected matching tapes with every remaining margin switch turned off.
+constexpr std::size_t kTapesBeforeRules = 140;
 
 using pineforge::source::detail::MarginRuleSwitches;
 using pineforge::source::detail::MarginScheduleSwitches;
@@ -1069,6 +1071,16 @@ int main() {
                     asserted_tapes, lost);
         CHECK(matched_off.size() <= all_on_matched.size());
     }
+    opening = opening_defaults;
+    schedule = schedule_on;
+    switches = defaults;
+    for (const auto& ablation : ablations) switches.*(ablation.flag) = false;
+    for (const auto& ablation : schedule_ablations) schedule.*(ablation.flag) = false;
+    for (const auto& ablation : opening_ablations) opening.*(ablation.second) = false;
+    const std::size_t all_off = matching_tapes(cases, feeds).size();
+    std::printf("ablation all off: %zu/%zu tapes match\n", all_off, asserted_tapes);
+    CHECK(all_off == kTapesBeforeRules);
+
     switches = tree_defaults;
     schedule = schedule_defaults;
     opening = opening_defaults;
