@@ -236,8 +236,8 @@
       "baseAssertions": 56,
       "reason": "protected risk-latch reads are rewritten to public trade and position outcomes",
       "twin": "test_engine_risk_l4a.cpp",
-      "twinAssertionSha256": "75e9aed0d1edf31b5de803385409f3ede00f877f133973de76da61529e7c06b0",
-      "twinAssertions": 353
+      "twinAssertionSha256": "fbc6fa3d7ae3e0388e517b5fc4256b0ad589c3dccd5717b2c6abe8e9dfe0ac9b",
+      "twinAssertions": 348
     },
     "test_entry_bar_margin_path": {
       "baseAssertions": 53,
@@ -414,6 +414,13 @@
     "test_small_money_margin_residual": {
       "baseAssertions": 31,
       "reason": "owner-seeded residual state is rewritten to a real opening tape"
+    },
+    "test_strategy_commands_extra": {
+      "baseAssertions": 26,
+      "reason": "a named partial close fixes its reserved units when it is called, so the close sibling's NaN quantity rows become its reserved units, and the raw market order row checks the queued order instead of NaN limit and stop prices",
+      "twin": "test_strategy_commands_extra_l4d.cpp",
+      "twinAssertionSha256": "80c45f44fcd91d50ab3589a0ab1f5dc79de1d2046554324f046d582d6b8023b2",
+      "twinAssertions": 26
     },
     "test_trail_activation_tick_bar": {
       "baseAssertions": 49,
