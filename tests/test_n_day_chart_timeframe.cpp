@@ -386,7 +386,8 @@ std::vector<std::pair<std::int64_t, std::int64_t>> completed_year_day_periods(
     return periods;
 }
 
-void stream_tick_labels() {
+bool stream_tick_labels(const char* zone, const char* session, int open_hour,
+                        int close_hour, bool declared_roll, int expected_day) {
     // Wrapped sessions use their closing date as the trading date. Start at
     // the first session of a year-aligned bucket and retain only that bar.
     // TradingView's 2D/3D/5D charts restart on 1 January (#811).
@@ -398,37 +399,41 @@ void stream_tick_labels() {
     const auto trading_date = first_period->first;
     const auto local_stamp = [&](int offset, int hour) {
         const auto civil = native_calendar::native_civil_date(trading_date / day - 1 + offset);
-        const auto resolved = native_calendar::resolve_civil("America/New_York",
+        const auto resolved = native_calendar::resolve_civil(zone,
             static_cast<int>(civil.year), civil.month, civil.day, hour, 0);
         assert(resolved);
         return resolved->epoch_ms;
     };
     Probe probe(Action::Trace);
     auto handle = static_cast<pf_strategy_t>(&probe);
-    strategy_set_syminfo_timezone(handle, "America/New_York");
-    strategy_set_syminfo_session(handle, "1800-1700");
-    strategy_set_syminfo_metadata(handle, "day_starts_before_first_trade", 1.0);
-    const Bar warmup{100.0, 100.0, 100.0, 100.0, 1.0, local_stamp(0, 18)};
+    strategy_set_syminfo_timezone(handle, zone);
+    strategy_set_syminfo_session(handle, session);
+    if (declared_roll)
+        strategy_set_syminfo_metadata(handle, "day_starts_before_first_trade", 1.0);
+    const Bar warmup{100.0, 100.0, 100.0, 100.0, 1.0, local_stamp(0, open_hour)};
     // Tick/clock harness: test_streaming.cpp's
     // test_partial_mtf_aggregator_survives_handoff.
     assert(probe.stream_begin(&warmup, 1, "1D", "3D"));
     assert(probe.stream_is_realtime());
     assert(probe.rows.empty());
-    const TradeTick first{local_stamp(1, 18) + 1, 1, 101.0, 1.0};
-    const TradeTick last{local_stamp(2, 18) + 1, 2, 102.0, 1.0};
+    const TradeTick first{local_stamp(1, open_hour) + 1, 1, 101.0, 1.0};
+    const TradeTick last{local_stamp(2, open_hour) + 1, 2, 102.0, 1.0};
     assert(probe.stream_push_tick(first));
     assert(probe.stream_push_tick(last));
-    assert(probe.stream_advance_time(local_stamp(3, 18)));
+    assert(probe.stream_advance_time(local_stamp(3, open_hour)));
     assert(probe.rows.size() == 1);
-    // The old observed-tick path uses the 17:00 daily compatibility label,
-    // floored at the session after warmup, even on a multi-day chart.
-    assert(probe.rows[0].stamp == local_stamp(1, 17));
+    const auto expected = local_stamp(expected_day, declared_roll ? close_hour : open_hour);
+    if (probe.rows[0].stamp != expected)
+        std::fprintf(stderr, "%s %s: tick label %lld, expected %lld\n", zone, session,
+                     static_cast<long long>(probe.rows[0].stamp), static_cast<long long>(expected));
+    const bool matches = probe.rows[0].stamp == expected;
     assert(probe.rows[0].index == 0);
     assert(probe.rows[0].open == warmup.open);
     assert(probe.rows[0].close == last.price);
     assert(probe.stream_end(false));
     assert(probe.last_error().empty());
     assert(probe.rows.size() == 1);
+    return matches;
 }
 
 void stream_chart(const std::vector<Bar>& bars) {
@@ -467,7 +472,13 @@ void stream_chart(const std::vector<Bar>& bars) {
     assert(probe.stream_end(false));
     assert(probe.last_error().empty());
     trace(probe, opens, false);
-    stream_tick_labels();
+    // The rolling feed uses the daily label after warmup. Without that fact
+    // the chart keeps the native multi-day opening that includes warmup.
+    const bool original = stream_tick_labels("America/New_York", "1800-1700", 18, 17, true, 1);
+    const bool first_trade = stream_tick_labels("America/New_York", "1800-1700", 18, 17, false, 0);
+    // Synthetic two-hour break on another clock; the prior close is the roll.
+    const bool other_roll = stream_tick_labels("America/Chicago", "1700-1500", 17, 15, true, 1);
+    assert(original && first_trade && other_roll);
 }
 
 pf_selected_window_config_v1 selected_window(const std::vector<Bar>& bars) {
