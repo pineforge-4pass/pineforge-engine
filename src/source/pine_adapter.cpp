@@ -26482,11 +26482,15 @@ bool PineExecutionAdapter::plain_reversal_admitted_at_open(
     facts.active_fx = active_staged_fx(facts.fx_effective_time_ms);
     const auto terms = resolve_terms(facts);
     const auto* target = std::get_if<native_order::ReverseTo>(&facts.definition->request.intent);
-    if (!target && (terms.shape != native_order::OpeningShape::ReverseTo
-                    || !terms.units || !finite_positive(*terms.units)))
+    // A turn sized at its call carries its whole signed amount: the position
+    // it leaves is the held one plus that amount.
+    const auto* amount = std::get_if<native_order::Transact>(&facts.definition->request.intent);
+    if (!target && !amount && (terms.shape != native_order::OpeningShape::ReverseTo
+                               || !terms.units || !finite_positive(*terms.units)))
         return false;
     const execution::ReverseTo reversal{target ? target->signed_units
-                                              : (facts.is_buy ? *terms.units : -*terms.units)};
+                                        : amount ? facts.position.signed_units + amount->signed_units
+                                                 : (facts.is_buy ? *terms.units : -*terms.units)};
     const auto* pine = pine_view_of(&require_host());
     if (!pine) return false;
     NativePrecommitView view{};
