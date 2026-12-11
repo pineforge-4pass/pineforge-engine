@@ -115,6 +115,9 @@ struct Probe : public pineforge::source::PineStrategyHost {
     Shape shape_;
 
     size_t book_after_signal = 0;
+    // Orders in the book that can fill: an entry over the pyramiding cap
+    // places no order, so its flagged row never fills.
+    size_t fillable_after_signal = 0;
     int candidates_after_signal = 0;
     // over_pyramiding_cap_at_placement of the EARLIER entry call.
     bool earlier_over_cap = false;
@@ -172,6 +175,7 @@ struct Probe : public pineforge::source::PineStrategyHost {
             book_after_signal = pending_orders_.size();
             uint64_t earliest = 0;
             for (const PendingOrder& order : pending_orders_) {
+                if (!placement_at_entry_capacity(order)) ++fillable_after_signal;
                 if (compat::pine::awaits_default_review(order.market_admission)) {
                     ++candidates_after_signal;
                     if (earliest == 0 || order.incarnation < earliest) {
@@ -243,8 +247,11 @@ static void test_live_long_admits_the_later_call() {
     std::printf("-- live LONG: earlier call is over cap, later ADMITTED --\n");
     Probe probe(Seed::LiveLong, Shape::ClosePairIdiom);
     run_probe(probe);
-    // Long entry + Short entry + __close__Long exit leg.
-    CHECK(probe.book_after_signal == 3);
+    // Only the Short entry can fill. The earlier "Long" is over the pyramiding
+    // cap and places no order, and close("Long") is called after the
+    // reversing "Short" and places nothing (derived from those rules; the old
+    // value had no TradingView reading).
+    CHECK(probe.fillable_after_signal == 1);
     CHECK(probe.candidates_after_signal == 2);
     // The earlier "Long" duplicates the live long at pyramiding=0: it moves
     // nothing, so it contributes zero and the later "Short" fits on its own.
