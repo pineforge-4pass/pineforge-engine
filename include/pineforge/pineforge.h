@@ -1707,9 +1707,9 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  name: "ticker", "tickerid", "currency", "basecurrency", "description",
  *  "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
- *  "session_legs" takes "leg" when the comma-separated ranges of the session
- *  are separate sessions and "day" (the default) when they make one trading
- *  day; any other value of it returns -1. */
+ *  For first/last session bar flags, "session_legs" selects each range
+ *  ("leg") or the whole trading day ("day", the default); other values return
+ *  -1. Risk counters always use each session range. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 

@@ -1874,14 +1874,9 @@ void source::PineStrategyHost::attach_pine_execution_adapter() {
 
 void source::PineStrategyHost::set_syminfo_metadata(
         const std::string& key, double value) {
-    // #1382: "session_legs" from set_syminfo_string, 1 for "leg" and 0 for "day":
-    // whether the comma-separated ranges of the session are separate sessions.
-    // The adapter keeps it (risk_cons_loss_legs); the metadata store never does.
-    // #1364: the filled-order cap counts per session leg under the same value.
     if (key == "session_legs") {
         guard_native_mutation("set_syminfo_metadata");
-        adapter_.set_risk_cons_loss_legs(value == 1.0);
-        adapter_.cap.metadata(key, value);
+        adapter_.session_flags_per_leg_ = value == 1.0;
         return;
     }
     if (key == "report_terminal_quote_time_ms") {
@@ -4084,7 +4079,7 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     // intentionally remain session-day facts, so refine only the adapter view
     // for those symbols. The span boundaries come from the same parsed
     // calendar that supplies session.islastbar's scheduled-slot check above.
-    if (facts.in_session && adapter_.risk_cons_loss_legs() && session_flag_calendar_
+    if (facts.in_session && adapter_.session_flags_per_leg_ && session_flag_calendar_
         && session_flag_calendar_->windows().size() > 1) {
         const auto span_index = [](const native_calendar::NativeSessionDay& day,
                                    std::int64_t at) -> std::optional<std::size_t> {

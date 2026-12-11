@@ -28402,19 +28402,8 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
     pooc_open_script_bar_ = context.script_bar_open_ms;
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
-    day_ledger_.current_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
-    // #1382: where the run says the session's ranges are separate sessions (syminfo "session_legs" = "leg"),
-    // TradingView counts max_cons_loss_days per session leg (measured on a TradingView export of an owned
-    // diagnostic script, tests/fixtures/cons_loss_days_session_leg_tv/): intraday_realized sums one leg, keyed
-    // by cons_loss_leg_key. Otherwise the key keeps its default and the leg is the trading day.
-    std::int64_t cons_loss_leg = std::numeric_limits<std::int64_t>::min();
-    if (risk_.cons_loss_legs) {
-        const auto leg_clock = cap_clock(context);
-        cons_loss_leg = compat::pine::IntradayCap::session_day_key(
-            leg_clock.timestamp, leg_clock.session, leg_clock.timezone, true);
-    }
-    if (day_ledger_.intraday_loss_day != day_ledger_.current_day
-        || day_ledger_.cons_loss_leg_key != cons_loss_leg) {
+    const auto day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
+    if (day_ledger_.current_day != day) {
         // #1449: a day's result is the change of the strategy's net profit, which is charged an
         // entry's commission when the entry fills (PineStrategyHost::net_profit). intraday_realized
         // holds the entry fees the open lots had paid when the day began plus the net P&L of the
@@ -28424,7 +28413,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         const auto* pine = pine_view_of(&require_host());
         const double entry_fees_paid = pine ? pine->open_entry_fees_paid() : 0.0;
         const double day_result = day_ledger_.intraday_realized - entry_fees_paid;
-        if (day_ledger_.intraday_loss_day != std::numeric_limits<std::int64_t>::min()
+        if (day_ledger_.current_day != std::numeric_limits<std::int64_t>::min()
             && std::isfinite(day_result)) {
             if (day_result < 0.0) {
                 if (day_ledger_.consecutive_loss_days
@@ -28441,15 +28430,12 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                 day_ledger_.consecutive_loss_days = 0;
             }
         }
-        if (day_ledger_.intraday_loss_day != day_ledger_.current_day) {
-            day_ledger_.intraday_loss_day = day_ledger_.current_day;
-            day_ledger_.intraday_start_equity = require_host().native_marked_equity(bar.open);
-            day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
-        }
-        day_ledger_.cons_loss_leg_key = cons_loss_leg;
+        day_ledger_.current_day = day;
+        day_ledger_.intraday_start_equity = require_host().native_marked_equity(bar.open);
+        day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
         day_ledger_.intraday_realized = entry_fees_paid;
     }
-    if (risk_.intraday_reentry_pending && context.opens_session_day && context.sub_index == 0
+    if (risk_.intraday_reentry_pending && context.in_session && context.sub_index == 0
         && day_ledger_.current_day != risk_.intraday_block_day) {
         close_intraday_loss_reentry();
     }

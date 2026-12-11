@@ -2551,10 +2551,9 @@ public:
     // members (ticker / tickerid / currency / basecurrency / description /
     // volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
-    // "session_legs" takes "leg" when the comma-separated ranges of the
-    // session are separate sessions and "day" (the default) when they make one
-    // trading day; any other value is refused. It goes on to the virtual
-    // set_syminfo_metadata as 1 or 0, for a source layer to keep.
+    // For first/last session bar flags, "session_legs" selects each range
+    // ("leg") or the whole trading day ("day", the default). Other values
+    // are refused. Risk counters always use each session range.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
