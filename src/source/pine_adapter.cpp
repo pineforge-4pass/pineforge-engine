@@ -11353,7 +11353,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && keeps_sequential_sizing(is_long, current);
     // At the magnified stop, the fill quote still supplies the measured size.
     // Bracketed percent entries on one tick also retain their sequential settlement.
-    const bool held_entry = magnified_stop_size || sequential_percent || full_close_cancel
+    // A stop with an omitted size keeps its declaration and its placement
+    // budget. Neither the budget nor its units are an explicit argument.
+    const bool held_entry = (default_stop_freeze && opposite_at_call == 0.0)
+        || magnified_stop_size || sequential_percent || full_close_cancel
         || snapshot.pooc_old_exit_cancel_flip || (priced && snapshot.replaced_opening)
         || (config_.calc_on_order_fills && coof_recalc_active_)
         || (risk_.max_position_size > 0.0 && finite_positive(normalized_qty));
@@ -21249,6 +21252,11 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         }
         return result;
     }
+    // A stop sent to open from flat carries only its own units. A later
+    // opposite lot changes how many of those units close, not their total.
+    if (source_stop_entry(source) && !source.reverse_to
+        && !source.projection_opposite_market_predecessor && !std::isfinite(source.requested_qty))
+        return result;
     if (sequential_pair_member(source)) {
         const bool opposite = facts.position.signed_units != 0.0
             && ((facts.position.signed_units > 0.0) != source.is_long);
