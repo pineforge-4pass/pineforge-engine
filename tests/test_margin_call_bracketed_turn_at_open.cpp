@@ -62,11 +62,11 @@
  *     equity is 15524 and the long needs 90 * 87 * 4 * 0.5 = 15660: 136
  *     short, under one contract's margin of 87 * 4 * 0.5 = 174, so a call
  *     takes 1 contract;
- *   - the short of 50 needs 50 * 87 * 4 * 0.5 = 8700 at its fill, under the
- *     15524 left, so no call follows it.
+ *   - the resulting short needs 51 * 87 * 4 * 0.5 = 8874 at its fill,
+ *     under the 15524 left, so no call follows it.
  * No TradingView tape decides this side. The engine calls 1 contract of the
  * held LONG at 87 before the turn fills; the turn then closes the other 89
- * and opens the short of 50.
+ * and opens 51 short: the signed order kept the unit the call liquidated.
  */
 
 #include <pineforge/bar.hpp>
@@ -99,7 +99,7 @@ constexpr double kHeld = 50.0;     // floor(20204 / (100 * 4)), the short's and 
 constexpr double kLeveraged = 50.0;    // Margin percent on each side.
 constexpr double kLevered = 90.0;      // The held long.
 constexpr double kGapOpen = 87.0;      // The turn's opening print, 13 below the long's fill.
-constexpr double kTurnedShort = 50.0;  // The short the turn opens.
+constexpr double kTurnedShort = 50.0;  // The turn's own units at its call.
 
 // What rests beside the turn at its opening print.
 enum class Shape {
@@ -289,8 +289,11 @@ void mirror_row(const char* row) {
            static_cast<double>(kTurnBar));
     expect(row, "long exit price", turned.exit_price, kGapOpen);
     expect(row, "long closed by the turn", turned.exit_comment != "Margin call", true);
-    expect(row, "position after the turn bar", book.positions[3], -kTurnedShort);
-    expect(row, "position on the last bar", book.positions[4], -kTurnedShort);
+    // expectation corrected: -50 -> -51, because the liquidation reduced
+    // the held lot before the turn filled but did not reduce the order.
+    const double after_turn = -(kTurnedShort + call.qty);
+    expect(row, "position after the turn bar", book.positions[3], after_turn);
+    expect(row, "position on the last bar", book.positions[4], after_turn);
     std::fprintf(stderr, "%s: %s\n", row, failures == before ? "PASS" : "FAIL");
 }
 
