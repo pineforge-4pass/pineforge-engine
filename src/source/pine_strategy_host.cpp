@@ -2923,11 +2923,6 @@ std::uint64_t source::PineStrategyHost::runtime_security_frontier() const {
     return service.frontier_before(chart_time_close());
 }
 
-namespace source {
-int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
-        const std::string& requested_tf, int64_t first_chart_ms, int64_t declared_ms);
-}
-
 void source::PineRuntimeSecurityCursor::feed(
         const RuntimeContextEvent& event, const Delivery& deliver,
         const std::function<void()>& begin_chart) {
@@ -3013,11 +3008,9 @@ void source::PineRuntimeSecurityCursor::feed(
     }
     prior_input = event.bar.timestamp;
     if (no_loaded_bars) return;
-    if (owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe) {
-        const int64_t start = requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
-            timeframe, owner->security_first_chart_bar_ms_, owner->security_range_start_ms_);
-        if (aggregator.bucket_open_ms(event.bar.timestamp) < start) return;
-    }
+    if (owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe
+        && aggregator.bucket_open_ms(event.bar.timestamp) < owner->security_range_start_ms_)
+        return;
     if (subdivision) {
         for (const auto& sub_bar : runtime_subdivide(event.bar, *subdivision)) {
             slot_new = true;
@@ -3313,12 +3306,6 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     declared.reserve(security_eval_states_.size());
     for (std::size_t i = 0; i < security_eval_states_.size(); ++i) {
         const SecurityEvalState& state = security_eval_states_[i];
-        const bool minute_day = calendar_period_for(state.tf) == CalendarPeriod::NONE
-            && internal::tf_to_clock_seconds(state.tf) == 86400;
-        if (minute_day && !pine_security_state(state.sec_id).lookahead_on
-            && script_tf_seconds_ > 0 && script_tf_seconds_ < 86400) {
-            return false;
-        }
         // The kernel registers sec_id = index, which is what generated code
         // dispatches on.
         if (state.sec_id != static_cast<int>(i) || state.tf.empty()) return false;

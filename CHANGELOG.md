@@ -13,6 +13,7 @@ version number follows semantic versioning over the surfaces the
 - TradingView gives the short side the same close runs as the long side, and the engine now does too: a single-level limit entry or stop exit whose fill is the last in the bar's final segment supplies the bar's close calculation on either side (#1240).
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.
 - Both comparison runners keep the original run when it enters before the first reference trade. They no longer restart trading from a bar chosen from the reference trade list. (#1479)
+- Pine requests honor the declared range start and the chart's first auxiliary slice. A request for the chart's own candle can use it across a finer-feed gap, historical lookahead reads the final native period close on eligible chart intervals, and fixed-day requests use the ordinary subscription route. (#1581)
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.
 - A full-margin long charged a fixed fee per order is checked again after each margin call on the bar it opened, on the equity with every paid fee charged, and is called again while a deficit remains.
 - Schedule the slow multi-day test early in parallel CTest runs (#1315).
