@@ -250,8 +250,6 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
         assert list(report["broker_state_hash"]) == array["broker_state_hash"]
         assert list(report["equity_curve_time_ms"]) == array["equity_curve_time_ms"]
         assert len(report["trades"]) == len(trades)
-        assert rs._entered_before_tv(report["trades"], bars.T0 + 180000) == (
-            rs._entered_before_tv(array["trades"], bars.T0 + 180000))
         sink_rows = rs._filter_trades_to_window(report["trades"], window)
         assert len(sink_rows) == len(array_rows)
         actual = tmp_path / "sink.csv"
@@ -499,7 +497,7 @@ def test_csv_write_failure_still_closes_the_sink(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("keep", [False, True])
-def test_cli_rerun_uses_fresh_sinks_and_closes_both(
+def test_cli_closes_its_only_sink_after_an_early_entry(
         tmp_path, monkeypatch, sink_directory, capsys, keep):
     monkeypatch.setenv("PINEFORGE_REPORT_SINK", "1")
     if keep:
@@ -534,24 +532,21 @@ def test_cli_rerun_uses_fresh_sinks_and_closes_both(
         "--output", str(destination),
     ])
     assert rs.main() == 0
-    assert library.calls.count("run_backtest_full") == 2
-    assert len(library.installed) == 2
-    assert library.installed[0] != library.installed[1]
-    assert len(owners) == 2 and all(sink.closed for sink in owners)
-    reference = tmp_path / "array.csv"
-    rs.write_engine_trades_csv(
-        rs._filter_trades_to_window(
-            trade_fixture(), (bars.T0 + 120000, bars.T0 + 300000)),
-        reference)
-    assert destination.read_bytes() == reference.read_bytes()
-    # Two sinks, one probe: the canary speaks once, for the final report.
-    assert len(canary_lines(capsys.readouterr().out)) == 1
-    # Only the final report can be a kept artifact: the discarded rerun's
-    # sink is unlinked even when the switch names every probe.
     leftovers = sorted(sink_directory.glob("pineforge-report-sink-*"))
     try:
+        # expectation corrected: two sinks -> one, because an early entry keeps the run.
+        assert library.calls.count("run_backtest_full") == 1
+        assert len(library.installed) == 1
+        assert len(owners) == 1 and owners[0].closed
+        reference = tmp_path / "array.csv"
+        rs.write_engine_trades_csv(
+            rs._filter_trades_to_window(
+                trade_fixture(), (bars.T0 + 120000, bars.T0 + 300000)),
+            reference)
+        assert destination.read_bytes() == reference.read_bytes()
+        assert len(canary_lines(capsys.readouterr().out)) == 1
         assert [path.name for path in leftovers] == (
-            [Path(library.installed[1]).name] if keep else [])
+            [Path(library.installed[0]).name] if keep else [])
     finally:
         for path in leftovers:
             path.unlink()

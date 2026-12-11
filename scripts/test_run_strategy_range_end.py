@@ -1052,11 +1052,11 @@ class ServedRangeCutTests(unittest.TestCase):
                 printed = _run_main(d, feed, out, trades)
                 self.assertEqual([r["Date and time"] for r in _csv_trades(out)
                                   if r["Type"] == "Entry long"], written)
-                # One run with the record: it moves the cut, not the engine's gate.
-                # expectation corrected: 1 -> 2 runs without it, because _tv_open_start opens
-                # the first run on the feed's first bar, and its entry before TV's first entry
-                # runs it again from the signal bar.
-                self.assertEqual(len(_FakeStrategy.calls), 1 if inputs else 2)
+                # With or without a served range, the runner trades once.
+                # The record selects which entries from that run to write.
+                # expectation corrected: 2 -> 1 without the record, because
+                # an early entry no longer triggers a retry.
+                self.assertEqual(len(_FakeStrategy.calls), 1)
                 if inputs:
                     self.assertIn("  served-range: entries written from 2026-04-29 12:00 UTC "
                                   "to 2026-05-01 00:00 UTC", printed)
@@ -1381,15 +1381,18 @@ class ServedRangeGateTests(unittest.TestCase):
 
     def _reference(
         self, d: Path, inputs: dict, *, first_computed_ms: int | None = None,
+        stamps: list[int] | None = None, first_entry_ms: int = FIRST_ENTRY,
+        exit_ms: int = EXIT,
     ) -> tuple[Path, Path]:
         feed = d / "feed.csv"
         feed.write_text("timestamp,open,high,low,close,volume\n"
-                        + "".join(f"{ts},10,10,10,10,1\n" for ts in self.STAMPS),
+                        + "".join(f"{ts},10,10,10,10,1\n"
+                                  for ts in (self.STAMPS if stamps is None else stamps)),
                         encoding="utf-8")
         rows = [
             (1, kind, datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime(
                 "%Y-%m-%d %H:%M"), "", "10")
-            for kind, ts in (("Exit long", self.EXIT), ("Entry long", self.FIRST_ENTRY))
+            for kind, ts in (("Exit long", exit_ms), ("Entry long", first_entry_ms))
         ]
         _write_tape(d / "tv_trades.csv", rows)
         (d / "inputs.json").write_text(json.dumps({
@@ -1397,9 +1400,49 @@ class ServedRangeGateTests(unittest.TestCase):
         }), encoding="utf-8")
         if first_computed_ms is not None:
             _write_metrics(d / "metrics.json", {"rangeProvenance": {
-                "returnedRange": {"from": first_computed_ms, "to": self.EXIT},
+                "returnedRange": {"from": first_computed_ms, "to": exit_ms},
             }})
         return feed, d / "engine_trades.csv"
+
+    def _prepare_jailed(self, d: Path):
+        import run_parity_jailed
+
+        (d / "generated.cpp").touch()
+        (d / "strategy.so").touch()
+        work = d / "run"
+        work.mkdir()
+        try:
+            return run_parity_jailed._prepare(
+                run_parity_jailed._case_metadata(d), work,
+                SimpleNamespace(run_json=d / "run_json.py"))
+        finally:
+            work.chmod(0o755)
+
+    def test_moving_the_first_compared_entry_keeps_the_feed_start(self) -> None:
+        bars = [minute * MINUTE for minute in range(11, 23)]
+        early = _trade(bars[1], bars[2], 17.0, 18.0, 1.0, open_at_end=False)
+        for first in (bars[5], bars[8]):
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feed, out = self._reference(d, {}, stamps=bars, first_entry_ms=first,
+                                            exit_ms=bars[-1])
+                _run_main(d, feed, out, [early])
+                self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls],
+                                 [bars[0]])
+
+    def test_jailed_manifest_carries_only_the_computed_start(self) -> None:
+        bars = [minute * MINUTE for minute in range(31, 42)]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            self._reference(d, {}, stamps=bars, first_computed_ms=bars[0],
+                            first_entry_ms=bars[-3], exit_ms=bars[-1])
+            request = self._prepare_jailed(d)
+            manifest = json.loads((request.cwd / "preparation.json").read_text(encoding="utf-8"))
+            gate = request.argv[request.argv.index("--trade-start-ms") + 1]
+            self.assertEqual(gate, str(bars[0]))
+            self.assertEqual(manifest["argv"], request.argv)
+            self.assertEqual(manifest["trade_start_ms"], bars[0])
+            self.assertNotIn("signal_start_ms", manifest)
 
     # Rule row: measured on TradingView with owned scripts (2026-12-05).
     def test_served_range_admits_the_friday_order_bar(self) -> None:
@@ -1491,44 +1534,31 @@ class ServedRangeGateTests(unittest.TestCase):
         entry_stamp = datetime.fromtimestamp(self.FRIDAY_CLOSE / 1000, tz=timezone.utc)
         self.assertEqual(entries, [entry_stamp.strftime("%Y-%m-%d %H:%M")])
 
-    # Harness guard, no TradingView side: the re-run from the signal bar is kept.
-    def test_first_computed_bar_gate_still_retries_from_signal_start(self) -> None:
+    def test_first_computed_bar_gate_keeps_the_early_entry_in_the_served_range(self) -> None:
         early = _trade(self.FRIDAY_CLOSE, self.FIRST_ENTRY, 10.0, 10.0, 1.0,
                        open_at_end=False)
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             feed, out = self._reference(d, self.SERVED, first_computed_ms=self.FRIDAY_OPEN)
             _run_main(d, feed, out, [early])
+            entries = [r["Date and time"] for r in _csv_trades(out) if r["Type"] == "Entry long"]
+        # expectation corrected: two starts -> one, because an early fill stays in the run.
         self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
-                         [self.FRIDAY_OPEN, self.SIGNAL_START])
+                         [self.FRIDAY_OPEN])
+        stamp = datetime.fromtimestamp(self.FRIDAY_CLOSE / 1000, tz=timezone.utc)
+        self.assertEqual(entries, [stamp.strftime("%Y-%m-%d %H:%M")])
 
     # Harness guard, no TradingView side: the jailed command line.
     def test_jailed_command_uses_the_same_gate_start(self) -> None:
-        import run_parity_jailed
-
-        # expectation corrected: SIGNAL_START -> FRIDAY_OPEN without a record, because both
-        # runners open the first run with _tv_open_start and keep SIGNAL_START as the fallback.
-        for inputs, start, fallback in ((self.SERVED, self.RANGE_START, None),
-                                        ({}, self.FRIDAY_OPEN, self.SIGNAL_START)):
+        for inputs, start in ((self.SERVED, self.RANGE_START), ({}, self.FRIDAY_OPEN)):
             with self.subTest(served=bool(inputs)), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 self._reference(d, inputs)
-                (d / "generated.cpp").touch()
-                (d / "strategy.so").touch()
-                work = d / "run"
-                work.mkdir()
-                case = run_parity_jailed._case_metadata(d)
-                try:
-                    request = run_parity_jailed._prepare(
-                        case, work, SimpleNamespace(run_json=d / "run_json.py"))
-                    gate = request.argv[request.argv.index("--trade-start-ms") + 1]
-                    self.assertEqual(gate, str(start),
-                                     "jailed --trade-start-ms should use the shared start")
-                    # expectation corrected: None -> SIGNAL_START without a record, the
-                    # fallback run's start that _tv_open_start keeps.
-                    self.assertEqual(request.signal_start, fallback)
-                finally:
-                    work.chmod(0o755)
+                request = self._prepare_jailed(d)
+                gate = request.argv[request.argv.index("--trade-start-ms") + 1]
+                self.assertEqual(gate, str(start), "jailed --trade-start-ms should use the shared start")
+                self.assertEqual(request.manifest["trade_start_ms"], start)
+                self.assertFalse(hasattr(request, "signal_start"))
 
     # Harness guard, no TradingView side: refusal of a malformed record.
     def test_main_refuses_a_malformed_served_range_before_building_the_window(self) -> None:

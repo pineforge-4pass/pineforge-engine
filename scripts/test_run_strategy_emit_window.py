@@ -24,9 +24,8 @@ Lane RUN-HARNESS: TradingView's deep backtest computes the script from its
 first bar (metrics.json rangeProvenance.returnedRange.from) and no earlier one,
 its broker live from there, so an order placed hours before the signal bar
 can make TV's first fill (tests/fixtures/run_harness_window). A run whose
-feed starts on that bar opens its window there -- unless it enters before
-TV's first entry, where TV filled nothing, when it runs again from the
-signal bar; a warmed or later-starting feed keeps the signal bar.
+feed starts on that bar opens its window there. An early fill does not
+change the trading start or replace the report.
 """
 
 from __future__ import annotations
@@ -149,8 +148,7 @@ class _FakeStrategy:
     def __init__(self, so_path: Path) -> None:
         self.lib = None
 
-    # Trades per call when a test hands several lists (a run repeated from
-    # the signal bar); else ``trades`` for every call.
+    # A test can give each call different trades to distinguish their reports.
     trades_by_call: list[list[dict]] | None = None
 
     def run(self, bars_csv: Path, params=None, **kwargs) -> dict:
@@ -692,14 +690,12 @@ class MainEmitWindowTests(unittest.TestCase):
             feed, out = _probe(d, self.F_1D, self._tape())
             printed = _run_main(d, feed, out, self._engine_trades())
             call = _FakeStrategy.calls[0]
-            # Run one trades from the first loaded bar at or after TV's first
-            # computed bar; it enters before TV's first entry, so it runs again
-            # from Friday's bar. The feed is bounded at TV's range end as before.
+            # The feed is bounded at the range end. An early entry does not reset its start.
             metrics = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
             first_computed_ms = metrics["rangeProvenance"]["returnedRange"]["from"]
             expected_start = _feed_timestamps(feed, ohlcv_start_ms=first_computed_ms)[0]
             self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls],
-                             [expected_start, self.FRIDAY])
+                             [expected_start])
             self.assertEqual(call["ohlcv_end_ms"], RANGE_TO_MS)
             self.assertIsNone(call.get("ohlcv_start_ms"))
             # Only the fill on TV's first entry bar is written: not the fill
@@ -749,14 +745,12 @@ class MainEmitWindowTests(unittest.TestCase):
                 _trade(signal, fill, is_long=False),
                 _trade(fill, exit_, is_long=False),
             ])
-            # Run one trades from the first loaded bar at or after TV's first
-            # computed bar; it enters on the signal bar, before TV's first entry,
-            # so it runs again from the signal bar.
+            # An entry on the signal bar does not change the run's start.
             metrics = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
             first_computed_ms = metrics["rangeProvenance"]["returnedRange"]["from"]
             expected_start = _feed_timestamps(feed, ohlcv_start_ms=first_computed_ms)[0]
             self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls],
-                             [expected_start, signal])
+                             [expected_start])
             self.assertEqual(_entry_rows(out), ["2025-04-10 13:30"])
             self.assertIn("widened from 2025-04-10 13:15 UTC", printed)
 
@@ -854,10 +848,7 @@ class MainEmitWindowTests(unittest.TestCase):
             self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], expected_start)
             self.assertEqual(_entry_rows(out), ["2025-04-02 22:45", "2025-04-01 06:30"])
 
-    def test_an_entry_before_tvs_first_entry_runs_again_from_the_signal_bar(self) -> None:
-        # The run from TradingView's first bar entered at 03:00, hours before
-        # TV's first entry (06:30), where TV filled nothing: its state is not
-        # TV's, so the probe runs again from the signal bar and reports that.
+    def test_an_early_entry_keeps_the_report_from_the_computed_start(self) -> None:
         stamps = list(range(_utc_ms(2025, 3, 30), _utc_ms(2025, 4, 4) + 1, MIN15))
         early = self._eth_engine_trades()
         again = self._eth_engine_trades()[1:2]
@@ -868,13 +859,10 @@ class MainEmitWindowTests(unittest.TestCase):
             printed = _run_main(d, feed, out, [], "--disable-trading-before-window",
                                 trades_by_call=[early, again])
             self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls],
-                             [ETH_FIRST_BAR, S1_FILL - MIN15])
-            self.assertIn(
-                "  emit-window: the run from TV's first computed bar entered at "
-                "2025-04-01 03:00 UTC, before TV's first entry, where TV filled nothing: "
-                "run again from 2025-04-01 06:15 UTC", printed)
-            # The rows written are the second run's.
-            self.assertEqual(_entry_rows(out), ["2025-04-01 06:30"])
+                             [ETH_FIRST_BAR])
+            self.assertNotIn("run again from", printed)
+            # The early fill is outside the report; both later entries from this run remain.
+            self.assertEqual(_entry_rows(out), [_utc(L1_FILL), _utc(S1_FILL)])
             # An entry ON the report bound (one bar before TV's first entry)
             # is a reported row, not an early one: no second run.
             at_bound = [_trade(S1_FILL - MIN15, S1_EXIT)] + self._eth_engine_trades()[2:]
