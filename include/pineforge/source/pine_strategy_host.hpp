@@ -1921,11 +1921,9 @@ public:
                                              int call_site,
                                              const std::string& account_currency,
                                              std::int64_t at_ms);
-    // time_tradingday through the symbol calendar (set_symbol_calendar): where a calendar day
-    // holds `bar_ms` (symbol_calendar_day), 00:00 UTC of the exchange-local date (syminfo
-    // timezone) of that day's last instant, so a night session that opens before exchange
-    // holidays names the next open day; with no calendar, or outside its days,
-    // pine_time_tradingday(bar_ms, syminfo session, syminfo timezone), unchanged.
+    // UTC midnight of the trading date. A served daily feed dates the bars it
+    // covers. Other bars take the date of their listed day's local close, or
+    // their session date if the symbol calendar has no day holding them.
     std::int64_t pine_time_tradingday_calendar(std::int64_t bar_ms) const;
 
 protected:
@@ -1950,6 +1948,7 @@ private:
                                            const std::string& from, const std::string& to,
                                            const std::string& account_currency,
                                            std::int64_t at_ms) const;
+    internal::TradingCalendarScope scoped_trading_days() const;
 };
 
 class PineRequestCallerScope {

@@ -3135,7 +3135,6 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     // The installed calendar, if any, goes to the kernel on every run: it dates
     // the trading day of a "D" feed's final stamp, whatever the session (#1533).
     daily_stamp_calendar_ = symbol_calendar_;
-    // The chart's day partition first: the routing below reads it.
     if (!bars.empty() && !symbol_calendar_.empty()
         && calendar_period_for(input_tf_) == CalendarPeriod::NONE
         && session_grid_policy::night_leg_first(syminfo_.session)
@@ -3151,6 +3150,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         prepare_chart_day_partition(
             bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
     }
+    const auto trading_days = scoped_trading_days();
     if (declare_security_sites_to_kernel()) {
         // The kernel registers the declared sites after this callback returns
         // and prepares their feeds itself (begin_timeframe_subscriptions).
@@ -3320,9 +3320,9 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         // The host applies the range cut, reads dated closes and counts trading dates for N days.
         if (security_input_precedes_range_start(state, security_first_chart_bar_ms_, true))
             return false;
-        const auto tf = dated && (unit == CalendarPeriod::WEEK || unit == CalendarPeriod::MONTH)
-            ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
-        if (tf && tf->count() == 1) return false;
+        // Each group of trading dates needs the symbol's calendar while the
+        // evaluator runs, including a group spanning more than one period.
+        if (dated && unit >= CalendarPeriod::WEEK) return false;
         if (multi_day_count(state.tf) != 0) return false;
         NativeTimeframeSubscription subscription;
         subscription.tf = state.tf;
@@ -4234,6 +4234,7 @@ void source::PineStrategyHost::scheduler_publish_source_bar(
     // partition behind the default-anchored ta.vwap, crosses_boundary(DAY) and
     // the session-period helpers (docs/native-refactor-progress.md, "Deferred
     // performance work").
+    const auto trading_days = scoped_trading_days();
     internal::RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
     internal::AmbientDayPartitionScope chart_day_partition(
         ambient, chart_day_partition_.empty() ? nullptr : &chart_day_partition_);
@@ -4991,6 +4992,8 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
             || (tf_period != CalendarPeriod::WEEK && tf_period != CalendarPeriod::MONTH)) {
             return open;
         }
+        if (internal::TradingPeriod::at(ms, sym_tz, sym_session, tf_period, tf_multiplier(tf)))
+            return open;
         const std::int64_t first = chart_open_from(open);
         if (is_na(first) || calendar_open_of(first) != open) return open;
         const std::int64_t day = pine_time(first, "D", "", "", script_tf_, sym_tz, sym_session);
@@ -5361,19 +5364,14 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     return prev_open != curr_open;
 }
 
-// A calendar day is named by the exchange-local date it closes on: an open day's
-// session day opens with the first session after the previous open day's, so a
-// night session that opens before exchange holidays belongs to the next open day.
-// No calendar day holding the bar leaves the session string's own trading day.
+internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days() const {
+    const bool own = foreign_context_ == nullptr;
+    return {own && has_native_daily_feed() ? &chart_day_partition_ : nullptr,
+            own ? &symbol_calendar_ : nullptr, syminfo_.timezone, syminfo_.session};
+}
+
 std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {
-    const auto* day = symbol_calendar_day(bar_ms);
-    if (day == nullptr)
-        return pineforge::pine_time_tradingday(bar_ms, syminfo_.session, syminfo_.timezone);
-    std::tm local{};
-    pineforge::decompose_ms_local(day->second - 1, syminfo_.timezone, local);
-    const std::int64_t date =
-        native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
-    return date * 86400 * 1000;
+    return scoped_trading_days().trading_day_ms(bar_ms);
 }
 
 }  // namespace pineforge

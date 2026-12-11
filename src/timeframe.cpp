@@ -587,14 +587,6 @@ static long days_from_civil(int y, int m, int d) {
     return static_cast<long>(native_calendar::native_civil_days(y, m, d));
 }
 
-/// Monday that starts the ISO week of a wall-clock decomposition
-/// (continuous across year boundaries; see the historical note below).
-static long monday_epoch_day_of(const struct tm& t) {
-    long day = days_from_civil(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
-    int dow = (t.tm_wday + 6) % 7;   // Mon=0..Sun=6
-    return day - dow;
-}
-
 // ─── Session-day anchors (shared by security keys, VWAP, tf_change, time()) ──
 
 static int64_t floor_div_day(int64_t ms) {
@@ -656,7 +648,7 @@ static int session_length_minutes(const std::string& session, int64_t into,
 /// date: the local date the session closes on (last instant before the
 /// close). 1700-1700 -> +1 (the Sunday-17:00 open is Monday's bar);
 /// 0930-1600, 0000-0000 and 24x7 -> 0.
-static int session_trading_date_shift_days(const std::string& session) {
+int internal::session_trading_date_shift_days(const std::string& session) {
     const int start = session_open_offset_minutes(session);
     const int len = session_length_minutes(session);
     return (start + len - 1) / 1440;
@@ -824,7 +816,7 @@ int64_t session_day_index(int64_t ms, const std::string& tz,
 static int64_t session_period_first_day(int64_t d, const std::string& session,
                                         CalendarPeriod period) {
     if (period == CalendarPeriod::DAY || period == CalendarPeriod::NONE) return d;
-    const int shift = session_trading_date_shift_days(session);
+    const int shift = internal::session_trading_date_shift_days(session);
     const int64_t td = d + shift;                       // trading date (epoch day)
     if (period == CalendarPeriod::WEEK) {
         // 1970-01-01 (day 0) was a Thursday: tm_wday 4. Monday-start weeks
@@ -844,21 +836,15 @@ static int64_t session_period_first_day(int64_t d, const std::string& session,
 static int64_t period_open_ms(int64_t ms, const std::string& tz, const std::string& session,
                               CalendarPeriod period, bool use_interval_open) {
     if (period == CalendarPeriod::NONE) return ms;
-    // Under the chart's native daily partition the D bar opens at its native
-    // stamp (time("D") on the Mon 05-26 17:00 CT reopen reads Sun 05-25
-    // 17:00, the merged bar's stamp) and a W / M bar on its group's first
-    // stamp.
-    if (const NativeDayPartition* p = matching_day_partition(tz, session)) {
-        const int k = native_day_partition_index(*p, ms);
-        if (k >= 0) {
-            const auto idx = static_cast<std::size_t>(k);
-            if (period == CalendarPeriod::DAY) return p->stamps[idx];
-            if (period == CalendarPeriod::WEEK) return p->week_open[idx];
-            return p->month_open[idx];
+    if (const auto group = internal::TradingPeriod::at(ms, tz, session, period)) return group->open;
+    if (period == CalendarPeriod::DAY) {
+        if (const NativeDayPartition* p = matching_day_partition(tz, session)) {
+            const int k = native_day_partition_index(*p, ms);
+            if (k >= 0) return p->stamps[static_cast<std::size_t>(k)];
         }
-    }
-    if (period == CalendarPeriod::DAY && use_interval_open) {
-        if (const auto open = masked_overnight_day_open(ms, tz, session)) return *open;
+        if (use_interval_open) {
+            if (const auto open = masked_overnight_day_open(ms, tz, session)) return *open;
+        }
     }
     // The period's bar opens where its first session-day's D bar does: the
     // day stamp (the session open on every session but 1800-1700).
@@ -886,7 +872,7 @@ static int64_t session_period_next_first_day(int64_t d, const std::string& sessi
     if (period == CalendarPeriod::WEEK) return first + 7;
     // First session-day of the NEXT month: step a trading date into the
     // following month and re-anchor.
-    const int shift = session_trading_date_shift_days(session);
+    const int shift = internal::session_trading_date_shift_days(session);
     const int64_t td = first + shift;
     time_t secs = static_cast<time_t>(td * kSecPerDay);
     struct tm g {};
@@ -1017,7 +1003,7 @@ void internal::build_calendar_day_partition(
     p.stamps.reserve(days.size());
     for (const auto& day : days) p.stamps.push_back(day.first);
     p.last_bound = days.back().second;
-    const int shift = session_trading_date_shift_days(session);
+    const int shift = internal::session_trading_date_shift_days(session);
     project_day_partition(p, [&](std::size_t k) {
         // Use the date of the day's last instant on the local clock. The
         // partition stores session ordinals, so undo their trading date shift.
@@ -1046,21 +1032,8 @@ int64_t session_period_close_ms(int64_t ms, const std::string& tz,
                                 const std::string& session,
                                 CalendarPeriod period) {
     if (period == CalendarPeriod::NONE) return ms;
-    // Under the chart's native daily partition a W / M bar closes where the
-    // next group's first stamp opens, when the partition holds it; the D bar
-    // (and a group the partition does not close) closes on its trade day's
-    // nominal session-day close through the partitioned ordinal below.
-    if (const NativeDayPartition* p = matching_day_partition(tz, session)) {
-        const int k = native_day_partition_index(*p, ms);
-        if (k >= 0 && period != CalendarPeriod::DAY) {
-            const auto& group =
-                period == CalendarPeriod::WEEK ? p->week_open : p->month_open;
-            const std::size_t n = p->stamps.size();
-            for (std::size_t j = static_cast<std::size_t>(k) + 1; j < n; ++j) {
-                if (group[j] != group[static_cast<std::size_t>(k)]) return p->stamps[j];
-            }
-        }
-    }
+    if (const auto group = internal::TradingPeriod::at(ms, tz, session, period); group && group->next_open)
+        return *group->next_open;
     const int64_t d = calendar_session_day(ms, tz, session);
     if (period == CalendarPeriod::DAY) return session_day_close_real_ms(d, tz, session);
     // W/M close on the next period's first D bar open -- its day stamp.
@@ -1089,26 +1062,13 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
                                             const std::string& session,
                                             CalendarPeriod period) {
     if (period == CalendarPeriod::NONE) return ms;
+    if (const auto group = internal::TradingPeriod::at(ms, tz, session, period); group && group->last_close)
+        return *group->last_close;
     // ""/"24x7" markets trade every calendar day: nothing to skip.
     if (!has_trading_session(session)) return session_period_close_ms(ms, tz, session, period);
-    // Under the chart's native daily partition a W / M group the partition
-    // closes ends on its last native day's trade-day close.
-    if (const NativeDayPartition* p = matching_day_partition(tz, session)) {
-        const int k = native_day_partition_index(*p, ms);
-        if (k >= 0 && period != CalendarPeriod::DAY) {
-            const auto& group =
-                period == CalendarPeriod::WEEK ? p->week_open : p->month_open;
-            const std::size_t n = p->stamps.size();
-            std::size_t last = static_cast<std::size_t>(k);
-            while (last + 1 < n && group[last + 1] == group[static_cast<std::size_t>(k)]) ++last;
-            if (last + 1 < n) {
-                return session_day_close_real_ms(p->trade_day[last], tz, session);
-            }
-        }
-    }
     const int64_t d = calendar_session_day(ms, tz, session);
     if (period == CalendarPeriod::DAY) return session_day_close_real_ms(d, tz, session);
-    const int shift = session_trading_date_shift_days(session);
+    const int shift = internal::session_trading_date_shift_days(session);
     int64_t last = session_period_next_first_day(d, session, period) - 1;
     for (int guard = 0; guard < 7; ++guard) {
         const int64_t td = last + shift;                          // trading date
@@ -1154,10 +1114,11 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
 /// forex months at the session closing on the 1st, while equity/24x7 feeds —
 /// whose sessions open and close on one local date — resolve exactly as
 /// before (weeks stay Monday-partitioned over traded days; months unchanged).
-static long session_period_key(int64_t ms, const std::string& tz, const std::string& session,
-                               CalendarPeriod period) {
-    const int64_t day_idx = calendar_session_day(ms, tz, session);
-    return static_cast<long>(session_period_first_day(day_idx, session, period));
+static int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
+                                  CalendarPeriod period) {
+    if (const auto group = internal::TradingPeriod::at(ms, tz, session, period)) return group->first_date;
+    return session_period_first_day(calendar_session_day(ms, tz, session), session, period)
+        + internal::session_trading_date_shift_days(session);
 }
 static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const std::string& session);
 
@@ -1211,18 +1172,7 @@ bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period,
             return prev_tm.tm_yday != curr_tm.tm_yday ||
                    prev_tm.tm_year != curr_tm.tm_year;
         case CalendarPeriod::WEEK:
-            // Sunday-start week keys require a declared session (the weekend
-            // open defines the FX week). Session-less feeds — 24x7 crypto,
-            // bare daily grids — keep the Monday-start epoch math below,
-            // which their TV weekly candles use.
-            if (!session.empty() && session != "24x7") {
-                return session_period_key(prev_ms, tz, session, period)
-                       != session_period_key(curr_ms, tz, session, period);
-            }
-            return monday_epoch_day_of(prev_tm) != monday_epoch_day_of(curr_tm);
         case CalendarPeriod::MONTH:
-            // Session-day attribution reduces to the shifted-instant date when
-            // no session offsets the clock, so this is safe unconditionally.
             return session_period_key(prev_ms, tz, session, period)
                    != session_period_key(curr_ms, tz, session, period);
         case CalendarPeriod::NONE:
@@ -1446,7 +1396,7 @@ WeekGroup week_group(int64_t ms, const std::string& tz, const std::string& sessi
                      int weeks) {
     const int64_t day = partition_day_index(ms, tz, session, false);
     const int64_t width = static_cast<int64_t>(weeks) * 7;
-    const int64_t offset = day + session_trading_date_shift_days(session) + 3;
+    const int64_t offset = day + internal::session_trading_date_shift_days(session) + 3;
     const int64_t first = day - (offset % width + width) % width;
     return {first, first + width};
 }
@@ -2005,7 +1955,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // not the period's last; its own period key decides, the same key the
     // boundary branch above splits on.
     if (complete && has_later_input) {
-        const bool next_in_later_period = interval ? !in_interval(*next_input_ms)
+        const bool next_in_later_period = interval ? *next_input_ms >= interval->last_traded_close_ms
             : s.agg != nullptr
             ? s.agg->period_changes(input_bar.timestamp, *next_input_ms)
             : crosses_boundary(input_bar.timestamp, *next_input_ms, cal_period,
@@ -2078,7 +2028,22 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, int64_t next_input
                                         int64_t calling_close_ms, const std::string& input_tf,
                                         const std::string& target_tf,
                                         const NativeCloseConfirmation& confirmation) {
-    if (mode_ != Mode::CALENDAR || has_native_periods()) {
+    if (mode_ != Mode::CALENDAR) return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
+    const auto group = cal_period_ >= CalendarPeriod::WEEK ? internal::TradingPeriod::at(
+        input_bar.timestamp, anchor_tz_, anchor_session_, cal_period_, tf_multiplier(target_tf)) : std::nullopt;
+    if (input_seconds_ > 0 && group && group->last_close && group->next_open) {
+        const int64_t horizon = calling_close_ms > 0 ? calling_close_ms
+            : calendar_sum(input_bar.timestamp, input_seconds_ * int64_t{1000});
+        const int64_t end = next_input_ms > input_bar.timestamp ? std::min(horizon, next_input_ms) : horizon;
+        const native_calendar::NativeInterval interval{
+            group->open, group->open, *group->last_close, *group->next_open, 0};
+        FeedState s{current_bar_, observed_first_ms_, sub_bar_count_, current_emitted_complete_,
+                    last_completed_bar_, has_completed_, &anchor_tz_, &anchor_session_, this,
+                    &native_late_opens_, confirmation, group->open};
+        return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_, known_timestamp(next_input_ms),
+                                  known_timestamp(calling_close_ms), &interval, end);
+    }
+    if (has_native_periods()) {
         return feed(input_bar, next_input_ms, calling_close_ms, confirmation);
     }
     const auto input = native_calendar::parse_timeframe(input_tf);
@@ -2560,6 +2525,10 @@ std::vector<int64_t> internal::two_leg_trading_day_stamps(const std::string& tz,
 }
 
 namespace internal {
+int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index) {
+    return session_day_close_real_ms(days.trade_day[index], days.tz, days.session);
+}
+
 // The calling thread's declared day roll (runtime_ambient.hpp, DayRollScope):
 // kDayRollUnset outside every scope, the session string's rule.
 thread_local signed char tl_day_roll = kDayRollUnset;

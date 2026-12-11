@@ -159,8 +159,8 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf,
 // the Sunday session and a month opens on the session whose close date is
 // the 1st. Equity / 24x7 sessions close on their open date, so their weeks
 // stay Monday-partitioned and months calendar-partitioned exactly as before.
-// W/M opens are nominal (the Monday / 1st session-day); they do not consult
-// a holiday calendar.
+// Weeks and months group trading days. A served daily feed supplies the dates
+// it covers, then the symbol calendar supplies listed dates, then the session.
 /// Ordinal of the session day containing `ms` (days since epoch on the session clock: in a named zone
 /// its local date by the UTC date's noon offset, at +12:00 and east too). UTC + no session: ms / kMsPerDay.
 int64_t session_day_index(int64_t ms, const std::string& tz,
@@ -804,6 +804,37 @@ int64_t session_day_stamp_open_ms(int64_t ms, const std::string& tz, const std::
 /// the next session-day's, bounds the chart's last trading day. Empty on every other session.
 std::vector<int64_t> two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
                                                 const Bar* bars, int n);
+
+// The dates supplied for the symbol being evaluated. A nested evaluation
+// borrows its own calendar and returns the previous one when it finishes.
+using TradingSessions = std::vector<std::pair<int64_t, int64_t>>;
+int session_trading_date_shift_days(const std::string& session);
+int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index);
+class TradingCalendarScope {
+public:
+    TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
+                         const std::string& tz, const std::string& session);
+    ~TradingCalendarScope();
+    TradingCalendarScope(const TradingCalendarScope&) = delete;
+    TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
+    const NativeDayPartition* daily_feed() const { return daily_; }
+    int64_t trading_day_ms(int64_t ms) const;
+private:
+    friend struct TradingPeriod;
+    const TradingCalendarScope* previous_;
+    const NativeDayPartition* daily_;
+    const TradingSessions* days_;
+    const std::string &tz_, &session_;
+};
+
+struct TradingPeriod {
+    int64_t first_date;  // First trading-date month or week boundary, in epoch days.
+    int64_t open;
+    std::optional<int64_t> last_close, next_open;
+    static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
+                                           const std::string& session,
+                                           CalendarPeriod unit, int count = 1);
+};
 } // namespace internal
 
 } // namespace pineforge

@@ -977,10 +977,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // those requested closes on the same terms on every chart interval.
     // The chart day partition holds while a request of the chart's own symbol is cut, fed and
     // completed below only when the chart's own bars date it (no "D" feed) or the session is night
-    // window first. Days dated by the chart's own bars also end the symbol calendar's buckets.
-    const bool bar_dated_days = foreign_context_ == nullptr && std::none_of(
-        native_security_feeds_.begin(), native_security_feeds_.end(), [](const auto& feed) {
-            return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });
+    // window first. The trading dates for the request come from its own symbol.
+    const auto trading_days = scoped_trading_days();
+    const bool bar_dated_days = foreign_context_ == nullptr && !trading_days.daily_feed();
     const detail::RequestedDayPartitionScope chart_days(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
         bar_dated_days || (foreign_context_ == nullptr
@@ -1483,25 +1482,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         if (input_bar.timestamp + 2 * width <= day->second) next_ms = 0;
         else if (input_bar.timestamp + width <= day->second && (next_ms > 0 || known))
             close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
-    }
-    // A single week or month ends on the final chart slot of its last dated trading day.
-    // A whole or clipped slot can reach that close. With a finer feed the chart can reach
-    // it even if the final input slot is empty, but every child shares the chart close.
-    // Stop at the next known print so the evaluator includes all inputs before the dated end.
-    const int64_t chart_horizon = next_ms > 0 ? std::min(close_ms, next_ms) : close_ms;
-    // A calendar day trades for the date of its close. Its evening open can belong to
-    // the preceding week or month, so compare the next day's last instant with this input.
-    // The calendar can supply that successor even if this is the last bar in the feed
-    // or the next print falls on a closed day.
-    const CalendarPeriod period = calendar_period_for(state.tf);
-    const auto single = (period == CalendarPeriod::WEEK || period == CalendarPeriod::MONTH)
-        && !symbol_calendar().empty() ? native_calendar::parse_timeframe(state.tf) : std::nullopt;
-    const auto* last = bar_dated_days && width > 0 && single && single->count() == 1
-        ? symbol_calendar_day(input_bar.timestamp) : nullptr;
-    if (last && last + 1 != symbol_calendar().data() + symbol_calendar().size()
-        && (close_ms > 0 ? chart_horizon : input_bar.timestamp + width) >= last->second
-        && state.aggregator.period_changes(input_bar.timestamp, (last + 1)->second - 1)) {
-        close_ms = next_ms = (last + 1)->second - 1;
     }
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
     AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms, feed_tf, state.tf,
