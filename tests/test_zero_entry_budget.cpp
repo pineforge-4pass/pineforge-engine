@@ -53,8 +53,7 @@ bool check(Amount a, Route r, const char* label) {
         : sell ? std::vector<Bar>{flat(0, 120), flat(1, 80), flat(2, 80)}
         : std::vector<Bar>{flat(0, 80), flat(1, 80), flat(2, 80), flat(3, 80)});
     const auto* seed = p.only_fill("seed");
-    const auto* close = p.only_fill(buy ? "protect" : r == Route::CloseAll
-                                    ? "__close__" : "__pine_close_all");
+    const auto* close = p.only_fill(buy ? "protect" : "budget");
     if (!done || p.calls != 1 || !seed || seed->bar != (counted ? 0 : 1)
         || seed->price != (buy ? 100 : 80) || seed->opened != 1 || seed->closed != 0
         || (!sell && (!close || close->bar != (counted || buy ? 1 : 2)
@@ -72,14 +71,14 @@ bool check(Amount a, Route r, const char* label) {
         }
     }
     if (seed_orders != 1) return report("NOT COMPARED", label, a);
-    // Zero cash and zero percent both buy zero contracts, even though the
-    // declaration would buy one. A zero-contract entry places no order.
+    // Zero buys no new contracts. An opposite market call still closes the one held.
+    const int expected_orders = sell || buy ? 0 : 1;
     const bool no_trade = p.fills.size() == (sell ? 1U : 2U)
         && p.live_position_size() == (sell ? 1 : 0);
-    if (budget_orders || !no_trade)
+    if (budget_orders != expected_orders || !no_trade)
         std::printf("budget orders=%d, fills=%zu, final contracts=%g\n",
                     budget_orders, p.fills.size(), p.live_position_size());
-    return report(!budget_orders && no_trade ? "PASS" : "FAIL", label, a);
+    return report(budget_orders == expected_orders && no_trade ? "PASS" : "FAIL", label, a);
 }
 } // namespace
 

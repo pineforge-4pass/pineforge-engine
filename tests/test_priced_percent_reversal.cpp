@@ -1,7 +1,8 @@
-// A percentage on a resting reversal is money at the fill. Growing the long
-// book by that same *number of contracts* must not consume its short leg.
+// A resting stop keeps the transaction placed against the first long.
+// A later buy changes how much of that transaction closes and how much opens.
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -17,6 +18,7 @@ namespace no = native_order;
 using Phase = NativePathPhase;
 
 constexpr double capital = 5225, point_value = 2, fx = 1.25, step = 0.25;
+constexpr double margin_percent = 1;
 constexpr double held = 1, operand = 5;
 constexpr double seed_price = 24, add_price = 40, stop_price = 8;
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
@@ -27,16 +29,11 @@ struct Row {
     double amount, add;
 };
 
-// Book both long lots at their specified prices and realize them at the stop.
-// No fees. Neither the book value nor the quotient comes from an engine query.
-double expected_short(const Row& row) {
-    if (row.type == QtyType::FIXED) {
-        // Exact-exhaustion control: the fixed transaction pays for both closes.
-        return (held + row.amount) - (held + row.add);
-    }
-    const double equity = capital + ((stop_price - seed_price) * held
-        + (stop_price - add_price) * row.add) * point_value * fx;
-    const double money = row.type == QtyType::CASH ? row.amount : equity * row.amount / 100;
+// The seed trades at the sending close, with no fee or gain. Convert the
+// money at that close into contracts at the stop, before the later buy.
+double own_units(const Row& row) {
+    if (row.type == QtyType::FIXED) return row.amount;
+    const double money = row.type == QtyType::CASH ? row.amount : capital * row.amount / 100;
     const double contracts = money / (stop_price * point_value * fx);
     return std::floor(contracts / step) * step;
 }
@@ -75,7 +72,7 @@ public:
         source::PineStrategyConfig config;
         config.initial_capital = capital;
         config.pyramiding = 3;
-        config.margin_long = config.margin_short = 1;
+        config.margin_long = config.margin_short = margin_percent;
         configure_pine_strategy(config);
         set_syminfo_session("24x7");
         set_syminfo_timezone("Etc/UTC");
@@ -126,9 +123,7 @@ const char* side(double signed_units) {
     return signed_units < 0 ? "SHORT" : signed_units > 0 ? "LONG" : "FLAT";
 }
 
-// 0: expected settlement; 1: the reported close-only result; 2: unusable witness.
-// The control/witness distinction affects reporting only. All orders and
-// settlement expectations use the same path.
+// A malformed setup is different from a valid run that books the wrong amounts.
 int measure(const Row& row, bool witness = false) {
     Probe p(row);
     p.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
@@ -158,24 +153,29 @@ int measure(const Row& row, bool witness = false) {
         || p.before_trigger != book)
         return invalid("same-side add did not establish the specified book");
     if (rev.id != "Reverse" || !rev.stop || rev.bar != 4 || rev.phase != Phase::Low
-        || rev.price != stop_price || rev.closed != book)
-        return invalid("stop did not fill and close both longs on the downward leg");
+        || rev.price != stop_price)
+        return invalid("stop did not fill at its price on the downward leg");
     if (seed.cycle_after <= 0 || seed.cycle_after != add.cycle_before
         || add.cycle_before != add.cycle_after || add.cycle_after != rev.cycle_before)
         return invalid("position cycle changed before reversal");
 
-    const double units = expected_short(row);
-    if (!std::isfinite(units) || (row.type == QtyType::FIXED ? units != 0 : units <= 0))
-        return invalid("expected a fully consumed fixed transaction or tradable typed units");
+    const double own = own_units(row);
+    // A refused opening still sells the held unit. Admission costs the
+    // opening at the sending close even when the stop is cheaper.
+    const double required = own * seed_price * point_value * fx * margin_percent / 100;
+    const double sell = held + (required <= capital ? own : 0.0);
+    const double expected_closed = std::min(book, sell);
+    const double expected_open = -(sell - expected_closed);
+    const double expected_end = book - sell;
     const double end = p.physical_position().signed_units;
-    const bool matches = rev.opened == -units && end == -units;
-    const bool false_close_only = witness && units > 0 && rev.opened == 0 && end == 0;
+    const bool matches = rev.closed == expected_closed && rev.opened == expected_open && end == expected_end;
+    const bool false_close_only = witness && expected_open < 0 && rev.opened == 0 && end == 0;
     std::printf("%s %s: Reverse bar=%d phase=%s price=%g closed=%g opened=%g end=%s(%g); "
-                "expected opened=%g end=%s(%g)\n",
-                matches ? "PASS" : false_close_only ? "FAIL" : "INVALID", row.name,
+                "expected own=%g closed=%g opened=%g end=%s(%g)\n",
+                matches ? "PASS" : false_close_only ? "FAIL (close only)" : "FAIL", row.name,
                 rev.bar, phase_name(rev.phase), rev.price, rev.closed, rev.opened + 0.0,
-                side(end), end + 0.0, 0.0 - units, side(-units), 0.0 - units);
-    return matches ? 0 : false_close_only ? 1 : 2;
+                side(end), end + 0.0, own, expected_closed, expected_open, side(expected_end), expected_end);
+    return matches ? 0 : 1;
 }
 } // namespace
 
@@ -185,10 +185,10 @@ int main() {
         {"percent/half-operand", QtyType::PERCENT_OF_EQUITY, operand / 2, operand - step},
         {"fixed/collision", QtyType::FIXED, operand, operand},
         {"cash/collision", QtyType::CASH, operand, operand},
+        {"cash/unfunded-opening", QtyType::CASH, capital * 40, operand},
     };
-    bool controls_ok = true;
-    for (const auto& row : controls)
-        if (measure(row) != 0) controls_ok = false;
-    if (!controls_ok) return 2;
+    int outcome = 0;
+    for (const auto& row : controls) outcome = std::max(outcome, measure(row));
+    if (outcome != 0) return outcome;
     return measure({"percent/collision", QtyType::PERCENT_OF_EQUITY, operand, operand}, true);
 }

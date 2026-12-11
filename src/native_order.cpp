@@ -436,7 +436,20 @@ RemainingProjection project_remaining(const Remaining& remaining) {
     if (std::holds_alternative<NoTarget>(remaining)) {
         return RemainingProjectionNoTarget{};
     }
+    if (const auto* units = std::get_if<RemainingUnits>(&remaining)) {
+        return RemainingProjectionUnits{units->q, units->roundoff};
+    }
     return RemainingProjectionUnits{working_units(remaining)};
+}
+
+// Group reductions and partial executions both consume the front of the
+// working quantity. Its rounding remainder belongs to the unspent tail.
+RemainingUnits remaining_tail(const Remaining& before, double after, double deducted = 0.0) noexcept {
+    const auto* units = std::get_if<RemainingUnits>(&before);
+    if (!units || after == 0.0 || units->roundoff == 0.0) return {after};
+    const auto difference = Transact::sum(units->q, -deducted);
+    const auto tail = Transact::sum(after, units->roundoff + difference.roundoff);
+    return {tail.signed_units, tail.roundoff};
 }
 
 bool checked_add_positive(double a, double b, double* out) noexcept {
@@ -455,11 +468,11 @@ bool checked_add_positive(double a, double b, double* out) noexcept {
 // Added back, closed + |opened| can round one ulp either side of the units, so
 // such a fill is charged exactly the plan's units. Every other fill keeps the
 // checked sum, which is exact when one part is zero.
-bool transact_filled_units(double plan_units, double closed, double opened,
+bool transact_filled_units(Transact action, double closed, double opened,
                            double* out) noexcept {
-    const double units = std::abs(plan_units);
-    if (closed > 0.0 && opened != 0.0 && closed < units
-        && std::abs(opened) == units - closed) {
+    const double units = std::abs(action.signed_units);
+    if (closed > 0.0 && opened != 0.0 && closed <= units
+        && std::abs(opened) == action.opening_magnitude(units - closed)) {
         *out = units;
         return true;
     }
@@ -1757,6 +1770,7 @@ template <class Ar> void archive_io(Ar& ar, SelectedExposure& item) {
 template <class Ar> void archive_io(Ar& ar, Request& item) {
     ar(item.intent); ar(item.label); ar(item.comment); ar(item.trigger);
     ar(item.capacity); ar(item.owner); ar(item.group); ar(item.anchor);
+    ar(item.fill_priority.open); ar(item.fill_priority.path);
 }
 template <class Ar> void archive_io(Ar& ar, RequestDefinition& item) {
     ar(item.handle); ar(item.request); ar(item.birth); ar(item.predecessor);
@@ -4450,7 +4464,8 @@ LiveRequest WorkingRequestCore::make_live(DefinitionRef definition, const Comman
     }
     if (std::holds_alternative<Independent>(request.owner)) {
         if (const auto* transact = as_transact(request.intent)) {
-            live.remaining = RemainingUnits{std::abs(transact->signed_units)};
+            live.remaining = RemainingUnits{std::abs(transact->signed_units),
+                transact->signed_units < 0.0 ? -transact->roundoff : transact->roundoff};
             live.authority = BookTransaction{};
         } else if (const auto* reverse_to = as_reverse_to(request.intent)) {
             live.remaining = RemainingUnits{std::abs(reverse_to->signed_units)};
@@ -4483,7 +4498,8 @@ LiveRequest WorkingRequestCore::make_live(DefinitionRef definition, const Comman
     if (const auto* wait = std::get_if<WaitForApplied>(&request.owner)) {
         live.authority = Wait{wait->parent};
         if (const auto* transact = as_transact(request.intent)) {
-            live.remaining = RemainingUnits{std::abs(transact->signed_units)};
+            live.remaining = RemainingUnits{std::abs(transact->signed_units),
+                transact->signed_units < 0.0 ? -transact->roundoff : transact->roundoff};
         } else if (const auto* reduce = as_reduce(request.intent)) {
             if (is_owner_opened(*reduce)) live.remaining = RemainingUnbound{};
             else if (fraction_size(*reduce)) live.remaining = RemainingDeferred{};
@@ -7062,7 +7078,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
 
     double filled = proposal.inspected_closed_units;
     if (plan_transact) {
-        if (!transact_filled_units(plan_transact->signed_units,
+        if (!transact_filled_units(*plan_transact,
                                    proposal.inspected_closed_units,
                                    proposal.inspected_opened_units, &filled)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
@@ -7104,7 +7120,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
                 units_exhausted = true;
                 after = 0.0;
             }
-            remaining_after = RemainingProjectionUnits{after};
+            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled));
         }
     }
 
@@ -7169,7 +7185,8 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
     impl->can_retain = !flatten && !units_exhausted;
     if (impl->can_retain) {
         LiveRequest kept = live;
-        kept.remaining = RemainingUnits{std::get<RemainingProjectionUnits>(remaining_after).q};
+        const auto projection = std::get<RemainingProjectionUnits>(remaining_after);
+        kept.remaining = RemainingUnits{projection.q, projection.roundoff};
         kept.allowance = allowance_after;
         impl->retain_live = std::move(kept);
     }
@@ -7530,7 +7547,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
 
     double filled = proposal.inspected_closed_units;
     if (plan_transact) {
-        if (!transact_filled_units(plan_transact->signed_units,
+        if (!transact_filled_units(*plan_transact,
                                    proposal.inspected_closed_units,
                                    proposal.inspected_opened_units, &filled)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
@@ -7572,7 +7589,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
                 units_exhausted = true;
                 after = 0.0;
             }
-            remaining_after = RemainingProjectionUnits{after};
+            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled));
         }
     }
 
@@ -7715,8 +7732,8 @@ InstallResult WorkingRequestCore::apply_execution(
     const std::size_t first = history_end();
     append_direct(std::move(event), false);
     if (retain) {
-        live.remaining =
-                RemainingUnits{std::get<RemainingProjectionUnits>(values->remaining_after).q};
+        const auto& tail = std::get<RemainingProjectionUnits>(values->remaining_after);
+        live.remaining = RemainingUnits{tail.q, tail.roundoff};
         live.allowance = std::move(values->allowance_after);
     } else {
         erase_live(values->live_index);
@@ -7868,8 +7885,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     reduced.effect = GroupEffect::Reduce;
     reduced.requested_delta = payload->filled_working;
     reduced.actual_deduction = absorbed ? 0.0 : deduct;
-    reduced.before = RemainingUnits{before_q};
-    reduced.after = RemainingProjectionUnits{after_q};
+    reduced.before = remaining_tail(live.remaining, before_q);
+    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction);
+    reduced.after = project_remaining(tail);
     plan.events.emplace_back(std::move(reduced));
     plan.receipt_outcome = ordinal;
     if (exhausted) {
@@ -7879,7 +7897,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
             throw std::invalid_argument("native timeline ordinal reused or regressed");
         }
         LiveRequest snapshot = live;
-        snapshot.remaining = RemainingUnits{before_q};
+        snapshot.remaining = remaining_tail(live.remaining, before_q);
         plan.events.emplace_back(make_cancelled(
                 cancel_ord, snapshot, CancelReason::Group, applied,
                 payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
@@ -7887,7 +7905,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
         plan.live_index = live_index;
     } else if (!absorbed) {
         LiveRequest updated = live;
-        updated.remaining = RemainingUnits{after_q};
+        updated.remaining = tail;
         plan.live_change = kLiveUpdate;
         plan.live_index = live_index;
         plan.live_row = std::move(updated);
@@ -8033,8 +8051,9 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     reduced.effect = GroupEffect::Reduce;
     reduced.requested_delta = filled_working;
     reduced.actual_deduction = absorbed ? 0.0 : deduct;
-    reduced.before = RemainingUnits{before_q};
-    reduced.after = RemainingProjectionUnits{after_q};
+    reduced.before = remaining_tail(live.remaining, before_q);
+    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction);
+    reduced.after = project_remaining(tail);
     if (exhausted) {
         uint64_t cancel_ord = ordinal + 1;
         if (cancel_ord == 0 || cancel_ord == std::numeric_limits<uint64_t>::max()
@@ -8042,7 +8061,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
             throw std::invalid_argument("native timeline ordinal reused or regressed");
         }
         LiveRequest snapshot = live;
-        snapshot.remaining = RemainingUnits{before_q};
+        snapshot.remaining = remaining_tail(live.remaining, before_q);
         CancelledEvent cancelled = make_cancelled(
                 cancel_ord, snapshot, CancelReason::Group, applied,
                 payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index);
@@ -8057,7 +8076,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     seal_direct(1, false, true, false);
     const std::size_t first = history_end();
     append_direct(std::move(reduced), false);
-    if (!absorbed) live.remaining = RemainingUnits{after_q};
+    if (!absorbed) live.remaining = tail;
     receipt(ordinal);
     return Installed{finish_direct(first)};
 }

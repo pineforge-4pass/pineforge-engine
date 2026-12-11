@@ -77,7 +77,8 @@ void test() {
     key.back() = 'b';
     const no::RunIdentity other_session{key, 7};
     no::WorkingRequestCore other({run.session_key, 8});
-    const no::Request request{no::Transact{1.0}, "issue-967", ""};
+    no::Request request{no::Transact::sum(-1.0, -0.1), "issue-967", ""};
+    request.fill_priority = {7, 2};
     const auto foreign = submit(other, request, 2, 11);
 
     std::array<std::byte, 256 * page_size> storage{};
@@ -161,6 +162,13 @@ void test() {
     const auto& accepted = std::get<no::AcceptedEvent>(
         append("same-run AcceptedEvent", valid));
     equal("FAIL", "stored same-run handle", accepted.definition && accepted.handle() == same_run->handle, true);
+    const auto& restored = accepted.definition->request;
+    const auto& amount = std::get<no::Transact>(restored.intent);
+    const auto& sent = std::get<no::Transact>(request.intent);
+    equal("FAIL", "stored signed amount", amount.signed_units, sent.signed_units);
+    equal("FAIL", "stored exact remainder", amount.roundoff, sent.roundoff);
+    equal("FAIL", "stored open priority", restored.fill_priority.open, request.fill_priority.open);
+    equal("FAIL", "stored path priority", restored.fill_priority.path, request.fill_priority.path);
     const no::RequestHandle target{other_session, 3};
     auto linked = std::make_shared<no::RequestDefinition>(*same_run);
     linked->handle.incarnation = 3;
