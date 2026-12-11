@@ -766,16 +766,17 @@ void stoch_bounds_after_gap() {
         const double expected = direct_stoch(bars, i, length);
         const double fixed_k = fixed.compute(src, high, low);
         const double call_k = calls.compute(src, high, low);
+        const double series_k = series.compute(src, high, low, length);
         if (i == 4) {
             // An all-na bar holds the previous reading, as TradingView prints it.
             check("fixed stoch", "all inputs missing", i, length, fixed_k, 30.0);
             check("call window stoch", "all inputs missing", i, length, call_k, 30.0);
+            check("series stoch", "all inputs missing", i, length, series_k, 30.0);
         } else {
             compare_row<Stoch>(fixed_ref, bars, "fixed bounds after a gap", i, length, fixed_k, expected);
             compare_row<Stoch>(calls_ref, bars, "call bounds after a gap", i, length, call_k, expected);
+            compare_row<Stoch>(series_ref, bars, "series bounds after a gap", i, length, series_k, expected);
         }
-        compare_row<Stoch>(series_ref, bars, "series bounds after a gap", i, length,
-                           series.compute(src, high, low, length), expected);
     }
 }
 
