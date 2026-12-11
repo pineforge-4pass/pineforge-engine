@@ -10853,47 +10853,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             if (result.status == native_order::CancelStatus::Cancelled) retire(handle);
         }
     }
-    // A market entry call that turns the projected position off its side ends
-    // that side's exit orders at the call, also when the entry is refused
-    // later at its fill.
-    if ((special_sell_replacement && current_point) || (!priced && opposite_at_call > 0.0)) {
-        std::vector<native_order::RequestHandle> carried_brackets;
-        std::vector<SourceId> carried_ids;
-        using CohortRow = std::remove_reference_t<decltype(*cohorts_by_id_.begin())>;
-        std::vector<const CohortRow*> cohorts;
-        cohorts.reserve(cohorts_by_id_.held_size());
-        for (const auto& row : cohorts_by_id_.held_rows()) cohorts.push_back(&row);
-        // The cancellation order below was lexical; retain it. Collecting
-        // held rows costs O(H), and this existing sort still costs O(H log H).
-        std::sort(cohorts.begin(), cohorts.end(),
-            [](const auto* a, const auto* b) { return a->first < b->first; });
-        for (const auto* cohort : cohorts) {
-            for (const auto& origin : cohort->second.opened) {
-                const auto prior = placement_.find(origin.incarnation);
-                if (prior != placement_.end() && prior->second.is_long != is_long) {
-                    carried_brackets.push_back(origin);
-                    carried_ids.push_back(cohort->first);
-                }
-            }
-        }
-        for (const auto& origin : carried_brackets) cancel_bracket_origin(origin);
-        std::vector<native_order::RequestHandle> dynamic_carried_legs;
-        for (const auto& handle : live_handles_) {
-            const auto leg = placement_.find(handle.incarnation);
-            if (leg == placement_.end()) continue;
-            const auto family = leg->second.family;
-            if ((family == PineOrderFamily::ExitLimit || family == PineOrderFamily::ExitStop
-                 || family == PineOrderFamily::ExitTrail)
-                && std::find(carried_ids.begin(), carried_ids.end(), leg->second.from_entry)
-                    != carried_ids.end()) {
-                dynamic_carried_legs.push_back(handle);
-            }
-        }
-        for (const auto& handle : dynamic_carried_legs) {
-            const auto result = require_host().cancel(handle);
-            if (result.status == native_order::CancelStatus::Cancelled) retire(handle);
-        }
-    }
     snapshot.terms_priced_reverse = fixed_priced_reverse || cash_priced_reverse
         || (reverses && typed_sized);
     snapshot.placement_cycle = current_position_cycle_;
@@ -11332,6 +11291,47 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                && !pooc_fee_sized && finite_positive(snapshot.sizing.frozen_units)
                && std::holds_alternative<native_order::HostSized>(request.intent)) {
         if (auto sized = default_sizing_intent(snapshot.sizing, is_long)) request.intent = *sized;
+    }
+    // An attempt dropped during sizing or admission never moves the projection.
+    // A market entry that turns it ends the old side's exits at the call,
+    // even if the order later fails its fill check.
+    if ((special_sell_replacement && current_point) || (!priced && opposite_at_call > 0.0)) {
+        std::vector<native_order::RequestHandle> carried_brackets;
+        std::vector<SourceId> carried_ids;
+        using CohortRow = std::remove_reference_t<decltype(*cohorts_by_id_.begin())>;
+        std::vector<const CohortRow*> cohorts;
+        cohorts.reserve(cohorts_by_id_.held_size());
+        for (const auto& row : cohorts_by_id_.held_rows()) cohorts.push_back(&row);
+        // The cancellation order below was lexical; retain it. Collecting
+        // held rows costs O(H), and this existing sort still costs O(H log H).
+        std::sort(cohorts.begin(), cohorts.end(),
+            [](const auto* a, const auto* b) { return a->first < b->first; });
+        for (const auto* cohort : cohorts) {
+            for (const auto& origin : cohort->second.opened) {
+                const auto prior = placement_.find(origin.incarnation);
+                if (prior != placement_.end() && prior->second.is_long != is_long) {
+                    carried_brackets.push_back(origin);
+                    carried_ids.push_back(cohort->first);
+                }
+            }
+        }
+        for (const auto& origin : carried_brackets) cancel_bracket_origin(origin);
+        std::vector<native_order::RequestHandle> dynamic_carried_legs;
+        for (const auto& handle : live_handles_) {
+            const auto leg = placement_.find(handle.incarnation);
+            if (leg == placement_.end()) continue;
+            const auto family = leg->second.family;
+            if ((family == PineOrderFamily::ExitLimit || family == PineOrderFamily::ExitStop
+                 || family == PineOrderFamily::ExitTrail)
+                && std::find(carried_ids.begin(), carried_ids.end(), leg->second.from_entry)
+                    != carried_ids.end()) {
+                dynamic_carried_legs.push_back(handle);
+            }
+        }
+        for (const auto& handle : dynamic_carried_legs) {
+            const auto result = require_host().cancel(handle);
+            if (result.status == native_order::CancelStatus::Cancelled) retire(handle);
+        }
     }
     if (preceding_close_all.incarnation != 0) {
         // A preceding close (close_all or named close) holds the prior entry
