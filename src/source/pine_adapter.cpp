@@ -969,9 +969,9 @@ std::optional<double> decimal_floor_lot(double units, double grid) noexcept {
 // 3125.0000000000005 trades 3125; tests/fixtures/explicit_qty_floor). Only that
 // snap changes: an on-grid request, a floor below the request and a non-decimal
 // grid keep the grid floor's result. close(), exit(), and explicit strategy.order() quantities floor their
-// executable units with it; source quantities remain verbatim. TradingView tapes cover close; the strategy.order
-// boundary is a native control, not a TV measurement. order() spares a request for exactly the opposite book's held
-// total, on the grid but for binary64 residue: TradingView closes it whole (tests/fixtures/margin_residual w5b-pc-seen-size).
+// executable units with it; source quantities remain verbatim. TradingView tapes cover close; TradingView measured this
+// boundary on 2026-12-11 (strategy.order opening on both sides and reducing). order() spares a request for exactly the opposite
+// book's held total, on the grid but for binary64 residue: TradingView closes it whole (tests/fixtures/margin_residual w5b-pc-seen-size).
 double explicit_entry_quantity_floor(double units, const std::optional<double>& grid) noexcept {
     const double floored = floor_quantity_grid(units, grid);
     if (!detail::script_rule_switches().explicit_qty_decimal_floor || floored != units
