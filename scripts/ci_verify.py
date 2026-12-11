@@ -648,17 +648,17 @@ EXCLUDED_REGISTERED_MIN = {
     # One ordinary repeated-exit unit adds a source-enabled registration;
     # the kernel-only filter excludes it, so the kernel floor is unchanged.
     # The exit reservation unit adds one more the same way: +1 outside kernel.
-    # +28 rows in every engine profile: verifier 8 + preflight 8 + command-after 8 + report 4.
+    # Original +28 floor increment: verifier 8 + preflight 8 + command-after 8 + report 4.
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
     'debug': 906, 'sanitizers': 897, 'native': 1002,  # expectation corrected: 909/900/1005 -> 906/897/1002, because the documentation revert check's three rows are removed.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 60): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 134): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
-    # used 337 (34 below 371); the four public splits now add 28 rows. The lab's
+    # used 337 (34 below 371); the four public splits then added 28 rows. The lab's
     # ctest -N confirms both; registration floors, not reduced run floors.
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
@@ -805,7 +805,7 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # The two overlay full floors are plain module-level integer literals; the proof kit
 # reads each from one line, and the table references the names. Re-measuring a row
 # means editing these literals and the `pinned` counts in the table.
-# +28 public rows: verifier 8 + preflight 8 + command-after 8 + report 4; 910 + 28 = 938, 337 + 28 = 365.
+# Original +28 floor increment: verifier 8 + preflight 8 + command-after 8 + report 4; 910 + 28 = 938, 337 + 28 = 365.
 # Scratch attribution: aggregate stays one row; nine individual cases become twelve (+3).
 # Both fixture worlds gain three public Linux rows; pinned populations stay fixed.
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
@@ -937,26 +937,26 @@ def permitted_exclusion_skips(pinned: frozenset[str], host_platform: str) -> fro
 
 
 # Only these architecture-independent orchestration self-tests may carry the
-# arm workflow's exclusion label. Engine feature rows must never join it.
+# arm workflow's exclusion label: 48 verifier + 8 preflight + 2 covers + 1 fetch lock = 59.
 CI_SCRIPT_LABEL = 'ci-script'
 PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
-    *(f'test_ci_verify_slice_{index}' for index in range(1, 9)),
+    *(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
     'test_ci_verify_slices_cover',
     'test_ci_verify_fetch_lock',
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
     'test_ci_preflight_slices_cover',
 ))
 
-# Static slow-label policy: 43 loop + 51 distinct direct LABELS names = 94.
+# Static slow-label policy: 83 loop + 51 distinct direct LABELS names = 134.
 # The direct names span 40 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
-# Both eight-slice verifier and command-after families are already in the 43.
+# The 83 include all 48 verifier and eight command-after slices.
 # Four report slices replace one direct name (historical +3), already in the 51;
 # report and command-after covers remain unlabelled.
-# expectation corrected: 43 + 18 = 61 was a stale comment; current source has
-# 46 existing direct names + 4 new population names, plus the 43 loop names.
-# expectation corrected: 93 -> 94, because main adds the CLI slow name at one new site.
+# expectation corrected: 43 -> 83 loop names, 94 -> 134 slow and 19 -> 59 ci-script,
+# because 48 verifier slices replace eight. The direct labels do not change.
+# Engine feature rows must never join the ci-script set.
 PINNED_SLOW_TEST_ROWS = frozenset((
     # tests/CMakeLists.txt: the timing list, labelled by its slow loop.
     'test_adapter_live_state_equivalence',
@@ -965,7 +965,7 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
-    *(f'test_ci_verify_slice_{index}' for index in range(1, 9)),
+    *(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
     'test_standing_orders_wall',
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
@@ -1052,7 +1052,7 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_o1_live_limit_default_unset',
     'test_o1_live_limit_default_zero',
     # expectation corrected: 92 -> 93 pins, because the finite raised-boundary
-    # row joins the existing slow property group (43 loop + 50 direct names).
+    # row joined the then-current group of 50 direct names.
     'test_o1_live_limit_raised_boundary',
     # tests/lanes.d/map-capacity.cmake:25 (its library target is in the
     # tests/CMakeLists.txt fence); measured 5615.44 s in the ended pair proof.

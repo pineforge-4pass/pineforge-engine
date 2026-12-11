@@ -56,14 +56,7 @@ PR_SLOW_ROWS = (
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
-    'test_ci_verify_slice_1',
-    'test_ci_verify_slice_2',
-    'test_ci_verify_slice_3',
-    'test_ci_verify_slice_4',
-    'test_ci_verify_slice_5',
-    'test_ci_verify_slice_6',
-    'test_ci_verify_slice_7',
-    'test_ci_verify_slice_8',
+    *sorted(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
@@ -5894,6 +5887,21 @@ def _universal_newlines(text: str) -> str:
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
+def slow_row_findings(cmake: str) -> list[str]:
+    """Check the complete ordered list and its single label assignment."""
+    blocks = re.findall(r'^set\(PINEFORGE_PR_SLOW_TESTS\n(.*?)^\)', cmake,
+                        re.MULTILINE | re.DOTALL)
+    names = re.findall(r'^    (test_[A-Za-z0-9_]+)$', blocks[0], re.MULTILINE) if len(blocks) == 1 else []
+    # expectation corrected: 43 -> 83, because 48 verifier slices replace eight.
+    if (len(blocks) != 1 or len(names) != 83 or len(set(names)) != 83
+            or tuple(names) != PR_SLOW_ROWS
+            or cmake.count('APPEND PROPERTY LABELS slow') != 1
+            or 'set_property(TEST ${_pf_slow_test} APPEND PROPERTY LABELS slow)' not in cmake
+            or 'if(PINEFORGE_BUILD_SOURCE_LAYER AND NOT TEST ${_pf_slow_test})' not in cmake):
+        return ['measured slow rows must keep one pinned CMake label list']
+    return []
+
+
 def ci_workflow_findings(ci: str, native: str, promote: str, cmake: str,
                          parity: str, docs: str, post: str, docs_post: str,
                          others: dict[str, str] | None = None,
@@ -6105,15 +6113,7 @@ def ci_workflow_findings(ci: str, native: str, promote: str, cmake: str,
             or '--ci-head "$HEAD_SHA" --ci-green' not in promote
             or 'if [ "$code" = "2" ]; then' not in promote):
         findings.append('baseline promotion must admit a squash merge by tree equality only')
-    blocks = re.findall(r'^set\(PINEFORGE_PR_SLOW_TESTS\n(.*?)^\)', cmake,
-                        re.MULTILINE | re.DOTALL)
-    names = re.findall(r'^    (test_[A-Za-z0-9_]+)$', blocks[0], re.MULTILINE) if len(blocks) == 1 else []
-    if (len(blocks) != 1 or len(names) != 43 or len(set(names)) != 43
-            or tuple(names) != PR_SLOW_ROWS
-            or cmake.count('APPEND PROPERTY LABELS slow') != 1
-            or 'set_property(TEST ${_pf_slow_test} APPEND PROPERTY LABELS slow)' not in cmake
-            or 'if(PINEFORGE_BUILD_SOURCE_LAYER AND NOT TEST ${_pf_slow_test})' not in cmake):
-        findings.append('measured slow rows must keep one pinned CMake label list')
+    findings += slow_row_findings(cmake)
     try:
         rows = fast_rows(cmake)
     except ValueError:

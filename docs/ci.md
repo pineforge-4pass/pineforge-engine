@@ -288,8 +288,9 @@ The registry hash still covers every registered name. Both profiles retain
 null default execution floors. Their default runs now enter strict exclusion
 accounting: at least 906 registered rows for `debug`, 897 for `sanitizers`,
 a nonempty exclusion that leaves selected rows, and exact accounting of that
-selection. Verifier 8 + preflight 8 + command-after 8 + report 4 + scratch attribution 3 add 31 public rows;
-plain Debug-type runs enforce the increased registration floors. An explicit
+selection. The floors include the original 28 split rows and three scratch
+attribution rows. The verifier now uses 48 slices, adding 40 more registrations
+without changing the number of unittest cases. An explicit
 valid `--exclude-label X` still wins on unsharded and 1/1 paths. For `N > 1`,
 only the profile's declared Debug-build-type `slow` exclusion is accepted;
 Release, kernel and native multi-shard exclusions remain refused.
@@ -319,7 +320,7 @@ registry-name or exclusion-name fields; the default exclusion still adds
 selected discovery and strict `ctest-exclusion` checks.
 
 **Slow-label bound, 2026-11-08:** `PINNED_SLOW_TEST_ROWS` in
-`scripts/ci_verify.py` pins all 94 source-labelled names: 43 from the
+`scripts/ci_verify.py` pins all 134 source-labelled names: 83 from the
 `PINEFORGE_PR_SLOW_TESTS` loop and 51 direct CMake `LABELS` names across 40 assignment sites; the historical 18-name inventory gap and four new population names are already included, as are the four report slices replacing one direct name (+3 historically) and `test_cr559_map_capacity_cli`; the report and command-after covers remain outside the slow set.
 Every name listed by `ctest -N -L slow` must belong to that set; conditional
 registration may omit names. An unpinned name fails `ctest-exclusion` on
@@ -1328,7 +1329,7 @@ use distinct concurrency groups and remain uncanceled. A PR that changes more
 than documentation runs preflight and the parity subset with its full set;
 both Release jobs, Ubuntu Debug, kernel-only, sanitizers and the native cell
 of native-live run the registered set excluding
-the 43 CTest rows labelled `slow` in `tests/CMakeLists.txt`
+the 83 CTest rows labelled `slow` in `tests/CMakeLists.txt`
 ([PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where)). The first 27 were
 chosen from the two recorded CI runs: over 60 seconds in either sanitizer run or
 over 30 seconds in either Debug run. Preflight and the proof jobs start as soon
@@ -1455,19 +1456,19 @@ both Debug legs and `sanitizers` exclude `slow`; native runs every row.
 **2026-10-24 supersedes the other non-PR row's Debug/sanitizer cell:**
 both Debug legs and `sanitizers` exclude `slow`; native runs every row.
 
-The label `slow` includes `PINEFORGE_PR_SLOW_TESTS` in `tests/CMakeLists.txt`: 43
-rows, among them `test_ci_verify_slice_1` through `test_ci_verify_slice_8`,
+The label `slow` includes `PINEFORGE_PR_SLOW_TESTS` in `tests/CMakeLists.txt`: 83
+rows, among them `test_ci_verify_slice_1` through `test_ci_verify_slice_48`,
 and the eight command-after slices; neither collection-only cover is slow.
 Debug, `sanitizers` and the native cell of `native-live` exclude them on
 a pull request; both Release jobs and `kernel-only` also exclude them. A row
 a profile does not register carries no label there; the kernel profile registers
-fewer of the 43 than Release does. `live-sanitizers`, `live-tsan` and the
+fewer of the 83 than Release does. `live-sanitizers`, `live-tsan` and the
 parity subset keep their existing selections.
 
 **The slow-label inventory also includes rows with direct labels:**
-The timing list contains 43 names, and 51 additional names are pinned for
+The timing list contains 83 names, and 51 additional names are pinned for
 direct `LABELS` names across 40 assignment sites in `tests/CMakeLists.txt` and
-`tests/lanes.d/*.cmake`, making 94 distinct pinned slow names.
+`tests/lanes.d/*.cmake`, making 134 distinct pinned slow names.
 `PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli` and bounds the discovered exclusion by those names,
 independent of the registered count; each profile may register a subset.
 
@@ -1484,7 +1485,11 @@ workflows and the CI scripts among them); an unknown or unreadable diff
 runs the SLOW classes. Push to `main` and `workflow_dispatch` run every class.
 `NativeLiveEquivalenceCTest` is SLOW until its passing runtime is measured;
 it checks the row wiring, prerequisite skips, driver failures and run-directory isolation.
-The eight `test_ci_verify_slice_*` CTest rows stay in the `slow` population:
+The 48 `test_ci_verify_slice_*` CTest rows deal sorted test IDs round-robin.
+`test_ci_verify_slices_cover` checks the collected IDs and their multiplicities.
+The `ci-script` label covers these 48 rows, eight preflight slices, both
+collection covers and the fetch-lock test (59 rows). The 48 verifier slices stay
+in the `slow` population:
 pull-request legs exclude them by label and full Release runs execute them.
 
 **2026-10-24 supersedes the Debug/sanitizer implication above:**
@@ -1500,7 +1505,7 @@ absent, the rows that ran plus the pinned skips must equal the selection with
 no other skip (the `--exclude-label` branch of `enforce_test_floor` in
 `scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 906 for `debug`, 897
 for `sanitizers` and 1002 for `native`, and 925 for `release` and 365
-for `kernel`: +31 public rows in each (28 split rows + 3 scratch cases), plus 8 equivalence
+for `kernel`: +31 public rows in each (the original 28 split rows + 3 scratch cases), plus 8 equivalence
 rows in `native` and 2 exit rows outside `kernel`, less 3 rows of a removed check in each. The original `release` key was the registered
 count in the sampled public pull-request runs (957) less the 62 rows by which the Debug key
 sits below the Debug registry in the same runs (938 less 876); that also equals its own
@@ -1825,8 +1830,8 @@ jobs; reusable call edges cannot admit PR events to them.
 Retired `pf-ci-release` labels remain refused, and an unpinned `flat-peak.yml`
 receives no release-pool exception.
 
-More cores do not shorten every job. The `test_ci_verify` CTest row
-(`scripts/test_ci_verify.py`) is one Python process, and in the main run at
+More cores do not shorten every job. The original `test_ci_verify` CTest row
+(`scripts/test_ci_verify.py`) ran in one Python process, and in the main run at
 0d76a099 it was the whole CTest wall time of every full-set leg but
 sanitizers: 976-1288 s on the standard runners, against 341-621 s at 8cf3be58
 the day before. Preflight's `verifier-tests` stage runs the same suite on its
