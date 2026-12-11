@@ -242,22 +242,23 @@ Result half_close_then_turn(bool any) {
         s.strategy_close("second", "partial", missing, 50);
         s.entry("turn", true, turn);
     });
-    const double remaining = -2 * lot + half + turn;
+    // was engine-only; per #1236 (FIFO) the turn opens its full three.
+    // Both tables spend nine units; ANY keeps the engine's named half close.
     if (any)
-        return compare(b, bars(), -2 * lot, 2, remaining,
+        return compare(b, bars(), -2 * lot, 2, turn,
                        {{"second", -half, "Close entry(s) order second", 2, 3, level, level, "partial"},
-                        {"first", -turn, "turn", 1, 3, level, level},
-                        {"first", -(lot - turn), "", 1, 5, level, level},
-                        {"second", -(lot - half), "", 2, 5, level, level}});
+                        {"first", -lot, "turn", 1, 3, level, level},
+                        {"second", -(lot - half), "turn", 2, 3, level, level},
+                        {"turn", turn, "", 3, 5, level, level}});
     const double first_left = lot - half;
-    return compare(b, bars(), -2 * lot, 2, remaining,
+    return compare(b, bars(), -2 * lot, 2, turn,
                    {{"first", -half, "Close entry(s) order second", 1, 3, level, level, "partial"},
                     {"first", -first_left, "turn", 1, 3, level, level},
-                    {"second", -(turn - first_left), "turn", 2, 3, level, level},
-                    {"second", remaining, "", 2, 5, level, level}});
+                    {"second", -lot, "turn", 2, 3, level, level},
+                    {"turn", turn, "", 3, 5, level, level}});
 }
 // #1236 2026-12-03: FIFO charges the named half close to the oldest lot.
-// The engine then spends the buy's own units on the remaining shorts.
+// The turn buys the remaining shorts and opens its own three units.
 Result first_in_first_out_half_close() { return half_close_then_turn(false); }
 // #1236 2026-12-03: the reading has the turn take both whole lots under ANY.
 // The engine closes half of the named lot first, then buys from the oldest.
@@ -349,8 +350,8 @@ Result close_then_sell_then_buy() {
                                        {"buy", 1, "sell", 2, 2}, {"buy", 1, "", 2}});
 }
 
-// #1150 2026-12-10: the reading names the turn as the closer. The engine
-// books the whole close first, then opens the short at the same price.
+// was engine-only; per #1150 the turn owns the closing fill.
+// The later whole-position close has no projected long left to close.
 Result close_all_after_one_turn() {
     Book b(settings(), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);
@@ -359,7 +360,7 @@ Result close_all_after_one_turn() {
         s.strategy_entry("turn", false);
         s.strategy_close_all();
     });
-    return compare(b, bars(), 1, 1, -1, {{"held", 1, "__close__", 1, 3, level, level},
+    return compare(b, bars(), 1, 1, -1, {{"held", 1, "turn", 1, 3, level, level},
                                          {"turn", -1, "", 3, 5, level, level}});
 }
 
@@ -633,15 +634,13 @@ constexpr auto mark_sell_then_buy_from_flat = off;
 constexpr auto mark_market_turn_across_a_gap = off;
 constexpr auto mark_cash_size_between_steps = off;
 constexpr auto mark_resting_limit_after_a_stop_exit = off;
-// Engine only. TradingView: #1236 2026-12-03.
-constexpr auto mark_first_in_first_out_half_close = "order size fixed when the order is placed";
+constexpr auto mark_first_in_first_out_half_close = off;
 constexpr auto mark_cancel_the_closed_lots_bracket = off;
 constexpr auto mark_two_closes_of_the_old_id = off;
 constexpr auto mark_repeated_default_turn_beside_limits = off;
 constexpr auto mark_partial_close_at_the_closing_print = off;
 constexpr auto mark_close_then_sell_then_buy = off;
-// Engine only. TradingView: #1150 2026-12-10.
-constexpr auto mark_close_all_after_one_turn = "each order fills as one signed transaction";
+constexpr auto mark_close_all_after_one_turn = off;
 constexpr auto mark_close_all_after_a_repeated_turn = off;
 constexpr auto mark_named_close_between_repeated_turns = off;
 // Engine only. TradingView: #1512 2026-12-08.
@@ -649,7 +648,7 @@ constexpr auto mark_sell_stop_beside_a_buy_limit = "each order fills as one sign
 constexpr auto mark_two_buy_limits_at_one_open = off;
 constexpr auto mark_gap_through_two_resting_stops = off;
 // Engine only. TradingView: #1236 2026-12-03.
-constexpr auto mark_any_lot_half_close = "order size fixed when the order is placed";
+constexpr auto mark_any_lot_half_close = "the named half close trades separately";
 constexpr auto mark_cancel_the_id_after_its_close = off;
 constexpr auto mark_cancel_all_after_a_named_close = off;
 constexpr auto mark_short_limits_written_after_close_all = off;

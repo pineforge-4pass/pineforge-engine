@@ -86,8 +86,7 @@ bool check_mixed(Amount a, bool buy, Book book) {
         ? (buy ? "budget buy, fixed buy, fixed sell" : "budget sell, fixed sell, fixed buy")
         : (buy ? "fixed sell then budget buy" : "fixed buy then budget sell");
     Probe p(a, buy, book);
-    if (!p.completed({flat(0, 80), flat(1, 80)}) || !p.original || !p.fixed_id
-        || p.before != (three ? 3 : 2) || (three && !p.five_id))
+    if (!p.completed({flat(0, 80), flat(1, 80)}) || !p.original || !p.fixed_id)
         return report("NOT COMPARED", label, a);
 
     // Each contract costs 80 * 2. The quarter-lot floor buys 5 from 825
@@ -96,19 +95,21 @@ bool check_mixed(Amount a, bool buy, Book book) {
     const double signed_qty = (buy ? 1 : -1) * (a == Amount::Cash ? 5 : 5.25);
     const auto* budget = p.only_fill("budget");
     const auto* unit = p.only_fill("unit");
-    bool ok = budget && unit && p.fills.size() == 2 && p.ordinary_close
+    bool ok = p.before == 2 && !p.five_id && budget && unit && p.fills.size() == 2 && p.ordinary_close
         && budget->incarnation == p.original && unit->incarnation == p.fixed_id
         && budget->price == 80 && unit->price == 80 && budget->bar == 0 && unit->bar == 0
         && budget->opened == signed_qty;
     if (ok && three) {
-        std::uint64_t rejected = 0;
-        for (const auto& event : p.native_events(budget->ordinal)) {
+        // was engine-only; per the projected cap (#1141) the ignored add
+        // gets no handle or fill refusal. Only the budget precedes the turn.
+        for (const auto& event : p.native_events(0)) {
             if (!event.command) continue;
-            const auto* r = std::get_if<no::MatchRejectedEvent>(&*event.command);
-            if (r && r->handle().incarnation == p.five_id
-                && r->reason == no::MatchRejectReason::HostPrecommit) rejected = r->ordinal;
+            if (const auto* accepted = std::get_if<no::AcceptedEvent>(&*event.command))
+                ok &= accepted->request().label != "five";
+            if (const auto* rejected = std::get_if<no::MatchRejectedEvent>(&*event.command))
+                ok &= rejected->request().label != "five";
         }
-        ok = budget->ordinal < rejected && rejected < unit->ordinal
+        ok &= budget->ordinal < unit->ordinal
             && budget->closed == 0 && unit->closed == std::abs(signed_qty)
             && unit->opened == (buy ? -1 : 1) && p.live_position_size() == unit->opened;
     } else if (ok) {

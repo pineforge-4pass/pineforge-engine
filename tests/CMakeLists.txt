@@ -9027,6 +9027,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_a reversal_rules_a_unaffordable_turn_at_full_margin)
         add_test(NAME reversal_rules_a_trim_then_turn_at_the_closing_print
             COMMAND test_reversal_rules_a reversal_rules_a_trim_then_turn_at_the_closing_print)
+        add_test(NAME reversal_rules_a_fifo_half_close_turn_transaction
+            COMMAND test_reversal_rules_a reversal_rules_a_fifo_half_close_turn_transaction)
+        add_test(NAME reversal_rules_a_any_half_close_turn_transaction
+            COMMAND test_reversal_rules_a reversal_rules_a_any_half_close_turn_transaction)
     endif()
 endif()
 # --- lane reversal-rules-a end ---

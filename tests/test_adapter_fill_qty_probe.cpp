@@ -359,7 +359,8 @@ void test_same_bar_predecessor(bool market_first) {
     CHECK(near(before, 1.0) && closed > 0.0 && near(closed, before));
     CHECK(after <= 0.0);
     CHECK(stop.close_only == (after == 0.0 ? 1 : 0));
-    CHECK(near(stop.qty, after == 0.0 ? closed : -after));
+    // was engine-only; per #1374 the stop reports only the units left to open.
+    CHECK(near(stop.qty, -after));
 }
 
 // At placement the seed is still short. Only after __close__Short fills at the
@@ -1321,10 +1322,11 @@ void compare_pending_fill(const ReportCase& row, bool buy) {
     reached &= post.last_fill == prior_ordinal && post.position == prior_position;
     if (host.targets.size() == 1) {
         const auto& f = host.targets.front();
+        const double filled = f.closed + std::abs(f.opened);
         reached &= f.incarnation == pre.incarnation && f.ordinal > post.last_fill
             && f.bar == 4 && f.price == host.limit && f.before == post.position
             && f.closed == row.closed && f.opened == (buy ? row.opened : -row.opened)
-            && std::abs(f.after - f.before) == f.closed + std::abs(f.opened)
+            && f.after == f.before + (buy ? filled : -filled)
             && f.after != f.before && host.live_position_size() == f.after;
         if (group) reached &= host.peer_left == (f.closed + std::abs(f.opened) < row.own);
     }
@@ -1364,14 +1366,20 @@ void pending_reports_match_later_applied_events() {
         {"default-capped", C::Order, 2, 0, N::None, kNaN, kNaN, 5, 2, 3},
         {"default-small", C::Order, 2, 0, N::None, kNaN, kNaN, 1, 1, 0},
         {"default-full", C::Order, 2, 0, N::Full, kNaN, kNaN, 5, 0, 5},
-        {"cash-frozen", C::CashOrder, 10, 0, N::None, kNaN, kNaN, 500, 5, 0},
-        {"cash-frozen-varied", C::CashOrder, 10, 0, N::None, kNaN, kNaN, 250, 2.5, 0},
         {"oca-no-close", C::CancelGroup, 4, 0, N::None, kNaN, 4, 1, 4, 0},
         {"entry-flat", C::Entry, 0, 0, N::None, kNaN, 2, 1, 0, 2},
         {"entry-reversal", C::Entry, 4, 0, N::None, kNaN, 2, 1, 4, 2},
     };
     for (const auto& row : rows)
         for (bool buy : {true, false}) compare_pending_fill(row, buy);
+    // was engine-only; per F208 (#1302) the cash budget uses the resting limit.
+    for (bool buy : {true, false}) {
+        const double limit = buy ? 95.0 : 105.0;
+        compare_pending_fill({"cash-frozen", C::CashOrder, 10, 0, N::None,
+                              kNaN, kNaN, 500, 500 / limit, 0}, buy);
+        compare_pending_fill({"cash-frozen-varied", C::CashOrder, 10, 0, N::None,
+                              kNaN, kNaN, 250, 250 / limit, 0}, buy);
+    }
 }
 
 enum class CloseTiming { Pending, Immediate, AfterOrder, Fill, FillOnFinerInput };
