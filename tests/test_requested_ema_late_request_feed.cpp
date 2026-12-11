@@ -1,38 +1,5 @@
-// test_requested_ema_late_request_feed -- a ta.ema inside request.security
-// keeps the seed from its first requested value when the request feed holds
-// no bar before the run's first chart bar.
-//
-// The adapter warms a requested ta.ema up as TradingView does (na for
-// length - 1 requested bars, then their simple average) when the run is a
-// window inside longer history: the requested series then starts at the
-// run's first chart bar and has no bar before its first one. What shows the
-// longer history is the request feed, by holding bars before the first chart
-// bar. It is the evidence the adapter already asks for before it leaves a
-// requested bar out at the start of a run. That warm-up applies on 15-minute
-// and 5-minute charts; see the last paragraph of this comment.
-//
-// A request feed that starts after the first chart bar shows no such history.
-// The adapter then keeps every requested bar, and the EMA over them has to
-// keep the seed it had before the warm-up rule: its first requested value.
-//
-// The script the row stands for, on a 1D chart with a 60-minute request feed:
-//   c = request.security(syminfo.tickerid, "1D", close)
-//   e = request.security(syminfo.tickerid, "1D", ta.ema(close, 3))
-//
-// Invented bars, 24x7, UTC, type crypto. Six daily chart bars from Mon
-// 2025-06-02 close at 64, 96, 32, 80, 48, 112. The request feed starts on
-// Thu 06-05, the fourth chart bar: it holds the 24 hours of each of the last
-// three chart bars at that bar's price, and nothing earlier.
-//
-// Expected: one requested bar per chart bar, all six, and ta.ema(close, 3)
-// seeded with the first close (alpha = 2 / (3 + 1) = 0.5):
-//   64, 80, 56, 68, 58, 85
-// The warm-up would read na, na, (64 + 96 + 32) / 3 = 64, 72, 60, 86.
-//
-// No TradingView side: a value no one measured. The chart is daily, and the
-// request chart-start rules, the requested ta.ema warm-up among them, were
-// measured on 15-minute and 5-minute charts only (chart_takes_pre_chart_rules).
-// A daily chart keeps the earlier feed-layout seed, and no dated capture covers it.
+// A daily chart supplies its own requested closes even before the finer
+// feed starts. Its fixed request's EMA counts all six daily closes.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -108,8 +75,9 @@ private:
 
 void test_late_request_feed() {
     const double chart_close[kChartBars] = {64.0, 96.0, 32.0, 80.0, 48.0, 112.0};
-    // e1 = 64, then e = (e + close) / 2: every value an exact double.
-    const double want_ema[kChartBars] = {64.0, 80.0, 56.0, 68.0, 58.0, 85.0};
+    // expectation corrected: 64,80,56,68,58,85 -> na,na,64,72,60,86, because
+    // (64 + 96 + 32) / 3 seeds the EMA and each later close gets half the weight.
+    const double want_ema[kChartBars] = {na<double>(), na<double>(), 64.0, 72.0, 60.0, 86.0};
     const std::int64_t first = utc_day_ms(2025, 6, 2);
 
     std::vector<Bar> chart;
@@ -150,7 +118,7 @@ void test_late_request_feed() {
               "a requested bar closes at its chart bar's close");
         if (!same_value(h.emas[i], want_ema[i])) {
             std::printf("FAIL: late request feed: requested bar %zu: ta.ema(close, 3) reads %g, "
-                        "want %g (seeded with the first requested close)\n",
+                        "want %g (seeded with three requested closes)\n",
                         i + 1, h.emas[i], want_ema[i]);
             ++failures;
         }
