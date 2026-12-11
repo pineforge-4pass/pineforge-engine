@@ -8089,6 +8089,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     pineforge_add_unit_test(test_issue_1424_split_session_risk)
     list(APPEND TEST_SOURCES test_issue_1449_daily_cons_loss_days)
     pineforge_add_unit_test(test_issue_1449_daily_cons_loss_days)
+    list(APPEND TEST_SOURCES test_trading_day_month)
+    pineforge_add_unit_test(test_trading_day_month)
 endif()
 
 # A run's first limit entry, placed after a long stretch with no order on the
