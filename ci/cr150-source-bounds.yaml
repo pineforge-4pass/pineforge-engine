@@ -430,9 +430,11 @@ ceilings:
   # write in src/source/pine_strategy_host.cpp (U2103). They remain OPEN.
   # One additional unreviewed group: the projection's local movements (U2104).
   # expectation corrected: 1569 -> 1566, because chart_only_key (U1983), range_start_key (U1984) and origin_key (U2067) were removed.
-  # expectation corrected: 1566 -> 1567, because the magnifier constructor assigns input_tf_ (U2105).
-  unreviewed: 1567
-  pending-flat-memory: 180
+  unreviewed: 1566
+  # ceiling raised: 180 -> 181 for one reviewed group with no declared bound
+  # (grows_with unproved-bound): the magnifier constructor's input_tf_ (U2105).
+  # It remains OPEN.
+  pending-flat-memory: 181
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the
   # gate can look for there. The count must equal this number. One more needs a
@@ -2287,4 +2289,4 @@ entries:
   - {id: "U2102", file: "include/pineforge/engine.hpp", symbol: "daily_stamp_calendar_", ops: ["decl"], container: "std::vector<std::pair<int64_t, int64_t>>", owner: "engine-core", phase: "unclassified", state: "unreviewed", note: "The kernel member `daily_stamp_calendar_` (include/pineforge/engine.hpp:1640) holds one open and close pair per trading day of the calendar a host installs. The Pine host alone writes it, on every run, as a copy of its installed `symbol_calendar_` (`daily_stamp_calendar_` src/source/pine_strategy_host.cpp:3149). The kernel only reads it (`daily_stamp_calendar_` src/engine_aux_security.cpp:246 and :424). No fixed input bounds it. OPEN.", line: 1640}
   - {id: "U2103", file: "src/source/pine_strategy_host.cpp", symbol: "daily_stamp_calendar_", ops: ["assign"], container: "unresolved by the index: daily_stamp_calendar_ = ...", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "The one write of the kernel member `daily_stamp_calendar_`: scheduler_prepare_security_sequence copies the installed `symbol_calendar_` into it on every run (src/source/pine_strategy_host.cpp:3149). The kernel only reads it (`daily_stamp_calendar_` src/engine_aux_security.cpp:246 and :424). One open and close pair per trading day of the installed calendar; no fixed input bounds it. OPEN.", line: 3149}
   - {id: "U2104", file: "src/source/pine_adapter.cpp", symbol: "movements", ops: ["decl", "grow"], container: "std::vector<std::pair<std::uint64_t, native_order::Transact>>", owner: "source-layer", phase: "unclassified", state: "unreviewed", note: "The local `movements` vector (src/source/pine_adapter.cpp:9234) records at most one signed quantity per qualifying live or queued request; for a submitted transaction, `movements.emplace_back` (src/source/pine_adapter.cpp:9254) records its unspent amount. Storage lasts one projection call, but no fixed input caps the number of requests that call visits. OPEN.", line: 9247}
-  - {id: "U2105", file: "src/source/magnifier_intrabars.cpp", symbol: "input_tf_", ops: ["assign"], container: "unresolved by the index: input_tf_ = ...", owner: "source-layer", phase: "unclassified", state: "unreviewed", line: 647}
+  - {id: "U2105", file: "src/source/magnifier_intrabars.cpp", symbol: "input_tf_", ops: ["assign"], container: "unresolved by the index: input_tf_ = ...", owner: "source-layer", phase: "setup", state: "pending-flat-memory", inventory: "Z01", grows_with: ["unproved-bound"], note: "One std::optional<cal::Timeframe> member set once per MagnifierPathSource constructor; fixed size, nothing grows.", line: 647}
