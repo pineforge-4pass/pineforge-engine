@@ -437,6 +437,10 @@ void hash_intent(F& f, const native_order::OrderIntent& intent) noexcept {
             }
         } else if constexpr (std::is_same_v<T, native_order::Transact>) {
             f.d(payload.signed_units);
+            if (payload.roundoff != 0.0) {
+                f.s("quantity remainder");
+                f.d(payload.roundoff);
+            }
         } else if constexpr (std::is_same_v<T, native_order::ReverseTo>) {
             f.d(payload.signed_units);
         } else if constexpr (std::is_same_v<T, native_order::HostSized>) {
@@ -588,7 +592,7 @@ native_order::RemainingProjection project_live_remaining(
         return native_order::RemainingProjectionFlattenAll{};
     }
     if (const auto* units = std::get_if<native_order::RemainingUnits>(&remaining)) {
-        return native_order::RemainingProjectionUnits{units->q};
+        return native_order::RemainingProjectionUnits{units->q, units->roundoff};
     }
     if (std::holds_alternative<native_order::RemainingDeferred>(remaining)) {
         return native_order::RemainingProjectionDeferred{};
@@ -886,6 +890,11 @@ void hash_request(OpeningMembershipFold<StateFold>& f, const native_order::Reque
     hash_intent(f, request.intent);
     f.s(request.label);
     f.s(request.comment);
+    if (request.fill_priority.open || request.fill_priority.path) {
+        f.s("fill priority");
+        f.u(request.fill_priority.open);
+        f.u(request.fill_priority.path);
+    }
     hash_trigger(f, request.trigger);
     hash_capacity(f, request.capacity);
     hash_owner(f, request.owner);
@@ -903,7 +912,10 @@ void hash_request(OpeningMembershipFold<StateFold>& f, const native_order::Reque
 template <class F>
 void hash_remaining(F& f, const native_order::Remaining& remaining) noexcept {
     f.u(remaining.index());
-    if (const auto* units = std::get_if<native_order::RemainingUnits>(&remaining)) f.d(units->q);
+    if (const auto* units = std::get_if<native_order::RemainingUnits>(&remaining)) {
+        f.d(units->q);
+        if (units->roundoff != 0.0) f.d(units->roundoff);
+    }
 }
 
 template <class F>
@@ -911,6 +923,7 @@ void hash_remaining_projection(F& f, const native_order::RemainingProjection& re
     f.u(remaining.index());
     if (const auto* units = std::get_if<native_order::RemainingProjectionUnits>(&remaining)) {
         f.d(units->q);
+        if (units->roundoff != 0.0) f.d(units->roundoff);
     }
 }
 
@@ -6159,6 +6172,12 @@ NativeExecutionConsumer::ResolvedCandidate NativeExecutionConsumer::inspect_cand
     }
     if (plan_override) {
         candidate.physical = *plan_override;
+        if (std::holds_alternative<native_order::Sized>(live.request().intent)) {
+            const auto* slice = std::get_if<native_order::Transact>(plan_override);
+            const auto* remaining = std::get_if<native_order::RemainingUnits>(&live.remaining);
+            if (slice && remaining)
+                candidate.physical = remaining->slice(std::abs(slice->signed_units), slice->signed_units > 0.0);
+        }
     } else if (!std::holds_alternative<native_order::RemainingFlattenAll>(live.remaining)
         && !std::holds_alternative<native_order::Flatten>(live.request().intent)) {
         const auto* remaining = std::get_if<native_order::RemainingUnits>(&live.remaining);
@@ -6168,9 +6187,9 @@ NativeExecutionConsumer::ResolvedCandidate NativeExecutionConsumer::inspect_cand
             if (allowance->point_ordinal == cursor.point.ordinal) qty = std::min(qty, allowance->left);
         }
         if (std::holds_alternative<native_order::Transact>(live.request().intent)
-            || std::holds_alternative<native_order::Sized>(live.request().intent))
-            candidate.physical = native_order::Transact{request_is_buy(engine, live) ? qty : -qty};
-        else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&live.request().intent))
+            || std::holds_alternative<native_order::Sized>(live.request().intent)) {
+            candidate.physical = remaining->slice(qty, request_is_buy(engine, live));
+        } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&live.request().intent))
             candidate.physical = execution::ReverseTo{reverse->signed_units};
         else
             candidate.physical = order_action::Reduce{qty};
@@ -7735,6 +7754,8 @@ void NativeExecutionConsumer::match_path(
             Candidate row;
             row.handle = handle;
             row.priority = live->priority();
+            row.point_priority = point.coordinate.path_phase == NativePathPhase::Open
+                ? live->request().fill_priority.open : live->request().fill_priority.path;
             if (!winner_only) {
                 row.book_at = dormant.fast() ? 0 : book_row.spilled_at();
                 row.book_generation = scan_generation;

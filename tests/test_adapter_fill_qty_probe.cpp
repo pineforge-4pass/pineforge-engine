@@ -196,12 +196,8 @@ void a_default_entry_probe_answers_its_booked_quantity() {
                     probe.probed, booked, probe.last_error().empty() ? "" : " (error)");
         CHECK(probe.last_error().empty());
         CHECK(probe.rc == 0);
-        // A percent-of-equity limit asked at its limit answers its placement
-        // size: a derived row, no TradingView side; the expected value follows
-        // from the measured rule. The cash rows are sized at the fill.
-        CHECK(probe.partition == (row.type == QtyType::PERCENT_OF_EQUITY
-                                      ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT
-                                      : PF_FILL_QTY_PARTITION_AT_FILL));
+        // Both cash and equity budgets are converted when the order is placed.
+        CHECK(probe.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
         CHECK(probe.close_only == 0);
         CHECK(booked > 0.0);
         CHECK(probe.rows().empty());
@@ -716,7 +712,8 @@ void shape_frozen_reversal_reports_its_close() {
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.filled == r.probe.incarnation);
     CHECK(near(r.after, 0.0));
     CHECK(r.probe.close_only == 1);
-    CHECK(near(r.probe.qty, 2.0));
+    // The two-unit sale exhausts the two longs and opens nothing.
+    CHECK(near(r.probe.qty, 0.0));
 }
 
 // (b) a sequential bracketed pair (construction of RaceProbe,
@@ -865,7 +862,7 @@ void check_reported_transaction(const PendingProbe& probe, const BookedFill& fil
         return;
     }
     CHECK(probe.close_only == (opened == 0.0));
-    CHECK(near(probe.qty, booked_qty));
+    CHECK(near(probe.qty, opened));
 }
 
 // Shape 1 as worded: the position is SHORT and, on one bar, the script closes
@@ -1026,13 +1023,12 @@ void shape_own_quantity_oca_cancel_order_reports_its_close() {
     check_reported_transaction(host.probe, host.fill);
 }
 
-// An OCA cancel-group order of 2 against the short of 1 still closes only the
-// short: the reported quantity is the 1 its fill transacts, not the 2 asked.
-void shape_own_quantity_oca_cancel_order_closes_at_most_the_short() {
+// The buy spends one of its two units closing the short; one opens long.
+void shape_own_quantity_oca_cancel_order_crosses_the_short() {
     OwnQuantityOrder host(2.0, true);
     run_own_quantity_order(host, "larger own-quantity OCA cancel order");
-    CHECK(near(host.fill.closed, 1.0) && near(host.fill.opened, 0.0));
-    CHECK(near(host.fill.after, 0.0));
+    CHECK(near(host.fill.closed, 1.0) && near(host.fill.opened, 1.0));
+    CHECK(near(host.fill.after, 1.0));
     check_reported_transaction(host.probe, host.fill);
 }
 
@@ -1244,15 +1240,12 @@ protected:
     }
 };
 
-// Each read names the same live incarnation. The report's quantity for a raw
-// order covers both booked legs; an ordinary reversing entry reports its opening leg.
+// Each read names the same live incarnation. The reported quantity is what opens.
 void compare_report(const ReportCase& row, bool buy, const ReportSample& s,
                     const AppliedSample& f, const char* phase) {
     const double opened = std::abs(f.opened); // sell openings are negative
-    const double booked_qty = opened + (row.command == Command::Entry ? 0.0 : f.closed);
-    // This matrix exercises positive report quantities. For an entry it
-    // needs an opening leg; comparing a zero report with none would not
-    // exercise its sizing rule.
+    const double booked_qty = opened + f.closed;
+    // A fill may consume its entire transaction closing opposite units.
     if (!std::isfinite(booked_qty) || booked_qty <= 0.0) {
         std::printf("NOT COMPARED %s %s phase=%s: booked qty=%.17g expected>0, "
                     "report qty=%.17g closed=%.17g opened=%.17g\n",
@@ -1271,16 +1264,15 @@ void compare_report(const ReportCase& row, bool buy, const ReportSample& s,
                     static_cast<unsigned long long>(s.last_fill),
                     static_cast<unsigned long long>(f.ordinal), f.bar, f.price, f.closed, f.opened);
     };
-    const int partition = row.command == Command::CashOrder ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT
-        : std::isnan(row.own) ? PF_FILL_QTY_PARTITION_AT_FILL : PF_FILL_QTY_PARTITION_EXPLICIT;
+    const int partition = row.command == Command::CashOrder || std::isnan(row.own)
+        ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT : PF_FILL_QTY_PARTITION_EXPLICIT;
     field("partition", s.partition, partition);
     field("side", s.buy, f.after > f.before);
-    field("qty", s.qty, booked_qty);
+    field("qty", s.qty, opened);
     field("close_only", s.close_only, opened == 0.0);
     if (row.command == Command::CancelGroup) {
-        // An OCA cancel order either reduces the opposite book or opens its own size.
-        field("closed", s.close_only ? s.qty : 0.0, f.closed);
-        field("opened", s.close_only ? 0.0 : (s.buy ? s.qty : -s.qty), f.opened);
+        field("closed", row.closed, f.closed);
+        field("opened", s.buy ? s.qty : -s.qty, f.opened);
     }
 }
 
@@ -1357,18 +1349,19 @@ void pending_reports_match_later_applied_events() {
     using N = NamedClose;
     const ReportCase rows[] = {
         // name, command, Named, Other, close, operand, own, default, booked close/open
-        {"oca-partial", C::CancelGroup, 4, 0, N::Units, 1, 4, 1, 3, 0},
+        {"oca-partial", C::CancelGroup, 4, 0, N::Units, 1, 4, 1, 3, 1},
         {"oca-full", C::CancelGroup, 4, 0, N::Full, kNaN, 4, 1, 0, 4},
         {"oca-full-smaller", C::CancelGroup, 4, 0, N::Full, kNaN, 2, 1, 0, 2},
         {"plain-partial", C::Order, 4, 0, N::Units, 1, 3, 1, 3, 0},
         {"plain-excess", C::Order, 4, 0, N::Units, 1, 5, 1, 3, 2},
         {"plain-grid", C::Order, 4, 0, N::Units, 1, 3.75, 1, 3, 0, 1},
-        {"named-half", C::CancelGroup, 2, 3, N::Percent, 50, 5, 1, 4, 0},
-        {"named-half-varied", C::CancelGroup, 4, 1, N::Percent, 50, 5, 1, 3, 0},
-        {"named-units", C::CancelGroup, 2, 3, N::Units, 0.5, 5, 1, 4.5, 0},
-        {"named-all", C::CancelGroup, 2, 3, N::Full, kNaN, 5, 1, 3, 0},
-        {"named-half-rest", C::CancelGroup, 2, 3, N::HalfThenRest, kNaN, 5, 1, 3, 0},
-        {"default-capped", C::Order, 2, 0, N::None, kNaN, kNaN, 5, 2, 0},
+        // The five-unit order closes the remaining balance and opens the difference.
+        {"named-half", C::CancelGroup, 2, 3, N::Percent, 50, 5, 1, 4, 1},
+        {"named-half-varied", C::CancelGroup, 4, 1, N::Percent, 50, 5, 1, 3, 2},
+        {"named-units", C::CancelGroup, 2, 3, N::Units, 0.5, 5, 1, 4.5, 0.5},
+        {"named-all", C::CancelGroup, 2, 3, N::Full, kNaN, 5, 1, 3, 2},
+        {"named-half-rest", C::CancelGroup, 2, 3, N::HalfThenRest, kNaN, 5, 1, 3, 2},
+        {"default-capped", C::Order, 2, 0, N::None, kNaN, kNaN, 5, 2, 3},
         {"default-small", C::Order, 2, 0, N::None, kNaN, kNaN, 1, 1, 0},
         {"default-full", C::Order, 2, 0, N::Full, kNaN, kNaN, 5, 0, 5},
         {"cash-frozen", C::CashOrder, 10, 0, N::None, kNaN, kNaN, 500, 5, 0},
@@ -1565,18 +1558,18 @@ void pending_reports_at_the_close_boundary() {
         return ReportCase{name, Command::CancelGroup, 1, 0, NamedClose::Units, close, own, 1, closed, opened};
     };
     const CloseSchedule rows[] = {
-        {order("fill-queued-close", 0.5, 0.75, 0.5, 0), T::Fill},
-        {order("fill-queued-close-finer-input", 0.5, 0.75, 0.5, 0), T::FillOnFinerInput, 102},
+        {order("fill-queued-close", 0.5, 0.75, 0.5, 0.25), T::Fill},
+        {order("fill-queued-close-finer-input", 0.5, 0.75, 0.5, 0.25), T::FillOnFinerInput, 102},
         {order("open-before-fill-queued-close", 0.5, 0.75, 0.75, 0), T::Fill, 88},
         // The later close is staged when we read Target. Deducting it
         // incorrectly would predict a buy of 2 from flat instead of a
         // close of 1, so both report fields distinguish the order.
-        {order("order-before-staged-close", kNaN, 2, 1, 0), T::AfterOrder, 94},
+        {order("order-before-staged-close", kNaN, 2, 1, 1), T::AfterOrder, 94},
         {order("decimal-closes", 0.7, 0.5, 0, 0.5), T::Pending, 100, 0.3},
         {order("pending-half-tolerance", half, 1, 0, 1), T::Pending},
-        {order("pending-twice-tolerance", twice, 1, 1 - twice, 0), T::Pending},
+        {order("pending-twice-tolerance", twice, 1, 1 - twice, twice), T::Pending},
         {order("immediate-half-tolerance", half, 1, 0, 1), T::Immediate},
-        {order("immediate-half-position", 0.5, 1, 0.5, 0), T::Immediate},
+        {order("immediate-half-position", 0.5, 1, 0.5, 0.5), T::Immediate},
     };
     for (const auto& s : rows) compare_close_timing(s);
 }
@@ -1609,7 +1602,7 @@ int main() {
     shape_own_quantity_order_reports_its_close();
     shape_own_quantity_order_larger_than_the_short_opens_the_remainder();
     shape_own_quantity_oca_cancel_order_reports_its_close();
-    shape_own_quantity_oca_cancel_order_closes_at_most_the_short();
+    shape_own_quantity_oca_cancel_order_crosses_the_short();
     shape_own_quantity_order_behind_a_same_bar_close_opens();
     pending_reports_match_later_applied_events();
     pending_reports_at_the_close_boundary();

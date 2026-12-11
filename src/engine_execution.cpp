@@ -442,7 +442,7 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
         closing = split.amount;
     }
     // A Ready stage of this shape closes the lot or opens: it has an effect.
-    opening = !transact ? 0.0 : opposite ? remaining : requested;
+    opening = !transact ? 0.0 : opposite ? transact->opening_magnitude(remaining) : requested;
     return finish(engine, fill, quote_fx);
 }
 
@@ -937,7 +937,8 @@ void BacktestEngine::stage_native_settlement(
         fail(status);
         return;
     }
-    stage.opening = !transact ? 0.0 : stage.opposite ? remaining : stage.requested;
+    stage.opening = !transact ? 0.0 : !stage.opposite ? stage.requested
+        : stage.survivors.empty() ? transact->opening_magnitude(remaining) : remaining;
     if (stage.opening > 0.0 && stage.opposite && !stage.survivors.empty()) {
         fail(Status::UnrepresentableQuantity);
         return;
