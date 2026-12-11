@@ -2842,7 +2842,7 @@ class Strategy:
         if hasattr(L, "pf_version_string"):
             L.pf_version_string.restype = ctypes.c_char_p
 
-    def _install_probe_requests(self, state, requests: dict) -> None:
+    def _install_probe_requests(self, state, requests: dict, *, start_ms: int | None = None) -> None:
         """Install a probe's pinned request data through the four symbol-data
         setters (lane XSYM-D): every symbol's facts, every feed with its named
         columns, every recorded series. A refusal names what was refused."""
@@ -2863,13 +2863,23 @@ class Strategy:
                     refused(f"symbol fact {symbol['symbol']}.{field}")
         for feed in requests["feeds"]:
             key, timeframe = feed["symbol"].encode(), feed["timeframe"].encode()
+            bars, closes, count = feed["bar_array"], feed["close_ms"], feed["bars"]
+            extras = feed["extras"]
+            if start_ms is not None:
+                kept = [i for i in range(count)
+                        if _request_open_in_range(bars[i].timestamp, start_ms)]
+                if len(kept) != count:
+                    count = len(kept)
+                    bars = (BarC * count)(*(bars[i] for i in kept))
+                    closes = (ctypes.c_int64 * count)(*(closes[i] for i in kept))
+                    extras = [(name, (ctypes.c_double * count)(*(values[i] for i in kept)))
+                              for name, values in extras]
             if self.lib.strategy_set_symbol_feed(
-                    state, key, timeframe, feed["bar_array"], feed["close_ms"],
-                    feed["bars"]) != 0:
+                    state, key, timeframe, bars, closes, count) != 0:
                 refused(f"symbol feed {feed['symbol']}@{feed['timeframe']}")
-            for name, values in feed["extras"]:
+            for name, values in extras:
                 if self.lib.strategy_set_symbol_feed_column(
-                        state, key, timeframe, name.encode(), values, feed["bars"]) != 0:
+                        state, key, timeframe, name.encode(), values, count) != 0:
                     refused(f"feed column {feed['symbol']}@{feed['timeframe']}.{name}")
         for series in requests["recorded"]:
             if self.lib.strategy_set_recorded_series(
@@ -3059,13 +3069,11 @@ class Strategy:
         Preloaded-bar callers retain their established return shape and do not
         receive an inferred identity for an already-sliced buffer.
 
-        ``request_feed_before_ms`` (when given) ends every request.security
-        feed this run installs -- the auxiliary feed, the finer auxiliary feed
-        and each native feed -- before that timestamp: only the rows stamped
-        earlier reach the engine (_load_aux_bars_snapshot), with no start
-        bound. For a recorded served range, main() passes the end of its
-        last included chart bar (_tv_served_range_ms).
-        Each feed's identities still cover the whole file.
+        Every installed request feed starts at the declared ``series_origin_ms``:
+        only bars opening at or after it reach the engine. Without a declared
+        origin, request feeds keep their earlier bars. ``request_feed_before_ms``
+        also drops opens at or after the served end from the auxiliary, finer
+        auxiliary and native CSV feeds. Feed identities cover the whole source.
 
         ``ohlcv_tail_bar`` (when given) is one ``(timestamp, open, high,
         low, close, volume)`` input bar appended after the loaded bars when it
@@ -3113,6 +3121,7 @@ class Strategy:
                 ohlcv_end_ms=ohlcv_end_ms)
         if ohlcv_tail_bar is not None:
             bars, n = _with_tail_bar(bars, n, ohlcv_tail_bar)
+        request_start = _request_feed_origin(syminfo_metadata)
         aux_requested = (aux_security_ohlcv_csv is not None
                          or aux_security_input_tf is not None)
         aux_bars = None
@@ -3127,15 +3136,15 @@ class Strategy:
                 raise RuntimeError(
                     "strategy library lacks auxiliary request.security feed support; rebuild it")
             (aux_bars, aux_n, aux_source_feed_sha256,
-             aux_source_file_sha256, _) = _load_aux_bars_snapshot(
+             aux_source_file_sha256, _, aux_rows_before_end) = _load_aux_bars_snapshot(
                  Path(aux_security_ohlcv_csv),
-                 before_ms=request_feed_before_ms)
+                 start_ms=request_start, before_ms=request_feed_before_ms)
             if (aux_security_source_file_sha256 is not None
                     and aux_security_source_file_sha256
                     != aux_source_file_sha256):
                 raise RuntimeError(
                     "auxiliary request.security OHLCV export changed after metadata resolution")
-            if aux_n <= 0:
+            if not aux_rows_before_end:
                 raise ValueError(
                     "auxiliary request.security OHLCV export contains no bars")
         # The second, finer auxiliary feed: the same checks on its own pair,
@@ -3160,9 +3169,9 @@ class Strategy:
                 raise RuntimeError(
                     "strategy library lacks second auxiliary request.security "
                     "feed support; rebuild it")
-            (finer_bars, finer_n, finer_source_feed_sha256,
-             finer_source_file_sha256, finer_has_source_rows) = _load_aux_bars_snapshot(
-                 Path(aux_security_finer_ohlcv_csv),
+            (finer_bars, finer_n, finer_source_feed_sha256, finer_source_file_sha256,
+             finer_has_source_rows, finer_rows_before_end) = _load_aux_bars_snapshot(
+                 Path(aux_security_finer_ohlcv_csv), start_ms=request_start,
                  before_ms=request_feed_before_ms)
             if (aux_security_finer_source_file_sha256 is not None
                     and aux_security_finer_source_file_sha256
@@ -3184,14 +3193,14 @@ class Strategy:
             for tf, entry in sorted(native_security_feeds.items()):
                 feed_path = Path(entry["path"])
                 (feed_bars, feed_n, feed_values_sha256,
-                 feed_file_sha256, _) = _load_aux_bars_snapshot(
-                     feed_path, before_ms=request_feed_before_ms)
+                 feed_file_sha256, _, feed_rows_before_end) = _load_aux_bars_snapshot(
+                     feed_path, start_ms=request_start, before_ms=request_feed_before_ms)
                 expected_sha = entry.get("source_file_sha256")
                 if expected_sha is not None and expected_sha != feed_file_sha256:
                     raise RuntimeError(
                         "native request.security OHLCV export changed after "
                         f"metadata resolution: {tf}")
-                if feed_n <= 0:
+                if not feed_rows_before_end:
                     raise ValueError(
                         f"native request.security OHLCV export for {tf} contains no bars")
                 native_feed_arrays.append((str(tf), feed_bars, feed_n))
@@ -3397,7 +3406,7 @@ class Strategy:
                         f"engine rejected native request.security feed {feed_tf}"
                         + (f": {detail}" if detail else "")), self.lib, state)
             if probe_requests is not None:
-                self._install_probe_requests(state, probe_requests)
+                self._install_probe_requests(state, probe_requests, start_ms=request_start)
             t0 = time.perf_counter()
             self.lib.run_backtest_full(
                 state, bars, n,
@@ -3491,7 +3500,7 @@ class Strategy:
                     finer_source_file_sha256 or "")
                 result["aux_security_finer_source_feed_sha256"] = (
                     finer_source_feed_sha256 or "")
-                if finer_n == 0:
+                if not finer_rows_before_end:
                     result["aux_security_finer_no_rows_before_end"] = True
             if native_feed_report:
                 result["native_security_feeds"] = native_feed_report
@@ -3696,19 +3705,36 @@ def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     return bars, n, feed_hasher.hexdigest()
 
 
+def _request_feed_origin(metadata: dict | None) -> int | None:
+    """The declared chart open, using the scheduler's millisecond rounding."""
+    try:
+        value = float((metadata or {}).get(SERIES_ORIGIN_KEY))
+    except (TypeError, ValueError):
+        return None
+    if not 0 < value < 2**63:
+        return None
+    whole = int(value)
+    return (whole + (value - whole >= 0.5)) or None
+
+
+def _request_open_in_range(stamp, start_ms):
+    """Test an open timestamp, or a NumPy column of opens, against the origin."""
+    return stamp >= start_ms
+
+
 def _load_aux_bars_snapshot(
-        csv_path: Path, *,
-        before_ms: int | None = None) -> tuple[ctypes.Array, int, str, str, bool]:
+        csv_path: Path, *, start_ms: int | None = None,
+        before_ms: int | None = None) -> tuple[ctypes.Array, int, str, str, bool, bool]:
     """Load auxiliary bars and both identities from one immutable byte read.
 
     The raw SHA and parsed ``BarC`` values must attest the same bytes. Reading
     the path once eliminates the hash-then-reopen window where a replacement
     file could be executed under the previous file's hash.
 
-    ``before_ms`` (Strategy.run's ``request_feed_before_ms``), when given,
-    keeps only the rows whose timestamp is before it; no start bound is
-    applied. Both identities still cover every row of the file. The last
-    result says whether the file held any rows before this cut was applied.
+    Keep bars opening at or after ``start_ms`` (the declared series origin)
+    and before ``before_ms`` when those bounds are given. Both identities
+    cover every row. The two booleans say whether the file held rows and
+    whether it had any before the end, regardless of the start cut.
     """
     with csv_path.open("rb") as handle:
         snapshot = handle.read()
@@ -3724,6 +3750,7 @@ def _load_aux_bars_snapshot(
     before = None if before_ms is None else int(before_ms)
     canonical = _new_source_feed_hasher()
     has_source_rows = False
+    has_rows_before_end = False
     parsed_rows: list[tuple[float, float, float, float, float, int]] = []
     with io.TextIOWrapper(io.BytesIO(snapshot), newline="", encoding="utf-8-sig") as f:
         if _np is not None:
@@ -3736,10 +3763,14 @@ def _load_aux_bars_snapshot(
                     # the mask that keeps an out-of-int64 bound exact.
                     rows = rows[_ohlcv_timestamp_mask(
                         _np, rows["timestamp"], None, before - 1)]
+                has_rows_before_end = len(rows) > 0
+                if start_ms is not None:
+                    rows = rows[_request_open_in_range(rows["timestamp"], start_ms)]
                 count = len(rows)
                 bars = ((BarC * count).from_buffer_copy(rows.tobytes())
                         if count else (BarC * 0)())
-                return bars, count, canonical.hexdigest(), source_file_sha256, has_source_rows
+                return (bars, count, canonical.hexdigest(), source_file_sha256,
+                        has_source_rows, has_rows_before_end)
 
         for row, ts in _ohlcv_dict_rows(f, csv_path):
             has_source_rows = True
@@ -3749,6 +3780,9 @@ def _load_aux_bars_snapshot(
             )
             _update_source_feed_hash(canonical, parsed)
             if before is not None and ts >= before:
+                continue
+            has_rows_before_end = True
+            if start_ms is not None and not _request_open_in_range(ts, start_ms):
                 continue
             parsed_rows.append(parsed)
     count = len(parsed_rows)
@@ -3761,7 +3795,8 @@ def _load_aux_bars_snapshot(
         bars[index].close = close
         bars[index].volume = volume
         bars[index].timestamp = timestamp
-    return bars, count, canonical.hexdigest(), source_file_sha256, has_source_rows
+    return (bars, count, canonical.hexdigest(), source_file_sha256,
+            has_source_rows, has_rows_before_end)
 
 
 def _report_to_dict(r: ReportC) -> dict:
@@ -4484,7 +4519,8 @@ def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
     as before. The range start can widen the engine's gate.
     Its ``to`` bounds the feed when neither an explicit bound nor a metrics
     end applies.
-    Request feeds keep rows before ``from``. Their exclusive cutoff is
+    This ``from`` does not trim request feeds; their start is the declared
+    series origin, if any. For the auxiliary and native feeds the exclusive end is
     ``to`` for a half-open range or ``to`` plus the chart interval for an
     inclusive range, when that interval is known. The chart feed keeps
     its own bound (_apply_range_end_regime).
@@ -4607,7 +4643,8 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       date-only export, whose backtest computed bars before its ``from``)
       declares nothing.
     * The loaded feed, ``feed_ts``, is not touched. Bars loaded before the
-      origin stay loaded and feed requests; the engine starts the chart script,
+      origin stay in the chart input; installed request feeds start at the
+      declared origin. The engine starts the chart script,
       and its ta.ema warm-up, on the first bar at or after the origin. A feed
       that starts after the origin lacks bars the reference
       computed, and nothing recovers them: its ta.ema is na for its first
@@ -4618,7 +4655,7 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
       driver lets the engine derive that warm-up for chart-only runs, even
       when magnified. Requests supplied by native or auxiliary bars use the
       same origin regardless of their periods, the chart period, or whether
-      a magnifier is running. A run with only separately supplied requests keeps its own history.
+      a magnifier is running. Separately supplied requests keep their own seeding rule.
       Other declared runs set ``security_range_start_na_warmup`` to 0 after
       the origin. The probe's explicit value always wins.
     * The probe's own metadata is applied after the origin, so its
