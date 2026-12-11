@@ -9341,17 +9341,18 @@ void PineExecutionAdapter::capture_order_funds(PlacementSnapshot& row) const {
 // K6 :86: accept the signed transaction or just its closing part. The
 // trigger, group and fill price policy are independent of the money.
 bool PineExecutionAdapter::admit_submit_transaction(
-        PlacementSnapshot& row, native_order::Request& request, double close_units, double open_units) {
-    const double closing = row.is_long ? close_units : -close_units;
-    const double opening = std::abs(open_units);
-    auto amount = native_order::Transact::sum(closing, open_units);
-    const double cost = opening * row.send_close * row.margin_per_price_unit(row.is_long);
-    if (opening > 0.0 && cost > row.send_close_equity) {
-        amount = native_order::Transact{closing};
+        PlacementSnapshot& row, native_order::Request& request, double position,
+        native_order::Transact amount) {
+    const auto plan = order_action::plan(position, amount);
+    if (!plan) return true; // the native quantity validator owns invalid operands
+    const double opening = std::abs(plan->open_units());
+    const double scale = row.margin_per_price_unit(row.is_long);
+    // K6 :86. A funded request keeps its native intent and fill guards.
+    if (amount.signed_units != 0.0 && (opening == 0.0 || scale == 0.0 ||
+        !(opening * row.send_close * scale > row.send_close_equity))) return true;
+    if (plan->close_units() != 0.0) {
         row.affordability_close_only = true;
-    }
-    if (amount.signed_units != 0.0) {
-        request.intent = amount;
+        request.intent = native_order::Transact{std::copysign(plan->close_units(), amount.signed_units)};
         return true;
     }
     // K2 :58: an empty replacement still withdraws its predecessor.
@@ -11066,7 +11067,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // pine_strategy_commands.cpp:284-426 placement half.  A reversal whose
     // proposed opening cannot be funded retains a close-only source request;
     // flat/same-side rejection remains owned by their ordinary admission path.
-    const bool affordability_scope = !price_present(stop_price) && (default_sized
+    const bool affordability_scope = (default_sized
         ? (config_.default_qty_type == static_cast<int>(QtyType::FIXED)
            || config_.default_qty_type == static_cast<int>(QtyType::CASH)
            || (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
@@ -11080,7 +11081,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             || !finite_positive(staged_.syminfo.pointvalue) || !finite_positive(snapshot.sizing.fx)
             || !std::isfinite(entry_margin)))
         return;
-    if (snapshot.affordability_policy_active && finite_positive(snapshot.sizing.mark)
+    // The fill policy still reads the placement tuple. Stop submissions
+    // themselves go through admit_submit_transaction.
+    if (!price_present(stop_price) && snapshot.affordability_policy_active
+        && finite_positive(snapshot.sizing.mark)
         && (!market_after_close || finite_positive(entry_margin))) {
         const double margin = entry_margin;
         const double signal = nearest_tick(snapshot.sizing.mark, staged_.syminfo.mintick);
@@ -11266,10 +11270,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         if (risk_.max_position_size > 0.0)
             own = std::min(own, std::max(0.0, risk_.max_position_size - std::max(0.0, side * projected)));
         const auto amount = native_order::Transact::sum(side * opposite_at_call, side * own);
-        const auto plan = order_action::plan(projected, amount);
-        if (plan && !admit_submit_transaction(snapshot, request, plan->close_units(), plan->open_units()))
-            return;
-        snapshot.sizing.at_fill = false;
+        if (!admit_submit_transaction(snapshot, request, projected, amount)) return;
     }
     if (const auto point = detail::callback_point(require_host())) {
         snapshot.placement_script_open_ms = point->decision.script_bar_open_ms;
@@ -19461,8 +19462,7 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
             ? snapshot.sizing.frozen_units
             : explicit_entry_quantity_floor(config_.default_qty_value, staged_.quantity_grid);
         const auto amount = tx ? *tx : native_order::Transact{is_long ? own : -own};
-        const auto plan = order_action::plan(detail::run_position(require_host()).signed_units, amount);
-        if (plan && !admit_submit_transaction(snapshot, request, plan->close_units(), plan->open_units()))
+        if (!admit_submit_transaction(snapshot, request, detail::run_position(require_host()).signed_units, amount))
             return;
     }
     snapshot.birth = capture_order_birth();

@@ -3017,7 +3017,7 @@ private:
                      int oca_type, int qty_type);
     void capture_order_funds(PlacementSnapshot&) const;
     bool admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
-                                  double position, double signed_units);
+                                  double position, native_order::Transact amount);
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
 
