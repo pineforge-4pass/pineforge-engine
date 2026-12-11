@@ -10116,29 +10116,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && close_all_pending_script_bar_ == current_point->decision.script_bar_open_ms;
     native_order::RequestHandle preceding_close_all{};
     const bool reverses = current != 0.0 && ((current > 0.0) != is_long) && !close_all_precedes;
-    // Under process_orders_on_close a preceding named close keeps its own
-    // __close__<id> execution ahead of a following opposite MARKET entry for
-    // both explicit and default-sized fixed entries (#1053, #1131), except on
-    // excluded default-sized fixed shapes which keep the prior clear.
-    if (default_sized
-        && config_.default_qty_type == static_cast<int>(QtyType::FIXED)
-        && reverses && !priced && config_.process_orders_on_close
-        && !close_batch_callsites_.empty()
-        && (open_lots_include_raw_order()
-            || (config_.pyramiding >= 2
-                && source_point
-                && closed_lot_exit_cancelled_this_bar(
-                    source_point->decision.script_bar_open_ms,
-                    source_point->decision.coordinate.interval_index,
-                    current)))) {
-        close_batch_callsites_.clear();
-        close_batch_bar_ = -1;
-        close_batch_queue_sequence_ = 0;
-        close_batch_pending_debt_ = 0.0;
-        close_batch_admitted_total_ = 0.0;
-        pending_same_bar_close_qty_ = 0.0;
-        close_precedes_entry = false;
-    }
     // Default-sized reversal requests are HostSized already; they can carry a
     // fill-time close-only shape without changing explicit F7/F8 transaction
     // intent.  Explicit affordability variants keep their established native
