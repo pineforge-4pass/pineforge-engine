@@ -9,7 +9,6 @@
 #endif
 
 #include <cstdint>
-#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -23,13 +22,6 @@ using namespace pineforge;
 #ifndef PF_GRID_BUILD
 #define PF_GRID_BUILD ctest
 #endif
-
-// The driver supplies the fixture's feed fact before constructing either
-// observer. The real engine still owns every grid and every published bar.
-void declare_fixture_roll(BacktestEngine& host) {
-    if (const char* value = std::getenv("PF_TEST_CHART_DAY_ROLL"))
-        host.set_syminfo_metadata("day_starts_before_first_trade", std::stod(value));
-}
 
 void created(const char* adapter, const BacktestEngine& host) {
     std::cerr << "GRID CREATE " << PF_GRID_STRINGIFY(PF_GRID_BUILD) << ' '
@@ -60,7 +52,6 @@ public:
         config.initial_capital = 100000;
         config.default_qty_value = 1;
         configure_pine_strategy(config);
-        declare_fixture_roll(*this);
         created("pine", *this);
     }
     void on_source_bar(const Bar& bar) override {
@@ -76,10 +67,7 @@ private:
 #else
 class GridNative : public NativeStrategyHost {
 public:
-    GridNative() {
-        declare_fixture_roll(*this);
-        created("native", *this);
-    }
+    GridNative() { created("native", *this); }
     void on_native_run_begin() override { opened(*this, native_state().spec); }
     void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
         publish(*this, context.script_bar_open_ms, bar);

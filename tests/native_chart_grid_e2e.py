@@ -3,7 +3,6 @@ import argparse
 from datetime import date, datetime, time, timedelta
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -158,12 +157,8 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
-def run_child(root, command, raw_files, day_roll):
-    env = os.environ.copy()
-    env.pop("PF_TEST_CHART_DAY_ROLL", None)
-    if day_roll is not None:
-        env["PF_TEST_CHART_DAY_ROLL"] = str(day_roll)
-    write_json(root / "command.json", {"argv": list(map(str, command)), "day_roll": day_roll})
+def run_child(root, command, raw_files):
+    write_json(root / "command.json", {"argv": list(map(str, command))})
     for path, wanted in raw_files.items():
         gate("input file before launch " + path.name, digest_file(path), wanted)
     with (root / "stdout").open("wb") as out, (root / "stderr").open("wb") as err:
@@ -171,10 +166,10 @@ def run_child(root, command, raw_files, day_roll):
         # CSV and JSONL; never substitute a probe for the runner executable.
         if root.joinpath("stdin").is_file():
             with root.joinpath("stdin").open("rb") as stdin:
-                result = subprocess.run(command, stdin=stdin, stdout=out, stderr=err, env=env, check=False)
+                result = subprocess.run(command, stdin=stdin, stdout=out, stderr=err, check=False)
         else:
             result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=err, env=env, check=False)
+                                    stderr=err, check=False)
     write_json(root / "process.json", {"rc": result.returncode})
     for path, wanted in raw_files.items():
         gate("input file after launch " + path.name, digest_file(path), wanted)
@@ -262,10 +257,7 @@ def observe(args, root, route, case, stale=False):
             config = stage("config.json", json.dumps(native_config(session, tz, width, "grid-" + case)))
             command += ["--native-config", config, "--input-tf", "1", "--script-tf", str(width)]
 
-    # These fixtures use the recorded rolling feed. Its hourly control
-    # needs no declaration to produce the same labels.
-    day_roll = 1 if case in ("ny45", "ny240", "ny45-mask", "ny240-mask") else None
-    rc, stdout, stderr = run_child(root, command, pending, day_roll)
+    rc, stdout, stderr = run_child(root, command, pending)
     artifact_after = {name: digest_file(path) for name, path in paths.items()}
     gate("artifacts after process exit", artifact_after, build)
     if route != "pine-bars-refusal":

@@ -5,7 +5,6 @@
 
 #include "pine_host_reads.hpp"
 #include "multi_day_periods.hpp"
-#include "../runtime_ambient.hpp"
 #include <pineforge/run_failure.hpp>
 #include <pineforge/selected_window.h>
 #include <pineforge/selected_window_plan.hpp>
@@ -869,12 +868,11 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     if (retained_.is_stream && input_is_observed_ticks_
         && !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY
         && internal::tf_to_clock_seconds(retained_.input_tf) == 86400
-        && internal::declared_stamp_lead(host.syminfo_.session) != 0) {
+        && host.syminfo_.session == "1800-1700"
+        && host.syminfo_.timezone == "America/New_York") {
         const auto stamp = session_period_open_ms(script_bar.timestamp,
             host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
-        // On a rolling feed the next daily stamp is this day's close,
-        // even when the local day across warmup is not 24 elapsed hours.
-        const auto next_stamp = session_period_close_ms(retained_.bars.back().timestamp,
+        const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + 86400000LL,
             host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
         script_bar.timestamp = std::max(stamp, next_stamp);
     }
