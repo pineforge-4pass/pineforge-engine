@@ -42,13 +42,43 @@ Bar one_price(double price, std::int64_t timestamp) noexcept {
     return bar;
 }
 
-// The chart interval containing the last traded instant owns the entire lower OHLC,
-// including a quarter-hour straddler. Use this rule for input admission,
-// the standalone value projection and the retained cursor alike.
-auto lower_owner(const cal::SessionCalendar& calendar, const cal::Timeframe& chart,
+// A parent interval owns a child bar's entire OHLC at its last traded instant.
+auto lower_owner(const cal::SessionCalendar& calendar, const cal::Timeframe& parent,
                  const cal::NativeInterval& slot, cal::SessionDayMemo& memo) {
-    return cal::interval_containing(calendar, chart, slot.last_traded_close_ms - 1, memo);
+    return cal::interval_containing(calendar, parent, slot.last_traded_close_ms - 1, memo);
 }
+
+// An input that trades across a slot boundary belongs to the slot on its right.
+std::int64_t input_cut(const cal::SessionCalendar& calendar, const cal::Timeframe& input,
+                       std::int64_t boundary, cal::SessionDayMemo& memo) {
+    const auto cell = cal::interval_containing(calendar, input, boundary, memo);
+    return cell && cell->last_traded_close_ms > boundary ? cell->eligible_open_ms : boundary;
+}
+
+// Consecutive input opens up to the next cut belong to the same lower slot.
+struct InputOwners {
+    std::optional<cal::NativeInterval> chart, slot, owner;
+    std::int64_t next_slot_input = 0;
+
+    bool locate(const cal::SessionCalendar& calendar, const cal::Timeframe& input_tf,
+                const cal::Timeframe& lower_tf, const cal::Timeframe& chart_tf,
+                std::int64_t t, cal::SessionDayMemo& memo) {
+        if (!chart || t >= chart->next_period_open_ms) {
+            chart = cal::interval_containing(calendar, chart_tf, t, memo);
+            if (!chart) return false;
+        }
+        if (!slot || t >= next_slot_input) {
+            const auto cell = cal::interval_containing(calendar, input_tf, t, memo);
+            if (!cell || cell->last_traded_close_ms <= cell->eligible_open_ms) return false;
+            slot = lower_owner(calendar, lower_tf, *cell, memo);
+            if (!slot || slot->last_traded_close_ms <= slot->open_ms) return false;
+            owner = lower_owner(calendar, chart_tf, *slot, memo);
+            if (!owner) return false;
+            next_slot_input = input_cut(calendar, input_tf, slot->last_traded_close_ms, memo);
+        }
+        return true;
+    }
+};
 
 std::string clock_name(std::int64_t ms) {
     if (ms <= 0) return "unavailable";
@@ -220,25 +250,25 @@ std::vector<HistoryTickCoverage> history_tick_window(
             row.reason = "missing lower-timeframe feed";
             continue;
         }
-        const auto first_slot_open = slot->eligible_open_ms;
+        const auto first_slot_open = input_cut(*calendar, *source, slot->eligible_open_ms, memo);
         const bool leading_print = first_slot_open < begin;
         row.phase = leading_print ? "starts with straddler" : "aligned open";
         row.required_slots = 0;
         row.required_points = int(leading_print);
         row.actual_slots = row.actual_points = 0;
-        const bool usable_feed = source_ms <= required_ms && lower_ms % source_ms == 0
-            && required_ms % source_ms == 0;
+        const bool usable_feed = source_ms <= required_ms;
         while (slot && slot->eligible_open_ms < end) {
             const auto lo = slot->eligible_open_ms, hi = slot->last_traded_close_ms;
             if (hi <= lo) break;
             const auto owner = lower_owner(*calendar, *chart, *slot, memo);
             if (!owner) break;
+            const auto from = input_cut(*calendar, *source, lo, memo);
             if (owner->open_ms != b->open_ms) {
                 // The next chart bar owns the slot; this one keeps its close.
                 ++row.required_points;
                 if (usable_feed) {
-                    const Bar* p = at(lo);
-                    for (auto t = lo; t < end;) {
+                    const Bar* p = at(from);
+                    for (auto t = from; t < end;) {
                         const auto step = std::min(source_ms, end - t);
                         if (p != input + n && p->timestamp == t) ++p;
                         else missing(row, t, t + step);
@@ -251,11 +281,12 @@ std::vector<HistoryTickCoverage> history_tick_window(
             ++row.required_slots;
             int points = 4;
             if (usable_feed) {
-                const Bar* p = at(lo);
-                bool complete = true, single = true;
+                const auto to = input_cut(*calendar, *source, hi, memo);
+                const Bar* p = at(from);
+                bool complete = from < to, single = true;
                 const double open = p != input + n ? p->open : 0;
-                for (auto t = lo; t < hi;) {
-                    const auto step = std::min(source_ms, hi - t);
+                for (auto t = from; t < to;) {
+                    const auto step = std::min(source_ms, to - t);
                     while (p != input + n && p->timestamp < t) { complete = false; ++p; }
                     if (p == input + n || p->timestamp != t) {
                         missing(row, t, t + step);
@@ -267,7 +298,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
                     }
                     t += step;
                 }
-                if (p != at(hi)) complete = false;  // extra, off-grid input
+                if (p != at(to)) complete = false;  // extra, off-grid input
                 if (complete) {
                     points = single ? 1 : 4;
                     ++row.actual_slots;
@@ -353,15 +384,12 @@ std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
     const auto chart = cal::parse_timeframe(script_tf);
     const auto intrabar = cal::parse_timeframe(tradingview_intrabar_timeframe(script_tf));
     if (!input || !chart || !intrabar) return unchanged;
-    // The intrabars are aggregated from the input, so the input has to be a
-    // strictly finer fixed grid that tiles them: an intrabar of the input's
-    // own timeframe is the input path already, and a finer one (a 1- or
-    // 5-minute chart walks 10- or 30-second bars) cannot be built from it.
+    // Aggregate finer input bars. At the intrabar's own timeframe the
+    // input already is the path; coarser input cannot supply those bars.
     const std::int64_t input_ms = fixed_ms(*input);
     const std::int64_t intrabar_ms = fixed_ms(*intrabar);
     if (input_ms <= 0) return unchanged;
-    if (intrabar_ms != 0 && (intrabar_ms <= input_ms || intrabar_ms % input_ms != 0))
-        return unchanged;
+    if (intrabar_ms != 0 && intrabar_ms <= input_ms) return unchanged;
     for (int i = 1; i < n; ++i) {
         if (bars[i].timestamp <= bars[i - 1].timestamp) return unchanged;
     }
@@ -374,20 +402,10 @@ std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
     // the calendar's own intervals, the ones the kernel aggregates with.
     struct Row { std::int64_t chart_open; std::int64_t slot_open; std::int64_t owner_open; };
     std::vector<Row> rows(static_cast<std::size_t>(n));
-    std::optional<cal::NativeInterval> chart_at, slot_at, owner_at;
+    InputOwners owners;
     for (int i = 0; i < n; ++i) {
-        const std::int64_t t = bars[i].timestamp;
-        if (!chart_at || t < chart_at->open_ms || t >= chart_at->next_period_open_ms) {
-            chart_at = cal::interval_containing(*calendar, *chart, t, memo);
-            if (!chart_at) return unchanged;
-        }
-        if (!slot_at || t < slot_at->open_ms || t >= slot_at->next_period_open_ms) {
-            slot_at = cal::interval_containing(*calendar, *intrabar, t, memo);
-            if (!slot_at || slot_at->last_traded_close_ms <= slot_at->open_ms) return unchanged;
-            owner_at = lower_owner(*calendar, *chart, *slot_at, memo);
-            if (!owner_at) return unchanged;
-        }
-        rows[static_cast<std::size_t>(i)] = {chart_at->open_ms, slot_at->open_ms, owner_at->open_ms};
+        if (!owners.locate(*calendar, *input, *intrabar, *chart, bars[i].timestamp, memo)) return unchanged;
+        rows[static_cast<std::size_t>(i)] = {owners.chart->open_ms, owners.slot->open_ms, owners.owner->open_ms};
     }
 
     // Consecutive runs of the input: chart bars, and intrabars with their
@@ -474,7 +492,7 @@ std::int64_t after_stamp(std::int64_t stamp) {
 class MagnifierPathSource final : public NativeLowerPathSource {
     const Bar* input_;
     int n_;
-    std::optional<cal::Timeframe> chart_tf_, slot_tf_;
+    std::optional<cal::Timeframe> input_tf_, chart_tf_, slot_tf_;
     std::optional<cal::SessionCalendar> calendar_;
     bool fallback_ = true;
     std::size_t count_ = 0;
@@ -488,29 +506,21 @@ class MagnifierPathSource final : public NativeLowerPathSource {
         int at = 0;
         bool failed = false;
         cal::SessionDayMemo memo;
-        std::optional<cal::NativeInterval> chart, slot, owner;
+        InputOwners owners;
 
         explicit Rows(const MagnifierPathSource* value) : source(value) {}
         // Calendar memos are disposable caches, not part of cursor position.
         Rows(const Rows& other)
-            : source(other.source), at(other.at), failed(other.failed),
-              chart(other.chart), slot(other.slot), owner(other.owner) {}
+            : source(other.source), at(other.at), failed(other.failed), owners(other.owners) {}
         bool next(Row& row) {
             if (at == source->n_) return false;
             const auto t = source->input_[at].timestamp;
-            if (!chart || t < chart->open_ms || t >= chart->next_period_open_ms) {
-                chart = cal::interval_containing(*source->calendar_, *source->chart_tf_, t, memo);
-                if (!chart) { failed = true; return false; }
+            if (!owners.locate(*source->calendar_, *source->input_tf_, *source->slot_tf_,
+                               *source->chart_tf_, t, memo)) {
+                failed = true;
+                return false;
             }
-            if (!slot || t < slot->open_ms || t >= slot->next_period_open_ms) {
-                slot = cal::interval_containing(*source->calendar_, *source->slot_tf_, t, memo);
-                if (!slot || slot->last_traded_close_ms <= slot->open_ms) {
-                    failed = true; return false;
-                }
-                owner = lower_owner(*source->calendar_, *source->chart_tf_, *slot, memo);
-                if (!owner) { failed = true; return false; }
-            }
-            row = {chart->open_ms, slot->open_ms, owner->open_ms, at++};
+            row = {owners.chart->open_ms, owners.slot->open_ms, owners.owner->open_ms, at++};
             return true;
         }
     };
@@ -609,14 +619,13 @@ public:
         : input_(input), n_(input && n > 0 ? n : 0) {
         count_ = static_cast<std::size_t>(n_);
         if (n_ == 0) return;
-        const auto input_grid = cal::parse_timeframe(input_tf);
+        input_tf_ = cal::parse_timeframe(input_tf);
         chart_tf_ = cal::parse_timeframe(script_tf);
         slot_tf_ = cal::parse_timeframe(tradingview_intrabar_timeframe(script_tf));
-        if (!input_grid || !chart_tf_ || !slot_tf_) return;
-        const auto input_ms = fixed_ms(*input_grid);
+        if (!input_tf_ || !chart_tf_ || !slot_tf_) return;
+        const auto input_ms = fixed_ms(*input_tf_);
         const auto slot_ms = fixed_ms(*slot_tf_);
-        if (input_ms <= 0 || (slot_ms != 0 && (slot_ms <= input_ms || slot_ms % input_ms != 0)))
-            return;
+        if (input_ms <= 0 || (slot_ms != 0 && slot_ms <= input_ms)) return;
         for (int i = 1; i < n_; ++i)
             if (input_[i].timestamp <= input_[i - 1].timestamp) return;
         calendar_ = cal::parse_session(session, timezone);
