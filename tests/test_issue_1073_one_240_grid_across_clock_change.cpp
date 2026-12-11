@@ -57,7 +57,7 @@ bool check_row(const Row& row) {
 }
 
 bool check_non_change(const Row& row) {
-    // engine-only grid check: the probe step equals the cell. A cell that ends within one hour
+    // engine-only grid check: the sampling step equals the cell. A cell that ends within one hour
     // of its sample (the fall-back day's last cell, 21:00-22:00 UTC) has no later point inside
     // it; check_row checks its close.
     if (row.close <= row.sample + 60 * 60'000) {
