@@ -10904,8 +10904,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     }
     // Limit the opening part while the call still owns the projected book.
     // Units on the opposite side close and do not use the new side's room.
+    const double side = is_long ? 1.0 : -1.0;
     if (risk_.max_position_size > 0.0 && std::isfinite(snapshot.sizing.frozen_units)) {
-        const double held_on_side = std::max(0.0, is_long ? projected : -projected);
+        const double held_on_side = std::max(0.0, side * projected);
         const double room = risk_.max_position_size - held_on_side;
         if (snapshot.sizing.frozen_units > room)
             snapshot.sizing.frozen_units = floor_quantity_grid(room, staged_.quantity_grid);
@@ -11047,7 +11048,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 snapshot.sizing.equity * std::abs(normalized_qty) / 100.0, true, signal,
                 snapshot.sizing.fx);
         }
-        const double held = opposite_at_call > 0.0 ? 0.0 : std::abs(projected);
+        // The order being replaced still counts for sizing. Only live
+        // units that remain on this side of the projection reserve margin.
+        const double held = std::max(0.0, std::min(side * current, side * projected));
         double charged_held = held;
         if ((pooc_pass && close_all_precedes) || pooc_pass_flattens) {
             // The position before this pass's closes: the script's own view,
@@ -11212,7 +11215,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             own = typed_budget ? typed_budget->frozen_units
                                : typed_quantity_units(money, percent_sized, stop_price, snapshot.sizing.fx);
         }
-        const double side = is_long ? 1.0 : -1.0;
         if (direction_blocked) own = 0.0;
         if (risk_.max_position_size > 0.0)
             own = std::min(own, std::max(0.0, risk_.max_position_size - std::max(0.0, side * projected)));
