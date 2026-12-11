@@ -1,4 +1,5 @@
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/source/magnifier_intrabars.hpp>
 #include <pineforge/detail/udt_graph.hpp>
 #include <pineforge/selected_window.h>
 
@@ -492,6 +493,42 @@ void incomplete_or_unmeasured_window() {
         CHECK(row.path_kind == (late ? "partial lower" : "chart OHLC only"));
         CHECK(row.missing_from_ms == 0 && row.missing_to_ms == (late ? 10000 : 60000));
     }
+
+    std::vector<Bar> feed;
+    for (int i = 0; i < 15; ++i) {
+        const double open = 100 + 2 * i;
+        feed.push_back({open, open + 1, open - 1, open, 1, i * 120000});
+    }
+    Client client(history_config());
+    client.set_syminfo_session("24x7");
+    client.set_syminfo_timezone("UTC");
+    client.walk(feed, "2", "30", true);
+    const auto& rows = client.history_tick_coverage();
+    if (!expect_count("chart rows with two-minute input", rows.size(), 1)) return;
+    const auto& row = rows.front();
+    constexpr int points = 24;  // Six five-minute slots give four prints each, with no boundary print.
+    if (row.bodies)
+        std::fprintf(stdout, "two-minute input into five-minute slots bodies: %d\n", *row.bodies);
+    else
+        std::fprintf(stdout, "two-minute input into five-minute slots bodies: "
+                             "NOT COMPARED (expected %d, got none)\n", points);
+    CHECK(client.last_run_status() == 0 && client.last_error().empty());
+    CHECK(row.reason.empty() && row.path_kind == "retained lower");
+    CHECK(!row.missing_from_ms && !row.missing_to_ms);
+    CHECK(row.required_slots == 6 && row.actual_slots == 6);
+    CHECK(row.required_points == points && row.actual_points == points);
+    CHECK(row.bodies == points);
+    if (expect_count("reads with two-minute input", client.reads.size(), points)) {
+        // The input from minute four to six opens the second slot.
+        CHECK(client.reads[3].quote == feed[1].close && client.reads[4].quote == feed[2].open);
+    }
+
+    const auto path = tradingview_magnifier_bars(feed.data(), static_cast<int>(feed.size()),
+                                                "2", "30", "24x7", "UTC");
+    // The 30-minute bar owns six five-minute slots and needs no extra open or close.
+    if (!expect_count("standalone five-minute bars", path.size(), 6)) return;
+    CHECK(path[0].close == feed[1].close);
+    CHECK(path[1].open == feed[2].open);
 }
 
 enum class Close { EmptyId, FullPercent, PartialWithCap, ReissuedExit, Immediately };
