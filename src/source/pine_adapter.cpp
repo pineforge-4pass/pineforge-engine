@@ -9403,13 +9403,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const double preceding_close_qty =
         std::max(pending_same_bar_close_qty_, pooc_batch_close_qty);
     bool close_precedes_entry = preceding_close_qty > 0.0;
+    bool pending_entry_on_side = false;
     // The close-first fact (MarginRuleSwitches::close_first_admission): the
     // script closed the position this entry opposes -- strategy.close(<held
     // id>) or strategy.close_all() -- earlier on this script bar, however
     // that close sized or deferred its own order. TradingView fills such an
     // entry flat behind the close at the same point and never checks it on
-    // the price scale, at placement (rule 5) or at the fill; rule 2 still
-    // judges it (tests/fixtures/admission_rules cf1..cf10, c3b).
+    // the price scale at placement or fill (rule 5); rule 2 still applies.
     const bool close_first_fact = source_point && current != 0.0
         && ((current > 0.0) != is_long)
         && close_first_script_bar_ == source_point->decision.script_bar_open_ms
@@ -9452,10 +9452,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             const auto prior = placement_.find(handle.incarnation);
             if (prior == placement_.end()) continue;
             const auto& row = prior->second;
-            // Ignore a close already waiting on an earlier same-side reversal
-            // entry (#1058, #1127): a later entry on that reversal's side in
-            // the same calculation must not queue behind that child close,
-            // while an entry back on the closed side still sees the close.
+            if (!pending_entry_on_side && row.is_long == is_long && row.opening
+                && source_market_entry(row) && row.source_id != id && current_evaluation(row)
+                && row.placement_script_open_ms == script_bar) pending_entry_on_side = true;
+            // A later entry on the reversal's side does not wait on its child close.
             if (row.paired_reversal_parent.incarnation != 0) {
                 const auto rev_parent_it = placement_.find(row.paired_reversal_parent.incarnation);
                 if (rev_parent_it != placement_.end()
@@ -10015,11 +10015,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const double cap_position = priced ? current : projected;
     if (!same_bar_market_candidate && cap_position != 0.0
         && ((cap_position > 0.0) == is_long) && config_.pyramiding == 0
+        && (current == 0.0 || ((current > 0.0) == is_long) || pending_entry_on_side)
         && !(priced && config_.process_orders_on_close)
         && (!pooc_pass_flattens || opposite_queued_after_flatten())) {
-        // The first market call takes the opening slot even before it fills.
-        // An ignored add contributes no units to a later call's projection
-        // and no fill to the intraday count.
+        // A raw order can turn the projected book before a reversal fills.
+        // That does not reserve an entry slot on the new side.
         if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
         return;
     }
