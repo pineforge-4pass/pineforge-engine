@@ -9236,6 +9236,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             exit_has_no_opening_margin three_resting_stops_at_gap resent_stop_uses_replacement_equity)
         add_test(NAME order_model_${row} COMMAND test_order_funds_and_settlement ${row})
     endforeach()
+    add_executable(test_explicit_quantity_floor test_explicit_quantity_floor.cpp)
+    target_link_libraries(test_explicit_quantity_floor PRIVATE pineforge)
+    foreach(row IN ITEMS entry_long_15 entry_long_19 entry_short_15 entry_short_19
+                         close_long_15 close_long_19 close_short_15 close_short_19)
+        add_test(NAME o29_${row} COMMAND test_explicit_quantity_floor ${row})
+    endforeach()
 endif()
 
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
