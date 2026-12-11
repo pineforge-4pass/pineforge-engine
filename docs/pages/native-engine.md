@@ -653,9 +653,9 @@ search then sees only the unconsumed suffix (`born_on_remaining_path`,
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9055`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9076`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8979`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9068`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -2073,7 +2073,7 @@ replace-chain root is `RequestDefinition::root` (`native_order.hpp:850`) and
 the order core's chain index, which is all a cohort command reads about a
 request that is no longer working; a trail's arm ordinal
 (`NativeTrailState::activation_ordinal`) is its tracking state's
-(`TrailTrack` `native_order.hpp:733`); the FX-roll margin check reads the
+(`TrailTrack` `native_order.hpp:749`); the FX-roll margin check reads the
 last two driver points' instants; and a group-effect receipt whose outcome
 event was dropped stands on its own record. A host that wants the whole run
 after it has ended asks for `Full` (or `Commands`); the Pine adapter declares

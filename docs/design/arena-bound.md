@@ -155,12 +155,12 @@ overrides or imported libraries, its receipt must bind those inputs too.
 
 The carried declaration fields are visible in `PineStrategyConfig` at
 `include/pineforge/source/pine_adapter.hpp:83`. Their `project` projection starts at
-`src/source/pine_adapter.cpp:3632`. The relevant rules are:
+`src/source/pine_adapter.cpp:3637`. The relevant rules are:
 
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
-| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:666`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:3525`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | Extra source callbacks. The adapter passes its 1<<20 guard `kCoofLoopGuard` through the native cadence at `src/source/pine_adapter.cpp:3796`; the `kCoofLoopGuard` literal is declared at `include/pineforge/source/pine_adapter.hpp:79`. The native point budget is a callback bound, not a total fill bound. |
+| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:666`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:3530`). Do not assume this caps strategy.order or use it as an unconditional H. |
+| calc_on_order_fills | Extra source callbacks. The adapter passes its 1<<20 guard `kCoofLoopGuard` through the native cadence at `src/source/pine_adapter.cpp:3801`; the `kCoofLoopGuard` literal is declared at `include/pineforge/source/pine_adapter.hpp:79`. The native point budget is a callback bound, not a total fill bound. |
 | max_recalculations_per_point | Further executions still apply after callbacks stop; see the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:688-697`. The actual counter check is `src/native_execution_consumer.cpp:8465`. |
 | first-open COOF chain | A second source-side guard exists at `src/source/pine_scheduler_native.cpp:1099`. Count this source path; a native budget of 8 is not Pine's bound. |
 | process_orders_on_close | Adds a matching opportunity after calculation; projection at `src/source/pine_adapter.cpp:3741`. It does not impose an order/trade count. |
@@ -347,7 +347,7 @@ indexPeak(k) = 24 * slots(k)                       # k > 32
 | Consumed partial-cycle data | (41+2*L)*Q | `include/pineforge/source/pine_adapter.hpp:3066`; joined key at `src/source/pine_adapter.cpp:31238` |
 | Consumed partial-cycle index | indexPeak(Q) | `include/pineforge/detail/id_pair_store.hpp:642` |
 | Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `include/pineforge/detail/id_pair_ordered_fold.hpp:161`, `:165`, `:172`, size assertion for `Leaf`, `Branch` and `Snapshot` at `:183` |
-| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8688`, size assertion for `Row` at `:8670`, 64-row tail bound `kTailRows` at `:8675` |
+| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8688`, size assertion for `Row` at `:8689`, 64-row tail bound `kTailRows` at `:8694` |
 | Frozen external openings | **0 in this certified profile** | Stock source builds owned `BindOpenings` vectors at `src/source/pine_adapter.cpp:8518`, `:8525`, `:12079`; generic external owners are excluded below |
 
 The AVL node is seven uint64 words = 56 bytes, then its value and exact key
@@ -437,7 +437,7 @@ and its authority. Duplicate input and failed reads publish no new owner.
 The certified **stock-source EngineRecorded** profile excludes external
 `OpeningReadback` owners: the source paths cited in the table build vectors.
 `ExitScratchVersionsProduction::freeze_openings`
-(`src/source/exit_scratch_versions_production.cpp:849`) likewise builds an owned
+(`src/source/exit_scratch_versions_production.cpp:865`) likewise builds an owned
 vector rather than an external readback, as does the C-ABI translator's
 `BindOpenings` (`src/native_c_host.cpp:2357`).
 Consequently `per_user_bytes` explicitly emits `openings=0`, with that
