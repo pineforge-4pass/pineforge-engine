@@ -1078,9 +1078,13 @@ protected:
     // required" error for ``request.security_lower_tf``).
     void register_security_lower_tf_eval(int sec_id, const std::string& requested_tf,
                                          const std::string& input_tf);
+    // A named feed supplies its own bars inside each chart bar. An empty
+    // interval calls clear_security(sec_id) without evaluating a bar.
+    void register_security_lower_tf_eval(int sec_id, const std::string& symbol,
+                                         const std::string& requested_tf,
+                                         const std::string& input_tf);
     // Sub-bar index (0-based) of the current ``request.security_lower_tf``
-    // synthesis within the current chart bar. Returns 0 outside the
-    // synthesis loop. Used by codegen to clear its per-call vector at
+    // evaluation within the current chart bar. Used to clear the vector at
     // sub-bar 0 and push one element per sub-bar after.
     int security_lower_tf_sub_bar_index(int sec_id) const;
     // TradingView's request.security / request.security_lower_tf timeframe
@@ -1278,6 +1282,9 @@ private:
     // (read_ahead_foreign_security_sites). The registration fields are the
     // site's; the rest is per run.
     struct ForeignSecuritySite {
+        // A scalar subscribes to the merged series; an array reads a chart interval.
+        enum class Kind : std::uint8_t { Scalar, IntrabarArray };
+        Kind kind = Kind::Scalar;
         std::string symbol;         // the run-time key, exactly as the script passes it
         std::string requested_tf;   // the literal as registered ("" = the chart's)
         bool lookahead = false;       // barmerge.lookahead_on
@@ -1287,8 +1294,8 @@ private:
         // Per run: the feed key's timeframe (canonical spelling), whether the
         // symbol is invalid (the site then reads na throughout), the kernel
         // series the site reads (-1 when none), the feed the kernel serves it
-        // from (an index into the installed feeds), the context bars the
-        // payload has run on so far (the next one's bar_index and feed index),
+        // from (an index into the installed feeds), the feed position just
+        // past the last evaluated bar (its bar_index and feed index plus one),
         // and the close of the bar it ran on last. `eval` carries the
         // requested-context bar index into the payload's TA members; `syminfo`
         // is the context's SymInfo.
@@ -1301,10 +1308,10 @@ private:
         // The input the payload last ran on (-1: none yet): a gaps_on site
         // that received nothing on the current input reads na.
         std::int64_t last_input = -1;
-        // The bars the kernel's series has handed over so far, the next one's
-        // feed index. A bar the payload already ran on, because the merge
-        // rule made it visible on an earlier chart bar, is handed over below
-        // `delivered` and is not run again.
+        // Next feed position for the native series or the chart interval.
+        // A bar made visible early by the scalar merge is later handed over
+        // below `delivered` and is not run again. An array skips bars before
+        // its chart interval without publishing them.
         std::int64_t handed = 0;
         SecurityEvalState eval{};
         SymInfo syminfo{};
@@ -1353,11 +1360,14 @@ private:
     // one Input series per site, when every same-symbol site can be stepped
     // by the kernel; false (and `declared` untouched) otherwise.
     bool same_symbol_sites_routable(std::vector<NativeTimeframeSubscription>& declared);
-    // Lane XSYM-D: the foreign sites' per-run resolution. Each site's feed and
-    // facts are looked up, an InstrumentFeed series is appended to `declared`
-    // for every site that reads one, and a site that can read nothing fails
-    // the run closed (thrown, naming the symbol and timeframe).
+    // Resolve every foreign site's feed and facts. Scalar requests subscribe
+    // to the merged InstrumentFeed series; array requests read a chart
+    // interval of the resolved feed. A missing feed fails the run with the
+    // requested symbol and timeframe.
     void prepare_foreign_security_sites(std::vector<NativeTimeframeSubscription>& declared);
+    void validate_lower_tf_literal(const std::string& requested_tf,
+                                   const std::string& input_tf) const;
+    void read_foreign_intrabar_arrays(const Bar& chart_bar);
     // The site's payload on the next bar of its feed, in the requested
     // context: `bar` and `close_ms` are that bar's own.
     void run_foreign_site_bar(int sec_id, ForeignSecuritySite& site,

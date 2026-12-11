@@ -1528,6 +1528,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(site.gaps);
             f.b(site.ignore_invalid);
             if (site.series_selected_timeframe) f.s("series-selected-timeframe/v1");
+            if (site.kind == ForeignSecuritySite::Kind::IntrabarArray) f.s("array-request/v1");
             f.s(site.tf);
             f.b(site.invalid);
             f.i(site.subscription);

@@ -163,11 +163,8 @@ void source::PineStrategyHost::register_security_eval(
 // the existing eval-state plumbing and set ``lower_tf_array_requested``
 // so ``validate_security_timeframes`` can produce a precise diagnostic
 // when the chart's input TF makes lower-TF emulation impossible.
-void source::PineStrategyHost::register_security_lower_tf_eval(
-    int sec_id,
-    const std::string& requested_tf,
-    const std::string& input_tf
-) {
+void source::PineStrategyHost::validate_lower_tf_literal(
+        const std::string& requested_tf, const std::string& input_tf) const {
     const std::string& evaluator_input_tf =
         security_input_tf_.empty() ? input_tf : security_input_tf_;
     // The lower-TF door must own a malformed literal before delegating to
@@ -175,11 +172,24 @@ void source::PineStrategyHost::register_security_lower_tf_eval(
     if (!evaluator_input_tf.empty() && !requested_tf.empty()) {
         request_timeframe_seconds(requested_tf, true);
     }
+}
+
+void source::PineStrategyHost::register_security_lower_tf_eval(
+        int sec_id, const std::string& requested_tf, const std::string& input_tf) {
+    validate_lower_tf_literal(requested_tf, input_tf);
     auto before = security_eval_states_.size();
     register_security_eval(sec_id, requested_tf, input_tf, false, false);
     if (security_eval_states_.size() > before) {
         pine_security_state(sec_id).lower_tf_array_requested = true;
     }
+}
+
+void source::PineStrategyHost::register_security_lower_tf_eval(
+        int sec_id, const std::string& symbol, const std::string& requested_tf,
+        const std::string& input_tf) {
+    validate_lower_tf_literal(requested_tf, input_tf);
+    register_security_eval(sec_id, symbol, requested_tf, input_tf, false, false);
+    foreign_security_sites_.at(sec_id).kind = ForeignSecuritySite::Kind::IntrabarArray;
 }
 
 
@@ -354,6 +364,8 @@ thread_local bool source::detail::force_lower_tf_index_lookup_for_test = false;
 #endif
 
 int source::PineStrategyHost::security_lower_tf_sub_bar_index(int sec_id) const {
+    if (foreign_context_ && foreign_context_->eval.sec_id == sec_id)
+        return foreign_context_->eval.current_sub_bar_count;
     for (const auto& state : security_eval_states_) {
         if (state.sec_id == sec_id) {
             if (!request_delivery_stack_.empty()) {
@@ -415,6 +427,25 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
     // that invariant here.
     int input_seconds = internal::tf_to_clock_seconds(input_tf);
     int script_seconds = script_tf_seconds_;
+    const auto require_finer_than_chart = [&](const std::string& tf, int requested_seconds) {
+        if (script_seconds <= 0) {
+            throw coded<std::runtime_error>(
+                RunFailureCode::request_timeframe_unsupported,
+                {{"reason", "lower_tf_script_unknown"}},
+                "request.security_lower_tf: script timeframe is unknown — cannot validate '"
+                + tf + "' against script TF"
+            );
+        }
+        if (requested_seconds >= script_seconds) {
+            throw coded<std::runtime_error>(
+                RunFailureCode::request_timeframe_unsupported,
+                {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},
+                "request.security_lower_tf: requested timeframe '" + tf
+                + "' must be finer than script timeframe '" + script_tf_
+                + "'. Lower-TF API requires a strictly finer timeframe."
+            );
+        }
+    };
     // The host supplied bars finer than the chart (the auxiliary slice, or an
     // input finer than the script TF): the evaluators are fed those bars, not
     // the chart's.
@@ -534,23 +565,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         // input-passthrough path when the requested TF is also strictly
         // finer than the script TF.
         if (pine.lower_tf_array_requested) {
-            if (script_seconds <= 0) {
-                throw coded<std::runtime_error>(
-                    RunFailureCode::request_timeframe_unsupported,
-                    {{"reason", "lower_tf_script_unknown"}},
-                    "request.security_lower_tf: script timeframe is unknown — cannot validate '"
-                    + state.tf + "' against script TF"
-                );
-            }
-            if (requested_seconds >= script_seconds) {
-                throw coded<std::runtime_error>(
-                    RunFailureCode::request_timeframe_unsupported,
-                    {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},
-                    "request.security_lower_tf: requested timeframe '" + state.tf
-                    + "' must be finer than script timeframe '" + script_tf_
-                    + "'. Lower-TF API requires a strictly finer timeframe."
-                );
-            }
+            require_finer_than_chart(state.tf, requested_seconds);
             if (script_seconds % requested_seconds != 0) {
                 throw coded<std::runtime_error>(
                     RunFailureCode::request_timeframe_unsupported,
@@ -639,6 +654,12 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             pine.calling_close_completes_partial = true;
         }
 #endif
+    }
+    for (const auto& entry : foreign_security_sites_) {
+        const auto& site = entry.second;
+        if (site.kind != ForeignSecuritySite::Kind::IntrabarArray) continue;
+        const auto& tf = site.requested_tf.empty() ? script_tf_ : site.requested_tf;
+        require_finer_than_chart(tf, request_timeframe_seconds(tf, true));
     }
 }
 
@@ -1893,21 +1914,6 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
         std::vector<NativeTimeframeSubscription>& declared) {
     foreign_security_series_.assign(declared.size(), -1);
     if (foreign_security_sites_.empty()) return;
-    // The merge is judged per chart bar, and the kernel hands feed bars over
-    // per accepted input: the two agree only while the input IS the chart
-    // (a chart aggregated from finer input would publish, peek and clear on
-    // the finer cadence).
-    const int ratio = input_tf_.empty() || script_tf_.empty() ? 0
-                                                              : tf_ratio(input_tf_, script_tf_);
-    if (input_tf_.empty() || ratio > 1 || ratio == -1) {
-        RunFailureArgs aggregated{{"reason", "chart_input_aggregated"}};
-        if (!input_tf_.empty()) aggregated.emplace_back("input_tf", input_tf_);
-        if (!script_tf_.empty()) aggregated.emplace_back("script_tf", script_tf_);
-        throw coded<std::runtime_error>(
-            RunFailureCode::symbol_feeds_refused, aggregated,
-            "request.security of another symbol needs the chart's own bars as input; input '"
-            + input_tf_ + "' aggregated to chart '" + script_tf_ + "' is not supported");
-    }
     for (auto& entry : foreign_security_sites_) {
         const int sec_id = entry.first;
         ForeignSecuritySite& site = entry.second;
@@ -1973,6 +1979,21 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
             info.mintick = known->mintick;
         }
         site.syminfo = std::move(info);
+        // A chart interval reads the feed itself. Only a scalar reader
+        // subscribes to the kernel's merged series.
+        if (site.kind == ForeignSecuritySite::Kind::IntrabarArray) continue;
+        // A subscription is delivered per input; its merge expects chart bars.
+        const int ratio = input_tf_.empty() || script_tf_.empty() ? 0
+                                                                  : tf_ratio(input_tf_, script_tf_);
+        if (input_tf_.empty() || ratio > 1 || ratio == -1) {
+            RunFailureArgs aggregated{{"reason", "chart_input_aggregated"}};
+            if (!input_tf_.empty()) aggregated.emplace_back("input_tf", input_tf_);
+            if (!script_tf_.empty()) aggregated.emplace_back("script_tf", script_tf_);
+            throw coded<std::runtime_error>(
+                RunFailureCode::symbol_feeds_refused, aggregated,
+                "request.security of another symbol needs the chart's own bars as input; input '"
+                + input_tf_ + "' aggregated to chart '" + script_tf_ + "' is not supported");
+        }
         NativeTimeframeSubscription series;
         series.tf = site.tf;
         series.source = NativeSeriesSource::InstrumentFeed;
@@ -2038,7 +2059,33 @@ void source::PineStrategyHost::run_foreign_site_bar(
             : security_range_start_na_warmup_ && !site.series_selected_timeframe);
     PineRequestCallerScope caller_scope(
         *this, request_foreign_caller(sec_id, index), 0);
-    dispatch_pine_request(site.eval, bar, true, index, true);
+    // Every feed bar is complete. A bar outside the chart interval advances
+    // the expression's history without publishing an array element.
+    dispatch_pine_request(site.eval, bar, site.eval.current_sub_bar_count >= 0, index, true);
+}
+
+void source::PineStrategyHost::read_foreign_intrabar_arrays(const Bar& chart_bar) {
+    std::optional<std::int64_t> chart_close;
+    for (auto& [sec_id, site] : foreign_security_sites_) {
+        if (site.invalid || site.kind != ForeignSecuritySite::Kind::IntrabarArray) continue;
+        if (!chart_close) chart_close = chart_bar_close_ms(chart_bar.timestamp);
+        const auto views = NativeExecutionConsumer::bound(*this).bar_views();
+        const auto* slot = views.instrument_feed_count == 0
+            ? nullptr : views.instrument_feeds[site.feed];
+        const auto feed = native_instrument_feed_view(installed_symbol_feed(site.feed), slot);
+        int elements = 0;
+        while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {
+            const auto at = static_cast<std::size_t>(site.delivered);
+            const Bar& bar = feed.bars.data[at];
+            if (bar.timestamp >= *chart_close) break;
+            // The open assigns a feed bar to its chart interval. Earlier
+            // opens still reach the expression, with no index in this array.
+            site.eval.current_sub_bar_count = bar.timestamp < chart_bar.timestamp
+                ? -1 : elements++;
+            run_foreign_site_bar(sec_id, site, bar, feed.close_ms[at]);
+        }
+        if (elements == 0) clear_security(sec_id);
+    }
 }
 
 // TradingView merges another symbol's bars into a calendar (D/W/M) chart bar
@@ -2061,6 +2108,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
 // (the requested bar opening inside the chart bar there), keeps the kernel's
 // reading.
 void source::PineStrategyHost::read_ahead_foreign_security_sites(const Bar& chart_bar) {
+    read_foreign_intrabar_arrays(chart_bar);
     if (calendar_period_for(script_tf_) == CalendarPeriod::NONE) return;
     const std::int64_t chart_close = chart_bar_close_ms(chart_bar.timestamp);
     for (auto& entry : foreign_security_sites_) {
@@ -2098,7 +2146,7 @@ double source::PineStrategyHost::security_column_value(int sec_id,
     const auto found = foreign_security_sites_.find(sec_id);
     if (found == foreign_security_sites_.end()) return std::numeric_limits<double>::quiet_NaN();
     const ForeignSecuritySite& site = found->second;
-    if (site.subscription < 0 || site.delivered <= 0 || site.feed >= symbol_feeds_.size())
+    if (site.delivered <= 0 || site.feed >= symbol_feeds_.size())
         return std::numeric_limits<double>::quiet_NaN();
     const NativeInstrumentFeed& feed = installed_symbol_feed(site.feed);
     const auto at = static_cast<std::size_t>(site.delivered - 1);
