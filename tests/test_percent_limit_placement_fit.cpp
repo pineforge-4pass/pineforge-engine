@@ -11,8 +11,8 @@
 // Each expectation follows from the rule its row comment names, never from
 // what either code path prints. A row's declared percentage is test data.
 // All rows are at full margin, and every entry is long except H1s, M1s, M2s, the short base
-// of P2 / P4 and the short entry of P2s. A short entry keeps the existing sizing: M1s, M2s
-// and P2s pin that. The rows before the P rows are from flat
+// of P2 / P4 and the short entry of P2s. The affordable short mirrors
+// use their call's budget. The rows before the P rows are from flat
 // and without commission. A resting limit filled at an open better than its limit has row
 // H2 here; its other rows are in test_pending_entry_amount.cpp and
 // test_declared_zero_entry_budget.cpp. The P rows fill a resting limit as a same-side add
@@ -361,13 +361,10 @@ int main() {
     // is not checked. It fills at the bar-1 open 20.50 with the size taken at
     // the fill, floor(10010 / 20.50) = 488, which costs 10004 and fits.
     run(check("M1s", market_gap_up_shape(19.50), percent, 100.0, {true, 1, 20.50, 488.0}));
-    // M2s, the M1s shape at 95 %. No TradingView side: the short side keeps
-    // the existing sizing. The size over the limit, floor(9509.50 / 19.50) =
-    // 487, costs 487 x 20.00 = 9740 at the close and fits. A short entry is
-    // not sized on that close at its call: it takes the size at the fill,
-    // floor(9509.50 / 20.50) = 463, at the bar-1 open 20.50. Sized on the
-    // close at the call it would be floor(9509.50 / 20.00) = 475.
-    run(check("M2s", market_gap_up_shape(19.50), percent, 95.0, {true, 1, 20.50, 463.0}));
+    // No TradingView side for the affordable sell mirror.
+    // expectation corrected: 463 -> 475, because floor(9509.50 / 20)
+    // contracts are fixed at the close and fit at the open.
+    run(check("M2s", market_gap_up_shape(19.50), percent, 95.0, {true, 1, 20.50, 475.0}));
 
     // A1, rules 2 and 3: measured on TradingView with owned scripts
     // (2026-12-04); engine behaviour kept (green before the change). At 97 %
@@ -517,14 +514,10 @@ int main() {
     // fill floor((2443.75 - 25) / 9.50) = 254 (equity 9775).
     run(check_stacked("P5", {true, 400.0, 25.0}, 25.0,
                       {{true, 1, 10.00, 5, 9.60, 400.0}, {true, 3, 9.50, 5, 9.60, 259.0}}));
-    // P2s, the short mirror of P2. No TradingView side: the short side keeps
-    // the existing sizing. A short entry is not sized at its call: A takes
-    // 50 % of the equity at the fill over the limit. The long base is worth
-    // 400 x (10.50 - 10.00) = 200 more there, so A is floor(5100 / 10.50) =
-    // 485, the new short's own size; the long base closes at 10.50 on bar 3
-    // with its 400. Sized at the call it would be floor(5000 / 10.50) = 476
-    // (equity 10000).
+    // No TradingView side for the resting sell mirror.
+    // expectation corrected: 485 -> 476, because the call fixes the
+    // opening at floor(5000 / 10.50), before the held long gains value.
     run(check_stacked("P2s", {true, 400.0, 0.0, false}, 50.0,
-                      {{true, 1, 10.00, 3, 10.50, 400.0}, {false, 3, 10.50, 5, 10.40, 485.0}}));
+                      {{true, 1, 10.00, 3, 10.50, 400.0}, {false, 3, 10.50, 5, 10.40, 476.0}}));
     return status;
 }
