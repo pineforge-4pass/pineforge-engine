@@ -10,6 +10,7 @@ version number follows semantic versioning over the surfaces the
 - A stop that turns a position checks its opening units against the sending bar's equity. A shortfall after the fill is handled by the margin check.
 - TradingView has no requested bar that opens before the chart's first computed bar. The runner now drops those bars from every request feed when the chart has a declared series origin. Refs #1421.
 - Tests distinguish FIFO exit fills, bracket edits and opening margin calls on invented bars, and identify which expectations have a TradingView reading (#1557, #1483, #1481, #1471).
+- TradingView gives the short side the same close runs as the long side, and the engine now does too: a single-level limit entry or stop exit whose fill is the last in the bar's final segment supplies the bar's close calculation on either side (#1240).
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.
 - Both comparison runners keep the original run when it enters before the first reference trade. They no longer restart trading from a bar chosen from the reference trade list. (#1479)
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.

@@ -1209,11 +1209,6 @@ bool PineScheduler::keep_fill_at_close(const native_order::ExecutionAppliedEvent
     const bool single_stop_exit = order.family == PineOrderFamily::ExitStop && stop_only;
     const bool stop_entry_from_flat = entry_from_flat && stop_only;
     const bool limit_entry_from_flat = entry_from_flat && limit_only;
-    // Measured on the long side only: an entry that opens a long, or an exit placed while long.
-    const bool long_side = entry_from_flat
-        ? order.is_long
-        : order.projection_position_side == static_cast<std::int32_t>(PositionSide::LONG);
-    if (!long_side) return false;
     return single_limit_exit || single_stop_exit || stop_entry_from_flat || limit_entry_from_flat;
 }
 

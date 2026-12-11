@@ -244,8 +244,8 @@ bool check(const char* name, Run r) {
     // limit exit placed on that bar and filled in the bar's final segment, no close-time
     // calculation follows it; when the same exit fills at the bar's second extreme, one still
     // does. Third's last target fills on the return to the close, so no ordinary close follows.
-    // The captures measured the long side only, so the short side keeps its ordinary close.
-    if (r.shape != Shape::Third || !r.buy)
+    // The short capture showed the same close runs as the long capture.
+    if (r.shape != Shape::Third)
         bodies.emplace_back(Phase::None, left, rows.size()); // ordinary close
     const auto position = host.physical_position();
     bool ok = host.last_error().empty() && host.fills == fills && host.bodies == bodies
