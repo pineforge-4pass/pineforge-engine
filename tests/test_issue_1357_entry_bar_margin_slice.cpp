@@ -216,14 +216,6 @@ void check_gap(const GapRow& row) {
         const Trade trade = book.get_trade(i);
         if (trade.exit_id == "Guard") ++guard_fills;
         if (trade.entry_id == "Held" && trade.exit_comment == "Margin call") ++calls_on_held;
-        if (row.bracket_first) {
-            if (trade.entry_id == "Held" && trade.exit_id == "Guard") {
-                expect(row.name, "earlier bracket size", trade.qty, row.held);
-                expect(row.name, "earlier bracket at the open", trade.exit_time == at(2), true);
-                expect(row.name, "earlier bracket price", trade.exit_price, row.open);
-            }
-            continue;
-        }
         if (trade.entry_id == "Held" && trade.exit_id == "Turn") {
             ++turn_closes;
             expect(row.name, "whole outgoing position", trade.qty, row.held);
@@ -239,11 +231,10 @@ void check_gap(const GapRow& row) {
         }
     }
     expect(row.name, "calls on the outgoing position", calls_on_held, 0);
-    expect(row.name, "bracket fills", guard_fills, row.bracket_first ? 1 : 0);
-    if (!row.bracket_first) {
-        expect(row.name, "reversal closes the outgoing position once", turn_closes, 1);
-        expect(row.name, "units opened by the reversal", turn_units, row.opened);
-    }
+    // An earlier bracket ends at the turning call too, so it never fills.
+    expect(row.name, "bracket fills", guard_fills, 0);
+    expect(row.name, "reversal closes the outgoing position once", turn_closes, 1);
+    expect(row.name, "units opened by the reversal", turn_units, row.opened);
     std::fprintf(stderr, "%s: %s\n", row.name, failures == before ? "PASS" : "FAIL");
 }
 
@@ -348,10 +339,11 @@ int main() {
         {"V4a half equity", false, 50, 100, 0, kNaN, kNaN, 102, 5, 5},
         {"V4b half margin", false, 100, 50, 0, kNaN, kNaN, 138, 10, 10},
         // The script places the short's stop and limit, then submits the opposite
-        // entry on the same bar. The next open triggers the stop, which closes
-        // the whole short at the opening price. The margin check takes nothing
-        // from that short. The row checks the engine's handling of this order
-        // sequence; it has no reference reading for that sequence.
+        // entry on the same bar. The entry turns the position long at its call,
+        // which ends the short's stop and limit there, so the turn closes the
+        // whole short at the next open and opens its own size, and the margin
+        // check takes nothing from the short. Derived from that rule; the old
+        // value had no TradingView reading.
         {"N earlier bracket", false, 100, 100, 0, kNaN, 3, 102, 10, 3, true},
     };
     for (const auto& row : gaps) check_gap(row);

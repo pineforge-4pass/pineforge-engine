@@ -10871,6 +10871,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             const auto result = require_host().cancel(handle);
             if (result.status == native_order::CancelStatus::Cancelled) retire(handle);
         }
+    }
+    // A market entry call that turns the projected position off its side ends
+    // that side's exit orders at the call, also when the entry is refused
+    // later at its fill.
+    if ((special_sell_replacement && current_point) || (!priced && opposite_at_call > 0.0)) {
         std::vector<native_order::RequestHandle> carried_brackets;
         std::vector<SourceId> carried_ids;
         using CohortRow = std::remove_reference_t<decltype(*cohorts_by_id_.begin())>;
