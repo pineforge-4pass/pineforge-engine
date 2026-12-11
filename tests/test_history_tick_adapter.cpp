@@ -429,7 +429,29 @@ void magnifier_ownership() {
     magnifier_coverage_rows();
 }
 
+void flat_intrabar_inside_chart_bar() {
+    std::vector<Bar> minutes;
+    for (int i = 0; i < 15; ++i)
+        minutes.push_back({10, 12, 9, 11, 1, i * 60000});
+    for (int i : {4, 5}) minutes[i] = {20, 20, 20, 20, 0, i * 60000};
+    Client client(history_config());
+    client.set_syminfo_session("24x7");
+    client.set_syminfo_timezone("UTC");
+    client.walk(minutes, "1", "15", true);
+    const auto& rows = client.history_tick_coverage();
+    if (!expect_count("chart rows with a flat intrabar", rows.size(), 1)) return;
+    const auto& row = rows.front();
+    CHECK(row.reason.empty() && client.last_error().empty());
+    CHECK(row.path_kind == "retained lower" && !row.missing_from_ms && !row.missing_to_ms);
+    CHECK(row.required_slots == 7 && row.actual_slots == 7);
+    // Six ordinary intrabars, one flat intrabar and the chart's closing print.
+    CHECK(row.required_points == 26 && row.actual_points == 26 && row.bodies == 26);
+    if (!expect_count("history ticks with a flat intrabar", client.reads.size(), 26)) return;
+    CHECK(client.reads[8].quote == 20 && client.reads[9].quote == 10);
+}
+
 void incomplete_or_unmeasured_window() {
+    flat_intrabar_inside_chart_bar();
     for (int which : {0, 1, 2, 3}) {
         const bool late = which == 1, other = which == 2, no_print = which == 3;
         std::vector<Bar> feed;
