@@ -324,12 +324,13 @@ public:
         if (i == 0) adapter.entry("seed", false);
         if (i == 2) {
             if (physical_position().signed_units != -1) throw std::runtime_error("missing seed short");
-            // Independent statements, both claiming the one short. The first
-            // is cancelled before either can match.
-            adapter.close("seed", "first", 1);
+            const double na = std::numeric_limits<double>::quiet_NaN();
+            // The first statement needs its own close for the entry that will be withdrawn.
+            adapter.close("seed", "first", 1, na, false, 1);
             adapter.entry("withdraw", true);
             parent = waiting_parent(adapter, "withdraw");
-            adapter.close("seed", "second", 1);
+            // A different statement keeps its claim on the short while the first close is working.
+            adapter.close("seed", "second", 1, na, false, 2);
             adapter.entry("keep", true);
             second = waiting_parent(adapter, "keep");
             if (parent == second || waiting_parent(adapter, "withdraw") != parent
@@ -408,7 +409,9 @@ public:
             // A raw buy of two crosses zero. It is not an entry for which
             // the following FIFO close would wait; both orders are markets.
             adapter.order("flip", true, 2);
-            adapter.close("seed");
+            const double na = std::numeric_limits<double>::quiet_NaN();
+            // Give the close its own statement so it keeps its claim on the short after the queued buy.
+            adapter.close("seed", "", na, na, false, 1);
             for (const auto& row : adapter.fixture_pending_snapshots()) {
                 if (row.staged || row.snapshot.family != source::PineOrderFamily::Close) continue;
                 const auto& close = row.snapshot;

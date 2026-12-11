@@ -24,9 +24,12 @@ public:
             strategy_entry("unit", false, missing, missing, 1);
             strategy_entry("opening", true, missing, missing, 9);
         } else {
-            strategy_entry("opening", buy, missing, missing, amount == Amount::Cash ? 1000 : 100,
+            // This limit fills at the flat bar's open without adding its units to the peer's size.
+            constexpr double limit = 100;
+            strategy_entry("opening", buy, limit, missing, amount == Amount::Cash ? 1000 : 100,
                            "", "", 0, type(amount));
-            strategy_entry("unit", !buy, missing, missing, 1);
+            // The same limit keeps the fixed peer behind the opening at that print.
+            strategy_entry("unit", !buy, limit, missing, 1);
         }
         for (const auto& row : native_working_requests()) {
             const auto& d = *row.definition;
