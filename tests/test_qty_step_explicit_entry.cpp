@@ -223,13 +223,13 @@ public:
             if (oca_type_ == 1) {
                 strategy_order("sibling", is_long_, 1.0, is_long_ ? 0.5 : 1.5,
                                kNaN, "cancel", 1);
-                sibling_at_placement = pending_quantity("sibling");
+                read_pending_quantity("sibling", sibling_at_placement);
             }
-            source_quantity = pending_quantity("open");
+            read_pending_quantity("open", source_quantity);
         }
         if (pine_bar_index() == placement_bar + 1) {
             position_after_primary = live_position_size();
-            sibling_after_primary = pending_quantity("sibling");
+            sibling_pending = read_pending_quantity("sibling", sibling_after_primary);
         }
         if (pine_bar_index() == close_bar) {
             position_before_close = live_position_size();
@@ -239,20 +239,22 @@ public:
 
     double source_quantity = kNaN;
     double sibling_at_placement = kNaN;
-    double sibling_after_primary = kNaN;
+    double sibling_after_primary = 0;
+    bool sibling_pending = true;
     double position_after_primary = kNaN;
     double position_before_close = kNaN;
 
 private:
-    double pending_quantity(const char* id) const {
+    bool read_pending_quantity(const char* id, double& units) const {
         for (int i = 0; i < pending_order_count(); ++i) {
             pf_pending_order_v1_t row{};
             if (pending_intent_view().copy_v1(i, &row) == 0
                 && std::strcmp(row.id, id) == 0) {
-                return row.quantity_intent_units;
+                units = row.quantity_intent_units;
+                return true;
             }
         }
-        return kNaN;
+        return false;
     }
 
     double requested_;
@@ -334,7 +336,7 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
             CHECK(probe.last_error().empty());
             CHECK(bits(probe.source_quantity) == bits(row.request));
             CHECK(bits(probe.sibling_at_placement) == bits(1.0));
-            CHECK(std::isnan(probe.sibling_after_primary));
+            CHECK(!probe.sibling_pending);
             CHECK(matches_units(is_long ? probe.position_after_primary
                                         : -probe.position_after_primary));
             CHECK(matches_units(is_long ? probe.position_before_close
@@ -372,10 +374,13 @@ void test_oca_cancel_floored_opposite_bound() {
         CHECK(probe.last_error().empty());
         CHECK(bits(probe.source_quantity) == bits(request));
         CHECK(bits(probe.sibling_at_placement) == bits(1.0));
-        CHECK(probe.position_after_primary == 0.0);
-        CHECK(bits(probe.sibling_after_primary) == bits(1.0));
-        CHECK(bits(probe.position_before_close)
-              == bits(is_long ? 1.0 : -1.0));
+        // expectation corrected: flat -> the signed remainder, because the
+        // whole raw order trades and only the held part closes the seed.
+        const double remainder = executable - opposite_units;
+        const double position = is_long ? remainder : -remainder;
+        CHECK(bits(probe.position_after_primary) == bits(position));
+        CHECK(!probe.sibling_pending);
+        CHECK(bits(probe.position_before_close) == bits(position));
         CHECK(probe.live_position_size() == 0.0);
         CHECK(probe.trade_count() == 2);
         if (probe.trade_count() != 2) continue;
@@ -386,13 +391,15 @@ void test_oca_cancel_floored_opposite_bound() {
         CHECK(seed.entry_time == bars[0].timestamp);
         CHECK(seed.exit_time == bars[1].timestamp);
         CHECK(!seed.open_at_end);
-        const auto sibling = probe.get_trade(1);
-        CHECK(bits(sibling.qty) == bits(1.0));
-        CHECK(sibling.is_long == is_long);
-        CHECK(sibling.entry_id == "sibling");
-        CHECK(sibling.entry_time == bars[3].timestamp);
-        CHECK(sibling.exit_time == bars[3].timestamp);
-        CHECK(!sibling.open_at_end);
+        // expectation corrected: a later sibling lot -> the primary
+        // order's opening lot, because its full fill cancelled the sibling.
+        const auto opened = probe.get_trade(1);
+        CHECK(bits(opened.qty) == bits(remainder));
+        CHECK(opened.is_long == is_long);
+        CHECK(opened.entry_id == "open");
+        CHECK(opened.entry_time == bars[1].timestamp);
+        CHECK(opened.exit_time == bars[3].timestamp);
+        CHECK(!opened.open_at_end);
     }
 }
 
