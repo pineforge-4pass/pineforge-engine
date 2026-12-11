@@ -72,10 +72,9 @@ bool check(Route r, const char* label) {
     const auto* market = p.only_fill("market");
     if (!done || p.held != 1 || !p.original.incarnation || !p.sibling.incarnation
         || !seed || seed->bar != (counted ? 0 : 1) || seed->opened != 1
-        || !close || close->bar != (counted ? 1 : 2) || close->closed != 1 || close->opened != 0
-        || close->ordinal <= seed->ordinal || !market || market->incarnation == p.original.incarnation
-        || market->bar != close->bar || market->ordinal <= close->ordinal || market->price != 80
-        || market->opened != -5 || market->closed != 0)
+        || close || !market || market->incarnation != p.original.incarnation
+        || market->bar != (counted ? 1 : 2) || market->ordinal <= seed->ordinal || market->price != 80
+        || market->opened != -5 || market->closed != 1)
         return report("NOT COMPARED", label, p.amount);
 
     bool retired_original = false;
@@ -91,8 +90,7 @@ bool check(Route r, const char* label) {
             && cancel->cause->ordinal == market->ordinal && cancel->ordinal > market->ordinal)
             ++sibling_cancels;
     }
-    if (!retired_original) return report("NOT COMPARED", label, p.amount);
-    const bool ok = sibling_cancels == 1 && !p.sibling_working && p.fills.size() == 3
+    const bool ok = !retired_original && sibling_cancels == 1 && !p.sibling_working && p.fills.size() == 2
         && p.live_position_size() == -5;
     return report(ok ? "PASS" : "FAIL", label, p.amount);
 }

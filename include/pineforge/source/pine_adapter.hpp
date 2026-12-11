@@ -481,7 +481,6 @@ placement_audit_tombstones(const PlacementTable* table);
 // position it opposes, on the same bar -- from rule 5 and from the fill half;
 // rule 2 still judges it.
 struct MarginRuleSwitches {
-    bool decimal_sizing = true;           // shortest decimal of the quotient, floored
     bool slipped_signal_admission = true; // placement: money at c', price at c' +- slip
     bool unified_placement = true;        // placement half: rules 2 and 5 at the signal
     bool fill_price_recheck = true;       // fill half: the price-scale re-check
@@ -492,7 +491,6 @@ struct MarginRuleSwitches {
     bool negative_free_cash_call = true;  // negative free cash calls the unit too
     bool coof_next_point_close = true;    // COOF close after a call at the next point
     bool close_point_reversal = true;     // a close_all sized before a close-point call
-    bool pooc_fee_sizing = true;          // POOC default sizing on the slipped, fee-grossed unit
     // At the open, the orders the opening print executes fill before the
     // margin check runs there.
     bool point_fills_before_margin = true;
@@ -2235,6 +2233,7 @@ private:
     // pyramid first. forced_execution_price keeps the open fill.
     struct DeferredOpenMarketableSell {
         PlacementSnapshot snapshot;
+        native_order::OrderIntent intent;
         SourceId replacement_key;
         double fill_price = std::numeric_limits<double>::quiet_NaN();
         double path_position = 0.0;
@@ -2784,6 +2783,8 @@ private:
     void reroute_fixed_entries_before_request(bool invalidate_batch = true);
     std::size_t accepted_entries_in_cycle(bool is_long, const SourceId& id) const;
     bool opposite_entry_opening_pending(bool is_long) const;
+    bool keeps_sequential_sizing(bool is_long, double position) const noexcept;
+    double position_at_call(double held, const SourceId* replacing = nullptr) const;
     void submit_entry_with_policy(native_order::Request request, PlacementSnapshot snapshot,
                                  const SourceId& id, const EntrySubmissionContext& context);
     void reroute_incomplete_fixed_batch(bool invalidate_batch);
@@ -3073,7 +3074,10 @@ private:
     std::vector<DeferredOpenMarketableSell> deferred_open_marketable_sells_;
     // Flat stop entries the per-bar priced-entry throttle refused; re-armed
     // as their original stop at the bar close (validate_precommit is const).
-    mutable std::vector<PlacementSnapshot> throttled_reopen_rearm_;
+    struct RestingEntry : PlacementSnapshot {
+        native_order::OrderIntent intent;
+    };
+    mutable std::vector<RestingEntry> throttled_reopen_rearm_;
     int entry_openings_interval_index_ = -1;
     int entry_openings_this_interval_ = 0;
     std::vector<PendingSameBarCommand> pending_same_bar_commands_;

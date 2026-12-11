@@ -336,19 +336,23 @@ void hash_short_seed_plan(BrokerStateHashSink& f, const source::ShortSeedPlan& v
     f.i(value.seed_cycle); f.b(value.active); f.b(value.report_swap_pending);
 }
 
-void hash_native_request(BrokerStateHashSink& f, const native_order::Request& request) {
-    f.u(request.intent.index());
-    if (const auto* reduce = std::get_if<native_order::Reduce>(&request.intent)) {
+void hash_native_intent(BrokerStateHashSink& f, const native_order::OrderIntent& intent) {
+    f.u(intent.index());
+    if (const auto* reduce = std::get_if<native_order::Reduce>(&intent)) {
         f.u(reduce->size.index());
         if (const auto* units = std::get_if<native_order::ExplicitUnits>(&reduce->size)) f.d(units->units);
-    } else if (const auto* transact = std::get_if<native_order::Transact>(&request.intent)) {
+    } else if (const auto* transact = std::get_if<native_order::Transact>(&intent)) {
         f.d(transact->signed_units);
-    } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&request.intent)) {
+        if (transact->roundoff != 0.0) {
+            f.s("quantity remainder");
+            f.d(transact->roundoff);
+        }
+    } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&intent)) {
         f.d(reverse->signed_units);
-    } else if (const auto* sized = std::get_if<native_order::HostSized>(&request.intent)) {
+    } else if (const auto* sized = std::get_if<native_order::HostSized>(&intent)) {
         f.i(static_cast<std::int64_t>(sized->kind)); f.b(sized->side.has_value());
         if (sized->side) f.i(static_cast<std::int64_t>(*sized->side));
-    } else if (const auto* core_sized = std::get_if<native_order::Sized>(&request.intent)) {
+    } else if (const auto* core_sized = std::get_if<native_order::Sized>(&intent)) {
         // A core-sized opening carries its whole quantity in the basis, so the
         // source fingerprint must separate two commands that differ only there.
         f.i(static_cast<std::int64_t>(core_sized->side));
@@ -363,7 +367,16 @@ void hash_native_request(BrokerStateHashSink& f, const native_order::Request& re
         f.i(static_cast<std::int64_t>(core_sized->grid_policy));
         f.b(core_sized->reserve_percent_fee);
     }
+}
+
+void hash_native_request(BrokerStateHashSink& f, const native_order::Request& request) {
+    hash_native_intent(f, request.intent);
     f.s(request.label); f.s(request.comment);
+    if (request.fill_priority.open || request.fill_priority.path) {
+        f.s("fill priority");
+        f.u(request.fill_priority.open);
+        f.u(request.fill_priority.path);
+    }
     f.u(request.trigger.index());
     if (const auto* limit = std::get_if<native_order::Limit>(&request.trigger)) f.d(limit->price);
     else if (const auto* stop = std::get_if<native_order::Stop>(&request.trigger)) f.d(stop->price);
@@ -524,10 +537,14 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(deferred_open_marketable_sells_.size());
     for (const auto& sell : deferred_open_marketable_sells_) {
         hash_placement(f, sell.snapshot, comments, fee); f.s(sell.replacement_key);
+        hash_native_intent(f, sell.intent);
         f.d(sell.fill_price); f.d(sell.path_position); f.b(sell.open_marketable);
     }
     f.u(throttled_reopen_rearm_.size());
-    for (const auto& snapshot : throttled_reopen_rearm_) hash_placement(f, snapshot, comments, fee);
+    for (const auto& row : throttled_reopen_rearm_) {
+        hash_placement(f, row, comments, fee);
+        hash_native_intent(f, row.intent);
+    }
     f.i(entry_openings_interval_index_); f.i(entry_openings_this_interval_);
     f.u(pending_same_bar_commands_.size());
     for (const auto& command : pending_same_bar_commands_) {

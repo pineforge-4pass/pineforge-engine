@@ -167,7 +167,7 @@ void encode_payload(PayloadWriter& w, const native_order::RequestHandle& v) {
 #define PAYLOAD_MEMBERS(Type, ...) \
     void encode_payload(PayloadWriter& w, const Type& v) { __VA_ARGS__ }
 #define M(field) w.member(#field, v.field);
-PAYLOAD_MEMBERS(native_order::Transact, M(signed_units))
+PAYLOAD_MEMBERS(native_order::Transact, M(signed_units) M(roundoff))
 PAYLOAD_MEMBERS(native_order::ReverseTo, M(signed_units))
 PAYLOAD_MEMBERS(native_order::HostSized, M(kind) M(side))
 PAYLOAD_MEMBERS(native_order::CashValue, M(cash))
@@ -198,8 +198,11 @@ void encode_payload(PayloadWriter& w, const native_order::BindOpenings& v) {
         if (w.status == ScratchStatus::ok) w.member("opening", handle);
     }
 }
+PAYLOAD_MEMBERS(native_order::Request::FillPointPriority,
+    M(open) M(path))
 PAYLOAD_MEMBERS(native_order::Request,
-    M(intent) M(label) M(comment) M(trigger) M(capacity) M(owner) M(group) M(anchor))
+    M(intent) M(label) M(comment) M(trigger) M(capacity) M(owner) M(group) M(anchor)
+    M(fill_priority))
 
 void encode_payload(PayloadWriter& w, const OrderBirth& v) {
     w.member("cause", v.cause()); w.member("bar", v.bar()); w.member("timestamp", v.timestamp());
