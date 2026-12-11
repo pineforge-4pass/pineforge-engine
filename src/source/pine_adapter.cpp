@@ -9317,14 +9317,14 @@ double PineExecutionAdapter::position_at_call(double held, const SourceId* repla
 }
 
 namespace {
-// A resting order with a limit spends its budget at the rounded limit,
-// including when the eventual fill improves on that price.
+// Size a resting budget at the stop that arms it, or at the rounded
+// limit when no stop is set. A better fill does not change its size.
 std::optional<double> resting_limit_budget_price(bool buy, double limit, double stop,
                                                  double mark, double tick) {
-    if (!finite_positive(limit)) return std::nullopt;
     const bool awaits_stop = finite_positive(stop) && (buy ? mark < stop : mark > stop);
-    if (!awaits_stop && source_limit_marketable(buy, limit, mark)) return std::nullopt;
-    return source_entry_limit_on_tick(limit, tick, buy);
+    if (!finite_positive(limit) || (!awaits_stop && source_limit_marketable(buy, limit, mark))) return std::nullopt;
+    return finite_positive(stop) ? directional_tick(stop, tick, buy)
+                                 : source_entry_limit_on_tick(limit, tick, buy);
 }
 } // namespace
 
@@ -9610,9 +9610,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         if (pure_stop_entry) {
             basis.price = directional_tick(stop_price, tick, is_long)
                 + (is_long ? 1.0 : -1.0) * config_.slippage * tick;
-        } else if (const auto limit = resting_limit_budget_price(
+        } else if (const auto arming_price = resting_limit_budget_price(
                        is_long, limit_price, stop_price, basis.mark, tick)) {
-            basis.price = *limit;
+            basis.price = *arming_price;
         } else if (!priced) {
             basis.price = default_market_sizing_price(basis.mark, is_long);
         }
@@ -10904,22 +10904,22 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     }
     // The price that converts a budget can be a resting order's own level.
     // Its equity and FX still belong to the execution that submitted it.
-    const auto resting_limit = resting_limit_budget_price(is_long, limit_price, stop_price,
-                                                         snapshot.sizing.mark, staged_.syminfo.mintick);
+    const auto arming_price = resting_limit_budget_price(is_long, limit_price, stop_price,
+                                                        snapshot.sizing.mark, staged_.syminfo.mintick);
     if (default_sized && !magnified_stop_size) {
         if (pure_stop_entry && !default_stop_freeze) {
             snapshot.sizing.price = directional_tick(stop_price, staged_.syminfo.mintick, is_long)
                 + (is_long ? 1.0 : -1.0) * config_.slippage * staged_.syminfo.mintick;
-        } else if (resting_limit) {
-            snapshot.sizing.price = *resting_limit;
+        } else if (arming_price) {
+            snapshot.sizing.price = *arming_price;
         }
     }
     bool pooc_fee_sized = false;
     if (default_sized && finite_positive(snapshot.sizing.price)) {
         if (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
             || config_.default_qty_type == static_cast<int>(QtyType::CASH)) {
-            snapshot.sizing.frozen_units = resting_limit ? resting_limit_sizing_units(snapshot.sizing)
-                                                        : default_sizing_units(snapshot.sizing);
+            snapshot.sizing.frozen_units = arming_price ? resting_limit_sizing_units(snapshot.sizing)
+                                                       : default_sizing_units(snapshot.sizing);
         } else if (config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
             snapshot.sizing.frozen_units = floor_quantity_grid(config_.default_qty_value, staged_.quantity_grid);
         }
@@ -19454,9 +19454,9 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     snapshot.sizing = sizing_snapshot();
     if (default_sized && finite_positive(snapshot.sizing.price)) {
         if (config_.default_qty_type != static_cast<int>(QtyType::FIXED)) {
-            if (const auto limit = resting_limit_budget_price(is_long, limit_price, stop_price,
+            if (const auto arming_price = resting_limit_budget_price(is_long, limit_price, stop_price,
                     snapshot.sizing.mark, staged_.syminfo.mintick))
-                snapshot.sizing.price = *limit;
+                snapshot.sizing.price = *arming_price;
         }
         snapshot.sizing.frozen_units = config_.default_qty_type == static_cast<int>(QtyType::FIXED)
             ? floor_quantity_grid(config_.default_qty_value, staged_.quantity_grid)

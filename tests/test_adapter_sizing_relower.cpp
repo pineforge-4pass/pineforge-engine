@@ -953,7 +953,7 @@ void a_pure_stop_default_entry_keeps_its_own_sizing_branch() {
     CHECK(bits(pine.rows()[0].qty) != bits(100.0));
 }
 
-void a_resting_order_sizes_at_its_rounded_limit() {
+void a_resting_order_sizes_at_its_arming_price() {
     Account account;
     account.capital = 10000.0;
     account.qty_step = 0.01;
@@ -966,9 +966,9 @@ void a_resting_order_sizes_at_its_rounded_limit() {
     pine.run(bars.data(), static_cast<int>(bars.size()));
     REQUIRE(pine.trade_count() == 1);
     CHECK(pine.rows()[0].entry_price == 101.0);
-    // The entry books at 101, but its budget used the limit of 102:
-    // 1000 / 1.001 / 102 floors to 9.79 contracts.
-    CHECK(bits(pine.rows()[0].qty) == bits(979 * account.qty_step));
+    // The stop at 101 arms the entry; the limit at 102 admits its fill.
+    // After the fee reserve, 1000 / 1.001 / 101 floors to 9.89 contracts.
+    CHECK(bits(pine.rows()[0].qty) == bits(989 * account.qty_step));
 }
 
 // ===========================================================================
@@ -1370,8 +1370,8 @@ int main() {
          the_source_lot_floors_are_not_the_kernel_floor);
     test("pure-stop default entry keeps its own branch",
          a_pure_stop_default_entry_keeps_its_own_sizing_branch);
-    test("resting order sizes at its rounded limit",
-         a_resting_order_sizes_at_its_rounded_limit);
+    test("resting order sizes at its arming price",
+         a_resting_order_sizes_at_its_arming_price);
     test("a typed quantity is the kernel quotient",
          a_typed_quantity_is_the_kernel_quotient_under_the_source_floor);
     test("a staged FX series keeps Sized where the rates agree",
