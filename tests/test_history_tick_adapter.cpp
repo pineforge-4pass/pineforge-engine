@@ -323,6 +323,63 @@ void projected_timing() {
     }
 }
 
+void magnifier_coverage_rows() {
+    struct Window {
+        int open, end, available_from, slots, points;
+        const char* phase;
+    };
+    const auto check = [](const char* session, const char* input, const char* script, int step,
+                          const char* input_clock, const char* lower_clock,
+                          const std::vector<Window>& want) {
+        std::vector<Bar> feed;
+        for (int t = want.front().open; t < want.back().end; t += step)
+            feed.push_back({10, 12, 9, 11, 1, t});
+        NativeBeginArgs args{};
+        args.bars = feed.data(); args.n = static_cast<int>(feed.size());
+        args.input_tf = input; args.script_tf = script; args.bar_magnifier = true;
+        StagedConfiguration staged{};
+        staged.syminfo.session = session;
+        staged.syminfo.timezone = "UTC";
+        PineExecutionAdapter projector;
+        std::string error;
+        try {
+            (void)projector.project(history_config(), staged, args);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        CHECK(error.empty());
+        const auto& rows = projector.history_tick_coverage();
+        if (!expect_count("magnified chart rows", rows.size(), want.size())) return;
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            const auto& row = rows[i];
+            const auto& w = want[i];
+            CHECK(row.chart_open_ms == w.open && row.chart_end_ms == w.end);
+            CHECK(row.available_from_ms == w.available_from && row.available_to_ms == w.end);
+            CHECK(!row.missing_from_ms && !row.missing_to_ms);
+            CHECK(row.session == session && row.timezone == "UTC");
+            CHECK(row.required_input_clock == input_clock && row.actual_input_clock == input_clock);
+            CHECK(row.lower_clock == lower_clock && row.path_kind == "retained lower");
+            CHECK(row.phase == w.phase && row.reason.empty());
+            CHECK(row.required_slots == w.slots && row.actual_slots == w.slots);
+            CHECK(row.required_points == w.points && row.actual_points == w.points);
+            CHECK(!row.bodies && row.observations.empty());
+        }
+    };
+    constexpr int m = 60000;
+    check("24x7", "1", "15", m, "1m", "2m",
+          {{0, 15 * m, 0, 7, 29, "aligned open"},
+           {15 * m, 30 * m, 14 * m, 8, 33, "starts with straddler"}});
+    for (const char* session : {"24x7", "0007-0052"})
+        check(session, "10S", "1", 10000, "10s", "10s",
+              {{8 * m, 9 * m, 8 * m, 6, 24, "aligned open"}});
+    // The slot from minute 21 to 23 belongs to the middle bar. The last
+    // slot trades only from minute 51 to the session close at minute 52.
+    check("0007-0052", "1", "15", m, "1m", "2m",
+          {{7 * m, 22 * m, 7 * m, 7, 29, "aligned open"},
+           {22 * m, 37 * m, 21 * m, 8, 33, "starts with straddler"},
+           {37 * m, 52 * m, 37 * m, 8, 32, "aligned open"}});
+}
+
 void magnifier_ownership() {
     std::vector<Bar> minutes;
     for (int i = 0; i < 60; ++i) {
@@ -369,6 +426,7 @@ void magnifier_ownership() {
             CHECK(client.reads[execution++].quote == quote);
         }
     }
+    magnifier_coverage_rows();
 }
 
 void incomplete_or_unmeasured_window() {
