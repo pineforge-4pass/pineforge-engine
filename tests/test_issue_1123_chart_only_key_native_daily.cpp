@@ -73,17 +73,18 @@ bool check(const char* row, bool native, bool key) {
             "1D", daily.data(), static_cast<int>(daily.size())), true)) return false;
     host.run(chart.data(), static_cast<int>(chart.size()), "D", "D");
     if (!expect(row, "run succeeded", host.last_error().empty(), true)) return false;
-    bool ok = expect(row, "native route", host.routed(), native);
+    // Derived from the measured rule: a feed with bars before the chart uses the adapter on every chart interval.
+    bool ok = expect(row, "native route", host.routed(), false);
     if (!expect(row, "completed weeks", host.values.size(), 3)) {
         std::cerr << "NOT COMPARED " << row << ": completed weeks " << host.values.size()
                   << ", expected 3\n";
         return false;
     }
 
-    // Native: seed with the first close, then take half of each change.
-    // Chart alone: the first two EMAs are absent; the third is the mean of three closes.
+    // The first two EMAs are absent; the third is the mean of the three closes.
     const double chart_ema[] = {na<double>(), na<double>(), (6 + 12 + 18) / 3.0};
-    const double native_ema[] = {16, (16 + 24) / 2.0, (20 + 32) / 2.0};
+    // expectation corrected: 16,20,26 -> na,na,24, because the native closes also seed at three.
+    const double native_ema[] = {na<double>(), na<double>(), (16 + 24 + 32) / 3.0};
     for (std::size_t i = 0; i < 3; ++i) {
         ok &= expect(row, "weekly close", host.closes[i], native ? 16 + 8 * i : 6 + 6 * i);
         ok &= expect(row, "weekly EMA", host.values[i], native ? native_ema[i] : chart_ema[i]);

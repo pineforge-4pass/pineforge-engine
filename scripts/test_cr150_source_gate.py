@@ -2207,7 +2207,8 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1745 -> 1752, because U2095-U2101 add seven unreviewed groups, six for the stop reversal in src/source/pine_adapter.cpp and the day roll key name in src/runtime_ambient.hpp; they remain OPEN.
         # expectation corrected: 1752 -> 1746, the gate's own count: the six stop reversal groups (U2095-U2100) leave the manifest with the code this train does not carry; the day roll key name (U2101) remains OPEN.
         # expectation corrected: 1746 -> 1748, because U2102 and U2103 add two unreviewed groups, the kernel member daily_stamp_calendar_ in include/pineforge/engine.hpp and its one write in src/source/pine_strategy_host.cpp; they remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2 + 2 + 4 + 1 + 9 + 7 - 6 + 2
+        # expectation corrected: 1748 -> 1745, because U1983, U1984 and U2067 are removed.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2 + 2 + 4 + 1 + 9 + 7 - 6 + 2 - 3
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
