@@ -151,6 +151,7 @@ struct XauDaily final : source::PineStrategyHost {
         cfg.process_orders_on_close = false;
         initial_capital_ = cfg.initial_capital;
         set_syminfo_session("1800-1700");
+        set_syminfo_metadata("day_starts_before_first_trade", 1.0);
         set_syminfo_timezone("America/New_York");
         set_syminfo_mintick(0.001);
     }

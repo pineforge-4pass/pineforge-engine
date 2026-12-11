@@ -13,9 +13,8 @@
 // The 60 grid is the same on both (first bucket 18:00-19:00).
 //
 // The host declares the fact with set_syminfo_metadata under
-// "day_starts_before_first_trade": 1 yes, 0 no. Nothing declared keeps the
-// session string's rule, the 17:00 roll, which the existing day-stamp grid
-// test holds. Owned synthetic bars: one trading day, Sunday 2025-06-01 18:00
+// "day_starts_before_first_trade": 1 yes, 0 no. Without that fact the day
+// starts at the first trade. Owned synthetic bars: Sunday 2025-06-01 18:00
 // EDT (22:00Z) to Monday 2025-06-02 16:45 EDT (20:45Z).
 #include <cstdint>
 #include <cstdio>
@@ -95,12 +94,14 @@ struct DayRollHost : public source::PineStrategyHost {
         Reading& r = bar.timestamp == kFirstBar ? first : last;
         r.seen = true;
         const auto day = ::pineforge::CalendarPeriod::DAY;
-        r.day_open = ::pineforge::session_period_open_ms(bar.timestamp, kZone, kSession, day);
-        r.day_close = ::pineforge::session_period_close_ms(bar.timestamp, kZone, kSession, day);
-        r.open240 = ::pineforge::session_intraday_bucket_open_ms(bar.timestamp, 4 * 3600, kZone, kSession);
-        r.end240 = ::pineforge::session_intraday_bucket_end_ms(bar.timestamp, 4 * 3600, kZone, kSession);
-        r.open60 = ::pineforge::session_intraday_bucket_open_ms(bar.timestamp, 3600, kZone, kSession);
-        r.end60 = ::pineforge::session_intraday_bucket_end_ms(bar.timestamp, 3600, kZone, kSession);
+        const auto& zone = syminfo_.timezone;
+        const auto& session = syminfo_.session;
+        r.day_open = ::pineforge::session_period_open_ms(bar.timestamp, zone, session, day);
+        r.day_close = ::pineforge::session_period_close_ms(bar.timestamp, zone, session, day);
+        r.open240 = ::pineforge::session_intraday_bucket_open_ms(bar.timestamp, 4 * 3600, zone, session);
+        r.end240 = ::pineforge::session_intraday_bucket_end_ms(bar.timestamp, 4 * 3600, zone, session);
+        r.open60 = ::pineforge::session_intraday_bucket_open_ms(bar.timestamp, 3600, zone, session);
+        r.end60 = ::pineforge::session_intraday_bucket_end_ms(bar.timestamp, 3600, zone, session);
     }
 
     bool run_day() {
@@ -180,6 +181,34 @@ void test_60_grid_is_the_same_either_way() {
     }
 }
 
+// A fresh handle with no metadata entry: the same first-trade day as the
+// measured non-rolling feeds. The hourly cell still starts at the first bar.
+void test_no_fact_starts_at_the_first_trade() {
+    DayRollHost host;
+    host.set_syminfo_timezone(kZone);
+    host.set_syminfo_session(kSession);
+    CHECK(host.run_day());
+    CHECK_EQ_MS(host.first.day_open, kFirstBar);
+    CHECK_EQ_MS(host.first.day_close - host.first.day_open, 23 * 60 * kMinute);
+    CHECK_EQ_MS(host.first.open240, kFirstBar);
+    CHECK_EQ_MS(host.first.open60, kFirstBar);
+    CHECK_EQ_MS(host.first.end60, kFirstBar + 60 * kMinute);
+}
+
+// The same instants on a different clock: first trade at 17:00 Chicago,
+// previous close at 16:00. This is a synthetic application of the roll rule.
+void test_declared_roll_uses_the_previous_close() {
+    DayRollHost host;
+    host.set_syminfo_timezone("America/Chicago");
+    host.set_syminfo_session("1700-1600");
+    host.set_syminfo_metadata(kDayRollKey, 1.0);
+    CHECK(host.run_day());
+    const auto roll = utc_ms(2025, 6, 1, 21);
+    CHECK_EQ_MS(host.first.day_open, roll);
+    CHECK_EQ_MS(host.last.day_close - host.first.day_open, 24 * 60 * kMinute);
+    CHECK_EQ_MS(host.first.open240, roll);
+}
+
 }  // namespace
 
 int main() {
@@ -187,6 +216,8 @@ int main() {
     test_declared_no_starts_the_day_at_the_first_trade();
     test_declared_yes_keeps_the_roll_before_the_first_trade();
     test_60_grid_is_the_same_either_way();
+    test_no_fact_starts_at_the_first_trade();
+    test_declared_roll_uses_the_previous_close();
     std::printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
 }

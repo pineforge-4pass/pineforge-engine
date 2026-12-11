@@ -583,6 +583,7 @@ static void test_default_cut_oanda_1d_weekly() {
     const auto aux = session_bars(utc_ms(2025, 3, 30, 22, 0), utc_ms(2025, 5, 2, 21, 0),
                                   60'000, -4, oanda_open);
     SplitGateHarness h("W", "D", "240");
+    h.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     run_split(h, chart, aux, "1D", "America/New_York", "1800-1700", "cfd");
     CHECK(!h.completed[0].empty(), "W completed on the 1D chart");
     if (!h.completed[0].empty())
@@ -700,6 +701,7 @@ static void test_single_feed_cfd_actual_open_is_not_partial() {
     BucketGateHarness h("15", "D", "W", "M");
     h.set_syminfo_timezone(NY);
     h.set_syminfo_session("1800-1700");
+    h.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     h.set_syminfo_type("cfd");
     h.run(bars.data(),static_cast<int>(bars.size()),"15","15");
     CHECK(h.last_error().empty(), "single-feed cfd aligned run succeeds");

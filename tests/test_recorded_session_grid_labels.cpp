@@ -4,6 +4,7 @@
 #include <pineforge/timeframe.hpp>
 
 #include "../src/native_calendar_memo.hpp"
+#include "../src/runtime_ambient.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -21,9 +22,11 @@ struct Row {
     const char* windows;
     int minute;
     int label;
+    signed char day_roll = pineforge::internal::kDayRollUnset;
 };
 
 bool check(const Row& row, const char* mask) {
+    const pineforge::internal::DayRollScope roll(row.day_roll);
     const std::string session = std::string(row.windows) + mask;
     const auto calendar = nc::parse_session(session, "UTC");
     const auto target = nc::parse_timeframe("240");
@@ -81,7 +84,7 @@ int main() {
     constexpr Row rows[] = {
         {"1800-1700,1720-1740", hm(18, 15), hm(18, 0)},
         {"1800-1700,1720-1740", hm(17, 25), hm(14, 0)},
-        {"1800-1700", hm(18, 15), hm(17, 0)},
+        {"1800-1700", hm(18, 15), hm(17, 0), pineforge::internal::kDayRollYes},
         {"0930-1200,1300-1600,1630-1700", hm(13, 45), hm(13, 30)},
         {"0930-1200,1300-1600,1630-1700", hm(16, 45), hm(13, 30)},
         {"0930-1200,1300-1600", hm(13, 45), hm(13, 0)},

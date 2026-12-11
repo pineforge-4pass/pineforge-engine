@@ -171,7 +171,7 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // rolls to the next allowed trading date; D/W/M intervals include all its cycles.
 //
 // The trading-day origin is that first-window start. The fixed grid can use
-// an earlier stamp; for 1800-1700 the fixed stamp is 17:00 (see NativeInterval).
+// an earlier stamp when the feed declares a roll at the previous session close.
 //
 // Fold tie-break (civil -> epoch): a repeated local civil time maps to the
 // earlier UTC occurrence (first time through). Adjacent intervals that share
@@ -482,12 +482,11 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
 // fields. Fixed buckets add elapsed UTC seconds/minutes from the session-day
 // origin and clip to the union of windows. Calendar periods use civil
 // session-day / week / month boundaries and every session window.
-// Two recorded session texts, alone or before a day mask, lead that origin.
-// On "0930-1200,1300-1600" the grid starts at 09:00, but the first bucket is
-// clipped to the 09:30 stamp. On "1800-1700" the grid and stamp both start
-// at 17:00. The closed hour is then part of the upcoming stamp day, while
-// eligible trading still starts at 18:00. Fixed buckets with a lead end no
-// later than the next stamp.
+// With a declared day roll, the fixed grid starts at the previous close;
+// the break belongs to the upcoming day, but contains no eligible trades.
+// A fixed cell that would bridge the entire daily break splits at the close.
+// A distinct intraday rule on "0930-1200,1300-1600" starts the grid at
+// 09:00 but clips the first bucket to the 09:30 stamp.
 //
 // A timestamp in a declared closed gap still belongs to the period whose
 // [open, next period open) covers it; last_traded_close may then precede it.

@@ -141,6 +141,7 @@ void replay(const char* slug, const std::vector<Shape>& shapes) {
     reader.shapes = shapes;
     reader.set_syminfo_timezone("America/New_York");
     reader.set_syminfo_session("1800-1700");
+    reader.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     reader.set_syminfo_type("cfd");
     reader.set_syminfo_string("tickerid", "TEST:XAUUSD");
     for (std::size_t s = 0; s < shapes.size(); ++s) {

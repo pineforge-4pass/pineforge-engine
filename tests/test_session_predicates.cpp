@@ -20,6 +20,7 @@
 #include <pineforge/timeframe.hpp>
 
 #include "exit_comment_tape.hpp"
+#include "../src/runtime_ambient.hpp"
 
 #ifndef PINEFORGE_SESSION_CLOCK_FIXTURE_DIR
 #error "PINEFORGE_SESSION_CLOCK_FIXTURE_DIR must name tests/fixtures/session_clock"
@@ -288,6 +289,7 @@ struct ChartFacts {
     const char* tf;
     const char* sym_tz;
     const char* sym_session;
+    signed char day_roll = internal::kDayRollUnset;
 };
 
 // The w11 sess2400 probe: a,b,c,d,e,f,g,k|h,i,j (strategy.pine in each tape).
@@ -593,6 +595,7 @@ static const PeriodField kTfd5Fields[] = {
 // Every reading of one tape against the engine; returns the readings compared.
 static int replay_period_tape(const ChartFacts& chart, const PeriodField* fields,
                               std::size_t count, int& wrong) {
+    const internal::DayRollScope roll(chart.day_roll);
     bool ok = true;
     const auto readings =
         exit_comment_tape::read(PINEFORGE_SESSION_PERIOD_FIXTURE_DIR, chart.slug, ok);
@@ -652,7 +655,7 @@ static void test_session_period_tapes() {
         {{"w12-tfd4-btc60", "60", "UTC", "24x7"}, kTfd4Fields, tfd4},
         {{"w12-tfd4-btc15", "15", "UTC", "24x7"}, kTfd4Fields, tfd4},
         {{"w12-tfd4-aapl15", "15", "America/New_York", "0930-1600"}, kTfd4Fields, tfd4},
-        {{"w12-tfd5-xau15", "15", "America/New_York", "1800-1700"}, kTfd5Fields, tfd5},
+        {{"w12-tfd5-xau15", "15", "America/New_York", "1800-1700", internal::kDayRollYes}, kTfd5Fields, tfd5},
     };
     for (const Tape& tape : tapes) {
         int wrong = 0;
@@ -695,14 +698,14 @@ static void test_time_close_function_tapes() {
     static const Tape tapes[] = {
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR, {"w12-tclose-btc15", "15", "UTC", "24x7"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
-         {"w12-tclose-xau15", "15", "America/New_York", "1800-1700"}, 0, 3},
+         {"w12-tclose-xau15", "15", "America/New_York", "1800-1700", internal::kDayRollYes}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
          {"w12-tclose-aapl15", "15", "America/New_York", "0930-1600"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
          {"w12-tclose-eur15", "15", "America/New_York", "1700-1700"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR, {"w12-tclose-btc1d", "1D", "UTC", "24x7"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
-         {"w12-tclose-xau1d", "1D", "America/New_York", "1800-1700"}, 0, 3},
+         {"w12-tclose-xau1d", "1D", "America/New_York", "1800-1700", internal::kDayRollYes}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
          {"w12-tclose-aapl1d", "1D", "America/New_York", "0930-1600"}, 39, 3},
         {PINEFORGE_DST_DAY_CLOSE_FIXTURE_DIR,
@@ -711,6 +714,7 @@ static void test_time_close_function_tapes() {
     static const char* const kPeriod[] = {"D", "W", "M"};
     for (const Tape& tape : tapes) {
         const ChartFacts& chart = tape.chart;
+        const internal::DayRollScope roll(chart.day_roll);
         bool ok = true;
         const auto readings = exit_comment_tape::read(tape.dir, chart.slug, ok);
         CHECK(ok);
