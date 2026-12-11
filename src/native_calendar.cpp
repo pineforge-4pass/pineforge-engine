@@ -63,6 +63,7 @@ struct SessionDay {
     int64_t origin_ms = 0;
     int64_t last_traded_ms = 0;
     int64_t next_origin_ms = 0;
+    int64_t stamp_ms = 0, next_stamp_ms = 0;
     std::vector<EpochSpan> spans;
 };
 
@@ -77,9 +78,6 @@ struct FixedGridLeads {
     int64_t stamp_ms;
     int64_t grid_ms;  // Relative to the stamp.
     bool window_grid;
-    // A stamp lead the declared day roll removed: no cell crosses the instant
-    // that lead would have stamped before the next origin.
-    int64_t roll_ms;
 };
 
 bool mul_ok(int64_t a, int64_t b, int64_t& out) {
@@ -436,19 +434,27 @@ int64_t last_span_end(const std::vector<EpochSpan>& spans, int64_t origin_ms) {
     return last;
 }
 
-// The part of session_day_from_open that asks libc: the cycle's two origins,
-// and each civil span of `civil_union` rewritten in place as the instants it
+// The part of session_day_from_open that asks libc: the cycle's opens and
+// stamps, and each civil span rewritten in place as the instants it
 // resolves to (a span that does not resolve is left empty). False when the
 // cycle has no positive length.
 bool resolve_session_day_instants(const SessionCalendar& cal, const CivilDate& open_date,
-                                  int64_t& cycle_start, int64_t& cycle_end,
-                                  std::vector<EpochSpan>& civil_union) {
+                                  SessionDay& day) {
     const auto start = origin_on(cal, open_date);
     const auto end = origin_on(cal, add_days(open_date, 1));
     if (!start || !end || *end <= *start) return false;
-    cycle_start = *start;
-    cycle_end = *end;
-    for (EpochSpan& civ : civil_union) {
+    day.origin_ms = day.stamp_ms = *start;
+    day.next_origin_ms = day.next_stamp_ms = *end;
+    const int lead = ::pineforge::internal::declared_stamp_lead(cal.literal());
+    if (lead != 0) {
+        const int64_t wall = civil_minutes(open_date, cal.origin_minutes() - lead);
+        const auto stamp = resolve_civil_minutes(cal.timezone(), wall);
+        const auto next_stamp = resolve_civil_minutes(cal.timezone(), wall + 1440);
+        if (!stamp || !next_stamp) return false;
+        day.stamp_ms = *stamp;
+        day.next_stamp_ms = *next_stamp;
+    }
+    for (EpochSpan& civ : day.spans) {
         const auto a = resolve_civil_minutes(cal.timezone(), civ.start_ms);
         const auto b = resolve_civil_minutes(cal.timezone(), civ.end_ms);
         if (!a || !b) {
@@ -497,8 +503,6 @@ bool resolve_day_from_open(const SessionCalendar& cal, const CivilDate& open_dat
         trading = civil_from_days(floor_div(nominal_end_cm - 1, 1440));
     }
 
-    int64_t cycle_start = 0;
-    int64_t cycle_end = 0;
     // A zoned calendar holds its zone for the whole day: at most one switch of
     // the process TZ before the first conversion and one restore after the
     // last (made by the thread's ZoneRestoreScope where one is open), whatever
@@ -507,19 +511,15 @@ bool resolve_day_from_open(const SessionCalendar& cal, const CivilDate& open_dat
     bool cycle_found = false;
     if (zoned) {
         const tz_util::ScopedTimezone day_zone(cal.timezone());
-        cycle_found = resolve_session_day_instants(cal, open_date, cycle_start, cycle_end,
-                                                   spans);
+        cycle_found = resolve_session_day_instants(cal, open_date, day);
     }
     if (!zoned) {
-        cycle_found = resolve_session_day_instants(cal, open_date, cycle_start, cycle_end,
-                                                   spans);
+        cycle_found = resolve_session_day_instants(cal, open_date, day);
     }
     if (!cycle_found) return false;
     merge_spans(spans);
 
     day.open_date = open_date;
-    day.origin_ms = cycle_start;
-    day.next_origin_ms = cycle_end;
     day.nominal_date = trading;
     if (mask_by_window && extends_past_midnight(cal)) {
         while (!day_allowed(cal, trading)) trading = add_days(trading, 1);
@@ -663,8 +663,7 @@ IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     const std::string_view root(root_text != nullptr ? root_text : "");
     // The lead the fixed grids use under the run's declared day roll.
     const int64_t stamp_lead_ms =
-        static_cast<int64_t>(::pineforge::internal::declared_stamp_lead(
-            session_grid_policy::stamp_lead_minutes(calendar.literal()))) * kMsPerMinute;
+        ::pineforge::internal::declared_stamp_lead(calendar.literal()) * kMsPerMinute;
     for (const std::unique_ptr<IntervalDays>& held : tl_interval_days) {
         if (std::string_view(held->zone_root) == root
             && held->stamp_lead_ms == stamp_lead_ms
@@ -936,17 +935,13 @@ EpochSpan fixed_grid_window(const SessionCalendar& cal, const SessionDay& day, i
 
 // Fixed cells use the session grid or a recorded window grid. The trading
 // day still starts at the first window and supplies the spans.
-// For 1800-1700 the closed hour before the open belongs to the next
-// stamp day; a cell there is tradable only if it extends into the real
-// session. For 0930-1200,1300-1600 only the grid leads the open.
-// Where the declared day roll removed the stamp lead, the cells start at the
-// origin and break at the roll: the last traded cell ends there and the closed
-// time after it starts there.
+// A roll moves the stamp, never the tradable spans. If one cell would
+// bridge the whole break up to the next stamp, split it at the last close.
+// Nominal grid openings within a longer closure remain grid openings.
 std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const SessionDay& day, int64_t ms,
                                          int64_t bucket, FixedGridLeads leads) {
-    const int64_t stamp = day.origin_ms - leads.stamp_ms;
-    const int64_t next_stamp = day.next_origin_ms - leads.stamp_ms;
-    const int64_t roll = next_stamp - leads.roll_ms;
+    const int64_t stamp = day.stamp_ms;
+    const int64_t next_stamp = day.next_stamp_ms;
     const EpochSpan grid_window = leads.window_grid && bucket < 24 * kMsPerHour
         ? fixed_grid_window(cal, day, ms) : EpochSpan{};
     const bool from_window = grid_window.end_ms > grid_window.start_ms;
@@ -957,22 +952,42 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
     if (!mul_ok(idx, bucket, offset) || !add_ok(grid, offset, open)) return std::nullopt;
     if (from_window && open == last_open) raw_end = grid_window.end_ms;
     else if (!add_ok(open, bucket, raw_end)) return std::nullopt;
-    const bool led = (leads.stamp_ms != 0 || leads.grid_ms != 0 || leads.roll_ms != 0)
-        && stamp <= ms && ms < next_stamp;
-    const bool rolled = ms >= roll;
-    const int64_t cell_open = led ? std::max(open, rolled ? roll : stamp) : open;
-    const int64_t cell_end = led ? std::min(raw_end, rolled ? next_stamp : roll) : raw_end;
+    const bool led = leads.stamp_ms != 0 || leads.grid_ms != 0;
+    int64_t cell_open = open, cell_end = raw_end;
+    if (stamp <= ms && ms < next_stamp) {
+        if (led) {
+            cell_open = std::max(open, stamp);
+            cell_end = std::min(raw_end, next_stamp);
+        }
+        const int64_t close = day.last_traded_ms;
+        if (!day.spans.empty() && open < close && close < next_stamp && raw_end >= next_stamp) {
+            if (ms < close) cell_end = close;
+            else { cell_open = close; cell_end = next_stamp; }
+        }
+    }
     return PeriodCore{cell_open, first_overlap_open(cell_open, cell_end, day.spans),
                       overlap_end(day.spans, cell_open, cell_end), cell_end};
 }
 
 FixedGridLeads fixed_grid_leads(const SessionCalendar& cal) {
-    const int lead = session_grid_policy::stamp_lead_minutes(cal.literal());
-    const int stamp = ::pineforge::internal::declared_stamp_lead(lead);
-    return {stamp * kMsPerMinute,
+    return {::pineforge::internal::declared_stamp_lead(cal.literal()) * kMsPerMinute,
             session_grid_policy::grid_lead_minutes(cal.literal()) * kMsPerMinute,
-            session_grid_policy::windows_anchor_own_grid(cal.literal()),
-            (lead - stamp) * kMsPerMinute};
+            session_grid_policy::windows_anchor_own_grid(cal.literal())};
+}
+
+// The last part of the trading cycle can already be on the following
+// stamp's grid. Compare resolved instants: a civil break can cross a clock
+// change and therefore need not last its nominal number of elapsed minutes.
+template <typename NextDay>
+std::optional<PeriodCore> fixed_stamp_cell(const SessionCalendar& cal, const SessionDay& day,
+                                           int64_t ms, int64_t bucket, FixedGridLeads leads,
+                                           NextDay next_day) {
+    if (leads.stamp_ms != 0 && ms >= day.next_stamp_ms) {
+        const auto next = next_day(add_days(day.open_date, 1));
+        if (!next) return std::nullopt;
+        return fixed_day_core(cal, *next, ms, bucket, leads);
+    }
+    return fixed_day_core(cal, day, ms, bucket, leads);
 }
 
 std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,
@@ -983,11 +998,11 @@ std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,
         return std::nullopt;
     }
     const auto leads = fixed_grid_leads(cal);
-    int64_t day_query = 0;
-    if (!add_ok(ms, leads.stamp_ms, day_query)) return std::nullopt;
-    auto day = session_day_containing(cal, day_query);
+    auto day = session_day_containing(cal, ms);
     if (!day) return std::nullopt;
-    return fixed_day_core(cal, *day, ms, bucket, leads);
+    return fixed_stamp_cell(cal, *day, ms, bucket, leads, [&](const CivilDate& date) {
+        return read_session_day_from_open(cal, date);
+    });
 }
 
 std::optional<PeriodCore> core_containing(const SessionCalendar& cal,
@@ -2467,11 +2482,11 @@ std::optional<PeriodCore> memo_fixed_core(const SessionCalendar& cal,
     if (!tf.valid() || !mul_ok(tf.count(), unit_ms(tf.unit()), bucket) || bucket <= 0) {
         return std::nullopt;
     }
-    int64_t day_query = 0;
-    if (!add_ok(ms, m.leads.stamp_ms, day_query)) return std::nullopt;
-    const SessionDay* day = memo_session_day_containing(cal, day_query, m);
+    const SessionDay* day = memo_session_day_containing(cal, ms, m);
     if (!day) return std::nullopt;
-    return fixed_day_core(cal, *day, ms, bucket, m.leads);
+    return fixed_stamp_cell(cal, *day, ms, bucket, m.leads, [&](const CivilDate& date) {
+        return memo_session_day_from_open(cal, days_from_civil(date.year, date.month, date.day), m);
+    });
 }
 
 std::optional<PeriodCore> memo_core_containing(const SessionCalendar& cal,
@@ -2900,6 +2915,13 @@ std::size_t session_day_span_bound(const SessionCalendar& calendar) noexcept {
     return calendar.all_day() ? std::size_t{1} : 3 * calendar.windows().size();
 }
 
+SessionDayMemo::State& SessionDayMemo::state(const SessionCalendar& calendar) {
+    if (state_ && calendar_ == &calendar && state_->leads.stamp_ms ==
+            ::pineforge::internal::declared_stamp_lead(calendar.literal()) * kMsPerMinute)
+        return *state_;
+    return bind(calendar);
+}
+
 SessionDayMemo::State& SessionDayMemo::bind(const SessionCalendar& calendar) {
     auto fresh = std::make_unique<State>();
     fresh->valid = calendar.valid();
@@ -3027,7 +3049,9 @@ std::optional<CycleCertificate> cycle_certificate(const SessionCalendar& calenda
     out.ordinal = days_from_civil(day->trading_date.year,
                                   static_cast<unsigned>(day->trading_date.month),
                                   static_cast<unsigned>(day->trading_date.day));
-    out.stamp_lead_ms = m.leads.stamp_ms;
+    out.stamp_lead_ms = day->origin_ms - day->stamp_ms;
+    // One translation must describe both ends for the certified fast path.
+    if (out.stamp_lead_ms != day->next_origin_ms - day->next_stamp_ms) return std::nullopt;
     out.spans.reserve(day->spans.size());
     for (const EpochSpan& span : day->spans) out.spans.emplace_back(span.start_ms, span.end_ms);
     return out;

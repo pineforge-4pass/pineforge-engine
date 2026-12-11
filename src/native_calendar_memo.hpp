@@ -106,12 +106,8 @@ public:
     // serves is rebuilt.
     void reset() noexcept;
 
-    // The memo's state for `calendar`, created on first use; a calendar at
-    // another address than the last one's resets it first.
-    State& state(const SessionCalendar& calendar) {
-        if (state_ && calendar_ == &calendar) return *state_;
-        return bind(calendar);
-    }
+    // Rebind when the calendar or the declared chart roll changes.
+    State& state(const SessionCalendar& calendar);
 
     // How many intervals the memo has resolved since it last bound a calendar
     // or was reset, as opposed to answered from the last few it holds: a cost
