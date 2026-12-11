@@ -315,15 +315,17 @@ struct PlacementSnapshot {
     std::uint64_t close_callsite_token = 0;
     std::uint32_t close_batch_calls = 0;
     SourceId close_first_id{};
-    // Retired with the reservation model: nothing sets
-    // these six any more, and each keeps its default so the v4 placement
-    // fold keeps its layout.
-    double close_first_target = 0.0;
-    bool close_first_ledger_consumed = false;
-    bool close_first_carry_valid = false;
-    double close_first_carry_qty = 0.0;
+    // K2 :56, K6 :85-:88. The former reservation slots keep the
+    // placement layout. These numbers belong to the send, not a match.
+    double send_close = 0.0;
+    double short_margin_per_price_unit = 0.0;
+    double send_close_equity = 0.0;
     bool close_retire_ledger_whole = false;
-    double close_pending_later_qty = 0.0;
+    double long_margin_per_price_unit = 0.0;
+    double margin_per_price_unit(bool buy) const noexcept {
+        const double scale[] = {short_margin_per_price_unit, long_margin_per_price_unit};
+        return scale[buy]; // fraction * point value * send FX
+    }
     std::int64_t placement_script_open_ms = 0;
     std::int64_t placement_sub_open_ms = 0;
     // Immutable C-row projection facts.  These are source placement facts,
@@ -3013,6 +3015,9 @@ private:
     void place_entry(const SourceId& id, bool is_long, double limit_price, double stop_price,
                      double qty, const std::string& comment, const std::string& oca_name,
                      int oca_type, int qty_type);
+    void capture_order_funds(PlacementSnapshot&) const;
+    bool admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
+                                  double position, double signed_units);
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
 

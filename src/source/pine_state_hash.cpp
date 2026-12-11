@@ -215,10 +215,10 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.u(value.command_ordinal); f.u(value.placement_open_epoch);
     f.u(value.command_sequence);
     f.u(value.close_callsite_token); f.u(value.close_batch_calls);
-    f.s(value.close_first_id); f.d(value.close_first_target);
-    f.b(value.close_first_ledger_consumed); f.b(value.close_first_carry_valid);
-    f.d(value.close_first_carry_qty); f.b(value.close_retire_ledger_whole);
-    f.d(value.close_pending_later_qty);
+    f.s(value.close_first_id); f.d(value.send_close);
+    f.d(value.short_margin_per_price_unit);
+    f.d(value.send_close_equity); f.b(value.close_retire_ledger_whole);
+    f.d(value.long_margin_per_price_unit);
     f.i(value.placement_script_open_ms);
     f.i(value.placement_sub_open_ms); f.i(value.projection_created_bar);
     f.b(value.projection_created_bar_pinned);

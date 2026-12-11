@@ -424,6 +424,9 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
             a(v.closing_loss_reentry);
             if (!v.closing_loss_reentry) a.invalid();
         }
+        // K6 :85. Retain the old record width (two bools were two archive
+        // words) and offset of every subsequent field.
+        bool retired_reservation_word = false;
         a(v.per_entry_origin, v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
           v.fixed_exit_reservation, v.frozen_market_instruction, v.frozen_market_own_units,
           v.frozen_market_transaction_units, v.frozen_market_targeted_close,
@@ -435,8 +438,8 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.paired_reversal_parent, v.preserved_by_close_all, v.preserved_close_all_bar,
           v.bracket_origin, v.fresh_origin_bypass, v.source_sequence, v.command_ordinal, v.placement_open_epoch,
           v.command_sequence, v.close_callsite_token, v.close_batch_calls, v.close_first_id,
-          v.close_first_target, v.close_first_ledger_consumed, v.close_first_carry_valid,
-          v.close_first_carry_qty, v.close_retire_ledger_whole, v.close_pending_later_qty,
+          v.send_close, v.short_margin_per_price_unit, retired_reservation_word,
+          v.send_close_equity, v.close_retire_ledger_whole, v.long_margin_per_price_unit,
           v.placement_script_open_ms, v.placement_sub_open_ms, v.projection_created_bar,
           v.projection_created_bar_pinned, v.projection_position_side, v.projection_after_close,
           v.pooc_old_exit_cancel_flip, v.close_first_entry, v.signal_price_refused, v.projection_over_pyramiding,
