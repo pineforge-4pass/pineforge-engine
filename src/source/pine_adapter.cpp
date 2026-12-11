@@ -10933,6 +10933,14 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
         snapshot.sizing.at_fill = (config_.calc_on_order_fills && coof_recalc_active_);
     }
+    // Limit the opening part while the call still owns the projected book.
+    // Units on the opposite side close and do not use the new side's room.
+    if (risk_.max_position_size > 0.0 && std::isfinite(snapshot.sizing.frozen_units)) {
+        const double held_on_side = std::max(0.0, is_long ? projected : -projected);
+        const double room = risk_.max_position_size - held_on_side;
+        if (snapshot.sizing.frozen_units > room)
+            snapshot.sizing.frozen_units = floor_quantity_grid(room, staged_.quantity_grid);
+    }
     // Under process_orders_on_close TradingView sizes a default-quantity
     // percent_of_equity MARKET short at its slipped fill -- the close less the
     // slippage ticks -- but opens it only while those units' margin at the
