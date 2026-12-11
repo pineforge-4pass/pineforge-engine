@@ -9439,7 +9439,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const double preceding_close_qty =
         std::max(pending_same_bar_close_qty_, pooc_batch_close_qty);
     bool close_precedes_entry = preceding_close_qty > 0.0;
-    bool pending_entry_on_side = false;
+    std::size_t entries_called_on_side = 0;
     // The close-first fact (MarginRuleSwitches::close_first_admission): the
     // script closed the position this entry opposes -- strategy.close(<held
     // id>) or strategy.close_all() -- earlier on this script bar, however
@@ -9488,9 +9488,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             const auto prior = placement_.find(handle.incarnation);
             if (prior == placement_.end()) continue;
             const auto& row = prior->second;
-            if (!pending_entry_on_side && row.is_long == is_long && row.opening
+            if (row.is_long == is_long && row.opening
                 && source_market_entry(row) && row.source_id != id && current_evaluation(row)
-                && row.placement_script_open_ms == script_bar) pending_entry_on_side = true;
+                && row.placement_script_open_ms == script_bar) ++entries_called_on_side;
             // A later entry on the reversal's side does not wait on its child close.
             if (row.paired_reversal_parent.incarnation != 0) {
                 const auto rev_parent_it = placement_.find(row.paired_reversal_parent.incarnation);
@@ -10028,14 +10028,25 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && queued_behind_close >= post_close_entry_cap) {
         return;
     }
-    const double cap_position = priced ? current : projected;
-    if (!same_bar_market_candidate && cap_position != 0.0
-        && ((cap_position > 0.0) == is_long) && config_.pyramiding == 0
-        && (current == 0.0 || ((current > 0.0) == is_long) || pending_entry_on_side)
+    // Pyramiding slots an entry finds taken on its side at the call (#1222, #1055). At a
+    // zero setting a filled lot on the side takes the slot. With the opposite side held,
+    // each entry of this side already called this execution takes one of the cap's slots.
+    // Closes and opposite entries called before it free none. The per-call gate below and
+    // the same-bar market batch both read this one rule.
+    const auto side_slots_taken = [&](std::size_t called_on_side) {
+        if (current == 0.0) return false;
+        if ((current > 0.0) == is_long) return config_.pyramiding == 0;
+        return called_on_side >= post_close_entry_cap;
+    };
+    // From flat, a market call that took the side's slot holds it at a zero setting; a raw
+    // order that turns the projected book reserves none. A priced entry waits for its
+    // price, so the entries called before it take no slot from it.
+    const bool flat_slot_taken = config_.pyramiding == 0 && !priced && current == 0.0
+        && projected != 0.0 && ((projected > 0.0) == is_long);
+    if (!same_bar_market_candidate
+        && (flat_slot_taken || side_slots_taken(priced ? 0 : entries_called_on_side))
         && !(priced && config_.process_orders_on_close)
         && (!pooc_pass_flattens || opposite_queued_after_flatten())) {
-        // A raw order can turn the projected book before a reversal fills.
-        // That does not reserve an entry slot on the new side.
         if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
         return;
     }
@@ -11618,6 +11629,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             && ((config_.pyramiding == 0 && total_entries >= 1U)
                 || (config_.pyramiding > 0
                     && total_entries >= static_cast<std::size_t>(config_.pyramiding)));
+        // The same slot rule as the per-call gate. An entry over the batch's own cap stays
+        // placed and marked; one whose slots are taken otherwise places nothing (#1055).
+        if (side_slots_taken(same_side_pending) && !over_cap) return;
         snapshot.projection_over_pyramiding = over_cap;
         if (current == 0.0) {
             for (const auto& handle : live_handles_) {
