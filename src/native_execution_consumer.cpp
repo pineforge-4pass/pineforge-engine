@@ -6484,6 +6484,7 @@ NativeCurrentPointView NativeExecutionConsumer::execution_anchor(
     out.decision.is_terminal_sub_bar = callback_context_.is_terminal_sub_bar;
     out.decision.sub_bar_open_ms = callback_context_.sub_bar_open_ms;
     out.decision.script_bar_open_ms = callback_context_.script_bar_open_ms;
+    out.decision.driver_statistics = callback_context_.driver_statistics;
     out.decision.in_session = callback_context_.in_session;
     out.decision.opens_session_day = callback_context_.opens_session_day;
     out.decision.closes_session_day = callback_context_.closes_session_day;
