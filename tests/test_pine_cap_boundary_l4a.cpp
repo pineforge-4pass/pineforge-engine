@@ -358,7 +358,7 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             configure(reverse, mask);
             reverse.run(bars, 4);
             CHECK(reverse.slots() == 2);
-            CHECK(reverse.fills() == 3); // Entry, reversing entry that closes FIRST, risk close: close("FIRST") called after the opposite entry places nothing (order model v7p P2 :127, O.18).
+            CHECK(reverse.fills() == 3); // Entry, reversing entry that closes FIRST, risk close: a close called after an opposite entry places no order, so the close adds nothing.
             CHECK(reverse.trade_count() == 2);
             CHECK(reverse.position() == 0);
             CHECK(reverse.latched());
