@@ -313,6 +313,7 @@ set(TEST_SOURCES
     test_chart_ema_na_warmup
     test_security_tf_validation
     test_security_lower_tf_input_passthrough
+    test_security_lower_tf_symbol_feed
     test_ltf_buffer_no_leak
     test_security_lower_tf_script_bound
     test_lower_tf_seconds_suffix

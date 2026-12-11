@@ -346,6 +346,16 @@ int main() {
         CHECK(cleared.broker_state_hash() == fresh.broker_state_hash());
     }
 
+    {
+        struct ScalarSite final : source::PineStrategyHost {
+            using PineStrategyHost::register_security_eval;
+            void on_source_bar(const Bar&) override {}
+        } scalar;
+        scalar.register_security_eval(0, "paper:spindle", "1", std::string("5"), false);
+        std::printf("scalar foreign site state hash: %016llx\n",
+                    static_cast<unsigned long long>(scalar.broker_state_hash()));
+    }
+
     std::printf("pine security state hash: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
