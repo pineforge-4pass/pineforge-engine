@@ -11857,6 +11857,12 @@ void PineExecutionAdapter::submit_entry_with_policy(
         if (reverses && finite_positive(snapshot.requested_qty) && old_exit_cancelled) {
             snapshot.projection_after_close = true;
             snapshot.pooc_old_exit_cancel_flip = true;
+            // The withdrawn bracket belonged to the book before the close.
+            // Carry that book once in the order that will follow the close.
+            const double own = snapshot.affordability_close_only || snapshot.direction_gate ? 0.0
+                : std::isfinite(snapshot.sizing.frozen_units) ? snapshot.sizing.frozen_units
+                                                             : snapshot.requested_qty;
+            request.intent = native_order::Transact::sum(-current, is_long ? own : -own);
         }
         pending_write(pending_entries_).push_back(
             {std::move(request), std::move(snapshot), id, context.follows_pooc_flatten});
