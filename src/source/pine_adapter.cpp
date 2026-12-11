@@ -9334,9 +9334,12 @@ bool PineExecutionAdapter::admit_submit_transaction(
     if (!plan) return true; // the native quantity validator owns invalid operands
     const double opening = std::abs(plan->open_units());
     const double scale = row.margin_per_price_unit(row.is_long);
+    // The opening is costed at the send close rounded half up to the tick, as
+    // a placement is priced (test_stop_entry_admission_l4d, half-tick rows).
+    const double price = source_decimal_tick(row.send_close, staged_.syminfo.mintick);
     // K6 :86. A funded request keeps its native intent and fill guards.
     if (amount.signed_units != 0.0 && (opening == 0.0 || scale == 0.0 ||
-        !(opening * row.send_close * scale > row.send_close_equity))) return true;
+        !(opening * price * scale > row.send_close_equity))) return true;
     if (plan->close_units() != 0.0) {
         row.affordability_close_only = true;
         request.intent = native_order::Transact{std::copysign(plan->close_units(), amount.signed_units)};
