@@ -55,13 +55,38 @@ inline constexpr bool is_pine_map_key_v =
     std::is_same_v<PineMapBare<T>, std::string> ||
     std::is_same_v<PineMapBare<T>, ScriptString>;
 
+// A value that names an object by an ID (a handle into an arena owned by the
+// code that defines the handle) declares itself a reference with a nested type:
+//
+//     struct Handle {
+//         std::int32_t id = -1;
+//         using map_reference_value = void;
+//     };
+//
+// A map keeps such a value in its slots as bytes, and a map checkpoint keeps
+// which object each key refers to without copying or walking any object.  The
+// owner of the objects checkpoints their state, each object once, so keys that
+// referred to one object refer to that same object after a restore.  Only a
+// trivially copyable, default-constructible type qualifies: the map holds it in
+// its slots, never in the heap table that a checkpoint does not copy.  A type
+// without the declaration is not taken: being trivially copyable does not say
+// who restores the object an ID names.
+template <typename T, typename = void>
+struct MapReferenceValue : std::false_type {};
+
+template <typename T>
+struct MapReferenceValue<T, std::void_t<typename T::map_reference_value>>
+    : std::bool_constant<std::is_trivially_copyable_v<T> &&
+                         std::is_default_constructible_v<T>> {};
+
 template <typename T>
 inline constexpr bool is_pine_map_snapshot_value_v =
     !std::is_reference_v<T> &&
     (std::is_arithmetic_v<PineMapBare<T>> ||
      std::is_enum_v<PineMapBare<T>> ||
      std::is_same_v<PineMapBare<T>, std::string> ||
-     std::is_same_v<PineMapBare<T>, ScriptString>);
+     std::is_same_v<PineMapBare<T>, ScriptString> ||
+     MapReferenceValue<PineMapBare<T>>::value);
 
 template <typename Key, bool = std::is_floating_point_v<PineMapBare<Key>>>
 struct PineMapKeyEqual {
@@ -715,8 +740,12 @@ public:
     //
     // Value is copied according to its normal C++ copy semantics.  This is a
     // complete deep checkpoint for primitive Pine key/value instantiations.
-    // Generated UDTs or collections containing other handle types require a
-    // recursive, alias-aware checkpoint supplied by the code generator.
+    // A reference value (detail::MapReferenceValue) is copied as the ID it
+    // holds: a restore puts back which object each key refers to, the owner of
+    // the objects puts back their state, and keys that shared one object share
+    // it again.  Collections, and object handles that do not declare themselves
+    // references, require a recursive, alias-aware checkpoint supplied by the
+    // code generator.
     class Snapshot {
         static_assert(snapshot_supported,
                       "PineMap::Snapshot supports primitive Pine values only; "

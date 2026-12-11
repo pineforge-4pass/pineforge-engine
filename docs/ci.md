@@ -363,9 +363,9 @@ fail the multi-shard accounting. Excluded runs use the strict skip policy
 above, including when `minTests` is null. The unsupported-WebSocket allowance
 remains confined to full runs without the overlay.
 
-Every shard reports the same **undivided** `minTests`: Release 954 with the
-overlay or 645 without it (309 pinned placeholders), kernel 365 with the
-overlay or 334 without it (31 pinned placeholders). Debug, sanitizers and native
+Every shard reports the same **undivided** `minTests`: Release 955 with the
+overlay or 646 without it (309 pinned placeholders), kernel 366 with the
+overlay or 335 without it (31 pinned placeholders). Debug, sanitizers and native
 default to JSON null; live-only floors stay 21 (20 without transport.cpp). An explicit
 floor can raise minimums; a multi-shard run refuses a lower profile floor.
 Registry capacity is checked locally against that global floor, subtracting
@@ -502,7 +502,7 @@ For `N > 1`, global floors and local accounting are separate obligations:
   registry's runnable capacity. Without the overlay, capacity is the full
   registered count minus the registered pinned private-fixture names;
   with the overlay it is the full registered count. The
-  floor itself remains fixed at 645/334 absent or 954/365 present for
+  floor itself remains fixed at 646/335 absent or 955/366 present for
   Release/kernel, or the explicit `--min-tests` value. It is never divided by
   the shard count or lowered by an observed skip.
 * Each shard requires `ran + permitted skips = its own selected count`, with
@@ -787,8 +787,8 @@ observed skips:
 
 | profile | floor, overlay present | floor, overlay absent | registered floor basis (present / absent) |
 |---|---|---|---|
-| `release` | 954 | 645 | 954 / 954 |
-| `kernel` | 365 | 334 | 365 / 365 |
+| `release` | 955 | 646 | 955 / 955 |
+| `kernel` | 366 | 335 | 366 / 366 |
 
 With the variable set and non-empty (the private-fixture overlay is present in
 the tree) the floor is the full population and EVERY row of it must run: a row
@@ -827,8 +827,8 @@ The PR registration floors are the keys of `EXCLUDED_REGISTERED_MIN` in
 `scripts/ci_verify.py`, one for each profile whose pull-request leg excludes
 the label; their values are in
 [PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where).
-The full-run release and kernel floors are the table's own numbers above (645
-and 334 rows absent, 954 and 365 with the overlay present). A pull request's
+The full-run release and kernel floors are the table's own numbers above (646
+and 335 rows absent, 955 and 366 with the overlay present). A pull request's
 release and kernel legs exclude the label and are held to the registration
 floor instead; the full runs on push and dispatch exclude no label and are
 held to these run floors.
@@ -1508,8 +1508,8 @@ registry at the vintage of the other keys. The same offset would give 309 for `k
 17 rows below the kernel registry at that vintage (326), so the original `kernel` key took
 337: 34 below the 371 registered in every sampled pull-request and push run. The lab job's
 `ctest -N` confirms both or moves them. The
-run floors in the table above (954 and 365 with the overlay present, 645 and
-334 absent) are not read on an excluded run; push, dispatch and every other
+run floors in the table above (955 and 366 with the overlay present, 646 and
+335 absent) are not read on an excluded run; push, dispatch and every other
 full run still enforce them.
 
 **2026-10-24 supersedes the exclusion skip wording above:** the sole named
