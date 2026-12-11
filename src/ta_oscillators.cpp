@@ -161,9 +161,7 @@ double Stoch::sample(double src, double high, double low, bool advance) {
     const double hi = advance ? highest.compute(high) : highest.recompute(high);
     const double lo = advance ? lowest.compute(low) : lowest.recompute(low);
     result_.begin_bar(advance);
-    // An all-na bar's value is not measured; keep its existing na result.
-    const bool hold = is_na(src) && !is_na(high) && !is_na(low);
-    return result_.finish(hold, src, hi, lo);
+    return result_.finish(is_na(src), src, hi, lo);
 }
 
 // --- Change ---
