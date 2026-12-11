@@ -76,6 +76,7 @@ long long checks = 0;
 } while (0)
 
 struct Tape {
+    bool day_starts_before_first_trade = false;
     std::string name;
     std::string timezone;
     std::string session;
@@ -255,6 +256,8 @@ void run_tape(const Tape& tape) {
     RequestHost host;
     host.set_syminfo_timezone(tape.timezone);
     host.set_syminfo_session(tape.session);
+    if (tape.day_starts_before_first_trade)
+        host.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     host.set_syminfo_type(tape.type);
     host.run(tape.bars.data(), static_cast<int>(tape.bars.size()), "1D", "1D");
     CHECK(host.last_error().empty());
@@ -337,6 +340,7 @@ std::vector<Tape> make_tapes() {
     tapes.push_back(make_tape("metals", "America/New_York", "1800-1700", "cfd",
                               monday_to_friday, first, last, holidays, -1, 17, 2000.0,
                               0xD1B54A32D192ED03ULL));
+    tapes.back().day_starts_before_first_trade = true;
     // Monday 2024-10-07 to Sunday 2025-11-30, the last day of its week and month.
     tapes.push_back(make_tape("allday", "UTC", "24x7", "crypto", every_day, first,
                               civil(2025, 11, 30), {}, 0, 0, 100.0, 0x94D049BB133111EBULL));

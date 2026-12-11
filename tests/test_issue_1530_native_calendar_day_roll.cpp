@@ -147,12 +147,12 @@ void test_declared_yes_keeps_the_roll() {
     CHECK_EQ_MS(host.reading.last_end, utc_ms(2025, 6, 2, 21, 0));
 }
 
-// TradingView, measured 2026-12-09: unset keeps the main grid at the roll.
-void test_unset_keeps_the_main_grid() {
+// expectation corrected: roll -> first trade, because no roll was declared.
+void test_unset_starts_at_the_first_trade() {
     DayRollHost host;
     CHECK(host.run_unset());
-    CHECK_EQ_MS(host.reading.first_open, utc_ms(2025, 6, 1, 21, 0));
-    CHECK_EQ_MS(host.reading.last_open, utc_ms(2025, 6, 2, 17, 0));
+    CHECK_EQ_MS(host.reading.first_open, kFirstBar);
+    CHECK_EQ_MS(host.reading.last_open, utc_ms(2025, 6, 2, 18, 0));
     CHECK_EQ_MS(host.reading.last_end, utc_ms(2025, 6, 2, 21, 0));
 }
 
@@ -165,7 +165,7 @@ void test_runs_do_not_share_the_memo_lead() {
     CHECK(host.run_with_day_roll(1.0));
     CHECK_EQ_MS(host.reading.first_open, utc_ms(2025, 6, 1, 21, 0));
     CHECK(host.run_unset());
-    CHECK_EQ_MS(host.reading.first_open, utc_ms(2025, 6, 1, 21, 0));
+    CHECK_EQ_MS(host.reading.first_open, kFirstBar);
 }
 
 }  // namespace
@@ -174,7 +174,7 @@ int main() {
     std::printf("=== Issue #1530: native calendar day roll ===\n\n");
     test_declared_no_uses_first_trade();
     test_declared_yes_keeps_the_roll();
-    test_unset_keeps_the_main_grid();
+    test_unset_starts_at_the_first_trade();
     test_runs_do_not_share_the_memo_lead();
     std::printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

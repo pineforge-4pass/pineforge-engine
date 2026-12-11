@@ -407,6 +407,7 @@ void stream_tick_labels() {
     auto handle = static_cast<pf_strategy_t>(&probe);
     strategy_set_syminfo_timezone(handle, "America/New_York");
     strategy_set_syminfo_session(handle, "1800-1700");
+    strategy_set_syminfo_metadata(handle, "day_starts_before_first_trade", 1.0);
     const Bar warmup{100.0, 100.0, 100.0, 100.0, 1.0, local_stamp(0, 18)};
     // Tick/clock harness: test_streaming.cpp's
     // test_partial_mtf_aggregator_survives_handoff.

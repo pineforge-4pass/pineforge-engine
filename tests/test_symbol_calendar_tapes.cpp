@@ -252,7 +252,8 @@ struct Outcome {
 // is installed through the setter, or with `metadata` as the C ABI carries it.
 Outcome replay(const std::string& dir, const std::string& slug, const std::string& last_of,
                Probe probe, const char* session, const char* timezone, const Sessions* calendar,
-               bool metadata = false, int show = 4, std::int64_t early_last_print = 0) {
+               bool day_starts_before_first_trade, bool metadata = false, int show = 4,
+               std::int64_t early_last_print = 0) {
     Outcome out;
     const auto tape = read_tape(dir, slug);
     const auto chart = last_of == slug ? tape : read_tape(dir, last_of);
@@ -265,6 +266,8 @@ Outcome replay(const std::string& dir, const std::string& slug, const std::strin
     if (final_bar > bars.back().timestamp) bars.push_back(flat_bar(final_bar));
 
     CalendarHost host(probe, session, timezone);
+    if (day_starts_before_first_trade)
+        host.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     if (calendar != nullptr && !metadata) CHECK(host.set_symbol_calendar(*calendar));
     if (calendar != nullptr && metadata) {
         host.set_syminfo_metadata("symbol_calendar_days", static_cast<double>(calendar->size()));
@@ -310,9 +313,9 @@ void test_xau_flags() {
     int feed_differ = 0;
     for (const char* slug : kXauWindows) {
         const Outcome with = replay(dir, slug, slug, Probe::Flags, "1800-1700",
-                                    "America/New_York", &calendar);
+                                    "America/New_York", &calendar, true);
         const Outcome without = replay(dir, slug, slug, Probe::Flags, "1800-1700",
-                                       "America/New_York", nullptr, false, 0);
+                                       "America/New_York", nullptr, true, false, 0);
         std::printf("  %-30s %5d cells: calendar %d differ, feed %d differ\n", slug, with.cells,
                     with.differ, without.differ);
         CHECK(with.error.empty());
@@ -338,9 +341,9 @@ void test_aapl_early_close() {
     // 12:45 New York is the last print before the calendar's 13:00 close.
     const auto early_last_print = utc_ms(2025, 11, 28, 17, 45);
     const Outcome without = replay(dir, slug, slug, Probe::Flags, "0930-1600", "America/New_York",
-                                   nullptr, false, 4, early_last_print);
+                                   nullptr, false, false, 4, early_last_print);
     const Outcome with = replay(dir, slug, slug, Probe::Flags, "0930-1600", "America/New_York",
-                                &calendar);
+                                &calendar, false);
     if (without.cells != with.cells || with.cells == 0
         || !without.error.empty() || !with.error.empty()) {
         std::printf("  NOT COMPARED %s: expected equal nonzero cells and no errors; "
@@ -367,9 +370,9 @@ void test_time_bars_back_tapes() {
          {std::pair<const char*, Probe>{"te-time-bb-chart-xau15", Probe::TimeChart},
           {"te-time-bb-tf-xau15", Probe::TimeTf}}) {
         const Outcome with = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1800-1700",
-                                    "America/New_York", &calendar);
+                                    "America/New_York", &calendar, true);
         const Outcome without = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1800-1700",
-                                       "America/New_York", nullptr, false, 0);
+                                       "America/New_York", nullptr, true, false, 0);
         std::printf("  %-30s %5d cells: calendar %d differ, feed %d differ\n", slug, with.cells,
                     with.differ, without.differ);
         CHECK(with.cells > 0);
@@ -384,7 +387,7 @@ void test_metadata_transport() {
     const std::string dir = PINEFORGE_SYMBOL_CALENDAR_FIXTURE_DIR;
     const char* slug = "xc-flags-xau15-jul4";
     const Outcome via = replay(dir, slug, slug, Probe::Flags, "1800-1700", "America/New_York",
-                               &calendar, true);
+                               &calendar, true, true);
     CHECK(via.error.empty());
     CHECK(via.cells > 0);
     CHECK(via.differ == 0);

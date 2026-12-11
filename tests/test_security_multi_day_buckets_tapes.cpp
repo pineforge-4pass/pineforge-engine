@@ -197,7 +197,7 @@ struct Lane {
 };
 
 // Returns the number of chart bars compared against the tape.
-int replay(const Lane& lane) {
+int replay(const Lane& lane, bool day_starts_before_first_trade = false) {
     const Tape tape = load_tape(lane.tape);
     CHECK(tape.bars.size() > 200);
     std::vector<Bar> chart;
@@ -211,6 +211,8 @@ int replay(const Lane& lane) {
     const auto handle = static_cast<pf_strategy_t>(&probe);
     strategy_set_syminfo_timezone(handle, lane.timezone);
     strategy_set_syminfo_session(handle, lane.session);
+    if (day_starts_before_first_trade)
+        strategy_set_syminfo_metadata(handle, "day_starts_before_first_trade", 1.0);
     strategy_set_syminfo_type(handle, lane.type);
     strategy_set_syminfo_metadata(handle, "security_range_start_na_warmup",
                                   static_cast<double>(lane.range_start_ms));
@@ -278,7 +280,7 @@ void test_every_weekday_on_oanda() {
     CHECK(replay(eur) == 604);
     const Lane xau{"pf-taila-ndgrid-xauusd-d", "America/New_York", "1800-1700", "cfd",
                    1704146400000, 0};
-    CHECK(replay(xau) == 601);
+    CHECK(replay(xau, true) == 601);
 }
 
 void test_exchange_sessions_on_a_stock_or_an_index() {
