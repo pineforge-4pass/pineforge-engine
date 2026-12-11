@@ -34296,7 +34296,9 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
             if (const auto booked = order_action::plan(before, *submitted)) {
                 *qty = std::abs(booked->open_units());
                 *close_only = (*qty == 0.0 && booked->close_units() > 0.0) ? 1 : 0;
-                *partition = std::isfinite(snapshot.requested_qty) && !snapshot.frozen_market_instruction ? 0 : 1;
+                const bool combined = snapshot.frozen_market_instruction
+                    && snapshot.frozen_market_transaction_units != snapshot.frozen_market_own_units;
+                *partition = std::isfinite(snapshot.requested_qty) && !combined ? 0 : 1;
                 return 0;
             }
         }
