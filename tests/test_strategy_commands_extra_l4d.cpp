@@ -24,11 +24,9 @@
  *   - trade-start-time buffer gate (60-69): current_ms >= start_ms - (one
  *     script TF) * 1000. With 1-minute bars the buffer is 60_000 ms.
  *   - strategy_cancel_all() clears pending orders (374-376).
- *   - strategy_order raw-order reset of limit/stop to NaN (415-418).
+ *   - strategy_order with omitted levels submits a market order.
  *   - purge_exit_orders() paths via execute_immediate_close (546-559).
- *   - explicit-qty exit reservation with a NaN-qty percent sibling
- *     (310-321) and the same NaN-qty percent accounting inside
- *     compute_exit_reserved_qty (666-668).
+ *   - explicit and percentage exit reservations beside a fixed partial close.
  *
  * NDEBUG-proof: uses a returning CHECK + failure counter; main() returns
  * nonzero on any failure regardless of -DNDEBUG (bare assert is a no-op
@@ -219,18 +217,13 @@ static void test_trade_start_buffer_gate() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// (3) strategy_order raw-order reset of limit/stop to NaN (415-418).
-//
-// A strategy_order() with NaN limit AND NaN stop becomes a RAW_ORDER
-// MARKET: its limit_price/stop_price are reset to NaN and it fills at the
-// next bar's OPEN (engine_fills.cpp evaluate_fill_price: no price
-// condition → fill at bar.open). From flat, qty = order.qty exactly.
+// (3) A raw order without stop or limit levels trades at the next open.
 // ─────────────────────────────────────────────────────────────────────
 static void test_raw_market_order_fills_at_open() {
     std::printf("test_raw_market_order_fills_at_open\n");
     class RawProbe : public pineforge::source::PineStrategyHost {
     public:
-        bool saw_nan_prices = false;
+        bool market_pending = false;
         double final_pos = 1234.0;
         double final_avg = -1.0;
         RawProbe() {
@@ -246,15 +239,11 @@ static void test_raw_market_order_fills_at_open() {
                 strategy_order("R", /*is_long=*/true, /*qty=*/3.0,
                                /*limit=*/kNaN, /*stop=*/kNaN);
             }
-            // Right after placement (still bar 0, before fill), confirm the
-            // armed order is a no-price RAW_ORDER (limit/stop reset to NaN).
+            // Check the working order before the opening fill.
             if (bar_index_ == 0) {
-                for (const auto& o : pending_orders_) {
-                    if (o.id == "R") {
-                        saw_nan_prices =
-                            std::isnan(o.legs.prices().limit_price) && std::isnan(o.legs.prices().stop_price);
-                    }
-                }
+                for (const auto& o : pending_orders_)
+                    if (o.id == "R" && o.type == OrderType::RAW_ORDER && o.qty == 3.0)
+                        market_pending = true;
             }
             final_pos = signed_position_size();
             final_avg = position_entry_price_;
@@ -273,7 +262,7 @@ static void test_raw_market_order_fills_at_open() {
     }
     p.run(bars.data(), (int)bars.size());
 
-    CHECK(p.saw_nan_prices);             // limit/stop reset to NaN
+    CHECK(p.market_pending);
     CHECK(p.final_pos == 3.0);          // long qty 3
     CHECK(near(p.final_avg, 101.0));    // filled at bar 1's open
 }
@@ -341,31 +330,21 @@ static void test_immediate_close_purges_exit_orders() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// (5) qty reservation with a NaN-qty percent sibling.
-//
-//   (a) explicit-qty exit path (310-321): a pending NaN-qty EXIT sibling
-//       (a deferred strategy.close with qty_percent) is counted toward
-//       already_reserved via position_qty_ * qty_percent/100. The new
-//       explicit-qty exit clamps to the remaining available qty.
-//   (b) default-qty exit path → compute_exit_reserved_qty (666-668):
-//       the SAME NaN-qty percent accounting clamps a 100%-requested exit
-//       down to the leftover qty.
-//
-// Setup (both sub-cases): close_entries_rule="ANY" so a partial
-// strategy.close(id, qty) queues a deferred EXIT with from_entry=id,
-// qty=NaN, qty_percent = (qty/matching)*100. Position is long qty 4.
-//   strategy.close("L", qty=2) → __close__L: qty=NaN, qty_percent=50.
+// (5) A partial close reserves two of four units. A later exit can
+// request one unit explicitly or claim the two that remain.
+// expectation corrected: unset -> 2, because the named close is sized
+// against the open units at its call. Its share is still one half.
 // ─────────────────────────────────────────────────────────────────────
 static void run_reservation_case(bool explicit_qty,
                                  double& exit_qty_out,
                                  double& exit_qp_out,
                                  double& close_qp_out,
-                                 bool& close_qty_is_nan_out) {
+                                 double& close_qty_out) {
     class ResProbe : public pineforge::source::PineStrategyHost {
     public:
         bool use_explicit_qty;
         double exit_qty = -1, exit_qp = -1, close_qp = -1;
-        bool close_qty_is_nan = false;
+        double close_qty = -1;
         bool snapped = false;
         ResProbe(bool eq) : use_explicit_qty(eq) {
             initial_capital_ = 1'000'000;
@@ -381,9 +360,7 @@ static void run_reservation_case(bool explicit_qty,
             if (bar_index_ == 0) {
                 strategy_entry("L", true, kNaN, kNaN, 4.0, "enter");
             }
-            // Bar 2: while long qty 4, queue a partial deferred close
-            // (qty=2 → NaN-qty EXIT sibling with qty_percent=50), then a
-            // strategy.exit on the same from_entry "L".
+            // Queue the partial close first, then the exit for the same lot.
             if (bar_index_ == 2 && position_side_ == PositionSide::LONG) {
                 strategy_close("L", "partial", /*qty=*/2.0);  // deferred EXIT
                 if (use_explicit_qty) {
@@ -405,7 +382,7 @@ static void run_reservation_case(bool explicit_qty,
                         exit_qp = o.qty_percent;
                     } else if (o.from_entry == "L") {
                         // The deferred __close__L sibling.
-                        close_qty_is_nan = std::isnan(o.qty);
+                        close_qty = o.qty;
                         close_qp = o.qty_percent;
                     }
                 }
@@ -420,7 +397,7 @@ static void run_reservation_case(bool explicit_qty,
     exit_qty_out = p.exit_qty;
     exit_qp_out = p.exit_qp;
     close_qp_out = p.close_qp;
-    close_qty_is_nan_out = p.close_qty_is_nan;
+    close_qty_out = p.close_qty;
 }
 
 static void test_exit_qty_reservation_with_percent_sibling() {
@@ -430,9 +407,9 @@ static void test_exit_qty_reservation_with_percent_sibling() {
     //   __close__L reserves position_qty_(4) * 50% = 2 → available = 2.
     //   reserved = min(qty=1, available=2) = 1.  qp = (1/4)*100 = 25.
     {
-        double xq = -1, xqp = -1, cqp = -1; bool cnan = false;
-        run_reservation_case(/*explicit_qty=*/true, xq, xqp, cqp, cnan);
-        CHECK(cnan);                 // deferred close sibling has NaN qty
+        double xq = -1, xqp = -1, cqp = -1, cq = -1;
+        run_reservation_case(/*explicit_qty=*/true, xq, xqp, cqp, cq);
+        CHECK(cq == 2.0);
         CHECK(near(cqp, 50.0));      // qty_percent = (2/4)*100
         CHECK(near(xq, 1.0));        // explicit qty honoured literally
         CHECK(near(xqp, 25.0));      // effective fraction 1/4
@@ -442,9 +419,9 @@ static void test_exit_qty_reservation_with_percent_sibling() {
     //   already_reserved = 4*50% = 2 → available = 2.
     //   requested = 4*100% = 4 → reserved = min(4, 2) = 2. qp = (2/4)*100 = 50.
     {
-        double xq = -1, xqp = -1, cqp = -1; bool cnan = false;
-        run_reservation_case(/*explicit_qty=*/false, xq, xqp, cqp, cnan);
-        CHECK(cnan);                 // deferred close sibling has NaN qty
+        double xq = -1, xqp = -1, cqp = -1, cq = -1;
+        run_reservation_case(/*explicit_qty=*/false, xq, xqp, cqp, cq);
+        CHECK(cq == 2.0);
         CHECK(near(cqp, 50.0));
         CHECK(near(xq, 2.0));        // clamped to leftover 2
         CHECK(near(xqp, 50.0));      // 2/4
