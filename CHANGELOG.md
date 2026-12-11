@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- A stop that turns a position checks its opening units against the sending bar's equity. A shortfall after the fill is handled by the margin check.
 - TradingView has no requested bar that opens before the chart's first computed bar. The runner now drops those bars from every request feed when the chart has a declared series origin. Refs #1421.
 - Tests distinguish FIFO exit fills, bracket edits and opening margin calls on invented bars, and identify which expectations have a TradingView reading (#1557, #1483, #1481, #1471).
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.
