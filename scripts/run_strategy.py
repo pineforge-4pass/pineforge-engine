@@ -1091,7 +1091,7 @@ class ReportC(ctypes.Structure):
 # test_run_strategy_range_end.py pins this constant to the header's
 # macro, because the campaign's verifier runs every probe through THIS
 # harness and a stale guard here is a run-error on every slug (the
-# f-1d spark pre-check of 2026-09-02 found exactly that: ".so reports
+# f-1d pre-check of 2026-09-02 found exactly that: ".so reports
 # 3, harness expects 2" x64).
 EXPECTED_PF_ABI = 7  # expectation corrected: 6 -> 7, because PlacementSnapshot gains the exit's requested percentage.
 
@@ -4205,7 +4205,7 @@ def _apply_range_end_regime(strategy_dir: Path, meta: dict, run_kwargs: dict) ->
     open lots of the grid-bot probes pair exactly (the XLM probe's
     marks agree with TV to the cent except for a FIFO lot-size split)
     and single-open-row probes A / B (one Open row each) grade 100% at every
-    p90 = 0 (spark diag/r4, 2026-09-02).
+    p90 = 0 (diag/r4, 2026-09-02).
 
     Only called with a TV tape window in use; an explicit
     --emit-window-ohlcv / --no-trim-output run measures the feed it was

@@ -444,7 +444,7 @@ class HarnessAbiMirrorTests(unittest.TestCase):
 
     verify-engine-local.py runs every probe through run_strategy.py, so a
     guard left at the previous ABI is a RuntimeError on every slug rather
-    than a wrong number on one: the f-1d spark pre-check of the range-end
+    than a wrong number on one: the f-1d pre-check of the range-end
     change (2026-09-02) failed all 64 probes with ".so reports 3, harness
     expects 2" because only the docker / tutorial / benchmark mirrors had
     been bumped. Pin the constant to PF_ABI_VERSION as the header declares

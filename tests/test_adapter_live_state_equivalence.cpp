@@ -1093,7 +1093,7 @@ int reissue_binding_main() {
 // them margin calls land, revivals restore legs, and dormant candidates the
 // reference still holds are gone from the erasing run.
 //
-// Fail-before, this mode against the lane's base 6c081f5d (spark aarch64,
+// Fail-before, this mode against the lane's base 6c081f5d (aarch64,
 // GCC 13, Release; the TU's V19-D carry switch shimmed to a no-op): 2 of 115
 // checks fail, variant 1's leg_erased == nullptr and find(at_erased, 4,
 // 129.0) == nullptr -- V19-E's K1 held the superseded leg and K3 its first
