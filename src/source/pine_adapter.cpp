@@ -11327,6 +11327,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         if (!(opposite_at_call > 0.0 || own > 0.0)) return;
         request.intent = native_order::Transact::sum(is_long ? opposite_at_call : -opposite_at_call,
                                                      is_long ? own : -own);
+        if (!admit_submit_transaction(snapshot, request, projected,
+                                      std::get<native_order::Transact>(request.intent))) return;
         snapshot.terms_priced_reverse = false;
     } else if (default_sized && !priced && !snapshot.sizing.at_fill && !direction_blocked
                && !pooc_fee_sized && finite_positive(snapshot.sizing.frozen_units)
