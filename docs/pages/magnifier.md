@@ -69,7 +69,12 @@ per chart timeframe, each row covering the charts from it up to the next row
 | 3 days | 4 hours | yes |
 | 1 week and up | 1 day | yes |
 
-Passing the intrabar timeframe itself as input is refused when it does not divide the chart timeframe (2 minutes for a 15-minute chart), so pass 1-minute input to build those intrabars.
+For magnified history ticks, the required input clock is the greatest common
+divisor of the chart length, the intrabar length, and the offset of each
+session leg's open from the intrabar grid in Unix time. A 15-minute chart
+with 2-minute groups needs 1-minute input to divide the chart, even on a
+continuous UTC calendar. Without the magnifier, the required clock is the
+chart's own. Coverage also reports the clock of the input actually supplied.
 
 Each intrabar is the symbol's regular bar of that timeframe. Fixed intrabars count
 from the session open on a 24x7 UTC symbol (00:00), NSE (09:15) and NYSE (09:30).
@@ -88,8 +93,18 @@ rows from 1 minute to 1 day were measured against TradingView's own
 (`tests/test_adapter_magnifier_intrabar_tapes.cpp`,
 the private fixture set `magnifier_intrabars`).
 
+On the measured two-leg session chart, the pairs start at each leg's open.
+During the straddling pair the running high and low include prices from
+both minutes. The final execution reports the served chart bar's high and
+low, even when that brings an extreme back inside its earlier range.
+The adapter fills a market order placed on a pair open or extreme at that
+execution's price. An order placed on a pair close or a single boundary
+print fills at the next execution's price. An order placed on the final
+execution fills at the next chart bar's open. That reading did not cover
+continuous charts, the last bar before a break, odd-length legs or missing minutes.
+
 The host walks the input bars themselves when it cannot build TradingView's:
-an intrabar finer than the input or not a multiple of it (a 1- or 5-minute
+an intrabar finer than the input (a 1- or 5-minute
 chart on 1-minute bars), or a session it cannot resolve. A daily chart of an
 exchange-listed stock is built from the minutes, but TradingView prices that
 chart bar's open and close from its daily feed (the official open and close),

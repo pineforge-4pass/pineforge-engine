@@ -3434,31 +3434,18 @@ void PineExecutionAdapter::end_history_evaluation() noexcept {
     source_batch_mutated_ = false;
 }
 
-// Issue #1361: on a chart walked on its own bars without the magnifier, a
-// market order a history-tick execution placed before the bar's close fills
-// at that execution's own point, as TradingView fills it (measured with owned
-// scripts, 2026-12-07, 1-minute). The birth gate holds an order born at this
-// point to the bar's next point, so it is executed here, once the execution
-// has returned, at this point's cursor; resolve_source_terms prices it at the
-// execution's quote (#1354, #1356). An exit waiting for such a fill is
-// released one point earlier than before. Unchanged, not measured:
-// calc_on_order_fills, process_orders_on_close, the magnifier, a chart other
-// than its input's timeframe, and an order from the close execution, which
-// fills at the next bar's open. The two switches are read as declared: under
-// calc_on_every_history_tick, set_configuration clears both in config_.
+// Inside an OHLC group the body can fill a market order at the point that
+// placed it. The last print of a group waits for the next group's open.
+// A one-print group ends at its open, even when another group follows in
+// this chart bar. The scheduler handles the final chart execution at close.
 void PineExecutionAdapter::execute_history_point_markets(const NativeDecisionContext& context) {
     if (!config_.calc_on_every_history_tick || history_declared_coof_
         || history_declared_pooc_ || history_evaluation_ == 0)
         return;
     const auto phase = context.coordinate.path_phase;
-    if (phase != NativePathPhase::Open && phase != NativePathPhase::High
-        && phase != NativePathPhase::Low)
-        return;
-    const auto host_state = detail::run_state(require_host());
-    if (!host_state.spec || !host_state.spec->intrabar.is_none()) return;
-    const auto chart = native_calendar::parse_timeframe(host_state.spec->script_tf);
-    const auto input = native_calendar::parse_timeframe(host_state.spec->input_tf);
-    if (!chart || !input || input->unit() != chart->unit() || input->count() != chart->count())
+    if (context.driver_statistics.samples_per_sub_bar == 1
+        || (phase != NativePathPhase::Open && phase != NativePathPhase::High
+            && phase != NativePathPhase::Low))
         return;
     std::vector<native_order::RequestHandle> markets;
     for (const auto& handle : live_handles_) {
@@ -19998,16 +19985,12 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         return source_bar_fill_price(facts.raw_price, staged_.syminfo.mintick,
                                      config_.slippage, facts.is_buy);
     };
-    // Issues #1354 and #1356: on a chart walked on its own bars without the
-    // magnifier (script timeframe = input timeframe), intraday as well as
-    // daily, weekly or monthly, a market order a history-tick execution
-    // placed before the bar's close fills at the quote of that execution's
-    // point, as TradingView fills it. The kernel still matches it at the
-    // bar's next point; only the price moves. One from the close execution
-    // keeps the next bar's open.
+    // A market order matched at the following waypoint inside its group
+    // keeps its placement quote. At an opening print the preceding group
+    // has ended, so the fill uses the new quote, including across bars.
     const auto source_market_fill = [&]() {
         const auto phase = facts.cursor.point.path_phase;
-        const bool placed_earlier_in_bar = config_.calc_on_every_history_tick
+        const bool use_placement_quote = config_.calc_on_every_history_tick
             && (source.family == PineOrderFamily::Entry || source.family == PineOrderFamily::Order
                 || source.family == PineOrderFamily::Close
                 || source.family == PineOrderFamily::CloseAll)
@@ -20018,13 +20001,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
                 || phase == NativePathPhase::Close)
             && !std::holds_alternative<native_order::WaitForApplied>(
                 facts.definition->request.owner);
-        if (!placed_earlier_in_bar || !host_state.spec || !host_state.spec->intrabar.is_none())
-            return source_bar_fill();
-        const auto chart = native_calendar::parse_timeframe(host_state.spec->script_tf);
-        const auto input = native_calendar::parse_timeframe(host_state.spec->input_tf);
-        const bool own_bars = chart && input
-            && input->unit() == chart->unit() && input->count() == chart->count();
-        return own_bars
+        return use_placement_quote
             ? source_bar_fill_price(source.sizing.mark, staged_.syminfo.mintick,
                                     config_.slippage, facts.is_buy)
             : source_bar_fill();

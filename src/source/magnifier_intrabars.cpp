@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -143,9 +144,8 @@ std::vector<HistoryTickCoverage> history_tick_window(
     // chart above, or equal fixed lengths): each input bar is one chart bar as
     // served, opening at its own stamp wherever it sits in its interval (#1451).
     const bool same_tf = !magnified && source_ms == chart_ms;
-    const bool quarters = chart_ms == 15 * kMinuteMs;
-    const auto required_ms = magnified ? (quarters ? kMinuteMs : lower_ms) : chart_ms;
-    prototype.required_input_clock = clock_name(required_ms);
+    const auto grid_ms = lower_ms > 0 ? std::gcd(chart_ms, lower_ms) : lower_ms;
+    prototype.required_input_clock = clock_name(magnified ? grid_ms : chart_ms);
     prototype.actual_input_clock = clock_name(source_ms);
     prototype.lower_clock = magnified ? clock_name(lower_ms) : "none";
     if (calendar_chart) {
@@ -178,6 +178,14 @@ std::vector<HistoryTickCoverage> history_tick_window(
     };
     std::vector<HistoryTickCoverage> result;
     cal::SessionDayMemo memo;
+    // The weekday mask controls which bars trade, not where the declared
+    // legs open. Include the other leg even at a masked week's edge.
+    const auto mask = session.rfind(':');
+    const auto clock_calendar = magnified && mask != std::string::npos
+        ? cal::parse_session(session.substr(0, mask), timezone) : std::nullopt;
+    cal::SessionDayMemo clock_memo;
+    std::optional<cal::NativeSessionDay> day;
+    auto leg_clock = lower_ms;
     const Bar* first = input;
     while (first != input + n) {
         auto b = cal::interval_containing(*calendar, *chart, first->timestamp, memo);
@@ -201,6 +209,23 @@ std::vector<HistoryTickCoverage> history_tick_window(
             break;
         }
         const auto begin = b->eligible_open_ms, end = b->last_traded_close_ms;
+        auto required_ms = lower_ms;
+        if (magnified && lower_ms > 0) {
+            if (!day || !day->holds(begin)) {
+                day = clock_calendar ? cal::session_day_at(*clock_calendar, begin, clock_memo)
+                                     : cal::session_day_at(*calendar, begin, memo);
+                leg_clock = grid_ms;
+                if (day) {
+                    for (const auto& leg : day->spans)
+                        leg_clock = std::gcd(leg_clock, leg.first % lower_ms);
+                }
+            }
+            // Calendar bars run between nominal opens. Fixed bars keep their
+            // declared width even when a session close clips the last bar.
+            required_ms = chart_ms > 0 ? leg_clock
+                : std::gcd(b->next_period_open_ms - b->open_ms, leg_clock);
+            prototype.required_input_clock = clock_name(required_ms);
+        }
         if (calendar->all_day() && !result.empty() && result.back().chart_end_ms < begin) {
             auto gap = prototype;
             gap.chart_open_ms = result.back().chart_end_ms;
