@@ -34692,7 +34692,10 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
                 out->loss_ticks = sibling->exit_levels.loss_ticks;
         }
     }
-    out->qty = snapshot.family == PineOrderFamily::Close || snapshot.family == PineOrderFamily::Entry
+    // A budget is not a number of contracts. For a unit-sized entry the
+    // legacy qty is the working balance, while its intent is the request.
+    const bool budget_entry = snapshot.family == PineOrderFamily::Entry && !has_requested_units(snapshot);
+    out->qty = snapshot.family == PineOrderFamily::Close || budget_entry
         ? snapshot.requested_qty
         : (std::isfinite(snapshot.projection_remaining_qty)
             ? snapshot.projection_remaining_qty : snapshot.requested_qty);
@@ -34861,15 +34864,14 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
                         &out->pine_frozen_market_instruction_target_id_truncated,
                         &out->pine_frozen_market_instruction_target_id_hash64);
     const bool has_percent_request = std::isfinite(snapshot.requested_qty_percent);
-    const bool fixed_entry = snapshot.family == PineOrderFamily::Entry
-        && std::isfinite(snapshot.projection_remaining_qty);
-    const bool explicit_units = !has_percent_request && (fixed_entry || has_requested_units(snapshot));
+    const bool converted_budget = budget_entry && std::isfinite(snapshot.projection_remaining_qty);
+    const bool explicit_units = !has_percent_request && (converted_budget || has_requested_units(snapshot));
     const double percent = has_percent_request ? snapshot.requested_qty_percent : snapshot.qty_percent;
     // A recorded 100 asks for all; a legacy stored 100 reported a fraction.
     const bool percentage = !explicit_units
         && (has_percent_request ? percent != 100.0 : std::isfinite(percent));
     out->quantity_intent_kind = explicit_units ? 2U : (percentage ? 3U : 1U);
-    out->quantity_intent_units = fixed_entry ? snapshot.projection_remaining_qty
+    out->quantity_intent_units = converted_budget ? snapshot.projection_remaining_qty
         : explicit_units ? snapshot.requested_qty : 0.0;
     out->quantity_intent_numerator = percentage ? percent : 0.0;
     out->quantity_intent_denominator = percentage ? 100.0 : 0.0;
