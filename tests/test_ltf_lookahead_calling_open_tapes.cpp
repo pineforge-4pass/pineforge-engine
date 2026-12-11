@@ -218,7 +218,7 @@ struct Lane {
 };
 
 // Returns the number of chart bars compared against the tape.
-int replay(const Lane& lane) {
+int replay(const Lane& lane, bool day_starts_before_first_trade = false) {
     const auto tape = load_tape(lane.tape);
     CHECK(!tape.empty());
     const auto chart = to_bars(lane.daily, lane.n_daily);
@@ -228,6 +228,8 @@ int replay(const Lane& lane) {
     const auto handle = static_cast<pf_strategy_t>(&probe);
     strategy_set_syminfo_timezone(handle, lane.timezone);
     strategy_set_syminfo_session(handle, lane.session);
+    if (day_starts_before_first_trade)
+        strategy_set_syminfo_metadata(handle, "day_starts_before_first_trade", 1.0);
     CHECK(strategy_set_aux_security_feed(
               handle, reinterpret_cast<const pf_bar_t*>(aux.data()),
               static_cast<int>(aux.size()), "15") == 0);
@@ -271,7 +273,7 @@ void test_oanda_break_stamp_reads_the_previous_requested_bar() {
     // Friday's 16:45 ET) and Mon of 2025-04 compared.
     const Lane xau{"w8c-ltfon-xau1d", "America/New_York", "1800-1700",
                    kXauDaily, std::size(kXauDaily), kXauAux15, std::size(kXauAux15)};
-    CHECK(replay(xau) == 4);
+    CHECK(replay(xau, true) == 4);
 }
 
 void test_controls_read_the_first_intrabar() {
@@ -348,6 +350,7 @@ void test_hour_multiples_under_the_break_stamp() {
     const auto handle = static_cast<pf_strategy_t>(&probe);
     strategy_set_syminfo_timezone(handle, "America/New_York");
     strategy_set_syminfo_session(handle, "1800-1700");
+    strategy_set_syminfo_metadata(handle, "day_starts_before_first_trade", 1.0);
     CHECK(strategy_set_aux_security_feed(
               handle, reinterpret_cast<const pf_bar_t*>(aux.data()),
               static_cast<int>(aux.size()), "15") == 0);
@@ -431,6 +434,7 @@ void test_aggregated_buckets_under_the_break_stamp() {
     const auto handle = static_cast<pf_strategy_t>(&probe);
     strategy_set_syminfo_timezone(handle, "America/New_York");
     strategy_set_syminfo_session(handle, "1800-1700");
+    strategy_set_syminfo_metadata(handle, "day_starts_before_first_trade", 1.0);
     CHECK(strategy_set_aux_security_feed(
               handle, reinterpret_cast<const pf_bar_t*>(aux.data()),
               static_cast<int>(aux.size()), "1") == 0);

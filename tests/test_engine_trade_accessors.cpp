@@ -26,6 +26,7 @@
 #include <pineforge/na.hpp>
 
 #include "exit_comment_tape.hpp"
+#include "../src/runtime_ambient.hpp"
 
 #ifndef PINEFORGE_DAILY_BREAK_CLOSE_FIXTURE_DIR
 #error "PINEFORGE_DAILY_BREAK_CLOSE_FIXTURE_DIR must name tests/fixtures/daily_break_close"
@@ -385,16 +386,18 @@ static void test_chart_time_close_tapes() {
         const char* session;
         const char* timezone;
         int early_closes;  // readings TradingView closes before the session's close
+        signed char day_roll = internal::kDayRollUnset;
     };
     static const Chart charts[] = {
-        {"w11-tclose3-xau1d", "1D", "1800-1700", "America/New_York", 0},
+        {"w11-tclose3-xau1d", "1D", "1800-1700", "America/New_York", 0, internal::kDayRollYes},
         {"w11-tclose3-btc1d", "1D", "24x7", "UTC", 0},
         {"w11-tclose3-eur1d", "1D", "1700-1700", "America/New_York", 0},
         {"w11-tclose3-aapl1d", "1D", "0930-1600", "America/New_York", 1},
-        {"w11-tclose3-xauw", "1W", "1800-1700", "America/New_York", 1},
-        {"w11-tclose3-xaum", "1M", "1800-1700", "America/New_York", 1},
+        {"w11-tclose3-xauw", "1W", "1800-1700", "America/New_York", 1, internal::kDayRollYes},
+        {"w11-tclose3-xaum", "1M", "1800-1700", "America/New_York", 1, internal::kDayRollYes},
     };
     for (const Chart& chart : charts) {
+        const internal::DayRollScope roll(chart.day_roll);
         bool ok = true;
         const auto readings =
             exit_comment_tape::read(PINEFORGE_DAILY_BREAK_CLOSE_FIXTURE_DIR, chart.slug, ok);
@@ -542,6 +545,7 @@ static void test_chart_time_close_close_stamps() {
         const char* timezone;
         int64_t bar;
         int64_t close;
+        signed char day_roll = internal::kDayRollUnset;
     };
     const Case cases[] = {
         // Mon 2025-03-03 16:00 ET: Monday's session.
@@ -553,19 +557,20 @@ static void test_chart_time_close_close_stamps() {
         // Controls: Mon 17:00 CT opens Tuesday's CME session.
         {"1D", "1700-1600", "America/Chicago", 1741042800000LL, 1741125600000LL},
         // OANDA's 17:00 ET stamps open the session after the break.
-        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
+        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL, internal::kDayRollYes},
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.
         {"1D", "0930-1600", "America/New_York", 1741039200000LL, 1741122000000LL},
         // OANDA's week stamped Fri 2025-03-07 17:00 EST, where its week's
         // last session closes and the next session opens: the next week's,
         // closing Fri 03-14 17:00 EDT.
-        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL, internal::kDayRollYes},
         {"1W", "1700-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
     };
     ZeroPriceProbe p;
     int wrong = 0;
     for (const Case& c : cases) {
+        const internal::DayRollScope roll(c.day_roll);
         p.set_script_tf(c.tf);
         p.set_syminfo_session(c.session);
         p.set_syminfo_timezone(c.timezone);
