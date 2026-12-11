@@ -41,7 +41,9 @@ public:
         case 1:
             need(live_position_size() == -1, "expected the seed short before its close");
             strategy_close("Seed");
-            strategy_entry("Flip", true, no_price, 103, 2);
+            // A raw order keeps its signed amount: 82 sent flat closes the
+            // later 80 short and opens 2. An entry sent flat opens only its own units.
+            strategy_order("Flip", true, 82, no_price, 103);
             break;
         case 2: {
             // The named close releases the stop on a flat book. A queued

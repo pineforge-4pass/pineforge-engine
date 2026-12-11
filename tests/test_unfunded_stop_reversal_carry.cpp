@@ -131,7 +131,9 @@ public:
             p.id = order.incarnation;
             p.side = order.created_position_side;
             p.carry = order.tv_carry_qty;
-            p.own = r.action == Action::Explicit ? order.qty
+            // An explicit unit request keeps the requested units in its intent;
+            // its qty reports the working balance.
+            p.own = r.action == Action::Explicit ? order.quantity_intent_units
                 : r.action == Action::Market ? order.frozen_default_qty : order.default_stop_placement_qty;
             p.close_only = order.affordability_close_only;
             p.equity = order.sizing_equity;
@@ -296,17 +298,17 @@ int main() {
         {"explicit sell", false, Action::Explicit, 100}, {"cancelled sell", false, Action::Cancel, 100},
         {"market sell", false, Action::Market, 50}
     };
-    for (const Row& r : controls)
-        if (const int rc = check(r)) return rc;
+    // Report every row. A row that is not compared outranks a failed one.
     int status = 0;
+    const auto record = [&status](int rc) {
+        if (rc == 2 || (rc != 0 && status == 0)) status = rc;
+    };
+    for (const Row& r : controls) record(check(r));
     for (const Row& r : {Row{"declined sell", false, Action::AfterExit, 100},
                          Row{"declined buy", true, Action::AfterExit, 100, true},
                          Row{"after market close", false, Action::AfterExit, 100, false, Closer::MarketClose},
                          Row{"after raw stop", false, Action::AfterExit, 100, false, Closer::RawStop},
-                         Row{"after limit exit", false, Action::AfterExit, 100, false, Closer::LimitExit}}) {
-        const int rc = check(r);
-        if (rc == 2) return rc;
-        if (rc) status = rc;
-    }
+                         Row{"after limit exit", false, Action::AfterExit, 100, false, Closer::LimitExit}})
+        record(check(r));
     return status;
 }

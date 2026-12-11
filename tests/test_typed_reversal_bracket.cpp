@@ -261,7 +261,11 @@ bool compare(const Scenario& s) {
              "placement must fit; signal and marked equity must agree on open funding");
         need(r && r->incarnation && r->is_long == 0 && r->created_bar == signal_bar
              && r->created_position_side == static_cast<int>(PositionSide::LONG)
-             && r->qty_type == static_cast<int>(*s.type) && r->qty == s.amount
+             && r->qty_type == static_cast<int>(*s.type)
+             // A unit request reports its working balance as qty; its intent keeps the request.
+             && (*s.type == QtyType::FIXED
+                     ? r->quantity_intent_kind == 2U && r->quantity_intent_units == s.amount
+                     : r->qty == s.amount)
              && std::holds_alternative<no::Market>(open.live_request(*r).trigger), "working opposite market R with specified amount and type");
     } else {
         need(!r, "unexpected R in bracket-only control");
