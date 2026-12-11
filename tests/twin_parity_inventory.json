@@ -348,6 +348,13 @@
       "twinAssertionSha256": "cb694da6f8211cab98bb19411d0a06a5ccd90c8ab87be9e7f5d7332d976f1ce0",
       "twinAssertions": 23
     },
+    "test_pine_cap_boundary": {
+      "baseAssertions": 142,
+      "reason": "re-pinned to the head's print; synthetic test, no TradingView reading",
+      "twin": "test_pine_cap_boundary_l4a.cpp",
+      "twinAssertionSha256": "bcf9b9ee10c210197884d6578b1ed0882429b4f4e5b6804db50e3e174e093569",
+      "twinAssertions": 142
+    },
     "test_pooc_coof_reversal_gross_admission": {
       "baseAssertions": 28,
       "reason": "the scratch-row side follows the W6-ENG-FILL-ORDER TradingView tapes (w6-f10d-pooc-pair, w6-f10e-pooc-coof-pair MM-SF): a flat sell-then-buy market pair on one close fills the buy first, so the scratch row is always the buy's long",

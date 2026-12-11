@@ -358,12 +358,12 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             configure(reverse, mask);
             reverse.run(bars, 4);
             CHECK(reverse.slots() == 2);
-            CHECK(reverse.fills() == 4); // Entry, explicit close, entry, risk close.
+            CHECK(reverse.fills() == 3); // Entry, reversing entry that closes FIRST, risk close: close("FIRST") called after the opposite entry places nothing (order model v7p P2 :127, O.18).
             CHECK(reverse.trade_count() == 2);
             CHECK(reverse.position() == 0);
             CHECK(reverse.latched());
             if (reverse.trade_count() == 2) {
-                CHECK(reverse.get_trade(0).exit_id == "__close__FIRST");
+                CHECK(reverse.get_trade(0).exit_id == "REVERSE");
                 CHECK(reverse.get_trade(0).exit_price == (is_long ? 112 : 88));
                 check_risk_row(reverse.get_trade(1), "REVERSE", is_long ? 112 : 88,
                     b ? (is_long ? 113 : 87) : (is_long ? 112 : 88),
