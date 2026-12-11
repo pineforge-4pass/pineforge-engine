@@ -645,7 +645,6 @@ struct WorkingRequestCore::BookSpill {
         const uint64_t priority = row.priority();
         const uint64_t incarnation = row.handle().incarnation;
         BookSlot slot;
-        slot.offset = blobs.append(out.data(), out.size());
         slot.length = out.size();
         slot.incarnation = incarnation;
         if (meta.dormant) {
@@ -656,19 +655,35 @@ struct WorkingRequestCore::BookSpill {
                 slot.stamp = r.seq - 1;
             }
         }
+        // Promotion retires the slot but leaves its bytes in the file. A
+        // refreshed row of the same length can use that space again. No
+        // reader sees the write until the slot is published below.
+        const auto key = book_key(priority);
+        const auto previous = rows.find(key);
+        const BookSlot old = previous ? rows.get(*previous) : BookSlot{};
+        const bool reuse = old.state != 0 && old.length == slot.length;
+        if (reuse) {
+            slot.offset = old.offset;
+            blobs.write(slot.offset, out.data(), out.size());
+        } else {
+            slot.offset = blobs.append(out.data(), out.size());
+        }
         if (priority != incarnation) {
             IncarnationSlot link;
             link.priority = priority;
             const auto linked = links.insert(book_key(incarnation), link);
             if (!linked.second) links.set(linked.first, link);
         }
-        const auto placed = rows.insert(book_key(priority), slot);
-        if (!placed.second) {
-            // The row was spilled before and came back: its entry is revived.
-            const BookSlot old = rows.get(placed.first);
-            rows.set(placed.first, slot);
-            if (old.state != 0) --gone;
-            else garbage += old.length;
+        if (previous) {
+            rows.set(*previous, slot);
+            if (old.state != 0) {
+                --gone;
+                if (reuse) garbage -= old.length;
+            } else {
+                garbage += old.length;
+            }
+        } else {
+            rows.insert(key, slot);
         }
     }
     LiveRequest read(const WorkingRequestCore& core, const BookSlot& slot) const {
