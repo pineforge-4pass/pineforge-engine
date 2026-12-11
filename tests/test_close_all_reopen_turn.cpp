@@ -96,6 +96,8 @@ bool run(const Row& row, bool held_long) {
     if (row.check_position) {
         switch (row.sequence) {
         case Sequence::ReopenThenTurn:
+            // A one-unit reopen followed by a turn opens three units on the other side:
+            // measured on TradingView with owned scripts (2026-11-30), #1289.
             ok = ok && script.reopen_fills == 1 && script.turn_fills == 1
                 && script.reopen_event < script.turn_event && script.reopen_units == dir
                 && script.turn_closed == 1.0 && script.turn_opened == -dir * 3.0

@@ -1136,7 +1136,8 @@ void declared_switch_market_fill_point() {
 }
 
 void intraday_market_fill_point() {
-    // 00:00, 00:15 and 00:30 on 1 Jan 1970 UTC.
+    // Intraday market fills at the placement point, with the close order at the next open:
+    // measured on TradingView with owned scripts (2026-12-01). The three UTC bars are invented.
     market_fill_points("24x7", "UTC", "15", {0, 900000, 1800000}, kAtPlacementPoint);
 }
 } // namespace

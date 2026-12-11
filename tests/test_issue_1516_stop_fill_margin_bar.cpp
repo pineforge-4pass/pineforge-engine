@@ -28,19 +28,17 @@ struct Case {
     double expected_call_price;
     bool expect_call;
     const char* basis;
+    double expected_turn_fee = 0.0;
 };
 
 class StopFillBook final : public source::PineStrategyHost {
 public:
-    explicit StopFillBook(const Case& row) : row_(row) {
+    StopFillBook(const Case& row, source::PineStrategyConfig config) : row_(row) {
         attach_pine_execution_adapter();
-        source::PineStrategyConfig config;
         config.initial_capital = row.capital;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = kDefaultUnits;
         config.margin_long = config.margin_short = 100.0;
-        config.commission_type = static_cast<int>(CommissionType::PERCENT);
-        config.commission_value = 0.0;
         config.slippage = 0;
         config.pyramiding = 0;
         config.process_orders_on_close = false;
@@ -62,12 +60,17 @@ public:
         }
     }
 
+    double turn_fee = kNaN;
 private:
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        if (event.request().label == "Turn") turn_fee = event.current_ticket;
+    }
     const Case& row_;
 };
 
-int check_case(const Case& row) {
-    StopFillBook book(row);
+int check_case(const Case& row, const source::PineStrategyConfig& config) {
+    StopFillBook book(row, config);
     const std::vector<Bar> bars = {
         {100.0, 100.0, 100.0, 100.0, 1.0, 900000},
         {100.0, 100.0, 100.0, 100.0, 1.0, 1800000},
@@ -82,6 +85,11 @@ int check_case(const Case& row) {
         return 1;
     }
 
+    if (book.turn_fee != row.expected_turn_fee) {
+        std::fprintf(stderr, "%s: NOT COMPARED: turn fee %.17g expected %.17g (%s)\n",
+                     row.name, book.turn_fee, row.expected_turn_fee, row.basis);
+        return 1;
+    }
     int calls = 0;
     double called_units = 0.0;
     int called_bar = -1;
@@ -116,27 +124,30 @@ int check_case(const Case& row) {
 }  // namespace
 
 int main() {
+    source::PineStrategyConfig per_contract;
+    per_contract.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+    per_contract.commission_value = 0.02;
+    // The seed pays 0.20, so the sending bar covers the stop by 14.80. The turn
+    // loses 20 on the short and pays 0.40 on 20 contracts: 2014.40 remains
+    // against 2020 at the fill. At the high both equity and margin rise by 40.
+    // Four times trunc(5.60 / 206) is zero, raised to one unit at the high.
+    const Case long_turn{"long stop reversal inside bar", false, 2035.0, 10.0, 101.0, 103.0, true,
+                         "measured on TradingView with owned scripts (2026-12-09), 0.02 per contract", 0.40};
+    int failures = check_case(long_turn, per_contract);
+
+    source::PineStrategyConfig zero;
+    zero.commission_type = static_cast<int>(CommissionType::PERCENT);
+    zero.commission_value = 0.0;
     const Case cases[] = {
-        // Equity 2035 - 10 x 101 x 2 = 15 at the order bar's close and -5 at
-        // the fill: a buy stop turn filled inside the bar with its funds short
-        // at the fill is called on the fill bar at the bar's high, 4 x
-        // trunc(5 / 103) = 0 raised to 1 unit. TradingView, measured
-        // 2026-12-09 (run 78). Known limit: rule R4 measured with a
-        // per-contract commission.
-        {"long stop reversal inside bar", false, 2035.0, 10.0, 101.0, 103.0, true,
-         "owned-script TradingView reading measured on TradingView 2026-12-09"},
         // Owned-script TradingView reading measured on TradingView 2026-12-09.
         {"short stop reversal inside bar", true, 2000.0, 9.0, 99.0, 103.0, true,
          "owned-script TradingView reading measured on TradingView 2026-12-09"},
         // Owned-script TradingView reading measured on TradingView 2026-12-09.
         {"stop fill without later breach", false, 2060.0, 10.0, 101.0, 0.0, false,
          "owned-script TradingView reading measured on TradingView 2026-12-09"},
-        // Owned-script TradingView readings measured on TradingView 2026-12-04
-        // and 2026-12-09.
         {"inside stop already short at fill", false, 2030.0, 10.0, 101.0, 103.0, true,
-         "owned-script TradingView reading measured on TradingView 2026-12-04 and 2026-12-09"},
+         "measured on TradingView with owned scripts (2026-12-09), zero commission"},
     };
-    int failures = 0;
-    for (const auto& row : cases) failures += check_case(row);
+    for (const auto& row : cases) failures += check_case(row, zero);
     return failures == 0 ? 0 : 1;
 }

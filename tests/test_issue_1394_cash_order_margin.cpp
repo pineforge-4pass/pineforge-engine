@@ -53,6 +53,8 @@ public:
 }
 
 int main() {
+    // Not measured on TradingView: on these invented bars each sale releases more margin
+    // than its own fee, so the second sale can cover the remaining deficit.
     // The opening fee leaves a deficit of 41. The first sale releases
     // 73 of margin but pays another 43, so the survivor is still short
     // by 11. A second sale of one unit at a later print covers that

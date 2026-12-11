@@ -2,7 +2,8 @@
 // mixes a close or an exit with entries fills no more orders on that bar than
 // a cascade of entries alone.
 //
-// TradingView's observed shapes (from the issue; the prices here are made up):
+// Prices are invented. The close followed by three entries was measured on
+// TradingView with owned scripts (2026-12-06); #1393 also describes the flat-bar exit below.
 //
 // 1. Pyramiding 6. The script closes its long lot and re-enters one unit per
 //    calculation. TradingView fills the close plus three re-entries on that

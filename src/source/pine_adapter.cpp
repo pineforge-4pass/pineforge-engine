@@ -23267,10 +23267,10 @@ PineExecutionAdapter::SourceMarginMoney PineExecutionAdapter::source_margin_mone
     money.equity = percent_commission_live_equity(mark_price);
     if (const double mirrored = gain_loss_signal_equity(mark_price); std::isfinite(mirrored))
         money.equity = mirrored;
-    // Cash-per-contract margin charges the open entry fees. Cash-per-order
-    // retains the legacy restoring basis: cash_fee_sizing/pcf-order-p100-m100
-    // shows TradingView charging fees too, but its distinct margin schedule
-    // remains a recorded divergence, not covered by the contract-fee rule.
+    // Per-contract margin charges open entry fees here. A long charged per order
+    // uses paid equity for its opening-bar recheck when the sale releases more
+    // margin than its fee. The recorded second call where the sale releases
+    // less than the fee is outside that rule; this basis still restores the fee.
     if (config_.commission_type == static_cast<int>(CommissionType::CASH_PER_CONTRACT)
         && config_.commission_value > 0.0) {
         money.equity = strategy_equity_at(mark_price, std::nullopt);
@@ -33350,9 +33350,9 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     || open_turn_shortfall
                     || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
             const bool inside_stop_turn = stop_turn && !chart_open_fill && !bar_magnifier_;
-            // No check at the fill price itself (TradingView, magnifier off,
-            // measured 2026-12-04); the bar's later path points are checked
-            // (measured 2026-12-09). A magnified fill keeps its fill check.
+            // No check at the fill price itself (measured on TradingView
+            // 2026-12-04 with a per-order commission and the magnifier off).
+            // Later path points are checked (2026-12-09); a magnified fill keeps its fill check.
             // A stop that turns the position inside the bar is therefore
             // handed to the path checks below.
             // A non-inside stop turn is judged on the marked equity at the fill
