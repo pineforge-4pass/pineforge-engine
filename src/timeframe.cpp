@@ -1801,7 +1801,11 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         // A calendar-only input supplies its own natural close. It completes
         // the requested period only if that close reaches the requested
         // interval's end of trading, including on a bucket's first input.
-        complete = input_close_ms >= interval->last_traded_close_ms;
+        // With a served daily feed, the next input's stamp also says which
+        // input was the period's last: an early-closing day ends the period
+        // on its own last bar, before the nominal close.
+        complete = input_close_ms >= interval->last_traded_close_ms
+            || (native_periods && has_later_input && !in_interval(*next_input_ms));
     } else if (native_periods && has_later_input) {
         // TradingView's own period partition is installed and the next input
         // bar is known: the bucket completes on the last input bar before
