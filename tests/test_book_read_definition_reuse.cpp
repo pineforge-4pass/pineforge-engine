@@ -228,7 +228,9 @@ int main() {
         const auto live_allocation_bytes = shared_allocation_bytes<no::LiveRequest>();
         REQUIRE(definition_allocation_bytes != live_allocation_bytes);
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-        CHECK(definition_allocation_bytes == 456);
+        // expectation corrected: 456 -> 472, measured by a Release build (glibc x86_64);
+        // Request::fill_priority adds two std::uint64_t to the definition.
+        CHECK(definition_allocation_bytes == 472);
 #endif
         exercise(false, live_allocation_bytes);
         exercise(true, live_allocation_bytes);

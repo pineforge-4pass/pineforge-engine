@@ -9228,23 +9228,41 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane reversal-rules-c end ---
 
+# --- lane order-funds-and-settlement begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_order_funds_and_settlement test_order_funds_and_settlement.cpp)
     target_link_libraries(test_order_funds_and_settlement PRIVATE pineforge)
     target_compile_options(test_order_funds_and_settlement PRIVATE -ffp-contract=off)
-    foreach(row IN ITEMS
-            stop_submit_closing_units stop_limit_unfunded_replacement
-            stop_limit_closing_units_wait_for_limit stop_opening_units_fit
-            exit_has_no_opening_margin three_resting_stops_at_gap resent_stop_uses_replacement_equity)
-        add_test(NAME order_model_${row} COMMAND test_order_funds_and_settlement ${row})
-    endforeach()
+    add_test(NAME order_model_stop_submit_closing_units
+        COMMAND test_order_funds_and_settlement stop_submit_closing_units)
+    add_test(NAME order_model_stop_limit_unfunded_replacement
+        COMMAND test_order_funds_and_settlement stop_limit_unfunded_replacement)
+    add_test(NAME order_model_stop_limit_closing_units_wait_for_limit
+        COMMAND test_order_funds_and_settlement stop_limit_closing_units_wait_for_limit)
+    add_test(NAME order_model_stop_opening_units_fit
+        COMMAND test_order_funds_and_settlement stop_opening_units_fit)
+    add_test(NAME order_model_exit_has_no_opening_margin
+        COMMAND test_order_funds_and_settlement exit_has_no_opening_margin)
+    add_test(NAME order_model_three_resting_stops_at_gap
+        COMMAND test_order_funds_and_settlement three_resting_stops_at_gap)
+    add_test(NAME order_model_resent_stop_uses_replacement_equity
+        COMMAND test_order_funds_and_settlement resent_stop_uses_replacement_equity)
+endif()
+# --- lane order-funds-and-settlement end ---
+# --- lane explicit-quantity-floor begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_explicit_quantity_floor test_explicit_quantity_floor.cpp)
     target_link_libraries(test_explicit_quantity_floor PRIVATE pineforge)
-    foreach(row IN ITEMS entry_long_15 entry_long_19 entry_short_15 entry_short_19
-                         close_long_15 close_long_19 close_short_15 close_short_19)
-        add_test(NAME o29_${row} COMMAND test_explicit_quantity_floor ${row})
-    endforeach()
+    add_test(NAME o29_entry_long_15 COMMAND test_explicit_quantity_floor entry_long_15)
+    add_test(NAME o29_entry_long_19 COMMAND test_explicit_quantity_floor entry_long_19)
+    add_test(NAME o29_entry_short_15 COMMAND test_explicit_quantity_floor entry_short_15)
+    add_test(NAME o29_entry_short_19 COMMAND test_explicit_quantity_floor entry_short_19)
+    add_test(NAME o29_close_long_15 COMMAND test_explicit_quantity_floor close_long_15)
+    add_test(NAME o29_close_long_19 COMMAND test_explicit_quantity_floor close_long_19)
+    add_test(NAME o29_close_short_15 COMMAND test_explicit_quantity_floor close_short_15)
+    add_test(NAME o29_close_short_19 COMMAND test_explicit_quantity_floor close_short_19)
 endif()
+# --- lane explicit-quantity-floor end ---
 
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
