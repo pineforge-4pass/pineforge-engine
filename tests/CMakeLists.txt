@@ -9226,6 +9226,18 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane reversal-rules-c end ---
 
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_order_funds_and_settlement test_order_funds_and_settlement.cpp)
+    target_link_libraries(test_order_funds_and_settlement PRIVATE pineforge)
+    target_compile_options(test_order_funds_and_settlement PRIVATE -ffp-contract=off)
+    foreach(row IN ITEMS
+            stop_submit_closing_units stop_limit_unfunded_replacement
+            stop_limit_closing_units_wait_for_limit stop_opening_units_fit
+            exit_has_no_opening_margin three_resting_stops_at_gap resent_stop_uses_replacement_equity)
+        add_test(NAME order_model_${row} COMMAND test_order_funds_and_settlement ${row})
+    endforeach()
+endif()
+
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
         message(FATAL_ERROR "PR fast row or executable is missing: ${_pf_fast_test}")
