@@ -10012,14 +10012,14 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && queued_behind_close >= post_close_entry_cap) {
         return;
     }
-    if (!same_bar_market_candidate && current != 0.0
-        && ((current > 0.0) == is_long) && config_.pyramiding == 0
+    const double cap_position = priced ? current : projected;
+    if (!same_bar_market_candidate && cap_position != 0.0
+        && ((cap_position > 0.0) == is_long) && config_.pyramiding == 0
         && !(priced && config_.process_orders_on_close)
         && (!pooc_pass_flattens || opposite_queued_after_flatten())) {
-        // A zero pyramiding setting permits the flat opening but makes a
-        // same-direction MARKET reissue a source no-op.  It must be dropped
-        // before native matching so IntradayCap's factor-A policy observes no
-        // fabricated physical fill.
+        // The first market call takes the opening slot even before it fills.
+        // An ignored add contributes no units to a later call's projection
+        // and no fill to the intraday count.
         if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
         return;
     }
@@ -21723,9 +21723,8 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
     if (snapshot != placement_.end()) {
         const auto& source = snapshot->second;
         const auto physical = detail::run_position(require_host());
-        // Both indices count chart bars. On a tick stream an opening can
-        // carry the print's timestamp; on a magnified chart the pending
-        // projection counts input bars. Neither measures the close's age.
+        // Both indices count chart bars. A staged reduction still belongs
+        // to its original position; a signed transaction can cross sides.
         const bool stale_close_for_new_position =
             (source.family == PineOrderFamily::Close
              || source.family == PineOrderFamily::CloseAll)
@@ -21735,7 +21734,8 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
             && (source.birth.bar() >= 0
                 ? position_open_bar_index_ > source.birth.bar()
                 : position_open_script_bar_ > source.placement_script_open_ms)
-            && !source.frozen_market_targeted_close
+            && (!source.frozen_market_targeted_close || (view.definition
+                && std::holds_alternative<native_order::Reduce>(view.definition->request.intent)))
             && !(short_seed_.active && view.target == short_seed_.materialize_long);
         if (stale_close_for_new_position) {
             if (source.family != PineOrderFamily::Close || !source.from_entry.empty()
