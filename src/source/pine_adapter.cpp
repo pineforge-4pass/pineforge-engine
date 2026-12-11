@@ -11348,7 +11348,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         coof_priced_next_open, coof_market_at_second_extreme, paired_all_in_reentry,
         pooc_pass_flattens};
     const double own_at_call = explicit_fixed ? normalized_qty : snapshot.sizing.frozen_units;
-    if (own_at_call == 0.0) return;
+    if (own_at_call == 0.0 && (opposite_at_call == 0.0 || snapshot.sizing.equity < 0.0)) return;
     const bool sequential_percent = default_sized && reverses && !priced
         && keeps_sequential_sizing(is_long, current);
     // At the magnified stop, the fill quote still supplies the measured size.
@@ -11357,7 +11357,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         || snapshot.pooc_old_exit_cancel_flip || (priced && snapshot.replaced_opening)
         || (config_.calc_on_order_fills && coof_recalc_active_)
         || (risk_.max_position_size > 0.0 && finite_positive(normalized_qty));
-    if (snapshot.affordability_close_only && opposite_at_call > 0.0
+    if ((snapshot.affordability_close_only || own_at_call == 0.0) && opposite_at_call > 0.0
         && !snapshot.pooc_old_exit_cancel_flip && !magnified_stop_size) {
         request.intent = native_order::Transact{-projected};
         snapshot.terms_priced_reverse = false;
