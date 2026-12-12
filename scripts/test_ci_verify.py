@@ -126,7 +126,7 @@ LAB_SHARD_ABI = frozenset((
     'abi-base', 'abi-prior', 'abi-v13', 'abi-v14',
     'abi-v15-frozen', 'abi-v16-frozen', 'abi-v18-frozen',
 ))
-LAB_SHARD_FIRST = LAB_SHARD_GUARDS | frozenset((
+LAB_RELEASE_PACKAGE = frozenset((
     'install', 'smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check',
 ))
 # Independent fixture labels, supplied to the command runner rather than
@@ -1672,7 +1672,7 @@ class RowFloorConfig(unittest.TestCase):
                 baseline = self.shard_summaries(
                     4, profile=profile, inventory=inventory, labelled=(), extra=extra)
                 local = LAB_SHARD_EVERY | {'examples-assert-live'}
-                shared = LAB_SHARD_FIRST | {'native-help'}
+                shared = LAB_SHARD_GUARDS | {'native-help'}
                 if baseline[0]['requireWebsocket']:
                     shared |= {'require-websocket'}
                 if profile == 'native':
@@ -1813,11 +1813,12 @@ class RowFloorConfig(unittest.TestCase):
         overlay = reference['ctestPrivateFixturesOverlay']
         every = LAB_SHARD_EVERY | (
             {'abi-providers-skipped'} if profile == 'kernel' else LAB_SHARD_ABI)
-        first = set(LAB_SHARD_FIRST)
+        first = set(LAB_SHARD_GUARDS)
         if profile in ('release', 'kernel'):
             every |= {'examples-assert-live'}
             first.add('native-include-independence')
         if profile == 'release':
+            first.update(LAB_RELEASE_PACKAGE)
             first.add('source-guard-twin-parity')
         if profile == 'kernel':
             first.update(('kernel-residuals', 'native-help'))
@@ -2173,9 +2174,9 @@ class RowFloorConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unchanged global floor'):
             ci_verify.validate_ctest_shard_union(summaries)
         summaries = self.shard_summaries(4)
-        original = next(stage for stage in summaries[0]['stages'] if stage['name'] == 'install')
-        summaries[0]['stages'] = [stage for stage in summaries[0]['stages']
-                                  if stage['name'] != 'install']
+        original = next(stage for stage in summaries[0]['stages']
+                        if stage['name'] in LAB_SHARD_GUARDS)
+        summaries[0]['stages'].remove(original)
         with self.assertRaisesRegex(ValueError, 'shard 1 proof'):
             ci_verify.validate_ctest_shard_union(summaries)
         summaries[0]['stages'].append(original)
@@ -2203,7 +2204,7 @@ class RowFloorConfig(unittest.TestCase):
             with self.subTest(changes=changes):
                 summaries = self.shard_summaries(4)
                 deferred = next(stage for stage in summaries[1]['stages']
-                                if stage['name'] == 'install')
+                                if stage['name'] in LAB_SHARD_GUARDS)
                 self.assertEqual(deferred['status'], 'deferred')
                 deferred.update(changes)
                 with self.assertRaisesRegex(ValueError, 'shard 1 proof'):
@@ -2341,7 +2342,7 @@ class RowFloorConfig(unittest.TestCase):
             with self.subTest(status=status, code=code):
                 summaries = self.shard_summaries(4)
                 proof = next(stage for stage in summaries[0]['stages']
-                             if stage['name'] == 'install')
+                             if stage['name'] in LAB_SHARD_GUARDS)
                 proof.update(status=status, exitCode=code)
                 with self.assertRaisesRegex(ValueError, 'shard 1 proof'):
                     ci_verify.validate_ctest_shard_union(summaries)
@@ -4423,12 +4424,12 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertIn('require-websocket', failure_stages(summary))
         self.assertNotIn('require-websocket', scripted.names())
 
-    def test_native_help_runs_after_install(self):
-        code, summary, scripted, _ = self.run_profile('native')
+    def test_native_help_uses_the_built_executable(self):
+        code, summary, scripted, build_dir = self.run_profile('native')
         self.assertEqual(code, 0, summary['failures'])
-        self.assertIn('native-help', stage_names(summary))
+        self.assertIn([str(build_dir.resolve() / 'bin' / 'pineforge-live'), '--help'], scripted.calls)
         names = stage_names(summary)
-        self.assertLess(names.index('install'), names.index('native-help'))
+        self.assertLess(names.index('ctest'), names.index('native-help'))
         self.assertEqual(summary['ctestRegistered'], ci_verify.EXCLUDED_REGISTERED_MIN['native'])
         self.assertEqual(summary['ctestSelected'], summary['ctestRegistered'])
         self.assertEqual(summary['ctestSkipped'], [])
@@ -4684,7 +4685,7 @@ class RowFloorDriver(unittest.TestCase):
                 with self.subTest(profile=profile, shard=index):
                     inventory = (*(f'shard_fixture_{row}' for row in range(1024)),
                                  *SHARD_SLOW_FIXTURE_NAMES)
-                    code, summary, scripted, _ = self.run_profile(
+                    code, summary, _, _ = self.run_profile(
                         profile, extra=['--ctest-shard', f'{index}/2'],
                         ctest_shard_inventory=inventory,
                         ctest_shard_labelled=SHARD_SLOW_FIXTURE_NAMES,
@@ -4696,10 +4697,7 @@ class RowFloorDriver(unittest.TestCase):
                                  'ctest', 'ctest-floor', 'ctest-shard-accounting'):
                         stage = next(stage for stage in summary['stages'] if stage['name'] == name)
                         self.assertEqual(stage['status'], 'passed', name)
-                    shared = {name for name, _ in source_guard_commands(ROOT)} | {
-                        'install', 'smoke-configure', 'smoke-build', 'smoke-version',
-                        'smoke-version-check',
-                    }
+                    shared = {name for name, _ in source_guard_commands(ROOT)}
                     if profile == 'kernel':
                         shared |= {'native-include-independence', 'kernel-residuals', 'native-help'}
                     for name in shared:
@@ -4709,7 +4707,7 @@ class RowFloorDriver(unittest.TestCase):
                     deferred = {stage['name'] for stage in summary['stages']
                                 if stage['status'] == 'deferred'}
                     self.assertEqual(deferred, shared if index == 2 else set())
-                    self.assertEqual('install' in scripted.names(), index == 1)
+                    self.assertEqual(LAB_RELEASE_PACKAGE.intersection(stage_names(summary)), set())
                     summaries.append(summary)
             self.assertIsNone(ci_verify.validate_ctest_shard_union(summaries))
 
@@ -4719,17 +4717,17 @@ class RowFloorDriver(unittest.TestCase):
         names = stage_names(summary)
         self.assertIn('ctest-floor', names)
         self.assertLess(names.index('ctest'), names.index('ctest-floor'))
-        self.assertLess(names.index('ctest-floor'), names.index('install'))
+        self.assertLess(names.index('ctest-floor'), names.index('native-help'))
         self.assertEqual(summary['minTests'], FULL_FLOOR['kernel'])
         self.assertEqual(summary['ctestRows'], FULL_FLOOR['kernel'])
 
-    def test_kernel_floor_fails_below_it_without_hiding_package_checks(self):
-        code, summary, scripted, _ = self.run_profile('kernel', ctest_rows=FULL_FLOOR['kernel'] - 1)
+    def test_kernel_floor_fails_below_it_without_hiding_native_help(self):
+        code, summary, _, _ = self.run_profile('kernel', ctest_rows=FULL_FLOOR['kernel'] - 1)
         self.assertEqual(code, 1)
         self.assertIn('ctest-floor', failure_stages(summary))
         self.assertNotIn('ctest', failure_stages(summary))
-        self.assertIn('install', scripted.names())
-        self.assertIn('smoke-version', scripted.names())
+        self.assertEqual(LAB_RELEASE_PACKAGE.intersection(stage_names(summary)), set())
+        self.assertIn('native-help', stage_names(summary))
         error = next(item['error'] for item in summary['failures'] if item['stage'] == 'ctest-floor')
         self.assertIn(str(FULL_FLOOR['kernel'] - 1), error)
         self.assertIn(str(FULL_FLOOR['kernel']), error)
@@ -4795,7 +4793,7 @@ class RowFloorDriver(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn('ctest-floor', failure_stages(summary))
                 self.assertNotIn('ctest', failure_stages(summary))
-                self.assertIn('install', scripted.names())
+                self.assertEqual('install' in scripted.names(), profile == 'release')
                 self.assertEqual(summary['ctestTotal'], floor)
                 self.assertEqual(summary['ctestRows'], floor - 1)
                 error = next(item['error'] for item in summary['failures']

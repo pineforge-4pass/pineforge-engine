@@ -2438,7 +2438,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ${PROJECT_SOURCE_DIR}/tests/report_channel_deadlines/test_deadlines.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test_report_channel_contract PROPERTIES LABELS "report-channel;slow")
-    set_tests_properties(test_report_channel_deadlines PROPERTIES LABELS "report-channel;slow" RUN_SERIAL TRUE)
+    set_tests_properties(test_report_channel_deadlines PROPERTIES LABELS "report-channel;slow;serial-slice" RUN_SERIAL TRUE)
     if(NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
         add_test(NAME test_entrypoint_compile_limits COMMAND ${CMAKE_COMMAND} -E env
                 "PINEFORGE_ENTRYPOINT_TEST_ARCHIVE=$<TARGET_FILE:pineforge>"
@@ -2481,7 +2481,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
                 ${PROJECT_SOURCE_DIR}/tests/report_channel/test_off_identity.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test_report_channel_off_identity PROPERTIES
-        LABELS "report-channel;corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv" RUN_SERIAL TRUE)
+        LABELS "report-channel;corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv;serial-slice" RUN_SERIAL TRUE)
 endif()
 
 # The seven ABI-provider manifests and the four receipt-gated rows. The
@@ -4033,6 +4033,10 @@ foreach(test_name ${TEST_SOURCES})
     pineforge_add_unit_test(${test_name})
 endforeach()
 
+if(TEST test_retirement_work_scaling)
+    set_property(TEST test_retirement_work_scaling APPEND PROPERTY LABELS no-sanitizers)
+endif()
+
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_link_libraries(test_runtime_context_failures PRIVATE Threads::Threads)
     target_link_libraries(test_runtime_security_cursor PRIVATE Threads::Threads)
@@ -4118,7 +4122,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             ENVIRONMENT "PINEFORGE_PENDING_WALK_SCALING_GATE=0")
     endif()
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
-        set_tests_properties(pending_walk_cost pending_walk_growth PROPERTIES RUN_SERIAL TRUE)
+        set_tests_properties(pending_walk_cost pending_walk_growth PROPERTIES LABELS "serial-slice" RUN_SERIAL TRUE)
     endif()
 endif()
 
@@ -4318,7 +4322,7 @@ endif()
 # tests/ratio_timing.hpp stay parallel.
 foreach(_pf_ratio_test test_adapter_lookup_index_scaling test_adapter_live_state_scaling)
     if(TARGET ${_pf_ratio_test} AND CMAKE_BUILD_TYPE STREQUAL "Release")
-        set_tests_properties(${_pf_ratio_test} PROPERTIES RUN_SERIAL TRUE)
+        set_tests_properties(${_pf_ratio_test} PROPERTIES LABELS "serial-slice" RUN_SERIAL TRUE)
     endif()
 endforeach()
 
@@ -7815,7 +7819,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_TUTORIAL
     add_test(NAME test_report_sink_scratch_curve_resident
         COMMAND test_report_sink_scratch_curve --resident-bound)
     set_tests_properties(test_report_sink_scratch_curve_resident PROPERTIES
-        LABELS "slow;mem" RUN_SERIAL TRUE)
+        LABELS "slow;mem;serial-slice" RUN_SERIAL TRUE)
 endif()
 
 # Real JSON-runner fixtures use the production native-module export macro.
@@ -8803,9 +8807,10 @@ if(TARGET pineforge_selected_admit_test_identity)
     set_property(TEST test_selected_admit_calendar APPEND PROPERTY ENVIRONMENT
         "PINEFORGE_SELECTED_ADMIT_HELPER=$<TARGET_FILE:pineforge_selected_admit_test_identity>"
         "PINEFORGE_SELECTED_ADMIT_EXPECT_GIT_SHA=${PINEFORGE_SELECTED_ADMIT_TEST_GIT_SHA}")
-    set_tests_properties(test_selected_admit_stages test_selected_admit_manifest
+    set_tests_properties(test_selected_admit_stages
         test_selected_admit_imports test_selected_admit_calendar PROPERTIES LABELS "selected_admit_helper")
-    set_tests_properties(test_selected_admit_manifest PROPERTIES RUN_SERIAL TRUE)
+    set_tests_properties(test_selected_admit_manifest PROPERTIES
+        LABELS "selected_admit_helper;release-only;serial-slice" RUN_SERIAL TRUE)
 endif()
 # --- lane selected-admit-helper end ---
 

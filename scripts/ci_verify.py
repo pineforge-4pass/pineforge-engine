@@ -3,7 +3,7 @@
 
 Profiles: release, debug, sanitizers, native, live-sanitizers, live-tsan, kernel. Default dir build-ci-PROFILE.
 Source guards, explicit configure, rebuild, pinned e60/0e/v13/v14/v15/v16 ABI prepare/reuse,
-CTest, install+find_package+VERSION smoke, native help / required WebSocket.
+CTest, release-only install+find_package+VERSION smoke, native help / required WebSocket.
 Fail fast on configure/build. After a successful build collect independent
 CTest and package failures in the same run. Never deletes source, tests, or
 build trees; a mismatched ABI base is a refusal to a fresh --build-dir.
@@ -1161,10 +1161,10 @@ class ConfigError(Exception):
     """CLI / profile validation; exit status 2."""
 
 
+SMOKE_STAGES = ('smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check')
 CTEST_SHARED_STAGES = frozenset(name for name, _ in SOURCE_GUARD_SCRIPTS) | frozenset({
     'source-guard-twin-parity', 'native-include-independence', 'kernel-residuals',
-    'install', 'smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check',
-    'native-help', 'require-websocket',
+    'install', *SMOKE_STAGES, 'native-help', 'require-websocket',
 })
 CTEST_SHARD_PROFILES = frozenset((
     'release', 'debug', 'sanitizers', 'kernel', 'native', 'live-sanitizers', 'live-tsan',
@@ -1739,10 +1739,10 @@ def ctest_shard_evidence(output: bytes, selected: tuple[str, ...]) -> dict[str, 
 
 
 def ctest_shared_stages(profile: str, require_websocket: bool) -> frozenset[str]:
-    """The profile-specific shard 1 proof set, mirrored in docs/ci.md."""
-    names = {name for name, _ in SOURCE_GUARD_SCRIPTS} | {
-        'install', 'smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check',
-    }
+    """Stages that run once per profile, on shard 1 when sharded."""
+    names = {name for name, _ in SOURCE_GUARD_SCRIPTS}
+    if profile == 'release':
+        names.update(('install', *SMOKE_STAGES))
     if profile in TWIN_PARITY_PROFILES:
         names.add('source-guard-twin-parity')
     if profile in NATIVE_INCLUDE_INDEPENDENCE_PROFILES:
@@ -3961,29 +3961,20 @@ class Driver:
             except Exception as error:
                 self.fail_stage('live-test-skips', str(error))
 
-        installed = None
-        if self.narrowed:
-            # The install tree and the smoke consumer are public: the release
-            # run without the overlay proves them on the same head.
-            pass
-        elif self.shared_stage('install'):
-            installed = self.invoke(
-                'install',
-                ['cmake', '--install', str(self.cfg.build_dir), '--prefix', str(self.install_prefix)])
-        else:
-            for name in ('smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check'):
-                self.shared_stage(name)
-            if self.cfg.profile.live_runner:
-                self.shared_stage('native-help')
-        if installed is not None and installed.returncode == 0:
-            self.run_smoke(cache)
-            if self.cfg.profile.live_runner:
-                help_bin = self.install_prefix / 'bin' / 'pineforge-live'
-                if not help_bin.is_file():
-                    self.fail_stage('native-help', f'installed native executable missing: {help_bin}')
-                else:
-                    self.invoke('native-help', [str(help_bin), '--help'],
-                                extra_env=self.sanitizer_env())
+        shared = ctest_shared_stages(self.cfg.profile.name, self.cfg.require_websocket)
+        # The public release run proves the package for the narrowed private run too.
+        if 'install' in shared and not self.narrowed:
+            if self.shared_stage('install'):
+                installed = self.invoke(
+                    'install', ['cmake', '--install', str(self.cfg.build_dir),
+                                '--prefix', str(self.install_prefix)])
+                if installed.returncode == 0:
+                    self.run_smoke(cache)
+            else:
+                for name in SMOKE_STAGES:
+                    self.shared_stage(name)
+        if 'native-help' in shared and self.shared_stage('native-help'):
+            self.invoke('native-help', [str(live), '--help'], extra_env=self.sanitizer_env())
         if self.cfg.require_websocket and self.shared_stage('require-websocket'):
             ws = self.cfg.build_dir / 'bin' / 'test_native_live_websocket'
             if not ws.is_file():

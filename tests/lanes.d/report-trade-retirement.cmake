@@ -20,5 +20,5 @@ set_tests_properties(
     test_report_sink_trade_legacy
     test_report_sink_trade_identity
     test_sink_history_consumers
-    PROPERTIES LABELS "slow;mem;LAB-DISKSCRATCH" RUN_SERIAL TRUE)
+    PROPERTIES LABELS "slow;mem;LAB-DISKSCRATCH;serial-slice" RUN_SERIAL TRUE)
 endif()
