@@ -26273,45 +26273,6 @@ double PineExecutionAdapter::pending_opposite_market_units(
     return unsized ? kNaN : units;
 }
 
-// The flat-entry pair handling: whether the opening fill of a flat entry is the
-// first of a same-point pair whose opposite member, placed on the same bar,
-// fills at this same price next. TradingView checks the margin of such a pair
-// once both have filled: a commissioned pair whose one transaction the
-// commission leaves just short of the equity is booked with no margin call
-// (lab tv w6b-p1c-pair-gross-percent MM-SF-U and MS-SF-U).
-bool PineExecutionAdapter::same_point_pair_fill_follows(
-        const PlacementSnapshot& filled, const native_order::RequestHandle& filled_handle,
-        double price) const {
-    const auto fixed_member = [](const PlacementSnapshot& row) {
-        return row.opening && row.family == PineOrderFamily::Entry
-            && row.projection_position_side == static_cast<std::int32_t>(PositionSide::FLAT)
-            && has_requested_units(row) && row.requested_qty > 0.0
-            && row.oca_name.empty() && !row.birth.from_fill();
-    };
-    if (!fixed_member(filled) || !finite_positive(price) || !same_point_pair_scope()) {
-        return false;
-    }
-    return std::any_of(live_handles_.begin(), live_handles_.end(),
-        [&](const native_order::RequestHandle& handle) {
-            if (handle == filled_handle) return false;
-            const auto found = placement_.find(handle.incarnation);
-            if (found == placement_.end()) return false;
-            const auto& row = found->second;
-            if (!fixed_member(row) || row.is_long == filled.is_long || !same_evaluation(row, filled)
-                || row.projection_created_bar != filled.projection_created_bar) {
-                return false;
-            }
-            const bool stop = finite_positive(row.exit_levels.stop);
-            const bool limit = finite_positive(row.exit_levels.limit);
-            if (stop && limit) return false;
-            if (stop) return row.is_long ? row.exit_levels.stop <= price
-                                         : row.exit_levels.stop >= price;
-            if (limit) return row.is_long ? row.exit_levels.limit >= price
-                                          : row.exit_levels.limit <= price;
-            return true;
-        });
-}
-
 // The flat-entry pair handling, item 2: under pyramiding above 1 the queued
 // market's quantity joins the later call's transaction on the book the tapes
 // measure only (w6b-p2a, w6b-p2b): the call and one other entry-like order,

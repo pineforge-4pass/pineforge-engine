@@ -3436,9 +3436,6 @@ private:
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
     bool same_point_pair_scope() const;
     bool same_point_two_leg_book(const SourceId& id, std::int64_t script_open_ms) const;
-    bool same_point_pair_fill_follows(const PlacementSnapshot& filled,
-                                      const native_order::RequestHandle& filled_handle,
-                                      double price) const;
     void finish_admission_bar();
     void on_bar_close_policy(const Bar&, const NativeDecisionContext&);
     void fold_admission_events() const;
