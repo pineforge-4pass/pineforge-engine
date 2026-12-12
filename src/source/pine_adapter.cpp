@@ -9337,13 +9337,28 @@ bool PineExecutionAdapter::admit_submit_transaction(
     if (!plan) return true; // the native quantity validator owns invalid operands
     const double opening = std::abs(plan->open_units());
     const double scale = row.margin_per_price_unit(row.is_long);
-    // The opening is costed at the send close rounded half up to the tick, as
-    // a placement is priced (test_stop_entry_admission_l4d, half-tick rows).
-    const double price = source_decimal_tick(row.send_close, staged_.syminfo.mintick);
-    // K6 :86. A funded request keeps its native intent and fill guards.
-    if (amount.signed_units != 0.0 && (opening == 0.0 || scale == 0.0 ||
-        !(opening * price * scale > row.send_close_equity))) return true;
-    if (plan->close_units() != 0.0) {
+    const double margin_units = opening * scale; // point value, send FX and rate
+    // Kernel notes 1.3 "At placement". Prices are ticks x tick size, from the
+    // send close rounded half up to the tick (test_stop_entry_admission_l4d,
+    // half-tick rows); the price-per-unit check reads it with slippage.
+    const double tick = staged_.syminfo.mintick;
+    const bool on_grid = finite_positive(tick);
+    const double ticks = on_grid ? std::floor(row.send_close / tick + 0.5) : 0.0;
+    const double close = on_grid ? ticks * tick : row.send_close;
+    const double slipped = on_grid
+        ? (ticks + (row.is_long ? 1.0 : -1.0) * config_.slippage) * tick : row.send_close;
+    // K6 :86. Money first: the opening's margin, rounded to ten significant
+    // digits, must fit the equity, or only the closing part stays. A funded
+    // request keeps its native intent and fill guards.
+    const bool funded = amount.signed_units != 0.0 && (margin_units == 0.0
+        || !(row.send_close_equity < source_money_round(margin_units * close)));
+    // Then the price per unit: the equity rounded to ten significant digits,
+    // per margin unit and rounded again, must reach the slipped close, or the
+    // whole order goes, its closing part included.
+    const bool whole_refused = funded && margin_units != 0.0
+        && source_money_round(source_money_round(row.send_close_equity) / margin_units) < slipped;
+    if (funded && !whole_refused) return true;
+    if (!whole_refused && plan->close_units() != 0.0) {
         row.affordability_close_only = true;
         request.intent = native_order::Transact{std::copysign(plan->close_units(), amount.signed_units)};
         return true;
