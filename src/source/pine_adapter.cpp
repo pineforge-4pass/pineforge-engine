@@ -9573,7 +9573,7 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::place_entry(
     // a plain order for those units, so it can even open the blocked side.
     if (direction_blocked && opposite_at_call == 0.0) return CallResult::Refused;
     double own = direction_blocked ? 0.0 : own_at_call;
-    auto placed_amount = native_order::Transact::sum(side * opposite_at_call, side * own);
+    auto placed_amount = native_order::Transact::sum(side * (staged_.quantity_grid ? order_action::held_step_count(opposite_at_call, *staged_.quantity_grid) * *staged_.quantity_grid : opposite_at_call), side * own);
     const auto admitted = admit_submit_transaction(
         snapshot, request, sending_funds, projected, current, placed_amount);
     if (admitted != CallResult::Accepted) return admitted;
@@ -16052,7 +16052,7 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::place_order(
     // Apply the entry floor to executable RAW units, sparing the opposite book's own held total; retain qty in the snapshot.
     if (auto* transact = std::get_if<native_order::Transact>(&request.intent)) {
         double units = explicit_entry_quantity_floor(std::abs(qty), staged_.quantity_grid);
-        if (units != normalized_qty && std::abs(qty) == (is_long ? -1.0 : 1.0) * detail::run_position(require_host()).signed_units) units = normalized_qty;
+        if (staged_.quantity_grid && std::abs(qty) == (is_long ? -1.0 : 1.0) * detail::run_position(require_host()).signed_units) units = order_action::held_step_count(qty, *staged_.quantity_grid) * *staged_.quantity_grid;
         *transact = native_order::Transact{is_long ? units : -units};
     }
     request.label = id; request.comment = comment;

@@ -151,7 +151,8 @@ bool twice(const char* name, bool first_long, double step, double seed, double o
 // T9: the whole off-grid lot and explicit off-grid reduction are already
 // pinned by test_native_unrepresentable_refusal and test_native_execution_terms.
 
-// T10. Recorded on TradingView: from 332.64 short, A buys 332.83 and
+// T10. Recorded on TradingView as program "mixed" 173 of the order machine
+// tables (the table of 2026-12-13): from 332.64 short, A buys 332.83 and
 // keeps 0.19 long. B sells 332.83, closing A and opening 332.64 short.
 // Entry takes the opening part; the host adds the projected opposite lot.
 bool recorded() {
@@ -167,8 +168,11 @@ bool recorded() {
         // The named close can claim B once its opening has filled.
         if (bar == 2) b.strategy_close("B");
     });
+    // A counts the held short in whole steps before adding its own size, the
+    // amount its fill charges: 3328300 steps, one bit above 332.83, which
+    // still reads 332.83 as recorded. B's amount is the recorded value.
     return book.check("T10", {{"seed", 1, 0, -332.64},
-                              {"A", 2, 332.64, 1900 * step, 332.83},
+                              {"A", 2, 332.64, 1900 * step, 3328300 * step},
                               {"B", 2, 1900 * step, -3326400 * step, 332.83},
                               {"__close__B", 3, 3326400 * step, 0}});
 }
