@@ -9151,11 +9151,8 @@ order_action::SubmitFunds PineExecutionAdapter::capture_order_funds(PlacementSna
         (row.is_long ? 1.0 : -1.0) * config_.slippage);
     row.send_close_equity = strategy_equity_at(quote.mark, row.sizing.fx);
     row.send_account_price = quote.slipped * row.sizing.fx;
-    const order_action::SubmitFunds funds{quote, staged_.syminfo.pointvalue, row.sizing.fx,
+    return {quote, staged_.syminfo.pointvalue, row.sizing.fx,
         config_.margin_long / 100.0, config_.margin_short / 100.0, row.send_close_equity};
-    row.long_margin_per_price_unit = funds.long_scale;
-    row.short_margin_per_price_unit = funds.short_scale;
-    return funds;
 }
 
 // Keep the native intent for funded orders. Only a money shortfall can
@@ -9178,15 +9175,20 @@ bool PineExecutionAdapter::admit_submit_transaction(
                                              EngineValueReason::nonfinite);
     }
     const auto admitted = funds.admit(*plan, amount, required);
+    // Split the accepted transaction before a prior fill or a deferred
+    // submission can move the physical book. Do not change settlement q.
+    const auto at_send = order_action::plan(live, admitted);
+    if (!at_send) return false;
+    row.capture_fill_margin(at_send->open_units(), funds);
     if (admitted.signed_units != 0.0
         && (admitted.signed_units != amount.signed_units || admitted.roundoff != amount.roundoff)) {
         request.intent = admitted;
         row.affordability_close_only = true;
         return true;
     }
+    const double scale = row.is_long ? funds.long_scale : funds.short_scale;
     if (admitted.signed_units != 0.0 && (row.close_first_entry
-        || order_action::price_fits(funds.equity, std::abs(opening),
-                                    row.margin_per_price_unit(row.is_long), funds.slipped)))
+        || order_action::price_fits(funds.equity, std::abs(opening), scale, funds.slipped)))
         return true;
     withdraw_unfunded_replacement(row);
     return false;
@@ -20617,14 +20619,15 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
     // All exit-specific refusal gates above have passed. A storage refusal
     // is a coded exception, never a trading-policy Refuse verdict.
     preflight_id_pair_precommit(view);
+    if (snapshot != placement_.end() && !unified_fill_admits(snapshot->second, view))
+        return NativePrecommitVerdict::Refuse;
     if (!view.account.would_open) return NativePrecommitVerdict::Admit;
     if (snapshot == placement_.end()) return NativePrecommitVerdict::Refuse;
     const auto& source = snapshot->second;
     const auto physical_now = detail::run_position(require_host());
     const bool opening_order = source.family == PineOrderFamily::Entry
         || source.family == PineOrderFamily::Order;
-    // A prior fill can turn some or all of the closing quantity into an
-    // opening. It cannot change the units the order itself was sized for.
+    // The existing size policy still reads the order's own quantity.
     const double own_units = std::isfinite(source.frozen_market_own_units)
         ? source.frozen_market_own_units
         : std::isfinite(source.sizing.frozen_units) ? source.sizing.frozen_units
@@ -20635,16 +20638,6 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
             std::holds_alternative<native_order::Market>(view.definition->request.trigger)
                 || std::holds_alternative<native_order::Stop>(view.definition->request.trigger),
             physical_now.signed_units, own_units);
-    if (opening_order) {
-        // A funded market entry behind a separate whole close keeps its
-        // sending budget once the close has actually flattened the book.
-        const bool funded_after_close = source.affordability_policy_active && source.close_first_entry
-            && source.projection_after_close && source_market_entry(source)
-            && physical_now.signed_units == 0.0 && !source.affordability_close_only;
-        if (!funded_after_close && !(scoped_admission && source.close_first_entry)
-            && !unified_fill_admits(source, own_units, order_action::booked_fill_price(view)))
-            return NativePrecommitVerdict::Refuse;
-    }
     if (cap.active() && cap.budget().latched()
         && source.source_id != "__intraday_cap_close__") {
         const auto& transfer = cap.budget().transfer();
@@ -20838,8 +20831,7 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
             >= static_cast<std::size_t>(config_.pyramiding)) {
         return NativePrecommitVerdict::Refuse;
     }
-    // The add has a slot. Held lots were charged at submit; only the
-    // opening order's own units were due at the booked price.
+    // The add has a slot and has already passed the booked-price check.
     if (opening_order) return NativePrecommitVerdict::AdmitWithHostMargin;
     const double margin_pct = view.account.incoming_short
         ? config_.margin_short : config_.margin_long;
@@ -21829,12 +21821,56 @@ bool PineExecutionAdapter::unified_admission_terms(
     return lot_grid_pinned_;
 }
 
-// Compare the per-unit send budget with the price already selected for
-// settlement, including any tick rounding and market slippage.
-bool PineExecutionAdapter::unified_fill_admits(const PlacementSnapshot& source, double units,
-                                               double booked_price) const {
-    return order_action::price_fits(source.fill_budget(), units,
-                                    source.margin_per_price_unit(source.is_long), booked_price);
+bool PineExecutionAdapter::unified_fill_admits(const PlacementSnapshot& source,
+                                               const NativePrecommitView& view) const {
+    const double margin = source.long_margin_per_price_unit + source.short_margin_per_price_unit;
+    if (!(margin > 0.0)) return true;
+
+    // A synchronous execution has its own ordinal but shares the point
+    // that presented the quote. Only receipts since that point can count.
+    const auto& host = require_host();
+    const auto& consumer = detail::run_consumer(host);
+    const auto* anchor = consumer.current_point();
+    const auto point = anchor ? anchor->decision.coordinate.ordinal : view.cursor.point.ordinal;
+    double equity = source.fill_budget();
+    const double mark = nearest_tick(source.send_close, staged_.syminfo.mintick);
+    const double value = staged_.syminfo.pointvalue;
+    const auto batch = [](const PlacementSnapshot& row, std::uint64_t incarnation) {
+        // One queue per side and activation at the point. A price
+        // bound gives the order its own place, separate from every peer.
+        const bool activated = price_present(row.exit_levels.stop) || price_present(row.exit_levels.trail_offset);
+        const std::uint64_t priority = incarnation * price_present(row.exit_levels.limit);
+        return std::make_pair(activated, priority);
+    };
+    const auto key = batch(source, view.target.incarnation);
+    consumer.visit_commands_after(std::max(point, source.birth.last_fill()),
+        [&](const native_order::CommandEvent& command) {
+            const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&command);
+            if (!fill || fill->handle() == view.target) return false;
+            if (fill->cursor != view.cursor
+                && !(anchor && (fill->ordinal == anchor->quote_origin_ordinal
+                                || fill->cursor.point.ordinal > point)
+                     && fill->resolved_price == view.resolved_price)) return false;
+            const auto prior = placement_.find(fill->handle().incarnation);
+            if (prior == placement_.end() || batch(prior->second, fill->handle().incarnation) != key)
+                return false;
+            const bool buy = fill->opened_units != 0.0 ? fill->opened_units > 0.0
+                : !host.closed_trade(fill->first_trade_index).is_long;
+            if (buy != source.is_long) return false;
+            // The send mark already includes open profit and paid entry
+            // fees. Replace only the mark of the units actually closed,
+            // and charge this earlier order's whole ticket once.
+            for (std::size_t i = 0; i < fill->closed_trade_count; ++i) {
+                const auto lot = host.closed_trade(fill->first_trade_index + i);
+                const double marked = (lot.is_long ? 1.0 : -1.0) * (mark - lot.entry_price)
+                    * lot.qty * value * source.sizing.fx;
+                equity += (lot.pnl + lot.commission) - marked;
+            }
+            equity -= fill->current_ticket;
+            return false;
+        });
+    const double quote = nearest_tick(order_action::booked_fill_price(view), staged_.syminfo.mintick);
+    return order_action::price_fits(equity, 1.0, margin, quote);
 }
 
 // Margin rule 3's scope, as pinned: one commission-free long lot that a

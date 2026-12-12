@@ -329,17 +329,17 @@ struct PlacementSnapshot {
     std::uint64_t close_callsite_token = 0;
     std::uint32_t close_batch_calls = 0;
     SourceId close_first_id{};
-    // K2 :56, K6 :85-:88. The former reservation slots keep the
-    // placement layout. These numbers belong to the send, not a match.
+    // The order's margin per price point, split against the physical
+    // book at send. Only the side the order opens carries a cost.
     double send_close = 0.0;
     double short_margin_per_price_unit = 0.0;
     // NaN means this row never captured the sending bar; zero is a real budget.
     double send_close_equity = std::numeric_limits<double>::quiet_NaN();
     bool close_retire_ledger_whole = false;
     double long_margin_per_price_unit = 0.0;
-    double margin_per_price_unit(bool buy) const noexcept {
-        const double scale[] = {short_margin_per_price_unit, long_margin_per_price_unit};
-        return scale[buy]; // fraction * point value * send FX
+    void capture_fill_margin(double opening, const order_action::SubmitFunds& funds) noexcept {
+        short_margin_per_price_unit = std::max(0.0, -opening) * funds.short_scale;
+        long_margin_per_price_unit = std::max(0.0, opening) * funds.long_scale;
     }
     std::int64_t placement_script_open_ms = 0;
     std::int64_t placement_sub_open_ms = 0;
@@ -2439,7 +2439,7 @@ private:
     bool unified_admission_terms(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
                                  bool market_or_stop, bool opposite,
                                  native_order::ExecutionTerms& result) const;
-    bool unified_fill_admits(const PlacementSnapshot&, double units, double booked_price) const;
+    bool unified_fill_admits(const PlacementSnapshot&, const NativePrecommitView&) const;
     void record_close_first(bool whole_position);
     void credit_pyramiding_record(const SourceId& id, std::uint64_t incarnation, double units);
     void book_pyramiding_records(const SourceId& id, std::uint64_t armed_for, double units);
