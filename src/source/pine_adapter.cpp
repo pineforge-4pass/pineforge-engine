@@ -11277,7 +11277,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     if (pure_stop_entry && snapshot.affordability_close_only && opposite_at_call > 0.0) {
         // Only the closing part was admitted. Keep its bound until the stop
         // is reached, when the opposite lots may already have been closed.
+        // Only the protective stop's fill sets what it carries from flat.
         snapshot.projection_remaining_qty = opposite_at_call;
+        snapshot.frozen_reversal_transaction = kNaN;
         request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
             is_long ? native_order::Side::Long : native_order::Side::Short};
     } else if ((snapshot.affordability_close_only || own_at_call == 0.0) && opposite_at_call > 0.0
@@ -19637,10 +19639,9 @@ void PineExecutionAdapter::apply_frozen_reversal_close(
 namespace {
 bool declined_default_stop_reversal(const PlacementSnapshot& row,
                                     const native_order::Trigger& trigger) noexcept {
-    // A default percent stop up to 100% has its own placement check.
-    // Explicit quantities, fixed, cash and larger percentages use the general policy.
-    return row.family == PineOrderFamily::Entry && !std::isfinite(row.requested_qty)
-        && row.affordability_close_only && !row.affordability_policy_active
+    // A stop entry whose opening was refused at submit keeps its closing
+    // part, whatever its quantity type.
+    return row.family == PineOrderFamily::Entry && row.affordability_close_only
         && std::isnan(row.exit_levels.limit) && finite_positive(row.exit_levels.stop)
         && std::holds_alternative<native_order::Stop>(trigger)
         && row.projection_position_side == static_cast<std::int32_t>(
