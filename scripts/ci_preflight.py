@@ -2074,6 +2074,30 @@ GKE_PR_SMOKE_OUTPUT_STEP = '''      - name: Retain PR smoke test output
           retention-days: 3
           if-no-files-found: warn
 '''
+# GitHub cuts a compare list at 300 files. Both readers then take every changed
+# path from the trees of the merge base and the head; TRUNCATED is the reader's
+# own message. The reader that stopped there is still admitted, so a head cut
+# before the trees were read keeps its admission.
+GKE_COMPARE_TREES = '''          if len(rows) >= 300:
+              # GitHub cuts this list at 300 files: compare the two trees instead.
+              def entries(commit):
+                  tree = json.loads(subprocess.run(
+                      ["gh", "api", f"repos/{os.environ['REPO']}/git/trees/{commit}?recursive=1"],
+                      check=True, capture_output=True, text=True).stdout)
+                  if tree.get("truncated") is not False:
+                      raise SystemExit("TRUNCATED")
+                  return {entry["path"]: (entry["mode"], entry["sha"])
+                          for entry in tree["tree"] if entry["type"] != "tree"}
+              before = entries(response["merge_base_commit"]["sha"])
+              after = entries(os.environ["HEAD_SHA"])
+              rows = [{"filename": path} for path in sorted(before.keys() | after.keys())
+                      if before.get(path) != after.get(path)]
+          for row in rows:
+'''
+GKE_COMPARE_STOP = '''          if len(rows) >= 300:
+              raise SystemExit("TRUNCATED")
+          for row in rows:
+'''
 
 
 def gke_admit_workflow_findings(workflow: str, name: str = 'gke-pr.yml') -> list[str]:
@@ -2217,14 +2241,14 @@ def gke_admit_workflow_findings(workflow: str, name: str = 'gke-pr.yml') -> list
             'rows = response.get("files")',
             'if not isinstance(rows, list):',
             f'raise SystemExit("{unreadable}")',
-            'if len(rows) >= 300:',
-            f'raise SystemExit("{truncated}")',
             'if not isinstance(row, dict):',
             'if row.get("status") == "renamed" and "previous_filename" not in row:',
             'if "previous_filename" in row:',
             'if not paths:',
         } | endpoint_lines
         if (not reader or not required_lines <= reader_lines
+                or not any(form.replace('TRUNCATED', truncated) in reader
+                           for form in (GKE_COMPARE_TREES, GKE_COMPARE_STOP))
                 or any(token in reader for token in (
                     'while True:', 'page = ', 'page +=', 'per_page=', '--paginate',
                     'if len(paths) >= 3000:'))
