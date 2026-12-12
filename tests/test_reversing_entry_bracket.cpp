@@ -38,9 +38,11 @@ constexpr Case cases[] = {
     {Shape::Held, true, Leg::Limit},
     // measured on TradingView with owned scripts (2026-12-03)
     {Shape::Held, true, Leg::Stop},
-    // Measured on TradingView (2026-12-03): the long is called second and fills first with two units. The short closes one, the long's bracket the other.
+    // Recorded on TradingView 2026-12-12: the buy fills first even when called second.
+    // Long opens two; Short closes one and XL closes the other (limit measured 2026-12-03).
     {Shape::Second, true, Leg::Limit},
-    // Measured on TradingView (2026-12-03): the long is called second and fills first with two units. The short closes one, the long's bracket the other.
+    // Recorded on TradingView 2026-12-12: the buy fills first even when called second.
+    // Long opens two; Short closes one and XL closes the other (stop measured 2026-12-03).
     {Shape::Second, true, Leg::Stop},
 };
 

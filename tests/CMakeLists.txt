@@ -9105,6 +9105,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_b reversal_rules_b_exit_before_funded_stop)
         add_test(NAME reversal_rules_b_closing_stop_before_exit
             COMMAND test_reversal_rules_b reversal_rules_b_closing_stop_before_exit)
+        add_test(NAME reversal_rules_b_closing_stop_before_exit_turn_called_first
+            COMMAND test_reversal_rules_b reversal_rules_b_closing_stop_before_exit_turn_called_first)
         add_test(NAME reversal_rules_b_exit_buys_between_entries
             COMMAND test_reversal_rules_b reversal_rules_b_exit_buys_between_entries)
         add_test(NAME reversal_rules_b_exit_opens_short_after_entries
@@ -9125,6 +9127,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_b reversal_rules_b_turn_names_held_lots_exit)
         add_test(NAME reversal_rules_b_exit_comment_names_new_lot
             COMMAND test_reversal_rules_b reversal_rules_b_exit_comment_names_new_lot)
+        add_test(NAME reversal_rules_b_exit_comment_names_new_lot_turn_called_first
+            COMMAND test_reversal_rules_b reversal_rules_b_exit_comment_names_new_lot_turn_called_first)
         add_test(NAME reversal_rules_b_older_lot_takes_first_stop
             COMMAND test_reversal_rules_b reversal_rules_b_older_lot_takes_first_stop)
     endif()

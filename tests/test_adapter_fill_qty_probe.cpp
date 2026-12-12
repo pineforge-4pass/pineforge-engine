@@ -1413,7 +1413,10 @@ void compare_close_timing(const CloseSchedule& s) {
     const auto& row = s.order;
     const auto& pre = host.placement;
     const auto& post = host.resting;
-    const std::size_t nclose = later ? 0 : two ? 2 : 1;
+    // Recorded on TradingView 2026-12-12: at the open a market order fills before a limit.
+    // expectation corrected: 0 -> 1
+    // staged close, because a market buy precedes a limit buy at the open.
+    const std::size_t nclose = two ? 2 : 1;
     bool reached = host.last_error().empty() && pre.matches == 1 && pre.rc == 0 && pre.group_matches
         && pre.incarnation != 0 && host.targets.size() == 1 && host.closes.size() == nclose
         && pre.position == (immediate ? row.close_operand - row.named : -row.named)
@@ -1430,17 +1433,13 @@ void compare_close_timing(const CloseSchedule& s) {
     for (std::size_t i = 0; i < host.closes.size(); ++i) {
         const auto& c = host.closes[i];
         print_close_event(row.name, "buy", c);
-        const double units = i == 0 ? row.close_operand : s.second;
-        const bool after_target = from_fill && at_open;
-        if (after_target && host.targets.size() == 1) {
-            position = host.targets.front().after;
-            ordinal = host.targets.front().ordinal;
-        }
+        const double units = later ? row.named : i == 0 ? row.close_operand : s.second;
         reached &= c.incarnation != 0 && c.incarnation != pre.incarnation && c.ordinal > ordinal
-            && c.command == (i == 0 ? "first" : "second") && c.closed == std::min(units, -position)
+            && c.command == (later ? "later" : i == 0 ? "first" : "second")
+            && c.closed == std::min(units, -position)
             && c.opened == 0 && c.before == position && c.bar == (immediate ? 1 : next)
             && c.price == (immediate ? 100 : s.next_open);
-        if (!immediate && !from_fill)
+        if (!immediate && !from_fill && !later)
             reached &= i < pre.pending_closes.size() && pre.pending_closes[i].incarnation == c.incarnation;
         position = c.after;
         ordinal = c.ordinal;
@@ -1452,13 +1451,12 @@ void compare_close_timing(const CloseSchedule& s) {
             && f.price == (at_open ? s.next_open : host.limit)
             && f.closed == row.closed && f.opened == row.opened
             && f.closed + f.opened > 0 && f.after - f.before == f.closed + f.opened;
-        if (at_open) {
-            reached &= f.before == -row.named && post.matches == 0;
-        } else {
-            reached &= post.matches == 1 && post.rc == 0 && post.group_matches && post.incarnation == f.incarnation
-                && post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
-                && post.position == position && f.before == position;
-        }
+        // Recorded on TradingView 2026-12-12: even at the open, Target is still
+        // pending after the market close and covers the remaining short.
+        reached &= post.matches == 1 && post.rc == 0 && post.group_matches && post.incarnation == f.incarnation
+            && post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
+            && post.position == position && f.before == position;
+        if (at_open) reached &= f.before == -row.closed;
     }
     if (!reached) {
         std::printf("NOT COMPARED %s buy: replay did not reach its expected events; "
@@ -1472,8 +1470,8 @@ void compare_close_timing(const CloseSchedule& s) {
         return;
     }
     const auto& f = host.targets.front();
-    compare_report(row, true, pre, f, immediate ? "immediate-call" : at_open ? "order-first" : "before-close");
-    if (!at_open) compare_report(row, true, post, f, "after-close");
+    compare_report(row, true, pre, f, immediate ? "immediate-call" : "before-close");
+    compare_report(row, true, post, f, "after-close");
 }
 
 void pending_reports_at_the_close_boundary() {
@@ -1485,11 +1483,13 @@ void pending_reports_at_the_close_boundary() {
     const CloseSchedule rows[] = {
         {order("fill-queued-close", 0.5, 0.75, 0.5, 0.25), T::Fill},
         {order("fill-queued-close-finer-input", 0.5, 0.75, 0.5, 0.25), T::FillOnFinerInput, 102},
-        {order("open-before-fill-queued-close", 0.5, 0.75, 0.75, 0), T::Fill, 88},
-        // The later close is staged when we read Target. Deducting it
-        // incorrectly would predict a buy of 2 from flat instead of a
-        // close of 1, so both report fields distinguish the order.
-        {order("order-before-staged-close", kNaN, 2, 1, 1), T::AfterOrder, 94},
+        // Recorded on TradingView 2026-12-12 without recalculation on fills: market before limit.
+        // With recalculation: derived from the rule; the old value had no TradingView reading.
+        // expectation corrected: (0.75, 0) -> (0.5, 0.25), because the market close takes 0.5 first.
+        {order("open-before-fill-queued-close", 0.5, 0.75, 0.5, 0.25), T::Fill, 88},
+        // Recorded on TradingView 2026-12-12: market before limit at the open.
+        // expectation corrected: (1, 1) -> (0, 2), because the market close flattens the short first.
+        {order("order-before-staged-close", kNaN, 2, 0, 2), T::AfterOrder, 94},
         {order("decimal-closes", 0.7, 0.5, 0, 0.5), T::Pending, 100, 0.3},
         {order("pending-half-tolerance", half, 1, 0, 1), T::Pending},
         {order("pending-twice-tolerance", twice, 1, 1 - twice, twice), T::Pending},
