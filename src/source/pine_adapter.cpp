@@ -11188,8 +11188,9 @@ void PineExecutionAdapter::flush_pending_closes() {
         // ab9714be pine_strategy_commands.cpp:694-696: strategy_close returns immediately when position is flat (<= kQtyEpsilon)
         if (std::abs(physical.signed_units) <= internal::kQtyEpsilon) continue;
         const double available = std::abs(physical.signed_units);
-        const double target = std::min(site.target, available);
-        // ab9714be pine_orders.cpp:344: close within kQtyEpsilon of held position executes Flatten action
+        // v7x :171-173. The call fixes the FIFO count. Covering the book
+        // now does not give the order any lots added before its fill.
+        const double target = site.target;
         const bool closes_full = target >= available - internal::kQtyEpsilon;
         if (closes_full) {
             // The pass's entries on the closed side survive the close and open
@@ -11208,20 +11209,17 @@ void PineExecutionAdapter::flush_pending_closes() {
         fifo_prefix_size = 0;
         if (!closes_full) prefix = source_fifo_prefix_openings(fifo_lots, target);
 
-        // A partial target is the owner's binary64 ledger/availability
-        // arithmetic (ab9714be pine_strategy_commands.cpp:1397-1408), which
-        // execute_partial_exit_qty drains without re-quantizing.  An off-grid
-        // target cannot be an ExplicitUnits request, so resolve_terms books
-        // it as explicit units at the fill instead.
+        // Only a selection of specific lots can close its entire scope.
+        // A count between grid steps keeps its exact reservation.
         const bool off_grid = staged_.quantity_grid
             && !native_order::quantity_on_grid(target, *staged_.quantity_grid);
         native_order::Request request;
-        request.intent = closes_full || prefix
+        request.intent = prefix
             ? native_order::OrderIntent{native_order::Flatten{}}
             : off_grid
             ? native_order::OrderIntent{native_order::HostSized{
                   native_order::HostSizedKind::Close, std::nullopt}}
-            : native_order::OrderIntent{native_order::Reduce{native_order::ExplicitUnits{target}}};
+            : native_order::OrderIntent{native_order::Transact{-std::copysign(target, physical.signed_units)}};
         request.label = "__close__" + site.id;
         request.comment = site.comment;
         request.owner = native_order::Independent{};
@@ -11234,7 +11232,7 @@ void PineExecutionAdapter::flush_pending_closes() {
         snapshot.family = PineOrderFamily::Close;
         snapshot.source_id = site.id;
         snapshot.comment = site.comment;
-        snapshot.requested_qty = closes_full ? kNaN : target;
+        snapshot.requested_qty = target;
         snapshot.projection_remaining_qty = target;
         snapshot.qty_percent = closes_full ? 100.0 : (target / available * 100.0);
         snapshot.is_long = false;
