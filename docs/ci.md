@@ -350,13 +350,32 @@ and `sanitizers`, matching their default. A public Release run paired with
 successful full preflight on the same tree can use `--exclude-label ci-script`.
 Keep the default selection for standalone runs, fast preflight, deferred
 classes or missing results. The caller must establish the pairing.
-The verifier sorts the selected unique names and assigns each name to zero-based
+By default the verifier sorts the selected unique names and assigns each name to zero-based
 shard `int.from_bytes(sha256(name.encode('utf-8')).digest(), 'big') % N`.
 The emitted shard index is one-based. The partition needs no duration file
 and uses no host timings, Python hash seed or discovery order. Adding a test
 at fixed N preserves every existing name's owner. Hash assignment does not
 guarantee equal work or nonempty slices; an empty slice fails and requires
 fewer shards. No wall-time or balance improvement is established here.
+
+For a duration-based split, give every shard the same profile table, for
+example `--ctest-shard 1/4 --shard-durations scripts/ctest-durations/debug.tsv`.
+The verifier packs the selected names longest first, using the file's median
+for missing names. Equal durations sort by test name. A `serial-slice` test
+gets a separate shard when there is room for each one and the remaining
+tests. Otherwise the verifier spreads serial tests across all shards first;
+CTest still enforces `RUN_SERIAL` within each shard. Each placement picks
+the lightest eligible shard, then the fewest tests, then the lowest index.
+The printed test counts, summed seconds and max/min ratio describe the plan;
+the ratio is informational and does not measure parallel wall time.
+
+Refresh `scripts/ctest-durations/{release,debug,sanitizers,kernel}.tsv`
+only from a completed **main** run, never on a pull request or as a gate.
+For each profile, use its own `ci-logs/ctest.log` (all shards of that run
+if split). Take the test name and elapsed seconds from each CTest completion
+line, including zero times. Write `test<TAB>seconds` as the header, then
+one tab-separated row per name in name order, and commit the refreshed
+table for later runs. No refresh is needed to run verification.
 
 An anchored, escaped CTest `-R` expression selects each slice. Before
 execution, `ctest -N -R` must reproduce the exact selected names. Actual

@@ -1426,6 +1426,28 @@ class RowFloorConfig(unittest.TestCase):
             for index, part in enumerate(before):
                 self.assertTrue(set(part) <= set(after[index]), (count, index))
 
+    def test_shard_durations_pack_by_time_and_isolate_serial_rows(self):
+        names = tuple('gfedcba')
+        with tempfile.TemporaryDirectory() as temporary:
+            table = Path(temporary) / 'durations.tsv'
+            table.write_text('test\tseconds\na\t3\nb\t8\nc\t8\nd\t4\ne\t2\nf\t1\n')
+            with mock.patch('builtins.print') as output:
+                timed = self.shard_summaries(
+                    4, profile='native', inventory=names, labelled=('a',),
+                    extra=('--shard-durations', str(table)))
+        # a is alone, b wins the tie with c, and g gets (3 + 4) / 2.
+        self.assertEqual([s['ctestRan'] for s in timed],
+                         [['a'], ['b', 'f'], ['c'], ['d', 'e', 'g']])
+        output.assert_any_call('ci_verify: shard 4/4: tests=3 seconds=9.50')
+        output.assert_any_call('ci_verify: shard max/min=3.167', flush=True)
+        self.assertIsNone(ci_verify.validate_ctest_shard_union(timed))
+
+        plain = self.shard_summaries(4, profile='native', inventory=names, labelled=('a',))
+        for index, summary in enumerate(plain):
+            self.assertEqual(summary['ctestRan'], sorted(
+                name for name in names if int(hashlib.sha256(name.encode()).hexdigest(), 16) % 4 == index))
+        self.assertIsNone(ci_verify.validate_ctest_shard_union(plain))
+
     def test_ctest_partition_refuses_duplicate_names_empty_rows_and_empty_shards(self):
         for names, count in ((('a', 'a'), 1), ((), 1), (('a',), 2)):
             with self.subTest(names=names, count=count):

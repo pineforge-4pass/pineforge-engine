@@ -13,12 +13,14 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -1208,6 +1210,24 @@ def parse_ctest_shard(value: str) -> CTestShard:
     return CTestShard(index, count)
 
 
+def parse_shard_durations(value: str) -> dict[str, Decimal]:
+    try:
+        lines = Path(value).read_text(encoding='utf-8').splitlines()
+    except (OSError, ValueError) as error:
+        raise ConfigError(f'--shard-durations: {error}') from error
+    if len(lines) < 2 or lines[0] != 'test\tseconds':
+        raise ConfigError(f'--shard-durations {value}: expected test<TAB>seconds and data rows')
+    durations = {}
+    for number, line in enumerate(lines[1:], 2):
+        name, _, seconds = line.partition('\t')
+        if (not name.strip() or name in durations
+                or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', seconds)):
+            raise ConfigError(f'--shard-durations {value}:{number}: '
+                              'expected a unique test name and nonnegative seconds')
+        durations[name] = Decimal(seconds)
+    return durations
+
+
 def ctest_registry(output: bytes) -> tuple[str, ...]:
     """Read every discovery row without collapsing duplicate names or numbers."""
     matches = list(CTEST_LIST_NAME.finditer(output.decode('utf-8')))
@@ -1247,6 +1267,35 @@ def ctest_partitions(names: tuple[str, ...] | list[str],
     if any(not part for part in partitions):
         raise ValueError('CTest shard would select zero rows; use fewer shards')
     return tuple(tuple(part) for part in partitions)
+
+
+def timed_ctest_partitions(names: tuple[str, ...], count: int,
+                           durations: dict[str, Decimal],
+                           serial: set[str]) -> tuple[tuple[str, ...], ...]:
+    """Pack the selected registry, never the (possibly older) timing table."""
+    fallback = median(durations.values())
+    weights = {name: durations.get(name, fallback) for name in names}
+    partitions: list[list[str]] = [[] for _ in range(count)]
+    totals = [Decimal(0)] * count
+    # Give each serial row a separate shard while leaving room for ordinary
+    # rows. If serial rows fill all shards, seed all of them before filling
+    # by load; CTest still runs each RUN_SERIAL row alone within its shard.
+    reserved = len(serial) if len(serial) < count else 0
+    for name in sorted(names, key=lambda n: (n not in serial, -weights[n], n)):
+        first = 0 if name in serial else reserved
+        # Prefer fewer rows on a tie so even zero-second tests fill empty shards.
+        index = min(range(first, count), key=lambda i: (totals[i], len(partitions[i])))
+        partitions[index].append(name)
+        totals[index] += weights[name]
+    if any(not part for part in partitions):
+        raise ValueError('CTest shard would select zero rows; use fewer shards')
+    for index, (part, seconds) in enumerate(zip(partitions, totals), 1):
+        print(f'ci_verify: shard {index}/{count}: tests={len(part)} seconds={seconds:.2f}')
+    low, high = min(totals), max(totals)
+    ratio = (f'{high / low:.3f}' if low else
+             f'NOT COMPARED (zero minimum; max={high} min={low})')
+    print(f'ci_verify: shard max/min={ratio}', flush=True)
+    return tuple(tuple(sorted(part)) for part in partitions)
 
 
 def ctest_target_output_manifest(build_dir: Path) -> dict[Path, str]:
@@ -2101,6 +2150,7 @@ class VerifyConfig:
     # having lowered the profile floor, never on a value that merely matches.
     min_tests_explicit: bool = False
     ctest_shard: CTestShard | None = None
+    shard_durations: dict[str, Decimal] | None = None
 
 
 class Parser(argparse.ArgumentParser):
@@ -2384,6 +2434,9 @@ def parse_args(argv: list[str] | None, *, source: Path = ROOT) -> argparse.Names
     parser.add_argument('--ctest-shard', type=parse_ctest_shard, default=None, metavar='I/N',
                         help='run deterministic CTest shard I of N (1 <= I <= N <= 8); '
                              'all shards are required for a full verification')
+    parser.add_argument('--shard-durations', type=parse_shard_durations, metavar='FILE',
+                        help='balance CTest shards using a test/seconds TSV and print the plan; '
+                             'defaults to one shard if --ctest-shard is omitted')
     parser.add_argument('--min-tests', type=int, default=None,
                         help='minimum executed CTest rows for full runs and Debug-build-type '
                              'profiles (ctest-floor); with a label exclusion also raises '
@@ -2399,6 +2452,8 @@ def parse_args(argv: list[str] | None, *, source: Path = ROOT) -> argparse.Names
                              'the runner sanitizer profiles; explicit execution floors '
                              'are used verbatim')
     args = parser.parse_args(argv)
+    if args.shard_durations is not None and args.ctest_shard is None:
+        args.ctest_shard = CTestShard(1, 1)
     if args.build_dir is None:
         args.build_dir = default_build_dir(source, args.profile)
     return args
@@ -2476,6 +2531,7 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
                    profile_min_tests(PROFILE[args.profile], source)),
         min_tests_explicit=args.min_tests is not None,
         ctest_shard=args.ctest_shard,
+        shard_durations=args.shard_durations,
     )
 
 
@@ -3040,7 +3096,19 @@ class Driver:
                 unpinned = sorted(set(excluded) - PINNED_SLOW_TEST_ROWS)
                 if unpinned:
                     raise ValueError('CTest excluded unpinned slow rows: ' + ', '.join(unpinned))
-            partitions = ctest_partitions(selection, shard.count)
+            if self.cfg.shard_durations is None:
+                partitions = ctest_partitions(selection, shard.count)
+            else:
+                labelled = self.invoke(
+                    'ctest-list-serial',
+                    ['ctest', '--test-dir', str(test_dir), '-N', '-L', '^serial-slice$'],
+                    stream_output=False)
+                if labelled.returncode:
+                    raise ValueError('CTest serial-slice discovery command failed')
+                output = labelled.stdout + labelled.stderr
+                serial = () if ctest_list_count(output) == 0 else ctest_registry(output)
+                partitions = timed_ctest_partitions(
+                    selection, shard.count, self.cfg.shard_durations, set(serial).intersection(selection))
             selected = partitions[shard.index - 1]
             self.summary.update({
                 'ctestRegistered': len(registry),
