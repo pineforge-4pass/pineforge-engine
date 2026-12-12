@@ -127,7 +127,7 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     Probe p(a, s.route, b);
     const bool done = p.completed(tape(s.route));
     std::vector<std::uint64_t> handles;
-    int witness_accepts = 0, witness_cancels = 0, replacements = 0;
+    int witness_accepts = 0, witness_cancels = 0, prior_cancels = 0, replacements = 0;
     std::uint64_t replaced = 0, no_effect = 0;
     for (const auto& e : p.native_events(0)) {
         if (!e.command) continue;
@@ -143,6 +143,7 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
             }
         } else if (const auto* c = std::get_if<no::CancelledEvent>(&*e.command)) {
             if (c->handle().incarnation == p.witness.incarnation) ++witness_cancels;
+            if (c->handle().incarnation == p.prior.incarnation) ++prior_cancels;
         } else if (const auto* n = std::get_if<no::NoEffectEvent>(&*e.command)) {
             if (n->request().label == "budget" && n->cursor.point.interval_index == 3)
                 no_effect = n->handle().incarnation;
@@ -173,15 +174,17 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     if (counted) measured &= seed && seed->charged_slots == 1;
     if (replace) measured &= p.prior.count == 1 && p.prior.limit == 96 && p.prior.incarnation != 0;
 
-    const bool keep_prior = replace && !funded;
-    const int expected_handles = funded ? s.funded_handles : int(keep_prior || turn_closes);
+    // Derived, not measured: a call first ends the resting order under its
+    // id. A zero amount then places nothing, so no order is left to fill.
+    const bool ends_prior = replace && !funded;
+    const int expected_handles = funded ? s.funded_handles : int(ends_prior || turn_closes);
     const double position = funded ? (a == Amount::Cash ? s.cash_position : s.equity_position)
-                                   : (keep_prior || sell ? 1 : 0);
+                                   : (sell ? 1 : 0);
     const auto* fill = p.only_fill("budget");
     const std::size_t expected_fills = (close || rearm || sell ? 1U : 0U)
-        + (s.route == Route::CloseFirst || rearm) + (funded || keep_prior || turn_closes);
+        + (s.route == Route::CloseFirst || rearm) + (funded || turn_closes);
     bool ok = handles.size() == static_cast<std::size_t>(expected_handles)
-        && p.at_call.count == int(funded || keep_prior || turn_closes)
+        && p.at_call.count == int(funded || turn_closes)
         && replacements == (replace && funded ? 1 : 0)
         && final_pending == 0 && p.native_working_requests().empty()
         && p.fills.size() == expected_fills && p.live_position_size() == position;
@@ -190,15 +193,16 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
             && (!funded || (!handles.empty() && handles.front() == p.resting.incarnation));
     if (replace) {
         ok &= !handles.empty() && handles.front() == p.prior.incarnation
-            && p.at_call.incarnation == handles.back() && p.at_call.limit == (keep_prior ? 96 : 90)
-            && (keep_prior || (replaced == p.prior.incarnation && handles.back() != replaced));
+            && (ends_prior ? prior_cancels == 1
+                           : p.at_call.incarnation == handles.back() && p.at_call.limit == 90
+                               && replaced == p.prior.incarnation && handles.back() != replaced);
     }
     if (funded && s.funded_handles == 2 && !replace)
         ok &= handles.size() == 2 && handles.front() == p.at_call.incarnation
             && handles.front() != handles.back();
-    if (funded || keep_prior || turn_closes) {
+    if (funded || turn_closes) {
         ok &= fill && !handles.empty() && fill->incarnation == handles.back()
-            && fill->bar == (keep_prior ? 3 : s.fill_bar) && fill->price == (keep_prior ? 94 : s.price)
+            && fill->bar == s.fill_bar && fill->price == s.price
             && fill->opened == position && fill->closed == (sell || turn_closes ? 1 : 0)
             && (!seed || fill->ordinal > seed->ordinal) && (!closed || fill->ordinal > closed->ordinal)
             && (!turn_closes || (!closed && p.held == 1))
