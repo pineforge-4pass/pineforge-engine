@@ -30,6 +30,13 @@ bool near(double lhs, double rhs, double tolerance = 1e-9) {
 
 Bar bar(double p, std::int64_t t) { return {p, p, p, p, 1.0, t}; }
 
+// Derived, not measured: a resting limit is sized on its own price, with the
+// percent fee taken out first. Its 9.81 units cost 981.15 at the close of 100,
+// under the equity of 986. That equity is 1000 less the entry fee of 10 and
+// the fee of 4 on the partial close.
+constexpr double next_limit = 99.5;
+constexpr double next_units = 986.0 / 1.01 / next_limit;
+
 class FeeHost final : public source::PineStrategyHost {
 public:
     enum class Mode { Partial, Reversal, Holding, Margin, KiHolding, KiMargin };
@@ -61,9 +68,11 @@ public:
             if (pine_bar_index() == 1) strategy_close("S", "", kNaN, 40.0);
             if (pine_bar_index() == 2) {
                 // Public placement probe for the base calc_qty read: its
-                // unreachable sell limit exposes the frozen sizing tuple
-                // without changing the surviving six-unit position.
-                strategy_entry("NEXT", false, 1000.0);
+                // unreachable buy limit exposes the frozen sizing tuple
+                // without changing the surviving six-unit position. A turn
+                // opens only its own units, so the equity pays for them at
+                // the close; an add beside the six held units would not fit.
+                strategy_entry("NEXT", true, next_limit);
                 for (const auto& row : source_pending_view())
                     if (row.id == "NEXT") next_default_qty = row.frozen_default_qty;
             }
@@ -116,7 +125,7 @@ void test_sizing_debits_surviving_snapshot() {
     const Bar tape[] = {bar(100.0, 2000), bar(100.0, 62000), bar(100.0, 122000),
                         bar(100.0, 182000)};
     probe.run(tape, 4);
-    CHECK(near(probe.next_default_qty, 986.0 / 1.01 / 100.0));
+    CHECK(near(probe.next_default_qty, next_units));
     CHECK(std::isfinite(probe.next_default_qty));
 }
 
@@ -162,7 +171,7 @@ void test_fifo_partial_scales_surviving_paid_fee_snapshot() {
     probe.run(tape, 4);
     CHECK(near(std::abs(probe.position()), 6.0));
     CHECK(near(10.0 - std::abs(probe.position()), 4.0));
-    CHECK(near(probe.next_default_qty, 986.0 / 1.01 / 100.0));
+    CHECK(near(probe.next_default_qty, next_units));
 }
 
 void test_percent_typed_reversal_does_not_double_debit_old_fee() {

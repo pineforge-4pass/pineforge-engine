@@ -84,8 +84,8 @@ std::vector<std::string> str_split(const std::string& source,
                                    const std::string& separator);
 
 // A number's text, from its shortest round-trip decimal spelling, every
-// scaling and rounding (half-up) done on those digits. NaN is "NaN", the
-// infinities "Infinity" and "-Infinity", and a value that rounds to zero has
+// scaling and rounding (half-up) done on those digits. Any non-finite
+// value prints as "NaN" in every format, and a value that rounds to zero has
 // no sign. format_mode:
 //   ""         up to ten fraction digits, trailing zeros dropped
 //              (0.1234567890123 -> "0.123456789", 1234.5 -> "1234.5")

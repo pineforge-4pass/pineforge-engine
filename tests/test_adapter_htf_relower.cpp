@@ -572,7 +572,8 @@ void test_forex_daily() {
     prime(host, "forex");
     run_batch(host, bars, "15", "15");
     expect(host, want(kForexDaily));
-    expect_route(host, false, 1);
+    // derived from the rule; the old value had no TradingView reading.
+    expect_route(host, true, 1);
 }
 
 void test_range_start_warmup() {

@@ -98,8 +98,8 @@ int main() {
             const Trade first = script.get_trade(0);
             const Trade second = script.get_trade(1);
             const Trade third = script.get_trade(2);
-            // A strategy.close row's exit id is the engine's own; the call's comment is the
-            // exit comment, and the second call's comment is the one booked.
+            // Repeating the close at one call site books one unit with the second comment:
+            // measured on TradingView with owned scripts (2026-12-05). The exit id is the engine's.
             ok = ok && first.entry_id == "A" && first.exit_comment == "second"
                 && first.qty == 1.0 && first.entry_bar_index == 1
                 && first.exit_bar_index == 3

@@ -14,9 +14,8 @@ public:
 };
 }
 int main() {
-    // expectation corrected: 6 -> 7, because the public source-adapter
-    // placement struct gains the exit's requested percentage.
-    CHECK(PF_ABI_VERSION == 7);
+    // expectation corrected: 7 -> 8, because the native callback table lost two slots.
+    CHECK(PF_ABI_VERSION == 8);
     NoopStrategy s;
     CHECK(s.last_run_status() == 0);
     const Bar bars[] = {flat_bar(100.0, 0), flat_bar(101.0, 60'000)};

@@ -3,12 +3,14 @@
 on the shapes it exists to catch and pass on the repository's adapter."""
 from __future__ import annotations
 
-import re
 import unittest
 
 from check_adapter_spec_shadowing import ADAPTER, ShapeError, check
 
 PROJECT_ANCHOR = "        margin.maintenance_short = margin_short_fraction;\n"
+PROJECT = "NativeRunSpec PineExecutionAdapter::project() const {\n" + PROJECT_ANCHOR + "}\n"
+UNITS_HOOK = ("std::optional<double> PineExecutionAdapter::resolve_margin_call_units"
+              "(const NativeMarginCallView& view) const {\nBODY\n}\n")
 
 
 class SpecShadowing(unittest.TestCase):
@@ -23,18 +25,18 @@ class SpecShadowing(unittest.TestCase):
         for line in ("        margin.sizing = NativeLiquidationSizing::ShortfallMultiple;\n",
                      "        margin.shortfall_multiple = 4.0;\n",
                      "        margin.liquidation_min_units = 1.0;\n"):
-            mutated = self.text.replace(PROJECT_ANCHOR, PROJECT_ANCHOR + line)
+            mutated = PROJECT.replace(PROJECT_ANCHOR, PROJECT_ANCHOR + line)
+            mutated += UNITS_HOOK.replace("BODY", "return view.position.signed_units;")
             findings = check(mutated)
             self.assertEqual(len(findings), 1, line)
             self.assertIn("resolve_margin_call_units() always answers", findings[0])
 
     def test_a_yielding_hook_makes_the_knob_live(self):
         # The same declaration is legitimate once the hook can return nullopt.
-        declared = self.text.replace(PROJECT_ANCHOR, PROJECT_ANCHOR
+        declared = PROJECT.replace(PROJECT_ANCHOR, PROJECT_ANCHOR
                                      + "        margin.shortfall_multiple = 4.0;\n")
-        hook = re.search(r"PineExecutionAdapter::resolve_margin_call_units\s*\([^{]*\{", declared)
-        self.assertIsNotNone(hook)
-        yielding = declared[:hook.end()] + "\n    if (view.mark < 0.0) return std::nullopt;\n" + declared[hook.end():]
+        yielding = declared + UNITS_HOOK.replace(
+            "BODY", "if (view.mark < 0.0) return std::nullopt;\nreturn view.position.signed_units;")
         self.assertEqual(check(yielding), [])
 
     def test_a_comment_is_not_an_assignment(self):

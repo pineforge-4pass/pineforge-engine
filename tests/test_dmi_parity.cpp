@@ -1,6 +1,5 @@
 #include <cmath>
 #include <cstdio>
-#include <limits>
 #include <pineforge/ta.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/ta_compare_band.hpp>
@@ -159,9 +158,19 @@ static void test_float_compare_band_replays_invented_bars() {
     CHECK(!float_band_ne(na<double>(), 1.0));
     CHECK(float_band_ge(1.0 + 1e-11, 1.0) && float_band_le(1.0 + 1e-11, 1.0));
     CHECK(float_band_ne(1.0 + 1.1e-10, 1.0));
-    // Infinities compare by value.
-    const double inf = std::numeric_limits<double>::infinity();
-    CHECK(float_band_eq(inf, inf) && float_band_gt(inf, 1.0) && float_band_lt(-inf, inf));
+    const double pos = 1.0 / (m - m), neg = -1.0 / (m - m);
+    // O1: both division results are missing, but strict order keeps their signs.
+    CHECK(is_na(pos) && is_na(neg));
+    CHECK(float_band_gt(pos, 1e300) && !float_band_lt(pos, -1e300));
+    CHECK(float_band_lt(neg, -1e300) && !float_band_gt(neg, 1e300));
+    // expectation corrected: +inf == +inf is false (TradingView reading O1, 2026-12-11)
+    CHECK(!float_band_eq(pos, pos));
+    CHECK(!float_band_ne(pos, pos));  // O1: pos != pos is also false.
+    // Derived from the rule, not measured: mixed operands and non-strict order.
+    CHECK(float_band_gt(pos, 1.0) && float_band_lt(neg, pos));
+    CHECK(!float_band_ne(1.0, pos) && !float_band_ne(neg, 1.0));
+    CHECK(float_band_ge(pos, pos) && float_band_le(pos, pos));
+    CHECK(float_band_ge(neg, neg) && float_band_le(neg, neg));
 }
 
 int main() {

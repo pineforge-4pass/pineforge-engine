@@ -29,11 +29,6 @@ struct PlacementTag {
     friend type access(PlacementTag);
 };
 template struct PrivateAccess<PlacementTag, &ps::PineExecutionAdapter::placement_>;
-struct CycleTag {
-    using type = std::int64_t ps::PineExecutionAdapter::*;
-    friend type access(CycleTag);
-};
-template struct PrivateAccess<CycleTag, &ps::PineExecutionAdapter::current_position_cycle_>;
 
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
@@ -183,7 +178,7 @@ private:
         observation.average = position_avg_price();
         observation.equity_api = current_equity();
         observation.exposure = adapter_.source_unclosed_qty_for("S");
-        observation.cycle = adapter_.*access(CycleTag{});
+        observation.cycle = position_cycle_seq();
         observation.trades = trade_count();
         observation.pending = pending_order_count();
         for (const auto& working : native_working_requests())
@@ -204,7 +199,7 @@ private:
             row.target = snapshot.legs.target().incarnation;
             row.origin = snapshot.bracket_origin.incarnation;
             row.predecessor = snapshot.projection_predecessor;
-            row.cycle = snapshot.placement_cycle;
+            row.cycle = snapshot.placement_cycle();
             row.script_ms = snapshot.placement_script_open_ms;
             row.qty = snapshot.requested_qty;
             row.percent = snapshot.qty_percent;
@@ -418,10 +413,10 @@ bool controls(const char* mode, const Outcome& outcome, bool retain) {
                  && bits(c.stop) != bits(b.stop)
                  && a.incarnation != b.incarnation && b.incarnation != c.incarnation
                  && a.cycle == b.cycle && b.cycle == c.cycle)) return false;
-    if (!control(mode, "b7 after sweep: Y root live, A dormant, C live, short 40",
-                 b7.position == -40.0 && b7.legs[0].present && b7.legs[0].live
-                 && b7.legs[0].origin == 0 && b7.legs[0].dormant
-                 && b7.legs[1].present && b7.legs[1].dormant && !b7.legs[1].live
+    // derived from the rule; the old value had no TradingView reading
+    if (!control(mode, "b7 after sweep: only the last stop works, short 40",
+                 b7.position == -40.0 && !b7.legs[0].live && !b7.legs[1].live && !b7.legs[2].live
+                 && b7.working.size() == 1 && b7.working.front() == c.incarnation
                  && b7.legs[3].present && b7.legs[3].live && !b7.legs[3].dormant
                  && b7.prices.high < c.stop)) return false;
     int c_fills = 0;

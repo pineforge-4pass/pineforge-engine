@@ -310,7 +310,7 @@ public:
                 snapshot.named_cancel_surviving_exit_incarnation;
             projection.created_position_side =
                 static_cast<PositionSide>(snapshot.projection_position_side);
-            projection.created_position_cycle_seq = snapshot.placement_cycle;
+            projection.created_position_cycle_seq = snapshot.placement_cycle();
             if (const auto& bounds = snapshot.leg_activation.bounds()) {
                 projection.leg_activation.value = {bounds->position_cycle,
                                                    bounds->stop_first_bar,

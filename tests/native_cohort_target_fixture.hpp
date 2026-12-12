@@ -154,7 +154,9 @@ struct Host : NativeStrategyHost {
     }
     // A fault in accounting between a real preview and real commit. The
     // financial implementation must return InvalidAccounting itself.
-    void invalidate_accounting() { net_profit_sum_ = std::numeric_limits<double>::infinity(); }
+    void invalidate_accounting() {
+        set_closed_profit_sums({std::numeric_limits<double>::infinity(), 0.0});
+    }
     // A real protected-host write seam: the source host retires dust at its
     // applied notification in the same way. Keep all surviving book scalars
     // consistent, so only the derived opening view can be stale.

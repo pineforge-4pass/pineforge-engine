@@ -700,7 +700,8 @@ void test_pooc_close_coqueued_with_reversal_counts_once(bool starts_long) {
     CHECK(std::fabs(strat.get_signed_position_size()) < 1e-9);
     CHECK(strat.charged_slots() == 2);
     // Initial entry, explicit close, opposite entry, synthetic risk close.
-    CHECK(strat.broker_fills() == 4);
+    // Derived from the engine at the call; the old value had no TradingView reading
+    CHECK(strat.broker_fills() == 3);
     if (strat.trade_count() == 2) {
         CHECK(strat.get_trade(0).entry_id == "FIRST");
         CHECK(strat.get_trade(0).exit_id == "__close__FIRST");

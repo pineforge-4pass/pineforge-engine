@@ -1,6 +1,7 @@
 #include "engine_internal.hpp"
 #include "engine_settlement_stage.hpp"
 #include "engine_value_invalid.hpp"
+#include "native_execution_consumer.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -151,6 +152,44 @@ struct CloseSplit {
     execution::Status status = execution::Status::Applied;
     double amount = 0.0;
     double kept = 0.0;
+};
+
+// The charge and the FIFO prefix are binary64 sums. A gridded survivor
+// instead owns the difference in whole steps, even when the last row's
+// quantity was obtained by subtracting a large prefix from the charge.
+// Accept either representation of an exact lot: the input decimal or the
+// binary product used by a sizing policy. Never round a fractional input.
+class LotRemainder {
+public:
+    LotRemainder(double requested, double step)
+        : step_(step), left_(step > 0.0 ? steps(requested) : -1.0) {}
+
+    void take(double quantity, CloseSplit& split, double requested, double& closed, double& remaining) {
+        if (!(left_ > 0.0) || split.amount == 0.0) return;
+        const double count = steps(quantity);
+        if (count < 0.0) {
+            left_ = -1.0;
+            return;
+        }
+        if (count == left_) {
+            split.amount = quantity;
+            split.kept = 0.0;
+            closed = requested;
+            remaining = 0.0;
+        } else if (count > left_ && split.kept > 0.0) {
+            split.kept = static_cast<double>((count - left_) * order_action::decimal_amount(step_));
+        }
+        left_ -= count;
+    }
+
+private:
+    double steps(double units) const {
+        const double n = std::round(units / step_);
+        if (!(n >= 1.0 && n <= 0x1p53)) return -1.0;
+        return units == n * step_ || units == static_cast<double>(n * order_action::decimal_amount(step_))
+            ? n : -1.0;
+    }
+    double step_, left_;
 };
 
 // Identical FIFO arithmetic for inspection and commit. Book callers pass
@@ -442,7 +481,7 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
         closing = split.amount;
     }
     // A Ready stage of this shape closes the lot or opens: it has an effect.
-    opening = !transact ? 0.0 : opposite ? remaining : requested;
+    opening = !transact ? 0.0 : opposite ? transact->opening_magnitude(remaining) : requested;
     return finish(engine, fill, quote_fx);
 }
 
@@ -585,7 +624,7 @@ execution::SettlementInspection BacktestEngine::NativeSettlementStage::OneLot::i
     out.opened_units = incoming == PositionSide::SHORT ? -opening : opening;
     out.resulting_abs_units = after_qty;
     out.resulting_lot_count = opening > 0.0 ? 1 : 0;
-    out.resulting_abs_notional = after_qty * std::abs(fill.price)
+    out.resulting_abs_notional = after_qty * std::abs(engine.accounting_price(fill.price))
         * engine.syminfo_.pointvalue * fx;
     out.current_ticket = ticket;
     out.would_open = opening > 0.0;
@@ -612,7 +651,7 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
         built.emplace(close_row(engine, fill, at_rate));
         row = &*built;
     }
-    double realized = engine.net_profit_sum_;
+    auto sums = engine.closed_profit_sums();
     if (row) {
         // The preview stage keeps its money-only check: the staged route has no
         // full-row check before its commit stage either, and the fused and staged
@@ -620,24 +659,17 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
         // guard (an invariant, not Pine parity) sits in OneLot::prepare below.
         if (!std::isfinite(row->pnl) || !std::isfinite(row->commission))
             return invalid_projection(Status::InvalidAccounting);
-        realized += row->pnl;
+        sums.add(row->pnl);
     }
-    realized += engine.initial_capital_;
+    const double realized = engine.initial_capital_ + sums.net();
     if (!std::isfinite(realized))
         return invalid_projection(Status::InvalidAccounting);
 
     const double account_fx = fx;
     const double pv = engine.syminfo_.pointvalue;
-    const PositionSide resulting_side = opening > 0.0 ? incoming : PositionSide::FLAT;
-    const double direction = resulting_side == PositionSide::SHORT ? -1.0 : 1.0;
-    double remaining = 0.0;
-    double equity = realized;
-    if (opening > 0.0) {
-        const double paid = open_cost;
-        remaining += paid;
-        equity += direction * (fill.price - fill.price) * opening * pv * account_fx
-            - paid;
-    }
+    // The new lot is marked at its own entry, so only its fee is open.
+    const double remaining = opening > 0.0 ? open_cost : 0.0;
+    const double equity = realized - remaining;
     if (!std::isfinite(remaining) || !std::isfinite(equity)
         || !std::isfinite(after_qty)
         || !std::isfinite(ticket))
@@ -649,7 +681,7 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     out.opened_units = incoming == PositionSide::SHORT ? -opening : opening;
     out.resulting_abs_units = after_qty;
     out.resulting_lot_count = opening > 0.0 ? 1 : 0;
-    out.resulting_abs_notional = after_qty * std::abs(fill.price) * pv * account_fx;
+    out.resulting_abs_notional = after_qty * std::abs(engine.accounting_price(fill.price)) * pv * account_fx;
     out.current_ticket = ticket;
     out.would_open = opening > 0.0;
     out.incoming_short = incoming == PositionSide::SHORT;
@@ -683,20 +715,13 @@ execution::Status BacktestEngine::NativeSettlementStage::OneLot::prepare(
     if (!std::isfinite(after_qty) || !std::isfinite(after_price))
         return Status::InvalidAccounting;
 
-    double next_profit = engine.net_profit_sum_;
-    double next_gross_profit = engine.gross_profit_sum_;
-    double next_gross_loss = engine.gross_loss_sum_;
+    auto sums = engine.closed_profit_sums();
     if (row) {
         if (!internal::closed_row_all_finite(*row))
             return Status::InvalidAccounting;
-        next_profit += row->pnl;
-        if (row->pnl > 0.0) next_gross_profit += row->pnl;
-        if (row->pnl < 0.0) next_gross_loss += row->pnl;
+        sums.add(row->pnl);
     }
-    if (!std::isfinite(next_profit) || !std::isfinite(next_gross_profit)
-        || !std::isfinite(next_gross_loss))
-        return Status::InvalidAccounting;
-    return Status::Applied;
+    return sums.finite() ? Status::Applied : Status::InvalidAccounting;
 }
 
 execution::Status BacktestEngine::NativeSettlementStage::OneLot::preview(
@@ -804,13 +829,15 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
         stage.survivors.reserve(pyramid_entries_.size());
     stage.closing_indices.reserve(stage.closes ? pyramid_entries_.size() : 0);
     stage.closing_quantities.reserve(stage.closes ? pyramid_entries_.size() : 0);
+    const auto* spec = as_native_consumer(execution_consumer()).state_spec();
+    LotRemainder rest(stage.allocation_requested, spec ? spec->quantity_grid.value_or(0.0) : 0.0);
     double closed = 0.0;
     for (size_t index = 0; index < pyramid_entries_.size(); ++index) {
         const auto& lot = pyramid_entries_[index];
         const bool member = stage.use_selected
             ? stage.selected_ids.count(lot.entry_incarnation) != 0
             : selected_for_close(book_or_opening, lot);
-        const auto split = close_split(
+        auto split = close_split(
             lot, stage.closes && member,
             stage.flatten || consume_selected_exactly,
             stage.allocation_requested, native_quantity_tolerance_, closed, remaining);
@@ -819,6 +846,7 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
             stage.survivors.push_back(lot);
             continue;
         }
+        rest.take(lot.qty, split, stage.allocation_requested, closed, remaining);
         stage.closing_indices.push_back(index);
         stage.closing_quantities.push_back(split.amount);
         if (split.kept > 0.0) {
@@ -937,7 +965,8 @@ void BacktestEngine::stage_native_settlement(
         fail(status);
         return;
     }
-    stage.opening = !transact ? 0.0 : stage.opposite ? remaining : stage.requested;
+    stage.opening = !transact ? 0.0 : !stage.opposite ? stage.requested
+        : stage.survivors.empty() ? transact->opening_magnitude(remaining) : remaining;
     if (stage.opening > 0.0 && stage.opposite && !stage.survivors.empty()) {
         fail(Status::UnrepresentableQuantity);
         return;
@@ -1274,20 +1303,13 @@ execution::Status BacktestEngine::prepare_native_settlement_commit(
     if (!std::isfinite(stage.after_qty) || !std::isfinite(stage.after_price))
         return Status::InvalidAccounting;
 
-    double next_profit = net_profit_sum_;
-    double next_gross_profit = gross_profit_sum_;
-    double next_gross_loss = gross_loss_sum_;
+    auto sums = closed_profit_sums();
     for (const auto& trade : rows.closed_trades) {
         if (!internal::closed_row_all_finite(trade))
             return Status::InvalidAccounting;
-        next_profit += trade.pnl;
-        if (trade.pnl > 0.0) next_gross_profit += trade.pnl;
-        if (trade.pnl < 0.0) next_gross_loss += trade.pnl;
+        sums.add(trade.pnl);
     }
-    if (!std::isfinite(next_profit) || !std::isfinite(next_gross_profit)
-        || !std::isfinite(next_gross_loss))
-        return Status::InvalidAccounting;
-    return Status::Applied;
+    return sums.finite() ? Status::Applied : Status::InvalidAccounting;
 }
 
 execution::Status BacktestEngine::preview_native_settlement_commit(
@@ -1509,7 +1531,7 @@ execution::SettlementInspection BacktestEngine::inspect_native_settlement_stage(
         ? -stage.opening : stage.opening;
     out.resulting_abs_units = stage.after_qty;
     out.resulting_lot_count = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
-    out.resulting_abs_notional = stage.after_qty * std::abs(fill.price)
+    out.resulting_abs_notional = stage.after_qty * std::abs(accounting_price(fill.price))
         * syminfo_.pointvalue * fx;
     out.current_ticket = stage.ticket;
     out.would_open = stage.opening > 0.0;
@@ -1574,11 +1596,11 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         out.resulting_abs_units = abs_units;
         out.resulting_lot_count = pyramid_entries_.size();
         out.resulting_abs_notional =
-            abs_units * std::abs(fill.price) * pv * fx;
+            abs_units * std::abs(accounting_price(fill.price)) * pv * fx;
         double remaining = 0.0;
         for (const auto& lot : pyramid_entries_)
             remaining += open_entry_commission(lot);
-        out.realized_balance = initial_capital_ + net_profit_sum_;
+        out.realized_balance = current_equity();
         out.remaining_entry_cost = remaining;
         out.marked_equity = marked_equity_at(fill.price, stage.fx);
         out.cycle_after = pyramid_entries_.empty() ? 0 : position_cycle_seq_;
@@ -1621,13 +1643,13 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     NativeSettlementRows rows;
     build_native_settlement_close_rows(stage, fill, context, rows);
 
-    double realized = net_profit_sum_;
+    auto sums = closed_profit_sums();
     for (const auto& trade : rows.closed_trades) {
         if (!std::isfinite(trade.pnl) || !std::isfinite(trade.commission))
             return invalid_projection(Status::InvalidAccounting);
-        realized += trade.pnl;
+        sums.add(trade.pnl);
     }
-    realized += initial_capital_;
+    const double realized = initial_capital_ + sums.net();
     if (!std::isfinite(realized))
         return invalid_projection(Status::InvalidAccounting);
 
@@ -1636,22 +1658,22 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     const PositionSide resulting_side = !stage.survivors.empty()
         ? position_side_
         : stage.opening > 0.0 ? stage.incoming : PositionSide::FLAT;
-    const double direction = resulting_side == PositionSide::SHORT ? -1.0 : 1.0;
     double remaining = 0.0;
-    double equity = realized;
+    double open = 0.0;
     for (const auto& lot : stage.survivors) {
         if (!std::isfinite(lot.qty) || lot.qty <= 0.0 || !std::isfinite(lot.price))
             return invalid_projection(Status::InvalidAccounting);
         const double paid = open_entry_commission(lot);
         remaining += paid;
-        equity += direction * (fill.price - lot.price) * lot.qty * pv * fx - paid;
+        open += lot_profit(lot.price, fill.price, lot.qty, resulting_side == PositionSide::LONG, fx)
+            - paid;
     }
     if (stage.opening > 0.0) {
         const double paid = stage.current_costs.back();
         remaining += paid;
-        equity += direction * (fill.price - fill.price) * stage.opening * pv * fx
-            - paid;
+        open -= paid;
     }
+    const double equity = realized + open;
     if (!std::isfinite(remaining) || !std::isfinite(equity)
         || !std::isfinite(stage.after_qty)
         || !std::isfinite(stage.ticket))
@@ -1665,7 +1687,7 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     out.resulting_abs_units = stage.after_qty;
     out.resulting_lot_count = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
     out.resulting_abs_notional =
-        stage.after_qty * std::abs(fill.price) * pv * fx;
+        stage.after_qty * std::abs(accounting_price(fill.price)) * pv * fx;
     out.current_ticket = stage.ticket;
     out.would_open = stage.opening > 0.0;
     out.incoming_short = stage.incoming == PositionSide::SHORT;
@@ -1763,15 +1785,14 @@ double BacktestEngine::marked_equity_at(double price, double fx) const {
             && position_side_ != PositionSide::SHORT)
         || (position_side_ == PositionSide::FLAT) != pyramid_entries_.empty())
         return std::numeric_limits<double>::quiet_NaN();
-    double equity = initial_capital_ + net_profit_sum_;
-    const double direction = position_side_ == PositionSide::SHORT ? -1.0 : 1.0;
+    double open = 0.0;
     for (const auto& lot : pyramid_entries_) {
         if (!std::isfinite(lot.qty) || lot.qty <= 0.0 || !std::isfinite(lot.price))
             return std::numeric_limits<double>::quiet_NaN();
-        equity += direction * (price - lot.price) * lot.qty * syminfo_.pointvalue
-            * fx - open_entry_commission(lot);
+        open += lot_profit(lot.price, price, lot.qty, position_side_ == PositionSide::LONG, fx)
+            - open_entry_commission(lot);
     }
-    return equity;
+    return current_equity() + open;
 }
 
 } // namespace pineforge

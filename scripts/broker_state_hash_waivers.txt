@@ -67,7 +67,6 @@ pine_view_host_ # The host the cached PineStrategyHost view was taken from (prev
 pine_view_ # The cached PineStrategyHost view of pine_view_host_ (dynamic_cast's answer); derived, never a decision input.
 staged_scopes_ # Facts of staged_ the margin and admission scopes read (lot step above 0 and at most 1, point value 1, no FX series, account FX 1, mintick above 0), formed whenever set_staged_configuration sets staged_, which is folded; derived, never independent state.
 lot_grid_pinned_ # pinned_lot_grid()'s answer (a power-of-ten lot step), formed whenever set_staged_configuration sets staged_, which is folded; derived, never independent state.
-gain_loss_configured_ # The configuration conjuncts of gain_loss_regime(), formed whenever config_ or staged_ is set (both folded); derived, never a decision input of its own.
 slipped_long_configured_ # The configuration conjuncts of slipped_long_margin_scope(), formed whenever config_ or staged_ is set (both folded); derived, never a decision input of its own.
 unified_configured_ # The configuration conjuncts of unified_admission_scope(), formed whenever config_ or staged_ is set (both folded); derived, never a decision input of its own.
 ledger_records_configured_ # The configuration conjuncts of the pyramiding records (open_ledger_records, credit_pyramiding_record), formed whenever config_ or staged_ is set (both folded); derived, never a decision input of its own.

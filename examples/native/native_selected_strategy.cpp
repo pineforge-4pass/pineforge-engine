@@ -66,11 +66,6 @@ class NativeSelectedExample : public pineforge::NativeStrategyHost {
         return {facts.default_resolved_price, std::nullopt, no::OpeningShape::Transact};
     }
 
-    pineforge::NativePrecommitVerdict validate_execution_precommit(
-            const pineforge::NativePrecommitView&) const override {
-        return pineforge::NativePrecommitVerdict::Proceed;
-    }
-
     void on_native_run_begin() override {
         opening_.reset();
         reversal_.reset();

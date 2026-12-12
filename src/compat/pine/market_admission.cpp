@@ -81,7 +81,7 @@ inline const admission::Event& event_ref(const admission::Event* event) {
     return *event;
 }
 template<class Range>
-static History fold_admission_history(const Range& events, bool apply_reviews = true) {
+static History fold_admission_history(const Range& events) {
     using namespace admission;
     History h;
     for(const auto& held:events) {
@@ -124,7 +124,6 @@ static History fold_admission_history(const Range& events, bool apply_reviews = 
                 }
             }
         } else if(const auto* review=std::get_if<ReviewEvent>(&event)) {
-            if (!apply_reviews) continue;
             const auto cp=review->receipt.checkpoint;
             if(cp!=Checkpoint::TerminalGross)for(const auto& order:review->reviewed) {
                 (cp==Checkpoint::DefaultGross?h.default_causes:h.pair_causes).erase(order.bar);

@@ -8,6 +8,7 @@ import json
 import pytest
 
 import pf_sink
+from run_json import write_report_sinks
 
 
 def _wire(value, *, allow_nan=False):
@@ -56,6 +57,79 @@ def _companion(rows=(), *, counts=None, base_sha256=None, extra=b""):
 def _read(data):
     reader = pf_sink.ReplaySinkReader(stream=io.BytesIO(data))
     return list(reader), reader
+
+
+def test_bound_replay_uses_signed_totals_at_every_close(tmp_path):
+    # The last unit rounds away in gains. A running net would keep it.
+    large = float(1 << 53)
+    primary, companion = tmp_path / "primary", tmp_path / "companion"
+    trades, replay = [], []
+    for i, (pnl, net) in enumerate(((large, large), (-large, 0.0), (1.0, 0.0))):
+        trades.append(["T", i + 1, "long", i, i + 1, 1.0, 2.0, 1.0, pnl,
+                       0.0, 0.0, 0.0, 0.0, i, i + 1, False, i + 1, 1, "in", "out", ""])
+        trades.append(["E", i + 1, 1000.0 + net, 0.0])
+        replay.append(["R", i + 1, i] + [None] * 13)
+        replay.append(["Q", i, i + 1, i + 1, net, "kernel_open", 0.0])
+    write_report_sinks(primary_path=primary, replay_path=companion, run_id="signed",
+                       initial_capital=1000.0, pointvalue=1.0, net_profit_sum=0.0,
+                       primary_records=trades, replay_records=replay)
+    with pf_sink.ReplaySinkReader(companion, primary_path=primary) as reader:
+        points = [row.as_dict()["net_profit_sum"] for row in reader if row.tag == "Q"]
+        assert reader.complete and points == [large, 0.0, 0.0]
+
+
+def test_bound_replay_uses_final_slices_at_physical_cutoffs(tmp_path):
+    # Two physical closes. The first is split into two equal pieces;
+    # rounding each piece gives 1.0 instead of half the original profit.
+    primary, companion = tmp_path / "primary", tmp_path / "companion"
+    whole = 2.0000000002
+    rows = []
+    replay = []
+    for i, (sid, child, transaction) in enumerate(((0, 1, 1.0), (0, 0, 2.0), (1, 0, 2.0))):
+        pnl = 1.0 if sid == 0 else -1.0
+        rows.append(["T", i + 1, "long", 0, 1, 1.0, 1.0 + pnl, 1.0, pnl, pnl * 100.0,
+                     0.0, 0.0, 0.0, 0, 1, False, sid + 1, 1, "in", "out", ""])
+        replay.append(["R", i + 1, sid, "1", i, 3, pf_sink.REPLAY_RECUT_FIELDS, child,
+                       transaction, 2.0 if sid == 0 else 1.0, whole if sid == 0 else -1.0,
+                       0.0, 0.0, 0.0, None, None])
+    rows.extend([["E", 1, 1002.0, 0.0], ["E", 2, 1001.0, 0.0]])
+    replay.extend([["Q", 0, 1, 1, 2.0, "kernel_open", 0.0],
+                   ["Q", 1, 2, 2, 1.0, "kernel_open", 0.0]])
+
+    def validate(total):
+        write_report_sinks(primary_path=primary, replay_path=companion, run_id="split",
+                           initial_capital=1000.0, pointvalue=1.0, net_profit_sum=total,
+                           primary_records=rows, replay_records=replay)
+        with pf_sink.ReplaySinkReader(companion, primary_path=primary) as reader:
+            list(reader)
+            assert reader.complete
+
+    validate(1.0)
+    with pytest.raises(pf_sink.ReplaySinkFormatError) as caught:
+        validate(whole - 1.0)
+    assert caught.value.code_args["reason"] == "replay_mismatch"
+
+
+def test_reordered_closes_use_list_order_within_the_settlement_cutoff(tmp_path):
+    # In settlement order, large + 1 + 1 rounds back to large. In the
+    # final list the small gains combine before the large one.
+    large = float(1 << 53)
+    primary, companion = tmp_path / "primary", tmp_path / "companion"
+    rows, replay = [], []
+    for i, (sid, pnl) in enumerate(((2, 1.0), (1, 1.0), (0, large))):
+        rows.append(["T", i + 1, "long", 0, 1, 1.0, 1.0 + pnl, 1.0, pnl, pnl * 100.0,
+                     0.0, 0.0, 0.0, 0, 1, False, sid + 1, 1, "in", "out", ""])
+        replay.append(["R", i + 1, sid, "1", i, 3, [], sid,
+                       1.0, 1.0, pnl, 0.0, 0.0, 0.0, None, None])
+    for index, net in enumerate((large, large, large + 2.0)):
+        rows.append(["E", index, 1000.0 + net, 0.0])
+        replay.append(["Q", index, index, index + 1, net, "kernel_open", 0.0])
+    write_report_sinks(primary_path=primary, replay_path=companion, run_id="reordered",
+                       initial_capital=1000.0, pointvalue=1.0, net_profit_sum=large + 2.0,
+                       primary_records=rows, replay_records=replay)
+    with pf_sink.ReplaySinkReader(companion, primary_path=primary) as reader:
+        list(reader)
+        assert reader.complete
 
 
 @pytest.mark.parametrize(

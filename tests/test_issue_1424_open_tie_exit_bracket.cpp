@@ -49,8 +49,9 @@ public:
                            row_.entry == Entry::Stop ? 100 : absent, 34);
         if (pine_bar_index() != 2 || placed || signed_position_size() == 0)
             return;
+        // The calculation after a fill stands at the end of a leg; the closing one at none.
         const auto point = current_execution_point();
-        if (!point || point->quote_kind != NativeCurrentQuoteKind::ExecutionAnchor)
+        if (!point || point->decision.coordinate.path_phase == NativePathPhase::None)
             return;
         placed = true;
         strategy_exit_with_leg_comments("exit", "entry", row_.limit, row_.stop, absent, absent,

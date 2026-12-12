@@ -36,6 +36,7 @@ class AuxFinerFeed;
 namespace pineforge::source {
 
 class PineStrategyHost;
+struct MultiDayFeeds;
 
 // The source adapter's by-value request facts. Generated code copies these
 // records during a callback/read and never retains a callback-scope pointer.
@@ -462,13 +463,10 @@ public:
         const NativeExecutionTermsFacts&) const final;
     NativePrecommitVerdict validate_execution_precommit(
         const NativePrecommitView&) const final;
-    // R5: the kernel owns the margin mechanism; these three answer with the
-    // TradingView policy the adapter holds.
+    // The adapter supplies the remaining schedule and requirement policies.
     bool margin_check_allowed(const NativeMarginCheckPoint&) const final;
     std::optional<NativeMarginDecision> resolve_margin_requirement(
         const NativeMarginRequirementView&) const final;
-    std::optional<double> resolve_margin_call_units(
-        const NativeMarginCallView&) const final;
     // The anchored-leg integration: the kernel arms a relative strategy.exit leg at its
     // parent's fill; TradingView's projection of that level is the adapter's.
     std::optional<double> resolve_anchored_level(
@@ -917,7 +915,7 @@ protected:
         return BacktestEngine::open_profit(script_mark_price(current_price));
     }
     // The price open_profit marks the position at: `price` itself, or its
-    // tick when it lies off the mintick grid (ScriptRuleSwitches).
+    // tick when it lies off the mintick grid.
     double script_mark_price(double price) const;
     // The price-banded tick table (BacktestEngine::set_price_tick_table,
     // issue #1189) as this host reads it. A script's syminfo.mintick and every
@@ -945,7 +943,7 @@ protected:
     void freeze_script_position_view();
     void clear_script_position_view();
     // After a fill at the call flattened the book under a frozen position
-    // view (the current-close exit, PoocCloseFillViewSwitches), the generated
+    // view (the current-close exit), the generated
     // strategy.position_avg_price read -- position_entry_price_ behind a
     // non-zero signed_position_size() -- keeps the pre-fill `average` until
     // the pass ends; release_script_average_price() then restores the flat
@@ -966,12 +964,7 @@ protected:
     void fixture_publish_source_series(const Bar& bar, bool new_history_slot) {
         scheduler_.fixture_publish_source_series(bar, new_history_slot);
     }
-    int64_t time_close() const {
-        // Inside a foreign site's payload the requested context's bar closes
-        // when its feed says it does: no calendar is guessed for the symbol.
-        if (foreign_context_ != nullptr) return foreign_context_->close_ms;
-        return chart_time_close();
-    }
+    int64_t time_close() const;
     int64_t chart_time_close() const;  // the chart bar's own (pine_strategy_host.cpp)
     // The close of the chart bar stamped `stamp`, as chart_time_close reads it.
     int64_t chart_bar_close_ms(int64_t stamp) const;
@@ -1078,9 +1071,13 @@ protected:
     // required" error for ``request.security_lower_tf``).
     void register_security_lower_tf_eval(int sec_id, const std::string& requested_tf,
                                          const std::string& input_tf);
+    // A named feed supplies its own bars inside each chart bar. An empty
+    // interval calls clear_security(sec_id) without evaluating a bar.
+    void register_security_lower_tf_eval(int sec_id, const std::string& symbol,
+                                         const std::string& requested_tf,
+                                         const std::string& input_tf);
     // Sub-bar index (0-based) of the current ``request.security_lower_tf``
-    // synthesis within the current chart bar. Returns 0 outside the
-    // synthesis loop. Used by codegen to clear its per-call vector at
+    // evaluation within the current chart bar. Used to clear the vector at
     // sub-bar 0 and push one element per sub-bar after.
     int security_lower_tf_sub_bar_index(int sec_id) const;
     // TradingView's request.security / request.security_lower_tf timeframe
@@ -1278,6 +1275,9 @@ private:
     // (read_ahead_foreign_security_sites). The registration fields are the
     // site's; the rest is per run.
     struct ForeignSecuritySite {
+        // A scalar subscribes to the merged series; an array reads a chart interval.
+        enum class Kind : std::uint8_t { Scalar, IntrabarArray };
+        Kind kind = Kind::Scalar;
         std::string symbol;         // the run-time key, exactly as the script passes it
         std::string requested_tf;   // the literal as registered ("" = the chart's)
         bool lookahead = false;       // barmerge.lookahead_on
@@ -1287,8 +1287,8 @@ private:
         // Per run: the feed key's timeframe (canonical spelling), whether the
         // symbol is invalid (the site then reads na throughout), the kernel
         // series the site reads (-1 when none), the feed the kernel serves it
-        // from (an index into the installed feeds), the context bars the
-        // payload has run on so far (the next one's bar_index and feed index),
+        // from (an index into the installed feeds), the feed position just
+        // past the last evaluated bar (its bar_index and feed index plus one),
         // and the close of the bar it ran on last. `eval` carries the
         // requested-context bar index into the payload's TA members; `syminfo`
         // is the context's SymInfo.
@@ -1301,10 +1301,10 @@ private:
         // The input the payload last ran on (-1: none yet): a gaps_on site
         // that received nothing on the current input reads na.
         std::int64_t last_input = -1;
-        // The bars the kernel's series has handed over so far, the next one's
-        // feed index. A bar the payload already ran on, because the merge
-        // rule made it visible on an earlier chart bar, is handed over below
-        // `delivered` and is not run again.
+        // Next feed position for the native series or the chart interval.
+        // A bar made visible early by the scalar merge is later handed over
+        // below `delivered` and is not run again. An array skips bars before
+        // its chart interval without publishing them.
         std::int64_t handed = 0;
         SecurityEvalState eval{};
         SymInfo syminfo{};
@@ -1344,7 +1344,8 @@ private:
     // Pine-only rule the kernel step does not have: a stream (the kernel
     // takes confirmed bars only), the bar magnifier or an aggregated chart
     // (the calling-bar deferrals), the auxiliary feed, the range-start
-    // cut and its OTC-daily pins, the historical lookahead projection,
+    // cut, a requested bucket that opens before the first chart bar,
+    // the historical lookahead projection,
     // barmerge.lookahead_on, ticker.heikinashi, request.security_lower_tf,
     // sec_ids that are not the registration order, or a declaration the
     // kernel refuses.
@@ -1353,11 +1354,14 @@ private:
     // one Input series per site, when every same-symbol site can be stepped
     // by the kernel; false (and `declared` untouched) otherwise.
     bool same_symbol_sites_routable(std::vector<NativeTimeframeSubscription>& declared);
-    // Lane XSYM-D: the foreign sites' per-run resolution. Each site's feed and
-    // facts are looked up, an InstrumentFeed series is appended to `declared`
-    // for every site that reads one, and a site that can read nothing fails
-    // the run closed (thrown, naming the symbol and timeframe).
+    // Resolve every foreign site's feed and facts. Scalar requests subscribe
+    // to the merged InstrumentFeed series; array requests read a chart
+    // interval of the resolved feed. A missing feed fails the run with the
+    // requested symbol and timeframe.
     void prepare_foreign_security_sites(std::vector<NativeTimeframeSubscription>& declared);
+    void validate_lower_tf_literal(const std::string& requested_tf,
+                                   const std::string& input_tf) const;
+    void read_foreign_intrabar_arrays(const Bar& chart_bar);
     // The site's payload on the next bar of its feed, in the requested
     // context: `bar` and `close_ms` are that bar's own.
     void run_foreign_site_bar(int sec_id, ForeignSecuritySite& site,
@@ -1427,6 +1431,8 @@ private:
     void prune_pine_security_states();
     // True if a native request feed with bars has the daily period.
     bool has_native_daily_feed() const;
+    std::shared_ptr<TimeframeAggregator::PeriodSource> counted_date_source(
+        MultiDayFeeds& feeds, const std::string& timeframe) const;
     // True if an installed request feed has prices before the chart start.
     // Used at the first requested bucket and when choosing the native route.
     bool request_feed_precedes_chart() const;
@@ -1880,10 +1886,10 @@ public:
     //   A != Q and r(t) supplied: convert_to_account returns value * r(t),
     //     convert_to_symbol value / r(t), the request Q -> A r(t) and the
     //     request A -> Q 1 / r(t). A NaN `value` stays NaN.
-    //   Anything else is refused: a missing or invalid currency code, no
-    //     supplied rate in effect at `at_ms`, or a pair other than the symbol's
-    //     and the account's. No rate is guessed, triangulated, fetched or taken
-    //     from another code (USDT is not USD).
+    //   A missing or invalid code is refused. With valid codes, a request for
+    //     a currency's rate to itself returns 1 and needs no supplied rate.
+    //     Different currencies must be the symbol and account pair with a rate
+    //     in effect at `at_ms`; otherwise the request is refused.
     //
     // A refusal throws the coded run failure currency_conversion_rate_unavailable,
     // whose arguments name the function, the currencies and `at_ms`; it stops
@@ -1915,11 +1921,9 @@ public:
                                              int call_site,
                                              const std::string& account_currency,
                                              std::int64_t at_ms);
-    // time_tradingday through the symbol calendar (set_symbol_calendar): where a calendar day
-    // holds `bar_ms` (symbol_calendar_day), 00:00 UTC of the exchange-local date (syminfo
-    // timezone) of that day's last instant, so a night session that opens before exchange
-    // holidays names the next open day; with no calendar, or outside its days,
-    // pine_time_tradingday(bar_ms, syminfo session, syminfo timezone), unchanged.
+    // UTC midnight of the trading date. A served daily feed dates the bars it
+    // covers. Other bars take the date of their listed day's local close, or
+    // their session date if the symbol calendar has no day holding them.
     std::int64_t pine_time_tradingday_calendar(std::int64_t bar_ms) const;
 
 protected:
@@ -1944,6 +1948,7 @@ private:
                                            const std::string& from, const std::string& to,
                                            const std::string& account_currency,
                                            std::int64_t at_ms) const;
+    internal::TradingCalendarScope scoped_trading_days() const;
 };
 
 class PineRequestCallerScope {

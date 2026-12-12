@@ -850,10 +850,10 @@ def test_load_bars_failures_stay_value_errors(tmp_path):
     (None, {}, CORE[1:], {"reason": "abi_missing"},
      "strategy .so predates pf_abi_version (ABI v1); rebuild it against the current "
      "pineforge runtime (pf_report_t grew)."),
-    # expectation corrected: 6 -> 7, because the public source adapter's
-    # placement struct gains the exit's requested percentage.
+    # expectation corrected: 7 -> 8, because the old host-sized intent is
+    # rejected.
     (None, {"pf_abi_version": 3}, CORE, {"reason": "abi_mismatch", "abi": 3},
-     "pineforge ABI mismatch: .so reports 3, harness expects 7; rebuild."),
+     "pineforge ABI mismatch: .so reports 3, harness expects 8; rebuild."),
     (None, {}, tuple(n for n in CORE if n != "run_backtest_full"),
      {"reason": "symbol_missing", "missing": "run_backtest_full"},
      "the strategy library has no run_backtest_full"),

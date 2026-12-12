@@ -1,3 +1,4 @@
+// Not measured on TradingView: invented bars; the expected values follow the rule stated in #1533.
 // request.security "W" on a session with two windows a day, a night window that opens the next
 // trading day and a day window, with a "D" feed installed, in a week that holds one non-trading
 // weekday. An installed symbol calendar dates the trading day of the final daily stamp (#1533).

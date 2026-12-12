@@ -25,9 +25,7 @@ public:
 
 bool check(Amount a) {
     Probe p(a);
-    // At the gapped fill, 825 / (80 * 2 * 1) floors to 5 on the quarter
-    // grid; 4.25% of 20,000 = 850, which floors to 5.25 at that fill for the
-    // typed percent amount. The declared default percent is sized at
+    // Typed and declared budgets use the resting limit. The declared default percent is sized at
     // placement on its limit, 850 / (96 * 2 * 1) = 4.427 floored to 4.25:
     // measured on TradingView with owned scripts (2026-12-05).
     // expectation corrected: 5.25 -> 4.25, because a resting limit is sized at
@@ -35,8 +33,8 @@ bool check(Amount a) {
     const bool complete = p.completed({flat(0, 120), flat(1, 80), flat(2, 80)});
     const auto* fill = p.only_fill("limit");
     const bool units = a == Amount::Fixed || a == Amount::UntypedUnits;
-    const double contracts = a == Amount::DefaultEquity ? 4.25
-        : a == Amount::Equity ? 5.25 : 5;
+    // Both 825 cash and 850 of equity buy 4.25 on the quarter-unit grid at 96.
+    const double contracts = units ? 5 : 4.25;
     const auto input_matches = [a](double q) {
         return a == Amount::DefaultEquity ? std::isnan(q) : q == operand(a);
     };
@@ -52,16 +50,51 @@ bool check(Amount a) {
     };
     const double fixed = p.row.market_admission_observation_quantized_fixed_quantity;
     bool ok = row("admission fixed quantity", units ? fixed == 5 : std::isnan(fixed));
-    ok &= row("remaining contracts before fill", units ? p.remaining == 5 : std::isnan(p.remaining));
-    ok &= row("unit intent before fill", p.row.quantity_intent_kind == (units ? 2U : 1U)
-              && p.row.quantity_intent_units == (units ? 5 : 0)
+    ok &= row("remaining contracts before fill", p.remaining == contracts);
+    ok &= row("unit intent before fill", p.row.quantity_intent_kind == 2U
+              && p.row.quantity_intent_units == contracts
               && p.row.quantity_intent_numerator == 0 && p.row.quantity_intent_denominator == 0);
+    return ok;
+}
+
+bool stop_keeps_call_units_across_gap(Amount amount, double budget, double expected) {
+    class StopProbe final : public Host {
+    public:
+        StopProbe(Amount a, double value) : Host(a), budget_(value) {}
+        void on_source_bar(const Bar&) override {
+            last_bar = pine_bar_index();
+            if (last_bar != 0) return;
+            before = physical_position().signed_units;
+            strategy_entry("stop", true, missing, 100, budget_, "", "", 0, type(this->amount));
+        }
+        const double budget_;
+        double before = missing;
+    } p(amount, budget);
+    const bool complete = p.completed({flat(0, 90), flat(1, 125), flat(2, 125)});
+    const auto* fill = p.only_fill("stop");
+    const char* label = "stop across an opening gap";
+    if (!complete || p.before != 0 || p.fills.size() != 1 || !fill
+        || fill->bar != 1 || fill->price != 125 || fill->closed != 0) {
+        std::fprintf(stderr, "NOT COMPARED %s / %s: complete=%d/1 before=%g/0 fills=%zu/1 "
+                            "bar=%d/1 price=%g/125 closed=%g/0\n",
+                     label, name(amount), complete, p.before, p.fills.size(),
+                     fill ? fill->bar : -1, fill ? fill->price : missing, fill ? fill->closed : missing);
+        return false;
+    }
+    const bool ok = fill->opened == expected && p.live_position_size() == expected;
+    if (!ok) std::fprintf(stderr, "FAIL %s / %s: opened=%g position=%g expected=%g\n",
+                          label, name(amount), fill->opened, p.live_position_size(), expected);
     return ok;
 }
 } // namespace
 
 int main() {
-    bool ok = true;
+    // 3.9999999% of 20,000 buys just under four contracts at 100
+    // (point value 2). Floor to 3.75 now; sizing at 125 would buy 3.
+    bool ok = stop_keeps_call_units_across_gap(Amount::Equity, 3.9999999, 3.75);
+    // Measured on TradingView (2026-12-12): a cash buy keeps the quantity set at its stop level through a gap.
+    // 949.99998 / (100 * 2) floors to 4.5, not 3.75 at the open.
+    ok &= stop_keeps_call_units_across_gap(Amount::Cash, 949.99998, 4.5);
     for (auto a : {Amount::Cash, Amount::Equity, Amount::DefaultEquity,
                    Amount::Fixed, Amount::UntypedUnits}) ok &= check(a);
     return ok ? 0 : 1;

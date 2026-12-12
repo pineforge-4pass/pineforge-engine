@@ -8,22 +8,10 @@
 
 // A strategy.entry buy stop that turns a short into a long and whose long
 // costs more at its sending bar's close than the equity there is placed as a
-// close-only order: a reversal whose opening cannot be funded keeps only its
-// closing leg (place_entry in src/source/pine_adapter.cpp). The same order is
-// a buy stop turn its sending bar cannot fund. The stated rule for that turn:
-// when strategy.equity at the sending bar's close is below the long's
-// quantity times the stop price, the order is withdrawn at its first reach
-// inside a bar, nothing fills, the short stays open and no trade is written
-// (the buy stop turn entry of CHANGELOG.md; the rule comment above
-// stop_turn_long_judged_at_order in src/source/pine_adapter.cpp). In
-// resolve_source_terms the stop_turn_long_unfunded_at_order withdraw runs
-// before the affordability_close_only branch, so the close-only order does
-// not close the short at its stop. Before the withdraw existed the close-only
-// branch closed the short at the stop on the reach bar. The row rests on the
-// stated rule: TradingView was measured at a quantity whose long the sending
-// bar's close still covers (unfunded_turn_leaves_no_fill in
-// tests/test_issue_1525_buy_stop_order_funds.cpp), not at this one. Owned
-// script and bars: margin 100, whole units, a commission per contract (#1525).
+// close-only order. The older expectation was inferred from an order that
+// *passed* the submit check and failed at its fill. Those are different cases.
+// expectation corrected: no fill -> close at the stop, because no opening
+// units survived the submit check.
 namespace {
 using namespace pineforge;
 
@@ -95,21 +83,20 @@ public:
 
 int expect(const char* what, double actual, double expected) {
     if (std::abs(actual - expected) <= 1e-9) return 0;
-    std::fprintf(stderr, "withdraw before close-only: FAIL %s: %g expected %g\n", what,
+    std::fprintf(stderr, "unfunded opening at submit: FAIL %s: %g expected %g\n", what,
                  actual, expected);
     return 1;
 }
 } // namespace
 
-// The close-only buy stop turn its sending bar cannot fund is withdrawn at its
-// first reach inside bar 2: no fill after it was sent, the short of 60 still
-// open at bar 2's close and at bar 3's, and no closed trade.
+// Derived, not measured: the stop closes the short at its own level
+// before the script can cancel it at the end of the bar.
 int main() {
     Host host;
     host.run(kBars, kBarCount, "15", "15");
     if (!host.last_error().empty() || host.before != -kShortUnits
         || std::isnan(host.after) || std::isnan(host.next)) {
-        std::fprintf(stderr, "withdraw before close-only: NOT COMPARED: error '%s' expected '', "
+        std::fprintf(stderr, "unfunded opening at submit: NOT COMPARED: error '%s' expected '', "
                      "short units %g expected %g, position samples %g and %g expected "
                      "both present\n",
                      host.last_error().c_str(), host.before, -kShortUnits, host.after,
@@ -117,9 +104,18 @@ int main() {
         return 1;
     }
     int failures = 0;
-    failures += expect("position at the reach bar's close", host.after, -kShortUnits);
-    failures += expect("position on the bar after", host.next, -kShortUnits);
-    failures += expect("fills after the order was sent", host.fills_after_send, 0);
-    failures += expect("closed trades", host.trade_count(), 0);
+    failures += expect("position at the reach bar's close", host.after, 0);
+    failures += expect("position on the bar after", host.next, 0);
+    failures += expect("fills after the order was sent", host.fills_after_send, 1);
+    if (host.trade_count() != 1) {
+        std::fprintf(stderr, "FAIL closed trades: %d expected 1; trade detail NOT COMPARED\n",
+                     host.trade_count());
+        return 1;
+    }
+    const auto trade = host.get_trade(0);
+    failures += expect("closed units", trade.qty, kShortUnits);
+    failures += expect("exit bar", trade.exit_bar_index, kReachBar);
+    failures += expect("exit price", trade.exit_price, kStop);
+    failures += expect("exit id", trade.exit_id == "Long", true);
     return failures ? 1 : 0;
 }

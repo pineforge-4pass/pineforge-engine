@@ -168,6 +168,15 @@ source::PineStrategyConfig base_config() {
     return config;
 }
 
+struct RecordedRowFields {
+    int bar;
+    std::int64_t time;
+    double mark;
+    NativePhysicalPosition position;
+    int pending;
+    std::size_t closed;
+};
+
 // A generated-strategy-shaped source host whose body is the scenario's
 // script. It observes the source layer at every callback it is given.
 class QuietHost final : public source::PineStrategyHost {
@@ -198,8 +207,25 @@ public:
 
     std::uint64_t broker_state_hash_projection() const override {
         if (portable_) return broker_state_hash_from_execution_hash(kProbeExecutionHash);
-        return source::PineStrategyHost::broker_state_hash_projection();
+        const auto hash = source::PineStrategyHost::broker_state_hash_projection();
+        if (transcript_rows) {
+            finish_transcript_row();
+            projected_ = {pine_bar_index(), current_bar_.timestamp, current_bar_.close,
+                          physical_position(), pending_order_count(), rows().size()};
+        }
+        return hash;
     }
+
+    // The broker appends or refreshes its last row *after* the projection
+    // returns. Its retained count at the next projection identifies that row.
+    void finish_transcript_row() const {
+        if (recorded_hashes().size() > transcript_rows->size())
+            transcript_rows->push_back(projected_);
+        else if (!transcript_rows->empty())
+            transcript_rows->back() = projected_;
+    }
+
+    std::vector<RecordedRowFields>* transcript_rows = nullptr;
 
     void on_source_bar(const Bar& bar) override {
         if (count_allocations) {
@@ -249,6 +275,7 @@ public:
     std::vector<std::size_t> quiet_allocations;
 
 private:
+    mutable RecordedRowFields projected_{};
     Script script_;
     bool portable_;
     std::size_t allocation_mark_ = 0;
@@ -786,8 +813,10 @@ bool runnable(const Scenario& s, bool magnifier) {
     return !magnifier || (s.stream_warmup == 0 && !s.setup.fx_series);
 }
 
-Observed observe(const Scenario& s, bool magnifier, bool recording, bool portable) {
+Observed observe(const Scenario& s, bool magnifier, bool recording, bool portable,
+                 std::vector<RecordedRowFields>* transcript_rows = nullptr) {
     QuietHost host(s, portable, recording);
+    if (recording) host.transcript_rows = transcript_rows;
     const int n = static_cast<int>(s.bars.size());
     if (s.stream_warmup > 0) {
         CHECK(host.stream_begin(s.bars.data(), s.stream_warmup, "1"));
@@ -797,6 +826,10 @@ Observed observe(const Scenario& s, bool magnifier, bool recording, bool portabl
         host.run(s.bars.data(), n, "", "", true, 4, MagnifierDistribution::ENDPOINTS);
     } else {
         host.run(s.bars.data(), n);
+    }
+    if (host.transcript_rows) {
+        host.finish_transcript_row();
+        host.transcript_rows = nullptr;
     }
     Observed out;
     out.error = host.last_error();
@@ -910,13 +943,20 @@ std::vector<RunKey> runs(const std::vector<Scenario>& all) {
 void print_transcript() {
     const auto all = battery();
     for (const auto& key : runs(all)) {
-        const Observed o = observe(*key.scenario, key.magnifier, key.recording, false);
+        std::vector<RecordedRowFields> fields;
+        const Observed o = observe(*key.scenario, key.magnifier, key.recording, false, &fields);
         std::printf("run %s mag=%d rec=%d error=[%s]\n", key.scenario->name.c_str(),
                     key.magnifier ? 1 : 0, key.recording ? 1 : 0, o.error.c_str());
         for (std::size_t i = 0; i < o.boundary.size(); ++i)
             std::printf("  source %zu %016" PRIx64 "\n", i, o.boundary[i]);
-        for (std::size_t i = 0; i < o.rows.size(); ++i)
+        for (std::size_t i = 0; i < o.rows.size(); ++i) {
             std::printf("  row %zu %016" PRIx64 "\n", i, o.rows[i]);
+            const auto& r = fields[i];
+            std::printf("  row_fields %zu bar=%d time=%" PRId64 " mark=%.17g units=%.17g"
+                        " average=%.17g lots=%zu pending=%d closed=%zu\n",
+                        i, r.bar, r.time, r.mark, r.position.signed_units, r.position.average_price,
+                        r.position.lot_count, r.pending, r.closed);
+        }
         std::printf("  final %016" PRIx64 " continuation %016" PRIx64 "\n",
                     o.final_hash, o.continuation);
         for (const auto& t : o.trades) {
@@ -925,6 +965,16 @@ void print_transcript() {
             std::printf("  trade %s->%s %" PRId64 " %" PRId64 " %.17g %.17g %.17g %.17g %016" PRIx64 "\n",
                         t.entry_id.c_str(), t.exit_id.c_str(), t.entry_time, t.exit_time,
                         t.entry_price, t.exit_price, t.qty, t.pnl, f.h);
+            std::printf("  trade_fields entry_id=[%s] exit_id=[%s] entry_comment=[%s] exit_comment=[%s]"
+                        " entry_bar=%d exit_bar=%d entry_time=%" PRId64 " exit_time=%" PRId64
+                        " entry_price=%.17g exit_price=%.17g qty=%.17g pnl=%.17g pnl_pct=%.17g"
+                        " long=%d bracket=%d runup=%.17g drawdown=%.17g commission=%.17g"
+                        " incarnation=%" PRIu64 " open_at_end=%d close_cause=%d\n",
+                        t.entry_id.c_str(), t.exit_id.c_str(), t.entry_comment.c_str(), t.exit_comment.c_str(),
+                        t.entry_bar_index, t.exit_bar_index, t.entry_time, t.exit_time, t.entry_price,
+                        t.exit_price, t.qty, t.pnl, t.pnl_pct, t.is_long, t.exit_from_bracket,
+                        t.max_runup, t.max_drawdown, t.commission, t.entry_incarnation, t.open_at_end,
+                        static_cast<int>(t.close_cause));
         }
     }
 }
@@ -1065,7 +1115,7 @@ const char* const kHookNames[] = {
     "OpenMarketableSells", "GappedBracketReaccept", "DualEntryPath", "CoofTail",
     "CoofDeclinedReversal", "DueCapClose", "SlippedPoocMoney", "TvMoneyLongMargin",
     "TvMoneyTrailMargin", "OpenMarginCheckpoints", "DeclinedReversalAtOpen",
-    "IntradayLossClose", "IntradayLossPath", "PreopenMarginSlice",
+    "IntradayLossClose", "IntradayLossPath",
     "BracketLegs", "PendingCloses", "PendingEntries", "RelativeExits", "PoocLimitEntryFills",
     "PoocExitFills", "DeferredSellAdmission", "ThrottledReopens", "TerminalExplicitMarket",
     "CloseMarginCheckpoints",
@@ -1105,12 +1155,25 @@ void a_quiet_bar_runs_no_hook_body() {
     }
 }
 
-// Every gate is taken both ways somewhere in the battery: each hook's quiet
-// case and its live case are exercised by the differential transcript.
+// Exercise both outcomes of every remaining gate.
 void every_gate_is_taken_both_ways() {
     quiet::quiet_bar_counts() = {};
     const auto all = battery();
     for (const auto& key : runs(all)) (void)observe(*key.scenario, key.magnifier, key.recording, true);
+    // HoldLongFull now hands maintenance to the kernel. With no short-side
+    // margin model, a funded long still reaches the adapter's trail schedule.
+    // This is gate coverage only; it is not part of the pinned observations.
+    Setup setup{base_config()};
+    setup.config.margin_short = 0.0;
+    setup.qty_step = 0.25;
+    const auto trail = scenario("CarriedLongTrail", setup, wave(8),
+        [](QuietHost& h, int i, const Bar&) {
+            if (i == 0) {
+                h.strategy_entry("held", true);
+                h.strategy_exit("trail", "held", kNa, kNa, 40.0, 4.0);
+            }
+        });
+    (void)observe(trail, false, false, true);
     const auto& counts = quiet::quiet_bar_counts();
     for (std::size_t hook = 0; hook < quiet::kQuietHookCount; ++hook) {
         const std::uint64_t live = counts.asked[hook] - counts.quiet[hook];

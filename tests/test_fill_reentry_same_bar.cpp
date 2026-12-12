@@ -46,7 +46,8 @@ public:
         const int i = pine_bar_index();
         const auto point = current_execution_point();
         if (!point) return;
-        if (point->quote_kind != NativeCurrentQuoteKind::ExecutionAnchor) {
+        // The calculation after a fill stands at the end of a leg; the closing one at none.
+        if (point->decision.coordinate.path_phase == NativePathPhase::None) {
             if (i == 0) strategy_entry("Long", true);
             // Carry the long and its marketable limit into the following open.
             if ((i == 1 || i == 2) && signed_position_size() > 0.0)
@@ -116,9 +117,10 @@ bool check(const char* bar, const std::vector<Fill>& fills, double open_tick, do
     ok &= expect(bar, "opening buy", fills[1].booked, open_tick);
     ok &= check_units(bar, fills[0], fills[1], open_tick);
     ok &= expect(bar, "limit raw print", fills[2].raw, raw_low);
-    ok &= expect(bar, "limit at low", fills[2].phase == NativePathPhase::Low, true);
+    // An order called at an extreme fills at the start of the leg that leaves it.
+    ok &= expect(bar, "limit at low", fills[2].phase == NativePathPhase::High && fills[2].fraction == 0, true);
     ok &= expect(bar, "marketable limit", fills[2].booked, low_tick);
-    ok &= expect(bar, "re-entry at high", fills[3].phase == NativePathPhase::High, true);
+    ok &= expect(bar, "re-entry at high", fills[3].phase == NativePathPhase::Close && fills[3].fraction == 0, true);
     ok &= expect(bar, "market re-entry", fills[3].booked, high);
     ok &= check_units(bar, fills[2], fills[3], high);
     return ok;

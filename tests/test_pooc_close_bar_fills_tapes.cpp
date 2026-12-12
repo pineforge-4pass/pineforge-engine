@@ -35,8 +35,6 @@ namespace pooc_close_bar_fills {
 // pass. Where the engine declares script_rule_switches(), its non-template
 // function wins overload resolution over this template.
 struct AbsentRuleSwitches {
-    bool explicit_qty_decimal_floor = true;
-    bool equity_tick_mark = true;
     bool pooc_bracket_skips_inert_exits = true;
 };
 }  // namespace pooc_close_bar_fills

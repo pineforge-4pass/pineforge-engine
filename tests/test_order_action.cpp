@@ -136,10 +136,47 @@ void symmetric_laws() {
         }
     }
 }
+
+void market_funds_at_call() {
+    // The same signed flow can reduce, cross zero, or add, depending on
+    // the book at the call. Only an opening needs funds; equality fits.
+    const SubmitFunds funds{10, 2, 1.5, 0.5, 1.0, 90};
+    const auto admitted = [&](double held, double flow) {
+        return funds.admit(held, Transact{flow}).signed_units;
+    };
+    CHECK(admitted(-2, 8) == 8);    // six long units exactly fit
+    CHECK(admitted(-2, 9) == 2);    // seven do not
+    CHECK(admitted(2, -6) == -2);   // four short units do not fit
+    CHECK(admitted(0, -3) == -3);
+    CHECK(admitted(0, -4) == 0);
+    CHECK(admitted(4, -1) == -1);
+    CHECK(admitted(4, 2) == 2);
+    // expectation corrected: 3 -> 0, because the four live units still need
+    // margin. Seven units cost 105 against 90; the add alone would cost 45.
+    CHECK(admitted(4, 3) == 0);
+}
+
+void maintenance_shortfall_at_mark() {
+    const MaintenanceTerms terms{0.5, 4};
+    // One unit is worth 20 account units and releases 10 of margin.
+    CHECK(terms.slice(12, 10, 2, 1, 120) == 0);
+    CHECK(terms.slice(-12, 10, 2, 1, 119) == 1);
+    // TradingView, 2026-12-11: size the call by the margin each unit releases.
+    // The position caps both quantities below. Each replacement is
+    // derived from the rule; the old value had no TradingView reading.
+    CHECK(terms.slice(-12, 10, 2, 1, 81) == 12);  // 4 → 12: 3 whole units × 4
+    CHECK(terms.slice(12, 10, 2, 1, 80) == 12);   // 8 → 12: 4 × 4, capped at 12
+    CHECK(terms.slice(-12, 10, 2, 1, -100) == 12);
+
+    // TradingView, 2026-12-11: a short at half margin buys back four times
+    // the whole units needed to cover the shortfall at the fill-bar high.
+    CHECK(terms.slice(-19440, 157.38, 1, 1, 1495404.04) == 1744);
+}
 }
 
 int main() {
-    reductions(); transactions(); symmetric_laws();
+    reductions(); transactions(); symmetric_laws(); market_funds_at_call();
+    maintenance_shortfall_at_mark();
     std::printf("order action planner: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

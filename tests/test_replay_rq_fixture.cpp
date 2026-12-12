@@ -3,6 +3,7 @@
 #include "replay_rq_fixture.hpp"
 #include <pineforge/run_failure.hpp>
 
+#include <cmath>
 #include <cstdio>
 
 namespace {
@@ -100,9 +101,10 @@ void check_global_shape(const std::string& shape, const replay_rq::Host& host,
                               "a group row left the specified exit bar");
     }
     const double large = static_cast<double>(UINT64_C(1) << 54);
-    const double cancellation = ((0.0 + ((large - 1.0) - (0.5 + 0.5)))
-        + ((large - large) - (0.5 + 0.5)))
-        + ((large - (large * 2.0)) - (0.5 + 0.5));
+    const double gain = (large - 1.0) - (0.5 + 0.5);
+    const double losses = ((large - (large * 2.0)) - (0.5 + 0.5))
+        + ((large - large) - (0.5 + 0.5));
+    const double cancellation = gain + losses;
     const double wanted = shape == "cancellation" ? cancellation
         : shape == "fifo_no_fees" ? (136.0 - 128.0) * (4.0 + 2.0)
         : shape == "sort" ? ((136.0 - 128.0) - 2.0) * (1.0 + 4.0)
@@ -157,7 +159,7 @@ void check_nondyadic_shape(const replay_rq::Host& host, const pf_report_t& repor
     const std::array<double, 4> exits{100.9, 101.9, 102.7, 104.9};
     const std::array<double, 4> quantities{3.0, 5.0, 13.0, 1.0};
     const std::array<int, 4> entry_bars{1, 3, 5, 7}, exit_bars{2, 4, 6, 8};
-    double expected_net = +0.0, presented_net = +0.0;
+    double gains = 0.0, losses = 0.0, presented_gains = 0.0, presented_losses = 0.0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const auto& row = report.trades[i];
         replay_rq::require(row.is_long != 0 && (row.open_at_end != 0) == (i == 3),
@@ -174,16 +176,20 @@ void check_nondyadic_shape(const replay_rq::Host& host, const pf_report_t& repor
         const double entry_fee = 0.07 * quantities[i];
         const double exit_fee = 0.07 * quantities[i];
         const double commission = entry_fee + exit_fee;
-        double pnl = (exits[i] - entries[i]) * quantities[i] * 1.0 * 1.0;
+        const double entry = std::round(entries[i] * 10.0) * 0.1;
+        const double exit = std::round(exits[i] * 10.0) * 0.1;
+        double pnl = (exit - entry) * quantities[i] * 1.0 * 1.0;
         pnl -= entry_fee + exit_fee;
         replay_rq::require(std::memcmp(&row.pnl, &pnl, sizeof(double)) == 0
                           && std::memcmp(&row.commission, &commission, sizeof(double)) == 0,
                           "decimal-price row changed its binary64 close operands");
         if (i < 3) {
-            expected_net = expected_net + pnl;
-            presented_net = presented_net + row.pnl;
+            (pnl > 0.0 ? gains : losses) += pnl;
+            (row.pnl > 0.0 ? presented_gains : presented_losses) += row.pnl;
         }
     }
+    const double expected_net = gains + losses;
+    const double presented_net = presented_gains + presented_losses;
     const double actual_net = host.raw_sum_before_extension();
     replay_rq::require(std::memcmp(&actual_net, &expected_net, sizeof(double)) == 0
                       && std::memcmp(&actual_net, &presented_net, sizeof(double)) == 0,

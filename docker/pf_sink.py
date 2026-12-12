@@ -473,6 +473,18 @@ def _replay_double(value):
     return struct.unpack(">d", value)[0]
 
 
+def _closed_balances(rows):
+    """Visit the final list in order, with each sign added independently."""
+    gains = losses = 0.0
+    for sid, raw, following in rows:
+        pnl = _replay_double(raw)
+        if pnl > 0.0:
+            gains += pnl
+        else:
+            losses += pnl
+        yield sid, following, gains + losses
+
+
 def _replay_int(value, minimum=0):
     return type(value) is int and minimum <= value <= I53_MAX
 
@@ -638,8 +650,8 @@ class ReplaySinkReader:
                 self._db.executescript("""
                     CREATE TABLE rows(tag TEXT, seq INTEGER, payload BLOB, PRIMARY KEY(tag,seq));
                     CREATE TABLE base(tag TEXT, seq INTEGER, payload BLOB, PRIMARY KEY(tag,seq));
-                    CREATE TABLE originals(sid INTEGER PRIMARY KEY, pnl BLOB, signature BLOB,
-                                           marked INTEGER, parent TEXT);
+                    CREATE TABLE originals(sid INTEGER PRIMARY KEY, signature BLOB, marked INTEGER, parent TEXT);
+                    CREATE TABLE closes(seq INTEGER PRIMARY KEY, sid INTEGER, pnl BLOB);
                     CREATE TABLE prefixes(k INTEGER PRIMARY KEY, value BLOB);
                     CREATE TABLE parents(parent TEXT, slice INTEGER, slices INTEGER,
                                          fields TEXT, sid INTEGER, r BLOB, t BLOB);
@@ -781,16 +793,17 @@ class ReplaySinkReader:
             operands = ([r[key] for key in ("whole_qty", "whole_pnl", "whole_commission",
                          "whole_max_runup", "whole_max_drawdown")] if marked else
                         [t[key] for key in ("qty", "pnl", "commission", "max_runup", "max_drawdown")])
-            if not all(_replay_number(x) for x in operands):
+            if not _replay_number(t["pnl"]) or not all(_replay_number(x) for x in operands):
                 raise ReplaySinkFormatError("replay_mismatch")
+            db.execute("INSERT INTO closes VALUES(?,?,?)", (seq, sid, _replay_bits(t["pnl"])))
             signature = b"".join(_replay_bits(x) for x in operands)
             if marked:
                 signature += b"N" if r["whole_exit_fee"] is None else _replay_bits(r["whole_exit_fee"])
             previous = db.execute(
                 "SELECT signature,marked,parent FROM originals WHERE sid=?", (sid,)).fetchone()
             if previous is None:
-                db.execute("INSERT INTO originals VALUES(?,?,?,?,?)",
-                    (sid, _replay_bits(operands[1]), signature, int(marked), parent))
+                db.execute("INSERT INTO originals VALUES(?,?,?,?)",
+                           (sid, signature, int(marked), parent))
             elif (previous[0] != signature or not marked or not previous[1] or previous[2] != parent):
                 raise ReplaySinkFormatError("settlement_operand_mismatch")
             if marked:
@@ -803,16 +816,13 @@ class ReplaySinkReader:
             _, count, first, last, distinct, lo, hi, fields_lo, fields_hi = row
             if first != 0 or last != count - 1 or distinct != count or lo != count or hi != count or fields_lo != fields_hi:
                 raise ReplaySinkFormatError("parent_coverage_invalid")
-        net, physical = 0.0, 0
-        db.execute("INSERT INTO prefixes VALUES(0,?)", (_replay_bits(net),))
-        for sid, pnl in db.execute("SELECT sid,pnl FROM originals ORDER BY sid"):
+        physical = 0
+        for (sid,) in db.execute("SELECT sid FROM originals ORDER BY sid"):
             if sid != physical:
                 raise ReplaySinkFormatError("settlement_coverage_invalid")
-            net = net + _replay_double(pnl)
             physical += 1
-            db.execute("INSERT INTO prefixes VALUES(?,?)", (physical, _replay_bits(net)))
         capital, pointvalue, final = self._scalars
-        if _replay_bits(net) != _replay_bits(final):
+        if self._closed_prefixes() != _replay_bits(final):
             raise ReplaySinkFormatError("replay_mismatch")
         for seq, q_text, e_text in db.execute(
                 "SELECT q.seq,q.payload,b.payload FROM rows q JOIN base b ON b.seq=q.seq "
@@ -825,15 +835,45 @@ class ReplaySinkReader:
                     raise ReplaySinkFormatError("q_coverage_invalid")
                 expected = capital
             else:
-                prefix = db.execute("SELECT value FROM prefixes WHERE k=?",
-                                    (q["settlement_count"],)).fetchone()
-                if prefix is None or prefix[0] != _replay_bits(q["net_profit_sum"]):
+                cutoff = q["settlement_count"]
+                if cutoff > physical or self._closed_net_at(cutoff) != _replay_bits(q["net_profit_sum"]):
                     raise ReplaySinkFormatError("replay_mismatch")
                 expected = (capital + q["equity_term"] if q["equity_basis"] == "terminal_quote"
                             else (capital + q["net_profit_sum"]) + q["equity_term"])
             if not _replay_number(e["equity"]) or _replay_bits(expected) != _replay_bits(e["equity"]):
                 raise ReplaySinkFormatError("replay_mismatch")
         self._validate_slices(pointvalue, primary_parser)
+
+    def _closed_prefixes(self):
+        # A physical close can have multiple final rows. A list prefix is
+        # complete only if no later row belongs to a settlement already seen.
+        db = self._db
+        net = 0.0
+        highest = -1
+        db.execute("INSERT INTO prefixes VALUES(0,?)", (_replay_bits(net),))
+        rows = db.execute(
+            "SELECT sid,pnl,min(sid) OVER (ORDER BY seq ROWS BETWEEN 1 FOLLOWING "
+            "AND UNBOUNDED FOLLOWING) FROM closes ORDER BY seq")
+        for sid, following, net in _closed_balances(rows):
+            highest = max(highest, sid)
+            if following is None or following > highest:
+                db.execute("INSERT INTO prefixes VALUES(?,?)", (highest + 1, _replay_bits(net)))
+        return _replay_bits(net)
+
+    def _closed_net_at(self, cutoff):
+        db = self._db
+        prefix = db.execute("SELECT value FROM prefixes WHERE k=?", (cutoff,)).fetchone()
+        if prefix is not None:
+            return prefix[0]
+        # A cutoff inside a permutation selects noncontiguous rows. Keep
+        # their final list order and cache the answer for repeated marks.
+        rows = db.execute("SELECT sid,pnl,NULL FROM closes WHERE sid < ? ORDER BY seq", (cutoff,))
+        net = 0.0
+        for _, _, balance in _closed_balances(rows):
+            net = balance
+        bits = _replay_bits(net)
+        db.execute("INSERT INTO prefixes VALUES(?,?)", (cutoff, bits))
+        return bits
 
     def _validate_slices(self, pointvalue, primary_parser):
         def same(a, b):

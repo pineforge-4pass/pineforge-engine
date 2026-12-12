@@ -215,11 +215,13 @@ int main() {
     failures += !check("downward gap", b, 80, -3, {{"turn",3,-3,80}},
                {{"seed","turn",true,3,100,80}});
     // Allow the long return to be queued while the seed still occupies a long slot.
-    // At 80: sell 6, sell 3 on the stop, then buy 6 to close both shorts.
+    // Derived, not measured: the return adds six before the two sales.
     b.return_order = true; b.pyramiding = 2;
     failures += !check("downward gap with return", b, 80, 0,
-               {{"turn",3,-3,80},{"cover",0,-3,80},{"seed",6,0,80}},
-               {{"seed","turn",true,3,100,80},{"turn","seed",false,3,80,80},{"cover","seed",false,3,80,80}});
+               // Derived, not measured: 3 + 6 - 6 - 3 = 0.
+               {{"seed",0,6,80},{"turn",6,0,80},{"cover",3,0,80}},
+               // Derived, not measured: the turn takes the oldest three and half the new six.
+               {{"seed","turn",true,3,100,80},{"seed","turn",true,3,80,80},{"seed","cover",true,3,80,80}});
     // expectation corrected: TradingView fills only the reversal when no opposite entry is queued.
     b = {}; b.return_order = false; b.early_stop = true; b.slip = 2;
     failures += !check("carried stop", b, 120, 3, {{"turn",3,3,122}},

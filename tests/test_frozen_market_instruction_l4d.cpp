@@ -29,10 +29,10 @@ public:
     }
 };
 
-// Ported from the retired test_frozen_market_instruction.cpp
-// (cancellation_recreation_and_noop): a cancelled market entry stops counting
-// toward a later opposite entry, a close with no position stages nothing, and
-// a priced entry carries no frozen market facts.
+// Ported cancellation_recreation_and_noop. TradingView, recorded 2026-12-13
+// with a script that makes the same calls with the same sizes, on both sides:
+// expectation corrected: 6 -> 4, because cancellation resets the projection to
+// the open position, so the new order transacts only its own units.
 class CancelProbe final : public source::L4dPineHost {
 public:
     CancelProbe() {
@@ -136,7 +136,7 @@ int main() {
     const IntentRow* fresh = row_named(cancel.recreated, "B");
     CHECK(fresh != nullptr);
     CHECK(fresh && fresh->frozen_market_own_units == 4.0);
-    CHECK(fresh && fresh->frozen_market_transaction_units == 6.0);
+    CHECK(fresh && fresh->frozen_market_transaction_units == 4.0);
     const auto* fresh_row = find(cancel.recreated_rows, "B");
     CHECK(fresh_row && fresh_row->recreated_after_named_cancelled_entry_incarnation == 0);
     CHECK(cancel.cancelled.empty());

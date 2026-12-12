@@ -21,15 +21,9 @@ double BacktestEngine::open_trade_profit(int idx) const {
     if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
         return na<double>();
     const PyramidEntry& pe = pyramid_entries_[(size_t)idx];
-    bool is_long = (position_side_ == PositionSide::LONG);
-    double px = current_bar_.close;
-    // Currency PnL: price-points × qty × pointvalue × account_currency_fx_,
-    // consistent with the realized-trade path in build_close_trade_with_costs
-    // (pointvalue=1, fx=1.0 leaves the corpus unchanged).
-    double pnl = (is_long ? (px - pe.price) * pe.qty : (pe.price - px) * pe.qty)
-                 * syminfo_.pointvalue * active_account_currency_fx();
-    pnl -= open_entry_commission(pe);
-    return pnl;
+    return lot_profit(pe.price, current_bar_.close, pe.qty,
+                      position_side_ == PositionSide::LONG, active_account_currency_fx())
+        - open_entry_commission(pe);
 }
 
 double BacktestEngine::open_trade_profit_percent(int idx) const {
@@ -44,7 +38,7 @@ double BacktestEngine::open_trade_profit_percent(int idx) const {
     // * pointvalue * account_currency_fx_, matching open_trade_profit's
     // fx-scaled pnl so the ratio is currency-invariant). No new commission
     // handling is invented here; the percent just mirrors open_trade_profit.
-    const double entry_cost = pe.price * pe.qty * syminfo_.pointvalue
+    const double entry_cost = accounting_price(pe.price) * pe.qty * syminfo_.pointvalue
                               * active_account_currency_fx();
     if (!(entry_cost > 0.0)) return na<double>();
     return open_trade_profit(idx) / entry_cost * 100.0;
