@@ -19916,7 +19916,7 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
         const auto& source = snapshot->second;
         const auto physical = detail::run_position(require_host());
         // Only a named reduction belongs to the original position. A
-        // whole close carries a signed amount that can open a new lot.
+        // signed amount keeps the units of its call and can open a lot.
         const bool stale_close_for_new_position =
             source.family == PineOrderFamily::Close
             && static_cast<PositionSide>(source.projection_position_side)
@@ -19925,8 +19925,8 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
             && (source.birth.bar() >= 0
                 ? position_open_bar_index_ > source.birth.bar()
                 : position_open_script_bar_ > source.placement_script_open_ms)
-            && (!source.frozen_market_targeted_close || (view.definition
-                && std::holds_alternative<native_order::Reduce>(view.definition->request.intent)))
+            && !(view.definition
+                && std::holds_alternative<native_order::Transact>(view.definition->request.intent))
             && !(short_seed_.active && view.target == short_seed_.materialize_long);
         if (stale_close_for_new_position) {
             if (!source.from_entry.empty()
