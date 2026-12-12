@@ -399,15 +399,28 @@ void affordability_surplus() {
         CHECK(near(host.get_trade(2).entry_price, 1.08228, 1e-9));
     }
 
-    // pine_fills.cpp:6408 excludes POOC from the one-unit surplus branch.
-    // The same tape therefore closes the carried long without creating the
-    // third, one-unit short row.
+    // With orders on close, the call trades first at that close and the
+    // script's turn after it. The turn was sized on the units held before
+    // the call, so it is one unit too large and opens one unit short.
+    // expectation corrected: 2 trades -> 3. Derived, not measured:
+    // TradingView shows this order and these sizes at a close, on other
+    // bars. The old value had no TradingView reading.
     AffordabilitySurplusProbe pooc(true);
     pooc.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(pooc.last_error().empty());
-    CHECK(pooc.trade_count() == 2);
-    for (int index = 0; index < pooc.trade_count(); ++index)
-        CHECK(pooc.get_trade(index).is_long);
+    CHECK(pooc.trade_count() == 3);
+    if (pooc.trade_count() == 3) {
+        CHECK(pooc.get_trade(0).is_long);
+        CHECK(near(pooc.get_trade(0).qty, 1.0, 1e-9));
+        CHECK(near(pooc.get_trade(0).exit_price, 1.08228, 1e-9));
+        CHECK(pooc.get_trade(0).exit_comment == "Margin call");
+        CHECK(pooc.get_trade(1).is_long);
+        CHECK(near(pooc.get_trade(1).qty, 925'119.73, 1e-6));
+        CHECK(near(pooc.get_trade(1).exit_price, 1.08228, 1e-9));
+        CHECK(!pooc.get_trade(2).is_long);
+        CHECK(near(pooc.get_trade(2).qty, 1.0, 1e-9));
+        CHECK(near(pooc.get_trade(2).entry_price, 1.08228, 1e-9));
+    }
 }
 
 class CapResidualProbe final : public source::PineNativeHost {

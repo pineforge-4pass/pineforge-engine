@@ -481,21 +481,28 @@ struct Row {
 };
 
 Result covered_short_at_first_extreme(std::string_view row) {
-    // A single whole-share lot, carried through an opening gap. The raw
-    // shortfall is below one share; at the slipped buy it spans one whole unit.
-    // expectation corrected: 1 -> 4, because the call sizes at its own booked price.
-    // Derived from the rule (a margin call's units are sized at the call's own booked
-    // price); the old value had no TradingView reading.
+    // A single whole-share lot, carried through an opening gap. The margin
+    // missing at the open is worth less than one share, so one share is
+    // bought, with slippage. The check after it, at that booked price, again
+    // misses less than one share: a second call waits and trades at the next
+    // point, the low.
+    // expectation corrected: one call of 4 -> two calls of 1. Derived, not
+    // measured: TradingView shows these checks and sizes for calls with
+    // slippage; this case adds a commission. The old value had no reading.
     constexpr double capital = 3392, held = 50, send = 61, open = 64;
     constexpr double tick = 0.25, slip = 4 * tick, rate = 0.00025;
-    constexpr double entry = send - slip, buy = open + slip, high = open + 2 * tick;
-    constexpr double equity = capital - held * entry * rate + held * (entry - open);
-    constexpr double shortfall_at_buy = held * buy - (equity - held * slip);
-    constexpr int called = 4 * static_cast<int>(shortfall_at_buy / buy);
-    static_assert(held * open > equity && held * open - equity < open);
-    static_assert(called == 4);
-    static_assert(equity - called * (slip + buy * rate) - (held - called) * (high - open)
-                  > (held - called) * high);
+    constexpr double low = open - tick, high = open + 2 * tick;
+    constexpr double entry = send - slip, first = open + slip, second = low + slip;
+    constexpr double cash = capital - held * entry * rate;
+    constexpr double at_open = cash + held * (entry - open);
+    // The check after a bought lot leaves out that lot's own loss and fee.
+    constexpr double after_first = cash + (held - 1) * (entry - first);
+    constexpr double cash_after_first = cash + (entry - first) - first * rate;
+    constexpr double cash_after_second = cash_after_first + (entry - second) - second * rate;
+    static_assert(held * open > at_open && held * open - at_open < open);
+    static_assert((held - 1) * first > after_first && (held - 1) * first - after_first < first);
+    static_assert(cash_after_first + (held - 1) * (entry - low) > (held - 1) * low);
+    static_assert(cash_after_second + (held - 2) * (entry - high) > (held - 2) * high);
     auto config = fixed(capital);
     config.process_orders_on_close = true;
     config.commission_type = static_cast<int>(CommissionType::PERCENT);
@@ -505,7 +512,8 @@ Result covered_short_at_first_extreme(std::string_view row) {
         if (i == 0) b.market("held", false, held);
         if (i == 1) b.at_signal();
     }, {level(send), level(send), {open, high, open - tick, open}}, -held,
-    {{"held", margin_call, -called, 0, 2, entry, buy}}, {"held", called - held, 0, entry}, tick);
+    {{"held", margin_call, -1, 0, 2, entry, first}, {"held", margin_call, -1, 0, 2, entry, second}},
+    {"held", 2 - held, 0, entry}, tick);
 }
 
 Result market_call_keeps_only_funded_flow(std::string_view row) {
