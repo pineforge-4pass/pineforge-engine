@@ -2586,10 +2586,6 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
         for (const auto& live : requests_.live()) {
             hash_definition(f, live.definition);
             if (f.read_failure) break;
-            // A ranked order can use the last walked print at the next gap.
-            if ((live.request().fill_priority.open || live.request().fill_priority.path)
-                && driver_mark_count_)
-                f.d(driver_marks_[1].price);
             if (penetration_policy && penetration_policy->for_activated_stop
                 && std::holds_alternative<native_order::StopLimit>(live.request().trigger)
                 && penetration_policy->for_activated_stop(
@@ -3909,8 +3905,7 @@ void NativeExecutionConsumer::record_driver(const NativeDriverPoint& point) {
     // this path point), so it cannot become the path's FX predecessor.
     if (point.coordinate.provenance != NativePriceProvenance::CurrentExecution) {
         driver_marks_[0] = driver_marks_[1];
-        driver_marks_[1] = DriverMark{point.coordinate.ordinal, point.coordinate.effective_time_ms,
-                                      point.raw_price};
+        driver_marks_[1] = DriverMark{point.coordinate.ordinal, point.coordinate.effective_time_ms};
         if (driver_mark_count_ < 2) ++driver_mark_count_;
     }
     last_driver_ordinal_ = point.coordinate.ordinal;
@@ -7487,7 +7482,6 @@ void NativeExecutionConsumer::match_path(
     }
     const auto driver_class = classify_driver(point, continuous);
     const auto grid = grid_threshold(*spec);
-    const double previous_print = driver_mark_count_ > 1 ? driver_marks_[0].price : from_price;
     const auto& limit_penetration_policy = requests_.instance_->limit_penetration;
     const uint64_t P = point.coordinate.ordinal;
     const bool exact_endpoint = continuous && point.matching && spec->exact_waypoint_execution;
@@ -8105,17 +8099,15 @@ void NativeExecutionConsumer::match_path(
                     : request_is_buy(engine, *live);
                 if (!row.trigger_level) row.trigger_level = level_for(*live, row.kind, buy);
                 if (row.point_priority != 0) {
-                    // Farther stops and less aggressive limits lead their
-                    // peers. A stop-limit competes at its limit even while
-                    // the reach calculation is testing its stop.
+                    // The hardest level leads, even when already passed.
+                    // A stop-limit competes at its limit while arming.
                     const auto& trigger = live->request().trigger;
                     const auto* market = std::get_if<native_order::Market>(&trigger);
                     row.call_ordinal = market ? market->call_ordinal : 0;
-                    const double level = row.trigger_level.value_or(row.price);
                     const auto* coupled = std::get_if<native_order::StopLimit>(&trigger);
-                    const double limit = (buy ? 1.0 : -1.0) * (coupled ? coupled->limit : level);
-                    const double distance = -std::abs(level - previous_print);
-                    const double levels[] = {0.0, limit, distance, limit, distance};
+                    const double level = (buy ? 1.0 : -1.0)
+                        * (coupled ? coupled->limit : row.trigger_level.value_or(row.price));
+                    const double levels[] = {0.0, level, -level, level, -level};
                     static_assert(std::size(levels) == std::variant_size_v<native_order::Trigger>);
                     row.level_priority = levels[trigger.index()];
                 }

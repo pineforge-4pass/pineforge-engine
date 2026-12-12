@@ -2215,12 +2215,11 @@ private:
     // V19-B: the newest driver point and account observation the run
     // produced, retained or not -- the stream's high water, which
     // event_high_water() answers under every retention -- and the instants
-    // of the last two walked points for FX rolls and the price before a gap
-    // for the next batch. The high waters are readback state only.
+    // of the last two walked points for FX rolls. The high waters are
+    // readback state only.
     struct DriverMark {
         uint64_t ordinal = 0;
         int64_t effective_time_ms = 0;
-        double price = 0.0;
     };
     uint64_t last_driver_ordinal_ = 0;
     uint64_t last_account_ordinal_ = 0;
