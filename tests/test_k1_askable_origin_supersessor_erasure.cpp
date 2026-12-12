@@ -413,10 +413,10 @@ bool controls(const char* mode, const Outcome& outcome, bool retain) {
                  && bits(c.stop) != bits(b.stop)
                  && a.incarnation != b.incarnation && b.incarnation != c.incarnation
                  && a.cycle == b.cycle && b.cycle == c.cycle)) return false;
-    // derived from the rule; the old value had no TradingView reading
-    if (!control(mode, "b7 after sweep: only the last stop works, short 40",
-                 b7.position == -40.0 && !b7.legs[0].live && !b7.legs[1].live && !b7.legs[2].live
-                 && b7.working.size() == 1 && b7.working.front() == c.incarnation
+    if (!control(mode, "b7 after sweep: Y root live, A dormant, C live, short 40",
+                 b7.position == -40.0 && b7.legs[0].present && b7.legs[0].live
+                 && b7.legs[0].origin == 0 && b7.legs[0].dormant
+                 && b7.legs[1].present && b7.legs[1].dormant && !b7.legs[1].live
                  && b7.legs[3].present && b7.legs[3].live && !b7.legs[3].dormant
                  && b7.prices.high < c.stop)) return false;
     int c_fills = 0;

@@ -122,8 +122,8 @@ void may28_restore_amount(bool converted, bool same_bar_stop = false) {
     OpeningMoneyProbe engine(1004616.8129284, false, 882466.37, 0, 1, 3,
                             same_bar_stop);
     if (converted) {
-        // A provider series retains the existing converted-ledger arithmetic,
-        // even when its numeric rate is 1. No ten-digit rule was pinned there.
+        // Derived, not measured: a rate of 1 from a provider series changes no
+        // amount, so the sizes are those recorded on TradingView without one.
         const int64_t timestamps[] = {1000};
         const double rates[] = {1.0};
         CHECK(engine.set_account_currency_fx_series(timestamps, rates, 1));
@@ -139,7 +139,7 @@ void may28_restore_amount(bool converted, bool same_bar_stop = false) {
     CHECK(near(rows[1].entry_price, 1.13450));
     CHECK(near(rows[1].exit_price, 1.13450));
     CHECK(rows[1].entry_time == 3000 && rows[1].exit_time == 3000);
-    CHECK(near(rows[1].qty, converted ? 62.28 : 62.32));
+    CHECK(near(rows[1].qty, 62.32));
     // Composition with finding-325: an armed same-bar stop must consume the
     // same rounded remainder. This is the existing entry checkpoint moved
     // before a priced exit, not a new cursor or scheduling rule.
@@ -148,7 +148,7 @@ void may28_restore_amount(bool converted, bool same_bar_stop = false) {
         CHECK(rows[2].exit_time == 3000);
         CHECK(near(rows[2].exit_price, 1.13430));
     }
-    CHECK(near(rows[2].qty, converted ? 885063.86 : 885063.82));
+    CHECK(near(rows[2].qty, 885063.82));
     CHECK(near(rows[1].qty + rows[2].qty, 885126.14));
 }
 
