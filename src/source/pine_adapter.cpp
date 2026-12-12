@@ -5599,11 +5599,14 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
             snapshot.is_long ? native_order::Side::Long : native_order::Side::Short};
     }
     const NativePhysicalPosition physical = detail::run_position(host);
-    // Give every submission its point ranks. The matcher compares them
-    // only after it has found the first reachable point.
+    // A leg closes its own opening, even while another lot is held.
     const auto* movement = std::get_if<native_order::Transact>(&request.intent);
+    const auto& placements = std::as_const(placement_);
+    const auto parent = snapshot.bracket_origin.incarnation
+        ? placements.find(snapshot.bracket_origin.incarnation) : placements.end();
     const bool buys = movement ? movement->signed_units > 0.0
-                               : (opening ? snapshot.is_long : physical.signed_units < 0.0);
+        : opening ? snapshot.is_long
+        : parent != placements.end() ? !parent->second.is_long : physical.signed_units < 0.0;
     request.fill_priority = native_order::fill_point_priority(request.trigger, buys);
     if (risk_.max_position_size > 0.0 && snapshot.family == PineOrderFamily::Entry
         && (source_stop_entry(snapshot) || finite_positive(snapshot.requested_qty))) {
@@ -15775,22 +15778,11 @@ void PineExecutionAdapter::flush_pending_bracket_legs(
     // what it reaches alone (lab tv synthetics tests/fixtures/
     // coof_competing_tick).
     for (auto& leg : queued) {
-        // A global exit called while the book is flat is bound to the limit
-        // and stop entry orders working then and waits for their fill
-        // (materialized by the opening, materialize_pending_bracket_legs):
-        // submitted to a flat book it would end at once (tests/fixtures/
-        // global_exit_children pending-89). One beside a market entry keeps
-        // its course (tests/fixtures/exit_queue w3f05-s11).
+        // Keep the definition in reservation order. The opening that
+        // fills first supplies the side and the first eligible print.
         if (leg.snapshot.from_entry.empty() && leg.snapshot.bracket_origin.incarnation == 0
-            && margins_disabled()
-            && whole_level_exit(leg.snapshot.exit_levels.limit, leg.snapshot.exit_levels.stop,
-                                leg.snapshot.exit_levels.trail_points,
-                                leg.snapshot.exit_levels.trail_price,
-                                leg.snapshot.exit_levels.profit_ticks,
-                                leg.snapshot.exit_levels.loss_ticks,
-                                leg.snapshot.requested_qty, leg.snapshot.qty_percent)
             && detail::run_position(require_host()).signed_units == 0.0
-            && priced_entry_order_working(nullptr)) {
+            && entry_order_working(nullptr)) {
             pending_write(pending_bracket_legs_).push_back(std::move(leg));
             continue;
         }
@@ -16088,8 +16080,8 @@ void PineExecutionAdapter::materialize_pending_bracket_legs(
     // close pass, which tests the close price, not the earlier high or low.
     const bool recreated_stop = parent && source_stop_entry(*parent)
         && (retained_parent || parent->recreated_after_named_cancelled_entry_incarnation != 0);
-    const auto* point = recreated_stop ? detail::callback_point(require_host()) : nullptr;
-    const bool filled_at_placement_close = point && config_.process_orders_on_close
+    const auto* point = detail::callback_point(require_host());
+    const bool filled_at_placement_close = recreated_stop && point && config_.process_orders_on_close
         && !config_.calc_on_order_fills && !config_.calc_on_every_history_tick
         && parent->projection_created_bar == projection_bar_index(point->decision)
         && (point->decision.coordinate.provenance == NativePriceProvenance::AfterCalculationClose
@@ -16103,7 +16095,8 @@ void PineExecutionAdapter::materialize_pending_bracket_legs(
             && leg.projection_created_bar == parent->projection_created_bar
             && leg.command_sequence > parent->command_sequence
             && (leg.family == PineOrderFamily::ExitLimit || leg.family == PineOrderFamily::ExitStop);
-        const bool matches_parent = leg.from_entry.empty() || named_parent;
+        const bool matches_parent = named_parent || (leg.from_entry.empty() && parent
+            && parent->command_sequence < leg.command_sequence);
         const bool selected = retained_parent
             ? (named_parent && materialize_retained && it->family_key == retained_family)
             : (!leg.defer_until_post_parent_calculation
@@ -16120,6 +16113,14 @@ void PineExecutionAdapter::materialize_pending_bracket_legs(
         }
     }
     for (auto& leg : ready) {
+        // Keep the pending reservation until the whole queue has its turn.
+        leg.snapshot.reservation_deferred_to_pending_entry |= leg.snapshot.from_entry.empty();
+        // The open is a single print. Inside a leg the cursor already
+        // starts at the fill; a destination would skip to the endpoint.
+        if (point && !leg.request.destination && event.cursor.point.path_phase == NativePathPhase::Open) {
+            leg.request.destination = native_order::PathPoint{event.interval_index(),
+                point->decision.sub_index, 0};
+        }
         // ab9714be pine_fills.cpp:7650-7674 (finding-347), as in
         // flush_pending_bracket_legs: the opened parent leaves FIFO to settle
         // an explicit leg against the whole position.
@@ -16250,22 +16251,14 @@ void PineExecutionAdapter::flush_pending_entries() {
         [](const PendingEntry& entry) {
             return entry.snapshot.retained_parent_topology;
         });
-    std::vector<PendingBracketLeg> brackets;
-    if (!recreated_parent && !queued.empty() && !pending_bracket_legs_.empty()) {
-        brackets = std::move(pending_write(pending_bracket_legs_));
-        pending_write(pending_bracket_legs_).clear();
-    }
     // Give the parents handles before binding their children. Neither
     // the parent's side nor a child's price changes submission order.
     for (auto& entry : queued) {
         (void)submit_or_replace(std::move(entry.request), std::move(entry.snapshot), true,
                                 entry.replacement_key);
     }
-    for (auto& leg : brackets) {
-        const auto accepted = submit_or_replace(std::move(leg.request), std::move(leg.snapshot),
-                                                false, leg.replacement_key);
-        if (accepted) bracket_family(leg.family_key).push_back(*accepted);
-    }
+    if (!recreated_parent && !queued.empty() && !pending_bracket_legs_.empty())
+        flush_pending_bracket_legs();
 }
 
 void PineExecutionAdapter::reroute_fixed_entries_before_request(bool invalidate_batch) {

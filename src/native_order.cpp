@@ -903,7 +903,12 @@ bool same_p_continuation(const LiveRequest& live, const MatchCursor& cursor) noe
 // stays as it was, and this adds one to them.
 bool open_grant_birth_ok(const LiveRequest& live, const MatchCursor& cursor,
                          bool open_activation_grant) noexcept {
-    return open_activation_grant
+    // An explicit destination can be the very open at which a fill
+    // created this request. The walk already checks the sub-bar.
+    const auto& target = live.request().destination;
+    const bool at_open = target && target->interval_index == cursor.point.interval_index
+        && target->slot == 0 && cursor.point.path_phase == NativePathPhase::Open;
+    return (open_activation_grant || at_open)
         && (cursor.point.path_phase == NativePathPhase::Open
             || (live.definition != nullptr
                 && live.definition->origin == RequestOrigin::KernelLiquidation
