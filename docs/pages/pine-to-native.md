@@ -268,11 +268,12 @@ source-only features state why a native counterpart does not exist.
 `HostSized` native_order.hpp:95 is the sixth intent and the escape hatch: the
 host answers the units itself from `resolve_execution_terms`
 (native_host.hpp:967), which sees the kernel-resolved quantity as the facts'
-`RemainingUnits` native_order.hpp:640 and may return its own. A C host answers
-it only for the two host-sized closes the C surface admits, a cohort close and a
-Book-scoped `WAIT_FOR_APPLIED` child, through `on_close_units`
-native_c_api.h:2606; a host-sized opening, and replacing the kernel's own `Sized`
-or `ScopeFraction` units, are C++-only in 1.0.
+`RemainingUnits` native_order.hpp:680 and may return its own. In C the order
+specifies its size; an armed closing child can reduce or flatten its scope.
+Before ABI 8 a C host could supply the quantity for a cohort close or a
+Book-scoped `WAIT_FOR_APPLIED` child. That callback slot is now reserved and
+ignored. Supplying opening units or replacing the kernel's own `Sized` or
+`ScopeFraction` units with a host quantity remains C++-only.
 
 ## Orders {#pine_to_native_map_orders}
 
@@ -438,7 +439,7 @@ liquidation level, and the ticket the forced close is booked under.
 | which equity it is tested against | `NativeMarginEquityBasis` native_run_spec.hpp:174 | `margin_equity_basis` native_c_api.h:2409 | `tests/test_native_margin_model.cpp` |
 | which base the level is solved from | `NativeLiquidationLevelBase` native_run_spec.hpp:184 | `margin_level_base` native_c_api.h:2410 | `tests/test_native_margin_model.cpp` |
 | the forced close's ticket | `liquidation_label` native_run_spec.hpp:253 | `margin_liquidation_label` native_c_api.h:2411 | `native_margin_strategy.cpp` |
-| the host's own admission verdict | `validate_execution_precommit` native_host.hpp:980 | — C hosts gate through `on_precommit` native_c_api.h:2631 | `native_margin_strategy.cpp` |
+| opening admission | C++ settlement validation | The kernel checks the C order's opening margin. | `native_margin_strategy.cpp` |
 | the host's own requirement | `resolve_margin_requirement` native_host.hpp:996 | `on_margin_requirement` native_c_api.h:2568 | `native_margin_strategy.cpp` |
 | which check points run at all | `margin_check_allowed` native_host.hpp:1008 | `on_margin_check` native_c_api.h:2577 | `native_margin_strategy.cpp` |
 | a step of the account FX curve, checked though no price moved | `NativeMarginCheckKind::FxRoll` native_host.hpp:573 | `PF_NATIVE_MARGIN_CHECK_FX_ROLL` native_c_api.h:950 | `native_fx_roll_strategy.cpp` |
@@ -898,8 +899,8 @@ Three rules govern the C door:
    only the recalculate hook and still expects the bar hook silently trades
    nothing.
 
-Not every C++ capability has a C spelling in 1.0. Seven members of the C++ host
-have none: `prepare_native_begin` (a C host supplies each begin argument itself),
+Not every C++ capability has a C spelling. These include
+`prepare_native_begin` (a C host supplies each begin argument itself),
 `mark_native_report_point` (the C spec does not name `KernelRecordedAtHostMarks`),
 `native_aggregates_input_bars` (a C host names both timeframes in its own spec),
 `inspect_current_execution` native_host.hpp:1119 (scheduled for 1.1.0:
@@ -908,14 +909,11 @@ two market-only conveniences `submit_market` / `replace_market`, and
 `native_closed_rows_amended` (a C host cannot write the rows it would name).
 Every other C++ capability the 1.0 C surface lacks (record fields, hook answers,
 conveniences, library functions) is a row of the 1.0 C boundary table in
-@ref native_engine, with its reason and the checker row that pins it. Every policy hook
-has a C callback: `validate_execution_precommit` native_host.hpp:980 is
-`on_precommit`, `resolve_anchored_level` native_host.hpp:1032 `on_anchored_level`,
-the price and opening-shape halves of `resolve_execution_terms`
-native_host.hpp:967 `on_execution_terms`, `native_sized_units`
-native_host.hpp:1350 `strategy_native_sized_units_v1` and the
-`hash_host_extension` seam `on_hash_extension`; only its deprecated spelling
-`hash_source_extension` has none. What each callback carries is its C struct. The `COVERAGE` comment block at `sha256:71e3e35c1a2409524f511b5ee0e02df496852dc5ff629728a78c5c0401cb8ad0` native_c_api.h:52-55
+@ref native_engine, with its reason and the checker row that pins it. The C
+host uses the kernel's admission. It can supply an anchored level with
+`on_anchored_level`, set price and opening shape with `on_execution_terms`,
+query size with `strategy_native_sized_units_v1`, and extend the state hash
+with `on_hash_extension`. The `COVERAGE` comment block in `native_c_api.h`
 lists every public member with either its C spelling or that reason, and
 `scripts/check_native_c_api_surface.py` proves the list is exactly that class's
 public surface.

@@ -253,12 +253,11 @@ typedef struct pf_report_envelope_v1 {
 ```
 
 Initialize metadata's `struct_size` and `version` before a versioned native
-read. `PF_ABI_VERSION` is 7. Passing an envelope to a legacy report function
+read. `PF_ABI_VERSION` is 8. Passing an envelope to a legacy report function
 is invalid. Free the embedded payload with the existing report free operation;
 the caller owns the envelope. Bounded per-definition security diagnostics
 remain in the payload in all modes.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
 
 Each `logical_count` counts final records from the authoritative pass once,
 regardless of capture. In SUMMARY_ONLY every sequence has `captured=0` and

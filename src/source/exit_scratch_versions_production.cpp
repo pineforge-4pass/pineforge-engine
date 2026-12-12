@@ -30,7 +30,7 @@ constexpr std::uint64_t payload_schema = 4;
 // Only placements issued by a history execution carry the suffix. Ordinary
 // requests, placements, sequence counters and their scratch digests stay v4.
 constexpr std::uint64_t history_placement_schema = 5;
-// A placement that carries any later optional field is a flagged record:
+// A request or placement that carries a later optional field is a flagged record:
 // schema 6, then one flags word with one bit per optional field. No other id
 // is used, so no id has two meanings.
 //
@@ -41,7 +41,8 @@ constexpr std::uint64_t history_placement_schema = 5;
 //   3. the positional fields, with requested_qty_percent after qty_percent,
 //      closing_loss_reentry after pending_bound_exit and
 //      coplaced_stop_over_pyramiding after projection_opposite_market_predecessor
-//      only when their respective bits are set;
+//      only when their respective bits are set; a request's destination
+//      follows its anchor only when the destination bit is set;
 //   4. history_flag or schema 5: placement_evaluation, history_cancel_close,
 //      history_whole_lot_close.
 // A flagged record sets at least one of the later bits and no unknown
@@ -53,8 +54,11 @@ constexpr std::uint64_t coplaced_stop_flag = 2;  // coplaced_stop_over_pyramidin
 constexpr std::uint64_t closing_loss_flag = 4;   // closing_loss_reentry
 constexpr std::uint64_t requested_percent_flag = 8;
 constexpr std::uint64_t request_amount_flag = 16;
-constexpr std::uint64_t placement_flags = coplaced_stop_flag | closing_loss_flag | requested_percent_flag;
-constexpr std::uint64_t later_flags = placement_flags | request_amount_flag;
+constexpr std::uint64_t destination_flag = 32;
+constexpr std::uint64_t send_price_flag = 64;    // send price differs from the converted sizing mark
+constexpr std::uint64_t placement_flags = coplaced_stop_flag | closing_loss_flag
+    | requested_percent_flag | send_price_flag;
+constexpr std::uint64_t later_flags = placement_flags | request_amount_flag | destination_flag;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -104,9 +108,11 @@ template<class Archive, class T> void payload_fields(Archive&, T&);
 class PayloadOutput {
 public:
     static constexpr bool reading = false;
+    bool has_send_price = false;
     bool has_request_amount = false;
     bool has_closing_loss_field = false;
     bool has_requested_percent = false;
+    bool has_destination = false;
     explicit PayloadOutput(std::uint64_t offset = 0, ScratchBuffer destination = {}) noexcept
         : skip_(offset), destination_(destination) {}
 
@@ -158,9 +164,11 @@ private:
 class PayloadInput {
 public:
     static constexpr bool reading = true;
+    bool has_send_price = false;
     bool has_request_amount = false;
     bool has_closing_loss_field = false;
     bool has_requested_percent = false;
+    bool has_destination = false;
     PayloadInput(const CommandScratchStore& store, ScratchHandle handle, std::uint64_t size) noexcept
         : store_(store), handle_(handle), size_(size) {}
 
@@ -368,7 +376,15 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         a(v.run, v.incarnation);
     } else if constexpr (std::is_same_v<V, native_order::Request>) {
         a(v.intent, v.label, v.comment, v.trigger, v.capacity, v.owner, v.group, v.anchor);
+        if (a.has_destination) {
+            if constexpr (Archive::reading) v.destination = native_order::PathPoint{};
+            a(*v.destination);
+        } else if constexpr (Archive::reading) {
+            v.destination.reset();
+        }
         if (a.has_request_amount) a(v.fill_priority.open, v.fill_priority.path);
+    } else if constexpr (std::is_same_v<V, native_order::PathPoint>) {
+        a(v.interval_index, v.sub_index, v.slot);
     } else if constexpr (std::is_same_v<V, native_order::Transact>) {
         a(v.signed_units);
         if (a.has_request_amount) a(v.roundoff);
@@ -434,7 +450,7 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.affordability_close_only, v.rounded_signal_cost_close_only,
           v.affordability_keep_mc_close_surplus, v.reverse_to, v.replaced_opening,
           v.replacement_predecessor_market, v.terms_priced_reverse, v.frozen_reversal_transaction,
-          v.placement_cycle, v.sequential_group, v.sequential_rank, v.has_full_entry_bracket,
+          v.opening_at_placement, v.sequential_group, v.sequential_rank, v.has_full_entry_bracket,
           v.paired_reversal_parent, v.preserved_by_close_all, v.preserved_close_all_bar,
           v.bracket_origin, v.fresh_origin_bypass, v.source_sequence, v.command_ordinal, v.placement_open_epoch,
           v.command_sequence, v.close_callsite_token, v.close_batch_calls, v.close_first_id,
@@ -472,6 +488,8 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.signal_close_mc_remaining_qty, v.pooc_global_full_exit_dynamic_qty,
           v.pooc_global_full_exit_tracks_bound_adds, v.pooc_global_full_exit_bound_add,
           v.cancellation);
+        if (a.has_send_price) a(v.send_account_price);
+        else if constexpr (Archive::reading) v.send_account_price = v.sizing.mark * v.sizing.fx;
     } else if constexpr (std::is_same_v<V, PineExitLevels>) {
         a(v.limit, v.stop, v.trail_points, v.trail_offset, v.trail_price,
           v.profit_ticks, v.loss_ticks);
@@ -684,15 +702,19 @@ bool has_requested_percent(const PlacementSnapshot& v) noexcept {
 }
 // One bit per optional field the value carries; zero for every other value.
 template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
-    return (has_history_placement(v) ? history_flag : 0)
+    std::uint64_t price = 0;
+    if constexpr (std::is_same_v<T, PlacementSnapshot>)
+        price = v.has_distinct_send_price() ? send_price_flag : 0;
+    return price | (has_history_placement(v) ? history_flag : 0)
         | (has_coplaced_stop(v) ? coplaced_stop_flag : 0)
         | (has_closing_loss_reentry(v) ? closing_loss_flag : 0)
         | (has_requested_percent(v) ? requested_percent_flag : 0);
 }
 std::uint64_t optional_field_flags(const native_order::Request& v) noexcept {
     const auto* amount = std::get_if<native_order::Transact>(&v.intent);
-    return (v.fill_priority.open || v.fill_priority.path || (amount && amount->roundoff != 0.0))
+    const auto amount_flag = (v.fill_priority.open || v.fill_priority.path || (amount && amount->roundoff != 0.0))
         ? request_amount_flag : 0;
+    return amount_flag | (v.destination ? destination_flag : 0);
 }
 
 template<class... T> class PayloadSource final : public ScratchByteSource {
@@ -720,7 +742,9 @@ private:
             output.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
             output.has_closing_loss_field = (flags & closing_loss_flag) != 0;
             output.has_requested_percent = (flags & requested_percent_flag) != 0;
+            output.has_send_price = (flags & send_price_flag) != 0;
             output.has_request_amount = (flags & request_amount_flag) != 0;
+            output.has_destination = (flags & destination_flag) != 0;
             // Schema 4 and 5 records keep their earlier bytes; only a later
             // field makes a flagged record.
             if (flags & later_flags) output(flagged_placement_schema, flags);
@@ -754,7 +778,7 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     if ((placement_record || has_request) && schema == flagged_placement_schema) {
         input(flags);
         const auto allowed = (placement_record ? history_flag | placement_flags : 0)
-            | (has_request ? request_amount_flag : 0);
+            | (has_request ? request_amount_flag | destination_flag : 0);
         if (!(flags & later_flags) || (flags & ~allowed)) input.invalid();
     } else if (placement_record && schema == history_placement_schema) {
         flags = history_flag;
@@ -765,7 +789,9 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     input.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
     input.has_closing_loss_field = (flags & closing_loss_flag) != 0;
     input.has_requested_percent = (flags & requested_percent_flag) != 0;
+    input.has_send_price = (flags & send_price_flag) != 0;
     input.has_request_amount = (flags & request_amount_flag) != 0;
+    input.has_destination = (flags & destination_flag) != 0;
     input(values...);
     if (history) (history_placement_fields(input, values), ...);
     if (input.remaining()) input.invalid();

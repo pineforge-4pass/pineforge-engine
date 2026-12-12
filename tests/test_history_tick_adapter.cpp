@@ -367,17 +367,21 @@ void magnifier_coverage_rows() {
         }
     };
     constexpr int m = 60000;
+    // derived from the rule; the old value had no TradingView reading
+    // expectation corrected: 29/33 -> 28/32, because consecutive opens and closes match.
     check("24x7", "1", "15", m, "1m", "2m",
-          {{0, 15 * m, 0, 7, 29, "aligned open"},
-           {15 * m, 30 * m, 14 * m, 8, 33, "starts with straddler"}});
+          {{0, 15 * m, 0, 7, 28, "aligned open"},
+           {15 * m, 30 * m, 14 * m, 8, 32, "starts with straddler"}});
     for (const char* session : {"24x7", "0007-0052"})
         check(session, "10S", "1", 10000, "10s", "10s",
               {{8 * m, 9 * m, 8 * m, 6, 24, "aligned open"}});
     // The slot from minute 21 to 23 belongs to the middle bar. The last
     // slot trades only from minute 51 to the session close at minute 52.
+    // derived from the rule; the old value had no TradingView reading
+    // expectation corrected: 29/33/32 -> 28/32/32, because the two boundary prices match.
     check("0007-0052", "1", "15", m, "1m", "2m",
-          {{7 * m, 22 * m, 7 * m, 7, 29, "aligned open"},
-           {22 * m, 37 * m, 21 * m, 8, 33, "starts with straddler"},
+          {{7 * m, 22 * m, 7 * m, 7, 28, "aligned open"},
+           {22 * m, 37 * m, 21 * m, 8, 32, "starts with straddler"},
            {37 * m, 52 * m, 37 * m, 8, 32, "aligned open"}});
 }
 
@@ -445,9 +449,10 @@ void flat_intrabar_inside_chart_bar() {
     CHECK(row.reason.empty() && client.last_error().empty());
     CHECK(row.path_kind == "retained lower" && !row.missing_from_ms && !row.missing_to_ms);
     CHECK(row.required_slots == 7 && row.actual_slots == 7);
-    // Six ordinary intrabars, one flat intrabar and the chart's closing print.
-    CHECK(row.required_points == 26 && row.actual_points == 26 && row.bodies == 26);
-    if (!expect_count("history ticks with a flat intrabar", client.reads.size(), 26)) return;
+    // derived from the rule; the old value had no TradingView reading
+    // expectation corrected: 26 -> 25, because the chart close shares the last pair's close.
+    CHECK(row.required_points == 25 && row.actual_points == 25 && row.bodies == 25);
+    if (!expect_count("history ticks with a flat intrabar", client.reads.size(), 25)) return;
     CHECK(client.reads[8].quote == 20 && client.reads[9].quote == 10);
 }
 
@@ -466,8 +471,10 @@ void incomplete_or_unmeasured_window() {
         const auto& row = coverage.front();
         if (seventeen_minutes || flat) {
             const int slots = seventeen_minutes ? 8 : 6;
+            // derived from the rule; the old value had no TradingView reading
+            // expectation corrected: 33 -> 32, because the 17-minute chart close matches the last slot's close.
             const int points = seventeen_minutes
-                ? 33  // Eight slots give four prints each, plus the chart's closing print.
+                ? 32  // Eight slots give four prints each.
                 : 21; // Five slots give four prints each, and the flat slot gives one.
             const char* name = seventeen_minutes ? "17-minute chart" : "one-minute chart with a flat intrabar";
             if (row.bodies)

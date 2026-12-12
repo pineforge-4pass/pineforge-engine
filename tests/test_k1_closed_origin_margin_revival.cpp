@@ -36,12 +36,6 @@ struct PairHoldTag {
 template struct PrivateAccess<PairHoldTag,
     &ps::PineExecutionAdapter::hold_reversal_pair_brackets>;
 
-struct CycleTag {
-    using type = std::int64_t ps::PineExecutionAdapter::*;
-    friend type access(CycleTag);
-};
-template struct PrivateAccess<CycleTag, &ps::PineExecutionAdapter::current_position_cycle_>;
-
 int checks = 0;
 int failures = 0;
 #define CHECK(condition) do {                                                  \
@@ -161,7 +155,7 @@ public:
         out_.positions.push_back(live_position_size());
         const char* const from_entry = scenario == Scenario::Returning ? "L" : "S";
         out_.exposure.push_back(adapter_.source_unclosed_qty_for(from_entry));
-        out_.cycles.push_back(adapter_.*access(CycleTag{}));
+        out_.cycles.push_back(position_cycle_seq());
         Leg leg;
         std::size_t extra = 0;
         for (const auto& row : adapter_.*access(PlacementTag{})) {
@@ -263,9 +257,10 @@ std::uint64_t trade_digest(const std::vector<Trade>& trades) {
 
 void closed_origin_revival_matches_retained_execution() {
     for (bool magnifier : {false, true}) for (bool recording : {false, true}) {
-        // Distribution samples check margin at bar 9's first 175 print;
-        // the chart path checks the high on bar 8 (retained-engine trace).
-        const int expected_margin_bar = magnifier ? 9 : 8;
+        // The call comes at bar 8's 175 high, on the chart path and under
+        // distribution samples (re-pinned to the margin-call rule measured
+        // 2026-12-11).
+        const int expected_margin_bar = 8;
         const auto erased = run(false, magnifier, recording);
         const auto retained = run(true, magnifier, recording);
         CHECK(erased.error.empty());
@@ -310,11 +305,11 @@ void closed_origin_revival_matches_retained_execution() {
                     CHECK(trade.exit_price == 105.0);
                     CHECK(trade.exit_bar_index == 3);
                 } else {
-                    // Retained trace, margin: after the 32/7 slice, revived X
-                    // closes S2's remaining 248/7 at 175 on the declared path.
+                    // Retained trace, margin: after the four-unit call, revived X
+                    // closes S2's remaining 36 at 175 on the declared path.
                     CHECK(trade.entry_incarnation != retained.legs[5].origin);
                     CHECK(trade.entry_bar_index == 2);
-                    CHECK(trade.qty == 248.0 / 7.0);
+                    CHECK(trade.qty == 36.0);
                     CHECK(trade.exit_price == 175.0);
                     CHECK(trade.exit_bar_index == expected_margin_bar);
                 }
@@ -372,8 +367,8 @@ std::vector<Bar> returning_tape() {
     add(100.0, 100.2, 99.8, 100.0); // R closes at 100; place reversal pair
     add(160.0, 160.2, 159.8, 160.0); // decline the frozen all-in reversal
     add(160.0, 160.2, 159.8, 160.0); // original X remains suspended
-    add(160.0, 175.0, 159.8, 175.0); // chart margin checkpoint
-    add(175.0, 175.0, 175.0, 175.0); // distribution-sample margin checkpoint
+    add(160.0, 175.0, 159.8, 175.0); // margin call at the 175 high
+    add(175.0, 175.0, 175.0, 175.0); // 175 after the call
     add(175.0, 175.0, 175.0, 175.0);
     return bars;
 }
@@ -397,9 +392,10 @@ void cycle_revival_matches_retained_execution() {
     constexpr std::size_t closed_origin = returning ? 4 : 6;
     const char* const entry = returning ? "L" : "S";
     for (bool magnifier : {false, true}) for (bool recording : {false, true}) {
-        // Both retained traces reach 175 on bar 10; distribution samples
-        // arm margin only at the first 175 print of bar 11.
-        const int expected_margin_bar = 10 + (magnifier ? 1 : 0);
+        // Both retained traces are called at bar 10's 175 high, with or
+        // without distribution samples (re-pinned to the margin-call rule
+        // measured 2026-12-11).
+        const int expected_margin_bar = 10;
         // Expected trading controls below describe the RETAINED path. The
         // erasing run is compared with it, never used to derive an expectation.
         const auto retained = run_cycle_case<scenario>(true, magnifier, recording);
@@ -446,9 +442,10 @@ void cycle_revival_matches_retained_execution() {
                 CHECK(trade.entry_bar_index == (returning ? 6 : 4));
                 CHECK(trade.exit_bar_index == expected_margin_bar);
                 // Retained path at 175: equity 9800 - 40*75 = 6800,
-                // maintenance 7000; the 4x shortfall slice is 4*200/175.
+                // maintenance 7000; the call takes four times the whole
+                // units of the 200 shortfall at 175: 4 * 1 = 4.
                 CHECK(trade.exit_price == 175.0);
-                CHECK(trade.qty == 32.0 / 7.0);
+                CHECK(trade.qty == 4.0);
             } else if (trade.exit_id == "X") {
                 ++through_x;
                 CHECK(trade.entry_price == 100.0);
@@ -466,7 +463,7 @@ void cycle_revival_matches_retained_execution() {
                     CHECK(trade.entry_bar_index == (returning ? 6 : 4));
                     CHECK(trade.exit_bar_index == expected_margin_bar);
                     CHECK(trade.exit_price == 175.0);
-                    CHECK(trade.qty == 248.0 / 7.0);
+                    CHECK(trade.qty == 36.0);
                 }
             } else {
                 ++r_closes;

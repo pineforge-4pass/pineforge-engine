@@ -34920,7 +34920,7 @@
     "if ( key ! = 0 ) #1",
     "if ( existing_handle ) #1",
     "if ( predecessor_snapshot && predecessor_snapshot -> family = = PineOrderFamily :: ExitTrail && snapshot . family = = PineOrderFamily :: ExitTrail ) #1",
-    "if ( same_activation ) #1",
+    "if ( same_activation && ! finite_positive ( snapshot . forced_execution_price ) ) #1",
     "if ( live ! = placement_ . end ( ) ) #1",
     "if ( ( notes || placement_comments ( trade_scratch_run_ , live -> second ) ) && live -> second . comment ! = snapshot . comment ) #1"
    ],
@@ -34937,7 +34937,7 @@
     "if ( key ! = 0 ) #1",
     "if ( existing_handle ) #1",
     "if ( predecessor_snapshot && predecessor_snapshot -> family = = PineOrderFamily :: ExitTrail && snapshot . family = = PineOrderFamily :: ExitTrail ) #1",
-    "if ( same_activation ) #1",
+    "if ( same_activation && ! finite_positive ( snapshot . forced_execution_price ) ) #1",
     "if ( live ! = placement_ . end ( ) ) #1"
    ],
    "cls": "assign",
@@ -35056,7 +35056,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "std :: optional < native_order :: RequestHandle > PineExecutionAdapter :: submit_or_replace ( native_order :: Request request , PlacementSnapshot snapshot , bool opening , const SourceId & replacement_key ) #1",
-    "if ( coof_recalc_active_ && ( ( std :: holds_alternative < native_order :: Market > ( request . trigger ) && ( coof_first_open_ || finite_positive ( accepted_snapshot . forced_execution_price ) ) ) || ( coof_first_open_ && finite_positive ( accepted_snapshot . forced_execution_price ) ) ) && std :: holds_alternative < native_order :: ImmediateRemaining > ( request . capacity ) && detail :: callback_point ( host ) ) #1"
+    "if ( coof_recalc_active_ && ! request . destination && ( ( std :: holds_alternative < native_order :: Market > ( request . trigger ) && ( coof_first_open_ || finite_positive ( accepted_snapshot . forced_execution_price ) ) ) || ( coof_first_open_ && finite_positive ( accepted_snapshot . forced_execution_price ) ) ) && std :: holds_alternative < native_order :: ImmediateRemaining > ( request . capacity ) && detail :: callback_point ( host ) ) #1"
    ],
    "cls": "grow",
    "spelling": "first_open_newborns_ . push_back ( . . . )",
@@ -36375,7 +36375,7 @@
    "symbol": "next",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "double PineExecutionAdapter :: coof_next_waypoint ( int * path_index ) const noexcept #1",
+    "double PineExecutionAdapter :: coof_next_waypoint ( int * path_index , std :: optional < native_order :: PathPoint > * destination ) const noexcept #1",
     "if ( state . spec && state . spec -> intrabar . lower ( ) ) #1",
     "if ( const auto * pine_host = pine_view_of ( & require_host ( ) ) ) #1"
    ],
@@ -36792,34 +36792,6 @@
    ],
    "cls": "assign",
    "spelling": "oca_name = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "booked",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( coof_recalc_active_ && ! coof_first_open_ && ! coof_lower_path && priced ) #1",
-    "if ( ! reached && ( pure_limit || pure_stop ) && ! config_ . process_orders_on_close && ( waypoint_index = = 1 || waypoint_index = = 2 ) && finite_positive ( waypoint ) && finite_positive ( birth ) && ( ! coof_fill_on_path_point ( ) || forced_first_extreme ) && executable_at ( birth ) && executable_at ( waypoint ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "booked = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "booked",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( coof_recalc_active_ && coof_lower_path && priced && ! config_ . process_orders_on_close ) #1",
-    "else if ( ( lower_limit || lower_stop ) && lower_next && finite_positive ( lower_next -> price ) && finite_positive ( lower_birth ) ) #1",
-    "if ( executable_at ( waypoint ) ) #1",
-    "else #1"
-   ],
-   "cls": "assign",
-   "spelling": "booked = . . .",
    "ordinal": 1
   },
   {
@@ -38212,7 +38184,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: close_all ( ) #1",
-    "if ( coof_recalc_active_ && ! coof_first_open_ && ! config_ . process_orders_on_close && ! coof_context_ . driver_statistics . intrabar_path_enabled && point ) #1"
+    "if ( coof_recalc_active_ && ! coof_first_open_ && ! config_ . process_orders_on_close && ! defer_coof_tail ( ) && point ) #1"
    ],
    "cls": "assign",
    "spelling": "next = . . .",

@@ -18,6 +18,7 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -338,6 +339,17 @@ public:
         const BacktestEngine& engine, const NativeCurrentExecution& command) const;
     NativeCurrentExecutionResult execute_current(
         BacktestEngine& engine, const NativeCurrentExecution& command);
+    // Attach the opening's terms to the physical position until it ends.
+    void set_position_margin(BacktestEngine&, order_action::MaintenanceTerms,
+                             const native_order::ExecutionAppliedEvent&, std::optional<double> deferred_quote,
+                             std::function<double(double, bool)> call_price);
+    bool has_position_margin() const noexcept;
+    void include_current_margin_quote() noexcept;
+    // Retirement can still refer to the last opened cycle after its final
+    // lot closes. The allocator already carries that history across flat.
+    static std::int64_t last_opened_cycle(const BacktestEngine& engine) noexcept {
+        return engine.next_position_cycle_seq_ - 1;
+    }
     // The book as one aggregate, off the engine's lots. Defined here so every
     // host read of it (NativeStrategyHost::physical_position) and every margin
     // check inlines it.
@@ -495,16 +507,13 @@ public:
         }
         return 0;
     }
-    // NativeStrategyHost::declare_native_bar_open_hook /
-    // declare_native_precommit_hook (the optional-hook and quiet-point changes): which optional hooks the
-    // host implements. A capability of the host, not of a run, so it is kept
+    // Which hooks the host implements. A capability of the host, kept
     // across runs and folded into nothing: the kernel skips only work whose
     // one reader is the missing hook, and the run is the one the host would
     // get with an empty hook, value for value.
     void declare_bar_open_hook(bool implemented) noexcept { bar_open_hook_ = implemented; }
     void declare_precommit_hook(bool implemented) noexcept { precommit_hook_ = implemented; }
     bool has_bar_open_hook() const noexcept { return bar_open_hook_; }
-    bool has_precommit_hook() const noexcept { return precommit_hook_; }
     // The v19 broker-state hash's closed-row half (pineforge-broker-state/v19,
     // BacktestEngine::broker_state_hash_from_execution_hash): a running digest
     // of `rows`' six folded fields, each final row folded once. See the
@@ -761,11 +770,8 @@ public:
     // reaches it. Independent of set_host_cache: no switch, no fallback, and
     // neither call allocates (the host allocates first, so a failure surfaces
     // there). The consumer never reads, hashes or records it.
-    NativeHostState* host_state() const noexcept { return host_state_.get(); }
-    NativeHostState* adopt_host_state(std::unique_ptr<NativeHostState> state) noexcept {
-        host_state_ = std::move(state);
-        return host_state_.get();
-    }
+    NativeHostState* host_state() const noexcept;
+    NativeHostState* adopt_host_state(std::unique_ptr<NativeHostState> state) noexcept;
     // The open activation scope: a window inside one PreOpen callback, at an
     // Open current frame, in which every request a successful submit or replace
     // leaves live -- of any trigger kind -- is granted its activation at that
@@ -1525,6 +1531,8 @@ private:
     void match_point(BacktestEngine& engine, const NativeDriverPoint& point);
     void match_discrete(BacktestEngine& engine, const NativeDriverPoint& point);
     void match_segment(BacktestEngine& engine, const NativeDriverPoint& dest, double from_price);
+    void settle_point_margin(BacktestEngine&, const NativeDriverPoint&);
+    void end_position_margin() noexcept;
     // match_path's no-live-request branch, taken in front of the call (the
     // optional-hook and quiet-point changes): a point with nothing live has no trigger, allowance, trail,
     // receipt or callback work, so matching it is opening its epoch and, on a
@@ -1738,7 +1746,8 @@ private:
                                    native_order::RequestOrigin origin =
                                        native_order::RequestOrigin::KernelLiquidation,
                                    const char* label = nullptr,
-                                   const char* comment = nullptr);
+                                   const char* comment = nullptr,
+                                   std::optional<order_action::Transact> transaction = {});
     std::optional<std::size_t> record_margin_call(
         BacktestEngine& engine, const native_order::ExecutionAppliedEvent& applied,
         const native_order::DefinitionRef& definition, double position_before,

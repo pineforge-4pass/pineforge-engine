@@ -87,8 +87,10 @@ belongs to the 10:15 bar, so a chart bar's path is its own open, the intrabars
 it owns (each an open, its nearer extreme, its other extreme, its close), then
 its own close. The host marks the chart bar's open and close as one-price bars
 that traded nothing where an intrabar straddles its first minute or leaves its
-last one to the next bar, and the kernel walks such a bar as one point. The
-rows from 1 minute to 1 day were measured against TradingView's own
+last one to the next bar. A chart open or close at the same price as the
+adjacent intrabar execution shares that execution and counts once in coverage.
+Equal prices in a four-point intrabar path stay separate. The rows from 1
+minute to 1 day were measured against TradingView's own
 `request.security_lower_tf` bars and magnified exports
 (`tests/test_adapter_magnifier_intrabar_tapes.cpp`,
 the private fixture set `magnifier_intrabars`).

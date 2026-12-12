@@ -98,8 +98,10 @@
  *  without growing the caller-allocated C report/trade layouts.
  *  Value 6 (1.15.0) appends limit_fill_penetration_ticks to pf_native_run_spec_v1.
  *  Value 7 (1.16.0) adds requested_qty_percent to the public source adapter's
- *  PlacementSnapshot. A module stamped 6 must be rebuilt. */
-#define PF_ABI_VERSION 7
+ *  PlacementSnapshot.
+ *  Value 8 rejects the former host-sized intent. Rebuild modules with a
+ *  kernel-sized close. The native C callback table keeps its published layout. */
+#define PF_ABI_VERSION 8
 
 /** Feature probe for the opt-in split chart/request.security feed boundary.
  *  When defined, #strategy_set_aux_security_feed is available. */

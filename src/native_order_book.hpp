@@ -677,6 +677,8 @@ struct WorkingRequestCore::BookSpill {
         ByteReader in(bytes.data(), bytes.size());
         LoadAr ar{in};
         LiveRequest row;
+        // The request archive restores the destination, if present, before
+        // project() applies any pending allowance changes to this row.
         ar(row);
         project(core, slot, row);
         if (!row.definition || !core.journal_ || core.journal_->codec) return row;

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -200,7 +201,7 @@ constexpr const char* order_row = "percentage.target-fills";
 constexpr const char* fifo_row = "percentage.report-rows";
 constexpr const char* control_row = "control.target-touch";
 
-void verdict(const char* name, const std::string& problem, const char* reason) {
+void verdict(const char* name, const std::string& problem, const std::string& reason) {
     if (!problem.empty()) ++failures;
     std::cout << (problem.empty() ? "PASS " : "FAIL ") << name << ": " << reason << '\n';
     if (!problem.empty()) std::cout << "  " << problem << '\n';
@@ -225,7 +226,8 @@ void compare(const std::vector<Bar>& bars, bool partial) {
     verdict(count_row, host.report_trade_count() == static_cast<int>(want.rows.size())
                 ? "" : "wrong hand-derived report count",
             partial ? "three hand-derived rows" : "two hand-derived rows");
-    verdict(order_row, check_targets(host, want), "distinct handles, hand-derived target fills");
+    const auto baseline_problem = check_targets(host, want);
+    verdict(order_row, baseline_problem, "distinct handles, hand-derived target fills");
     verdict(fifo_row, compare_rows(host, want.rows, bars), "report rows match the hand-derived rows");
 
     auto changed = bars;
@@ -237,9 +239,29 @@ void compare(const std::vector<Bar>& bars, bool partial) {
     Expected control_want;
     if (partial) control_want.targets = {{1, 5, target, share}, {4, 5, target, share}};
     else control_want.targets = {{4, 5, target, 2 * entry_qty}};
-    verdict(control_row, control.last_error().empty() ? check_targets(control, control_want)
-                : "NOT COMPARED: expected no replay error, got " + control.last_error(),
-            "both lots survive until the new target on bar 5");
+    const bool clean = host.last_error().empty() && control.last_error().empty();
+    std::string problem = baseline_problem;
+    if (!clean) {
+        problem = "NOT COMPARED: expected both replay errors empty";
+    } else {
+        const auto changed_problem = check_targets(control, control_want);
+        if (!changed_problem.empty()) problem = changed_problem;
+    }
+    std::ostringstream detail;
+    const auto print = [&](const char* label, const auto& observed, const auto& targets) {
+        detail << ' ' << label << '=' << observed.size() << '/' << targets.size() << " got";
+        for (const auto& fill : observed)
+            detail << ' ' << fill.bar << '@' << fill.price << 'x' << fill.units;
+        detail << " expected";
+        for (const auto& expected_fill : targets)
+            detail << ' ' << expected_fill.exit << '@' << expected_fill.price << 'x' << expected_fill.units;
+    };
+    detail << (partial ? "half" : "full");
+    print("baseline", host.targets, want.targets);
+    print("changed", control.targets, control_want.targets);
+    detail << " errors='" << host.last_error() << "'/'" << control.last_error()
+           << "' expected empty";
+    verdict(control_row, problem, detail.str());
 }
 
 class NamedExits final : public source::PineStrategyHost {

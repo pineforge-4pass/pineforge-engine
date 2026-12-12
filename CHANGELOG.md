@@ -8,16 +8,27 @@ version number follows semantic versioning over the surfaces the
 ## Unreleased (1.16.0)
 
 - A stop that turns a position checks its opening units against the sending bar's equity. A shortfall after the fill is handled by the margin check.
+- Native C host ABI 8: rebuild modules. The former host-sized intent is
+  rejected. The close-quantity and settlement-admission slots are reserved
+  and ignored; the callback table retains its size and offsets. Close
+  quantities come from the order, and the existing price callback still runs.
+- Exit fills follow the close rule: FIFO takes the oldest lots first and ANY takes the covered trade's own lot first, including when an entry and its exit limit fill at the same open (#1483).
 - TradingView has no requested bar that opens before the chart's first computed bar. The runner now drops those bars from every request feed when the chart has a declared series origin. Refs #1421.
 - Tests distinguish FIFO exit fills, bracket edits and opening margin calls on invented bars, and identify which expectations have a TradingView reading (#1557, #1483, #1481, #1471).
 - TradingView gives the short side the same close runs as the long side, and the engine now does too: a single-level limit entry or stop exit whose fill is the last in the bar's final segment supplies the bar's close calculation on either side (#1240).
 - `strategy.risk.max_cons_loss_days`, `max_intraday_filled_orders` and `max_intraday_loss` now count each session range as a day without a setting, as on TradingView. `session_legs=day` no longer joins two legs into one risk day; that behavior had no TradingView source. The setting still selects first/last session bar flags. The public C++ headers drop `PineRiskState::cons_loss_legs`, `CapConfiguration::per_session_leg`, `SourceDayLedger::cons_loss_leg_key` and `SourceDayLedger::intraday_loss_day`. The C ABI is unchanged; the C++ layout of PineExecutionAdapter and PineStrategyHost shrinks by 16 bytes (two day-ledger members removed). (#1382)
+- With valid currency codes, `request.currency_rate` returns 1 for a currency's rate to itself without a supplied rate, even when the account and symbol currencies differ (pineforge-4pass/pineforge-codegen-oss#627).
+- An order aimed at a later point in a bar now waits for that point even when the price repeats. An order aimed at the current print can still fill there. (#1474)
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.
 - Both comparison runners keep the original run when it enters before the first reference trade. They no longer restart trading from a bar chosen from the reference trade list. (#1479)
 - Pine requests honor the declared range start and the chart's first auxiliary slice. A request for the chart's own candle can use it across a finer-feed gap, historical lookahead reads the final native period close on eligible chart intervals, and fixed-day requests use the ordinary subscription route. (#1581)
 - Magnified history ticks derive the input clock from the chart, the intrabars and the session leg opens; market orders fill at their execution's price inside a group and at the next open when a group ends.
+- A magnified chart open or close that matches the adjacent execution's price shares that execution and counts once in history coverage.
+- Tests now check when an intraday chart first shows a requested close, including a chart that starts in the second window of a trading day (#1576, #1581).
+- On an intraday chart, a request keeps its first bucket when the chart starts at the bucket's trading open. If the chart starts later, the first close comes from the next whole bucket, regardless of symbol type (#1576, #1470).
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.
 - A full-margin long charged a fixed fee per order is checked again after each margin call on the bar it opened, on the equity with every paid fee charged, and is called again while a deficit remains.
+- Under `process_orders_on_close`, a trailing exit placed by the closing calculation now fills at that close when the closing tick reaches its stop, even when the same exit also names a protective stop.
 - Schedule the slow multi-day test early in parallel CTest runs (#1315).
 - Test peer credentials with user and group IDs above the signed integer range (#1313).
 - Give each pytest CTest entry its own temporary directory under the build tree (#1312).
@@ -39,11 +50,13 @@ version number follows semantic versioning over the surfaces the
 - `scripts/run_strategy.py --trade-reasons-csv` writes opt-in trade identity
   and close reason rows while leaving `engine_trades.csv` unchanged. (#1476)
 - Sessions: a two-window session declared night window first is now recognised from its windows instead of a fixed list of session strings, so a session of the same structure gets the same daily close and trading days; a day mask does not change it (#1524).
-- After a margin call at a bar's open, a short that is still under margin at that call's own fill price is called again at the next favourable point of the bar's path (#1244).
+- With slippage, a short carried into the bar can be called again at the next favourable point if it is still under margin at the opening call's fill price. This applies on a whole-unit lot grid without commission, or on any lot grid with a percent commission. It was not measured with `process_orders_on_close`, `calc_on_order_fills` or the bar magnifier enabled (#1244).
 - A declared series origin starts chart script history at the first chart bar it includes. (#1421)
 - `ta.stoch` (`ta::Stoch`, `PineFixedStoch`, `SeriesStoch`) now answers positive or negative infinity when its window range is 0 and the source is off the lowest low (a division by zero, which a call such as `ta.stoch(high, low, close, 14)` can reach), as on TradingView, which orders that value by its sign. Before, the previous value was held through it. A zero range with the source on the lowest low (0 / 0) keeps holding the previous value. A fixed-length `ta.sma` (`PineFixedSma`) now reads an infinite source as `na`: it enters no window and the mean of the earlier bars holds, as on TradingView; `ta::SMA` itself and the series-length `ta.sma` keep an infinity in their window. (#1521)
+- A non-finite operand makes both `==` and `!=` false. Ordered float comparisons still order infinities by sign and apply the comparison band only to finite values. (#1500)
+- `na()` now recognizes either infinity, and `str.tostring` prints `NaN` in every number format. The full-series and series-length SMA now skip these samples like the fixed-length SMA. EMA reports `na` on that bar and resumes from its preceding value; running sums handle the sample as missing. (#1500)
 - A default full-equity market reversal on a whole-unit lot grid now holds the position when the next open cannot fund the turn, even when the script follows the entry with `strategy.close` and `strategy.close_all`.
-- **Modules built against ABI 6 must be rebuilt.** `PF_ABI_VERSION` is 7 because the public source-adapter placement struct gains the exit's requested percentage, and the loader refuses libraries stamped 6 (#1461, #1462).
+- Stamp 7 added the exit's requested percentage to the public source-adapter placement struct (#1461, #1462); ABI 8 supersedes it.
 - A multi-window session with an installed symbol calendar now clears a
   session-provided last-bar flag when the feed skips a leg's scheduled final
   slot and a later input remains in the same calendar day (#1468).

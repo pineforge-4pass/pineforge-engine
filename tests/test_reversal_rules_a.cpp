@@ -65,6 +65,12 @@ public:
     void entry(const char* id, bool buy, double qty) {
         strategy_entry(id, buy, missing, missing, qty);
     }
+    int queued_entries() const {
+        const auto rows = adapter_.fixture_pending_snapshots();
+        return static_cast<int>(std::count_if(rows.begin(), rows.end(), [](const auto& row) {
+            return row.staged && row.snapshot.family == source::PineOrderFamily::Entry;
+        }));
+    }
     double before = missing;
     int starting_lots = -1, starting_trades = -1;
 private:
@@ -704,6 +710,275 @@ Result half_close_turn_transaction(bool any) {
 Result fifo_half_close_turn_transaction() { return half_close_turn_transaction(false); }
 Result any_half_close_turn_transaction() { return half_close_turn_transaction(true); }
 
+// The sell stop has never opened a lot. A fill on another label cannot
+// end the relative exit waiting for the stop's first lot (K5, P5).
+Result resting_entry_keeps_relative_exit_across_turns() {
+    double after_sell = missing, after_buy = missing;
+    std::uint64_t first_handle = 0, last_handle = 0;
+    Book b(settings(2, true), [&](Book& s, int i) {
+        if (i == 0) s.entry("initial", true, 1);
+        if (i == 1) {
+            s.held();
+            s.strategy_entry("resting", false, missing, level - 4, 1);
+            s.strategy_exit("profit", "resting", missing, missing, missing,
+                            missing, missing, 100, "", missing, "", 2);
+        }
+        if (i == 2 || i == 4) {
+            auto& handle = i == 2 ? first_handle : last_handle;
+            for (const auto& order : s.native_working_requests()) {
+                if (order.definition->request.label == "resting")
+                    handle = order.definition->handle.incarnation;
+            }
+        }
+        if (i == 2) s.entry("sell", false, 1);
+        if (i == 3) { after_sell = s.live_position_size(); s.entry("buy", true, 1); }
+        if (i == 4) after_buy = s.live_position_size();
+    }, 1);
+    auto feed = bars(8);
+    feed[5].low = level - 4;
+    feed[6].low = level - 6;
+    const auto result = compare(b, feed, 1, 1, 0,
+        {{"initial", 1, "sell", 0, 2}, {"sell", -1, "buy", 2, 3},
+         {"buy", 1, "resting", 3, 5}, {"resting", -1, "profit", 5, 6, level - 4, level - 6}});
+    if (first_handle == 0 || last_handle != first_handle || after_sell != -1 || after_buy != 1) {
+        std::fprintf(stderr, "NOT COMPARED: resting handle %llu (expected nonzero), later %llu"
+                     " (expected %llu); positions %g/%g, expected -1/+1\n",
+                     static_cast<unsigned long long>(first_handle), static_cast<unsigned long long>(last_handle),
+                     static_cast<unsigned long long>(first_handle), after_sell, after_buy);
+        return Result::not_compared;
+    }
+    return result;
+}
+
+// Inspect the working orders in the sending calculation. A fill-time cap
+// can leave the same final position while wrongly accepting the second sell.
+Result entry_cap_uses_the_projected_side() {
+    for (int cap : {1, 2}) {
+        auto c = settings(cap);
+        c.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+        c.default_qty_value = 3.125; // eight units on this flat feed
+        int first = 0, second = 0;
+        Book b(c, [&](Book& s, int i) {
+            if (i == 0) s.entry("held", true, 5);
+            if (i != 2) return;
+            s.held();
+            s.strategy_entry("first", false);
+            s.strategy_entry("second", false);
+            for (const auto& order : s.native_working_requests()) {
+                const auto& label = order.definition->request.label;
+                first += label == "first";
+                second += label == "second";
+            }
+        });
+        const auto feed = bars();
+        const auto result = cap == 1
+            ? compare(b, feed, 5, 1, -8, {{"held", 5, "first", 1, 3}, {"first", -8, "", 3}})
+            : compare(b, feed, 5, 1, -16, {{"held", 5, "first", 1, 3},
+                                            {"first", -8, "", 3}, {"second", -8, "", 3}});
+        if (result != Result::match) return result;
+        if (first != 1 || second != cap - 1) {
+            std::fprintf(stderr, "cap %d: working sells at the call %d/%d, expected 1/%d\n",
+                         cap, first, second, cap - 1);
+            return Result::difference;
+        }
+    }
+    return Result::match;
+}
+
+// Inspect the working book inside the call: a fabricated limit would never
+// appear in the trade report.
+Result partial_market_close_has_no_limit() {
+    Config c = settings();
+    c.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+    c.default_qty_value = 12.5;
+    int entries = 0, limit_closes = 0;
+    Book b(c, [&](Book& s, int i) {
+        if (i == 0) s.strategy_entry("held", false);
+        if (i != 2) return;
+        s.held();
+        s.strategy_entry("buy", true);
+        s.strategy_entry("held", false);
+        entries = s.queued_entries();
+        s.strategy_close("held", "partial", missing, 50);
+        for (const auto& order : s.native_working_requests()) {
+            const auto& request = order.definition->request;
+            if (request.label == "__close__held"
+                && std::holds_alternative<native_order::Limit>(request.trigger))
+                ++limit_closes;
+        }
+    });
+    const auto feed = bars();
+    b.run(feed.data(), static_cast<int>(feed.size()), "15", "15", false);
+    if (b.last_run_status() != 0 || !b.last_error().empty() || b.before != -32
+        || b.starting_lots != 1 || entries != 2) {
+        std::fprintf(stderr, "NOT COMPARED: status %d expected 0; error '%s' expected '';"
+                     " held %g expected -32; lots %d expected 1; queued entries %d expected 2\n",
+                     b.last_run_status(), b.last_error().c_str(), b.before, b.starting_lots, entries);
+        return Result::not_compared;
+    }
+    if (limit_closes == 0) return Result::match;
+    std::fprintf(stderr, "partial market close submitted %d limit orders, expected 0\n", limit_closes);
+    return Result::difference;
+}
+
+Result priced_entry_keeps_its_quantity_at_the_close() {
+    Book b(settings(1, true), [](Book& s, int i) {
+        if (i == 0) s.entry("held", false, 5);
+        if (i != 2) return;
+        s.held();
+        s.strategy_entry("buy", true, level + 1, missing, 2);
+    });
+    return compare(b, bars(), -5, 1, 2, {{"held", -5, "buy", 0, 2, level, level},
+                                         {"buy", 2, "", 2, -1, level}});
+}
+
+// A percentage exit has no contracts to reserve before its own entry
+// fills. The unrelated open lot is a different size; the entry's explicit
+// operand is not a filled lot either.
+Result exit_waits_for_its_named_lot() {
+    int legs = 0;
+    bool readable = true;
+    double before_fill = missing;
+    Book b(settings(2), [&](Book& s, int i) {
+        if (i == 0) s.entry("held", true, 8);
+        if (i != 2) return;
+        s.held();
+        s.strategy_entry("pending", false, level + 4, missing, 4);
+        s.strategy_exit("half", "pending", level - 8, missing,
+                        missing, missing, missing, 50);
+        for (int n = 0; n < s.pending_order_count(); ++n) {
+            pf_pending_order_v1_t row{};
+            if (s.pending_intent_view().copy_v1(n, &row) != 0) {
+                readable = false;
+                continue;
+            }
+            if (std::string_view(row.id) == "half" && std::string_view(row.from_entry) == "pending") {
+                ++legs;
+                before_fill = row.qty;
+            }
+        }
+    });
+    auto feed = bars();
+    feed[3].high = level + 4;
+    feed[4].low = level - 8;
+    const auto result = compare(b, feed, 8, 1, -2,
+        {{"held", 8, "pending", 1, 3}, {"pending", -2, "half", 3, 4}, {"pending", -2, "", 3}});
+    if (!readable || legs != 1) {
+        std::fprintf(stderr, "NOT COMPARED: readable=%d expected 1, pending exit rows=%d expected 1\n",
+                     int(readable), legs);
+        return Result::not_compared;
+    }
+    if (result != Result::match) return result;
+    if (std::isnan(before_fill)) return Result::match;
+    std::fprintf(stderr, "exit reserved %g contracts before its first lot; expected unsized\n", before_fill);
+    return Result::difference;
+}
+
+// A pending sell limit of this id has not moved P. Replacing it with a
+// market add to the held long must retain only the new buy in the queue.
+Result market_recall_replaces_staged_limit() {
+    Config c = settings(2);
+    c.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    c.commission_value = 1;
+    int prior = 0;
+    Book b(c, [&](Book& s, int i) {
+        if (i == 0) s.entry("held", true, 3);
+        if (i != 2) return;
+        s.held();
+        s.strategy_entry("next", false, level + 8, missing, 2);
+        prior = s.queued_entries();
+        s.entry("next", true, 1);
+    });
+    const auto result = compare(b, bars(), 3, 1, 4, {{"held", 3, "", 1}, {"next", 1, "", 3}});
+    if (prior != 1) {
+        std::fprintf(stderr, "NOT COMPARED: %d staged entries before the market recall, expected 1\n", prior);
+        return Result::not_compared;
+    }
+    return result;
+}
+
+// Four long units need 512. After all entry fees the book has 510,
+// whether the buy opens from flat or first closes a one-unit short.
+Result opening_margin_counts_the_whole_market_ticket() {
+    for (bool has_short : {false, true}) {
+        Config c = settings();
+        c.initial_capital = has_short ? 530 : 520;
+        c.margin_long = c.margin_short = 100;
+        c.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+        c.commission_value = 10;
+        Book b(c, [&](Book& s, int i) {
+            if (i == 0 && has_short) s.entry("prior", false, 1);
+            if (i == 2) { s.held(); s.entry("buy", true, 4); }
+        }, 1, 2, 1);
+        b.fixture_retain_all_events();
+        const auto feed = bars();
+        b.run(feed.data(), static_cast<int>(feed.size()), "15", "15", false);
+        int buys = 0, calls = 0;
+        double opened = missing, closed = missing, ticket = missing, buy_price = missing;
+        double called = missing, call_price = missing, call_fee = missing;
+        std::int64_t buy_time = -1, call_time = -1;
+        std::uint64_t buy_seq = 0, call_seq = 0;
+        for (const auto& e : b.native_events(0)) {
+            if (!e.command) continue;
+            const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*e.command);
+            if (!fill) continue;
+            if (fill->request().label == "buy") {
+                ++buys;
+                opened = fill->opened_units; closed = fill->closed_units;
+                ticket = fill->current_ticket; buy_price = fill->resolved_price;
+                buy_time = fill->effective_time_ms(); buy_seq = fill->ordinal;
+            } else if (fill->request().comment == "Margin call") {
+                ++calls;
+                called = fill->closed_units; call_price = fill->resolved_price;
+                call_fee = fill->current_ticket;
+                call_time = fill->effective_time_ms(); call_seq = fill->ordinal;
+            }
+        }
+        const double prior = has_short ? 1 : 0;
+        const auto open_time = origin + 3 * interval;
+        if (b.last_run_status() != 0 || !b.last_error().empty() || b.before != -prior
+            || buys != 1 || opened != 4 || closed != prior || ticket != 10
+            || buy_price != level || buy_time != open_time) {
+            std::fprintf(stderr, "NOT COMPARED: status %d/0 error '%s'/'' prior %g/%g; buys %d/1,"
+                " opened %g/4 closed %g/%g fee %g/10 price %g/%g time %lld/%lld\n",
+                b.last_run_status(), b.last_error().c_str(), b.before, -prior, buys, opened, closed,
+                prior, ticket, buy_price, level, static_cast<long long>(buy_time),
+                static_cast<long long>(open_time));
+            return Result::not_compared;
+        }
+        if (calls != 1 || call_seq <= buy_seq || call_time != buy_time || call_price != level
+            || called != 1 || call_fee != 10 || b.live_position_size() != 3) {
+            std::fprintf(stderr, "prior %g: calls %d/1 units %g/1 price %g/%g fee %g/10,"
+                " time %lld/%lld after buy %d/1 final %g/3\n", -prior, calls, called, call_price,
+                level, call_fee, static_cast<long long>(call_time), static_cast<long long>(buy_time),
+                int(call_seq > buy_seq), b.live_position_size());
+            return Result::difference;
+        }
+        const int expected_trades = has_short ? 2 : 1;
+        const auto lots = b.native_open_lots(level);
+        if (b.trade_count() != expected_trades || lots.size() != 1) {
+            std::fprintf(stderr, "NOT COMPARED: fee allocation needs %d closed lots and 1 open lot;"
+                         " got %d and %zu\n", expected_trades, b.trade_count(), lots.size());
+            return Result::not_compared;
+        }
+        // One ticket is divided over the buy's one closed and four opened
+        // units (just the four opened units from flat). Each later close
+        // pays its own ticket.
+        const double entry_share = ticket / (closed + opened);
+        const double seed_fee = has_short ? b.get_trade(0).commission : 0.0;
+        const double expected_seed_fee = has_short ? 10 + entry_share : 0.0;
+        const double liquidated_fee = b.get_trade(expected_trades - 1).commission;
+        if (seed_fee != expected_seed_fee || liquidated_fee != call_fee + entry_share
+            || lots.front().entry_commission != 3 * entry_share) {
+            std::fprintf(stderr, "commission recorded/expected: seed %g/%g, called unit %g/%g,"
+                         " open lot %g/%g\n", seed_fee, expected_seed_fee, liquidated_fee,
+                         call_fee + entry_share, lots.front().entry_commission, 3 * entry_share);
+            return Result::difference;
+        }
+    }
+    return Result::match;
+}
+
 struct Row {
     std::string_view name;
     Result (*check)();
@@ -712,6 +987,13 @@ struct Row {
 
 #define ROW(shape) {"reversal_rules_a_" #shape, shape, mark_##shape}
 constexpr Row rows[] = {
+    {"reversal_rules_a_resting_entry_keeps_relative_exit_across_turns",
+     resting_entry_keeps_relative_exit_across_turns, off},
+    {"reversal_rules_a_entry_cap_uses_the_projected_side", entry_cap_uses_the_projected_side, off},
+    {"reversal_rules_a_opening_margin_counts_the_whole_market_ticket",
+     opening_margin_counts_the_whole_market_ticket, off},
+    {"reversal_rules_a_market_recall_replaces_staged_limit", market_recall_replaces_staged_limit, off},
+    {"reversal_rules_a_exit_waits_for_its_named_lot", exit_waits_for_its_named_lot, off},
     ROW(sell_then_buy_from_flat),
     ROW(market_turn_across_a_gap),
     ROW(cash_size_between_steps),
@@ -741,6 +1023,9 @@ constexpr Row rows[] = {
     ROW(trim_then_turn_at_the_closing_print),
     {"reversal_rules_a_fifo_half_close_turn_transaction", fifo_half_close_turn_transaction, off},
     {"reversal_rules_a_any_half_close_turn_transaction", any_half_close_turn_transaction, off},
+    {"reversal_rules_a_partial_market_close_has_no_limit", partial_market_close_has_no_limit, off},
+    {"reversal_rules_a_priced_entry_keeps_its_quantity_at_the_close",
+     priced_entry_keeps_its_quantity_at_the_close, off},
 };
 #undef ROW
 }  // namespace

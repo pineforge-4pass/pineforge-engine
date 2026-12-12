@@ -53,12 +53,12 @@ std::string history_tick_coverage_json(const std::vector<HistoryTickCoverage>&);
 /// bar. A chart bar's path is its own open, its owned intrabars (each open a
 /// discrete point, then its extremes and close), then its own close. Here
 /// that is:
-///   - a one-price bar at the chart bar's open, stamped at its first input,
-///     when its first intrabar starts before it (the straddler);
-///   - each owned intrabar, stamped at its first input bar -- the straddler
-///     one millisecond after the open bar, inside the chart bar that owns it;
-///   - a one-price bar at the chart bar's close, stamped at its last input,
-///     when its last input belongs to a later chart bar's intrabar.
+///   - a one-price chart open at its first input, if the first owned
+///     intrabar straddles that input and opens at a different price;
+///   - owned intrabars at their first inputs, with the straddler stamped at
+///     the chart's first input or one millisecond after a separate open;
+///   - a one-price chart close at its last input, if that input belongs to
+///     a later slot and its close differs from the last owned slot's close.
 ///
 /// The input bars come back unchanged when the table's intrabar is the input
 /// timeframe itself (a 10-minute chart on 1-minute bars), cannot be built

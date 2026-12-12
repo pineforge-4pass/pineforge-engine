@@ -218,9 +218,9 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
 
 int main() {
     // 800 cash = 4% of 20,000. One contract costs twice the price; floor to
-    // quarters. Cash and percent freeze at the level (a marketable default
-    // percent stop uses its signal). The deferred
-    // sell must spend one of its contracts closing the intervening long.
+    // quarters. A cash or percent stop is sized at its level, or at the
+    // signal close if it is marketable at the call. The deferred sell
+    // spends one of its contracts closing the intervening long.
     // Both limit budgets use 90, even when the fill gaps to 80.
     // A percent limit is sized at placement on its limit,
     // 800 / (90 * 2) = 4.444 floored to 4.25:
@@ -236,7 +236,8 @@ int main() {
         {Route::EmptyClose, "turn before empty close", 1, 3, 80, -5, -5},
         {Route::CloseAll, "turn before close_all", 1, 3, 80, -5, -5},
         {Route::CountedClose, "counted close", 1, 2, 80, -5, -5},
-        {Route::DeferredSell, "deferred sell stop", 2, 2, 80, -2, -2.25},
+        // Derived from the rule (a money-sized stop entry is sized at its call: at its stop level, or at the signal close when the stop is marketable at the call); the old value had no TradingView reading.
+        {Route::DeferredSell, "deferred sell stop", 2, 2, 80, -2.25, -2.25},
         {Route::RearmedBuy, "rearmed buy stop", 2, 3, 140, 3.25, 3.25},
         {Route::Replacement, "same-ID limit", 2, 4, 90, 4.25, 4.25},
     };

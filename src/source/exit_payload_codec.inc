@@ -200,9 +200,11 @@ void encode_payload(PayloadWriter& w, const native_order::BindOpenings& v) {
 }
 PAYLOAD_MEMBERS(native_order::Request::FillPointPriority,
     M(open) M(path))
+PAYLOAD_MEMBERS(native_order::PathPoint, M(interval_index) M(sub_index) M(slot))
 PAYLOAD_MEMBERS(native_order::Request,
     M(intent) M(label) M(comment) M(trigger) M(capacity) M(owner) M(group) M(anchor)
-    M(fill_priority))
+    M(fill_priority)
+    if (v.destination) w.member("destination", *v.destination);)
 
 void encode_payload(PayloadWriter& w, const OrderBirth& v) {
     w.member("cause", v.cause()); w.member("bar", v.bar()); w.member("timestamp", v.timestamp());
@@ -271,7 +273,9 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     M(direction_gate) M(affordability_policy_active) M(affordability_close_only)
     M(rounded_signal_cost_close_only) M(affordability_keep_mc_close_surplus)
     M(reverse_to) M(replaced_opening) M(replacement_predecessor_market) M(terms_priced_reverse)
-    M(frozen_reversal_transaction) M(placement_cycle) M(sequential_group) M(sequential_rank)
+    M(frozen_reversal_transaction) w.member("placement_cycle", v.placement_cycle());
+    if (v.opening_at_placement < 0) { M(opening_at_placement) }
+    M(sequential_group) M(sequential_rank)
     M(has_full_entry_bracket) M(paired_reversal_parent) M(preserved_by_close_all)
     M(preserved_close_all_bar) M(bracket_origin) M(fresh_origin_bypass) M(source_sequence) M(command_ordinal)
     M(placement_open_epoch) M(command_sequence) M(close_callsite_token) M(close_batch_calls)
@@ -292,6 +296,7 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     M(projection_explicit_signal_close) M(projection_affordability_equity)
     M(projection_affordability_signal_price) M(projection_affordability_held_qty)
     M(sizing) M(exit_levels) M(trail_activation_level) M(retained_trail_best)
+    if (v.has_distinct_send_price()) { M(send_account_price) }
     M(market_admission) M(birth) M(birth_reach) M(leg_activation) M(exit_activation) M(legs)
     M(restored_after_margin) M(reservation_expansion) M(reservation_growth_source)
     M(reservation_growth_owner_incarnation) M(stop_limit_activated) M(coof_cascade_seg_i)

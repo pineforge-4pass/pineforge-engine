@@ -948,7 +948,7 @@ uint32_t intent_word(const no::OrderIntent& i, double& value) {
             value = a.signed_units;
             return PF_NATIVE_INTENT_REVERSE_TO;
         } else if constexpr (std::is_same_v<T, no::HostSized>) {
-            return PF_NATIVE_INTENT_HOST_SIZED;
+            return static_cast<uint32_t>(i.index());
         } else {
             if (const auto* c = std::get_if<no::CashValue>(&a.basis)) value = c->cash;
             else value = std::get<no::EquityFraction>(a.basis).fraction;

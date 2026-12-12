@@ -1488,11 +1488,6 @@ std::optional<NativeMarginDecision> source::PineStrategyHost::resolve_margin_req
     return adapter_.resolve_margin_requirement(view);
 }
 
-std::optional<double> source::PineStrategyHost::resolve_margin_call_units(
-        const NativeMarginCallView& view) const {
-    return adapter_.resolve_margin_call_units(view);
-}
-
 std::optional<double> source::PineStrategyHost::resolve_anchored_level(
         const NativeAnchoredLevelView& view) const {
     return adapter_.resolve_anchored_level(view);
@@ -1740,8 +1735,7 @@ double source::PineStrategyHost::signed_position_size() const {
 
 double source::PineStrategyHost::script_mark_price(double price) const {
     const double tick = syminfo_mintick_;
-    if (!source::detail::script_rule_switches().equity_tick_mark || !std::isfinite(price)
-        || !std::isfinite(tick) || !(tick > 0.0)) {
+    if (!std::isfinite(price) || !std::isfinite(tick) || !(tick > 0.0)) {
         return price;
     }
     const double ticks = price / tick;
@@ -2151,7 +2145,7 @@ source::PineStrategyHost::source_pending_view() const {
             configuration.mintick = staged_configuration().syminfo.mintick;
             observation->bar = source_bar_index_;
             observation->placement_side = static_cast<int>(PositionSide::FLAT);
-            observation->placement_cycle = snapshot.placement_cycle;
+            observation->placement_cycle = snapshot.placement_cycle();
             observation->held_quantity = 0.0;
             observation->held_entries = 0;
             observation->realized_equity = snapshot.sizing.equity;
@@ -3006,6 +3000,10 @@ void source::PineRuntimeSecurityCursor::feed(
     if (owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe
         && aggregator.bucket_open_ms(event.bar.timestamp) < owner->security_range_start_ms_)
         return;
+    else if (owner && !series_selected_timeframe && !lower_array && requested_index < 0
+               && owner->requested_bucket_precedes_chart(timeframe, event.bar.timestamp)) {
+        return;
+    }
     if (subdivision) {
         for (const auto& sub_bar : runtime_subdivide(event.bar, *subdivision)) {
             slot_new = true;
@@ -4074,11 +4072,11 @@ void source::PineStrategyHost::scheduler_update_session_state() {
             }
         }
     }
-    // TradingView's session_legs metadata identifies the symbols whose
-    // comma-separated ranges are separate regular sessions. The kernel facts
-    // intentionally remain session-day facts, so refine only the adapter view
-    // for those symbols. The span boundaries come from the same parsed
-    // calendar that supplies session.islastbar's scheduled-slot check above.
+    // session_legs is a run setting. By default the flags mark the trading
+    // day's edges, as TradingView did on intraday split sessions (2026-12-11).
+    // "leg" selects flags for each range, as TradingView did for a session
+    // with a night range that crosses midnight (2026-12-07). Which symbol
+    // data distinguishes the two cases is not known.
     if (facts.in_session && adapter_.session_flags_per_leg_ && session_flag_calendar_
         && session_flag_calendar_->windows().size() > 1) {
         const auto span_index = [](const native_calendar::NativeSessionDay& day,
@@ -5218,6 +5216,10 @@ source::PineStrategyHost::CurrencyConversion source::PineStrategyHost::currency_
     if (!currency_code_valid(from) || !currency_code_valid(to)
         || !currency_code_valid(account_currency) || !currency_code_valid(symbol_currency)) {
         return no_answer(kCurrencyInvalid);
+    }
+    if (from == to) {
+        conversion.identity = true;
+        return conversion;
     }
     // The two directions the host's rate answers: symbol -> account and back.
     conversion.to_account = from == symbol_currency && to == account_currency;

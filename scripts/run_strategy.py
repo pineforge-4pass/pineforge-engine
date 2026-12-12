@@ -1093,7 +1093,7 @@ class ReportC(ctypes.Structure):
 # harness and a stale guard here is a run-error on every slug (the
 # f-1d pre-check of 2026-09-02 found exactly that: ".so reports
 # 3, harness expects 2" x64).
-EXPECTED_PF_ABI = 7  # expectation corrected: 6 -> 7, because PlacementSnapshot gains the exit's requested percentage.
+EXPECTED_PF_ABI = 8  # expectation corrected: 7 -> 8, because the old host-sized intent is rejected.
 
 
 def _check_abi(lib: ctypes.CDLL) -> None:

@@ -10,10 +10,6 @@
 // one tape's entry points by prefix. The headers the generated files include
 // are included here first; their #pragma once makes the includes inside the
 // namespaces no-ops.
-//
-// The module also exports the switches of the rule the tapes pin
-// (PoocCloseFillViewSwitches) of its own library copy, so the test can clear
-// them. Test code only: nothing here is part of the library.
 
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -45,20 +41,5 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
-
-extern "C" {
-
-// Sets PoocCloseFillViewSwitches: current_exit_keeps_position_view = view,
-// current_exit_keeps_average_price = average. Returns view * 2 + average, the
-// switches' new state.
-int pooc_close_fill_view_tapes_set_switches(int view, int average) {
-    auto& switches = pineforge::source::detail::pooc_close_fill_view_switches();
-    switches.current_exit_keeps_position_view = view != 0;
-    switches.current_exit_keeps_average_price = average != 0;
-    return (switches.current_exit_keeps_position_view ? 2 : 0)
-        + (switches.current_exit_keeps_average_price ? 1 : 0);
-}
-
-}  // extern "C"
 
 #include "pooc_close_fill_view_tapes.inc"

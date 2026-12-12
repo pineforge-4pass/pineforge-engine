@@ -321,7 +321,9 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             first.limit(1);
             configure(first, mask);
             first.run(bars, 4);
-            CHECK(first.slots() == 1);
+            // expectation corrected: 1 -> the configured limit (1), derived from the one order model (r4).
+            // The entry spends the last slot. Its forced close settles the position after the quota latches.
+            CHECK(first.slots() == first.limit());
             CHECK(first.fills() == 2);
             CHECK(first.trade_count() == 1);
             CHECK(first.latched());

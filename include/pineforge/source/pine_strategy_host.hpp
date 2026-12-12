@@ -462,13 +462,10 @@ public:
         const NativeExecutionTermsFacts&) const final;
     NativePrecommitVerdict validate_execution_precommit(
         const NativePrecommitView&) const final;
-    // R5: the kernel owns the margin mechanism; these three answer with the
-    // TradingView policy the adapter holds.
+    // The adapter supplies the remaining schedule and requirement policies.
     bool margin_check_allowed(const NativeMarginCheckPoint&) const final;
     std::optional<NativeMarginDecision> resolve_margin_requirement(
         const NativeMarginRequirementView&) const final;
-    std::optional<double> resolve_margin_call_units(
-        const NativeMarginCallView&) const final;
     // The anchored-leg integration: the kernel arms a relative strategy.exit leg at its
     // parent's fill; TradingView's projection of that level is the adapter's.
     std::optional<double> resolve_anchored_level(
@@ -917,7 +914,7 @@ protected:
         return BacktestEngine::open_profit(script_mark_price(current_price));
     }
     // The price open_profit marks the position at: `price` itself, or its
-    // tick when it lies off the mintick grid (ScriptRuleSwitches).
+    // tick when it lies off the mintick grid.
     double script_mark_price(double price) const;
     // The price-banded tick table (BacktestEngine::set_price_tick_table,
     // issue #1189) as this host reads it. A script's syminfo.mintick and every
@@ -945,7 +942,7 @@ protected:
     void freeze_script_position_view();
     void clear_script_position_view();
     // After a fill at the call flattened the book under a frozen position
-    // view (the current-close exit, PoocCloseFillViewSwitches), the generated
+    // view (the current-close exit), the generated
     // strategy.position_avg_price read -- position_entry_price_ behind a
     // non-zero signed_position_size() -- keeps the pre-fill `average` until
     // the pass ends; release_script_average_price() then restores the flat
@@ -1440,6 +1437,8 @@ private:
     // True if an installed request feed has prices before the chart start.
     // Used at the first requested bucket and when choosing the native route.
     bool request_feed_precedes_chart() const;
+    bool requested_bucket_precedes_chart(const std::string& timeframe, int64_t input_ts,
+                                         bool already_admitted = false) const;
     // Range-start gate for one evaluator: true when the input bar at
     // `input_ts` belongs to an HTF bucket that opened before the cut --
     // security_range_start_ms_ under the flag, else the run's first chart
@@ -1886,10 +1885,10 @@ public:
     //   A != Q and r(t) supplied: convert_to_account returns value * r(t),
     //     convert_to_symbol value / r(t), the request Q -> A r(t) and the
     //     request A -> Q 1 / r(t). A NaN `value` stays NaN.
-    //   Anything else is refused: a missing or invalid currency code, no
-    //     supplied rate in effect at `at_ms`, or a pair other than the symbol's
-    //     and the account's. No rate is guessed, triangulated, fetched or taken
-    //     from another code (USDT is not USD).
+    //   A missing or invalid code is refused. With valid codes, a request for
+    //     a currency's rate to itself returns 1 and needs no supplied rate.
+    //     Different currencies must be the symbol and account pair with a rate
+    //     in effect at `at_ms`; otherwise the request is refused.
     //
     // A refusal throws the coded run failure currency_conversion_rate_unavailable,
     // whose arguments name the function, the currencies and `at_ms`; it stops

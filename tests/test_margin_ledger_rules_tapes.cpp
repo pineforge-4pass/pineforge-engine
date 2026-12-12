@@ -23,13 +23,10 @@
  * Signal column are not compared. The range-end rows come from the host
  * itself (report_trade_count() / get_report_trade()).
  *
- * The tree ships every margin rule switch
- * (pineforge::source::detail::MarginRuleSwitches) on, which this test
- * checks; the pass runs with the shipped switches. kKnownDivergences names
+ * kKnownDivergences names
  * the tapes the engine is known not to reproduce yet: every unlisted tape
  * must match and every listed tape must still differ, so the list shrinks as
- * the engine learns a rule. The two admission halves are then turned off one
- * at a time, and each must cost tapes.
+ * the engine learns a rule.
  */
 
 #include <pineforge/bar.hpp>
@@ -439,31 +436,6 @@ std::string first_difference(const std::vector<Row>& tv, const Outcome& engine) 
     return count;
 }
 
-// Every margin rule on. Every field of MarginRuleSwitches is named here: the
-// static_assert stops the build when one is added, so it is turned on here
-// too rather than left at its tree default.
-pineforge::source::detail::MarginRuleSwitches all_rules_on() {
-    using pineforge::source::detail::MarginRuleSwitches;
-    static_assert(sizeof(MarginRuleSwitches) == 14 * sizeof(bool),
-                  "MarginRuleSwitches changed: name its new field in all_rules_on() and main()");
-    MarginRuleSwitches on;
-    on.unified_placement = true;
-    on.fill_price_recheck = true;
-    on.close_first_admission = true;
-    on.gain_loss_money = true;
-    on.dust_unit_call = true;
-    on.long_open_close_checks = true;
-    on.negative_free_cash_call = true;
-    on.coof_next_point_close = true;
-    on.close_point_reversal = true;
-    on.point_fills_before_margin = true;
-    on.point_order_trailing_exits = true;
-    on.pyramiding_ledger_records = true;
-    on.exit_child_tombstones = true;
-    on.tie_reversal_beside_exits = true;
-    return on;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -488,21 +460,6 @@ int main(int argc, char** argv) {
     std::printf("=== margin_ledger_rules: TradingView tapes of event-ledger margin, sizing and admission probes ===\n");
     const std::vector<Case> cases = load_cases();
     CHECK(cases.size() == kTapes);
-
-    // The tree ships every rule on; the pass runs with the shipped switches.
-    auto& switches = pineforge::source::detail::margin_rule_switches();
-    const pineforge::source::detail::MarginRuleSwitches tree_defaults = switches;
-    {
-        const pineforge::source::detail::MarginRuleSwitches on = all_rules_on();
-        CHECK(std::memcmp(&tree_defaults, &on, sizeof(on)) == 0);
-    }
-    CHECK(tree_defaults.fill_price_recheck);
-    CHECK(tree_defaults.gain_loss_money);
-    CHECK(tree_defaults.dust_unit_call);
-    CHECK(tree_defaults.long_open_close_checks);
-    CHECK(tree_defaults.negative_free_cash_call);
-    CHECK(tree_defaults.coof_next_point_close);
-    CHECK(tree_defaults.close_point_reversal);
 
     std::map<std::string, std::string> known;
     for (const auto& [path, reason] : kKnownDivergences) {
@@ -547,29 +504,6 @@ int main(int argc, char** argv) {
     CHECK(tv_rows == kTvRows);
     std::printf("margin_ledger_rules: %zu/%zu tapes match, %zu TV rows\n", matched, cases.size(), tv_rows);
 
-    // The admission halves, off one at a time: each costs tapes this pass
-    // matched (the 104 gap-regime ledgers the fill half was pinned on, and
-    // the reversal ledgers rule 2 keeps to their closing leg).
-    using S = pineforge::source::detail::MarginRuleSwitches;
-    const std::pair<const char*, bool S::*> halves[] = {
-        {"unified_placement", &S::unified_placement},
-        {"fill_price_recheck", &S::fill_price_recheck},
-    };
-    for (const auto& [name, flag] : halves) {
-        switches = tree_defaults;
-        switches.*flag = false;
-        std::size_t lost = 0;
-        std::map<std::string, Outcome> off_runs;
-        for (const Case& c : cases) {
-            if (known.count(c.path)) continue;
-            auto run = off_runs.find(c.name);
-            if (run == off_runs.end()) run = off_runs.emplace(c.name, replay(c, feeds.at(c.bars))).first;
-            if (!first_difference(tape_rows(c), run->second).empty()) ++lost;
-        }
-        std::printf("ablation %s off: %zu tapes lost\n", name, lost);
-        CHECK(lost > 0);
-    }
-    switches = tree_defaults;
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;
 }

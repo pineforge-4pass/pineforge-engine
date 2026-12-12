@@ -17,10 +17,8 @@ and, row for row, the same side, quantity (8 decimals), entry and exit time, and
 entry and exit price (6 decimals), and the PnL within the report's float32 print,
 max(1e-4, 1.2e-7 |pnl|). Both sides are sorted by the same key.
 
-Each rule has a switch (ScriptRuleSwitches, include/pineforge/source/pine_adapter.hpp).
-The test then turns each switch off in turn and requires exactly the departures
-switch_off_departures.json records for it in each root: the tapes that rule decides,
-and nothing else. That pins the rule-to-tape map and keeps every OFF branch run.
+The test also disables the inert-exit rule and requires exactly the departures
+switch_off_departures.json records for that rule in each root.
 
 The hand-ported hosts in test_explicit_qty_floor_tapes.cpp and
 test_pooc_close_bar_fills_tapes.cpp add what trades cannot show: the
@@ -42,8 +40,6 @@ from pathlib import Path
 
 ROOTS = ("explicit_qty_floor", "pooc_close_bar_fills")
 SWITCHES = (  # script_rule_tapes_set_switch values
-    ("explicit_qty_decimal_floor", 0),
-    ("equity_tick_mark", 1),
     ("pooc_bracket_skips_inert_exits", 2),
 )
 
@@ -183,7 +179,7 @@ def main():
             print(f"  {switch} off: {len(moved)} tapes move ({', '.join(sorted(moved))})")
             if not record and moved != recorded.get(switch):
                 failures.append(f"{root}: {switch} off: recorded {recorded.get(switch)}, now {moved}")
-        if not any(observed.values()):
+        if root == "pooc_close_bar_fills" and not any(observed.values()):
             failures.append(f"{root}: no switch moves any tape")
         if record:
             recorded_path.write_text(json.dumps(observed, indent=1, sort_keys=True) + "\n")

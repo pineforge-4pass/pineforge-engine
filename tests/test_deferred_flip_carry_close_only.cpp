@@ -31,12 +31,8 @@
  * TV closes the long at the stale 1589.71 stop ("flip short stop") and opens
  * NO short; the pre-fix engine opened a phantom short there.
  *
- * KNOWN APPROXIMATION (out of scope, no ground truth): the gate
- * created_position_side != position_side_ approximates "the order predates
- * this position instance". A double flip — created LONG, the position flips
- * SHORT, then flips LONG again while the order is still pending — is
- * misclassified as same-cycle (created LONG == current LONG) and would open.
- * No export pins this case; left for a future rule-first cycle.
+ * The double flip, intervening adds and default size are derived controls.
+ * Their stops keep the transaction sized at the call across position cycles.
  */
 
 #include <cmath>
@@ -347,10 +343,7 @@ static void test_same_cycle_explicit_fixed_live_less_than_frozen_unchanged() {
     CHECK(p.trade_count() == 1);
 }
 
-// Mutation control: a finite quantity is not necessarily FIXED. With CASH
-// sizing the raw value 1 would make H+raw=2 look equal to live=2, but the
-// actual own leg is cash/fill_price. The equality exception must stay scoped
-// to explicit FIXED sizing; this fill closes both longs and opens a small short.
+// Derived from the rule (a cash-sized stop reversal is sized at the call at its stop price); the old value had no TradingView reading.
 static void test_same_cycle_finite_cash_qty_unchanged() {
     std::printf("test_same_cycle_finite_cash_qty_unchanged\n");
     class Probe : public pineforge::source::PineStrategyHost {
@@ -386,16 +379,12 @@ static void test_same_cycle_finite_cash_qty_unchanged() {
     };
     p.run(bars, 5);
 
-    CHECK(p.pos_size() < 0.0);
-    CHECK(std::abs(p.pos_size()) < 0.1);
+    std::printf("cash stop: position=%.17g closed=%d\n", p.pos_size(), p.trade_count());
+    CHECK(near(p.pos_size(), 1.0 - 1.0 / 95.0));
     CHECK(p.trade_count() == 2);
 }
 
-// Mutation control: side equality is not cycle identity. S is armed in the
-// first LONG cycle (H=1/Q=1), survives a LONG -> SHORT -> fresh LONG2 sequence,
-// then triggers with live=2. Although side and quantity equal the positive
-// cell, the order predates this position instance and keeps legacy reversal
-// behavior, ending SHORT1 rather than close-only FLAT.
+// A sell of two survives a turn in each direction and meets a new long of two.
 static void test_double_flip_same_side_is_not_same_position_cycle() {
     std::printf("test_double_flip_same_side_is_not_same_position_cycle\n");
     class Probe : public pineforge::source::PineStrategyHost {
@@ -432,7 +421,8 @@ static void test_double_flip_same_side_is_not_same_position_cycle() {
     };
     p.run(bars, 6);
 
-    CHECK(near(p.pos_size(), -1.0));          // side-only patch: 0.0
+    // expectation corrected: -1 -> 0, because the two-unit sell exactly closes the new lot.
+    CHECK(near(p.pos_size(), 0.0));
     CHECK(p.trade_count() == 3);
 }
 
@@ -472,9 +462,7 @@ static void test_market_same_cycle_reversal_unchanged() {
     CHECK(p.trade_count() == 1);
 }
 
-// Mutation control: equality is the only newly pinned size relation.  With
-// H=1/Q=1 but two intervening adds, live=3 > frozen transaction 2; retain the
-// legacy full reversal to SHORT 1 rather than inferring a partial reduction.
+// Two intervening adds increase the book without enlarging the stop.
 static void test_same_cycle_live_greater_than_frozen_unchanged() {
     std::printf("test_same_cycle_live_greater_than_frozen_unchanged\n");
     class Probe : public pineforge::source::PineStrategyHost {
@@ -509,13 +497,12 @@ static void test_same_cycle_live_greater_than_frozen_unchanged() {
     };
     p.run(bars, 5);
 
-    CHECK(near(p.pos_size(), -1.0));
-    CHECK(p.trade_count() == 3);
+    // expectation corrected: -1 -> +1 and 3 -> 2 trades, because only two units sell.
+    CHECK(near(p.pos_size(), 1.0));
+    CHECK(p.trade_count() == 2);
 }
 
-// Mutation control: even when H + the FIXED default happens to equal the live
-// position, qty=na is not an explicit-FIXED oracle cell and stays on the
-// legacy full-reversal path.
+// An omitted quantity uses the fixed default at the call.
 static void test_default_fixed_exact_size_unchanged() {
     std::printf("test_default_fixed_exact_size_unchanged\n");
     class Probe : public pineforge::source::PineStrategyHost {
@@ -549,7 +536,8 @@ static void test_default_fixed_exact_size_unchanged() {
     };
     p.run(bars, 5);
 
-    CHECK(near(p.pos_size(), -1.0));
+    // expectation corrected: -1 -> 0, because the two-unit sell closes both live longs.
+    CHECK(near(p.pos_size(), 0.0));
     CHECK(p.trade_count() == 2);
 }
 

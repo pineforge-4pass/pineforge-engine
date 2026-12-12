@@ -935,8 +935,8 @@ struct ArgDayBar {
 };
 
 // The offset switch whose wall time, read on the offset before it, falls on a
-// local date (detail::SessionClockSwitches::transition_wall_clock): the first
-// instant on the new offset, both offsets in seconds east of UTC, and the
+// local date: the first instant on the new offset, both offsets in seconds
+// east of UTC, and the
 // switch's pre-transition wall time -- 02:00 in New York both ways, 02:00 in
 // London in autumn and 01:00 in spring.
 struct DaySwitch {
@@ -1423,18 +1423,15 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
 // The session argument's intraday bar of `tf_ms` that holds `bar_ms`: the
 // latest window instance that holds it, cut into tf bars from its open, the
 // last one closing at the window's close. False (na) when no window holds it.
-// Outside UTC, TradingView's session clock reads a script's session argument
-// across a switch (clock_intraday_bar) unless a test turned
-// transition_wall_clock off; `IntradaySession::Symbol` keeps the plain reading
-// (the symbol's own session: symbol_session_time_close).
+// Outside UTC, a session argument follows the offset change. The symbol's
+// own session keeps the plain wall-clock windows.
 bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
                                    const std::string& tz, int64_t tf_ms, int64_t& open_ms,
                                    int64_t& close_ms, IntradaySession use) {
     ArgCache& cache = arg_cache(session, tz);
     if (tf_ms <= 0 || !cache.ok)
         return false;
-    if (use == IntradaySession::Argument && detail::session_clock_switches().transition_wall_clock
-        && !arg_cache_utc(cache))
+    if (use == IntradaySession::Argument && !arg_cache_utc(cache))
         return clock_intraday_bar(bar_ms, cache, tf_ms, open_ms, close_ms);
     const bool mask_by_open = use == IntradaySession::Symbol &&
         native_calendar::window_mask_calendar(session, tz) != nullptr;
@@ -1530,20 +1527,6 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
 }
 
 }  // anonymous namespace
-
-namespace detail {
-
-// TradingView's session clock across a switch (session_time.hpp).
-// Constant-initialized, process-wide; only tests change it.
-namespace {
-SessionClockSwitches g_session_clock_switches;
-}  // namespace
-
-SessionClockSwitches& session_clock_switches() noexcept {
-    return g_session_clock_switches;
-}
-
-}  // namespace detail
 
 // ---------------------------------------------------------------------------
 // Public session predicate helpers (exposed via session_time.hpp)

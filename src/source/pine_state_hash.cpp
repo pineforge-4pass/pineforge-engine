@@ -200,7 +200,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.b(value.reverse_to); f.b(value.replaced_opening); f.b(value.replacement_predecessor_market);
     f.b(value.terms_priced_reverse);
     f.d(value.frozen_reversal_transaction);
-    f.i(value.placement_cycle); f.u(value.sequential_group); f.u(value.sequential_rank);
+    f.i(value.opening_at_placement); f.u(value.sequential_group); f.u(value.sequential_rank);
     f.b(value.has_full_entry_bracket);
     hash_source_run_identity(f, value.paired_reversal_parent.run);
     f.u(value.paired_reversal_parent.incarnation);
@@ -256,6 +256,9 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.d(value.projection_affordability_signal_price);
     f.d(value.projection_affordability_held_qty);
     f.d(value.sizing.equity); f.d(value.sizing.price);
+    if (value.has_distinct_send_price()) {
+        f.s("send-account-price"); f.d(value.send_account_price);
+    }
     f.d(value.sizing.fx); f.d(value.sizing.mark); f.d(value.sizing.frozen_units);
     f.b(value.sizing.at_fill);
     // Folded only under a cash commission with a percent-of-equity default
@@ -665,9 +668,16 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.d(fee.nonpercent_fee);
     }
     // v4: the final prefix folded once, the current bar's tail in full.
-    const auto trade_prefix = host_
-        ? NativeExecutionConsumer::bound(*host_).closed_trade_prefix()
-        : NativeExecutionConsumer::ClosedTradePrefix{};
+    NativeExecutionConsumer::ClosedTradePrefix trade_prefix{};
+    std::int64_t last_cycle = 0;
+    double held_units = 0.0;
+    if (host_) {
+        trade_prefix = NativeExecutionConsumer::bound(*host_).closed_trade_prefix();
+        // The existing hash slots encode the last opening (also while flat)
+        // and the physical side, independently of notification delivery.
+        last_cycle = NativeExecutionConsumer::last_opened_cycle(*host_);
+        held_units = host_->BacktestEngine::live_position_size();
+    }
     const std::size_t phase_end = trade_prefix.base + trade_exit_phase_.size();
     const auto* phase_consumer = host_ ? &NativeExecutionConsumer::bound(*host_) : nullptr;
     f.u(phase_end);
@@ -801,8 +811,8 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(terminal_receipt_cursor_);
     f.i(entry_attempt_bar_); f.u(entry_attempts_on_bar_);
     f.b(materializing_relative_);
-    f.i(current_position_cycle_);
-    f.i(current_position_sign_);
+    f.i(last_cycle);
+    f.i((held_units > 0.0) - (held_units < 0.0));
     f.u(next_sequential_group_);
     f.b(source_batch_mutated_);
     f.b(coof_recalc_active_); f.b(coof_first_open_);
@@ -900,28 +910,26 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     // folded. Its sum is the engine's netprofit, already in the engine's
     // state, wherever the two agree bit for bit; the sums are folded where
     // they part, so a run they never part on keeps its digest.
-    if (source::detail::margin_rule_switches().gain_loss_money) {
-        if (const auto* pine = pine_view_of(host_)) {
-            // A new run's ledger shorter than the stored fold starts over,
-            // as fold_source_money does.
-            const std::uint64_t count = pine->closed_trade_count();
-            const bool restart = count < source_money_folded_;
-            if (count < trade_prefix.base)
-                throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                               "hashed source-money rewind precedes the sealed prefix");
-            double gains = restart ? trade_prefix.source_gains : source_gains_;
-            double losses = restart ? trade_prefix.source_losses : source_losses_;
-            for (std::uint64_t index = restart ? trade_prefix.base : source_money_folded_;
-                 index < count; ++index) {
-                const double profit = pine->closed_trade(index).pnl;
-                if (profit > 0.0) gains += profit;
-                else losses += profit;
-            }
-            const double mirrored = gains + losses;
-            const double engine_net = pine->net_profit_sum_;
-            if (count != 0 && std::memcmp(&mirrored, &engine_net, sizeof(double)) != 0) {
-                f.d(gains); f.d(losses); f.u(count);
-            }
+    if (const auto* pine = pine_view_of(host_)) {
+        // A new run's ledger shorter than the stored fold starts over,
+        // as fold_source_money does.
+        const std::uint64_t count = pine->closed_trade_count();
+        const bool restart = count < source_money_folded_;
+        if (count < trade_prefix.base)
+            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                           "hashed source-money rewind precedes the sealed prefix");
+        double gains = restart ? trade_prefix.source_gains : source_gains_;
+        double losses = restart ? trade_prefix.source_losses : source_losses_;
+        for (std::uint64_t index = restart ? trade_prefix.base : source_money_folded_;
+             index < count; ++index) {
+            const double profit = pine->closed_trade(index).pnl;
+            if (profit > 0.0) gains += profit;
+            else losses += profit;
+        }
+        const double mirrored = gains + losses;
+        const double engine_net = pine->net_profit_sum_;
+        if (count != 0 && std::memcmp(&mirrored, &engine_net, sizeof(double)) != 0) {
+            f.d(gains); f.d(losses); f.u(count);
         }
     }
     f.i(signal_close_mc_event_bar_);

@@ -52,6 +52,15 @@ private:
 
 inline bool finite(double value) noexcept { return std::isfinite(value); }
 
+// Round the magnitude half up at the tenth significant digit.
+inline double money_round(double value) noexcept {
+    if (!std::isfinite(value) || value == 0.0) return value;
+    const double magnitude = std::floor(std::log10(std::abs(value)));
+    const double scale = std::pow(10.0, 9.0 - magnitude);
+    const double rounded = std::floor(std::abs(value) * scale + 0.5) / scale;
+    return value < 0.0 ? -rounded : rounded;
+}
+
 inline std::optional<Plan> plan(double signed_position, Reduce request) noexcept {
     if (!finite(signed_position) || !finite(request.units) || request.units < 0.0)
         return std::nullopt;
@@ -91,5 +100,109 @@ inline std::optional<Plan> plan(double signed_position, Transact request) noexce
     if (!finite(close) || close < 0.0 || !finite(open)) return std::nullopt;
     return Plan(signed_position, after, close, open);
 }
+
+// Admission and maintenance read the price selected for settlement. A fill
+// observation already includes any price improvement or market slippage.
+template<class Fill>
+inline double booked_fill_price(const Fill& fill) noexcept {
+    return fill.resolved_price;
+}
+
+// Build both prices from one half-up tick index. Adding a floating-point
+// price offset to the mark can put the quote on the wrong side of a tie.
+struct TickQuote {
+    double mark, slipped;
+};
+
+inline TickQuote nearest_tick(double value, double tick, double signed_slippage) noexcept {
+    if (!finite(value) || !finite(tick) || !(tick > 0.0)) return {value, value};
+    const double ticks = std::floor(value / tick + 0.5);
+    return {ticks * tick, (ticks + signed_slippage) * tick};
+}
+
+inline double price_budget(double equity, double margin_units) noexcept {
+    return money_round(money_round(equity) / margin_units);
+}
+
+// The account cost of one price point includes contract value, FX and margin.
+inline bool price_fits(double equity, double units, double margin_per_point, double price) noexcept {
+    if (!(margin_per_point > 0.0) || !finite(units) || !(units > 0.0)
+        || !finite(price) || !(price > 0.0)) return true;
+    return !(price_budget(equity, units * margin_per_point) < price);
+}
+
+template<class Money>
+inline bool opening_fits(double units, double price, double point_value, double fx,
+                         double rate, double send_close_equity, Money money) noexcept {
+    return !(rate > 0.0) || money(std::abs(units) * price * point_value * fx * rate)
+        <= money(send_close_equity);
+}
+
+inline bool opening_fits(double units, double price, double point_value, double fx,
+                         double rate, double send_close_equity) noexcept {
+    return opening_fits(units, price, point_value, fx, rate, send_close_equity,
+                        [](double amount) { return amount; });
+}
+
+// The projected book splits the transaction. Only live lots need margin.
+struct SubmitFunds {
+    double mark, long_scale, short_scale, equity, slipped;
+
+    SubmitFunds(TickQuote quote, double point_value, double fx,
+                double long_rate, double short_rate, double funds) noexcept
+        : mark(quote.mark), long_scale(point_value * fx * long_rate),
+          short_scale(point_value * fx * short_rate), equity(funds), slipped(quote.slipped) {}
+
+    SubmitFunds(double price, double point_value, double fx,
+                double long_rate, double short_rate, double funds) noexcept
+        : SubmitFunds({price, price}, point_value, fx, long_rate, short_rate, funds) {}
+
+    double required(double live, double opening) const noexcept {
+        if (opening == 0.0) return 0.0;
+        const double held = std::max(0.0, opening > 0.0 ? live : -live);
+        const double scale = opening > 0.0 ? long_scale : short_scale;
+        return (held + std::abs(opening)) * scale * mark;
+    }
+
+    // A money shortfall reduces the transaction to its signed close.
+    Transact admit(const Plan& change, Transact flow, double margin) const noexcept {
+        if (margin == 0.0 || equity >= money_round(margin)) return flow;
+        return {std::copysign(change.close_units(), flow.signed_units)};
+    }
+
+    Transact admit(double held, Transact flow) const noexcept {
+        const auto change = plan(held, flow);
+        if (!change) return {0.0};
+        return admit(*change, flow, required(held, change->open_units()));
+    }
+};
+
+// rate must be positive; the run spec rejects zero
+struct MaintenanceTerms {
+    double rate, multiple;
+
+    double slice(double held, double mark, double point_value, double fx, double equity) const noexcept {
+        return slice(held, mark, point_value, fx, equity, mark, mark);
+    }
+
+    double slice(double held, double mark, double point_value, double fx,
+                 double equity, double equity_mark, double call_price) const noexcept {
+        const double unit_value = mark * point_value * fx;
+        const double call_value = call_price * point_value * fx;
+        if (!finite(unit_value) || !(unit_value > 0.0) || !finite(call_value)
+            || !(call_value > 0.0) || !finite(held) || !finite(equity))
+            return 0.0;
+        const double basis = equity_mark * point_value * fx;
+        const double marked_equity = equity + (unit_value - basis) * held;
+        if (!(money_round(std::abs(held) * unit_value * rate) > marked_equity)) return 0.0;
+        // The checkpoint decides whether a call is due. Size that call at
+        // its own booking: both the deficit and one unit's release move there.
+        const double slope = std::abs(held) * rate - held;
+        const double basis_deficit = std::abs(held) * basis * rate - equity;
+        const double call_deficit = basis_deficit + (call_value - basis) * slope;
+        const double whole_units = std::trunc(call_deficit / (call_value * rate));
+        return std::min(std::abs(held), std::max(1.0, multiple * whole_units));
+    }
+};
 
 } // namespace pineforge::order_action

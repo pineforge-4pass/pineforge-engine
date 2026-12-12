@@ -227,9 +227,7 @@ public:
             budget_.expire_transfer();
     }
     DirectCloseRouting direct_close_routing(const Calculation& c, bool full) const {
-        const bool allow_non_pooc = !(declared_ & kDeclaredCountPoocFullClose);
         return active() && configuration_.count_pooc_full_close && full
-            && (c.process_on_close || allow_non_pooc)
             && !c.calc_on_fills && !c.magnifier && !c.stream_warmup
             && c.stream_idle && !c.coof_scheduler && c.fifo
             ? DirectCloseRouting::Observe : DirectCloseRouting::Ignore;

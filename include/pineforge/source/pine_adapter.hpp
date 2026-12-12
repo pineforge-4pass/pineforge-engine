@@ -23,8 +23,10 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <iterator>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <memory>
@@ -247,7 +249,7 @@ struct PlacementSnapshot {
     // held no lot but had an entry order working: TradingView binds it to the
     // entry id, so it waits for that id's next fill through closes, the flat
     // and a cancel and re-entry of the id. Cleared when the id fills, which
-    // binds the exit to that fill's lot (ExitBindingRuleSwitches).
+    // binds the exit to that fill's lot.
     bool pending_bound_exit = false;
     // This entry survived the session's loss block at the closing print.
     bool closing_loss_reentry = false;
@@ -287,7 +289,19 @@ struct PlacementSnapshot {
     bool replacement_predecessor_market = false;
     bool terms_priced_reverse = false;
     double frozen_reversal_transaction = std::numeric_limits<double>::quiet_NaN();
-    std::int64_t placement_cycle = 0;
+    // One book opening at the command: positive while its lots are open,
+    // negative after they close, zero before the first opening. This lets
+    // a resting order measure elapsed openings without binding to closed lots.
+    std::int64_t opening_at_placement = 0;
+    void capture_cycle(std::int64_t live, std::int64_t last_opened) noexcept {
+        opening_at_placement = live ? live : -last_opened;
+    }
+    std::int64_t placement_cycle() const noexcept {
+        return std::max<std::int64_t>(0, opening_at_placement);
+    }
+    std::int64_t last_opening_at_placement() const noexcept {
+        return std::abs(opening_at_placement);
+    }
     std::uint64_t sequential_group = 0;
     std::uint8_t sequential_rank = 0;
     bool has_full_entry_bracket = false;
@@ -319,7 +333,8 @@ struct PlacementSnapshot {
     // placement layout. These numbers belong to the send, not a match.
     double send_close = 0.0;
     double short_margin_per_price_unit = 0.0;
-    double send_close_equity = 0.0;
+    // NaN means this row never captured the sending bar; zero is a real budget.
+    double send_close_equity = std::numeric_limits<double>::quiet_NaN();
     bool close_retire_ledger_whole = false;
     double long_margin_per_price_unit = 0.0;
     double margin_per_price_unit(bool buy) const noexcept {
@@ -342,16 +357,11 @@ struct PlacementSnapshot {
     // follows both a named strategy.close() and a strategy.cancel() naming an
     // exit leg belonging to that closed entry (#1010, #1131).
     bool pooc_old_exit_cancel_flip = false;
-    // A close-first entry (MarginRuleSwitches::close_first_admission): the
-    // script called strategy.close(<held id>) or strategy.close_all() of the
-    // position this entry opposes earlier on the entry's own script bar.
-    // Recorded once, at the entry() call; both admission halves read it.
+    // A whole close of the opposite position preceded this entry on its bar.
     bool close_first_entry = false;
     bool history_cancel_close = false;
     bool history_whole_lot_close = false;
-    // A reversal the placement half refused at its signal (rule 5);
-    // it stays placed so the script's later close of the held id is an
-    // ordinary close, and drops at its fill.
+    // A stored price refusal contributes no projected or executable units.
     bool signal_price_refused = false;
     bool projection_over_pyramiding = false;
     bool projection_opposite_market_predecessor = false;
@@ -401,6 +411,17 @@ struct PlacementSnapshot {
     double projection_affordability_signal_price = std::numeric_limits<double>::quiet_NaN();
     double projection_affordability_held_qty = std::numeric_limits<double>::quiet_NaN();
     PineSizingSnapshot sizing{};
+    // The would-be fill at the sending close, converted at that bar's FX.
+    double send_account_price = std::numeric_limits<double>::quiet_NaN();
+    double fill_budget() const noexcept {
+        return std::isnan(send_close_equity) ? sizing.equity : send_close_equity;
+    }
+    double sending_price() const noexcept {
+        return std::isnan(send_account_price) ? sizing.mark * sizing.fx : send_account_price;
+    }
+    bool has_distinct_send_price() const noexcept {
+        return !std::isnan(send_account_price) && send_account_price != sizing.mark * sizing.fx;
+    }
     PineExitLevels exit_levels{};
     // Resolved absolute trail activation used by the source fill policy when
     // trail_points is lowered after its parent opening becomes live.
@@ -467,63 +488,9 @@ void placement_audit_scan_hit(const PlacementTable* table, std::uint64_t incarna
 const std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>>*
 placement_audit_tombstones(const PlacementTable* table);
 
-// The TradingView margin rules pinned on the tapes under
-// tests/fixtures/margin_call_rules, tests/fixtures/margin_ledger_rules and
-// tests/fixtures/admission_rules, one switch each so a regression bisects per
-// rule; all on, only tests change one. Process-wide, read by every adapter;
-// not installed API and no strategy input reaches it.
-//
-// The admission at the signal and at the fill is two switches:
-// unified_placement is its placement half (rules 2 and 5 at the signal close
-// for default orders and reversals; the block in entry() and the signal half
-// inside resolve_terms) and fill_price_recheck its fill half (sig10(sig10(E) /
-// (Q m)) against the slipped tick-built fill quote, a whole drop).
-// close_first_admission exempts a close-first entry -- one the script placed
-// behind its own strategy.close(<held id>) or strategy.close_all() of the
-// position it opposes, on the same bar -- from rule 5 and from the fill half;
-// rule 2 still judges it.
-struct MarginRuleSwitches {
-    bool unified_placement = true;        // placement half: rules 2 and 5 at the signal
-    bool fill_price_recheck = true;       // fill half: the price-scale re-check
-    bool close_first_admission = true;    // a close-first entry: rule 2 only
-    bool gain_loss_money = true;          // realized money as the G + L sums
-    bool dust_unit_call = true;           // a dust restore calls one unit
-    bool long_open_close_checks = true;   // a long's one-unit call at open, low and close
-    bool negative_free_cash_call = true;  // negative free cash calls the unit too
-    bool coof_next_point_close = true;    // COOF close after a call at the next point
-    bool close_point_reversal = true;     // a close_all sized before a close-point call
-    // At the open, the orders the opening print executes fill before the
-    // margin check runs there.
-    bool point_fills_before_margin = true;
-    // The point order counts a stop or limit leg of a strategy.exit that also
-    // trails (trail_points, trail_offset or trail_price) like any other
-    // protective exit: the trail leaves the reached leg's order unchanged.
-    bool point_order_trailing_exits = true;
-    // The pyramiding cap counts open close-ledger records, one per entry
-    // fill not yet booked, not physical lots.
-    bool pyramiding_ledger_records = true;
-    // A partial strategy.exit child that filled is never revived for the
-    // entry incarnation it filled under.
-    bool exit_child_tombstones = true;
-    // Rule 2's exact tie judges a reversal beside resting exit stop/trail legs.
-    bool tie_reversal_beside_exits = true;
-};
-MarginRuleSwitches& margin_rule_switches() noexcept;
-
-// One switch per TradingView rule pinned on the tapes under
-// tests/fixtures/explicit_qty_floor and tests/fixtures/pooc_close_bar_fills, so
-// a regression bisects per rule. All on; only tests change one. Process-wide,
-// read by every adapter and source host; not installed API, and no strategy
-// input reaches it. The session clock rule keeps its own switch (session_time.hpp).
+// Process-wide controls for the bracket and fill scheduling tests.
+// Only tests change them; no strategy input reaches them.
 struct ScriptRuleSwitches {
-    // An explicit strategy.entry quantity the grid floor would snap UP to a
-    // grid point (within 1e-6 of a lot below it) is floored on its shortest
-    // decimal instead: 3124.9999999999973 trades 3124.
-    bool explicit_qty_decimal_floor = true;
-    // Script-visible strategy.equity / strategy.openprofit mark an open
-    // position at the tick-built close floor(close / mintick + 0.5) * mintick
-    // when the close is off the tick grid (NYSE:F 15m half-cent closes).
-    bool equity_tick_mark = true;
     // Under process_orders_on_close, a stop entry and its re-issued bracket
     // that both fill inside one bar settle before the close-time script even
     // when the book still holds an exit whose entry is neither open nor
@@ -533,28 +500,9 @@ struct ScriptRuleSwitches {
 };
 ScriptRuleSwitches& script_rule_switches() noexcept;
 
-// One switch per part of TradingView's strategy.exit binding rule, pinned on
-// the tapes under tests/fixtures/exit_binding, the pending-* tapes of
-// tests/fixtures/global_exit_children, tests/fixtures/cross_side_exit and
-// tests/fixtures/same_side_exit and tests/fixtures/per_entry_exit, so a
-// regression bisects per part. A strategy.exit binds when it is called: to
-// its entry's open lots, else to the entry id while an order of it is
-// working, else the call is ignored. Every part but
-// global_exit_binds_held_position and global_exit_per_entry_levels acts only
-// with margin requirements off (margin_long = margin_short = 0), the
-// setting of their tapes. All on; only
-// tests change one. Process-wide, read by every adapter; not installed API,
-// and no strategy input reaches it.
+// Process-wide controls for the resting-entry and per-entry exit tests.
+// Only tests change them; no strategy input reaches them.
 struct ExitBindingRuleSwitches {
-    // An exit called in position for an entry id with no lot but a limit or
-    // stop order working is bound to the id: a close or the flat does not
-    // remove it, a cancel of the id's order keeps it for the id's next order,
-    // and the id's next fill binds it (PlacementSnapshot::pending_bound_exit).
-    bool pending_bound_exit_survives_flat = true;
-    // A global exit called while the book is flat binds to the limit and
-    // stop entry orders working then: it waits for their fill instead of
-    // ending on the flat book.
-    bool global_exit_binds_working_entries = true;
     // Under process_orders_on_close an entry order of the side a close
     // flattens, resting from an earlier bar, survives that close when it is
     // a stop, as a limit does.
@@ -563,15 +511,7 @@ struct ExitBindingRuleSwitches {
     // still at the pyramiding cap once its bar's closes are done, leaves the
     // book at the next opening, judged at that opening only.
     bool priced_add_at_cap_not_placed = true;
-    // A global exit called while a position is held binds to that position,
-    // whatever the margin setting: an entry order of either side working
-    // beside it (resting, placed earlier in the same calculation, or queued
-    // by a fill recalculation) lends it neither its side nor its price
-    // basis, nor a wait for its fill. Its limit and stop rest on the held
-    // side and a profit, loss or trail leg resolves against the held
-    // position (PineExecutionAdapter::exit()).
-    bool global_exit_binds_held_position = true;
-    // Such a held global exit with relative legs (profit, loss) covers the
+    // A held global exit with relative legs (profit, loss) covers the
     // position entry by entry once it holds two entries: each entry has its
     // own bracket at levels from its own fill price, an entry filling after
     // the call gets its bracket at its fill (live for the rest of that bar),
@@ -583,25 +523,6 @@ struct ExitBindingRuleSwitches {
     bool global_exit_per_entry_levels = true;
 };
 ExitBindingRuleSwitches& exit_binding_rule_switches() noexcept;
-
-// One switch per part of TradingView's same-pass position view under
-// process_orders_on_close, pinned on the tapes under
-// tests/fixtures/pooc_close_fill_view: an order that fills at the bar's close
-// stays invisible to the script pass that placed it. Both parts act only at
-// the re-issued exit that exit() fills at its call (its current-close path,
-// stop or limit leg); an ordinary close_all keeps its own size freeze
-// Freeze-aware. All on; only tests change one. Process-wide, read by every adapter;
-// not installed API, and no strategy input reaches it.
-struct PoocCloseFillViewSwitches {
-    // The rest of the pass reads the pre-fill strategy.position_size (and so
-    // strategy.position_size[1] < 0 and strategy.position_size == 0 stays
-    // false until the next bar).
-    bool current_exit_keeps_position_view = true;
-    // ... and the pre-fill strategy.position_avg_price, while the frozen
-    // view holds. Needs current_exit_keeps_position_view.
-    bool current_exit_keeps_average_price = true;
-};
-PoocCloseFillViewSwitches& pooc_close_fill_view_switches() noexcept;
 } // namespace detail
 
 #ifndef PINEFORGE_PLACEMENT_AUDIT
@@ -1913,13 +1834,7 @@ public:
     // financial commit. Host held-units publication must follow validation.
     void preflight_id_pair_precommit(const NativePrecommitView&) const;
     NativePrecommitVerdict validate_precommit(const NativePrecommitView&) const;
-    // The three policy answers the kernel's margin model asks of its
-    // host. `margin_check_allowed` is TradingView's scheduling -- the kernel
-    // offers its own check points and the adapter admits only the ones
-    // TradingView would also check at; `resolve_margin_requirement` is
-    // TradingView's money (its fee-adjusted equity basis and its
-    // ten-significant-digit requirement); `resolve_margin_call_units` is its
-    // sizing (the lot-floored 4x restore and the whole-drop band).
+    // Timing and money for positions not opened from flat.
     // TradingView's margin money at one mark: the requirement (on its
     // ten-significant-digit ladder where a lot is worth under one unit of
     // account) against its fee-adjusted live equity. One implementation, read
@@ -1949,13 +1864,15 @@ public:
                                          const SourceMarginMoney& money, double called,
                                          double fill, std::int64_t sub_bar_open_ms) const;
     double source_margin_fill_price(double fire, bool close_is_buy) const;
+    double kernel_margin_fill_price(double print, bool buy) const;
 
     bool source_margin_rounded_tie_veto() const;
     bool margin_check_allowed(const NativeMarginCheckPoint&) const;
     bool intrabar_sample_checked(const NativeMarginCheckPoint&) const;
     std::optional<NativeMarginDecision> resolve_margin_requirement(
         const NativeMarginRequirementView&) const;
-    std::optional<double> resolve_margin_call_units(const NativeMarginCallView&) const;
+    bool position_has_margin_terms() const;
+    void apply_open_margin_schedule(const Bar&, const Bar&, bool, const NativeDecisionContext&);
     void on_bar_open(const Bar&, const NativeDecisionContext&);
     void on_tick(const Bar&, const NativeTickContext&);
     // Called from the generic calculation callback before the source script
@@ -2490,7 +2407,6 @@ private:
     void apply_fx_open_margin_slice(const Bar&, const NativeDecisionContext&);
     void apply_fx_opening_margin_slice(const native_order::ExecutionAppliedEvent&,
                                        const NativeDecisionContext&);
-    void schedule_preopen_margin_slice(const Bar&, const NativeDecisionContext&);
     bool leveraged_entry_bar_checked() const noexcept;
     bool preopen_slice_class(const PlacementSnapshot&,
                              const NativeDecisionContext&) const noexcept;
@@ -2519,21 +2435,18 @@ private:
     std::optional<double> pooc_fee_units(const PineSizingSnapshot&) const;
     double tv_pooc_fee_grossed_unit(double price) const;
     bool unified_admission_scope(const PlacementSnapshot&, bool market_or_stop,
-                                 double signed_units, double units,
-                                 bool beside_exits = false) const;
+                                 double signed_units, double units) const;
     bool unified_admission_terms(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
                                  bool market_or_stop, bool opposite,
-                                 native_order::ExecutionTerms& result, bool& admitted) const;
-    bool unified_fill_admits(const PlacementSnapshot&, double units, double quote) const;
+                                 native_order::ExecutionTerms& result) const;
+    bool unified_fill_admits(const PlacementSnapshot&, double units, double booked_price) const;
     void record_close_first(bool whole_position);
-    bool all_in_reversal_precedes_close_all(double held) const;
     void credit_pyramiding_record(const SourceId& id, std::uint64_t incarnation, double units);
     void book_pyramiding_records(const SourceId& id, std::uint64_t armed_for, double units);
     std::optional<std::size_t> open_ledger_records() const;
     std::optional<std::size_t> held_ledger_records() const;
     std::uint64_t entry_incarnation_of(const SourceId& from_entry) const;
     bool exit_tombstoned(const SourceId& exit_id, const SourceId& from_entry) const;
-    bool unified_placement_book_clear() const;
     bool pinned_lot_grid() const;
     bool slipped_long_margin_scope() const;
     bool slipped_long_book_scope() const;
@@ -2597,12 +2510,11 @@ private:
                                         double equity_before, double held_before, double fill,
                                         std::int64_t sub_bar_open_ms) const;
     double call_short_with_lagged_follow_up(double mark, double units,
-                                            const NativeDecisionContext&, bool owed = false);
+                                            const NativeDecisionContext&);
     bool whole_share_lag_scope() const noexcept;
     double whole_share_lag_units(const std::vector<std::pair<double, double>>& taken,
                                  double equity_before, double held_before, double fill,
                                  std::int64_t sub_bar_open_ms) const;
-    bool open_call_owing_follow_up(double opening_mark, const NativeDecisionContext&);
     bool short_path_points_scope(const NativeDecisionContext&) const;
     void execute_owed_short_follow_up(int point, double price, const NativeDecisionContext&);
     void hold_owed_close_follow_up(double close, const NativeDecisionContext&);
@@ -2766,7 +2678,10 @@ private:
     enum class OpenBracketFill : std::uint8_t { Other, Reentry, ThroughLimit };
     OpenBracketFill open_bracket_fill(const native_order::ExecutionAppliedEvent&,
                                       const NativeDecisionContext&, const PlacementSnapshot&) const;
-    double coof_next_waypoint(int* path_index = nullptr) const noexcept;
+    void aim_coof_order(std::optional<native_order::PathPoint>&,
+                        native_order::PathPoint) const noexcept;
+    double coof_next_waypoint(int* path_index = nullptr,
+                              std::optional<native_order::PathPoint>* destination = nullptr) const noexcept;
     bool coof_remaining_recrosses(double level, bool long_position) const noexcept;
     bool coof_leg_reaches_exit(const PlacementSnapshot&) const noexcept;
     void flush_coof_tail(bool openings_only = false,
@@ -3007,9 +2922,10 @@ private:
     void place_entry(const SourceId& id, bool is_long, double limit_price, double stop_price,
                      double qty, const std::string& comment, const std::string& oca_name,
                      int oca_type, int qty_type);
-    void capture_order_funds(PlacementSnapshot&) const;
+    order_action::SubmitFunds capture_order_funds(PlacementSnapshot&) const;
     bool admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
-                                  double position, native_order::Transact amount);
+                                  const order_action::SubmitFunds&, double projected,
+                                  double live, native_order::Transact amount);
     void withdraw_unfunded_replacement(const PlacementSnapshot&);
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
@@ -3170,8 +3086,9 @@ private:
     // at that opening's fill places its one order for
     // (arm_standing_exits_for_opening).
     native_order::RequestHandle materializing_parent_{};
-    std::int64_t current_position_cycle_ = 0;
-    int current_position_sign_ = 0;
+    // Preserve the published adapter layout without storing a cycle or side.
+    std::uint64_t : 64;
+    std::uint32_t : 32;
     std::uint32_t whole_lot_qty_close_entry_seq_ = 0;
     std::uint64_t next_sequential_group_ = 0;
     bool source_batch_mutated_ = false;
@@ -3378,11 +3295,9 @@ private:
     std::int64_t close_call_after_script_bar_ = std::numeric_limits<std::int64_t>::min();
     double close_call_after_script_book_ = 0.0;
     double close_call_after_script_units_ = 0.0;
-    // The opening checkpoint a market entry opening the book at an open owes
-    // once the exit legs it released, marketable at that open, have filled
-    // there, on the book they leave (MarginOpeningSwitches::
-    // open_marketable_exit_first): the script bar, the entry's request and id
-    // and its fill.
+    // The opening checkpoint waits for the exit legs released and already
+    // marketable at the open. Remember the bar, opening request, id and
+    // fill price to check the book those legs leave.
     std::int64_t open_exit_first_bar_ = std::numeric_limits<std::int64_t>::min();
     std::uint64_t open_exit_first_origin_ = 0;
     SourceId open_exit_first_id_{};
@@ -3405,7 +3320,7 @@ private:
     bool fixture_verify_source_entry_slots_ = false;
     bool fixture_bracket_remove_precheck_ = true;
     // Set while an open's calls that TradingView does not repeat at one
-    // price book (run_close_sized_open_calls, open_call_owing_follow_up); the
+    // price book (run_close_sized_open_calls); the
     // requests submitted meanwhile are listed in unrepeated_margin_calls_
     // until their on_applied, dispatched after the open's hook returns, reads
     // them there (recheck_at_fill). Not state: the flag is set and cleared
@@ -3710,125 +3625,11 @@ private:
                                             const SourceId* cancelled_id = nullptr) const;
     bool another_child_fills_on_leg(const PlacementSnapshot&, const native_order::ExecutionAppliedEvent&,
                                     const NativeDecisionContext&, bool closing_long) const;
-    // Whether a default percent-of-equity long stop entry that fills at the
-    // level it was sized at passes the price-scale fill check
-    // (unified_fill_admits), though its cost exceeds the binary equity by the
-    // rounding of its ten-digit sizing money: validate_precommit's true-flat
-    // gap check then does not refuse it (engine issue 1031). Appended like
-    // the declarations above; no state.
-    bool level_sized_stop_fill_admits(const PlacementSnapshot&, const NativePrecommitView&) const;
 #ifndef NDEBUG
     std::array<std::uint64_t, 3> retirement_validation_state() const;
 #endif
     // Whether a margin call of the refusal's bar and position was booked before it; no state.
     bool margin_call_came_first(const native_order::MatchRejectedEvent& event) const;
 };
-
-namespace detail {
-// The TradingView margin-call schedule rules pinned on the tapes under
-// tests/fixtures/margin_call_rules (short-cutoff-gate) and
-// tests/fixtures/margin_schedule_rules, one switch each so a regression
-// bisects per rule; all on, only tests change one. Process-wide, read by every
-// adapter; not installed API and no strategy input reaches it.
-struct MarginScheduleSwitches {
-    // A short's call of X units found at mark p is taken only where it
-    // restores the book at its own slipped print p': X p' m > Q p' m - E(p).
-    bool short_call_gate = true;
-    // A carried process_orders_on_close short is checked at every point of
-    // its bar's path before the script: the open, both extremes, the close.
-    // Ablate it together with close_call_follow_up_at_open: each corrects its
-    // own bars, and with one off the other's equity error can flip a later
-    // one-lot boundary (a third-party NYSE:F 15 strategy: 144 exact rows with this on and
-    // the follow-up off, 169 with both off, 177 with both on).
-    bool short_path_points = true;
-    // After a short's call TradingView checks the book again at the call's
-    // fill with the called units out of it but their P&L unbooked, lot by
-    // lot, first in first out, and calls the last still-short check's
-    // lot-floored restore four times at the bar's next path point.
-    bool lagged_short_follow_up = true;
-    // A deficit the open's check found and vetoed stays pending: the first
-    // path point whose segment touches a resting exit is checked before that
-    // exit, and after a call there the exit fills at that point.
-    bool pending_veto_first = true;
-    // A reversal or close the script placed at a close where a margin call
-    // is booked after it keeps the close quantity the script saw.
-    bool frozen_reversal_close = true;
-    // A same-side add at full margin is judged as the whole book at the
-    // tick-built signal close against the fee-charged equity there.
-    bool add_signal_close = true;
-    // A long's lagged follow-up on whole-share lot grids too.
-    bool whole_share_lagged_follow_up = true;
-    // The money of a commission-free long's one-unit call after a trade
-    // history: initial capital plus the G + L sums.
-    bool long_call_gain_loss = true;
-    // A process_orders_on_close short's call sized at the previous close and
-    // executed at the open is followed at that open, at the call's own fill.
-    bool close_call_follow_up_at_open = true;
-    // A process_orders_on_close short's lagged follow-up owed to its bar's
-    // close is booked after the script, ahead of the fills of the orders the
-    // script placed there, which keep the sizes they were placed with: a
-    // strategy.close(id) or close_all() opens the excess on the other side as
-    // its own lot, a reversal entry's excess joins the entry's lot.
-    bool close_follow_up_after_script = true;
-};
-MarginScheduleSwitches& margin_schedule_switches() noexcept;
-
-// The opening-call rules pinned on the tapes under
-// tests/fixtures/margin_open_rules: the call a full-margin
-// process_orders_on_close position takes at the open after the close fill
-// that opened it, the open's check after an add filled there, the fill-time
-// admission of an explicit quantity at the open and the refined lagged
-// follow-up. One switch each so a regression bisects per rule; all on, only
-// tests change one. Process-wide; not installed API and no strategy input
-// reaches it.
-struct MarginOpeningSwitches {
-    // The call is sized at the source close c': money and unit margin at c',
-    // a long's as a short's.
-    bool close_sized_long_call = true;
-    // Its one-unit band and the short gate are priced at the call's own
-    // print, the open's tick moved by the exit side's slippage.
-    bool close_call_gate_at_print = true;
-    // After it the open checks the booked book at its own mark, gated at the
-    // same print; short there with nothing booked, the sequence ends.
-    bool booked_open_recheck = true;
-    // Then the lagged follow-up of the last call, at that print; a short's
-    // booked re-check owes it to the first extreme instead.
-    bool open_print_follow_up = true;
-    // A leveraged book's open check runs after the market adds filling at
-    // that open, on the book holding them and their entry fees.
-    bool open_check_after_add_fill = true;
-    // An explicit-quantity market entry from flat filling at the open is
-    // dropped where sig10(sig10(E) / Q m) is below the slipped open tick.
-    bool open_fill_admission = true;
-    // The lagged follow-up, with its one-unit fallback, on whole-share books.
-    bool whole_share_lagged_short = true;
-    // A follow-up that books leaves its own follow-up for the next point.
-    bool chained_follow_up = true;
-    // An owed follow-up is dropped at a point whose own check is short.
-    // In the opening-call scope the open's own call, and a short's booked
-    // re-check, owe their follow-up to the bar's first extreme.
-    bool short_point_drops_owed = true;
-    // The schedule on a book of several lots the close's fills opened: the
-    // call sized at the close on the whole book, taken first in first out,
-    // and its follow-up checked lot by lot over the lots it took.
-    bool lot_by_lot_open_follow_up = true;
-    // A market entry opening the book from flat at a bar's open (one entry,
-    // neither process_orders_on_close nor calc_on_order_fills) is checked
-    // there after the exit legs it released -- its own, and a strategy.exit
-    // without from_entry placed while flat after the entry -- already
-    // marketable at that open, have filled, on the book they leave, a long's
-    // as a short's; a leg the bar reaches only after the open fills after the
-    // check's call. Off, and for every other fill or leg: a short's check
-    // gives way to any leg the bar touches.
-    bool open_marketable_exit_first = true;
-    // A strategy.exit without from_entry called while flat with no entry
-    // order of any id working (not calc_on_order_fills) is void: the opening
-    // check of the market entry placed after it is taken as with no exit,
-    // and that entry's fill withdraws its legs, which never fill. Where a
-    // stop or limit entry fills first the legs keep their former course.
-    bool void_flat_global_exit = true;
-};
-MarginOpeningSwitches& margin_opening_switches() noexcept;
-} // namespace detail
 
 } // namespace pineforge::source

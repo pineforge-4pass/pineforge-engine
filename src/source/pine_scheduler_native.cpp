@@ -422,8 +422,10 @@ std::optional<PineScheduler::InputWaypoint> PineScheduler::next_input_waypoint(
         const auto& path = spec->intrabar.lower()->bars;
         if (found + 1 < path.data() + path.size()) successor = found + 1;
     }
+    const int interval = context.coordinate.interval_index;
+    const int sub = context.sub_index;
     const InputWaypoint next_open{successor ? successor->open
-        : std::numeric_limits<double>::quiet_NaN(), true};
+        : std::numeric_limits<double>::quiet_NaN(), true, native_order::PathPoint::next_open(context)};
     if (single_print(*found)) return next_open;
     const bool high_first = host.adapter_.source_path_uses_high_first(*found);
     const NativePathPhase phase[] = {
@@ -444,7 +446,7 @@ std::optional<PineScheduler::InputWaypoint> PineScheduler::next_input_waypoint(
         // binary64 ulp off the print (coof_fill_at_path_point): it is at the
         // waypoint, not short of it.
         if (index > 0 && index < 3 && !host.adapter_.coof_fill_at_path_point(price[index]))
-            return InputWaypoint{price[index], false};
+            return InputWaypoint{price[index], false, {interval, sub, index}};
         // The matcher's fill of a resting request at its own level AT the
         // intrabar's second extreme ends the leg there, and the
         // recalculation's market order fills at that extreme, as on a chart
@@ -454,8 +456,8 @@ std::optional<PineScheduler::InputWaypoint> PineScheduler::next_input_waypoint(
         // fill the adapter forced there -- a cascade's market order -- still
         // takes the next intrabar's open (the lower-timeframe open integration).
         if (index == 2 && !host.adapter_.coof_fill_forced_)
-            return InputWaypoint{price[index], false};
-        if (index < 2) return InputWaypoint{price[index + 1], false};
+            return InputWaypoint{price[index], false, {interval, sub, index}};
+        if (index < 2) return InputWaypoint{price[index + 1], false, {interval, sub, index + 1}};
         return next_open;
     }
     return std::nullopt;
@@ -1063,11 +1065,18 @@ void PineScheduler::recalculate(const native_order::ExecutionAppliedEvent& event
     // that sub-bar's own Open: the chart bar's first extreme says nothing
     // about it.
     const Bar* path_bar = lower_path_bar_at(host, context);
-    const bool open_point = path_bar
-        ? !single_print(*path_bar) && context.coordinate.path_phase == NativePathPhase::Open
-        : context.coordinate.path_phase == NativePathPhase::Open
-            || (bar_known && context.coordinate.path_phase == first_extreme
-                && event.cursor.t == 0.0);
+    NativePathPhase path_phase = context.coordinate.path_phase;
+    const int sample = std::abs(static_cast<int>(context.coordinate.distribution_point));
+    if (sample != 0) {
+        const NativePathPhase phases[]{NativePathPhase::Open, first_extreme,
+            first_extreme == NativePathPhase::High ? NativePathPhase::Low : NativePathPhase::High,
+            NativePathPhase::Close, NativePathPhase::None};
+        path_phase = phases[sample - 1];
+    }
+    const bool open_point = (!path_bar || !single_print(*path_bar))
+        && (path_phase == NativePathPhase::Open ||
+            (!path_bar && sample == 0 && bar_known && path_phase == first_extreme
+             && event.cursor.t == 0.0));
     const bool at_open = open_point && open_point_fills_ < 2;
     open_point_fills_ = at_open ? open_point_fills_ + 1 : 2;
     const bool first_open = at_open && !saw_open_fill_;
@@ -1114,6 +1123,7 @@ void PineScheduler::recalculate(const native_order::ExecutionAppliedEvent& event
         host.scheduler_update_session_state();
     }
     NativeDecisionContext coof_context = context;
+    coof_context.coordinate.path_phase = path_phase;
     if (at_open) coof_context.coordinate.path_phase = NativePathPhase::Open;
     else if (open_point && bar_known) coof_context.coordinate.path_phase = first_extreme;
     // timeframe.change() compares the script bar with the bar before it. A

@@ -922,13 +922,18 @@ static void test_month_history_at_session_open() {
             return;
         }
         const auto& at_open = h.reads[6];
+        // re-pinned: chart-only second previous close 11 -> na;
+        // derived from the rule; the old value had no TradingView reading.
+        // The split run's one-minute feed starts with the chart. Without evidence of
+        // an earlier trade in that month, the split run keeps its first close of 11.
+        const bool history_matches = split ? at_open.previous_two == 11 : is_na(at_open.previous_two);
         if (h.reads[5].close != 21 || at_open.close != 31 || at_open.previous != 21
-            || at_open.previous_two != 11) {
+            || !history_matches) {
             ++failures;
             std::printf("FAIL %s: before %.0f, at reopen (%.0f, %.0f, %.0f); "
-                        "expected 21 then (31, 21, 11)\n",
+                        "expected 21 then (31, 21, %s)\n",
                         split ? "split feed" : "chart feed", h.reads[5].close, at_open.close,
-                        at_open.previous, at_open.previous_two);
+                        at_open.previous, at_open.previous_two, split ? "11" : "na");
         }
     };
     check(false);

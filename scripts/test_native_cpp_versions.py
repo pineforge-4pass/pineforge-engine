@@ -205,12 +205,11 @@ class NativeVersions(unittest.TestCase):
 
     def test_hook_declarations_are_the_host_calling_the_kernel(self):
         # R5 D2-A: never virtual, and defined in the v20 epoch.
-        for name in ('declare_native_bar_open_hook', 'declare_native_precommit_hook'):
-            with self.subTest(name=name):
-                self.reject(FILES[8], '    void ' + name + '(bool implemented);',
-                            '    virtual void ' + name + '(bool implemented);')
-                self.reject(FILES[10], 'void NativeStrategyHost::' + name + '(',
-                            'void NativeStrategyHost::removed_' + name + '(')
+        name = 'declare_native_bar_open_hook'
+        self.reject(FILES[8], '    void ' + name + '(bool implemented);',
+                    '    virtual void ' + name + '(bool implemented);')
+        self.reject(FILES[10], 'void NativeStrategyHost::' + name + '(',
+                    'void NativeStrategyHost::removed_' + name + '(')
 
     def test_anchored_leg_rounding_is_pinned_and_folded_when_set(self):
         # The per-anchor rounding is a native_order_v8 member appended
@@ -298,7 +297,7 @@ class NativeVersions(unittest.TestCase):
             ('f.u(static_cast<uint64_t>(value.first_match));', ''),
             ('if (value.scope != native_order::NativeArmScope::OwnerLot) {', 'if (true) {'),
             ('f.u(static_cast<uint64_t>(value.scope));', ''),
-            ('&& !armed_after_print_here(*live);', ';'),
+            ('&& !armed_after_print_here(*live));', ');'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)

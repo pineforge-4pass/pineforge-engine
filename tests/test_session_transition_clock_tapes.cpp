@@ -14,14 +14,6 @@
 // session the row prints, and requires TradingView's answer on each: the
 // na-ness, and the stamp where the tape prints one. The script's sessions
 // and the comment's keys are read from the fixture's strategy.pine itself.
-//
-// Fail-before: with detail::session_clock_switches().transition_wall_clock
-// off (the plain wall-clock windows the engine read before the rule), the
-// same rows must NOT all match, and two known deviating bars must read the
-// old answers -- New York's 1800-0200 opening at 18:00 EDT (22:00 UTC) on
-// 2025-11-01, where TradingView opens it at 18:00 EST (23:00 UTC), and its
-// 06:15 UTC bar that morning, na before the rule and in the session on
-// TradingView's tape.
 #include <pineforge/bar.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/session_time.hpp>
@@ -315,7 +307,6 @@ int chart_close_stays_plain(bool& ok) {
 int main() {
     bool broken = false;
     int failures = 0;
-    pineforge::detail::session_clock_switches().transition_wall_clock = true;
     int total_rows = 0;
     for (const char* name : kFixtures) {
         const Tally t = replay(name, 8, broken);
@@ -326,7 +317,7 @@ int main() {
     }
     std::printf("all fixtures: rows checked %d / mismatches %d\n", total_rows, failures);
 
-    // Fail-before: the plain wall-clock windows the engine read before the session clock.
+    // Check the later opening and the earlier window's morning reading.
     const Site ny{std::string(), "1800-0200", "America/New_York"};
     const int64_t open_edt = 1762034400000;  // 2025-11-01 22:00 UTC, 18:00 EDT
     const int64_t open_est = 1762038000000;  // 2025-11-01 23:00 UTC, 18:00 EST
@@ -334,37 +325,17 @@ int main() {
     const int64_t on_edt = engine_time(open_edt, ny);
     const int64_t on_est = engine_time(open_est, ny);
     const int64_t on_phantom = engine_time(phantom, ny);
-    pineforge::detail::session_clock_switches().transition_wall_clock = false;
-    const int64_t off_edt = engine_time(open_edt, ny);
-    const int64_t off_est = engine_time(open_est, ny);
-    const int64_t off_phantom = engine_time(phantom, ny);
-    int off_failures = 0;
-    for (const char* name : kFixtures) {
-        const Tally t = replay(name, 0, broken);
-        std::printf("switch off: fixture %-28s rows checked %4d / mismatches %d\n", name, t.rows,
-                    t.mismatches);
-        off_failures += t.mismatches;
-    }
-    pineforge::detail::session_clock_switches().transition_wall_clock = true;
-    // The switch flips back cleanly: the day caches never mix the readings.
-    const int64_t again_edt = engine_time(open_edt, ny);
-    const int64_t again_phantom = engine_time(phantom, ny);
-    std::printf("switch off: all fixtures mismatches %d (must be > 0)\n", off_failures);
-    std::printf("NY 1800-0200 2025-11-01 22:00Z: on=%s off=%s; 23:00Z: on=%lld off=%lld; "
-                "06:15Z: on=%s off=%s\n",
-                pineforge::is_na(on_edt) ? "na" : std::to_string(on_edt).c_str(),
-                pineforge::is_na(off_edt) ? "na" : std::to_string(off_edt).c_str(),
-                static_cast<long long>(on_est), static_cast<long long>(off_est),
-                pineforge::is_na(on_phantom) ? "na" : std::to_string(on_phantom).c_str(),
-                pineforge::is_na(off_phantom) ? "na" : std::to_string(off_phantom).c_str());
     bool chart_ok = true;
     const int chart_differing = chart_close_stays_plain(chart_ok);
+    // Reading the symbol's plain windows must not change the session cache.
+    const int64_t again_edt = engine_time(open_edt, ny);
+    const int64_t again_phantom = engine_time(phantom, ny);
     std::printf("chart time_close on the plain windows: %s (%d bars where the session clock "
                 "would differ, must be > 0)\n", chart_ok ? "yes" : "NO", chart_differing);
-    bool ok = !broken && failures == 0 && off_failures > 0 && chart_ok && chart_differing > 0;
-    ok = ok && pineforge::is_na(on_edt) && off_edt == open_edt;  // TV: na until 18:00 EST
-    ok = ok && on_est == open_est && off_est == open_est;
-    ok = ok && on_phantom == phantom && pineforge::is_na(off_phantom);
+    bool ok = !broken && failures == 0 && chart_ok && chart_differing > 0;
+    ok = ok && pineforge::is_na(on_edt);
+    ok = ok && on_est == open_est;
+    ok = ok && on_phantom == phantom;
     ok = ok && pineforge::is_na(again_edt) && again_phantom == phantom;
     if (!ok) {
         std::printf("FAIL\n");

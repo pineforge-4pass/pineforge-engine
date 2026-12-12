@@ -101,11 +101,7 @@ void test_funded_and_preserved_entry_active_controls() {
         CHECK(near(funded.rows()[0].qty, 866832.09));
         CHECK(funded.rows()[0].exit_time == 2000);
     }
-    // TV's entry-active control exits at the entry close. Both the prior
-    // and current runtime defer that separate behavior to the next open;
-    // retain that known timing gap here and prove this change does not add
-    // a rounding trim from a later waypoint. The original TV oracle and
-    // failing timing assertions are retained in campaign evidence.
+    // TradingView exits at the entry close; the close-pass rule closes the former timing gap.
     LongTrail immediate;
     immediate.entry_active = true;
     immediate.run(bars.data(), static_cast<int>(bars.size()));
@@ -113,8 +109,8 @@ void test_funded_and_preserved_entry_active_controls() {
     if (!immediate.rows().empty()) {
         CHECK(immediate.rows()[0].exit_id == "LX");
         CHECK(near(immediate.rows()[0].qty, 866832.09));
-        CHECK(immediate.rows()[0].exit_time == 2000);
-        CHECK(near(immediate.rows()[0].exit_price, 1.15225));
+        CHECK(immediate.rows()[0].exit_time == bars[0].timestamp);
+        CHECK(near(immediate.rows()[0].exit_price, bars[0].close));
     }
 }
 

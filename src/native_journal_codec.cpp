@@ -98,8 +98,14 @@ VALUE(BindOpening, x.opening, x.cycle)
 VALUE(BindOpenings, x.openings, x.cycle, x.external_openings)
 VALUE(BindCohort, x.cohort)
 VALUE(Member, x.group, x.cohort, x.effect)
-VALUE(Request, x.intent, x.label, x.comment, x.trigger, x.capacity, x.owner, x.group,
-      x.anchor, x.fill_priority.open, x.fill_priority.path)
+VALUE(PathPoint, x.interval_index, x.sub_index, x.slot)
+// The anchor tag describes this request alone, even when an event carries two.
+constexpr std::uint64_t destination_bit = std::uint64_t{1} << 63;
+template<class A> void fields(A& a, Request& x) {
+    a(x.intent, x.label, x.comment, x.trigger, x.capacity, x.owner, x.group);
+    a.anchor_and_destination(x);
+    a(x.fill_priority.open, x.fill_priority.path);
+}
 VALUE(NativeCoordinate, x.ordinal, x.interval_index, x.input_interval_index,
       x.open_ms, x.eligible_open_ms, x.last_traded_close_ms, x.next_period_open_ms,
       x.next_input_open_ms, x.effective_time_ms, x.source_price_time_ms,
@@ -177,6 +183,11 @@ struct Save {
     jc::Writer& out;
     template<class... T> void operator()(const T&... values) { (value(values), ...); }
     template<class T> void attempt(const T& x) { value(x); }
+    void anchor_and_destination(const Request& request) {
+        out.word(request.anchor.index() | (request.destination ? destination_bit : 0));
+        std::visit([&](const auto& anchor) { value(anchor); }, request.anchor);
+        if (request.destination) value(*request.destination);
+    }
     template<class T> void value(const T& x) {
         if (out.status != Status::ok) return;
         if constexpr (std::is_same_v<T, bool>) {
@@ -252,6 +263,15 @@ template<bool Owning> struct Load {
     bool stored_refusal;
     const SessionKey* definition_key = nullptr;
     bool reading_attempt = false;
+    void anchor_and_destination(Request& request) {
+        const auto tag = in.word();
+        if (in.status != Status::ok) return;
+        variant(request.anchor, tag & ~destination_bit);
+        if (tag & destination_bit) {
+            request.destination = PathPoint{};
+            value(*request.destination);
+        } else request.destination.reset();
+    }
     template<class... T> void operator()(T&... values) { (value(values), ...); }
     template<class T> void attempt(T& x) {
         // Only an internal history read can restore the caller's refused

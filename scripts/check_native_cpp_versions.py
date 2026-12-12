@@ -1184,7 +1184,7 @@ def check_texts(files):
                  'f.u(static_cast<uint64_t>(value.first_match));',
                  'if (value.scope != native_order::NativeArmScope::OwnerLot) {',
                  'f.u(static_cast<uint64_t>(value.scope));',
-                 '&& !armed_after_print_here(*live);',
+                 '&& !armed_after_print_here(*live));',
                  'bool hidden_until_armed(const native_order::LiveRequest& live) noexcept {',
                  'if (hidden_until_armed(live)) continue;'):
         if fold not in consumer_src:
@@ -1400,8 +1400,6 @@ def check_texts(files):
         # overridable entry point.
         (r'(?<!virtual )void\s+declare_native_bar_open_hook\s*\(\s*bool\s+\w+\s*\)\s*;',
          "declare_native_bar_open_hook"),
-        (r'(?<!virtual )void\s+declare_native_precommit_hook\s*\(\s*bool\s+\w+\s*\)\s*;',
-         "declare_native_precommit_hook"),
     )
     for pattern, name in required_host_methods:
         if len(re.findall(pattern, host)) != 1:
@@ -1442,8 +1440,7 @@ def check_texts(files):
              "NativeStrategyHost::native_risk_state",
              "NativeStrategyHost::native_sized_units",
              "NativeStrategyHost::native_open_lots",
-             "NativeStrategyHost::declare_native_bar_open_hook",
-             "NativeStrategyHost::declare_native_precommit_hook"),
+             "NativeStrategyHost::declare_native_bar_open_hook"),
             "engine_script_run_v20", r'\bNAME\s*\(')
 
 

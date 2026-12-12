@@ -133,14 +133,24 @@ bool check(const char* name, const std::vector<Bar>& bars, bool buy, bool at_clo
               << slices.size() << ", reports " << host.report_trade_count()
               << '/' << slices.size() << '\n';
     bool ok = counts;
+    double close_fill = na;
+    double expected_close_fill = na;
+    double edited_level = na;
     for (int i = 0; i < static_cast<int>(slices.size()); ++i) {
         const auto& slice = slices[i];
         const int entry = orders.at(slice.entry).bar + (at_close ? 0 : 1);
         const auto [exit, level] = touch(
             bars, orders.at(slice.bracket).bar + 1, last,
             price(slice.bracket), edit);
+        const bool fills_at_edited_close = at_close && exit == edit && level == bars[exit].close;
+        if (fills_at_edited_close) {
+            const double basis = price(slice.bracket);
+            expected_close_fill = level;
+            edited_level = basis + (level < basis ? -1.0 : 1.0) * 30000 * tick;
+        }
         if (i >= host.trade_count()) continue;
         const auto trade = host.get_trade(i);
+        if (fills_at_edited_close) close_fill = trade.exit_price;
         const bool match = trade.entry_bar_index == entry - first
             && trade.exit_bar_index == exit - first && trade.is_long == buy
             && trade.entry_time == bars[entry].timestamp
@@ -159,10 +169,14 @@ bool check(const char* name, const std::vector<Bar>& bars, bool buy, bool at_clo
                   << '\n';
         ok &= match;
     }
-    std::printf("%s %s %s closed=%d/%zu reports=%d/%zu %s\n",
+    std::printf("%s %s %s closed=%d/%zu reports=%d/%zu",
                 ok ? "PASS" : "FAIL", name, buy ? "long" : "short",
                 host.trade_count(), slices.size(), host.report_trade_count(),
-                slices.size(), host.last_error().c_str());
+                slices.size());
+    if (!std::isnan(expected_close_fill))
+        std::printf(" close-fill=%.2f/%.2f edited-level=%.2f",
+                    close_fill, expected_close_fill, edited_level);
+    std::printf(" %s\n", host.last_error().c_str());
     return ok;
 }
 

@@ -1106,24 +1106,28 @@ byte-identical exports each) and the ten `pending-*` tapes of
 the private fixture set `global_exit_children` pin it; the private fixture set `exit_binding`
 holds the controls and states the rule.
 
-`ExitBindingRuleSwitches` (`include/pineforge/source/pine_adapter.hpp`, read
-through `exit_binding_rule_switches()`) holds one switch per part, all on;
-only tests change one. `test_exit_binding_tapes` turns each off and requires
-exactly its tapes to depart, and replays every control as a backtest and as a
-stream.
+`PlacementSnapshot::pending_bound_exit` records that an exit is waiting
+for an id's first lot. The fill clears that mark. When the book is flat,
+`flush_pending_bracket_legs` keeps a global exit waiting for the limit and
+stop entries working at the call. These bindings apply to whole exits at
+absolute levels with margin requirements off (`margins_disabled`).
+
+When there is a position, a global exit takes its side and price basis
+from that position, whatever the margin setting. A working entry on either
+side cannot make the exit wait or supply its levels.
+
+`test_exit_binding_tapes` replays every control as a backtest and as a
+stream. It also disables each remaining `ExitBindingRuleSwitches` member
+in turn and checks which tapes depart.
 
 | Switch | Gates | Where |
 |---|---|---|
-| `pending_bound_exit_survives_flat` | an exit called in position for an id with no lot but a limit or stop order working is bound to the id (`PlacementSnapshot::pending_bound_exit`, cleared by the id's fill); a close or the flat leaves it; a cancel of the id's order keeps its call for the id's next order | `exit`, `retire_in_position_exits_at_flat`, `cancel_exit_orders_for_full_close`, `stash_id_bound_exits`, `rearm_id_bound_exits` |
-| `global_exit_binds_working_entries` | a global exit called flat waits for the fill of the limit and stop entry orders working | `flush_pending_bracket_legs` |
 | `resting_stop_entry_survives_close` | under `process_orders_on_close`, an earlier bar's stop entry of the side a close flattens survives it, as a limit does | the stale-entry cancel in `on_applied` |
 | `priced_add_at_cap_not_placed` | under `process_orders_on_close`, a priced add of an id holding no lot, still at the pyramiding cap once its bar's closes are done, leaves the book at the next opening, judged at that opening only | `withdraw_unplaced_cap_adds` in `on_bar_open` |
-| `global_exit_binds_held_position` | a global exit called while a position is held takes that position as its parent: an entry order of either side working beside it (resting, placed earlier in the calculation, or queued by a fill recalculation) lends it neither its side nor its price basis, nor a wait for its fill, so its limit and stop rest on the held side and a profit, loss or trail leg resolves against the held position | `observe_staged_parent` in `exit` |
 | `global_exit_per_entry_levels` | such a held global exit with relative legs covers the position entry by entry once it holds two entries: each entry's bracket at levels from its own fill, a later entry's placed at its fill, each filling once and closing the oldest trade, the brackets left ending on a flat book; at one point stop and market orders fill before limits, buys before sells | `per_entry_exit_call` in `exit`, `per_entry_exits_at_entry_fill` and `per_entry_exits_after_fill` in `on_applied`, `order_per_entry_point_ties` in `on_bar_close`, the units in `resolve_source_terms` |
 
-The first four parts' tapes run with margin requirements off (`margin_long =
-margin_short = 0`) and without `calc_on_order_fills`, and those parts act only
-there (`margins_disabled`). `global_exit_binds_held_position` is pinned by the
+The resting stop and priced add controls run with margin requirements off
+and without `calc_on_order_fills`. The held position rule is pinned by the
 15 synthetic tapes of the private fixture set `cross_side_exit`
 (`test_cross_side_exit_tapes`), NYSE:F 15m, with and without
 `calc_on_order_fills`: TradingView books each script that rests an opposite
@@ -1237,25 +1241,13 @@ ends. `PineStrategyHost::hold_script_average_price` writes it, and
 `release_script_average_price` restores the flat book's 0 right after
 `on_source_bar`, before the orders the pass placed settle.
 
-`PoocCloseFillViewSwitches` (`include/pineforge/source/pine_adapter.hpp`, read
-through `pooc_close_fill_view_switches()`) holds one switch per part, all on;
-only tests change one.
-
-| Switch | Gates | Where |
-|---|---|---|
-| `current_exit_keeps_position_view` | the re-issued exit filled at its call freezes the script's position view before it executes | the current-close block of `exit` |
-| `current_exit_keeps_average_price` | while that frozen view holds over the flat book, a generated `strategy.position_avg_price` read returns the pre-fill average | `hold_script_average_price`, `release_script_average_price` |
-
 The rule is pinned by the synthetic tapes of
 the private fixture set `pooc_close_fill_view` (`test_pooc_close_fill_view_tapes`),
 BINANCE:ETHUSDT.P 15m. They cover re-issued and first-issue exits,
 `strategy.close`, `strategy.close_all` and a long mirror, which all keep the
 pre-fill size. The re-issued exit, on its stop and on its limit leg, also
-keeps the pre-fill average. TradingView gave 0 counterexamples. The test
-clears each part, and exactly the re-issued short tapes depart. It also
-replays every tape as a stream with both parts on and off, and requires the
-per-bar broker-state hashes with the average part on and off to be equal
-wherever the trades are, so a held average that outlived its pass fails it.
+keeps the pre-fill average. The test compares each tape's stream trades
+with the backtest and checks that the broker recorded the exit bar's hash.
 The reference `job-2947` probe on BINANCE:ETHUSDT.P 15 lost its 2026-01-08
 23:30 UTC short and every later trade: a late exit observer behind a
 cooldown fired one bar early.

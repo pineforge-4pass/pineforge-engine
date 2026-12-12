@@ -53,9 +53,8 @@ bool check(Amount a, Schedule s) {
         || seed->opened != 1 || seed->price != (sell ? 80 : 100)
         || (!sell && (!protect || protect->bar != 1 || protect->price != 96 || protect->closed != 1)))
         return report("NOT COMPARED", label, a);
-    // A rearm is not a second call. The default marketable sell uses the signal
-    // of 120. The typed sells use their own stop of 124; the buy stop is 120.
-    const double price = sell && a != Amount::DefaultEquity ? 124.0 : 120.0;
+    // Derived from the rule (a money-sized stop entry is sized at its call: at its stop level, or at the signal close when the stop is marketable at the call); the old value had no TradingView reading.
+    const double price = 120.0;
     const double money = a == Amount::Cash ? 825.0 : 20'000.0 * 0.0425;
     const double contracts = std::floor(money / (price * 2) / 0.25) * 0.25;
     const double opened = sell ? -(contracts - 1) : contracts;

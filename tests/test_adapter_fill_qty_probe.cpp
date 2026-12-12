@@ -719,10 +719,9 @@ void shape_frozen_reversal_reports_its_close() {
 
 // (b) a sequential bracketed pair (construction of RaceProbe,
 // tests/test_same_tick_multi_entry_race.cpp: seed short 50, then two default
-// market longs on one bar, each with its own full bracket). The first member's
-// fill is the pair's Transact of max(|position|, own) = 200 (position +150
-// after it), never close-only; the probe, inside the callback that placed the
-// pair, reports 0.
+// market longs on one bar, each with its own full bracket). The first buy
+// closes the short and opens its full 200. The probe in the submitting
+// callback reports that this order is not close-only.
 class SequentialPair final : public pineforge::source::PineStrategyHost {
 public:
     SequentialPair() {
@@ -773,9 +772,7 @@ void shape_sequential_pair_member_is_not_close_only() {
     std::printf("  sequential pair: Long position after its fill %.17g, error '%s'\n",
                 r.after, host.last_error().c_str());
     CHECK(host.last_error().empty());
-    // The pair groups only against a LIVE prior member (place_entry scans
-    // live_handles_), so "Long" is live when the callback probes it: the
-    // probed incarnation is the one that fills.
+    // Compare the pending-order estimate with that same order's fill.
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.probe.incarnation != 0
           && r.filled == r.probe.incarnation);
     // Derived from the rule: the first buy's size includes the 50 it closes as well as its own size; the old value had no TradingView reading.

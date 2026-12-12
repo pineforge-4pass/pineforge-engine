@@ -50,18 +50,15 @@ public:
     double price = kMissing;
     int bar = -1;
 };
-}
 
-int main() {
-    // Not measured on TradingView: on these invented bars each sale releases more margin
-    // than its own fee, so the second sale can cover the remaining deficit.
+int check_cash_calls(double high) {
     // The opening fee leaves a deficit of 41. The first sale releases
     // 73 of margin but pays another 43, so the survivor is still short
     // by 11. A second sale of one unit at a later print covers that
     // deficit and its own ticket, even at the low.
     const pineforge::Bar bars[] = {
         {kOpen, kOpen, kOpen, kOpen, 1.0, 900'000},
-        {kOpen, kOpen, 64.0, kNextOpen, 1.0, 1'800'000},
+        {kOpen, high, 64.0, kNextOpen, 1.0, 1'800'000},
         {kNextOpen, kNextOpen, kNextOpen, kNextOpen, 1.0, 2'700'000},
     };
     CashFeeOpening book;
@@ -102,5 +99,21 @@ int main() {
                      book.live_position_size());
         return 1;
     }
+    if (high != kOpen && second.exit_price != high) {
+        std::fprintf(stderr, "FAIL: second one-unit call at %.17g expected the high %.17g\n",
+                     second.exit_price, high);
+        return 1;
+    }
     return 0;
+}
+}
+
+int main() {
+    // Not measured on TradingView: on these invented bars each sale releases more margin
+    // than its own fee, so the second sale can cover the remaining deficit.
+    const int original = check_cash_calls(kOpen);
+    // TradingView, 2026-12-11: a second one-unit call in one cash fill.
+    // The first sale's fee leaves a shortfall until the distinct high.
+    const int distinct_high = check_cash_calls(kOpen + 1.0);
+    return original || distinct_high;
 }

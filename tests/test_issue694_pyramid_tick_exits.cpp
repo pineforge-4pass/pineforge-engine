@@ -480,10 +480,17 @@ void check_crossover(const std::vector<Bar>& bars, int pyramiding) {
     control.run(control_bars.data(), static_cast<int>(control_bars.size()), "60", "60");
     const int changed = control.trade_count();
     const int expected = pyramid ? 1 : 0;
-    const bool control_pass = control.last_error().empty() && changed == expected;
-    std::printf("ROW %s CONTROL observed_closed=%d expected_closed=%d error=\"%s\"\n", row, changed, expected,
-                control.last_error().c_str());
-    std::printf("ROW %s CONTROL %s\n", row, control_pass ? "PASS" : "FAIL");
+    const bool ready = host.last_error().empty() && control.last_error().empty();
+    const bool control_pass = ready && host.trade_count() == want_closed && changed == expected;
+    if (!ready) {
+        std::printf("ROW %s CONTROL NOT COMPARED: baseline error=\"%s\" changed error=\"%s\" "
+                    "expected both empty\n", row, host.last_error().c_str(),
+                    control.last_error().c_str());
+    }
+    std::printf("ROW %s CONTROL %s baseline_closed=%d/%d changed_closed=%d/%d "
+                "baseline_error=\"%s\" changed_error=\"%s\" expected_empty\n",
+                row, control_pass ? "PASS" : "FAIL", host.trade_count(), want_closed,
+                changed, expected, host.last_error().c_str(), control.last_error().c_str());
     if (!control_pass) ++rows_failed;
 }
 

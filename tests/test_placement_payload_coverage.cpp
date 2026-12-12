@@ -36,8 +36,9 @@
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
 // expectation corrected: 2040 -> 2048, because #1223 adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
 // expectation corrected: 2048 -> 2056, because the placement retains the exit's requested percent.
+// expectation corrected: 2056 -> 2064, because the placement retains its send price in account currency.
 static_assert(
-    sizeof(pineforge::source::PlacementSnapshot) == 2056,
+    sizeof(pineforge::source::PlacementSnapshot) == 2064,
     "PlacementSnapshot size changed: add the new field to PAYLOAD_MEMBERS in "
     "src/source/exit_payload_codec.inc, payload_fields in "
     "src/source/exit_scratch_versions_production.cpp, and this test's field list");
@@ -366,7 +367,7 @@ Snapshot build_non_default_placement() {
     p.replacement_predecessor_market = true;
     p.terms_priced_reverse = true;
     p.frozen_reversal_transaction = 18.25;
-    p.placement_cycle = 9;
+    p.capture_cycle(0, 9);
     p.sequential_group = 301;
     p.sequential_rank = 4;
     p.has_full_entry_bracket = true;
@@ -421,6 +422,7 @@ Snapshot build_non_default_placement() {
     p.projection_affordability_signal_price = 27.5;
     p.projection_affordability_held_qty = 28.25;
     p.sizing = make_non_default_sizing();
+    p.send_account_price = 109.75;
     p.exit_levels = make_non_default_exit_levels();
     p.trail_activation_level = 109.25;
     p.retained_trail_best = 111.75;
@@ -997,7 +999,10 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_bool(view, "replacement_predecessor_market", out.replacement_predecessor_market, st);
     read_bool(view, "terms_priced_reverse", out.terms_priced_reverse, st);
     read_double(view, "frozen_reversal_transaction", out.frozen_reversal_transaction, st);
-    read_int(view, "placement_cycle", out.placement_cycle, st);
+    read_int(view, "placement_cycle", out.opening_at_placement, st);
+    pd::PayloadField opening;
+    if (view.find("opening_at_placement", opening) == Status::ok)
+        read_int(view, "opening_at_placement", out.opening_at_placement, st);
     read_int(view, "sequential_group", out.sequential_group, st);
     read_int(view, "sequential_rank", out.sequential_rank, st);
     read_bool(view, "has_full_entry_bracket", out.has_full_entry_bracket, st);
@@ -1052,6 +1057,7 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_double(view, "projection_affordability_signal_price", out.projection_affordability_signal_price, st);
     read_double(view, "projection_affordability_held_qty", out.projection_affordability_held_qty, st);
     decode_sizing(view, "sizing", out.sizing, st);
+    read_double(view, "send_account_price", out.send_account_price, st);
     decode_exit_levels(view, "exit_levels", out.exit_levels, st);
     read_double(view, "trail_activation_level", out.trail_activation_level, st);
     read_double(view, "retained_trail_best", out.retained_trail_best, st);

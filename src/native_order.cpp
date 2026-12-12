@@ -1769,7 +1769,24 @@ template <class Ar> void archive_io(Ar& ar, SelectedExposure& item) {
 }
 template <class Ar> void archive_io(Ar& ar, Request& item) {
     ar(item.intent); ar(item.label); ar(item.comment); ar(item.trigger);
-    ar(item.capacity); ar(item.owner); ar(item.group); ar(item.anchor);
+    ar(item.capacity); ar(item.owner); ar(item.group);
+    // With the bit clear, the two priorities still follow the anchor directly.
+    constexpr uint32_t destination_bit = uint32_t{1} << 31;
+    uint32_t tag = 0;
+    if constexpr (Ar::saving) {
+        tag = static_cast<uint32_t>(item.anchor.index());
+        if (item.destination) tag |= destination_bit;
+        ar(tag);
+        std::visit([&](auto& anchor) { ar(anchor); }, item.anchor);
+        if (item.destination) ar(*item.destination);
+    } else {
+        ar(tag);
+        archive_variant_load<0>(ar, item.anchor, tag & ~destination_bit);
+        if (tag & destination_bit) {
+            item.destination = PathPoint{};
+            ar(*item.destination);
+        } else item.destination.reset();
+    }
     ar(item.fill_priority.open); ar(item.fill_priority.path);
 }
 template <class Ar> void archive_io(Ar& ar, RequestDefinition& item) {
@@ -6780,6 +6797,11 @@ Preparation<Installed> WorkingRequestCore::apply_terms(
     return Installed{finish_direct(first)};
 }
 
+ExecutionScope WorkingRequestCore::cohort_fill_scope(SelectedExposure&& covered) const {
+    if (instance_->close_order == CloseOrder::OldestFirst) return execution::Book{};
+    return std::move(covered);
+}
+
 Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
         const RequestHandle& target,
         const ExecutionProposal& proposal,
@@ -7031,6 +7053,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
             || proposal.inspected_opened_units != 0.0) {
             return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
         }
+        canonical_scope = cohort_fill_scope(std::move(*scope));
     } else if (std::holds_alternative<BookTransaction>(live.authority)
                || std::holds_alternative<ArmedTransaction>(live.authority)
                || std::holds_alternative<BookClose>(live.authority)) {
@@ -7500,6 +7523,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
             || proposal.inspected_opened_units != 0.0) {
             return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
         }
+        canonical_scope = cohort_fill_scope(std::move(*scope));
     } else if (std::holds_alternative<BookTransaction>(live.authority)
                || std::holds_alternative<ArmedTransaction>(live.authority)
                || std::holds_alternative<BookClose>(live.authority)) {

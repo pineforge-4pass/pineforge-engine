@@ -2,13 +2,11 @@
 // installs, for the witnesses of the hook declarations.
 //
 // A C host declares its hooks from its pf_native_callbacks_v1 when it is
-// created: a table without on_bar_open declares no bar-open hook, one without
-// on_precommit no precommit hook (src/native_c_host.cpp). This fixture runs
+// created: a table without on_bar_open declares no bar-open hook. This fixture runs
 // one seeded strategy -- market, limit and stop transactions of either side,
 // flattens and explicit reduces, cancels, requests born in the fill callback
 // -- through tables that differ only in those hooks: absent, or installed and
-// answering what the kernel does without them (on_bar_open returns 0,
-// on_precommit answers PF_NATIVE_ANSWER_DEFAULT). It can also install an
+// answering what the kernel does without them (on_bar_open returns 0). It can also install an
 // on_lot_excursion whose answer depends on how often it has been asked, so a
 // run that consulted it a different number of times books a different row.
 // What a run produced is kept as values: the continuation at every
@@ -38,7 +36,6 @@ using namespace pineforge;
 
 struct Hooks {
     bool bar_open = false;
-    bool precommit = false;
     bool lot_excursion = false;
 };
 
@@ -53,11 +50,9 @@ struct Outcome {
     long bars = 0;
     long applied = 0;
     long bar_opens = 0;
-    long precommits = 0;
     long excursions = 0;
     std::uint64_t previews = 0;
     bool declared_bar_open = true;
-    bool declared_precommit = true;
     int rc = -1;
     bool completed = false;
 };
@@ -141,11 +136,6 @@ inline int on_bar_open(void* user, const pf_bar_t*, const pf_native_decision_v1*
     return 0;
 }
 
-inline int on_precommit(void* user, const pf_native_precommit_view_v1*, std::uint32_t*) {
-    ++static_cast<State*>(user)->outcome.precommits;
-    return PF_NATIVE_ANSWER_DEFAULT;
-}
-
 inline int on_lot_excursion(void* user, const pf_native_lot_excursion_v1* facts,
                             double* favorable, double* adverse) {
     auto& state = *static_cast<State*>(user);
@@ -169,7 +159,6 @@ inline Outcome run(const k3_book::Tape& tape, std::uint64_t seed, Hooks hooks) {
     table.on_bar = &on_bar;
     table.on_applied = &on_applied;
     if (hooks.bar_open) table.on_bar_open = &on_bar_open;
-    if (hooks.precommit) table.on_precommit = &on_precommit;
     if (hooks.lot_excursion) table.on_lot_excursion = &on_lot_excursion;
     state.handle = strategy_native_host_create_v1(&table);
     if (!state.handle) return state.outcome;
@@ -242,7 +231,6 @@ inline Outcome run(const k3_book::Tape& tape, std::uint64_t seed, Hooks hooks) {
         out.events_digest = census;
         const auto& consumer = NativeExecutionConsumer::bound(*host);
         out.declared_bar_open = consumer.has_bar_open_hook();
-        out.declared_precommit = consumer.has_precommit_hook();
     }
     strategy_native_host_free(state.handle);
     return state.outcome;

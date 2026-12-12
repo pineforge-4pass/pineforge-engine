@@ -11,9 +11,10 @@
 //    on the bar, the fifth waits.
 // 2. Pyramiding 0. A stop exit fills, the script re-enters, the re-entry's
 //    own exit fills, the script re-enters once more, on a flat bar
-//    (open = high = low = close). TradingView books four fills (exit, entry,
-//    exit, entry) and holds the last entry into the next bar. The engine
-//    repeated exit and re-entry on that bar many times.
+//    (open = high = low = close). The issue describes four fills (exit, entry,
+//    exit, entry) with the last entry held into the next bar
+//    (not measured on TradingView; see row 2). The engine repeated exit
+//    and re-entry on that bar many times.
 //
 // Both rows pin the same rule: a fill-triggered chain books at most four
 // fills on one historical bar, whatever order kinds the chain mixes.
@@ -159,6 +160,8 @@ bool close_then_reentries_cap_at_four_fills() {
 }
 
 // Row 2: stop exit and re-entry on a flat bar under pyramiding 0.
+// Not measured on TradingView: no dated reading of this shape exists; the
+// shape is the one #1393 describes, with prices made up.
 //
 // Bar 0 enters long; it opens at bar 1's open (100). While long, every
 // calculation sends strategy.exit("X", "L") with a limit 5 above the close and

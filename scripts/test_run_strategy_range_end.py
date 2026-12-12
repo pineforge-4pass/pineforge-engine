@@ -459,9 +459,8 @@ class HarnessAbiMirrorTests(unittest.TestCase):
         self.assertIsNotNone(m)
         assert m is not None
         self.assertEqual(EXPECTED_PF_ABI, int(m.group(1)))
-        # expectation corrected: 6 -> 7, because the public source-adapter
-        # placement struct gains the exit's requested percentage.
-        self.assertEqual(EXPECTED_PF_ABI, 7)
+        # expectation corrected: 7 -> 8, because the native callback table lost two slots.
+        self.assertEqual(EXPECTED_PF_ABI, 8)
 
     def test_trade_mirror_ends_with_open_at_end(self) -> None:
         names = [name for name, _ in TradeC._fields_]

@@ -3,10 +3,9 @@
  * sizing and admission rules decide the same trades in a backtest and in a
  * forward (stream) run, on TradingView's own tapes.
  *
- * Every rule behind pineforge::source::detail::MarginRuleSwitches lives in the
- * Pine adapter, which a batch run() and a stream (stream_begin(), then one
- * stream_push_bar() per confirmed bar) both drive. This test turns every
- * switch on and replays a sample of tapes (kSamples: sizing, placement and
+ * A batch run() and a stream (stream_begin(), then one stream_push_bar() per
+ * confirmed bar) both drive the Pine adapter. This test replays a sample
+ * of tapes (kSamples: sizing, placement and
  * fill admission, a long's residual / COOF / close-point calls, a short's
  * margin call, a stop entry from margin_call_rules with
  * test_margin_call_rules_tapes' RuleHost; a rejected reversal, the fill
@@ -42,16 +41,9 @@
  * strategy.closedtrades. The open position they are cut from is compared
  * instead, bit for bit; the forward run's own range-end rows are printed.
  *
- * The identity is required with every switch on, for every streamed sample
+ * The identity is required for every streamed sample
  * (kBatchDiffersFromTv lists a sampled tape whose batch run does not match
  * TradingView at this tree; its batch == forward identity is still required).
- * As a control, every switch off: the identity again, and a sample's forward
- * trades must move between switches off and on exactly when its batch trades
- * do, so the rules are live in the stream, not merely absent from both modes
- * (kRulesOffModeDivergences lists a tape whose modes differ with the rules off).
- * And the switch set the tree ships (MarginRuleSwitches' defaults, every rule
- * on): the identity on the sample and on every hand-over point, and
- * batch == TradingView unless kShippedDiffersFromTv lists the tape.
  *
  * kStreamRefusals lists a configuration a stream refuses, with the refusal
  * text, which then stays out of the forward half: a stream recalculates on
@@ -156,16 +148,6 @@ constexpr const char* kLedgerFixture = "margin_ledger_rules";
 // Sampled tapes whose batch run differs from TradingView at this tree:
 // "fixture/path" and a one-line reason.
 const std::vector<std::pair<std::string, std::string>> kBatchDiffersFromTv = {
-};
-
-// Sampled tapes whose batch run differs from TradingView with the shipped
-// switch set (every rule on): "fixture/path" and a one-line reason.
-const std::vector<std::pair<std::string, std::string>> kShippedDiffersFromTv = {
-};
-
-// Sampled tapes whose replays differ between the modes with every switch OFF
-// (the control, not the binding claim): "fixture/path" and what differs.
-const std::vector<std::pair<std::string, std::string>> kRulesOffModeDivergences = {
 };
 
 // Configurations a stream refuses: "fixture/path", a fragment of the refusal
@@ -924,41 +906,8 @@ Snapshot forward_replay(const C& c, const std::vector<Bar>& bars, std::size_t wa
     return s;
 }
 
-using pineforge::source::detail::MarginRuleSwitches;
-
-// Every switch set to `value`. A new MarginRuleSwitches field must be set here
-// too: the static_assert stops the build until it is.
-template <typename S>
-S every_rule(bool value) {
-    static_assert(sizeof(S) == 14 && alignof(S) == 1,
-                  "MarginRuleSwitches gained a field: set it in every_rule()");
-    S s;
-    s.unified_placement = value;
-    s.fill_price_recheck = value;
-    s.close_first_admission = value;
-    s.gain_loss_money = value;
-    s.dust_unit_call = value;
-    s.long_open_close_checks = value;
-    s.negative_free_cash_call = value;
-    s.coof_next_point_close = value;
-    s.close_point_reversal = value;
-    s.point_fills_before_margin = value;
-    s.point_order_trailing_exits = value;
-    s.pyramiding_ledger_records = value;
-    s.exit_child_tombstones = value;
-    s.tie_reversal_beside_exits = value;
-    return s;
-}
-
-template <typename S>
-bool same_switches(const S& a, const S& b) {
-    return std::memcmp(&a, &b, sizeof(S)) == 0;
-}
-
 struct Tables {
     std::map<std::string, std::string> differs_from_tv;
-    std::map<std::string, std::string> shipped_differs_from_tv;
-    std::map<std::string, std::string> off_divergences;
     std::map<std::string, const Refusal*> refusals;
 };
 
@@ -966,26 +915,19 @@ struct Totals {
     std::size_t streamed = 0;
     std::size_t splits_identical = 0;
     std::size_t splits_total = 0;
-    std::size_t rules_move_trades = 0;
     std::size_t tv_matched = 0;
-    std::size_t shipped_streamed = 0;
-    std::size_t shipped_splits_identical = 0;
-    std::size_t shipped_splits_total = 0;
-    std::size_t shipped_tv_matched = 0;
 };
 
-// One sampled tape: batch, forward, every split and the rules-off control.
+// One sampled tape: batch, forward and every hand-over point.
 template <typename Host, typename C>
 void replay_sample(const Sample& sample, const C& c, const std::vector<Bar>& bars,
                    const Tables& tables, Totals& totals) {
-    auto& switches = pineforge::source::detail::margin_rule_switches();
     const std::string key = std::string(sample.fixture) + "/" + sample.path;
     CHECK(bars.size() >= 2);
     if (bars.size() < 2) return;
     const std::vector<Row> tv = tape_rows(c);
 
     // Every rule on: batch against TradingView.
-    switches = every_rule<MarginRuleSwitches>(true);
     const Snapshot batch = batch_replay<Host>(c, bars);
     CHECK(batch.error.empty());
     const std::string batch_tv = batch_tv_difference(tv, batch, c);
@@ -1032,81 +974,23 @@ void replay_sample(const Sample& sample, const C& c, const std::vector<Bar>& bar
     totals.splits_identical += identical;
     totals.splits_total += splits;
 
-    // Every rule off: the identity holds there too, and the rules move the
-    // forward trades exactly when they move the batch trades.
-    switches = every_rule<MarginRuleSwitches>(false);
-    const Snapshot batch_off = batch_replay<Host>(c, bars);
-    const Snapshot forward_off = forward_replay<Host>(c, bars, 1);
-    CHECK(batch_off.error.empty());
-    const std::string off_difference = replay_difference(batch_off, forward_off);
-    const auto off_listed = tables.off_divergences.find(key);
-    const bool batch_moves = !replay_difference(batch, batch_off).empty();
-    const bool forward_moves = !replay_difference(forward, forward_off).empty();
-    if (off_listed == tables.off_divergences.end()) {
-        CHECK(off_difference.empty());
-        CHECK(batch_moves == forward_moves);
-    } else {
-        // A listed tape whose modes now agree must leave kRulesOffModeDivergences.
-        CHECK(!off_difference.empty());
-        std::printf("  rules-off modes differ (listed): %s\n", off_listed->second.c_str());
-    }
-    if (forward_moves) ++totals.rules_move_trades;
-
-    // The shipped switch set: the identity on the sample and on every
-    // hand-over point, and batch == TradingView unless listed.
-    switches = MarginRuleSwitches{};
-    const Snapshot batch_shipped = batch_replay<Host>(c, bars);
-    CHECK(batch_shipped.error.empty());
-    const std::string shipped_tv = batch_tv_difference(tv, batch_shipped, c);
-    const auto shipped_listed = tables.shipped_differs_from_tv.find(key);
-    if (shipped_listed == tables.shipped_differs_from_tv.end()) {
-        CHECK(shipped_tv.empty());
-    } else {
-        // A listed tape that now matches must leave kShippedDiffersFromTv.
-        CHECK(!shipped_tv.empty());
-    }
-    if (shipped_tv.empty()) ++totals.shipped_tv_matched;
-    const std::string shipped_difference =
-        replay_difference(batch_shipped, forward_replay<Host>(c, bars, 1));
-    CHECK(shipped_difference.empty());
-    std::size_t shipped_identical = 0;
-    for (std::size_t warmup = 2; warmup < bars.size(); ++warmup) {
-        if (replay_difference(batch_shipped, forward_replay<Host>(c, bars, warmup)).empty())
-            ++shipped_identical;
-    }
-    CHECK(shipped_identical == splits);
-    ++totals.shipped_streamed;
-    totals.shipped_splits_identical += shipped_identical;
-    totals.shipped_splits_total += splits;
-    std::printf("SHIPPED %s batch==tv:%s forward==batch:%s splits %zu/%zu\n", key.c_str(),
-                shipped_tv.empty() ? "yes" : shipped_tv.c_str(),
-                shipped_difference.empty() ? "yes" : shipped_difference.c_str(),
-                shipped_identical, splits);
-    switches = every_rule<MarginRuleSwitches>(true);
 
     const int entry_bar = !forward.closed.empty() ? forward.closed.front().entry_bar_index
                           : !forward.open.empty() ? forward.open.front().bar_index
                                                   : -1;
     std::printf("%s %s [%s] closed=%zu open=%zu first-entry-bar=%d batch==tv:%s "
-                "forward==batch:%s forward==tv:%s splits %zu/%zu rules-off moves trades:%s "
-                "off forward==batch:%s forward range-end rows=%zu batch range-end rows=%zu\n",
-                forward_batch.empty() && identical == splits && off_difference.empty() ? "SAME"
-                                                                                       : "DIFF",
+                "forward==batch:%s forward==tv:%s splits %zu/%zu "
+                "forward range-end rows=%zu batch range-end rows=%zu\n",
+                forward_batch.empty() && identical == splits ? "SAME" : "DIFF",
                 key.c_str(), sample.covers, forward.closed.size(), forward.open.size(),
                 entry_bar, batch_matches_tv ? "yes" : batch_tv.c_str(),
                 forward_batch.empty() ? "yes" : forward_batch.c_str(),
                 forward_tv.empty() ? "yes" : forward_tv.c_str(), identical, splits,
-                forward_moves ? "yes" : "no",
-                off_difference.empty() ? "yes" : off_difference.c_str(),
                 forward.range_end.size(), batch.range_end.size());
     if (!first_split.empty()) std::printf("  first differing split: %s\n", first_split.c_str());
     if (!forward_batch.empty()) {
         dump("batch", batch);
         dump("forward", forward);
-    }
-    if (!off_difference.empty()) {
-        dump("batch-off", batch_off);
-        dump("forward-off", forward_off);
     }
     if (listed != tables.differs_from_tv.end())
         std::printf("  batch differs from TradingView today: %s\n", listed->second.c_str());
@@ -1118,8 +1002,6 @@ int main(int argc, char** argv) {
     const bool private_only = argc == 2 && std::string(argv[1]) == "--private-only";
     if (argc > 1 && !private_only) return 2;
     std::printf("=== margin_rules_forward_replay: one engine, two modes, on TradingView's tapes ===\n");
-    auto& switches = pineforge::source::detail::margin_rule_switches();
-    const MarginRuleSwitches tree_defaults = switches;
     std::size_t active_samples = 0;
     for (const Sample& sample : kSamples)
         if (sample.private_fixture == private_only) ++active_samples;
@@ -1128,14 +1010,6 @@ int main(int argc, char** argv) {
     for (const auto& [key, reason] : kBatchDiffersFromTv) {
         CHECK(!reason.empty());
         CHECK(tables.differs_from_tv.emplace(key, reason).second);
-    }
-    for (const auto& [key, reason] : kRulesOffModeDivergences) {
-        CHECK(!reason.empty());
-        CHECK(tables.off_divergences.emplace(key, reason).second);
-    }
-    for (const auto& [key, reason] : kShippedDiffersFromTv) {
-        CHECK(!reason.empty());
-        CHECK(tables.shipped_differs_from_tv.emplace(key, reason).second);
     }
     std::size_t active_refusals = 0;
     for (const Refusal& refusal : kStreamRefusals) {
@@ -1192,21 +1066,11 @@ int main(int argc, char** argv) {
     }
     for (const auto& [key, reason] : tables.differs_from_tv) CHECK(sampled.count(key) == 1);
     for (const auto& [key, refusal] : tables.refusals) CHECK(sampled.count(key) == 1);
-    for (const auto& [key, reason] : tables.off_divergences) CHECK(sampled.count(key) == 1);
-    for (const auto& [key, reason] : tables.shipped_differs_from_tv) CHECK(sampled.count(key) == 1);
-
-    switches = tree_defaults;
-    CHECK(same_switches(switches, tree_defaults));
     std::printf("margin_rules_forward_replay: %zu samples, %zu streamed, %zu batch==tv, "
-                "splits %zu/%zu identical, rules move trades on %zu\n",
+                "splits %zu/%zu identical\n",
                 active_samples, totals.streamed, totals.tv_matched, totals.splits_identical,
-                totals.splits_total, totals.rules_move_trades);
+                totals.splits_total);
     CHECK(totals.streamed + active_refusals == active_samples);
-    std::printf("shipped switches: %zu streamed, %zu batch==tv, splits %zu/%zu identical\n",
-                totals.shipped_streamed, totals.shipped_tv_matched,
-                totals.shipped_splits_identical, totals.shipped_splits_total);
-    CHECK(totals.shipped_streamed == totals.streamed);
-    CHECK(totals.shipped_splits_identical == totals.shipped_splits_total);
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;
 }
