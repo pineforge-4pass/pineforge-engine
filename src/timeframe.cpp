@@ -1953,26 +1953,26 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                 input_bar.timestamp, atz, asess, cal_period);
         }
     }
-    // Dated requests use the supplied close in aggregate_request_input.
-    // Without dates, the feed can establish a listed session's end.
-    // The next input must leave the period: a gap within it, or the end
-    // of the available data, does not establish an early close.
+    // Recorded short days end on a listed session's last bar. On a quote
+    // stream the intraday chart waits for the next open, but the daily
+    // chart reaches the scheduled close even when prints stop early.
+    // In either case the next input must leave this period.
     const bool has_successor = has_later_input && has_trading_session(asess);
     const bool last_print_closes = has_successor && s.agg->early_close_completes();
-    const bool caller_can_close = has_successor && !interval && calling_close_ms;
+    const bool caller_can_close = has_successor && calling_close_ms;
     if (!complete && !native_periods && (last_print_closes || caller_can_close)) {
         // Use the same period boundary as the merge above. Native stamps
         // already established the last input in the partition path.
         const bool last = interval ? !in_interval(*next_input_ms)
             : s.agg->period_changes(input_bar.timestamp, *next_input_ms);
         if (last) {
-            // A missing final slot on a grid that defines one is still
-            // a missing bar. The end of an earlier leg cannot close it.
-            // A quote stream needs the nominal close. A daily chart can
-            // reach it even if its finer inputs stop printing early.
+            // An earlier leg cannot fill a missing final slot. The caller
+            // can reach the interval's last traded close, or the nominal
+            // close when the calendar supplies no interval.
             complete = (last_print_closes
                         && last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess) != 0)
-                || (caller_can_close && *calling_close_ms >= nominal_close());
+                || (caller_can_close && *calling_close_ms >=
+                    (interval ? interval->last_traded_close_ms : nominal_close()));
         }
     }
 

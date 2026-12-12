@@ -2180,10 +2180,10 @@ protected:
     // mark, restore the 1.0 fallback and return false.
     bool install_account_currency_fx_scalar(double rate) noexcept;
 
-    // Without a dated calendar, a listed feed supplies the trading sessions.
+    // Only listed sessions can imply a short day without a dated close.
+    bool calendar_knows_short_days() const noexcept;
     bool feed_defines_sessions(const SessionDates& dates) const noexcept;
-    // Build native label maps after the run's aggregators exist. A completed
-    // bucket reports whether its native sibling replaced the aggregate.
+    void apply_request_calendar(TimeframeAggregator&, const std::string& tf) const;
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
     void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);

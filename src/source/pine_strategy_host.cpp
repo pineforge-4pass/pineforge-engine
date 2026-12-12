@@ -2883,8 +2883,8 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
                 "request.security: requested timeframe is finer than input; supply finer bars");
         }
     }
-    cursor.aggregator = TimeframeAggregator(timeframe, input_tf_,
-                                            cursor.timezone, cursor.session);
+    cursor.aggregator = TimeframeAggregator(timeframe, input_tf_, cursor.timezone, cursor.session);
+    apply_request_calendar(cursor.aggregator, timeframe);
     cursor.request_selection_enabled = lookahead && !gaps && !lower_array
         && !heikinashi && !cursor.no_loaded_bars && !cursor.subdivision;
     // The generated evaluator invokes feed before opening its callback's TLS

@@ -58,8 +58,8 @@ void BacktestEngine::register_security_eval(int sec_id, const std::string& reque
             state.aggregator = TimeframeAggregator(requested_tf, evaluator_input_tf,
                 syminfo_.timezone, syminfo_.session);
         }
-        // ratio <= 0: passthrough (same or finer timeframe)
     }
+    apply_request_calendar(state.aggregator, requested_tf);
     security_eval_states_.push_back(std::move(state));
 }
 

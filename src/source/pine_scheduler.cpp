@@ -39,10 +39,10 @@ void PineStrategyHost::init_security_eval_states_for_run(
         state.aggregator = TimeframeAggregator();
         if (pine.lower_tf_emulation || pine.lower_tf_use_input) continue;
         const int ratio = tf_ratio(state.evaluator_input_tf, state.tf);
-        if (ratio > 1 || ratio == -1) {
+        if (ratio > 1 || ratio == -1)
             state.aggregator = TimeframeAggregator(
                 state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
-        }
+        apply_request_calendar(state.aggregator, state.tf);
     }
 }
 

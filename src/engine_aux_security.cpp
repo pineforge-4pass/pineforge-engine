@@ -189,15 +189,15 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             if (active && !feeds.empty()) feeds.pop_back();
         }
     } implicit_chart_feed_guard{native_security_feeds_, pushed_chart_feed};
-    // A listed feed supplies session ends only in the absence of dates.
-    const bool feed_gives_close = feed_defines_sessions(daily_stamp_calendar_);
+    // Registration can precede the run's calendar. Apply it to every
+    // request, including those without a matching native feed.
     for (auto& request : security_eval_states_) {
         request.native_feed_index = -1;
         request.native_bars_by_label.clear();
         request.fixed_clock = FixedPeriodClock{};
-        request.aggregator.set_early_close_completes(
-            !tf_is_daily_or_higher(request.tf) || feed_gives_close);
+        apply_request_calendar(request.aggregator, request.tf);
     }
+
     if (native_security_feeds_.empty()) return;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (source_aux_security_feed_enabled()) {
@@ -262,8 +262,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         break;
     }
     for (auto& state : security_eval_states_) {
-        // The feed index, labels and clock were reset above for every
-        // request, including those without a matching native feed.
+        // The feed index, labels and clock were reset above for every request.
         // Resolve the requested unit and count before matching feeds.
         const auto requested_key = internal::native_feed_period(state.tf);
         if (!requested_key) continue;
@@ -279,6 +278,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                     if (np.key != requested_key) continue;
                     state.aggregator = TimeframeAggregator(
                         state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
+                    apply_request_calendar(state.aggregator, state.tf);
                     break;
                 }
             }
@@ -473,14 +473,25 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
 
 // The native instrument vocabulary distinguishes continuous quotes from
 // listed sessions. Compare it as ASCII without copying the run's string.
-bool BacktestEngine::feed_defines_sessions(const SessionDates& dates) const noexcept {
+bool BacktestEngine::calendar_knows_short_days() const noexcept {
     const std::string_view kind = syminfo_.type;
     const auto matches = [kind](std::string_view name) {
         return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
             return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
         });
     };
-    return dates.empty() && !matches("forex") && !matches("cfd") && !matches("crypto");
+    return !matches("forex") && !matches("cfd") && !matches("crypto");
+}
+
+bool BacktestEngine::feed_defines_sessions(const SessionDates& dates) const noexcept {
+    return dates.empty() && calendar_knows_short_days();
+}
+
+void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator, const std::string& tf) const {
+    // Fixed periods end on the last accepted input. For whole days and
+    // longer periods a quote stream waits for the nominal close or next open.
+    aggregator.set_early_close_completes(
+        !tf_is_daily_or_higher(tf) || feed_defines_sessions(daily_stamp_calendar_));
 }
 
 }  // namespace pineforge
