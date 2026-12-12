@@ -1953,30 +1953,29 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                 input_bar.timestamp, atz, asess, cal_period);
         }
     }
-    if (!complete && !interval && !native_periods && calling_close_ms
-        && has_later_input
-        && has_trading_session(asess)
-        && s.agg->period_changes(input_bar.timestamp, *next_input_ms)) {
-        // A period completes on the input whose chart bar's close reaches
-        // the period's close as the session template knows it; the rules
-        // above test the input's own end. On the split feed a finer slice
-        // runs under a calendar chart bar and the caller names that chart
-        // bar's close: a daily bar closes at its session-day's close even
-        // when its prints stop early, so it completes the day, the week
-        // ending that day and the month's last day (lazy-close rows on a
-        // daily chart: measured). The last print alone does not close a
-        // period. A session whose prints stop before its close, and a week
-        // whose last scheduled session has no print, complete on the next
-        // period's first input (lazy-close rows on a 15-minute chart and
-        // TradingView weekly reading W3: measured). An early close or a
-        // holiday the template carries reaches this code as a dated session
-        // (aggregate_request_input); a run without a dated roster reads its
-        // template as one with neither (derived from the same readings).
-        // With a dated roster the last input reaches the listed early close
-        // (half-day reading). Without one only the regular close is known,
-        // so a short day waits for the next period (lazy-close readings).
-        complete = *calling_close_ms >= nominal_close();
+    // Dated requests use the supplied close in aggregate_request_input.
+    // Without dates, the feed can establish a listed session's end.
+    // The next input must leave the period: a gap within it, or the end
+    // of the available data, does not establish an early close.
+    const bool has_successor = has_later_input && has_trading_session(asess);
+    const bool last_print_closes = has_successor && s.agg->early_close_completes();
+    const bool caller_can_close = has_successor && !interval && calling_close_ms;
+    if (!complete && !native_periods && (last_print_closes || caller_can_close)) {
+        // Use the same period boundary as the merge above. Native stamps
+        // already established the last input in the partition path.
+        const bool last = interval ? !in_interval(*next_input_ms)
+            : s.agg->period_changes(input_bar.timestamp, *next_input_ms);
+        if (last) {
+            // A missing final slot on a grid that defines one is still
+            // a missing bar. The end of an earlier leg cannot close it.
+            // A quote stream needs the nominal close. A daily chart can
+            // reach it even if its finer inputs stop printing early.
+            complete = (last_print_closes
+                        && last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess) != 0)
+                || (caller_can_close && *calling_close_ms >= nominal_close());
+        }
     }
+
     if (!complete && native_periods && cal_period == CalendarPeriod::DAY
         && input_seconds > 0 && !has_later_input) {
         // The feed's last bar under a native period partition (no next bar
@@ -2004,9 +2003,10 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // not the period's last; its own period key decides, the same key the
     // boundary branch above splits on.
     if (complete && has_later_input) {
-        if (native_periods && s.agg->requires_native_period_close(s.confirmation)) {
-            // The stamps establish membership. The last print does not
-            // shorten the supplied period's scheduled close.
+        if (native_periods && !last_print_closes
+            && s.agg->requires_native_period_close(s.confirmation)) {
+            // The stamps establish membership. On a quote stream they
+            // do not shorten the scheduled session.
             // Read the schedule without the chart's or the request's served days.
             NativeDayPartitionScope scheduled(nullptr);
             internal::TradingCalendarScope scheduled_dates(nullptr, nullptr, atz, asess);

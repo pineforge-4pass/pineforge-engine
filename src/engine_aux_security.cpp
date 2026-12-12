@@ -145,7 +145,7 @@ bool BacktestEngine::set_native_security_feed(const std::string& timeframe,
     return true;
 }
 
-
+static bool listed_session(std::string_view kind);
 void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
                                                    int n_input) {
     prepare_native_security_feeds(input_bars, n_input, std::nullopt);
@@ -189,17 +189,17 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             if (active && !feeds.empty()) feeds.pop_back();
         }
     } implicit_chart_feed_guard{native_security_feeds_, pushed_chart_feed};
-    if (native_security_feeds_.empty()) {
-        for (auto& state : security_eval_states_) {
-            state.native_feed_index = -1;
-            state.native_bars_by_label.clear();
-            state.fixed_clock = FixedPeriodClock{};
-        }
-        return;
+    // A listed feed supplies session ends only in the absence of dates.
+    const bool feed_gives_close = daily_stamp_calendar_.empty() && listed_session(syminfo_.type);
+    for (auto& request : security_eval_states_) {
+        request.native_feed_index = -1;
+        request.native_bars_by_label.clear();
+        request.fixed_clock = FixedPeriodClock{};
+        request.aggregator.set_early_close_completes(
+            !tf_is_daily_or_higher(request.tf) || feed_gives_close);
     }
+    if (native_security_feeds_.empty()) return;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // The evaluators are fed the auxiliary slice on the split-feed path: the
-    // period's last chart bar is the last auxiliary bar.
     if (source_aux_security_feed_enabled()) {
         source_aux_security_input_view(input_bars, n_input);
     }
@@ -262,9 +262,9 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         break;
     }
     for (auto& state : security_eval_states_) {
-        state.native_feed_index = -1;
-        state.native_bars_by_label.clear();
-        state.fixed_clock = FixedPeriodClock{};
+        // The feed index, labels and clock were reset above for every
+        // request, including those without a matching native feed.
+        // Resolve the requested unit and count before matching feeds.
         const auto requested_key = internal::native_feed_period(state.tf);
         if (!requested_key) continue;
         // Integer division used to erase a fractional HTF with ratio < 2.
@@ -469,6 +469,17 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
     bar.volume = native.volume;
     ++diag_native_security_substitutions_;
     return true;
+}
+
+// The native instrument vocabulary distinguishes continuous quotes from
+// listed sessions. Compare it as ASCII without copying the run's string.
+static bool listed_session(std::string_view kind) {
+    const auto matches = [kind](std::string_view name) {
+        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        });
+    };
+    return !matches("forex") && !matches("cfd") && !matches("crypto");
 }
 
 }  // namespace pineforge

@@ -431,9 +431,9 @@ public:
     /// completes a D/W/M bucket on the input whose chart bar's close reaches
     /// the period's close as the session template knows it, and a bucket no
     /// input reached completes on the next period's first input. Without a
-    /// dated session (see set_early_close_completes for the whole rule) the
-    /// template's close is the session string's nominal close, so the last
-    /// print of a session that stops early does not complete the period.
+    /// dated session, the next input can identify the last chart bar of
+    /// a listed session, even when it ends early. A continuous quote
+    /// stream keeps its nominal close (see set_early_close_completes).
     /// A fixed intraday bucket can also close early on the last input of a
     /// session-day, and at a session break if it ends at or before the
     /// reopen or its known successor is at or beyond its end; otherwise it
@@ -447,9 +447,9 @@ public:
     /// the calendar chart bar's session close on the split-feed path, where
     /// a finer auxiliary slice advances the request. A fixed bucket can close
     /// on its last input when this close reaches the bucket end and the
-    /// successor leaves the bucket. A D/W/M bucket the next input leaves
-    /// completes on this input iff calling_close_ms reaches the period's
-    /// close (session_period_last_traded_close_ms); with 0 it waits for the
+    /// successor leaves the bucket. On a quote stream a D/W/M bucket
+    /// left open by the last input can still complete if the calling
+    /// chart bar reaches the period's close. Otherwise it waits for the
     /// next period's first input. A daily chart bar keeps its nominal close
     /// on a day whose prints stop early, so it completes that day, the week
     /// ending that day and the month's last day, while the 15-minute bar
@@ -657,14 +657,14 @@ public:
     /// calendar closes Friday, Thursday completes the week; a listed day
     /// without a print still belongs to the period, so when Friday was
     /// scheduled but had no bar, the next week's first input completes it.
-    /// Without a roster it is the session string's nominal close, which has
-    /// no holiday and no early close: the last print of a session that
-    /// stops early completes nothing; the next period's first input does.
-    /// The chart bar's close is the input's end, or the calling chart
-    /// bar's close on the split feed. The instrument class plays no part.
-    /// This flag no longer touches D/W/M buckets: it gates only the
-    /// session-final close of a fixed intraday bucket (feed_ratio_mode,
-    /// next_fixed_completion).
+    /// Without a roster, a listed session's last input can establish
+    /// the close when the next input belongs to a later period. A
+    /// continuous quote stream instead keeps the nominal close. Neither
+    /// a gap inside the period nor the end of the feed establishes a
+    /// short day. Native stamps establish which inputs belong together;
+    /// they do not supply a dated close. Fixed intraday buckets use
+    /// their own session-final rule in feed_ratio_mode and
+    /// next_fixed_completion.
     void set_early_close_completes(bool on) { early_close_completes_ = on; }
     bool early_close_completes() const { return early_close_completes_; }
 

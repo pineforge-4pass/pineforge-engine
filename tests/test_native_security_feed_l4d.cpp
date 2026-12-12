@@ -1288,7 +1288,7 @@ struct LaterInputForm {
     int hole_day;             // a session-day with supplied bars missing; -1: none
     int hole_from;            // the first missing minute of that day
     int hole_to;              // the first minute supplied again
-    std::vector<int> scheduled_closes;  // empty when only the regular schedule is known
+    std::vector<int> scheduled_closes;  // empty when the run supplies no dated closes
 };
 
 #define LATER_INPUT_CHECK(condition) do { if (!(condition)) { \
@@ -1415,8 +1415,8 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
         ++calculated;
     }
 
-    // Site 1: a day is visible at its scheduled close, or on the first
-    // input of the next day if no input reached that close.
+    // Site 1: the recorded daily request on a short day (2025-12-24)
+    // completes on the last bar. A partial final day has no successor.
     struct DayBar {
         Bar bar;
         int session_day;
@@ -1426,12 +1426,14 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
     for (int d = 0; d < days; ++d) {
         Bar aggregate{};
         if (!supplied(day::at(d, 0), day::at(d + 1, 0), aggregate)) continue;
+        // expectation corrected: next open -> last bar, because the recorded daily
+        // request on a short day (2025-12-24) completes on the last bar.
+        const auto index = static_cast<std::size_t>(d);
         const auto scheduled = day::at(d, form.scheduled_closes.empty()
-            ? day::kCloseMinute : form.scheduled_closes[static_cast<std::size_t>(d)]);
+            ? (d + 1 < days ? form.closes[index] : day::kCloseMinute) : form.scheduled_closes[index]);
         for (const Bar& bar : bars) {
             const auto close = day::bar_close(bar, kStep);
             if (close < scheduled) continue;
-            // derived, not measured: an undated run knows only the template's regular close
             day_bars.push_back({aggregate, d, close});
             break;
         }
@@ -1490,15 +1492,12 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
         LATER_INPUT_CHECK(day_got.present == (day_want >= 0));
         if (day_got.present && day_want >= 0) {
             const DayBar& whole = day_bars[static_cast<std::size_t>(day_want)];
-            // derived, not measured: an undated run knows only the template's regular close
+            // The recorded daily request on a short day (2025-12-24) completes on the last bar.
             LATER_INPUT_CHECK(day::day_of(day_got.bar.timestamp) == whole.session_day);
-            // derived, not measured: an undated run knows only the template's regular close
             LATER_INPUT_CHECK(day_got.bar.open == whole.bar.open
                               && day_got.bar.high == whole.bar.high);
-            // derived, not measured: an undated run knows only the template's regular close
             LATER_INPUT_CHECK(day_got.bar.low == whole.bar.low
                               && day_got.bar.close == whole.bar.close);
-            // derived, not measured: an undated run knows only the template's regular close
             LATER_INPUT_CHECK(day_got.bar.volume == whole.bar.volume);
         }
 
