@@ -69,8 +69,27 @@ inline bool finite(double value) noexcept { return std::isfinite(value); }
 inline double money_round(double value) noexcept {
     if (!std::isfinite(value) || value == 0.0) return value;
     if (std::abs(value) >= 10000000000.0) return std::round(value);
-    const double magnitude = std::floor(std::log10(std::abs(value)));
-    const double scale = std::pow(10.0, 9.0 - magnitude);
+    double scale;
+    if (std::abs(value) < 1e-13) {
+        const double magnitude = std::floor(std::log10(std::abs(value)));
+        scale = std::pow(10.0, 9.0 - magnitude);
+    } else {
+        // Every scale up to 1e22 is an exact double. At a boundary both
+        // neighbouring scales round the amount to the same power of ten.
+        struct Band { double start, scale; };
+        static constexpr Band bands[] = {
+            {1e-13, 1e22}, {1e-12, 1e21}, {1e-11, 1e20}, {1e-10, 1e19},
+            {1e-9, 1e18},  {1e-8, 1e17},  {1e-7, 1e16},  {1e-6, 1e15},
+            {1e-5, 1e14},  {1e-4, 1e13},  {1e-3, 1e12},  {1e-2, 1e11},
+            {1e-1, 1e10},  {1e0, 1e9},    {1e1, 1e8},    {1e2, 1e7},
+            {1e3, 1e6},    {1e4, 1e5},    {1e5, 1e4},    {1e6, 1e3},
+            {1e7, 1e2},    {1e8, 1e1},    {1e9, 1e0}
+        };
+        constexpr auto count = sizeof bands / sizeof bands[0];
+        const auto* next = std::upper_bound(bands, bands + count, std::abs(value),
+            [](double amount, const Band& band) { return amount < band.start; });
+        scale = (next - 1)->scale;
+    }
     const double rounded = std::floor(std::abs(value) * scale + 0.5) / scale;
     return value < 0.0 ? -rounded : rounded;
 }
