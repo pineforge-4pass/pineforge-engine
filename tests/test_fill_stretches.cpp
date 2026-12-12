@@ -392,7 +392,9 @@ int main() {
     // units, and the call trades at the close itself. The script's own close
     // comes after it and keeps the ten units of its call, so it closes nine
     // and opens one. TradingView showed that size for a close at the next
-    // open (measured 2026-12-12). At the same close it is derived from it.
+    // open (measured 2026-12-12), and that order and size at the same close
+    // (measured 2026-12-13, long and short, with and without fill
+    // calculations).
     const Bar rise{100, 104, 90, 103, 1, 120'000};
     ok &= check("R19 call at close, then the script's order on close", Begin::LateCallOnClose, 1040, rise, {
         signal, {'E', L, 98, -10}, {'C', L, 90, -10}, {'C', end, 103, -10},
