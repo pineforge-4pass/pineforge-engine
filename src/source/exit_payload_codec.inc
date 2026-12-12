@@ -272,7 +272,7 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     M(frozen_market_instruction) M(frozen_market_own_units) M(frozen_market_transaction_units)
     M(frozen_market_targeted_close) M(frozen_market_target_was_long)
     M(direction_gate) M(affordability_policy_active) M(affordability_close_only)
-    M(rounded_signal_cost_close_only) M(affordability_keep_mc_close_surplus)
+    M(rounded_signal_cost_close_only)
     M(reverse_to) M(replaced_opening) M(replacement_predecessor_market) M(terms_priced_reverse)
     M(frozen_reversal_transaction) w.member("placement_cycle", v.placement_cycle());
     if (v.opening_at_placement < 0) { M(opening_at_placement) }

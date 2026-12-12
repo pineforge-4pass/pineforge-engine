@@ -283,7 +283,6 @@ struct PlacementSnapshot {
     bool affordability_policy_active = false;
     bool affordability_close_only = false;
     bool rounded_signal_cost_close_only = false;
-    bool affordability_keep_mc_close_surplus = false;
     bool reverse_to = false;
     bool replaced_opening = false;
     bool replacement_predecessor_market = false;
@@ -2861,6 +2860,7 @@ private:
                               const std::vector<native_order::RequestHandle>&);
     void refresh_pending_sizing_after_margin(
         const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
+    void copy_margin_receipt(PlacementSnapshot&) const;
     void apply_reversal_gap_bracket_policy(
         const Bar&, const NativeDecisionContext&, bool defer_trails = false);
     struct OpeningStopFill {
@@ -2926,6 +2926,7 @@ private:
                                   const order_action::SubmitFunds&, double projected,
                                   double live, native_order::Transact amount);
     void withdraw_unfunded_replacement(const SourceId&);
+    void withdraw_live_predecessor(const SourceId&);
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
 
@@ -3266,14 +3267,6 @@ private:
     mutable std::size_t admission_events_folded_ = 0;
     mutable std::uint64_t admission_events_last_ = 0;
     mutable std::uint64_t admission_events_digest_ = 1469598103934665603ULL;
-    // A short's lagged follow-up (MarginScheduleSwitches::
-    // lagged_short_follow_up) owed at a point of a script bar's path, booked
-    // there ahead of that point's own check: the script bar, the point (0
-    // its open, 1 and 2 its extremes in path order, 3 its close) and the
-    // units. A process_orders_on_close close owes the next bar's open.
-    std::int64_t owed_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-    std::int32_t owed_follow_up_point_ = -1;
-    double owed_follow_up_units_ = 0.0;
     // A qualifying full-margin long keeps the tick checkpoint policy
     // through the position. The cursor avoids checking its opening
     // twice; a single re-check after a sale owes units to the next waypoint,

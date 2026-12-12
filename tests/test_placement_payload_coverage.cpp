@@ -361,7 +361,6 @@ Snapshot build_non_default_placement() {
     p.affordability_policy_active = true;
     p.affordability_close_only = true;
     p.rounded_signal_cost_close_only = true;
-    p.affordability_keep_mc_close_surplus = true;
     p.reverse_to = true;
     p.replaced_opening = true;
     p.replacement_predecessor_market = true;
@@ -993,7 +992,6 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_bool(view, "affordability_policy_active", out.affordability_policy_active, st);
     read_bool(view, "affordability_close_only", out.affordability_close_only, st);
     read_bool(view, "rounded_signal_cost_close_only", out.rounded_signal_cost_close_only, st);
-    read_bool(view, "affordability_keep_mc_close_surplus", out.affordability_keep_mc_close_surplus, st);
     read_bool(view, "reverse_to", out.reverse_to, st);
     read_bool(view, "replaced_opening", out.replaced_opening, st);
     read_bool(view, "replacement_predecessor_market", out.replacement_predecessor_market, st);

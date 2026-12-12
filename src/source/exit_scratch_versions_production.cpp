@@ -457,15 +457,15 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
             a(v.closing_loss_reentry);
             if (!v.closing_loss_reentry) a.invalid();
         }
-        // K6 :85. Retain the old record width (two bools were two archive
-        // words) and offset of every subsequent field.
+        // Keep the offsets of later fields in existing scratch records.
+        bool retired_close_word = false;
         bool retired_reservation_word = false;
         a(v.per_entry_origin, v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
           v.fixed_exit_reservation, v.frozen_market_instruction, v.frozen_market_own_units,
           v.frozen_market_transaction_units, v.frozen_market_targeted_close,
           v.frozen_market_target_was_long, v.direction_gate, v.affordability_policy_active,
           v.affordability_close_only, v.rounded_signal_cost_close_only,
-          v.affordability_keep_mc_close_surplus, v.reverse_to, v.replaced_opening,
+          retired_close_word, v.reverse_to, v.replaced_opening,
           v.replacement_predecessor_market, v.terms_priced_reverse, v.frozen_reversal_transaction,
           v.opening_at_placement, v.sequential_group, v.sequential_rank, v.has_full_entry_bracket,
           v.paired_reversal_parent, v.preserved_by_close_all, v.preserved_close_all_bar,

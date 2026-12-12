@@ -196,7 +196,6 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.b(value.direction_gate); f.b(value.affordability_policy_active);
     f.b(value.affordability_close_only);
     f.b(value.rounded_signal_cost_close_only);
-    f.b(value.affordability_keep_mc_close_surplus);
     f.b(value.reverse_to); f.b(value.replaced_opening); f.b(value.replacement_predecessor_market);
     f.b(value.terms_priced_reverse);
     f.d(value.frozen_reversal_transaction);
@@ -866,14 +865,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     // W13-ENG-MARGIN-OPP), so every other run keeps its digest.
     if (close_margin_open_bar_ != std::numeric_limits<std::int64_t>::min())
         f.i(close_margin_open_bar_);
-    // A short's lagged follow-up owed at a path point (a process_orders_on_close
-    // close owes the next open) and a close's after-script call the orders
-    // placed there read at the next open (MarginScheduleSwitches); folded only
-    // while set, so every other run keeps its digest.
-    if (owed_follow_up_bar_ != std::numeric_limits<std::int64_t>::min()) {
-        f.s("pineforge-owed-follow-up/v1");
-        f.i(owed_follow_up_bar_); f.i(owed_follow_up_point_); f.d(owed_follow_up_units_);
-    }
     // Present for every armed long; absent on short and out-of-scope books.
     if (long_tick_margin_active_) {
         f.s("pineforge-long-tick-margin/v1");
