@@ -7580,8 +7580,10 @@ void PineExecutionAdapter::cancel_bracket_origin(native_order::RequestHandle ori
             matches.push_back(handle);
     }
     for (const auto& handle : matches) {
-        const auto result = require_host().cancel(handle);
-        if (result.status == native_order::CancelStatus::Cancelled) {
+        // Cancelling a parent can end another leg in this same selection.
+        if (detail::run_consumer(require_host()).request_core().find_live(handle)) {
+            const auto result = require_host().cancel(handle);
+            if (result.status != native_order::CancelStatus::Cancelled) continue;
             if (const auto placement = placement_.find(handle.incarnation);
                 placement != placement_.end()) {
                 placement->second.cancellation = {PineCancellationCause::Explicit, 1, 0,
@@ -7589,8 +7591,8 @@ void PineExecutionAdapter::cancel_bracket_origin(native_order::RequestHandle ori
                     handle.incarnation, placement->second.placement_cycle(),
                     placement->second.legs.revision(), placement->second.requested_qty, kNaN};
             }
-            retire(handle);
         }
+        retire(handle);
     }
 }
 
@@ -10541,44 +10543,53 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
     }
     // An attempt dropped during sizing or admission never moves the projection.
-    // A market entry that turns it ends the old side's exits at the call,
-    // even if the order later fails its fill check.
+    // A turn ends the working orders at the call. Their exits still stand
+    // on the held lots until those lots close or the script withdraws them.
     if ((special_sell_replacement && current_point) || (!priced && opposite_at_call > 0.0)) {
-        std::vector<native_order::RequestHandle> carried_brackets;
-        std::vector<SourceId> carried_ids;
-        using CohortRow = std::remove_reference_t<decltype(*cohorts_by_id_.begin())>;
-        std::vector<const CohortRow*> cohorts;
-        cohorts.reserve(cohorts_by_id_.held_size());
-        for (const auto& row : cohorts_by_id_.held_rows()) cohorts.push_back(&row);
-        // The cancellation order below was lexical; retain it. Collecting
-        // held rows costs O(H), and this existing sort still costs O(H log H).
-        std::sort(cohorts.begin(), cohorts.end(),
-            [](const auto* a, const auto* b) { return a->first < b->first; });
-        for (const auto* cohort : cohorts) {
-            for (const auto& origin : cohort->second.opened) {
-                const auto prior = placement_.find(origin.incarnation);
-                if (prior != placement_.end() && prior->second.is_long != is_long) {
-                    carried_brackets.push_back(origin);
-                    carried_ids.push_back(cohort->first);
-                }
+        const auto& consumer = detail::run_consumer(require_host());
+        const auto covers_held_lot = [&](const PlacementSnapshot& leg) {
+            if (current * side >= 0.0) return false;
+            const auto& parent = leg.bracket_origin;
+            if (!parent.incarnation)
+                return from_entry_units(leg.from_entry).value_or(std::abs(current)) > 0.0;
+            // A different parent can still be waiting for its first lot
+            // under the same name. Follow the opening through replacements.
+            for (const auto& cohort : cohorts_by_id_.held_rows()) {
+                for (const auto& opening : cohort.second.opened)
+                    if (consumer.same_request_chain(parent, opening)) return true;
             }
+            return false;
+        };
+        // A queued child needs its ordinary placement and lifecycle before
+        // its order can end. Leave children of waiting parents in the queue.
+        auto queued = std::move(pending_write(pending_bracket_legs_));
+        pending_write(pending_bracket_legs_).clear();
+        for (auto& leg : queued) {
+            if (!covers_held_lot(leg.snapshot)) {
+                pending_write(pending_bracket_legs_).push_back(std::move(leg));
+                continue;
+            }
+            const auto accepted = submit_or_replace(std::move(leg.request), std::move(leg.snapshot),
+                                                    false, leg.replacement_key);
+            if (accepted) bracket_family(leg.family_key).push_back(*accepted);
         }
-        for (const auto& origin : carried_brackets) cancel_bracket_origin(origin);
-        std::vector<native_order::RequestHandle> dynamic_carried_legs;
+        std::vector<native_order::RequestHandle> carried_legs;
         for (const auto& handle : live_handles_) {
-            const auto leg = placement_.find(handle.incarnation);
-            if (leg == placement_.end()) continue;
-            const auto family = leg->second.family;
-            if ((family == PineOrderFamily::ExitLimit || family == PineOrderFamily::ExitStop
-                 || family == PineOrderFamily::ExitTrail)
-                && std::find(carried_ids.begin(), carried_ids.end(), leg->second.from_entry)
-                    != carried_ids.end()) {
-                dynamic_carried_legs.push_back(handle);
-            }
+            const auto& leg = std::as_const(placement_).at(handle.incarnation);
+            if (leg.legs.target().incarnation && covers_held_lot(leg))
+                carried_legs.push_back(handle);
         }
-        for (const auto& handle : dynamic_carried_legs) {
-            const auto result = require_host().cancel(handle);
-            if (result.status == native_order::CancelStatus::Cancelled) retire(handle);
+        for (const auto& handle : carried_legs) {
+            if (consumer.request_core().find_live(handle)) (void)require_host().cancel(handle);
+            auto& legs = placement_.at(handle.incarnation).legs;
+            const exit_legs::Frame cause{consumer.request_core().last_ordinal(), snapshot.birth.bar(),
+                snapshot.birth.from_fill() ? exit_legs::Domain::FillRecalc : exit_legs::Domain::Ordinary,
+                exit_legs::Phase::Observation};
+            const exit_legs::Action hold{legs.target(), legs.revision(), cause,
+                                         compat::pine::select_pair_hold(legs, cause)};
+            (void)legs.apply(legs.target(), hold);
+            invalidate_retirement();
+            retire(handle);
         }
     }
     if (preceding_close_all.incarnation != 0) {

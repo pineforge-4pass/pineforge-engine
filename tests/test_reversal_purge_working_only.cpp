@@ -2,14 +2,8 @@
 // still working, whichever side it opens, and takes every one of them off the
 // adapter's own book.
 //
-// When a reversal's fill is applied, the adapter takes the exit orders of the
-// side that fill closed off its book in purge_brackets_after_applied_reversal
-// (src/source/pine_adapter.cpp). Some of those orders are no longer working
-// when it runs. Under the default FIFO close rule a strategy.exit bracket of
-// a held lot is a close of the whole position. The kernel binds such a close
-// to the position it is first evaluated against and ends it with that
-// position, inside the reversal's own settlement, before the adapter is told
-// of the fill (WorkingRequestCore::apply_bound_expiry, src/native_order.cpp).
+// The opposite market entry cancels the bracket at its call. Neither leg
+// is still working when the next open closes the old position.
 // The adapter used to send a cancel for such an order all the same. A cancel
 // of a request that is not working changes nothing on the book, but the
 // kernel answers it NotWorking and records the answer: one NotWorkingEvent
@@ -27,20 +21,7 @@
 //   Bar 0: strategy.entry "X" on the side the reversal will close.
 //   Bar 2: strategy.exit "XB", from_entry "X": a profit limit and a stop.
 //   Bar 4: strategy.entry "X" on the other side: the reversal.
-// It runs under two close rules, which decide who ends the bracket:
-//   kernel-ended    the default FIFO rule. The bracket is a close of the whole
-//                   position. It is evaluated against the first lot's
-//                   position on bars 3 and 4, so it is bound to it, and the
-//                   kernel ends both legs when the reversal closes that
-//                   position. The adapter has nothing left to cancel.
-//   still-working   close_entries_rule = "ANY". The bracket is bound to the
-//                   lots of its entry id (PineExecutionAdapter::
-//                   owner_for_close), not to the position, and the reversal's
-//                   new lot carries the same id. The kernel does not end it,
-//                   so both legs still work when the fill is applied, and the
-//                   adapter's cancel is what ends them. This is the control:
-//                   it gave these results before the rule changed and must
-//                   keep them.
+// The two close rules select different lots but have the same cancel timing.
 // Each runs "into-long" and "into-short". The second is the sign image of the
 // first: every side is flipped and every price is reflected about 100. The
 // bars reflect onto themselves.
@@ -84,31 +65,14 @@
 //   the strategy.entry row): it trades 10 + 30 = 40, closes the first lot
 //   whole and leaves s * 30. That is the run's only fill that closes units,
 //   and its only closed row.
-//   The bracket ends at that fill and never fills: no fill carries its id,
+//   The bracket ended at the call and never fills: no fill carries its id,
 //   the position stays s * 30 to the last bar, and the closed rows stay 1.
 //   Each of its two legs ends exactly once, so two CancelledEvents carry its
-//   id. In "kernel-ended" the kernel ended both with the position: reason
-//   OwnerGone. In "still-working" the adapter's cancel ended both: reason
-//   User. No leg ends for any other reason.
+//   id. Both cancellations have reason User.
 //   No command of the run addresses a request that is not working: the script
 //   cancels nothing, and the reversal cancels only what still works. So the
 //   journal holds no NotWorkingEvent.
-//   After the reversal's fill nothing rests and the script calls nothing, so
-//   the journal's command events above that fill are the two ends of the
-//   bracket and nothing else: 2.
-//   The reversal takes the bracket off the adapter's book whoever ended it:
-//   one notification is for a fill that closed units, and when it ends the
-//   adapter's book holds no order with the bracket's id, in every run.
-//
-// How the old cancel shows, in the "kernel-ended" runs of both directions: two
-// NotWorkingEvents, one for each leg the kernel had already ended, and four
-// command events above the reversal's fill where two are expected. The
-// "still-working" runs do not show it.
-//
-// How a reversal that drops only the orders it cancels shows, in the
-// "kernel-ended" runs of both directions: the journal is as expected, but the
-// adapter's book still holds the bracket when the reversal's fill
-// notification ends. The "still-working" runs do not show it.
+//   The fill leaves no further command events and no projected bracket.
 //
 // tests/test_reversal_purge_direction.cpp holds the book, the position and the
 // closed rows of the same two scenarios bar by bar; this test holds what the
@@ -168,7 +132,7 @@ struct Checks {
     }
 };
 
-// Who ends the bracket's legs, by the close rule.
+// The names distinguish the two original binding controls.
 enum class Legs { KernelEnded, StillWorking };
 
 const char* name_of(Legs legs) {
@@ -298,7 +262,7 @@ Journal read_journal(const ReversalHost& host) {
     return journal;
 }
 
-void verify(const ReversalHost& host, Legs legs, Checks& checks) {
+void verify(const ReversalHost& host, Checks& checks) {
     const double s = host.into_long ? 1.0 : -1.0;
     checks.require(host.last_error().empty(), "run error: " + host.last_error());
     checks.count(host.bars_calculated(), kBars, "bars calculated");
@@ -313,13 +277,11 @@ void verify(const ReversalHost& host, Legs legs, Checks& checks) {
     checks.count(static_cast<long long>(journal.closing_fills), 1, "fills that closed units");
     checks.count(static_cast<long long>(journal.bracket_fills), 0, "fills of the bracket");
 
-    // Each of the bracket's two legs ends once: by the kernel, with the
-    // position it was bound to, or by the adapter's cancel where it still
-    // worked.
-    const bool kernel_ended = legs == Legs::KernelEnded;
-    checks.count(static_cast<long long>(journal.ended_by_kernel), kernel_ended ? 2 : 0,
+    // derived from the rule; the old value had no TradingView reading
+    checks.count(static_cast<long long>(journal.ended_by_kernel), 0,
                  "bracket legs the kernel ended with the position");
-    checks.count(static_cast<long long>(journal.ended_by_command), kernel_ended ? 0 : 2,
+    // derived from the rule; the old value had no TradingView reading
+    checks.count(static_cast<long long>(journal.ended_by_command), 2,
                  "bracket legs a cancel command ended");
     checks.count(static_cast<long long>(journal.ended_otherwise), 0,
                  "bracket legs ended for another reason");
@@ -331,9 +293,8 @@ void verify(const ReversalHost& host, Legs legs, Checks& checks) {
                      + (journal.not_working_at.empty() ? std::string("none")
                                                        : journal.not_working_at)
                      + ")");
-    // The journal above the reversal's fill holds the two ends of the bracket
-    // and nothing else.
-    checks.count(static_cast<long long>(journal.after_reversal), 2,
+    // derived from the rule; the old value had no TradingView reading
+    checks.count(static_cast<long long>(journal.after_reversal), 0,
                  "command events after the reversal's fill");
 
     // The adapter's own book. The bracket rests when bar 4 is calculated, and
@@ -364,7 +325,7 @@ int main() {
                 const std::vector<Bar> bars = bars_of(kRange);
                 ReversalHost host(into_long, legs);
                 host.run(bars.data(), static_cast<int>(bars.size()));
-                verify(host, legs, checks);
+                verify(host, checks);
             } catch (const std::exception& error) {
                 checks.require(false, std::string("exception: ") + error.what());
             }
