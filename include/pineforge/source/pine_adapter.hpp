@@ -2546,10 +2546,7 @@ private:
     bool book_close_point_call(double mark, double units, const NativeDecisionContext&,
                                bool queued, double reference_mark = 0.0);
     void close_point_follow_up(double mark, double called_units, const NativeDecisionContext&);
-    std::vector<std::pair<native_order::RequestHandle, PlacementSnapshot>>
-    same_bar_close_alls(const NativeDecisionContext&) const;
-    void size_close_alls_at_placement(
-        std::vector<std::pair<native_order::RequestHandle, PlacementSnapshot>>&, double placed);
+    void note_close_all_after_margin(const NativeDecisionContext&);
     bool close_point_margin_call_at_open(const Bar&, const Bar& prior,
                                          const NativeDecisionContext&);
     double source_margin_one_unit(const SourceMarginMoney&) const;
@@ -2883,8 +2880,6 @@ private:
         const detail::ExitScratchRows<native_order::RequestHandle>& legs, bool retire_ended = false);
     void record_market_review(admission::Checkpoint, int,
                               const std::vector<native_order::RequestHandle>&);
-    void preserve_close_claims_after_margin(
-        const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
     void copy_margin_receipt(PlacementSnapshot&) const;
     void apply_reversal_gap_bracket_policy(
         const Bar&, const NativeDecisionContext&, bool defer_trails = false);
