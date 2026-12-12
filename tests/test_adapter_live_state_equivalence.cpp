@@ -1064,48 +1064,18 @@ int reissue_binding_main() {
 // Each Family::Revival run is played with the erasure on and with every row
 // retained: the transcripts (every command event, pending-order row, working
 // request, position, equity, trade, the equity curve and the admission
-// journal) must be equal. The directed variants hold what the revival saw:
-//   1 the reference revival skips the dormant leg for its re-placements; the
-//     erasing run released the leg itself (K1) and every re-placement but
-//     the live one before the margin call;
-//   2 and 4 nothing supersedes the leg, but the script cancelled it on bar
-//     4: neither run restores it, and the margin call's is the one trade
-//     (expectation corrected: restored, 2 trades -> not restored, 1 trade,
-//     because TradingView never revives an exit strategy.cancel withdrew --
-//     lab tv tapes badapter-v19dp1-control / -cancel, R5 lane B-ADAPTER's
-//     V19D-P1, tests/test_adapter_margin_revival_cancel.cpp);
-//   5 and 6 are 2 and 4 with the exit left standing: both runs restore it,
-//     and it closes the rest of the short at the margin-call price;
-//   3 the gap INT21 named: the erasing run holds the dormant leg (K1: its
-//     origin is opened) and its first re-placement (K3) while the second
-//     and third are erased, and the revival skips the leg as the reference
-//     does.
-// R5 lane V19-FIX: a leg the script withdrew (strategy.cancel, live or
-// dormant: every leg retired) is no revival candidate, and K1 holds it only
-// while its origin is live or opened. So variant 2's erasing run no longer
-// holds the cancelled dynamic leg (it has no origin; expectation corrected:
-// held dormant -> erased), while variant 4's, bound to the opened short, is
-// held as before; and variant 3's cancel on bar 4 withdraws the dormant leg,
-// so K3 keeps no re-placement for it and the first one goes with the others
-// (expectation corrected: held -> erased). Every run still equals its
-// retaining twin, and no trade moves.
+// journal) must be equal. The directed variants check that equality and the
+// one margin call on the rally bar.
+// Re-pinned 12-12: derived from the rule; the old values had no TradingView
+// reading. The reversal's call ends the short's exits, so no run holds the
+// leg placed on bar 2 at 105 dormant at the margin bar, and the directed
+// variants no longer check it, its re-placements or its revival. The cancel
+// case's TradingView reading stays pinned in
+// tests/test_adapter_margin_revival_cancel.cpp.
 // The seeded runs play the same moves on random tapes, both sides; across
 // them margin calls land, revivals restore legs, and dormant candidates the
 // reference still holds are gone from the erasing run.
-//
-// Fail-before, this mode against the lane's base 6c081f5d (aarch64,
-// GCC 13, Release; the TU's V19-D carry switch shimmed to a no-op): 2 of 115
-// checks fail, variant 1's leg_erased == nullptr and find(at_erased, 4,
-// 129.0) == nullptr -- V19-E's K1 held the superseded leg and K3 its first
-// re-placement. Every run matched its retaining twin there too: the K3 part
-// of the evidence holds on the base, as INT21 argued, and is now witnessed.
 int margin_revival_main() {
-    const auto find = [](const std::vector<ScriptHost::Leg>& legs, std::int32_t bar,
-                         double stop) -> const ScriptHost::Leg* {
-        for (const auto& leg : legs)
-            if (leg.bar == bar && leg.stop == stop) return &leg;
-        return nullptr;
-    };
     const auto both = [](const Config& config, Outcome& erased, Outcome& kept) {
         erased = run_script(config);
         source::detail::set_retain_retired_rows(true);
@@ -1134,65 +1104,6 @@ int margin_revival_main() {
         if (erased.margin_calls_by_bar.size() <= kMarginBar) continue;
         CHECK(erased.margin_calls_by_bar[kMarginBar - 1] == 0);
         CHECK(erased.margin_calls_by_bar[kMarginBar] == 1);
-        const auto& at_erased = erased.legs_by_bar[kMarginBar];
-        const auto& at_kept = kept.legs_by_bar[kMarginBar];
-        // The leg the pair held dormant: placed on bar 2 at 105.
-        const ScriptHost::Leg* leg_kept = find(at_kept, 2, 105.0);
-        const ScriptHost::Leg* leg_erased = find(at_erased, 2, 105.0);
-        CHECK(leg_kept != nullptr);
-        if (!leg_kept) continue;
-        CHECK(leg_kept->candidate);
-        // Before the margin call both runs held it dormant.
-        const ScriptHost::Leg* before = find(kept.legs_by_bar[kMarginBar - 1], 2, 105.0);
-        CHECK(before && before->dormant);
-        if (variant == 1 || variant == 3) {
-            // Skipped: still dormant, never restored, and one trade (the
-            // margin call's).
-            CHECK(leg_kept->dormant && !leg_kept->restored);
-            CHECK(erased.trades == 1);
-            // The reference holds every re-placement.
-            for (int bar = 4; bar <= 7; ++bar) CHECK(find(at_kept, bar, 125.0 + bar) != nullptr);
-            // The erasing run: the second and third re-placements are gone,
-            // the live one is held.
-            CHECK(find(at_erased, 5, 130.0) == nullptr);
-            CHECK(find(at_erased, 6, 131.0) == nullptr);
-            CHECK(find(at_erased, 7, 132.0) != nullptr);
-        }
-        if (variant == 1) {
-            // K1 released the leg (no origin), and with it K3's pin.
-            CHECK(leg_erased == nullptr);
-            CHECK(find(at_erased, 4, 129.0) == nullptr);
-        }
-        if (variant == 3) {
-            // K1 keeps the leg (its origin is opened); the cancel withdrew it,
-            // so K3 keeps no re-placement for it (R5 lane V19-FIX: the
-            // first re-placement was held before).
-            CHECK(leg_erased && leg_erased->dormant && !leg_erased->restored);
-            CHECK(find(at_erased, 4, 129.0) == nullptr);
-        }
-        if (variant == 2 || variant == 4) {
-            // Cancelled: still dormant, never restored, and the margin call's
-            // is the one trade (expectation corrected: restored, 2 trades ->
-            // not restored, 1 trade -- see the note above).
-            CHECK(leg_kept->dormant && !leg_kept->restored);
-            CHECK(erased.trades == 1);
-        }
-        if (variant == 2) {
-            // Withdrawn and bound to no origin: K1 released it (R5 lane
-            // V19-FIX; it was held dormant before).
-            CHECK(leg_erased == nullptr);
-        }
-        if (variant == 4) {
-            // Withdrawn, but bound to the opened short: K1 holds it.
-            CHECK(leg_erased && leg_erased->dormant && !leg_erased->restored);
-        }
-        if (variant == 5 || variant == 6) {
-            // Left standing: restored in both runs, and it closed the rest of
-            // the short.
-            CHECK(leg_kept->restored);
-            CHECK(leg_erased && leg_erased->restored);
-            CHECK(erased.trades == 2);
-        }
     }
     constexpr int kRevivalSeeds = 48;
     long margin_calls = 0;

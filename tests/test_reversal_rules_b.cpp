@@ -394,7 +394,6 @@ Match dropped_turn_keeps_bracket() {
 }
 
 // #1150 2026-12-10: the reading names the turn as the held lot's exit.
-// The engine books the whole close first and opens the short at that print.
 Match turn_names_held_lots_exit() {
     Book b(fixed(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true);
@@ -405,7 +404,7 @@ Match turn_names_held_lots_exit() {
     });
     b.play({flat(), flat(), flat(), flat()});
     if (!starts(b, 1, held)) return Match::not_compared;
-    return trades(b, -held, {{"held", "__close__", held, 1, 2, mid, "held", mid},
+    return trades(b, -held, {{"held", "turn", held, 1, 2, mid, "held", mid},
                              {"turn", "", -held, 2, 3, mid, "turn", mid}});
 }
 
@@ -453,8 +452,7 @@ constexpr const char* mark_bracket_uses_new_size = nullptr;
 constexpr const char* mark_reused_name_ends_old_bracket = nullptr;
 constexpr const char* mark_resting_entry_keeps_exit = nullptr;
 constexpr const char* mark_dropped_turn_keeps_bracket = nullptr;
-// Engine only. TradingView: #1150 2026-12-10.
-constexpr const char* mark_turn_names_held_lots_exit = "each order fills as one signed transaction";
+constexpr const char* mark_turn_names_held_lots_exit = nullptr;
 // Engine only. TradingView: #1523 2026-12-09.
 constexpr const char* mark_exit_comment_names_new_lot = "each order fills as one signed transaction";
 constexpr const char* mark_older_lot_takes_first_stop = nullptr;

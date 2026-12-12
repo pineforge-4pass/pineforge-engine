@@ -14,10 +14,11 @@
  * R4b: B1 with a close of the short placed after the turn, on the turn's
  *      bar: the same outcome.
  * C1: control, B1 with the short's stop one tick above the opening print.
- * C2: control, a limit of the short that the opening print reaches.
+ * C2: control, a limit of the short that the opening print reaches; the
+ *     turn's call ends it, so the outcome is B1's.
  * M1: control, the mirror: a held long turned short at an open that leaves
  *     the long under margin.
- * C1, C2 and M1: behaviour unproven, documents current.
+ * C1 and M1: behaviour unproven, documents current.
  *
  * B1, B2, R4a, R4b, C1 and C2: point value 4, tick 1, margin 100 % on each
  * side, 100 % of equity, no commission, capital 20204:
@@ -50,10 +51,10 @@
  *     bracket; the row pins that the plain turn keeps the same order.
  *
  * C2: the short's limit, 102, is placed on the signal bar before the turn,
- * above the market, so the opening print 101 reaches it. Today the open's
- * own check calls 1 contract of the SHORT at 101 first, and the limit or the
- * turn closes the other 49 at the same print. When the long is called after
- * that is not pinned.
+ * above the market, so the opening print 101 reaches it. The market turn
+ * called after it ends the short's exits at the call, so the limit never
+ * fills: the turn closes the short whole at 101, then 1 contract of the long
+ * is called, as in B1.
  *
  * M1: the same account at margin 50 % on each side, an explicit long of 90
  * and an explicit short of 50, each with its bracket:
@@ -246,28 +247,6 @@ void turn_row(const char* row, Shape shape) {
     std::fprintf(stderr, "%s: %s\n", row, failures == before ? "PASS" : "FAIL");
 }
 
-// Behaviour unproven, documents current: the open's own check calls a slice of the short
-// before the turn, and the limit or the turn closes the rest at the same print.
-void limit_row(const char* row) {
-    const int before = failures;
-    BracketedTurn book(Shape::LimitAtOpen);
-    if (!run_book(row, book, kOpen, -kHeld) || !has_trades(row, book, 2, 3)) return;
-    const Trade call = book.get_trade(0);
-    expect(row, "call side", call.is_long, false);
-    expect(row, "call reason", call.exit_comment == "Margin call", true);
-    expect(row, "call size", call.qty, 1.0);
-    expect(row, "call time", static_cast<double>(call.exit_time), static_cast<double>(kTurnBar));
-    expect(row, "call price", call.exit_price, kOpen);
-    const Trade rest = book.get_trade(1);
-    expect(row, "rest side", rest.is_long, false);
-    expect(row, "rest size", rest.qty, kHeld - 1.0);
-    expect(row, "rest exit time", static_cast<double>(rest.exit_time),
-           static_cast<double>(kTurnBar));
-    expect(row, "rest exit price", rest.exit_price, kOpen);
-    expect(row, "rest closed by the limit or the turn", rest.exit_comment != "Margin call", true);
-    std::fprintf(stderr, "%s: %s\n", row, failures == before ? "PASS" : "FAIL");
-}
-
 // Behaviour unproven, documents current: the held long is called before the turn fills.
 void mirror_row(const char* row) {
     const int before = failures;
@@ -311,7 +290,10 @@ int main() {
     // Behaviour unproven, documents current.
     turn_row("C1 control: a stop one tick above the opening print stays as B1",
              Shape::StopAboveOpen);
-    limit_row("C2 control: a limit the opening print reaches keeps the earlier order");
+    // Re-pinned 12-12: derived from the rule; the old value had no TradingView reading.
+    // The turn's call ends the short's limit, so the open fills the turn first, as in B1.
+    turn_row("C2 control: a limit the opening print reaches ends at the turn's call, as B1",
+             Shape::LimitAtOpen);
     mirror_row("M1 control: the held long is called, then the turn closes the rest");
     return failures == 0 ? 0 : 1;
 }

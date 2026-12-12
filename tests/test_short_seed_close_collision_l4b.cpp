@@ -744,10 +744,11 @@ void run_gate_control(GateControl control) {
         probe.run(bars, 4);
     }
 
-    // v7p P1 :110-:111 and P2 :127: expectation corrected: CalcOnFills
-    // 3 -> 2 and ExtraObject 4 -> 3, because close(Short) queues nothing
-    // when the projected position is long. Each count is
-    // derived from the rule; the old value had no TradingView reading.
+    // Expectation corrected: CalcOnFills 3 -> 2 and ExtraObject 4 -> 3. A
+    // close queues only the units the projected position holds on its
+    // side, so close(Short) queues nothing when the projection is long.
+    // Each count is derived from the rule; the old value had no
+    // TradingView reading.
     const std::size_t expected_queued =
         (control == GateControl::ProcessOnClose || control == GateControl::CalcOnFills)
             ? 2U : 3U;
@@ -757,10 +758,11 @@ void run_gate_control(GateControl control) {
     // surviving book is Long / Short / close(Short), which must fill the
     // artifact lot. The kernel's other controls stay outside the model's scope
     // and keep the ordinary result.
-    // v7p P1 :110-:111 and P2 :127: expectation corrected: SameIdReplacement
-    // true -> false, because after the same-id re-issue close(Short) has
-    // no projected short units, so no order can open a lot. This is
-    // derived from the rule; the old value had no TradingView reading.
+    // Expectation corrected: SameIdReplacement true -> false. A close
+    // queues only the units the projected position holds on its side;
+    // after the same-id re-issue close(Short) has no projected short
+    // units, so no order can open a lot. This is derived from the rule;
+    // the old value had no TradingView reading.
     const bool artifact_expected =
         control == GateControl::RejectedExtraCall
         || control == GateControl::NonconsecutiveSequence;

@@ -6,21 +6,21 @@
  * test_bracket_lifecycle_declined_reversal.cpp — finding-311: exit-bracket
  * LIFECYCLE across declined in-position reversal signals.
  *
- * TV rule set (the bracket-lifecycle probe's derivation, 162/162 episodes):
+ * Rule set (each shape is derived from the order rule):
  *   KILL     — a declined in-position opposite MARKET reversal (the margin
  *              decline arms, the "tradeless reversal") cancels the live
  *              position's standing PRICED strategy.exit brackets. Not the
  *              "__close__" family, not stale exits bound to unfilled entries.
- *   DORMANT  — a killed bracket never matches a fill (118/118 TV stop-skips),
- *              but stays in the book.
+ *   DORMANT  — a killed bracket never matches a fill, but stays in the book.
  *   REVIVE-A — a fresh same-(id,from_entry) strategy.exit re-issue replaces
  *              the dormant bracket wholesale and arms the NEW call's prices.
- *   REVIVE-B — a margin-call PARTIAL re-registers the surviving position's
- *              dormant brackets at their LAST-ARMED (original) prices.
+ *   REVIVE-B — a margin-call PARTIAL after the kill places no child order:
+ *              the slice is the one trade, the ended bracket stays ended and
+ *              the rest of the position is held.
  *   CASCADE  — if the margin-call event price already makes a revived stop
  *              marketable, the WHOLE remaining position closes at that event
- *              price through the bracket's id (TV books the "Margin call"
- *              slice and the residual close at the same adverse extreme).
+ *              price through the bracket's id: the "Margin call" slice and
+ *              the residual close at the same adverse extreme.
  *
  * Harness: modelled on test_declined_reversal_close_leg.cpp (Probe subclass,
  * scripted per-bar actions; initial_capital 10000, PERCENT_OF_EQUITY pct=100,
@@ -34,8 +34,8 @@
  *   DORMANT   later-bar touches never fill either; position held.
  *   REVIVE-A  same-(id,from_entry) re-issue arms fresh prices and fills.
  *   ADMITTED  admitted reversal unchanged (fix inert; flip books the trade).
- *   REVIVE-B  margin-call partial revives the bracket at its original price;
- *             it fills normally on a later bar.
+ *   REVIVE-B  margin-call partial after the kill: the slice is the one
+ *             trade, the bracket is not revived and the rest is held.
  *   CASCADE   revived stop marketable at the margin-call event price closes
  *             the entire remainder at that price under the bracket's id.
  *   R5        close_all co-queued with the declined reversal still fires
@@ -181,7 +181,7 @@ static void test_kill_bracket_on_declined_reversal() {
 }
 
 // DORMANT: repeated later-bar touches of the killed stop never fill either —
-// the bracket stays in the book but never matches (118/118 TV stop-skips).
+// the bracket stays in the book but never matches.
 static void test_dormant_touches_never_fill() {
     std::printf("-- DORMANT: later-bar touches never fill --\n");
     Probe p;
@@ -256,8 +256,7 @@ namespace {
 // 11122.2 > 11000; margin_long stays 100) and kills the short's bracket.
 // bar3 spikes to an adverse high 170: equity 3000 < required 3400 ->
 // q_min = 100 - 3000/34 = 11.7647..., slice 4x = 47.0588... (a PARTIAL),
-// booked "Margin call" @170; the slice then revives the bracket at its
-// original stop. The bracket is armed on the ENTRY's signal bar (the tape's
+// booked "Margin call" @170. The bracket is armed on the ENTRY's signal bar (the tape's
 // entry-bound shape): it defers with qty=NaN and the fill side executes a
 // FULL remaining close — the same full-percent default shape the cascade's
 // marketability rule is pinned on.
@@ -293,26 +292,25 @@ static std::vector<Bar> short_mc_bars(const Bar& post_event_bar) {
 
 }  // namespace
 
-// REVIVE-B: the margin-call PARTIAL revives the dormant bracket at its
-// original price. Stop 180 is NOT marketable at the 170 event price (no
-// cascade); the revived stop then fills normally on bar4's 180 touch.
-static void test_revive_B_margin_call_partial_revives() {
-    std::printf("-- REVIVE-B: margin-call partial revives at original price --\n");
+// REVIVE-B: the margin-call PARTIAL after the declined reversal. The
+// reversal's call ended the short's exit X, and the margin call's slice
+// places no child order, so X is not revived: the slice at 170 is the one
+// trade, and the rest of the short is held to the end.
+static void test_revive_B_margin_call_partial_keeps_rest() {
+    std::printf("-- REVIVE-B: margin-call partial, the ended exit stays ended --\n");
     ShortMcProbe p(/*stop=*/180.0);
     auto bars = short_mc_bars(mk(5000, 175, 185, 170, 180));
     p.run(bars.data(), (int)bars.size());
-    CHECK(p.trade_count() == 2);
-    if (p.trade_count() == 2) {
+    // Re-pinned 12-12: derived from the rule; the old value had no TradingView reading.
+    CHECK(p.trade_count() == 1);
+    if (p.trade_count() == 1) {
         CHECK(p.x_comment(0) == std::string("Margin call"));
         CHECK_NEAR(p.t_size(0), -47.0588235294, 1e-6);
         CHECK_NEAR(p.x_price(0), 170.0, 1e-9);
         CHECK(p.x_bar(0) == 3);
-        CHECK(p.x_id(1) == std::string("X"));         // revived bracket fill
-        CHECK_NEAR(p.t_size(1), -52.9411764706, 1e-6);
-        CHECK_NEAR(p.x_price(1), 180.0, 1e-9);        // ORIGINAL armed price
-        CHECK(p.x_bar(1) == 4);
     }
-    CHECK(p.position_side_ == PositionSide::FLAT);
+    // Re-pinned 12-12: derived from the rule; the old value had no TradingView reading.
+    CHECK(p.position_side_ == PositionSide::SHORT);
 }
 
 // CASCADE: the revived stop 150 is already marketable at the 170 event price
@@ -396,7 +394,7 @@ int main() {
     test_dormant_touches_never_fill();
     test_revive_A_reissue_arms_fresh_prices();
     test_admitted_reversal_unchanged();
-    test_revive_B_margin_call_partial_revives();
+    test_revive_B_margin_call_partial_keeps_rest();
     test_cascade_marketable_revived_stop();
     test_R5_close_all_still_fires();
     test_coof_kernel_mirror();

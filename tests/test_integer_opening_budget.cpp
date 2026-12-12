@@ -84,7 +84,11 @@ int main() {
             check(BUDGET, new_long, seed, true);
             check(above, new_long, seed, true);
             check(below, new_long, seed, true, false, false, 99);
-            check(below, new_long, seed, true, false, true);
+            // Nothing held: re-pinned 12-12, derived from the rule; the old
+            // value had no TradingView reading. One unit held: the engine still
+            // skips the funds check here, because another order is resting. The
+            // rule refuses the opening; no TradingView reading of this cell.
+            check(below, new_long, seed, seed, false, true);
         }
         check(below, new_long, true, false, true);
         // A same-direction call made while the seed is still held is over

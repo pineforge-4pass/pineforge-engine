@@ -28718,7 +28718,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         // checked from its fill on (on_applied), so a call takes the long's
         // excess, not a slice of the short. The earlier order stays when the
         // short is not under margin there (the open's own check takes nothing)
-        // and while anything else could fill at this open: a limit of the short
+        // and while anything else could fill at this open: a limit still live here
         // that the print reaches, an exit that trails, or any other order.
         if (!plain_reversal_waits && opposite_entry_count == 1 && turn_entry != nullptr) {
             bool clear = finite_positive(open_print);
@@ -28760,7 +28760,9 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                         continue;
                 }
                 // A stop of the short that the print reaches takes the short at the turn's
-                // price; a limit of the short that the print reaches keeps the earlier order.
+                // price, and the turn's call has already ended the short's own limit, so the
+                // turn fills first; only a limit still live here that the print reaches keeps
+                // the earlier order.
                 const bool limit_reached = peer.family == PineOrderFamily::ExitLimit
                     && finite_positive(peer.exit_levels.limit)
                     && open_print <= peer.exit_levels.limit;

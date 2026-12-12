@@ -778,7 +778,8 @@ void shape_sequential_pair_member_is_not_close_only() {
     // probed incarnation is the one that fills.
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.probe.incarnation != 0
           && r.filled == r.probe.incarnation);
-    CHECK(near(r.after, 150.0));
+    // Derived from the rule: the first buy's size includes the 50 it closes as well as its own size; the old value had no TradingView reading.
+    CHECK(near(r.after, 200.0));
     CHECK(r.probe.close_only == 0);
 }
 

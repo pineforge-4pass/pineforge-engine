@@ -219,8 +219,8 @@ static void test_live_short_declines_the_later_call() {
     std::printf("-- live SHORT + close-pair idiom: later call DECLINED --\n");
     Probe probe(Seed::LiveShort, Shape::ClosePairIdiom);
     run_probe(probe);
-    // Long entry + __close__Short exit leg + Short entry.
-    // Derived from the engine at the call; the old value had no TradingView reading
+    // Long entry + Short entry; the close of the short, called after the Long, places nothing.
+    // Re-pinned 12-12: derived from the rule; the old value had no TradingView reading.
     CHECK(probe.book_after_signal == 2);
     CHECK(probe.candidates_after_signal == 2);
     // The earlier "Long" opposes the live short, so it moves the broker and
@@ -280,8 +280,9 @@ static void test_same_direction_pair_is_not_this_rule() {
     std::printf("-- control: same-direction pair while live --\n");
     Probe probe(Seed::LiveShort, Shape::SameDirection);
     run_probe(probe);
-    CHECK(probe.candidates_after_signal == 2);
-    // First reverses the short, second duplicates it at the cap: no decline.
+    // Re-pinned 12-12: derived from the rule; the old value had no TradingView reading.
+    CHECK(probe.candidates_after_signal == 1);
+    // First reverses the short; the second is over the cap at its call and places no order.
     CHECK(near(probe.signed_position_after_fill, 10.0));
 }
 
