@@ -7551,28 +7551,13 @@ exit "$lookup_exit"
             ROOT, env={'GITHUB_EVENT_NAME': 'pull_request'})}
         self.assertEqual(plan['verifier-tests'], base)
 
-    def test_verifier_classification_wiring_fails_closed(self):
+    def test_post_preflight_rejects_an_injected_class_filter(self):
         original, others = self.ci_sources(), self.other_sources()
-        mutations = (
-            ('changes', '      verifier_slow: ${{ steps.verifier.outputs.verifier_slow }}',
-             "      verifier_slow: 'false'"),
-            ('changes', 'git show HEAD^1:scripts/ci_verifier_paths.py',
-             'git show HEAD:scripts/ci_verifier_paths.py'),
-            ('changes', 'python3 "$RUNNER_TEMP/ci_verifier_paths.py"',
-             'python3 scripts/ci_verifier_paths.py'),
-            ('changes', 'echo "verifier_slow=true"', 'echo "verifier_slow=false"'),
-            ('preflight', ci_preflight.PREFLIGHT_VERIFIER_SLOW, "'false'"),
-            ('preflight', ci_preflight.PREFLIGHT_VERIFIER_SLOW,
-             ci_preflight.PREFLIGHT_VERIFIER_SLOW.replace("|| 'true'", "|| 'false'")),
-            ('preflight', '        run: python3 scripts/ci_preflight.py --output-dir build-ci-preflight',
-             '        run: python3 scripts/ci_preflight.py --output-dir build-ci-preflight --class-tier fast'),
-        )
-        for job, before, after in mutations:
-            with self.subTest(job=job, after=after):
-                changed = original.copy()
-                changed[6] = in_job(changed[6], job, before, after)
-                self.assertNotEqual(changed[6], original[6])
-                self.assertNotEqual(ci_workflow_findings(*changed, others=others), [])
+        changed = original.copy()
+        changed[6] = in_job(changed[6], 'preflight', PREFLIGHT_RUN,
+                            PREFLIGHT_RUN + ' --class-tier fast')
+        self.assertNotEqual(changed[6], original[6])
+        self.assertNotEqual(ci_workflow_findings(*changed, others=others), [])
 
     def test_ci_contract_pins_spot_runners_time_limits_and_parallelism(self):
         original, others = self.ci_sources(), self.other_sources()

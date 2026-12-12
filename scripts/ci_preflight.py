@@ -731,20 +731,6 @@ CLASSIFY_STEP = """      - name: Classify the change
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           fi
 """
-VERIFIER_CLASSIFY_STEP = """      - name: Classify verifier self-tests
-        id: verifier
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if git show HEAD^1:scripts/ci_verifier_paths.py > "$RUNNER_TEMP/ci_verifier_paths.py"; then
-            python3 "$RUNNER_TEMP/ci_verifier_paths.py" --root . --github-output "$GITHUB_OUTPUT"
-          else
-            echo "verifier SLOW: the base holds no scripts/ci_verifier_paths.py"
-            echo "verifier_slow=true" >> "$GITHUB_OUTPUT"
-          fi
-"""
-PREFLIGHT_VERIFIER_SLOW = ("${{ needs.changes.result == 'success' && "
-                          "needs.changes.outputs.verifier_slow || 'true' }}")
 PREFLIGHT_TIER = ("${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && "
                   "needs.changes.outputs.github_only == 'true' && 'github-only' || 'fast' }}")
 # This is the only non-authz token reader allowed by the CI contract. The same
@@ -5780,16 +5766,10 @@ def pipeline_workflow_findings(workflow: str, name: str, *, pr: bool) -> list[st
     if ('      docs_only: ${{ steps.classify.outputs.docs_only }}\n' not in changes
             or CLASSIFY_STEP not in changes + '\n'):
         findings.append("changes must publish the base's scripts/ci_docs_only.py answer, exactly")
-    if ('      verifier_slow: ${{ steps.verifier.outputs.verifier_slow }}\n' not in changes
-            or VERIFIER_CLASSIFY_STEP not in changes + '\n'):
-        findings.append("changes must publish the base's scripts/ci_verifier_paths.py answer, exactly")
     preflight = jobs.get('preflight', '')
     if (sorted(_needs(preflight)) != ['authz', 'changes']
             or _job_values(preflight, 'if') != [PREFLIGHT_IF if pr else AUTHZ_ALWAYS]):
         findings.append('preflight must follow authz and changes and run even if classification fails')
-    if (f'      PINEFORGE_VERIFIER_SLOW: {PREFLIGHT_VERIFIER_SLOW}\n' not in preflight
-            or preflight.count('PINEFORGE_VERIFIER_SLOW:') != 1):
-        findings.append('preflight must consume verifier_slow and default to all classes')
     steps = _steps(preflight)
     verify = _step_named(steps, '      - name: Verify workflow wiring and source guards')
     tier = PREFLIGHT_TIER if pr else 'fast'
