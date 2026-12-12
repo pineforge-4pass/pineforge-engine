@@ -329,17 +329,25 @@ struct PlacementSnapshot {
     std::uint64_t close_callsite_token = 0;
     std::uint32_t close_batch_calls = 0;
     SourceId close_first_id{};
-    // The order's margin per price point, split against the physical
-    // book at send. Only the side the order opens carries a cost.
+    // The two stored legs hold exposure per price point before margin.
+    // Keep the rate separate so the account budget can be rounded first.
     double send_close = 0.0;
     double short_margin_per_price_unit = 0.0;
     // NaN means this row never captured the sending bar; zero is a real budget.
     double send_close_equity = std::numeric_limits<double>::quiet_NaN();
     bool close_retire_ledger_whole = false;
     double long_margin_per_price_unit = 0.0;
-    void capture_fill_margin(double opening, const order_action::SubmitFunds& funds) noexcept {
-        short_margin_per_price_unit = std::max(0.0, -opening) * funds.short_scale;
-        long_margin_per_price_unit = std::max(0.0, opening) * funds.long_scale;
+    void capture_fill_margin(double opening, double point_value, double rate_pct) noexcept {
+        short_margin_per_price_unit = std::max(0.0, -opening) * point_value * sizing.fx;
+        long_margin_per_price_unit = std::max(0.0, opening) * point_value * sizing.fx;
+        paired_flat_market_signal_margin_pct = rate_pct;
+    }
+    double price_exposure() const noexcept {
+        return long_margin_per_price_unit + short_margin_per_price_unit;
+    }
+    bool price_fits(double equity, double price) const noexcept {
+        return order_action::price_fits(equity, price_exposure(),
+                                        paired_flat_market_signal_margin_pct / 100.0, price);
     }
     std::int64_t placement_script_open_ms = 0;
     std::int64_t placement_sub_open_ms = 0;
@@ -2926,7 +2934,7 @@ private:
     bool admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
                                   const order_action::SubmitFunds&, double projected,
                                   double live, native_order::Transact amount);
-    void withdraw_unfunded_replacement(const PlacementSnapshot&);
+    void withdraw_unfunded_replacement(const SourceId&);
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
 
