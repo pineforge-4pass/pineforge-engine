@@ -156,13 +156,6 @@ std::vector<Bar> flat_bars(double gap_open) {
     return bars;
 }
 
-void check_long_close(const Trade& trade, double fill, double held) {
-    CHECK(trade.is_long && trade.entry_id == "Entry" && trade.qty == held);
-    CHECK(trade.entry_time == at(1) && near(trade.entry_price, fill));
-    CHECK(trade.exit_time == at(4) && near(trade.exit_price, kClose));
-    CHECK(trade.exit_comment != "Margin call");
-}
-
 void flat_opening_over_sized_equity() {
     for (bool is_long : {true, false}) {
         // Recorded on TradingView 2026-12-12. The open of 101.05 exceeds

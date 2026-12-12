@@ -470,6 +470,7 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
     struct TSF : PendingMarketProbeBase {
         size_t queued_after_signal = 0;
         bool both_own_orders_queued = false;
+        bool only_first_queued = false;
         double position_after_finalization = 0.0;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
@@ -479,6 +480,8 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
                 both_own_orders_queued = pending_orders_.size() == 2
                     && pending_has("TSF-E1-S", false, 5.5)
                     && pending_has("TSF-E2-L", true, 5.5);
+                only_first_queued = pending_orders_.size() == 1
+                    && pending_has("TSF-E1-S", false, 5.5);
             } else if (bar_index_ == 1) {
                 position_after_finalization = pos();
                 strategy_close_all();
@@ -488,6 +491,7 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
     struct TLF : PendingMarketProbeBase {
         size_t queued_after_signal = 0;
         bool both_own_orders_queued = false;
+        bool only_first_queued = false;
         double position_after_finalization = 0.0;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
@@ -497,6 +501,8 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
                 both_own_orders_queued = pending_orders_.size() == 2
                     && pending_has("TLF-E1-L", true, 5.5)
                     && pending_has("TLF-E2-S", false, 5.5);
+                only_first_queued = pending_orders_.size() == 1
+                    && pending_has("TLF-E1-L", true, 5.5);
             } else if (bar_index_ == 1) {
                 position_after_finalization = pos();
                 strategy_close_all();
@@ -513,6 +519,7 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
     // price of 100, only the sell waits.
     CHECK(tsf.queued_after_signal == 1);
     CHECK(!tsf.both_own_orders_queued);
+    CHECK(tsf.only_first_queued);
     CHECK(near(tsf.position_after_finalization, -5.5));
     CHECK(tsf.trade_count() == 1);
     if (tsf.trade_count() == 1) {
@@ -527,6 +534,7 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
     // price of 100, only the buy waits.
     CHECK(tlf.queued_after_signal == 1);
     CHECK(!tlf.both_own_orders_queued);
+    CHECK(tlf.only_first_queued);
     CHECK(near(tlf.position_after_finalization, 5.5));
     CHECK(tlf.trade_count() == 1);
     if (tlf.trade_count() == 1) {
