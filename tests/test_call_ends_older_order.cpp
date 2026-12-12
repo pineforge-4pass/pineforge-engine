@@ -1,6 +1,7 @@
 // An id has one working order. A new call of the id ends the older order
 // first; whether the new one is then sent is a separate question. So a
-// refused call leaves nothing under the id, whatever refused it.
+// refused call leaves nothing under the id, whatever refused it. A direction
+// that isn't allowed has its own test, test_allowed_direction_at_call.
 //
 // One call changes nothing: an order of the same function and the same kind
 // of price that costs no more than the equity at the calling close but more
@@ -17,7 +18,7 @@ using namespace entry_amount;
 
 enum class Function { None, Entry, Order };
 enum class Sides { Both, Buy, Sell };
-enum class Setting { None, OneDirection, Slippage };
+enum class Setting { None, Slippage };
 
 // Levels are distances from the close in the direction of the trade: a buy
 // stop at +3 is a sell stop at -3. A level that is left out is not given.
@@ -54,15 +55,13 @@ public:
 
     void on_source_bar(const Bar&) override {
         last_bar = pine_bar_index();
-        const bool one_direction = row_.setting == Setting::OneDirection;
-        if (one_direction) fixture_risk_direction_slot() = side_ > 0 ? 1 : -1;
         if (last_bar == 1) {
             send(row_.first, side_);
             if (row_.held) strategy_entry("B", side_ > 0, missing, missing, 10);
         }
         if (last_bar == (row_.same_bar ? 1 : 2)) {
             position = live_position_size();
-            send(row_.second, one_direction ? -side_ : side_);
+            send(row_.second, side_);
         }
     }
 
@@ -138,7 +137,6 @@ const Row rows[] = {
     {"plain order after an entry, price", 3, false, {entry, 100, none, 5}, {order, 199, none, 3}, false, 0, 0, Sides::Buy},
     {"entry after a plain order, price", 3, false, {order, 100, none, 5}, {entry, 199, none, 3}, false, 0, 0, Sides::Buy},
     {"entry after a plain order, cap", 1, true, {order, 10, none, 3}, {entry, 10}, false, 0, 0},
-    {"direction not allowed", 3, false, {entry, 10, none, 3}, {entry, 10}, false, 0, 0, Sides::Both, Setting::OneDirection},
     {"price with slippage, two market orders", 3, false, {entry, 100}, {entry, 199}, true, 100, 1, Sides::Buy, Setting::Slippage},
 };
 
