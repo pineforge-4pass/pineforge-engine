@@ -1866,6 +1866,7 @@ list(APPEND TEST_SOURCES test_pooc_stop_reentry_bracket_tapes)
 # instead of stopping the run; a chart fed without intrabar bars still
 # refuses. Source-bound.
 list(APPEND TEST_SOURCES test_security_finer_than_feed)
+list(APPEND TEST_SOURCES test_aux_security_feed_slots)
 # The intrabars TradingView's bar magnifier walks --
 # its table's timeframe, the session's grid, each owned by the chart bar of
 # its last minute, between the chart bar's own open and close -- as the
@@ -2767,6 +2768,8 @@ add_test(
     COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_aux_feed.py
 )
+add_test(NAME test_run_strategy_aux_slots
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_aux_slots.py)
 
 # Lane XSYM-D: the probe's pinned request data (PINEFORGE_REQUESTS_ROOT).
 add_test(
@@ -4058,6 +4061,7 @@ foreach(test_name ${TEST_SOURCES})
 endforeach()
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
+    target_sources(test_aux_security_feed_slots PRIVATE test_aux_security_feed_slots.c)
     target_link_libraries(test_runtime_context_failures PRIVATE Threads::Threads)
     target_link_libraries(test_runtime_security_cursor PRIVATE Threads::Threads)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
