@@ -1140,6 +1140,8 @@ list(APPEND TEST_SOURCES test_margin_residual_tapes)
 # Margin-call, admission and sizing rules on 172 TradingView tapes of synthetic
 # probes (tests/fixtures/margin_call_rules, README.md there).
 list(APPEND TEST_SOURCES test_margin_call_rules_tapes)
+# A close after a liquidation, an add or a refused turn on invented bars.
+list(APPEND TEST_SOURCES test_margin_sizing_outcome)
 # The margin-call schedule rules (MarginScheduleSwitches) on 39 TradingView
 # tapes of synthetic controls (tests/fixtures/margin_schedule_rules, README.md
 # there), in a backtest and in a forward (stream) run.

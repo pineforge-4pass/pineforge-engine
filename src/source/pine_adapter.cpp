@@ -9226,7 +9226,7 @@ void PineExecutionAdapter::entry(const SourceId& id, bool is_long, double limit_
 
 // Start with the live book. A working market call from this execution owns
 // one signed movement until its replacement or withdrawal takes effect.
-// Resting prices and calls from earlier executions do not enter the sum.
+// A whole refusal at the signal leaves no movement for later calls.
 double PineExecutionAdapter::position_at_call(double held, const SourceId*) const {
     const auto* point = detail::callback_point(require_host());
     if (!point) return held;
@@ -9234,7 +9234,7 @@ double PineExecutionAdapter::position_at_call(double held, const SourceId*) cons
     std::vector<std::pair<std::uint64_t, native_order::Transact>> movements;
     auto take = [&](const PlacementSnapshot& row, const native_order::Request& request,
                     const native_order::RemainingUnits* remaining = nullptr) {
-        if (!current_evaluation(row) || row.immediately
+        if (!current_evaluation(row) || row.immediately || row.signal_price_refused
             || std::isfinite(row.exit_levels.limit) || std::isfinite(row.exit_levels.stop)
             || (row.family != PineOrderFamily::Entry && row.family != PineOrderFamily::Order
                 && row.family != PineOrderFamily::Close && row.family != PineOrderFamily::CloseAll))
