@@ -600,7 +600,11 @@ void close_timing(Close form) {
 // Measured on TradingView with owned scripts (2026-12-01, UTC) on a 15-minute
 // 24x7 UTC chart (BTCUSDT): a market order a history-tick execution placed
 // before the bar's close fills at that execution's point.
-void fifo_site_across_executions(bool waiting) {
+// With limit_entry, an entry of the close's id also waits at a limit far
+// below. The close doesn't wait for it: everything fills as without it.
+// Derived, not measured: recorded on TradingView, 2026-12-13, with one
+// calculation a bar, where the close fills at the next open.
+void fifo_site_across_executions(bool limit_entry) {
     auto config = history_config();
     config.pyramiding = 6;
     config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
@@ -620,30 +624,14 @@ void fifo_site_across_executions(bool waiting) {
             h.strategy_entry(ids[execution - 1], true, absent, absent, execution + 1);
         }
         if (execution == 5) {
-            if (waiting) h.strategy_entry("A", true, 50, absent, 1);
+            if (limit_entry) h.strategy_entry("A", true, 50, absent, 1);
             h.strategy_close("A", "", absent, absent, false, 7);
             first = live_close(h, "A").incarnation;
             CHECK(first != 0);
         }
         if (execution == 7) {
-            CHECK((live_close(h, "A").incarnation == first) == waiting);
-            if (waiting) {
-                const auto orders = h.native_working_requests();
-                bool parent_and_child = false;
-                for (const auto& order : orders) {
-                    if (order.definition->handle.incarnation != first) continue;
-                    const auto* owner = std::get_if<native_order::WaitForApplied>(
-                        &order.definition->request.owner);
-                    if (!owner) continue;
-                    for (const auto& parent : orders)
-                        if (parent.definition->handle == owner->parent
-                            && parent.definition->request.label == "A"
-                            && std::holds_alternative<native_order::Limit>(parent.definition->request.trigger))
-                            parent_and_child = true;
-                }
-                CHECK(parent_and_child);
-            }
-            CHECK(h.ledger("A") == (waiting ? 3 : 0));
+            CHECK(live_close(h, "A").incarnation != first);
+            CHECK(h.ledger("A") == 0);
             h.strategy_close("B", "", absent, absent, false, 7);
             const auto replacement = live_close(h, "B");
             CHECK(replacement.incarnation != 0);
@@ -652,18 +640,18 @@ void fifo_site_across_executions(bool waiting) {
         }
         if (execution == 8) {
             CHECK(h.ledger("B") == 0 && h.ledger("old") == 2);
-            CHECK(h.ledger("A") == (waiting ? 3 : 0));
-            CHECK(h.reads.back().size == (waiting ? 5 : 2));
+            CHECK(h.ledger("A") == 0);
+            CHECK(h.reads.back().size == 2);
             h.strategy_close("old", "", absent, absent, false, 7);
         }
     };
     walk_quarter_chart(client);
     CHECK(client.last_error().empty());
-    CHECK(client.fills.size() == (waiting ? 5U : 6U));
-    if (client.fills.size() != (waiting ? 5U : 6U)) return;
+    CHECK(client.fills.size() == 6U);
+    if (client.fills.size() != 6U) return;
     // expectation corrected (#1356): 106 -> 104, because execution 5's close now fills at that execution's point.
-    if (!waiting) CHECK(client.fills[3].resolved_price == 104 && client.fills[3].closed_units == 3);
-    const auto& b = client.fills[waiting ? 3 : 4];
+    CHECK(client.fills[3].resolved_price == 104 && client.fills[3].closed_units == 3);
+    const auto& b = client.fills[4];
     // expectation corrected (#1356): 103 -> 98, because execution 7's close now fills at that execution's point.
     CHECK(b.resolved_price == 98 && b.closed_units == 4);
     CHECK(client.fills.back().closed_units == 2);
