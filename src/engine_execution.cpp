@@ -284,6 +284,9 @@ CloseSplit tolerant_close_split(const PyramidEntry& lot, double requested,
 // Count the order once and spend its steps in FIFO order. Whole lots keep
 // their booked quantities. The final row spends the uncharged part of the
 // order, but the survivor and any flow across zero come from counts.
+// Only an order on the step grid is counted; rounding noise within the grid
+// test still counts as on it. An order really off the grid (a whole off-grid
+// lot, or a size the terms admit off the grid) takes the exact walk.
 class LotRemainder {
 public:
     static double step(const IExecutionConsumer* consumer) {
@@ -291,9 +294,13 @@ public:
         return spec ? spec->quantity_grid.value_or(0.0) : 0.0;
     }
 
+    static double counted_step(double requested, double step) {
+        return order_action::on_quantity_grid(requested, step) ? step : 0.0;
+    }
+
     LotRemainder(double requested, double step)
-        : step_(step),
-          left_(step_ > 0.0 ? order_action::asked_step_count(requested, step_) : 0.0) {}
+        : step_(counted_step(requested, step)),
+          left_(step_ > 0.0 ? order_action::held_step_count(requested, step_) : 0.0) {}
 
     CloseSplit take(const PyramidEntry& lot, bool closes, bool flatten, double requested,
                     double tolerance, double& closed, double& remaining) {
@@ -332,8 +339,9 @@ public:
 
     // A step count already includes the entire order. Only continuous
     // units need the low part of the original addition.
-    static double opening(const order_action::Transact& flow, double remaining, double step) {
-        return step > 0.0 ? remaining : flow.opening_magnitude(remaining);
+    static double opening(const order_action::Transact& flow, double remaining,
+                          double requested, double step) {
+        return counted_step(requested, step) > 0.0 ? remaining : flow.opening_magnitude(remaining);
     }
 
 private:
@@ -480,7 +488,8 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
         closing = split.amount;
     }
     // A Ready stage of this shape closes the lot or opens: it has an effect.
-    opening = !transact ? 0.0 : opposite ? LotRemainder::opening(*transact, remaining, step) : requested;
+    opening = !transact ? 0.0 : opposite
+        ? LotRemainder::opening(*transact, remaining, allocation_requested, step) : requested;
     return finish(engine, fill, quote_fx);
 }
 
@@ -963,7 +972,8 @@ void BacktestEngine::stage_native_settlement(
     }
     stage.opening = !transact ? 0.0 : !stage.opposite ? stage.requested
         : stage.survivors.empty() ? LotRemainder::opening(*transact, remaining,
-            LotRemainder::step(execution_consumer_slot_.ptr.get())) : remaining;
+            stage.allocation_requested, LotRemainder::step(execution_consumer_slot_.ptr.get()))
+        : remaining;
     if (stage.opening > 0.0 && stage.opposite && !stage.survivors.empty()) {
         fail(Status::UnrepresentableQuantity);
         return;
