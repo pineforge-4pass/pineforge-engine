@@ -444,9 +444,11 @@ RemainingProjection project_remaining(const Remaining& remaining) {
 
 // Group reductions and partial executions both consume the front of the
 // working quantity. Its rounding remainder belongs to the unspent tail.
-RemainingUnits remaining_tail(const Remaining& before, double after, double deducted = 0.0) noexcept {
+RemainingUnits remaining_tail(const Remaining& before, double after, double deducted = 0.0,
+                              double step = 0.0) noexcept {
     const auto* units = std::get_if<RemainingUnits>(&before);
-    if (!units || after == 0.0 || units->roundoff == 0.0) return {after};
+    if (!units || after == 0.0 || units->roundoff == 0.0
+        || order_action::StepBalance::count_pair(units->q, deducted, step)) return {after};
     const auto difference = Transact::sum(units->q, -deducted);
     const auto tail = Transact::sum(after, units->roundoff + difference.roundoff);
     return {tail.signed_units, tail.roundoff};
@@ -461,25 +463,23 @@ bool checked_add_positive(double a, double b, double* out) noexcept {
     return true;
 }
 
-// The working units a Transact fill consumed. A fill that crosses the book
-// closes the opposite position and opens the rest on the plan's side, and the
-// settlement computes that rest in binary64 as the plan's units minus the
-// closed part (the FIFO split's `requested - closed`, taken as the opening).
-// Added back, closed + |opened| can round one ulp either side of the units, so
-// such a fill is charged exactly the plan's units. Every other fill keeps the
-// checked sum, which is exact when one part is zero.
+// A complete split spends the accepted slice. Adding the two booked
+// quantities back together can put the charge one ulp on either side.
 bool transact_filled_units(Transact action, double closed, double opened,
-                           double* out) noexcept {
+                           double step, double* out) noexcept {
     const double units = std::abs(action.signed_units);
-    if (closed > 0.0 && opened != 0.0 && closed <= units
-        && std::abs(opened) == action.opening_magnitude(units - closed)) {
-        *out = units;
-        return true;
+    if (closed > 0.0 && opened != 0.0 && closed <= units) {
+        const auto split = order_action::plan(-std::copysign(closed, action.signed_units), action, step);
+        if (split && split->close_units() == closed && std::abs(split->open_units()) == std::abs(opened)) {
+            *out = units;
+            return true;
+        }
     }
     return checked_add_positive(closed, std::abs(opened), out);
 }
 
-bool checked_sub_cap(double before, double deduct, double* after, bool* exhausted) noexcept {
+bool checked_sub_cap(double before, double deduct, double* after, bool* exhausted,
+                     double step) noexcept {
     if (!std::isfinite(before) || !std::isfinite(deduct) || before <= 0.0 || deduct <= 0.0) {
         return false;
     }
@@ -489,10 +489,10 @@ bool checked_sub_cap(double before, double deduct, double* after, bool* exhauste
         return true;
     }
     if (deduct > before) return false;
-    const double next = before - deduct;
-    if (!std::isfinite(next) || !(next > 0.0 && next < before)) return false;
+    const double next = order_action::StepBalance::difference(before, deduct, step);
+    if (!std::isfinite(next) || !(next >= 0.0 && next < before)) return false;
     *after = next;
-    *exhausted = false;
+    *exhausted = next == 0.0;
     return true;
 }
 
@@ -506,16 +506,16 @@ bool absorbed_deduction(double before, double deduct) noexcept {
         && before - deduct == before;
 }
 
-// A deferred recipient's pending total is the binary64 sum of the fills
-// deducted into it, in commit order. A delta the total absorbs is not added
+// Accumulate deferred deductions in commit order, counting whole steps
+// when both quantities are on the grid. An absorbed delta is not added
 // (absorbed_pending_delta); a total below half an ulp of a later delta rounds
 // into it, as the addition does; overflowing sums are refused as
 // unrepresentable.
-bool pending_sum(double total, double delta, double* out) noexcept {
+bool pending_sum(double total, double delta, double* out, double step) noexcept {
     if (!std::isfinite(total) || !std::isfinite(delta) || total < 0.0 || !(delta > 0.0)) {
         return false;
     }
-    const double sum = total + delta;
+    const double sum = order_action::StepBalance::sum(total, delta, step);
     if (!std::isfinite(sum) || !(sum > total)) return false;
     *out = sum;
     return true;
@@ -3851,7 +3851,7 @@ bool WorkingRequestCore::collect_pending_chain(const PendingAdjustments& pending
             if (!before || before->total != sum || before->count != i
                 || before->tail_receipt != previous) return false;
         }
-        if (!pending_sum(sum, payload->deferred_delta, &sum)) return false;
+        if (!pending_sum(sum, payload->deferred_delta, &sum, instance_->quantity_step)) return false;
         if (payload->pending_after.total != sum || payload->pending_after.count != i + 1
             || payload->pending_after.tail_receipt != id) return false;
         previous = id;
@@ -5698,6 +5698,12 @@ bool WorkingRequestCore::effective_host_units(const PendingAdjustments& pending,
                                               double* deduction,
                                               double* after,
                                               bool* exhausted) noexcept {
+    return effective_host_units_at_step(pending, resolved_units, deduction, after, exhausted, 0.0);
+}
+
+bool WorkingRequestCore::effective_host_units_at_step(const PendingAdjustments& pending,
+                                                      double resolved_units, double* deduction,
+                                                      double* after, bool* exhausted, double step) noexcept {
     if (!deduction || !after || !exhausted || !std::isfinite(resolved_units)
         || resolved_units < 0.0) {
         return false;
@@ -5718,7 +5724,7 @@ bool WorkingRequestCore::effective_host_units(const PendingAdjustments& pending,
         computed_deduction = 0.0;
     } else if (computed_deduction > 0.0) {
         if (!checked_sub_cap(resolved_units, computed_deduction, &computed_after,
-                             &computed_exhausted)) {
+                             &computed_exhausted, step)) {
             return false;
         }
     }
@@ -6578,7 +6584,8 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_terms(
     double deduction = 0.0;
     double after = 0.0;
     bool exhausted = false;
-    if (!effective_host_units(live.pending, *input.terms.units, &deduction, &after, &exhausted)) {
+    if (!effective_host_units_at_step(live.pending, *input.terms.units, &deduction, &after,
+                                      &exhausted, instance_->quantity_step)) {
         return PreparationError{CoreFailure::UnrepresentableReservation, EventId{identity_, 0},
                                 target};
     }
@@ -6716,7 +6723,8 @@ Preparation<Installed> WorkingRequestCore::apply_terms(
     double deduction = 0.0;
     double after = 0.0;
     bool exhausted = false;
-    if (!effective_host_units(live.pending, *input.terms.units, &deduction, &after, &exhausted)) {
+    if (!effective_host_units_at_step(live.pending, *input.terms.units, &deduction, &after,
+                                      &exhausted, instance_->quantity_step)) {
         return PreparationError{CoreFailure::UnrepresentableReservation, EventId{identity_, 0},
                                 target};
     }
@@ -7097,11 +7105,12 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
         return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
     }
 
+    const double step = instance_->quantity_step;
     double filled = proposal.inspected_closed_units;
     if (plan_transact) {
         if (!transact_filled_units(*plan_transact,
                                    proposal.inspected_closed_units,
-                                   proposal.inspected_opened_units, &filled)) {
+                                   proposal.inspected_opened_units, step, &filled)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
@@ -7133,7 +7142,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
             double after = 0.0;
             if (!checked_sub_cap(working_units(live.remaining),
                                  std::min(filled, working_units(live.remaining)),
-                                 &after, &units_exhausted)) {
+                                 &after, &units_exhausted, step)) {
                 if (filled != working_units(live.remaining)) {
                     return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                             target};
@@ -7141,7 +7150,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
                 units_exhausted = true;
                 after = 0.0;
             }
-            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled));
+            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled, step));
         }
     }
 
@@ -7155,7 +7164,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
             : (whole_host_flatten ? working_units(live.remaining) : filled);
         if (allowance_deduction == units.left) {
             units.left = 0.0;
-        } else if (!checked_sub_cap(units.left, allowance_deduction, &left, &allow_ex)) {
+        } else if (!checked_sub_cap(units.left, allowance_deduction, &left, &allow_ex, step)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         } else {
@@ -7567,11 +7576,12 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
         return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
     }
 
+    const double step = instance_->quantity_step;
     double filled = proposal.inspected_closed_units;
     if (plan_transact) {
         if (!transact_filled_units(*plan_transact,
                                    proposal.inspected_closed_units,
-                                   proposal.inspected_opened_units, &filled)) {
+                                   proposal.inspected_opened_units, step, &filled)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
@@ -7603,7 +7613,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
             double after = 0.0;
             if (!checked_sub_cap(working_units(live.remaining),
                                  std::min(filled, working_units(live.remaining)),
-                                 &after, &units_exhausted)) {
+                                 &after, &units_exhausted, step)) {
                 if (filled != working_units(live.remaining)) {
                     return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                             target};
@@ -7611,7 +7621,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
                 units_exhausted = true;
                 after = 0.0;
             }
-            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled));
+            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled, step));
         }
     }
 
@@ -7625,7 +7635,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
             : (whole_host_flatten ? working_units(live.remaining) : filled);
         if (allowance_deduction == units.left) {
             units.left = 0.0;
-        } else if (!checked_sub_cap(units.left, allowance_deduction, &left, &allow_ex)) {
+        } else if (!checked_sub_cap(units.left, allowance_deduction, &left, &allow_ex, step)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         } else {
@@ -7839,7 +7849,8 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
             if (absorbed_pending_delta(pending->total, payload->filled_working)) {
                 absorbed = true;
                 after = *pending;
-            } else if (!pending_sum(pending->total, payload->filled_working, &after.total)) {
+            } else if (!pending_sum(pending->total, payload->filled_working, &after.total,
+                                    instance_->quantity_step)) {
                 return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
             } else {
                 after.count = pending->count + 1;
@@ -7885,7 +7896,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     // without changing the units; the event records a deduction of 0, and the
     // row is not touched.
     const bool absorbed = absorbed_deduction(before_q, deduct);
-    if (!absorbed && !checked_sub_cap(before_q, deduct, &after_q, &exhausted)) {
+    if (!absorbed && !checked_sub_cap(before_q, deduct, &after_q, &exhausted, instance_->quantity_step)) {
         return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
     }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
@@ -7898,7 +7909,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     reduced.requested_delta = payload->filled_working;
     reduced.actual_deduction = absorbed ? 0.0 : deduct;
     reduced.before = remaining_tail(live.remaining, before_q);
-    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction);
+    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction, instance_->quantity_step);
     reduced.after = project_remaining(tail);
     plan.events.emplace_back(std::move(reduced));
     plan.receipt_outcome = ordinal;
@@ -8005,7 +8016,8 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
             if (absorbed_pending_delta(pending->total, filled_working)) {
                 absorbed = true;
                 after = *pending;
-            } else if (!pending_sum(pending->total, filled_working, &after.total)) {
+            } else if (!pending_sum(pending->total, filled_working, &after.total,
+                                    instance_->quantity_step)) {
                 return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
             } else {
                 after.count = pending->count + 1;
@@ -8044,7 +8056,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     double after_q = before_q;
     bool exhausted = false;
     const bool absorbed = absorbed_deduction(before_q, deduct);
-    if (!absorbed && !checked_sub_cap(before_q, deduct, &after_q, &exhausted)) {
+    if (!absorbed && !checked_sub_cap(before_q, deduct, &after_q, &exhausted, instance_->quantity_step)) {
         return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
     }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
@@ -8057,7 +8069,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     reduced.requested_delta = filled_working;
     reduced.actual_deduction = absorbed ? 0.0 : deduct;
     reduced.before = remaining_tail(live.remaining, before_q);
-    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction);
+    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction, instance_->quantity_step);
     reduced.after = project_remaining(tail);
     if (exhausted) {
         uint64_t cancel_ord = ordinal + 1;
@@ -8218,7 +8230,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
             if (absorbed_deduction(source, deduct)) {
                 // Absorbed: the owner's units stand, nothing deducted.
                 deduct = 0.0;
-            } else if (!checked_sub_cap(source, deduct, &after, &exhausted)) {
+            } else if (!checked_sub_cap(source, deduct, &after, &exhausted, instance_->quantity_step)) {
                 return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
             }
         } else if (exhausted) {
@@ -8421,7 +8433,7 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
         if (deduct > 0.0 && !exhausted) {
             if (absorbed_deduction(source, deduct)) {
                 deduct = 0.0;   // absorbed, as prepare_owner_applied
-            } else if (!checked_sub_cap(source, deduct, &after, &exhausted)) {
+            } else if (!checked_sub_cap(source, deduct, &after, &exhausted, instance_->quantity_step)) {
                 return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
             }
         } else if (exhausted) {

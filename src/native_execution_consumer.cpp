@@ -505,12 +505,12 @@ bool valid_execution_grid_policy(native_order::ExecutionGridPolicy policy) noexc
     return false;
 }
 
-bool explicit_reduction_units_representable(double units, double exposure) noexcept {
+bool explicit_reduction_units_representable(double units, double exposure, double step) noexcept {
     if (!std::isfinite(units) || !std::isfinite(exposure)
         || !(units > 0.0) || !(exposure > 0.0) || units > exposure) {
         return false;
     }
-    return order_action::plan(exposure, order_action::Reduce{units}).has_value();
+    return order_action::plan(exposure, order_action::Reduce{units}, step).has_value();
 }
 
 // A request that settles its units in one fill, all of them: no point budget
@@ -518,7 +518,7 @@ bool explicit_reduction_units_representable(double units, double exposure) noexc
 // -- an outstanding total `units` absorb takes none (the absorbed-deduction rule), so it
 // settles them all (the stable group-recipient ordering). Only such a request's units can be
 // the book's own quantity, closed as it stands (the representable-quantity refusal change).
-bool settles_in_one_fill(const native_order::LiveRequest& live, double units) noexcept {
+bool settles_in_one_fill(const native_order::LiveRequest& live, double units, double step) noexcept {
     if (!std::holds_alternative<native_order::ImmediateRemaining>(live.request().capacity)) {
         return false;
     }
@@ -526,8 +526,8 @@ bool settles_in_one_fill(const native_order::LiveRequest& live, double units) no
     double deduction = 0.0;
     double after = 0.0;
     bool exhausted = false;
-    return native_order::WorkingRequestCore::effective_host_units(live.pending, units, &deduction,
-                                                                  &after, &exhausted)
+    return native_order::WorkingRequestCore::effective_host_units_at_step(
+               live.pending, units, &deduction, &after, &exhausted, step)
         && !exhausted && deduction == 0.0;
 }
 
@@ -546,7 +546,7 @@ bool execution_terms_grid_representable(
             && terms.shape == native_order::OpeningShape::Transact
             && terms.units
             && explicit_reduction_units_representable(
-                *terms.units, scope_exposure_units);
+                *terms.units, scope_exposure_units, spec ? spec->quantity_grid.value_or(0.0) : 0.0);
     }
     if (!terms.units || !(*terms.units > 0.0)) return true;
     return spec && (!spec->quantity_grid
@@ -3506,6 +3506,7 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
         cache_policy_run_.receipt_tail_pages,
         cache_policy_run_.chain_segment_pages);
     requests_.instance_->limit_penetration = limit_penetration_policy;
+    requests_.instance_->quantity_step = spec.quantity_grid.value_or(0.0);
     requests_.set_close_order(close_order);
     const auto& slab = engine.scratch_table_run_.slab;
     run_live_order_ids_limit_ = slab ? slab->live_order_ids_limit() : 0;
@@ -6506,6 +6507,7 @@ NativeExecutionConsumer::ResolvedCandidate NativeExecutionConsumer::inspect_cand
 double NativeExecutionConsumer::sibling_claimed_units(
         const native_order::LiveRequest& live) const {
     double claimed = 0.0;
+    const double step = requests_.instance_->quantity_step;
     // A spilled row can leave the book's ring during this walk. Keep what
     // we compare, and let either a row or a frozen membership read fail the
     // candidate before the caller sees any part of the claim.
@@ -6516,7 +6518,7 @@ double NativeExecutionConsumer::sibling_claimed_units(
         const auto* units = std::get_if<native_order::RemainingUnits>(&other.remaining);
         if (!units || !std::isfinite(units->q) || units->q <= 0.0) continue;
         if (!same_reduction_scope(authority, other.authority)) continue;
-        claimed += units->q;
+        claimed = order_action::StepBalance::sum(claimed, units->q, step);
         if (!std::isfinite(claimed)) return std::numeric_limits<double>::quiet_NaN();
     }
     return claimed;
@@ -6736,7 +6738,8 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
     }
     if (fraction->claim == native_order::ScopeClaim::NetOfSiblings) {
         requests_.rethrow_book_read_failure();
-        scope -= sibling_claimed_units(live);
+        scope = order_action::StepBalance::difference(scope, sibling_claimed_units(live),
+                                                      requests_.instance_->quantity_step);
     }
     if (!std::isfinite(scope) || scope <= 0.0) return std::nullopt;
     // The caller converts percent to a fraction; one binary64 multiplication sizes it.
@@ -6752,7 +6755,7 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
     // are floored as before (the representable-quantity refusal change); an outstanding total the units absorb
     // takes none (the stable group-recipient ordering).
     if (units == scope && scope == facts.scope_exposure_units
-        && settles_in_one_fill(live, units)) {
+        && settles_in_one_fill(live, units, requests_.instance_->quantity_step)) {
         return scope;
     }
     return representable_units(units, native_order::ExecutionGridPolicy::SnapToGrid,
@@ -6956,7 +6959,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             return terminal(native_order::MatchRejectReason::InvalidTerms, terms);
         }
         const bool own_quantity = closing_size && terms.units
-            && settles_in_one_fill(*live, *terms.units)
+            && settles_in_one_fill(*live, *terms.units, requests_.instance_->quantity_step)
             && *terms.units == terms_facts.scope_exposure_units;
         if (!execution_terms_grid_representable(
                 terms, host_sized, unresolved, terms_facts.scope_exposure_units,
@@ -6969,8 +6972,9 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         bool exhausted = false;
         double binding_allowance = 0.0;
         if (unresolved) {
-            if (!native_order::WorkingRequestCore::effective_host_units(
-                    live->pending, *terms.units, &deduction, &after, &exhausted)) {
+            if (!native_order::WorkingRequestCore::effective_host_units_at_step(
+                    live->pending, *terms.units, &deduction, &after, &exhausted,
+                    requests_.instance_->quantity_step)) {
                 engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
                                                      EngineValueReason::numeric_overflow);
                 native_order::TermsResolvedInput probe;
@@ -8760,7 +8764,7 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
         return out;
     }
     const bool own_quantity = closing_size && terms.units
-        && settles_in_one_fill(*live, *terms.units)
+        && settles_in_one_fill(*live, *terms.units, requests_.instance_->quantity_step)
         && *terms.units == facts.scope_exposure_units;
     if (!execution_terms_grid_representable(
             terms, host_sized, unresolved, facts.scope_exposure_units, spec_ptr(),
@@ -8773,8 +8777,9 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
     bool exhausted = false;
     double binding_allowance = 0.0;
     if (unresolved) {
-        if (!native_order::WorkingRequestCore::effective_host_units(
-                live->pending, *terms.units, &deduction, &after, &exhausted)) {
+        if (!native_order::WorkingRequestCore::effective_host_units_at_step(
+                live->pending, *terms.units, &deduction, &after, &exhausted,
+                requests_.instance_->quantity_step)) {
             engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
                                                  EngineValueReason::numeric_overflow);
             throw std::overflow_error("native host-sized deduction is not representable");

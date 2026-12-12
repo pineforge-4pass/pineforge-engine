@@ -2254,6 +2254,9 @@ public:
                                      double* deduction,
                                      double* after,
                                      bool* exhausted) noexcept;
+    static bool effective_host_units_at_step(const PendingAdjustments& pending,
+                                             double resolved_units, double* deduction,
+                                             double* after, bool* exhausted, double step) noexcept;
 
     void reserve(std::size_t expected_events);
     /// The live siblings an applied member's fill reaches -- its group, another
@@ -2588,6 +2591,7 @@ private:
         std::exception_ptr resident_read_failure;
         LimitPenetrationPolicy staged_limit_penetration{};
         LimitPenetrationPolicy limit_penetration{};
+        double quantity_step = 0.0;
     };
     struct MutationPlan {
         std::weak_ptr<InstanceBinding> instance;

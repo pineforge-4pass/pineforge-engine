@@ -53,8 +53,8 @@ public:
     bool no_effect() const noexcept { return before_ == after_; }
 
 private:
-    friend std::optional<Plan> plan(double, Reduce) noexcept;
-    friend std::optional<Plan> plan(double, Transact) noexcept;
+    friend std::optional<Plan> plan(double, Reduce, double) noexcept;
+    friend std::optional<Plan> plan(double, Transact, double) noexcept;
     Plan(double before, double after, double close_units, double open_units) noexcept
         : before_(before), after_(after), close_units_(close_units),
           open_units_(open_units) {}
@@ -95,45 +95,8 @@ inline double money_round(double value) noexcept {
     return value < 0.0 ? -rounded : rounded;
 }
 
-inline std::optional<Plan> plan(double signed_position, Reduce request) noexcept {
-    if (!finite(signed_position) || !finite(request.units) || request.units < 0.0)
-        return std::nullopt;
-    const double exposure = std::abs(signed_position);
-    const double close = std::min(request.units, exposure);
-    const double signed_close = signed_position > 0.0 ? -close
-                              : signed_position < 0.0 ? close : 0.0;
-    // The transition is deliberately one binary64 operation. A nonzero
-    // requested reduction that cannot change the representable position is
-    // refused instead of silently claiming execution.
-    const double after = signed_position + signed_close;
-    if (!finite(after) || !finite(close) || !finite(signed_close))
-        return std::nullopt;
-    if (request.units > 0.0 && signed_position != 0.0 && after == signed_position)
-        return std::nullopt;
-    return Plan(signed_position, after, close, 0.0);
-}
-
-inline std::optional<Plan> plan(double signed_position, Transact request) noexcept {
-    if (!finite(signed_position) || !finite(request.signed_units))
-        return std::nullopt;
-    const double total = signed_position + request.signed_units;
-    const double after = request.roundoff == 0.0 ? total : total + request.roundoff;
-    if (!finite(after)) return std::nullopt;
-    if (request.signed_units != 0.0 && after == signed_position)
-        return std::nullopt; // nonzero request was absorbed by binary64
-
-    double close = 0.0;
-    double open = request.signed_units;
-    if (signed_position != 0.0 && request.signed_units != 0.0
-        && ((signed_position > 0.0) != (request.signed_units > 0.0))) {
-        close = std::min(std::abs(signed_position), std::abs(request.signed_units));
-        const double remaining = close < std::abs(signed_position) ? 0.0
-            : request.opening_magnitude(std::abs(request.signed_units) - close);
-        open = request.signed_units < 0.0 ? -remaining : remaining;
-    }
-    if (!finite(close) || close < 0.0 || !finite(open)) return std::nullopt;
-    return Plan(signed_position, after, close, open);
-}
+inline std::optional<Plan> plan(double position, Reduce request, double step = 0.0) noexcept;
+inline std::optional<Plan> plan(double position, Transact request, double step = 0.0) noexcept;
 
 // Admission and maintenance read the price selected for settlement. A fill
 // observation already includes any price improvement or market slippage.
@@ -222,7 +185,7 @@ struct SubmitFunds {
 
     Transact admit(double held, Transact flow,
                    std::optional<double> grid = std::nullopt) const noexcept {
-        const auto change = plan(held, flow);
+        const auto change = plan(held, flow, grid.value_or(0.0));
         if (!change) return {0.0};
         return admit(*change, flow, required(held, change->open_units()), grid);
     }
@@ -268,6 +231,112 @@ inline bool on_quantity_grid(double q, double step) noexcept {
 inline double asked_step_count(double units, double step) noexcept {
     return on_quantity_grid(units, step) ? held_step_count(units, step)
                                          : std::floor(std::abs(units) / step);
+}
+
+// Spend an order against one holding or against successive FIFO lots.
+// Positive steps belong to the order, negative steps to the surviving lot.
+// A whole lot keeps its booked quantity. The cut charges the order exactly.
+// A holding off the grid is never rounded to a step: from there on the
+// order is spent exactly, as the settlement's walk does.
+class StepBalance {
+public:
+    StepBalance(double requested, double step) noexcept
+        : step_(on_quantity_grid(requested, step) ? step : 0.0),
+          left_(counted() ? held_step_count(requested, step_) : 0.0) {}
+
+    bool counted() const noexcept { return step_ > 0.0; }
+    double step() const noexcept { return step_; }
+    void exact() noexcept { step_ = 0.0; left_ = 0.0; }
+    bool unspent() const noexcept { return left_ > 0.0; }
+    double remaining() const noexcept { return std::max(0.0, left_) * step_; }
+    double kept() const noexcept {
+        return left_ < 0.0 ? static_cast<double>(-left_ * decimal_amount(step_)) : 0.0;
+    }
+
+    double take(double held, double requested, double& closed) noexcept {
+        spend(held);
+        const double amount = left_ < 0.0 ? requested - closed : held;
+        closed = unspent() ? closed + held : requested;
+        return amount;
+    }
+
+    void spend(double units) noexcept { left_ -= held_step_count(units, step_); }
+
+    // Both operands are order quantities here. An exact deduction must
+    // never be rounded just because the other order is on the grid.
+    static bool count_pair(double first, double second, double step) noexcept {
+        return on_quantity_grid(first, step) && on_quantity_grid(second, step);
+    }
+
+    static double difference(double before, double deduct, double step) noexcept {
+        StepBalance balance(before, step);
+        if (!balance.counted() || !on_quantity_grid(deduct, step)) return before - deduct;
+        balance.spend(deduct);
+        return balance.remaining();
+    }
+
+    static double sum(double first, double second, double step) noexcept {
+        return count_pair(first, second, step)
+            ? (held_step_count(first, step) + held_step_count(second, step)) * step
+            : first + second;
+    }
+
+private:
+    double step_, left_;
+};
+
+inline std::optional<Plan> plan(double signed_position, Reduce request, double step) noexcept {
+    if (!finite(signed_position) || !finite(request.units) || request.units < 0.0)
+        return std::nullopt;
+    const double exposure = std::abs(signed_position);
+    const double close = std::min(request.units, exposure);
+    const double signed_close = signed_position > 0.0 ? -close
+                              : signed_position < 0.0 ? close : 0.0;
+    // Keep the representability check even when the split uses steps.
+    const double after = signed_position + signed_close;
+    if (!finite(after) || !finite(close) || !finite(signed_close))
+        return std::nullopt;
+    if (request.units > 0.0 && signed_position != 0.0 && after == signed_position)
+        return std::nullopt;
+    StepBalance balance(request.units, step);
+    if (!on_quantity_grid(exposure, step)) balance.exact();
+    if (balance.counted()) {
+        double charged = 0.0;
+        balance.take(exposure, request.units, charged);
+        return Plan(signed_position, std::copysign(balance.kept(), signed_position), charged, 0.0);
+    }
+    return Plan(signed_position, after, close, 0.0);
+}
+
+inline std::optional<Plan> plan(double signed_position, Transact request, double step) noexcept {
+    if (!finite(signed_position) || !finite(request.signed_units))
+        return std::nullopt;
+    const double total = signed_position + request.signed_units;
+    const double after = request.roundoff == 0.0 ? total : total + request.roundoff;
+    if (!finite(after)) return std::nullopt;
+    if (request.signed_units != 0.0 && after == signed_position)
+        return std::nullopt; // nonzero request was absorbed by binary64
+
+    double close = 0.0;
+    double open = request.signed_units;
+    if (signed_position != 0.0 && request.signed_units != 0.0
+        && ((signed_position > 0.0) != (request.signed_units > 0.0))) {
+        const double units = std::abs(request.signed_units);
+        StepBalance balance(units, step);
+        if (!on_quantity_grid(signed_position, step)) balance.exact();
+        if (balance.counted()) {
+            balance.take(std::abs(signed_position), units, close);
+            open = std::copysign(balance.remaining(), request.signed_units);
+            return Plan(signed_position, open + std::copysign(balance.kept(), signed_position),
+                        close, open);
+        }
+        close = std::min(std::abs(signed_position), units);
+        const double remaining = close < std::abs(signed_position) ? 0.0
+            : request.opening_magnitude(units - close);
+        open = request.signed_units < 0.0 ? -remaining : remaining;
+    }
+    if (!finite(close) || close < 0.0 || !finite(open)) return std::nullopt;
+    return Plan(signed_position, after, close, open);
 }
 
 inline double share_step_count(double units, double step) noexcept {

@@ -8784,7 +8784,7 @@ order_action::SubmitFunds PineExecutionAdapter::capture_order_funds(
 bool PineExecutionAdapter::admit_submit_transaction(
         PlacementSnapshot& row, native_order::Request& request, const order_action::SubmitFunds& funds,
         double projected, double live, native_order::Transact amount) {
-    const auto plan = order_action::plan(projected, amount);
+    const auto plan = order_action::plan(projected, amount, staged_.quantity_grid.value_or(0.0));
     if (!plan) return true; // the native quantity validator owns invalid operands
     const double opening = plan->open_units();
     const double required = funds.required(live, opening);
@@ -8801,7 +8801,7 @@ bool PineExecutionAdapter::admit_submit_transaction(
     const auto admitted = funds.admit(*plan, amount, required, staged_.quantity_grid);
     // Split the accepted transaction before a prior fill or a deferred
     // submission can move the physical book. Do not change settlement q.
-    const auto at_send = order_action::plan(live, admitted);
+    const auto at_send = order_action::plan(live, admitted, staged_.quantity_grid.value_or(0.0));
     if (!at_send || admitted.signed_units == 0.0) {
         withdraw_unfunded_replacement(row.source_id);
         return false;
@@ -27345,7 +27345,7 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
         if (submitted) {
             const double before = snapshot.family == PineOrderFamily::Order
                 ? position_before_order(snapshot, handle, physical.signed_units) : physical.signed_units;
-            if (const auto booked = order_action::plan(before, *submitted)) {
+            if (const auto booked = order_action::plan(before, *submitted, owner_->staged_.quantity_grid.value_or(0.0))) {
                 *qty = std::abs(booked->open_units());
                 *close_only = (*qty == 0.0 && booked->close_units() > 0.0) ? 1 : 0;
                 const bool combined = snapshot.frozen_market_instruction
@@ -27488,8 +27488,8 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
             const bool reduce = before != 0.0;
             const double signed_units = snapshot.is_long ? units : -units;
             const auto booked = reduce
-                ? order_action::plan(before, order_action::Reduce{units})
-                : order_action::plan(before, order_action::Transact{signed_units});
+                ? order_action::plan(before, order_action::Reduce{units}, owner_->staged_.quantity_grid.value_or(0.0))
+                : order_action::plan(before, order_action::Transact{signed_units}, owner_->staged_.quantity_grid.value_or(0.0));
             if (booked) {
                 *qty = std::abs(booked->open_units());
                 fill_close_only = booked->open_units() == 0.0;

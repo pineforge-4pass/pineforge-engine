@@ -296,47 +296,32 @@ public:
         return spec ? spec->quantity_grid.value_or(0.0) : 0.0;
     }
 
-    static double counted_step(double requested, double step) {
-        return order_action::on_quantity_grid(requested, step) ? step : 0.0;
-    }
-
-    LotRemainder(double requested, double step)
-        : step_(counted_step(requested, step)),
-          left_(step_ > 0.0 ? order_action::held_step_count(requested, step_) : 0.0) {}
+    LotRemainder(double requested, double step) : balance_(requested, step) {}
 
     CloseSplit take(const PyramidEntry& lot, bool closes, bool flatten, double requested,
                     double tolerance, double& closed, double& remaining) {
         if (!closes || flatten)
             return next_close_split(lot, closes, flatten, requested, closed, remaining);
-        if (!(step_ > 0.0)) {
+        if (!balance_.counted()) {
             if (tolerance > 0.0)
                 return tolerant_close_split(lot, requested, tolerance, closed, remaining);
             return next_close_split(lot, closes, flatten, requested, closed, remaining);
         }
-        if (left_ <= 0.0) return {execution::Status::Applied, 0.0, lot.qty};
-        if (!order_action::on_quantity_grid(lot.qty, step_)) {
-            step_ = 0.0;
+        if (!balance_.unspent()) return {execution::Status::Applied, 0.0, lot.qty};
+        if (!order_action::on_quantity_grid(lot.qty, balance_.step())) {
+            balance_.exact();
             remaining = requested - closed;
             return take(lot, closes, flatten, requested, tolerance, closed, remaining);
         }
-        const double count = order_action::held_step_count(lot.qty, step_);
-        left_ -= count;
-        if (left_ > 0.0) {
-            closed += lot.qty;
-            return {execution::Status::Applied, lot.qty, 0.0};
-        }
-        const double amount = left_ == 0.0 ? lot.qty : requested - closed;
-        const double kept = left_ == 0.0 ? 0.0
-            : static_cast<double>(-left_ * order_action::decimal_amount(step_));
-        closed = requested;
-        return {execution::Status::Applied, amount, kept};
+        const double amount = balance_.take(lot.qty, requested, closed);
+        return {execution::Status::Applied, amount, balance_.kept()};
     }
 
     void finish(double tolerance, bool closes, bool flatten, double requested,
                 double& closed, double& remaining) const {
         if (!closes || flatten) return;
-        if (step_ > 0.0) {
-            remaining = std::max(0.0, left_) * step_;
+        if (balance_.counted()) {
+            remaining = balance_.remaining();
         } else if (tolerance > 0.0 && closed != 0.0 && remaining > 0.0
                    && remaining <= tolerance) {
             closed = requested;
@@ -348,20 +333,20 @@ public:
     // when the order and every lot are on the grid.
     template <class Lots>
     static bool counts(double requested, double step, const Lots& lots) {
-        if (!(counted_step(requested, step) > 0.0)) return false;
+        if (!order_action::on_quantity_grid(requested, step)) return false;
         for (const auto& lot : lots)
             if (!order_action::on_quantity_grid(lot.qty, step)) return false;
         return true;
     }
 
     // A step count already includes the entire order. Only continuous
-    // units need the low part of the original addition.
+    // units need the low part of the original addition, as in the plan.
     static double opening(const order_action::Transact& flow, double remaining, bool counted) {
         return counted ? remaining : flow.opening_magnitude(remaining);
     }
 
 private:
-    double step_, left_;
+    order_action::StepBalance balance_;
 };
 
 execution::AccountEffectProjection invalid_projection(execution::Status status) {
@@ -477,9 +462,10 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
         ? -selection.held : selection.held;
     if (!flatten && requested == 0.0) return false;
     if ((flatten || reduce) && lots.empty()) return false;
-    if (reduce && !order_action::plan(signed_held, order_action::Reduce{allocation_requested}))
+    const double step = LotRemainder::step(engine.execution_consumer_slot_.ptr.get());
+    if (reduce && !order_action::plan(signed_held, order_action::Reduce{allocation_requested}, step))
         return false;
-    if (transact && !order_action::plan(signed_held, *transact)) return false;
+    if (transact && !order_action::plan(signed_held, *transact, step)) return false;
 
     incoming = transact && transact->signed_units < 0.0
         ? PositionSide::SHORT : PositionSide::LONG;
@@ -487,7 +473,6 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
         && engine.position_side_ != incoming;
     was_long = engine.position_side_ == PositionSide::LONG;
     double remaining = allocation_requested;
-    const double step = LotRemainder::step(engine.execution_consumer_slot_.ptr.get());
     if (!lots.empty()) {
         const bool closes_member = (flatten || reduce || opposite)
             && selected_for_close(book_or_opening, lots.front());
@@ -965,12 +950,13 @@ void BacktestEngine::stage_native_settlement(
         no_effect();
         return;
     }
+    const double step = LotRemainder::step(execution_consumer_slot_.ptr.get());
     if (reduce && !order_action::plan(signed_held,
-            order_action::Reduce{stage.allocation_requested})) {
+            order_action::Reduce{stage.allocation_requested}, step)) {
         fail(Status::UnrepresentableQuantity);
         return;
     }
-    if (transact && !order_action::plan(signed_held, *transact)) {
+    if (transact && !order_action::plan(signed_held, *transact, step)) {
         fail(Status::UnrepresentableQuantity);
         return;
     }
@@ -990,9 +976,7 @@ void BacktestEngine::stage_native_settlement(
     }
     stage.opening = !transact ? 0.0 : !stage.opposite ? stage.requested
         : stage.survivors.empty() ? LotRemainder::opening(*transact, remaining,
-            LotRemainder::counts(stage.allocation_requested,
-                                 LotRemainder::step(execution_consumer_slot_.ptr.get()),
-                                 pyramid_entries_))
+            LotRemainder::counts(stage.allocation_requested, step, pyramid_entries_))
         : remaining;
     if (stage.opening > 0.0 && stage.opposite && !stage.survivors.empty()) {
         fail(Status::UnrepresentableQuantity);
