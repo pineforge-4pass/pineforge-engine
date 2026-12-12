@@ -11,6 +11,7 @@ build trees; a mismatched ABI base is a refusal to a fresh --build-dir.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -23,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Callable
+from typing import Callable, Iterator
 from private_fixture_policy import fixture_revision, private_fixtures_overlay
 from prepare_settlement_cpp_abi_base import (
     BASE_COMMIT,
@@ -2768,6 +2769,14 @@ def tool_version_commands(cfg: VerifyConfig) -> list[list[str]]:
     return commands
 
 
+def utc_stamp() -> str:
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def stage_rc(stage: dict) -> str:
+    return '-' if stage['exitCode'] is None else str(stage['exitCode'])
+
+
 class Driver:
     def __init__(self, cfg: VerifyConfig):
         self.cfg = cfg
@@ -2844,6 +2853,29 @@ class Driver:
                 'ctestRan': None,
             })
 
+    @contextmanager
+    def timed_stage(self, name: str, argv: list[str], *,
+                    extra_env: dict[str, str] | None = None) -> Iterator[tuple[dict, Path]]:
+        log = self.logs / f'{name}.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        started = time.monotonic()
+        stage = {
+            'name': name, 'argv': argv, 'exitCode': None,
+            'status': 'running', 'log': str(log.relative_to(self.cfg.build_dir)),
+            'extraEnvKeys': sorted(extra_env) if extra_env else [],
+            'started': utc_stamp(), 'ended': None, 'seconds': 0.0,
+        }
+        if self.cfg.stream_output:
+            print(f"ci_verify: {name}: start {stage['started']}", flush=True)
+        try:
+            yield stage, log
+        finally:
+            stage['seconds'] = round(time.monotonic() - started, 3)
+            stage['ended'] = utc_stamp()
+            if self.cfg.stream_output:
+                print(f"ci_verify: {name}: end {stage['ended']} "
+                      f"rc={stage_rc(stage)} seconds={stage['seconds']:.3f}", flush=True)
+
     def shared_stage(self, name: str) -> bool:
         """Only shard 1 proves this stage; a deferral is never a passed check."""
         if name not in CTEST_SHARED_STAGES:
@@ -2851,15 +2883,11 @@ class Driver:
         shard = self.cfg.ctest_shard
         if shard is None or shard.index == 1:
             return True
-        log = self.logs / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text('Deferred to shard 1; this shard did not execute the check.\n')
-        self.stages.append({
-            'name': name, 'argv': [], 'exitCode': None, 'status': 'deferred',
-            'ownerShard': 1, 'reason': 'shared stage; requires shard 1 result',
-            'log': str(log.relative_to(self.cfg.build_dir)),
-            'extraEnvKeys': [],
-        })
+        with self.timed_stage(name, []) as (stage, log):
+            log.write_text('Deferred to shard 1; this shard did not execute the check.\n')
+            stage.update(status='deferred', ownerShard=1,
+                         reason='shared stage; requires shard 1 result')
+        self.stages.append(stage)
         self.write_summary()
         return False
 
@@ -3205,45 +3233,38 @@ class Driver:
             argv = ['setarch', os.uname().machine, '-R', *argv]
         if self.cfg.ccache_path:
             extra_env = {**(extra_env or {}), **ccache_environment(self.cfg)}
-        log = self.logs / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        started = time.time()
-        header = '+ ' + shlex.join(map(str, argv)) + '\n'
-        stage = {
-            'name': name, 'argv': list(map(str, argv)), 'exitCode': None,
-            'status': 'running', 'log': str(log.relative_to(self.cfg.build_dir)),
-            'extraEnvKeys': sorted(extra_env) if extra_env else [],
-        }
-        self.stages.append(stage)
-        log.write_text(header)
-        self.write_summary()
-        stream = self.cfg.stream_output if stream_output is None else stream_output
-        if stream:
-            print(f'ci_verify: {name}: {shlex.join(map(str, argv))}', flush=True)
-        try:
-            result = call_runner(
-                self.cfg.runner, list(map(str, argv)), extra_env=extra_env,
-                combine_stderr=combine_stderr, stream_output=stream)
-        except Exception as error:
-            result = Completed(1, b'', str(error).encode())
-        body = result.stdout + (b'' if not result.stderr else b'\n' + result.stderr)
-        log.write_bytes(header.encode() + body)
-        # A source guard that reads a private fixture input may exit 77 with
-        # the pinned literal naming the missing path (the absent-overlay
-        # contract).  The literal is required: a bare 77 without it stays a
-        # failure, so the skip can never become a silent pass.
-        skipped = (accept_skip and result.returncode == 77
-                   and PRIVATE_FIXTURE_SKIP_LITERAL.encode() in body)
-        if skipped and self.cfg.ctest_shard is not None and self.cfg.ctest_shard.count > 1:
-            skipped = (name in CTEST_ABSENT_SKIP_STAGES and re.search(
-                r'^SKIP private fixtures not present: [^\r\n]+$',
-                body.decode('utf-8', 'replace'), re.MULTILINE) is not None)
-        stage.update({
-            'exitCode': result.returncode,
-            'status': 'skipped' if skipped else ('passed' if result.returncode == 0
-                                                 else 'failed'),
-            'durationSeconds': round(time.time() - started, 3),
-        })
+        with self.timed_stage(name, list(map(str, argv)), extra_env=extra_env) as (stage, log):
+            header = '+ ' + shlex.join(map(str, argv)) + '\n'
+            self.stages.append(stage)
+            log.write_text(header)
+            self.write_summary()
+            stream = self.cfg.stream_output if stream_output is None else stream_output
+            if stream:
+                print(f'ci_verify: {name}: {shlex.join(map(str, argv))}', flush=True)
+            try:
+                result = call_runner(
+                    self.cfg.runner, list(map(str, argv)), extra_env=extra_env,
+                    combine_stderr=combine_stderr, stream_output=stream)
+            except Exception as error:
+                result = Completed(1, b'', str(error).encode())
+            body = result.stdout + (b'' if not result.stderr else b'\n' + result.stderr)
+            log.write_bytes(header.encode() + body)
+            # A source guard that reads a private fixture input may exit 77 with
+            # the pinned literal naming the missing path (the absent-overlay
+            # contract).  The literal is required: a bare 77 without it stays a
+            # failure, so the skip can never become a silent pass.
+            skipped = (accept_skip and result.returncode == 77
+                       and PRIVATE_FIXTURE_SKIP_LITERAL.encode() in body)
+            if skipped and self.cfg.ctest_shard is not None and self.cfg.ctest_shard.count > 1:
+                skipped = (name in CTEST_ABSENT_SKIP_STAGES and re.search(
+                    r'^SKIP private fixtures not present: [^\r\n]+$',
+                    body.decode('utf-8', 'replace'), re.MULTILINE) is not None)
+            stage.update({
+                'exitCode': result.returncode,
+                'status': 'skipped' if skipped else ('passed' if result.returncode == 0
+                                                     else 'failed'),
+            })
+        stage['durationSeconds'] = stage['seconds']
         if skipped:
             reason = next((line for line in body.decode('utf-8', 'replace').splitlines()
                            if PRIVATE_FIXTURE_SKIP_LITERAL in line), '')
@@ -3258,36 +3279,21 @@ class Driver:
         return result
 
     def fail_stage(self, name: str, message: str, *, argv: list[str] | None = None) -> None:
-        log = self.logs / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(message + '\n')
-        self.stages.append({
-            'name': name,
-            'argv': argv or [],
-            'exitCode': 1,
-            'status': 'failed',
-            'log': str(log.relative_to(self.cfg.build_dir)),
-            'error': message,
-            'extraEnvKeys': [],
-        })
+        with self.timed_stage(name, argv or []) as (stage, log):
+            log.write_text(message + '\n')
+            stage.update(exitCode=1, status='failed', error=message)
+        self.stages.append(stage)
         self.failures.append({
             'stage': name, 'exitCode': 1, 'error': message,
-            'log': str(log.relative_to(self.cfg.build_dir)),
+            'log': stage['log'],
         })
         self.write_summary()
 
     def pass_stage(self, name: str, message: str, *, argv: list[str] | None = None) -> None:
-        log = self.logs / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(message + '\n')
-        self.stages.append({
-            'name': name,
-            'argv': argv or [],
-            'exitCode': 0,
-            'status': 'passed',
-            'log': str(log.relative_to(self.cfg.build_dir)),
-            'extraEnvKeys': [],
-        })
+        with self.timed_stage(name, argv or []) as (stage, log):
+            log.write_text(message + '\n')
+            stage.update(exitCode=0, status='passed')
+        self.stages.append(stage)
         self.write_summary()
 
     def sanitizer_env(self) -> dict[str, str] | None:
@@ -3296,25 +3302,19 @@ class Driver:
         return dict(SANITIZER_RUN_ENV) if self.cfg.profile.sanitizers else None
 
     def collect_tool_versions(self) -> bool:
-        chunks = []
-        failed = False
-        for argv in tool_version_commands(self.cfg):
-            result = call_runner(
-                self.cfg.runner, argv, stream_output=False)
-            chunks.append('+ ' + shlex.join(argv))
-            chunks.append((result.stdout + result.stderr).decode('utf-8', 'replace'))
-            if result.returncode != 0 and Path(argv[0]).name in {'cmake', 'ctest', 'git'}:
-                failed = True
-        self.logs.mkdir(parents=True, exist_ok=True)
-        (self.logs / 'tool-versions.log').write_text('\n'.join(chunks) + '\n')
-        self.stages.append({
-            'name': 'tool-versions',
-            'argv': ['tool-versions'],
-            'exitCode': 1 if failed else 0,
-            'status': 'failed' if failed else 'passed',
-            'log': 'ci-logs/tool-versions.log',
-            'extraEnvKeys': [],
-        })
+        with self.timed_stage('tool-versions', ['tool-versions']) as (stage, log):
+            chunks = []
+            failed = False
+            for argv in tool_version_commands(self.cfg):
+                result = call_runner(
+                    self.cfg.runner, argv, stream_output=False)
+                chunks.append('+ ' + shlex.join(argv))
+                chunks.append((result.stdout + result.stderr).decode('utf-8', 'replace'))
+                if result.returncode != 0 and Path(argv[0]).name in {'cmake', 'ctest', 'git'}:
+                    failed = True
+            log.write_text('\n'.join(chunks) + '\n')
+            stage.update(exitCode=1 if failed else 0, status='failed' if failed else 'passed')
+        self.stages.append(stage)
         if failed:
             self.failures.append({'stage': 'tool-versions', 'exitCode': 1})
         self.write_summary()
@@ -3574,6 +3574,7 @@ class Driver:
         return result.returncode == 0
 
     def run(self) -> int:
+        self.run_started = time.monotonic()
         self.logs.mkdir(parents=True, exist_ok=True)
         self.start_disk_telemetry()
         self.write_summary()
@@ -4300,6 +4301,13 @@ class Driver:
         self.summary['status'] = status
         self.summary['exitCode'] = code
         self.write_summary()
+        if self.cfg.stream_output:
+            elapsed = time.monotonic() - self.run_started
+            width = max((len(stage['name']) for stage in self.stages), default=len('stage'))
+            print(f"{'stage':<{width}}  {'rc':>3}  {'seconds':>9}")
+            for stage in self.stages:
+                print(f"{stage['name']:<{width}}  {stage_rc(stage):>3}  {stage['seconds']:9.3f}")
+            print(f"{'total':<{width}}       {elapsed:9.3f}", flush=True)
         return code
 
 

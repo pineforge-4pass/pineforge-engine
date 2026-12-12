@@ -3681,6 +3681,40 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         summary = load_summary(build_dir)
         return code, summary, scripted, build_dir
 
+    def test_stage_timings_match_summary(self):
+        from io import StringIO
+        from itertools import count
+
+        with tempfile.TemporaryDirectory() as temporary:
+            build = Path(temporary) / 'build'
+            scripted = Scripted(build, ROOT, configure=23)
+            with mock.patch('sys.stdout', new_callable=StringIO) as output, \
+                    mock.patch('ci_verify.time', wraps=ci_verify.time) as clock:
+                clock.monotonic.side_effect = count(step=0.25)
+                code = main(['release', '--build-dir', str(build), '--ctest-shard', '2/2'],
+                            runner=scripted)
+            stages = load_summary(build)['stages']
+
+        self.assertEqual(code, 1)
+        self.assertEqual(stages[-1]['exitCode'], 23)
+        lines = output.getvalue().splitlines()
+        rows = []
+        for stage in stages:
+            name = stage['name']
+            rc = '-' if stage['exitCode'] is None else str(stage['exitCode'])
+            for key in ('started', 'ended'):
+                self.assertRegex(stage[key], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$', name)
+            self.assertEqual(stage['seconds'], 0.25, name)
+            self.assertIn(f"ci_verify: {name}: start {stage['started']}", lines)
+            self.assertIn(f"ci_verify: {name}: end {stage['ended']} rc={rc} seconds=0.250", lines)
+            rows.append([name, rc, '0.250'])
+        fields = [line.split() for line in lines]
+        header = ['stage', 'rc', 'seconds']
+        self.assertEqual(fields.count(header), 1)
+        self.assertEqual(fields[fields.index(header) + 1:-1], rows)
+        self.assertEqual(fields[-1][0], 'total')
+        self.assertGreater(float(fields[-1][1]), sum(stage['seconds'] for stage in stages))
+
     def test_profile_summaries_match_lab_exclusion_declarations(self):
         commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
         for profile, excluded in LAB_SHARD_EXCLUDE.items():
