@@ -589,6 +589,14 @@ static void check_struct_and_tag_refusals(void) {
     CHECK_EQ_INT(strategy_native_submit_v1(host, &request, NULL, NULL),
                  PF_NATIVE_E_TAG, "unknown intent tag not refused");
 
+    /* Interface 7's host-sized intent was 4. The value stays unused, so an
+     * old caller is refused and never read as another intent. */
+    request = blank_request();
+    request.intent = 4u;
+    request.intent_value = 1.0;
+    CHECK_EQ_INT(strategy_native_submit_v1(host, &request, NULL, NULL),
+                 PF_NATIVE_E_TAG, "the former host-sized intent is not refused");
+
     request = blank_request();
     request.intent = PF_NATIVE_INTENT_TRANSACT;
     request.trigger = 42u;
