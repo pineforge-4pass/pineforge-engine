@@ -15,6 +15,7 @@ import io
 import shutil
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 
 import check_native_c_api_surface as guard
@@ -31,6 +32,14 @@ SEAM_ROW = (
     " -- legal\n"
     " *                                          inside on_applied alone; executed by the entry-bar mask\n"
     " *                                          scenario of tests/test_native_c_api.c\n")
+
+
+class GuardSourceTests(unittest.TestCase):
+    def test_the_guard_compiles_with_warnings_as_errors(self) -> None:
+        source = Path(guard.__file__)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            compile(source.read_bytes(), str(source), "exec", dont_inherit=True)
 
 
 class SurfaceGuardTests(unittest.TestCase):

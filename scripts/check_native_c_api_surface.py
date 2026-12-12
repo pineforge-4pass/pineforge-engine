@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every NativeStrategyHost member has a C spelling or a stated exclusion.
+r"""Every NativeStrategyHost member has a C spelling or a stated exclusion.
 
 R5 lane N8. The audit's G1-b finding was that fourteen C++ capabilities had no
 C spelling and that the header's own exclusion list named three unrelated ones,

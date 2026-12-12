@@ -97,11 +97,11 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf);
 int tf_ratio(const std::string& input_tf, const std::string& target_tf);
 
 // ─── Auto-detect timeframe from bar timestamps ────────────────────────────────
-/// Detect the timeframe string from an array of bars by computing the median
-/// timestamp delta and mapping to the nearest standard TF.
-/// Returns a TradingView-style TF string (e.g. "1", "5", "15", "60", "D", "W").
-/// Uses up to the first `max_samples` bars for detection.
-/// Returns "1" if detection fails (< 2 bars or irregular data).
+/// Sample up to `max_samples` adjacent timestamp gaps from the start of
+/// the array. This reads at most `min(n, max_samples + 1)` bars.
+/// Map the upper median of the positive gaps, in whole seconds, to the
+/// nearest standard timeframe string (e.g. "1", "5", "15", "60", "D", "W").
+/// Return "1" if there are fewer than two bars or no positive sampled gaps.
 std::string detect_timeframe(const Bar* bars, int n, int max_samples = 100);
 
 // ─── Calendar boundary detection ───────────────────────────────────────────────
