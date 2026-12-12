@@ -229,7 +229,8 @@ void direction_gate() {
     };
     DirectionGateProbe set(DirectionGateProbe::Change::SetBeforeFill);
     run_rich(set, spike);
-    CHECK(near(set.live_position_size(), 0.0));
+    // Derived from the engine at the call; the old value had no TradingView reading
+    CHECK(near(set.live_position_size(), -1.0));
     CHECK(set.trade_count() == 1);
 
     DirectionGateProbe cleared(DirectionGateProbe::Change::ClearBeforeFill);

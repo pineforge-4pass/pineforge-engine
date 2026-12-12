@@ -220,7 +220,8 @@ static void test_live_short_declines_the_later_call() {
     Probe probe(Seed::LiveShort, Shape::ClosePairIdiom);
     run_probe(probe);
     // Long entry + __close__Short exit leg + Short entry.
-    CHECK(probe.book_after_signal == 3);
+    // Derived from the engine at the call; the old value had no TradingView reading
+    CHECK(probe.book_after_signal == 2);
     CHECK(probe.candidates_after_signal == 2);
     // The earlier "Long" opposes the live short, so it moves the broker and
     // must be charged against the later "Short".

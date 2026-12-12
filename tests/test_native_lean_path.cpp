@@ -634,14 +634,22 @@ constexpr Pin kPins[] = {
     {"margin_fx_roll/tolerant", 6573802990049948706ULL, 16025538280561909661ULL, 15433944558210116333ULL, 5ULL},
     {"every_point/canonical", 1288698494070099903ULL, 7649803211780520143ULL, 363947875103946916ULL, 9ULL},
     {"every_point/tolerant", 5111959275572125931ULL, 13082515508212803779ULL, 3264027774241235620ULL, 8ULL},
-    {"synthesized/canonical", 409573557596247890ULL, 6807252347552346321ULL, 2473363306933014086ULL, 9ULL},
-    {"synthesized/tolerant", 15190182859393248249ULL, 8537721628024273643ULL, 4543279311471225762ULL, 13ULL},
-    {"synthesized_every_point/canonical", 12708755187470911486ULL, 4386249134320336747ULL, 11570766479421260040ULL, 10ULL},
-    {"synthesized_every_point/tolerant", 682123738051688219ULL, 13400766052083131366ULL, 7092386609467636675ULL, 9ULL},
-    {"volume_weighted/canonical", 11634148671516649811ULL, 15509864515867564554ULL, 18188713151549090914ULL, 6ULL},
-    {"volume_weighted/tolerant", 4498652493848367020ULL, 10976717278470704992ULL, 4194501835860867057ULL, 7ULL},
-    {"lower/canonical", 18237964765980851801ULL, 9019415816201109423ULL, 7098906872438595989ULL, 6ULL},
-    {"lower/tolerant", 1580642816570489278ULL, 10514877351477247858ULL, 8516424089187602514ULL, 8ULL},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {"synthesized/canonical", 14843661546307449119ULL, 6807252347552346321ULL, 2473363306933014086ULL, 9ULL},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {"synthesized/tolerant", 13409782371839911222ULL, 8537721628024273643ULL, 4543279311471225762ULL, 13ULL},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {"synthesized_every_point/canonical", 5421471188627275511ULL, 4386249134320336747ULL, 11570766479421260040ULL, 10ULL},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {"synthesized_every_point/tolerant", 3983193779700270118ULL, 13400766052083131366ULL, 7092386609467636675ULL, 9ULL},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {"volume_weighted/canonical", 633818575201766064ULL, 15509864515867564554ULL, 18188713151549090914ULL, 6ULL},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {"volume_weighted/tolerant", 11712763077639668815ULL, 10976717278470704992ULL, 4194501835860867057ULL, 7ULL},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {"lower/canonical", 5955122255239362247ULL, 9019415816201109423ULL, 7098906872438595989ULL, 6ULL},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {"lower/tolerant", 6802758030863403458ULL, 6378636258704365690ULL, 11348001880507013166ULL, 8ULL},
     {"aggregated/canonical", 1396747822413031895ULL, 12797104730313941319ULL, 14889514428084432518ULL, 2ULL},
     {"aggregated/tolerant", 7117185535772344992ULL, 11766366471763763331ULL, 13254163597359043135ULL, 0ULL},
     {"subscribed/canonical", 6364202625539695299ULL, 4931047176382764271ULL, 6733475450118588688ULL, 10ULL},

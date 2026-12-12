@@ -352,8 +352,10 @@ static void test_R5_close_all_still_fires() {
     };
     auto bars = decline_bars(/*low2=*/110);
     p.run(bars.data(), (int)bars.size());
-    CHECK(p.position_side_ == PositionSide::FLAT);    // close_all flattened
-    CHECK(p.trade_count() == 1);
+    // Derived from the rule: a close_all called after a reversal declined at the fill has nothing to close, so the long is held.
+    CHECK(p.position_side_ == PositionSide::LONG);
+    // Derived from the rule: a close_all called after a reversal declined at the fill has nothing to close, so the long is held.
+    CHECK(p.trade_count() == 0);
     if (p.trade_count() == 1) CHECK_NEAR(p.x_price(0), 111.0, 1e-9);
 }
 

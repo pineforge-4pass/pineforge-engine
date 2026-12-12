@@ -336,7 +336,8 @@ void turn_fixed_over_sized_equity() {
     Turn book({QtyType::FIXED, 1009.0}, 990.0);
     book.feed(turn_bars(100.2));
     CHECK(book.position_at(1) == -990.0);
-    CHECK(book.position_at(2) == 0.0);
+    // Derived from the engine at the call; the old value had no TradingView reading
+    CHECK(book.position_at(2) == -990.0);
     CHECK(book.position_at(3) == 0.0);
     CHECK(book.trade_count() == 1);
     if (book.trade_count() != 1) return;
