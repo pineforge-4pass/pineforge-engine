@@ -92,8 +92,8 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
                 for name, entry in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items()}
 
 # Independent expectations for the lab's ctest-shard-union/v1 contract.
-# Three eight-row splits plus four report rows: 910 + 28 = 938, 337 + 28 = 365.
-# Three public Linux scratch cases were added: 941/368 full, 634/337 absent.
+# Removing public rows lowers both floors equally. The gap is the number
+# of pinned placeholders that skip without the overlay.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
 # expectation corrected: 646/955 -> 563/872 and 335/366 -> 283/314, because 24 script repeats and 59/28 dispatches leave CTest.
 LAB_SHARD_FLOORS = {'release': {False: 563, True: 872}, 'kernel': {False: 283, True: 314}}
@@ -5448,7 +5448,9 @@ class PrivateFixtureFloors(unittest.TestCase):
                 ['kernel', '--build-dir', str(source / 'build')], source=source,
                 runner=default_runner, stream_output=False)
             driver = ci_verify.Driver(cfg)
-            driver.reject_private_fixture_skips(ci_verify.CTestRows(334))  # expectation corrected: 337 -> 334, the kernel absent floor without the documentation revert check's three rows.
+            # expectation corrected: 337 -> 334, because three documentation
+            # rows left the registry. The pin check is independent of the floor.
+            driver.reject_private_fixture_skips(ci_verify.CTestRows(334))
         self.assertEqual([stage['status'] for stage in driver.stages], ['failed'])
         self.assertIn('a truncated pin cannot clear the rows it lost',
                       driver.stages[0]['error'])
@@ -5565,49 +5567,50 @@ class PrivateFixtureFloors(unittest.TestCase):
                               f'placeholder rows (full floor {FULL_FLOOR[profile]})', log)
 
     def test_the_heads_real_absent_shapes_at_the_fixed_rule(self):
-        # Two absent-world shapes driven through the real Driver. The dated
-        # kernel absent run (rj-20261012t003154-1c9988) registered 337 rows
-        # with its 28 pinned placeholders skipping: 309 ran. The current
-        # kernel shape has 31 pinned skips: 368 - 31 = 337 ran, at the floor.
-        # The historical shrunken registry registered 900 with 298 pinned skips:
-        # 602 ran, still below the current 634 (941 - 307) floor, so it fails.
-        # The two rows the twin guards drop are not bought back by a registry
-        # that shrank with them. That is the red the old observed-skip
-        # floor could not show (it passed 603 against 602).
+        # The full kernel registry with all placeholders skipping meets the
+        # absent floor exactly: 314 - 31 = 283.
         code, summary, _, _ = self.absent_run(
             'kernel', FULL_FLOOR['kernel'], self.pinned_probe(31))
         self.assertEqual(code, 0, summary['failures'])
         self.assertEqual(summary['minTests'], ABSENT_FLOOR['kernel'])
         self.assertEqual(summary['ctestRows'], ABSENT_FLOOR['kernel'])
-        code, summary, _, _ = self.absent_run('release', 900, self.pinned_probe(298))
+
+        # Drop one public row and one pinned placeholder from Release. Fewer
+        # skips must not hide the missing public row from the fixed floor.
+        # expectation corrected: 900 - 298 = 602 -> 870 - 308 = 562, because
+        # 602 now clears the release absent floor of 563.
+        full = FULL_FLOOR['release']
+        pinned = full - ABSENT_FLOOR['release']
+        code, summary, _, _ = self.absent_run('release', full - 2, self.pinned_probe(pinned - 1))
         self.assertEqual(code, 1)
         self.assertIn('ctest-floor', failure_stages(summary))
         self.assertEqual(summary['minTests'], ABSENT_FLOOR['release'])
-        self.assertEqual(summary['ctestRows'], 602)
+        self.assertEqual(summary['ctestRows'], ABSENT_FLOOR['release'] - 1)
 
     def test_min_tests_values_are_never_lowered(self):
-        # Lowering keys on the profile, not on the floor's value: an explicit
-        # --min-tests 368 is used verbatim in the absent world, where the
-        # profile's own floor is 337. It fails the same 337-row run the default
-        # accepts; an explicit 337 passes. The replaced rule lowered explicit
-        # values by observed skips and passed a run below its requested floor.
-        pinned = self.pinned_probe(31)
-        code, summary, _, _ = self.absent_run('kernel', FULL_FLOOR['kernel'], pinned)
+        # Use the same absent run throughout. Requesting the full count must
+        # fail even though the default and an explicit absent count both pass.
+        # expectation corrected: 368/337 -> 314/283, because the explicit
+        # limits must match the kernel's full and absent floors.
+        full = FULL_FLOOR['kernel']
+        absent = ABSENT_FLOOR['kernel']
+        pinned = self.pinned_probe(full - absent)
+        code, summary, _, _ = self.absent_run('kernel', full, pinned)
         self.assertEqual(code, 0, summary['failures'])
-        self.assertEqual(summary['minTests'], ABSENT_FLOOR['kernel'])
+        self.assertEqual(summary['minTests'], absent)
         with self.overlay_absent():
             code, summary, _, _ = self.run_profile(
-                'kernel', extra=['--min-tests', '368'], ctest_registered=368,
-                ctest_rows=368, ctest_skipped=pinned)
+                'kernel', extra=['--min-tests', str(full)], ctest_registered=full,
+                ctest_rows=full, ctest_skipped=pinned)
         self.assertEqual(code, 1)
         self.assertIn('ctest-floor', failure_stages(summary))
-        self.assertEqual(summary['minTests'], 368)
+        self.assertEqual(summary['minTests'], full)
         with self.overlay_absent():
             code, summary, _, _ = self.run_profile(
-                'kernel', extra=['--min-tests', '337'], ctest_registered=368,
-                ctest_rows=368, ctest_skipped=pinned)
+                'kernel', extra=['--min-tests', str(absent)], ctest_registered=full,
+                ctest_rows=full, ctest_skipped=pinned)
         self.assertEqual(code, 0, summary['failures'])
-        self.assertEqual(summary['minTests'], 337)
+        self.assertEqual(summary['minTests'], absent)
 
     def test_the_lowered_note_prints_only_for_the_tables_own_lowering(self):
         # N5: an explicit --min-tests that happens to equal full minus pinned
@@ -5711,7 +5714,7 @@ class PrivateFixtureFloors(unittest.TestCase):
                      if item['stage'] == 'ctest-floor')
         self.assertIn('pinned rows that ran: 1', error)
         self.assertIn(pinned[-1], error)
-        # 368 - 30 = 338 ran, one above the 337 floor: only this rule sees it.
+        # One above the absent floor: only the pinned-row check sees it.
         self.assertEqual(summary['ctestRows'], ABSENT_FLOOR['kernel'] + 1)
 
     def test_green_absent_every_registered_pinned_row_skips(self):
@@ -5744,7 +5747,7 @@ class PrivateFixtureFloors(unittest.TestCase):
         # N6: main's kernel floor counted test_native_live_websocket's 77 as a
         # run (its number sat one below the registered count). The table's full
         # floor counts that row as running, so the one named row keeps the
-        # allowance: 368 registered, 31 pinned + 1 websocket skipping, 336 ran.
+        # allowance: the run is one short until the websocket skip is credited.
         pinned = self.pinned_probe(
             ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS['kernel'][1])
         with self.overlay_absent():
@@ -5849,7 +5852,7 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # Control (a): the PR shape's own numbers. RED before the fix: exit 1,
         # 'but ran 587; not counted: 290 skipped'. The current fixture stays
         # above the registration floor, retaining five slow and 290 pinned rows.
-        # Scratch cases add three: 906 + 3 = 909 registered, 901 + 3 = 904 selected.
+        # Of 909 registered, 904 are selected: 614 run and 290 skip.
         code, summary, _, build_dir = self.run_profile(
             'debug', ctest_registered=909, ctest_labelled=5, ctest_rows=904,
             ctest_skipped=self.pinned_probe(290))
