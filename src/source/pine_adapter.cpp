@@ -10867,7 +10867,10 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                                              : require_host().native_decision_floor();
     // A FIFO ledger can still carry units after another id took the lot.
     if (projected_limit == 0.0 || (ledger_sized && !(ledger_units > 0.0))) return;
-    const bool deferred = deferred_percentage && !frozen_same_bar_close && !pooc_close_basis;
+    // A whole close follows its id until the fill. An earlier buy at
+    // that print can add another lot to the id.
+    const bool deferred = default_full_any
+        || (deferred_percentage && !frozen_same_bar_close && !pooc_close_basis);
     const double source_basis = ledger_sized && !pooc_close_basis
         ? std::min(ledger_units, std::abs(current)) : own_units;
     const double close_basis = source_basis > 0.0 ? source_basis : std::abs(current);
