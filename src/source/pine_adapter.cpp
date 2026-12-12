@@ -18447,83 +18447,10 @@ bool PineExecutionAdapter::source_margin_rounded_tie_veto() const {
     return false;
 }
 
-// TradingView's scheduling (MG-I). The kernel offers its own check points;
-// this admits exactly the ones the adapter's own scheduling decided to check
-// at, and refuses the rest. A refused point is inert: the kernel measures
-// nothing, re-arms nothing and withdraws nothing there, so the state stays as
-// the last admitted point left it. The decision itself is taken where
-// TradingView takes it -- inside on_bar_open, with the bar's competing
-// orders in front of it -- and only carried here.
-bool PineExecutionAdapter::margin_check_allowed(
-        const NativeMarginCheckPoint& point) const {
-    // A reversal whose close or full-margin long already has its own call
-    // must not rest a second liquidation from the preceding book.
-    if (point.position.signed_units != 0.0
-        && (point.cursor.point.ordinal == close_margin_point_
-            || (point.position.signed_units > 0.0 && config_.margin_long == 100.0)))
-        return false;
-    // The kernel's FX-roll point is not TradingView's rollover: that is the
-    // broker-open checkpoint of apply_fx_open_margin_slice, measured AT the
-    // open and executed there. The roll point measures at the remaining
-    // path's adverse mark and rests the slice on it -- on a step bar O 100
-    // L 97 a carried 1x long books 0.4116 @ 97 there against TradingView's
-    // pinned 0.3996 @ 100 (test_native_margin_hooks_twin MG-FX, the margin and cancellation comparison).
-    // Refused by kind, ahead of the ordinal test, because a roll can share
-    // its driver point with an armed BarOpen check.
-    if (point.kind == NativeMarginCheckKind::FxRoll) return false;
-    // A magnified run's later samples. TradingView's magnified broker checks
-    // the book at every lower-timeframe bar and books the call at the first
-    // sub-bar low that crosses, sized there, then again at each later one
-    // that crosses the reduced book's line (lab tv tapes
-    // tests/fixtures/intrabar_margin/pm-i3-eth-mag-*, the margin-schedule correction);
-    // the kernel's IntrabarSample point is that check.
-    if (point.kind == NativeMarginCheckKind::IntrabarSample) {
-        return intrabar_sample_checked(point) && !source_margin_rounded_tie_veto();
-    }
-    // The kernel's BarOpen point and its post-fill AfterApplied re-arm are
-    // both points TradingView checks at -- schedule_margin_call_path is
-    // called from on_bar_open and from on_applied -- so the admitted point is
-    // named by the driver point the decision was taken at, not by its kind.
-    const std::uint64_t ordinal = point.cursor.point.ordinal;
-    if (kernel_margin_resize_point_ == ordinal) {
-        // The post-exit re-size point (on_applied, a priced bracket leg of
-        // this script bar). The legacy broker cancelled the live path slice
-        // there and re-scheduled from the reduced book, and did NOTHING when
-        // no slice was live -- so this point is TradingView's only while one
-        // rests. With one resting the kernel withdraws it and re-rests
-        // whatever schedule_margin_call_path armed on the reduced book; with
-        // the book flat the same admission withdraws it and rests nothing.
-        if (!point.liquidation_resting) return false;
-    } else if (kernel_margin_path_point_ != ordinal) {
-        return false;
-    }
-    // The rounded-tie veto is re-read here rather than at the arming site: the
-    // book it inspects is the one standing at the check point.
-    return !source_margin_rounded_tie_veto();
-}
-
-// Where the per-sample check is TradingView's as measured, on a magnified run
-// with no slice of the adapter's own resting (the pre-open slice keeps its
-// verdict for its bar, as on the chart path): a leveraged long, plain, under
-// process_orders_on_close or under calc_on_order_fills, and a short at any
-// margin, plain or under calc_on_order_fills (lab tv tapes
-// tests/fixtures/intrabar_margin: pm-i3-eth-mag-* for the plain leveraged long,
-// The margin-schedule correction; pm2-i3-pooc-mag-*, pm2-i3-coof-* and the full-margin
-// short pm2-i3-s1x-mag-*, the intrabar margin correction). Not a full-margin long, whose
-// one-contract money call owns the book), nor a short under
-// process_orders_on_close, whose carried slice is the
-// post-script checkpoint's (schedule_margin_call_path), unmeasured here. A
-// flat book is admitted: the kernel then withdraws what it had resting.
-bool PineExecutionAdapter::intrabar_sample_checked(
-        const NativeMarginCheckPoint& point) const {
-    if (!bar_magnifier_) return false;
-    const double held = point.position.signed_units;
-    if (held == 0.0) return true;
-    if (held > 0.0 ? !(config_.margin_long < 100.0) : config_.process_orders_on_close)
-        return false;
-    return !any_live_row(live_handles_, placement_, [](const PlacementSnapshot& row) {
-        return row.family == PineOrderFamily::Margin;
-    });
+// The driver chooses the points. Position maintenance supersedes the
+// run-level check in the consumer itself.
+bool PineExecutionAdapter::margin_check_allowed(const NativeMarginCheckPoint&) const {
+    return true;
 }
 
 // TradingView's money (MG-A + MG-B), restated for the kernel's breach test at
@@ -19643,18 +19570,6 @@ bool PineExecutionAdapter::schedule_margin_call_path(
         }
     }
     if (!finite_positive(adverse)) return false;
-    // A fill between the open and the close whose remaining path is adverse
-    // only at the close: TradingView checks that close after the script has
-    // run there (close_point_margin_call), so the kernel's own check at this
-    // point rests nothing (margin_check_allowed).
-    bool close_alone = current == 1 || current == 2;
-    close_alone = close_alone && close_point_margin_scope() && finite_positive(bar.close);
-    for (int index = std::max(current, 0); close_alone && index < 3; ++index) {
-        if (!finite_positive(path[index].price)) continue;
-        close_alone = position.signed_units > 0.0 ? path[index].price > bar.close
-                                                  : path[index].price < bar.close;
-    }
-    if (close_alone) close_margin_point_ = context.coordinate.ordinal;
     // TradingView checks every point of the path, not only its adverse
     // extreme: a point the path reaches before that extreme can already be
     // short of margin -- a short filled the slippage ticks under its print is
@@ -19669,22 +19584,11 @@ bool PineExecutionAdapter::schedule_margin_call_path(
     withdraw_waypoint_margin_calls();
     if (close_point_margin_scope()) {
         if (rest_waypoint_margin_call(bar, current <= 0 ? 1 : current, 3, context)) {
-            kernel_margin_path_point_ = context.coordinate.ordinal;
-            close_margin_point_ = context.coordinate.ordinal;
             waypoint_chain_bar_ = context.script_bar_open_ms;
             return true;
         }
     }
-    // R5: the placement is the kernel's. TradingView's scheduling decision has
-    // just been taken above -- with this bar's competing orders in front of
-    // it, exactly where the legacy broker takes it -- so all that is left is
-    // to admit the kernel's own check point for this driver point. The kernel
-    // then measures the same adverse mark (margin_sizing_price), asks this
-    // adapter for TradingView's money and units, and rests the reduction at
-    // that mark itself (NativeLiquidationCheck::PathAdverseExtremeMark).
-    kernel_margin_path_point_ = context.coordinate.ordinal;
-    // The answer the caller needs is whether a call will be made, which is the
-    // same money the kernel is about to ask for.
+    // The deferred reversal's exit policy still reads the adverse mark.
     return source_margin_units(
         source_margin_money(adverse, context.sub_bar_open_ms), false) > 0.0;
 }
