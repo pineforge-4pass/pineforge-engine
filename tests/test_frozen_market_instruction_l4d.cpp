@@ -72,9 +72,9 @@ const IntentRow* row_named(const std::vector<IntentRow>& rows, const char* id) {
 
 // Ported from the retired test_frozen_market_instruction.cpp
 // (capture_amounts_and_immutable_placement): on a held 3, an opposite market
-// entry transacts its own units and the held side, a same-side entry over the
-// cap transacts its own units and the opposite pending own units and is kept
-// over the cap, and a same-id reissue carries its own units.
+// entry transacts its own units and the held side. A same-side entry behind it
+// meets a turned position, so it has room under the cap and transacts its own
+// units and the opposite pending own units. A same-id reissue carries its own.
 class HeldCaptureProbe final : public source::L4dPineHost {
 public:
     explicit HeldCaptureProbe(bool seed_buy) : seed_buy_(seed_buy) {
@@ -157,7 +157,7 @@ int main() {
         CHECK(first && first->sbmt_kept_over_cap == 0);
         const auto* kept = find(held.same, "same");
         CHECK(kept && kept->sbmt_own_qty == 4.0 && kept->sbmt_tx_qty == 6.0);
-        CHECK(kept && kept->sbmt_kept_over_cap == 1);
+        CHECK(kept && kept->sbmt_kept_over_cap == 0); // derived from the cap rule, not measured
         const auto* again = find(held.reissued, "opposite");
         CHECK(again && again->sbmt_own_qty == 5.0);
     }
