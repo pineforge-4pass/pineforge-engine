@@ -2825,18 +2825,11 @@ private:
     // trail's distance re-priced for one bar, then restored (pine_adapter.cpp).
     void retune_carried_trails_for_tick_reach(const Bar&, const NativeDecisionContext&);
     void restore_carried_trail_retunes();
-    void flush_pooc_marketable_limit_entry_fills(const Bar&, const NativeDecisionContext&);
-    // At the closing tick, or from a close's receipt. A calculation-time flatten
-    // releases only the limit add placed before that close.
-    void fill_pooc_close_entries(double raw_close, const NativeDecisionContext&,
-                                 bool after_close, const PlacementSnapshot* flatten = nullptr);
+    void fill_pooc_close_entries(double raw_close, const NativeDecisionContext&);
     void flush_pooc_marketable_exit_fills(const Bar&, const NativeDecisionContext&);
-    // The close pass's exit fills at a close tick, and whether the calculation
-    // still has an order the close fills at any price.
+    // Exit legs wait for the calculation's orders at the closing print.
     void fill_pooc_close_exits(double raw_close, const NativeDecisionContext&);
-    bool pooc_close_market_pending(const NativeDecisionContext&) const;
-    bool pooc_close_entry_immediate_pending(const NativeDecisionContext&,
-                                            const native_order::RequestHandle* except) const;
+    bool pooc_close_order_pending(const NativeDecisionContext&) const;
     // A from_entry "" exit without a quantity that is the book's only exit:
     // it closes its percentage of the position it fills against.
     bool fill_time_global_exit(const PlacementSnapshot&) const;
@@ -2902,8 +2895,7 @@ private:
     void fill_crossed_stops(const std::vector<OpeningStopFill>&);
     void reaccept_gapped_bracket_behind_same_id_add(
         const Bar&, const NativeDecisionContext&);
-    void apply_terminal_explicit_market_policy(const NativeDecisionContext&);
-    void apply_terminal_explicit_market_policy(const NativeDecisionContext&, bool execute_now);
+    void apply_terminal_explicit_market_policy(const NativeDecisionContext&, bool at_close = true);
     bool enqueue_pooc_fifo_close(const SourceId&, const std::string&,
                                  std::uint64_t, std::uint64_t);
     void observe_close_ledger(const native_order::ExecutionAppliedEvent&,
@@ -3468,10 +3460,6 @@ private:
     void note_full_close_exit_cancel(const std::vector<std::pair<std::uint64_t, std::uint64_t>>&);
     std::uint64_t reopen_after_full_close(native_order::RequestHandle, const SourceId&, bool) const;
     void order_same_cycle_opposite_market_entries();
-    bool same_cycle_opposite_market_read_shape(
-        const NativePhysicalPosition& base_pos, int cycle_bar, std::int64_t cycle_open_ms,
-        bool candidates_unit_qty, const std::vector<NativeWorkingRequest>& live_requests,
-        std::size_t long_count, std::size_t short_count, bool turn_called_before_reopen) const;
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
     bool full_close_reopen_terms(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
                                  native_order::ExecutionTerms&) const;
@@ -3480,8 +3468,6 @@ private:
     bool same_point_pair_fill_follows(const PlacementSnapshot& filled,
                                       const native_order::RequestHandle& filled_handle,
                                       double price) const;
-    // A flat market-and-priced pair at a process_orders_on_close close.
-    bool fill_pooc_close_pair(double raw_close, const NativeDecisionContext& context);
     void finish_admission_bar();
     void on_bar_close_policy(const Bar&, const NativeDecisionContext&);
     void fold_admission_events() const;
