@@ -225,6 +225,13 @@
       "twinAssertionSha256": "be104a6f029bdb6f09c8efb9275dddb12409b64cd9e063fe667499727e648395",
       "twinAssertions": 39
     },
+    "test_default_flat_market_gross_admission": {
+      "baseAssertions": 15,
+      "reason": "an opposite entry that would also close a waiting entry of the same calculation is judged at its call against the flat book, does not fit, and never waits; a refused order also withdraws the working order of its id, so the pending, candidate and replacement counts after the signal fall; derived from the rule, the old counts had no TradingView reading",
+      "twin": "test_default_flat_market_gross_admission_l4d.cpp",
+      "twinAssertionSha256": "bc49a9da3012c703a21a88089ce6aa3733b991e113753dbb8784869ffdb552db",
+      "twinAssertions": 15
+    },
     "test_direct_short_reversal_affordability": {
       "baseAssertions": 48,
       "reason": "owner-seeded margin fixtures are rebuilt as public command tapes",
