@@ -601,9 +601,9 @@ void close_timing(Close form) {
 // 24x7 UTC chart (BTCUSDT): a market order a history-tick execution placed
 // before the bar's close fills at that execution's point.
 // With limit_entry, an entry of the close's id also waits at a limit far
-// below. The close doesn't wait for it: everything fills as without it.
-// Derived, not measured: recorded on TradingView, 2026-12-13, with one
-// calculation a bar, where the close fills at the next open.
+// below. The close doesn't wait for it: it fills at its own execution's point.
+// Recorded on TradingView, 2026-12-13, on both sides, with a calculation on
+// every history tick. The closes of "B" and "old" after it are derived.
 void fifo_site_across_executions(bool limit_entry) {
     auto config = history_config();
     config.pyramiding = 6;
