@@ -17,7 +17,7 @@
 namespace {
 using namespace entry_amount;
 
-enum class Kind { Entry, FarStopEntry, Order, CloseHalf, Cancel };
+enum class Kind { Entry, FarStopEntry, Order, CloseHalf, Cancel, FarExit };
 
 struct Call {
     Kind kind;
@@ -70,6 +70,9 @@ private:
         case Kind::Order: return strategy_order(call.id, buy, units);
         case Kind::CloseHalf: return strategy_close(call.id, "", missing, 50);
         case Kind::Cancel: return strategy_cancel(call.id);
+        // The exit of the named entry, at a stop the test never reaches.
+        case Kind::FarExit:
+            return strategy_exit(std::string(call.id) + " exit", call.id, missing, buy ? 50 : 150);
         }
     }
     const Row& row_;
@@ -77,7 +80,7 @@ private:
 };
 
 constexpr auto entry = Kind::Entry, far_stop = Kind::FarStopEntry, order = Kind::Order,
-               close_half = Kind::CloseHalf, cancel = Kind::Cancel;
+               close_half = Kind::CloseHalf, cancel = Kind::Cancel, far_exit = Kind::FarExit;
 
 const Row rows[] = {
     // Recorded on TradingView with scripts that make exactly these calls, on
@@ -98,6 +101,9 @@ const Row rows[] = {
     {"a corrected turn leaves two lots in the book", 1, {{"S", 3}},
      {{entry, "L", -2}, {entry, "L", -3}, {entry, "F", -3}}, {{"L", {3, 0}}},
      {{"L", {3, 0}}, {"F", {0, -3}}}},
+    {"a turn called twice at the held size", 1, {{"S", 3}},
+     {{entry, "F", -3}, {entry, "F", -3}, {entry, "L", -1}, {entry, "L", -2}}, {{"F", {3, 0}}},
+     {{"F", {3, 0}}, {"L", {0, -2}}}},
     {"a refused call leaves its older order's lot in the book", 1, {{"B", 1}},
      {{entry, "A", -1}, {entry, "B", 1}, {far_stop, "B", 2}, {entry, "B", 3}}, {{"A", {1, -1}}}},
     {"a cancel takes the lots out of the book", 2, {{"B", 2}},
@@ -112,6 +118,10 @@ const Row rows[] = {
     {"an entry corrects its turn", 1, {{"S", 4}}, {{entry, "L", -1}, {entry, "L", -2}},
      {{"L", {2, 0}}}},
     // Derived from the same rule, not measured.
+    {"a turn called three times, each call with its exit", 1, {{"S", 3}},
+     {{entry, "F", -3}, {far_exit, "F", -3}, {entry, "F", -3}, {far_exit, "F", -3},
+      {entry, "F", -3}, {far_exit, "F", -3}, {entry, "L", -3}, {far_exit, "L", -3}},
+     {{"F", {3, 0}}}, {{"F", {3, 0}}, {"L", {0, -3}}}},
     {"an order turns the position", 1, {{"B", 1}}, {{order, "Q", -3}, {entry, "C", -1}},
      {{"Q", {1, -2}}}},
     {"an entry corrects its order over the cap", 1, {},
