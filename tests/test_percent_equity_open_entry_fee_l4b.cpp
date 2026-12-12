@@ -179,7 +179,12 @@ void test_percent_typed_reversal_does_not_double_debit_old_fee() {
     const Bar tape[] = {bar(100.0, 2000), bar(100.0, 62000), bar(100.0, 122000)};
     probe.run(tape, 3);
     CHECK(probe.trade_count() == 1);
-    CHECK(near(probe.position(), -45.3636, 1e-9));
+    // Derived, not measured: a script's entry has no size type of its own.
+    // Recorded on TradingView for a turn of the default percent size with
+    // a percentage fee: the size comes from the equity at the call, before
+    // the fee for closing the old position is booked. Here that equity is
+    // 10000 less the paid fee of 10, and half of it buys 4995 / 110 units.
+    CHECK(near(probe.position(), -45.4090, 1e-9));
 }
 
 void test_ki56_clean_room_tv_quantities() {
