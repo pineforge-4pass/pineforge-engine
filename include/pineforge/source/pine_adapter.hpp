@@ -2395,9 +2395,6 @@ private:
                                                double live_basis);
     void reconcile_exit_reservations_after_margin();
     double active_staged_fx(std::int64_t) const noexcept;
-    bool leveraged_entry_bar_checked() const noexcept;
-    bool preopen_slice_class(const PlacementSnapshot&,
-                             const NativeDecisionContext&) const noexcept;
     // For both helpers, resolved_execution_price == nullopt prices at mark_price
     // with exit-side slippage; a value pins that already-resolved price unchanged
     // when the execution price is forced.

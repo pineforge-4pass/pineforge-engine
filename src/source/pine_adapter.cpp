@@ -6849,29 +6849,6 @@ double PineExecutionAdapter::active_staged_fx(std::int64_t timestamp_ms) const n
     return pine ? pine->account_currency_fx_at(timestamp_ms) : staged_.account_fx;
 }
 
-// Whether on_applied admits the kernel's post-fill point on a leveraged
-// opening's entry bar: the run shapes ab9714be took the entry-bar suffix on
-// (pine_fills.cpp:1014-1023), and process_orders_on_close and
-// calc_on_order_fills, where TradingView books the same call on the same bar
-// (the intrabar margin correction: tests/fixtures/margin_entry_bar/pm2-m7-coof-* and
-// pm2-m7-poocl-*). Not a timestamped-FX run, whose path checks on_bar_open
-// does not schedule either, nor a magnified one, whose later samples the
-// kernel's IntrabarSample point checks (intrabar_sample_checked).
-bool PineExecutionAdapter::leveraged_entry_bar_checked() const noexcept {
-    return !bar_magnifier_ && staged_.account_fx_effective_from_ms.empty();
-}
-
-// The outstanding leveraged stop at an open retains its fill-bar timing
-// on the reversal path. An entry from flat instead supplies terms at fill.
-bool PineExecutionAdapter::preopen_slice_class(
-        const PlacementSnapshot& opening, const NativeDecisionContext& context) const noexcept {
-    return config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-        && opening.family == PineOrderFamily::Entry
-        && finite_positive(opening.sizing.frozen_units)
-        && finite_positive(opening.exit_levels.stop)
-        && context.coordinate.path_phase == NativePathPhase::Open;
-}
-
 void PineExecutionAdapter::consume_cohort_units(
         const SourceId& id, const native_order::ExecutionAppliedEvent& event) {
     if (!(event.closed_units > 0.0) || !std::isfinite(event.closed_units)) return;
@@ -25120,44 +25097,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 open_exit_first_id_ = placement_snapshot->source_id;
                 open_exit_first_fill_ = event.resolved_price;
             }
-        } else if (!position_has_margin_terms() && !full_margin_opening && !placement_snapshot->has_full_entry_bracket
-                   && stable_opening_fx
-                   && leveraged_entry_bar_checked()
-                   && !preopen_slice_class(*placement_snapshot, context)) {
-            // A leveraged opening (margin below 100) has no fill-price trim,
-            // but TradingView still checks its ENTRY bar over the path after
-            // the fill: four lab tv tapes (tests/fixtures/margin_entry_bar)
-            // book the margin call at that bar's low, as ab9714be's
-            // entry-bar pass did (pine_fills.cpp:1025-1063 and :1535-1546,
-            // the suffix after the opening's fill). The run shapes ab9714be
-            // took no such suffix on keep their own routes here. Every
-            // opening-side fill is admitted on its own bar -- the position's
-            // first, an add on the same bar, and an add to a book carried in
-            // from an earlier bar, which TradingView checks over the rest of
-            // its bar on the combined book too (the intrabar margin correction,
-            // pm2-m7b-lim-* and pm2-m7b-mkt-*) -- so an add re-sizes a call
-            // armed on the smaller book.
-            // The open's own check runs after the market adds that fill at
-            // that open, on the book holding them and their entry fees
-            // (switch open_check_after_add_fill): on OANDA:EURUSD at margin
-            // 1 %, a synthetic short of 20000 adding 20000 at a 2.00000 open is
-            // short of margin there only with the add and its fee, and
-            // TradingView checks the combined book at that open before the path's
-            // high-point check (lab tv tapes tests/fixtures/
-            // margin_schedule_rules add-fee/, margin_open_rules add-open/).
-            if (placed_add && !add_fill_follows && !config_.process_orders_on_close
-                && !config_.calc_on_order_fills && config_.slippage == 0
-                && config_.commission_type == static_cast<int>(CommissionType::PERCENT)
-                && config_.commission_value > 0.0
-                && context.coordinate.path_phase == NativePathPhase::Open
-                && std::holds_alternative<native_order::Market>(event.request().trigger)
-                && policy_script_bar_.timestamp == context.script_bar_open_ms
-                && staged_.account_fx_effective_from_ms.empty()
-                && finite_positive(policy_script_bar_.open)) {
-                (void)submit_margin_call_slice(
-                    nearest_tick(policy_script_bar_.open, staged_.syminfo.mintick), context);
-            }
-            (void)schedule_margin_call_path(policy_script_bar_, context);
         }
         const auto settle_reached_endpoint = [&] {
             // C2 checks the first path point after a priced entry. A sample
