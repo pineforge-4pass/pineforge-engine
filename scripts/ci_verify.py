@@ -1200,7 +1200,7 @@ class CTestShardDiscovery:
     selection: tuple[str, ...]
     excluded: tuple[str, ...]
     selected: tuple[str, ...]
-    expression: str
+    index_file: Path | None
 
 
 def parse_ctest_shard(value: str) -> CTestShard:
@@ -1228,7 +1228,7 @@ def parse_shard_durations(value: str) -> dict[str, Decimal]:
     return durations
 
 
-def ctest_registry(output: bytes) -> tuple[str, ...]:
+def ctest_registry_numbers(output: bytes) -> dict[str, int]:
     """Read every discovery row without collapsing duplicate names or numbers."""
     matches = list(CTEST_LIST_NAME.finditer(output.decode('utf-8')))
     names = tuple(match.group('name') for match in matches)
@@ -1236,7 +1236,11 @@ def ctest_registry(output: bytes) -> tuple[str, ...]:
     if (not names or ctest_list_count(output) != len(names)
             or len(set(names)) != len(names) or len(set(numbers)) != len(numbers)):
         raise ValueError('CTest registry is empty, truncated or contains duplicate rows')
-    return names
+    return dict(zip(names, numbers))
+
+
+def ctest_registry(output: bytes) -> tuple[str, ...]:
+    return tuple(ctest_registry_numbers(output))
 
 
 def ctest_registry_sha256(names: tuple[str, ...] | list[str]) -> str:
@@ -2535,13 +2539,17 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
     )
 
 
-def ctest_command(cfg: VerifyConfig, test_dir: Path, *, jobs: int, junit: bool) -> list[str]:
+def ctest_command(cfg: VerifyConfig, test_dir: Path, *, jobs: int, junit: bool,
+                  index_file: Path | None = None) -> list[str]:
     argv = ['ctest', '--test-dir', str(test_dir), '--output-on-failure',
             '--no-tests=error', '--parallel', str(jobs)]
     # Explicit zero requests no default per-test deadline; a row's own
     # TIMEOUT property remains untouched.
     argv += ['--timeout', '0']
-    if cfg.exclude_label:
+    if index_file is not None:
+        # The numbers already account for -LE and refer to the full registry.
+        argv += ['-I', str(index_file)]
+    elif cfg.exclude_label:
         argv += ['-LE', cfg.exclude_label]
     if junit:
         argv += ['--output-junit', str(cfg.build_dir / 'ctest-junit.xml')]
@@ -3058,7 +3066,8 @@ class Driver:
                 raise ValueError('CTest discovery command failed')
             registry = ctest_registry(all_rows.stdout + all_rows.stderr)
             selection = ctest_registry(selected_rows.stdout + selected_rows.stderr)
-            if not set(selection) <= set(registry):
+            label_selected = set(selection)
+            if not label_selected <= set(registry):
                 raise ValueError('label-selected CTest names are outside the registry')
             shard = self.cfg.ctest_shard
             if (shard.count > 1 and self.cfg.exclude_label is not None
@@ -3118,20 +3127,29 @@ class Driver:
                 'ctestUnshardedSelectedNames': sorted(selection),
                 'ctestSelected': len(selected),
             })
-            # Anchors and escaping make the regex an exact name set. Ask
-            # CTest to prove that interpretation before executing anything.
-            expression = '^(' + '|'.join(re.escape(name) for name in selected) + ')$'
-            listing = ['ctest', '--test-dir', str(test_dir), '-N', '-R', expression]
+            listing = ['ctest', '--test-dir', str(test_dir), '-N']
             if self.cfg.exclude_label:
                 listing += ['-LE', self.cfg.exclude_label]
             discovered = self.invoke('ctest-list-shard', listing, stream_output=False)
-            if (discovered.returncode
-                    or set(ctest_registry(discovered.stdout + discovered.stderr)) != set(selected)):
+            listed = (ctest_registry_numbers(discovered.stdout + discovered.stderr)
+                      if not discovered.returncode else {})
+            # Remove only known peers so an unexpected row still fails discovery.
+            wanted = set(selected)
+            others = label_selected - wanted
+            if listed.keys() - others != wanted:
                 raise ValueError('CTest shard filter lost or added a row')
+            index_file = None
+            if shard.count != 1 or self.narrowed:
+                # CTest -I reads Start,End,Stride followed by individual test
+                # numbers. A singleton range includes exactly the first row.
+                first, *rest = sorted(listed[name] for name in selected)
+                index_file = self.cfg.build_dir / 'ctest-shard-indices.txt'
+                index_file.write_text(','.join(map(str, (first, first, 1, *rest))) + '\n',
+                                      encoding='ascii')
         except (OSError, ValueError) as error:
             self.fail_stage('ctest-shard-discovery', str(error))
             return None
-        return CTestShardDiscovery(registry, selection, tuple(excluded), selected, expression)
+        return CTestShardDiscovery(registry, selection, tuple(excluded), selected, index_file)
 
     def run_sharded_ctest(self, test_dir: Path, jobs: int, all_rows: Completed,
                           selected_rows: Completed,
@@ -3142,13 +3160,10 @@ class Driver:
             return None
         registry, selection = discovery.registry, discovery.selection
         excluded, selected = discovery.excluded, discovery.selected
-        expression, shard = discovery.expression, self.cfg.ctest_shard
+        shard = self.cfg.ctest_shard
         command = ctest_command(self.cfg, test_dir, jobs=jobs,
-                                junit=ctest_supports_junit(self.cfg.runner))
-        # 1/1 keeps the unsharded execution command and accounting; the
-        # private leg always runs its selection only.
-        if shard.count != 1 or self.narrowed:
-            command += ['-R', expression]
+                                junit=ctest_supports_junit(self.cfg.runner),
+                                index_file=discovery.index_file)
         ran = self.invoke('ctest', command, extra_env=self.sanitizer_env())
         try:
             evidence = ctest_shard_evidence(ran.stdout + ran.stderr, selected)
@@ -3783,7 +3798,7 @@ class Driver:
                     return self.finish('failed', 1)
             if self.cfg.ctest_shard is not None:
                 # The existing discovery/partition code runs before compilation.
-                # Its exact expression and ownership are reused for execution.
+                # Its test numbers and ownership are reused for execution.
                 all_rows = self.invoke('ctest-list-all',
                                        ['ctest', '--test-dir', str(test_dir), '-N'],
                                        stream_output=False)

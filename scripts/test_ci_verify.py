@@ -248,6 +248,14 @@ def named_ctest_output(names, *, skipped=(), not_run=(), disabled=()) -> bytes:
     return (''.join(lines) + text[closing.start():]).encode()
 
 
+def ctest_index_selection(argv, names):
+    """Apply CTest's -I file: a one-based inclusive range, then individual numbers."""
+    path = Path(argv[argv.index('-I') + 1])
+    start, end, stride, *extra = map(int, path.read_text().split(','))
+    indices = set(range(start, end + 1, stride)) | set(extra)
+    return [name for number, name in enumerate(names, 1) if number in indices]
+
+
 class Scripted:
     """Script the guard verdicts; the dedicated guard tests use the real tree."""
 
@@ -392,6 +400,8 @@ class Scripted:
                     names = [name for name in names if name in labelled]
                 if '-LE' in argv:
                     names = [name for name in names if name not in labelled]
+                if '-I' in argv:
+                    names = ctest_index_selection(argv, names)
                 if '-R' in argv:
                     expression = argv[argv.index('-R') + 1]
                     names = [name for name in names if re.search(expression, name)]
@@ -1164,9 +1174,8 @@ class RowFloorConfig(unittest.TestCase):
                 names = tuple(name for name in names if name in excluded)
             if '-LE' in argv:
                 names = tuple(name for name in names if name not in excluded)
-            if '-R' in argv:
-                expression = argv[argv.index('-R') + 1]
-                names = tuple(name for name in names if re.search(expression, name))
+            if '-I' in argv:
+                names = ctest_index_selection(argv, names)
             return self.discovery(names) if '-N' in argv else output(names)
 
         with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES':
@@ -1360,6 +1369,35 @@ class RowFloorConfig(unittest.TestCase):
                 self.assertIn('ctest-shard-accounting', stage_names(sharded.summary))
                 command = next(stage['argv'] for stage in sharded.stages if stage['name'] == 'ctest')
                 self.assertNotIn('-R', command)
+
+    def test_large_ctest_shard_arguments_and_names(self):
+        for count in (1, 2):
+            with self.subTest(count=count):
+                names = tuple(f'test_large_ctest_shard_case_{i:04d}' for i in range(2015 * count))
+                # Equal timings alternate in name order. CTest numbers instead
+                # follow registration order, including the excluded rows.
+                registry = (names[-1], *SHARD_SLOW_FIXTURE_NAMES, *reversed(names[:-1]))
+                driver = self.shard_driver('debug', shard=f'1/{count}')
+                driver.cfg.shard_durations = {names[0]: ci_verify.Decimal(1)}
+                driver.cfg.runner = Scripted(
+                    driver.cfg.build_dir, ROOT, 'debug', ctest_shard_inventory=registry,
+                    ctest_shard_labelled=SHARD_SLOW_FIXTURE_NAMES, junit_help='absent')
+                calls = []
+
+                def invoke(stage, argv, **kwargs):
+                    self.assertLessEqual(max(map(len, argv)), 8000, stage)
+                    calls.append(stage)
+                    if stage == 'ctest-list-serial':
+                        return self.discovery(())
+                    return driver.cfg.runner(argv)
+
+                driver.invoke = invoke
+                driver.run_sharded_ctest(driver.cfg.build_dir, 1, self.discovery(registry),
+                                         self.discovery(tuple(reversed(names))))
+                self.assertEqual(calls, ['ctest-list-excluded', 'ctest-list-serial',
+                                         'ctest-list-shard', 'ctest'])
+                self.assertEqual(driver.failures, [])
+                self.assertEqual(driver.summary['ctestRan'], list(names[::count]))
 
     def test_shard_discovery_and_execution_refuse_lost_or_duplicate_names(self):
         discovery = self.discovery(('a', 'b', 'c', 'd'))
@@ -1661,10 +1699,9 @@ class RowFloorConfig(unittest.TestCase):
                         argv = argv[3:]
                     if '--help' in argv:
                         return Completed(0, b'CTest help\n')
-                    expression = argv[argv.index('-R') + 1]
-                    names = tuple(name for name in inventory if re.search(expression, name))
                     if '-N' in argv:
-                        return self.discovery(names)
+                        return self.discovery(inventory)
+                    names = ctest_index_selection(argv, inventory)
                     self.assertGreater(len(names), 1)
                     return Completed(0, named_ctest_output(names[:-1]))
 

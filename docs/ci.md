@@ -377,9 +377,9 @@ line, including zero times. Write `test<TAB>seconds` as the header, then
 one tab-separated row per name in name order, and commit the refreshed
 table for later runs. No refresh is needed to run verification.
 
-An anchored, escaped CTest `-R` expression selects each slice. Before
-execution, `ctest -N -R` must reproduce the exact selected names. Actual
-CTest result lines supply the category name lists; missing, extra and
+The verifier filters `ctest -N` (with `-LE` if set) in Python and checks
+the exact shard names. A narrower slice uses `ctest -I <file>` with the
+listed test numbers. Result lines supply the category lists; missing, extra and
 duplicate results fail even if CTest exits zero. Not-run and disabled rows
 fail the multi-shard accounting. Excluded runs use the strict skip policy
 above, including when `minTests` is null. The unsupported-WebSocket allowance
@@ -506,10 +506,10 @@ absent from the table receives a one-second scheduling weight; that is an
 estimate, not a timing measurement. An assignment leaving any shard empty
 fails and requires fewer shards.
 
-Each shard passes its exact escaped name set to CTest with an anchored `-R`
-expression, retaining `-LE` when requested. A separate `ctest -N` with those
-filters must reproduce the intended slice before execution. The verifier
-then reads actual result names from CTest output and cross-checks the closing
+The historical design used an anchored `-R` expression with escaped names
+and retained `-LE` when requested. It required a separate `ctest -N` with
+those filters to reproduce the intended slice. The verifier still reads
+actual result names from CTest output and cross-checks the closing
 counts and skipped/not-run/disabled lists. It refuses a missing, extra or
 duplicated result name even when CTest exits zero. The result set is never
 inferred by subtracting skipped names from discovery.
