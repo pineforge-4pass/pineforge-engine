@@ -29313,18 +29313,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 candidate.projection_tv_carry_qty = 0.0;
             }
         }
-        const bool filled_at_signal_close = config_.process_orders_on_close
-            && !config_.calc_on_order_fills
-            && context.coordinate.provenance == NativePriceProvenance::AfterCalculationClose
-            && std::holds_alternative<native_order::Market>(event.request().trigger)
-            && source_market_entry(*placement_snapshot)
-            && placement_snapshot->projection_position_side
-                == static_cast<std::int32_t>(PositionSide::FLAT)
-            && placement_snapshot->projection_created_bar == projection_bar_index(context)
-            && event.closed_units == 0.0 && finite_positive(std::abs(event.opened_units));
-        const auto before_materialization = source_command_sequence_;
-        const auto materialized = materialize_relative_exits(*placement_snapshot, event);
-        const auto after_materialization = source_command_sequence_;
+        materialize_relative_exits(*placement_snapshot, event);
         per_entry_exits_at_entry_fill(*placement_snapshot, event);
         arm_standing_exits_for_opening(*placement_snapshot, event);
         const bool true_paired_transaction =
@@ -29426,8 +29415,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             const auto* arm = live ? market_turn_arm(live->request()) : nullptr;
             return arm && arm->parent == event.handle();
         };
-        std::optional<std::uint64_t> partial_command;
-        bool only_new_partials = filled_at_signal_close && !materialized.empty();
+        bool partial_prearmed_parent = false;
         for (const auto& handle : live_handles_) {
             const auto pending = placement_.find(handle.incarnation);
             if (pending == placement_.end()) continue;
@@ -29437,20 +29425,9 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 || row.projection_created_bar != placement_snapshot->projection_created_bar
                 || !std::isfinite(row.requested_qty)
                 || !(row.requested_qty < std::abs(event.opened_units))) continue;
-            partial_command = row.command_sequence;
-            // Only ranked percentages resolved by this fill acquired their
-            // explicit units at the signal close.
-            if (!only_new_partials || row.bracket_origin != event.handle()
-                || row.command_sequence <= before_materialization
-                || row.command_sequence > after_materialization
-                || std::none_of(materialized.begin(), materialized.end(), [&](const auto& def) {
-                    return def.exit_id == row.source_id && def.has_ranked_share(row.from_entry);
-                })) {
-                only_new_partials = false;
-                break;
-            }
+            partial_prearmed_parent = true;
+            break;
         }
-        const bool partial_prearmed_parent = partial_command.has_value();
         const bool multiple_prearmed_parents = std::any_of(
             live_handles_.begin(), live_handles_.end(), [&](const auto& handle) {
                 if (handle == event.handle()) return false;
@@ -29479,29 +29456,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         // for the next opening; the right-side legs join the entry bar
         // (L9g; delta-3 P0-N4).
         if (partial_prearmed_parent || multiple_prearmed_parents) {
-            const bool partial_at_open = partial_prearmed_parent && !multiple_prearmed_parents
-                && source_market_entry(*placement_snapshot)
-                && std::holds_alternative<native_order::Market>(event.request().trigger)
-                && !config_.process_orders_on_close && !config_.calc_on_order_fills
-                && event.cursor.point.path_phase == NativePathPhase::Open
-                && live_position == event.opened_units;
-            // From flat, only the legs of one exit command can keep their original reservation.
-            const bool single_flat_bracket = partial_at_open && created_side == PositionSide::FLAT
-                && event.closed_units == 0.0
-                && !any_live_row(live_handles_, placement_, [&](const PlacementSnapshot& row) {
-                    const bool priced = row.family == PineOrderFamily::ExitLimit
-                        || row.family == PineOrderFamily::ExitStop;
-                    const bool matches = row.from_entry.empty()
-                        || row.from_entry == placement_snapshot->source_id;
-                    return matches
-                        && (row.family == PineOrderFamily::ExitTrail
-                            || (priced && row.command_sequence != *partial_command));
-                });
-            const auto old_side = event.opened_units > 0.0
-                ? PositionSide::SHORT : PositionSide::LONG;
-            const bool reversal_at_open = partial_at_open && created_side == old_side
-                && event.closed_units > 0.0;
-            const bool keep_at_close = only_new_partials && !multiple_prearmed_parents;
             detail::ExitScratchRows<native_order::RequestHandle> delayed_legs(*this);
             for (const auto& handle : live_handles_) {
                 const auto pending = placement_.find(handle.incarnation);
@@ -29516,28 +29470,15 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         == placement_snapshot->projection_created_bar
                     && matches_opening(row)
                     && (partial_prearmed_parent || marketable_at_fill(row))) {
-                    const bool issued_with_entry =
-                        row.command_sequence > placement_snapshot->command_sequence
-                        && row.command_sequence <= before_materialization;
-                    const bool flat_bracket = single_flat_bracket && issued_with_entry
-                        && (std::isnan(row.exit_levels.stop)
-                            || finite_positive(row.exit_levels.stop))
-                        && (std::isnan(row.exit_levels.limit)
-                            || finite_positive(row.exit_levels.limit));
-                    // Exits for the incoming side of a reversal use each leg's own level.
+                    // Each child belongs to the lot just opened. If its level
+                    // is still ahead, it keeps its place until that level is
+                    // reached, regardless of how many siblings share the lot.
                     const bool limit = row.family == PineOrderFamily::ExitLimit;
                     const double level = limit ? row.exit_levels.limit : row.exit_levels.stop;
                     const bool rises_to_level = limit == (event.opened_units > 0.0);
-                    const bool resting_at_open = reversal_at_open && issued_with_entry
-                        && row.from_entry == placement_snapshot->source_id
-                        && finite_positive(level)
+                    const bool resting = finite_positive(level)
                         && (rises_to_level ? event.raw_price < level : event.raw_price > level);
-                    const bool keep_bracket = (flat_bracket || keep_at_close)
-                        && !marketable_at_fill(row);
-                    if (!row.void_issue && row.bracket_origin == event.handle()
-                        && (resting_at_open || keep_bracket)) {
-                        continue;
-                    }
+                    if (!row.void_issue && row.bracket_origin == event.handle() && resting) continue;
                     // Stage the normal later order even if this leg can still
                     // fill on the parent's bar. A fill consumes its parked sibling.
                     delayed_legs.push_back(handle);
