@@ -35,7 +35,8 @@
  * GREEN-C headroom (qty at 50% equity) + big adverse gap    -> ADMITS.
  * GREEN-D commissioned all-in favorable-slip                -> ADMITS (fill happens).
  * GREEN-E margin>100 characterization + margin==0 inertness.
- * GREEN-F priced (stop=) entry adverse gap + RAW strategy.order -> unaffected.
+ * GREEN-F1 priced (stop=) entry refused at the adverse open.
+ * GREEN-F2 all-in strategy.order refused at the adverse open.
  * GREEN-G POOC=true with slippage>0                         -> no spurious decline.
  * H       same-bar close-then-explicit-reentry (after-close), adverse gap ->
  *         DECLINED (re-pinned 2026-09-03 under design-market-entry-
@@ -310,15 +311,13 @@ void test_greenE_margin_variants() {
     }
 }
 
-// GREEN-F. The EXPLICIT-QTY MARKET admission gate this file pins is stop-agnostic
-// and RAW-agnostic. F1 is now dominated by the separate stage-3 margin gate;
-// F2 (RAW) remains unaffected.
+// GREEN-F. Both orders are refused at the adverse open.
 //   F1: an explicit-qty all-in LONG STOP entry (stop 100) gapping through on an
 //       adverse open is DECLINED by the stage-3 margin fill-time gate
 //       (required at the fill-bar open > equity) — NOT by this file's MARKET gate.
-//   F2: a RAW strategy.order all-in adverse gap never sets the candidate flag
-//       -> fills.
-void test_greenF_priced_and_raw_unaffected() {
+//   F2: Recorded: a plain market buy that spends the whole equity at the
+//       close is refused when the next open is one tick higher.
+void test_greenF_priced_and_raw_refused_at_adverse_open() {
     std::printf("-- GREEN-F1: priced (stop) entry adverse gap -> margin decline --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
@@ -341,7 +340,7 @@ void test_greenF_priced_and_raw_unaffected() {
         CHECK(eng.position_side_ == PositionSide::FLAT);   // stage-3 decline (was LONG 100)
         CHECK_NEAR(eng.position_size(), 0.0, 1e-9);
     }
-    std::printf("-- GREEN-F2: RAW strategy.order adverse gap unaffected --\n");
+    std::printf("-- GREEN-F2: all-in strategy.order refused at the adverse open --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
                   /*pooc=*/false, /*enable_mc=*/false);
@@ -349,12 +348,13 @@ void test_greenF_priced_and_raw_unaffected() {
         eng.script = "R..";
         std::vector<Bar> bars = {
             mk_bar(1000, 100,    100,    100,    100),
-            mk_bar(2000, 100.01, 100.02, 100.00, 100.01),  // adverse: RAW unaffected
+            mk_bar(2000, 100.01, 100.02, 100.00, 100.01),  // one tick over budget
             mk_bar(3000, 100.01, 100.01, 100.01, 100.01),
         };
         eng.run(bars.data(), (int)bars.size());
-        CHECK(eng.position_side_ == PositionSide::LONG);
-        CHECK_NEAR(eng.position_size(), 100.0, 1e-9);
+        // expectation corrected: LONG 100 -> FLAT 0, because the buy no longer fits.
+        CHECK(eng.position_side_ == PositionSide::FLAT);
+        CHECK_NEAR(eng.position_size(), 0.0, 1e-9);
     }
 }
 
@@ -460,7 +460,7 @@ int main() {
     test_greenC_headroom_big_gap_admits();
     test_greenD_commissioned_favorable_admits();
     test_greenE_margin_variants();
-    test_greenF_priced_and_raw_unaffected();
+    test_greenF_priced_and_raw_refused_at_adverse_open();
     test_greenG_pooc_slippage_no_op();
     test_H_close_reentry_declined();
     test_greenI_dangling_exit_inert();

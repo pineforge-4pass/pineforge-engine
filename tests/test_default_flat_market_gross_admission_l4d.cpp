@@ -28,9 +28,10 @@
  * bar; tape w10-sameopen-shapes-base), under a commission (w10-sameopen-pair-
  * comm, 0.1 %) and with the bar magnifier (w10-sameopen-shapes-mag): the Long
  * alone fills. With slippage it runs the Short close-only instead
- * (w10-sameopen-shapes-slip), which the rule leaves to the reversal below.
- * TradingView also fills the raw third order at the same open, which the
- * adapter leaves pending here, as it did before.
+ * (w10-sameopen-shapes-slip). That reading does not establish the short
+ * balance in the full equity slippage control below.
+ * TradingView also fills the raw third order at the same open.
+ * The pending books below are internal observations, not trade recordings.
  */
 
 #include <cmath>
@@ -270,19 +271,15 @@ static void test_default_exact_pair_admission() {
 
     Probe probe;
     const Snapshot result = run_probe(probe);
-    // Pending view, derived from the price check at the call: the opposite
-    // entry also closes the waiting Long, so its whole quantity is judged
-    // against the flat book, does not fit, and never waits. The old counts
-    // had no TradingView reading.
+    // Derived, not measured: the Short must also cover the waiting Long.
+    // Its gross size fails the price check at the call, so it never waits.
     CHECK(probe.queued_after_signal == 1);
     CHECK(probe.candidates_after_signal == 1);
     check_snapshot(
         probe.after_signal, 0.0, 0,
-        "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-        "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=0]",
+        "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]",
         "[]");
-    // Gross frozen cost = (10 + 10) * 100 = 2000 > 1000 equity. Only the
-    // later Short is canceled; Long fills its unchanged frozen quantity.
+    // Long fills its frozen quantity.
     check_snapshot(result, 10.0, 0, "[]", "[]");
 }
 
@@ -296,46 +293,31 @@ static void test_exact_book_controls_remain_ordinary() {
         const char* fill_book;
         const char* trade_book;
     };
+    // Derived, not measured: the pending books show working orders at
+    // the signal and after the fills.
+    // The first buy takes the only entry slot. The opposite entry fails
+    // the price check and a further buy entry has no slot.
+    const char* long_only = "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]";
+    const char* first_only = "[Long-1:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]";
     const Expected expected[] = {
+        // A failed price amendment with matching price fields keeps the
+        // original market order. TradingView rejects this use of one id.
         {Shape::SAME_ID,
-         "[Same:M:S:q=na:l=na:s=na:o=-/0:c=1:r=1]",
+         "[Same:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]",
          -10.0, 0, "[]", "[]"},
-        {Shape::SAME_DIRECTION,
-         "[Long-1:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Long-2:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]",
-         10.0, 0, "[]", "[]"},
-        {Shape::THREE_CALLS,
-         "[Long-1:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Short-2:M:S:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Long-3:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]",
-         10.0, 0, "[]", "[]"},
-        {Shape::REPLACEMENT,
-         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=1]",
-         10.0, 0, "[]", "[]"},
+        {Shape::SAME_DIRECTION, first_only, 10.0, 0, "[]", "[]"},
+        {Shape::THREE_CALLS, first_only, 10.0, 0, "[]", "[]"},
+        {Shape::REPLACEMENT, long_only, 10.0, 0, "[]", "[]"},
         // A market order belongs to no group, so this is the pair without one.
-        {Shape::OCA,
-         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=0]",
-         10.0, 0, "[]", "[]"},
-        {Shape::PRICED_THIRD,
-         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Priced:E:L:q=1.0000:l=na:s=200.0000:o=-/0:c=0:r=0]",
-         10.0, 0,
-         "[Priced:E:L:q=1.0000:l=na:s=200.0000:o=-/0:c=0:r=0]",
-         "[]"},
+        {Shape::OCA, long_only, 10.0, 0, "[]", "[]"},
+        {Shape::PRICED_THIRD, long_only, 10.0, 0, "[]", "[]"},
+        // The plain buy needs no entry slot. With only one default entry
+        // waiting it trades at the same open and leaves no pending order.
         {Shape::RAW_THIRD,
          "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=0,"
          "Raw:R:L:q=1.0000:l=na:s=na:o=-/0:c=0:r=0]",
-         10.0, 0,
-         "[Raw:R:L:q=1.0000:l=na:s=na:o=-/0:c=0:r=0]",
-         "[]"},
-        {Shape::CANCELED_THIRD,
-         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=0]",
          10.0, 0, "[]", "[]"},
+        {Shape::CANCELED_THIRD, long_only, 10.0, 0, "[]", "[]"},
     };
     for (const Expected& value : expected) {
         Probe probe(value.shape);
@@ -345,19 +327,18 @@ static void test_exact_book_controls_remain_ordinary() {
                        value.fill_book, value.trade_book);
     }
 
-    // Pending view, derived from the price check at the call: each opposite
-    // entry is judged with the waiting Long it would close against the flat
-    // book, does not fit, and never waits; a refused order also withdraws
-    // the working order of its id. The old counts had no TradingView reading.
+    // Derived, not measured: count the working orders in the signal books.
     Probe same_id(Shape::SAME_ID);
     run_probe(same_id);
-    CHECK(same_id.queued_after_signal == 0);
+    // expectation corrected: 0 -> 1, because the first market order survives.
+    CHECK(same_id.queued_after_signal == 1);
     CHECK(same_id.replacements_after_signal == 0);
 
     Probe three(Shape::THREE_CALLS);
     run_probe(three);
-    CHECK(three.queued_after_signal == 2);
-    CHECK(three.candidates_after_signal == 2);
+    // Both counts: expectation corrected: 2 -> 1, because the slot is full.
+    CHECK(three.queued_after_signal == 1);
+    CHECK(three.candidates_after_signal == 1);
 
     Probe replacement(Shape::REPLACEMENT);
     run_probe(replacement);
@@ -523,28 +504,36 @@ static void test_configuration_controls_and_explicit_ki65_stay_inert() {
         int fill_trades;
         const char* trade_book;
     };
-    const char* default_signal =
+    // Derived, not measured: these signal books show the orders admitted
+    // at the call. A turn must fit before any of the waiting orders fill.
+    const char* buy_only = "[Long:M:L:q=na:l=na:s=na:o=-/0:c=0:r=0]";
+    const char* both =
         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=0:r=0,"
         "Short:M:S:q=na:l=na:s=na:o=-/0:c=0:r=0]";
     const Expected expected[] = {
-        {ConfigControl::DEFAULT_FIXED_5_5, default_signal, -5.5, 1,
-         "[L:Long>Short:100.0000>100.0000:q=5.5000:p=0.0000]"},
+        // Recorded: with fixed default sizes just over half the equity
+        // each, only the first entry fills. There is no closed trade.
+        // expectation corrected: -5.5, 1 -> 5.5, 0, because the sell is refused.
+        {ConfigControl::DEFAULT_FIXED_5_5, buy_only, 5.5, 0, "[]"},
+        // Recorded: with explicit sizes just over half the equity each,
+        // the buy fills and the sell is refused at its call.
         {ConfigControl::EXPLICIT_KI65_5_5,
-         "[Long:M:L:q=5.5000:l=na:s=na:o=-/0:c=0:r=0,"
-         "Short:M:S:q=5.5000:l=na:s=na:o=-/0:c=0:r=0]",
+         "[Long:M:L:q=5.5000:l=na:s=na:o=-/0:c=0:r=0]",
          5.5, 0, "[]"},
-        {ConfigControl::MARGIN_50, default_signal, -10.0, 1,
+        // At half margin the two full equity sizes fit exactly. Slippage
+        // and the direction restriction each leave a closing sell only.
+        {ConfigControl::MARGIN_50, both, -10.0, 1,
          "[L:Long>Short:100.0000>100.0000:q=10.0000:p=0.0000]"},
-        {ConfigControl::COMMISSION, default_signal, 9.990009990009991, 0, "[]"},
-        {ConfigControl::SLIPPAGE, default_signal, -10.001000100010002, 1,
+        {ConfigControl::COMMISSION, buy_only, 9.990009990009991, 0, "[]"},
+        {ConfigControl::SLIPPAGE, both, -10.001000100010002, 1,
          "[L:Long>Short:100.0100>99.9900:q=9.9990:p=-0.2000]"},
-        {ConfigControl::RISK_LONG_ONLY, default_signal, 0.0, 1,
+        {ConfigControl::RISK_LONG_ONLY, both, 0.0, 1,
          "[L:Long>Short:100.0000>100.0000:q=10.0000:p=0.0000]"},
-        {ConfigControl::POOC, default_signal, -10.0, 1,
+        {ConfigControl::POOC, buy_only, -10.0, 1,
          "[L:Long>Short:100.0000>100.0000:q=10.0000:p=0.0000]"},
-        {ConfigControl::COOF, default_signal, -10.0, 1,
+        {ConfigControl::COOF, buy_only, -10.0, 1,
          "[L:Long>Short:100.0000>100.0000:q=10.0000:p=0.0000]"},
-        {ConfigControl::MAGNIFIER, default_signal, 10.0, 0, "[]"},
+        {ConfigControl::MAGNIFIER, buy_only, 10.0, 0, "[]"},
     };
     for (const Expected& value : expected) {
         ConfigProbe probe(value.control);

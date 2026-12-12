@@ -255,18 +255,9 @@ void test_cash_freeze() {
     }
 }
 
-// F. isnan(order.qty) semantics survive the freeze — OCA reduce.
-//    reduce_oca_group cancels a DEFAULT-sized sibling outright on any group
-//    fill (engine_orders.cpp: "default-sized: cancel"). If the freeze wrote
-//    the frozen quantity into order.qty, the sibling would instead take
-//    ``qty -= filled_qty`` and SURVIVE — here B (frozen 100) would live on
-//    as 95 after A's 5-lot close leg and open a phantom 95-lot short.
-//   bar0  100  on_bar: explicit long qty=5 ("L")
-//   bar1  100  L fills @100 (LONG 5); on_bar: two default-sized RAW shorts
-//              A + B in OCA group "G" (strategy.oca.reduce), frozen qty 100
-//   bar2  100  A fills first: opposite raw fill closes the LONG (5 lots,
-//              filled_qty=5) -> reduce_oca_group must CANCEL default-sized B
-//   end        position FLAT, exactly 1 trade (the closed long)
+// F. Recorded: two default-sized market sells in one reduce group fill
+// whole at the same open. The first closes the long and opens a short;
+// the second adds to that short.
 class OcaProbe : public pineforge::source::PineStrategyHost {
 public:
     OcaProbe() {
@@ -284,12 +275,13 @@ public:
             strategy_order("B", false, kNaN, kNaN, kNaN, "G", /*oca_type=*/2);
         }
     }
+    using BacktestEngine::position_qty_;
     using BacktestEngine::position_side_;
     const TradeLedger& all_trades() const { return trades_; }
 };
 
-void test_oca_default_sibling_cancelled() {
-    std::printf("-- F: default-sized OCA sibling still cancelled --\n");
+void test_oca_default_market_sells_fill_whole() {
+    std::printf("-- F: both default-sized market sells fill whole --\n");
     OcaProbe eng;
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),
@@ -298,7 +290,11 @@ void test_oca_default_sibling_cancelled() {
         mk_bar(4000, 100, 100, 100, 100),
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::FLAT);
+    // expectation corrected: FLAT -> SHORT, because both sells fill whole.
+    CHECK(eng.position_side_ == PositionSide::SHORT);
+    // Derived, not measured: each sell fits the account at its call.
+    // Both freeze 100 units and only five units close the held long.
+    CHECK_NEAR(eng.position_qty_, 195.0, 1e-9);
     CHECK(eng.trade_count() == 1);
     if (eng.trade_count() >= 1) {
         CHECK_NEAR(eng.all_trades()[0].qty, 5.0, 1e-9);
@@ -563,7 +559,7 @@ int main() {
     test_flat_gap_up_rejected();
     test_poc_unchanged();
     test_cash_freeze();
-    test_oca_default_sibling_cancelled();
+    test_oca_default_market_sells_fill_whole();
     test_reversal_bracket_binding_survives_freeze();
     test_frozen_true_flat_market_dispatch_is_not_refloored();
     test_explicit_true_flat_market_keeps_single_floor();

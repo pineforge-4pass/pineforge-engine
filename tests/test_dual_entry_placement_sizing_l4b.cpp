@@ -674,37 +674,33 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
                     &custom_margin, &risk_rule, &three_calls };
     for (P* probe : probes) probe->run(one, 1);
 
-    // Derived, not measured: the money test at the call costs the turn's units gross;
-    // only the sell waits when the buy would need 110% of equity.
-    // Opposite pairs: expectation corrected: 2 -> 1, because the buy must
-    // cover the pending sell as well as its own size.
+    // Recorded: with a fixed default size the buy is refused at its call.
+    // Its own units plus the waiting sell cost 110% of equity.
     CHECK(default_qty.queued == 1 && default_qty.metadata_clean);
     CHECK(same_id.queued == 1 && same_id.metadata_clean);
     CHECK(same_direction.queued == 2 && same_direction.metadata_clean);
-    // The snapshot precedes any close fill or recalculation. A plain
-    // market sell counts in the projected position just like an entry.
+    // Recorded: with orders on close only the sell reaches the close.
     CHECK(pooc.queued == 1 && pooc.metadata_clean);
+    // Recorded: with calculation on fills only the sell is admitted.
     CHECK(coof.queued == 1 && coof.metadata_clean);
+    // Recorded: a plain market sell also counts in the buy's size.
     CHECK(raw.queued == 1 && raw.metadata_clean);
-    // Market entries belong to no group, so the pair is judged like any other.
+    // Recorded: in one cancel group the buy is refused at its call.
     CHECK(oca.queued == 1 && oca.metadata_clean);
-    // The buy already exceeds the budget before slippage.
+    // Recorded: with one tick of slippage only the sell is admitted.
     CHECK(slippage.queued == 1 && slippage.metadata_clean);
-    // Derived, not measured: there is no turn if the sell has no units.
-    // Queue expectation corrected: 2 -> 1, because only the buy waits.
+    // Recorded: a zero sell sends nothing; the buy takes its own size.
     CHECK(zero_qty.queued == 1 && zero_qty.metadata_clean);
     // pyramiding 1 is not excluded: TradingView costs the later call's own
     // quantity plus the pending market's there too and drops it past the
     // equity (lab tv w6-f10h-pair-gross-pyramiding1, lane W6-ENG-FILL-ORDER).
     CHECK(non_p2.queued == 1 && non_p2.metadata_clean);
-    // Derived, not measured: the money test at the call costs the turn's units gross;
-    // doubling the sizes at half margin still costs 110% of equity.
+    // Recorded: at half margin with doubled sizes only the sell is admitted.
     CHECK(custom_margin.queued == 1 && custom_margin.metadata_clean);
-    // The cap is too high to trim the buy to an affordable size.
+    // Recorded: with a position cap above the size the buy is still refused.
     CHECK(risk_rule.queued == 1 && risk_rule.metadata_clean);
-    // Derived, not measured: the money test at the call costs the turn's units gross;
-    // both buys fit separately but the sell must cover both.
-    // Queue expectation corrected: 3 -> 2, because the sell needs 165% of equity.
+    // Recorded: buy, buy, sell admits both buys and refuses the sell.
+    // The snapshot precedes the fills and the subsequent margin call.
     CHECK(three_calls.queued == 2 && three_calls.metadata_clean);
 }
 
@@ -732,10 +728,9 @@ static void test_MM_cross_bar_calls_do_not_pair() {
     CHECK(p.metadata_clean);
 }
 
-// Pair scope is the complete broker book, not just the candidate source bar.
-// A prior-bar long limit remains resting while the current short/long MARKET
-// calls are placed, then gaps through at the shared next open. The limit
-// fills after both market orders.
+// Recorded: with an older buy limit waiting, the market buy is refused
+// at its call. At the gapped open the market sell fills first. The limit
+// buys only its original unit, closing part of that short at the same open.
 static void test_MM_prior_bar_gapped_limit_disqualifies_current_pair() {
     std::printf("test_MM_prior_bar_gapped_limit_disqualifies_current_pair\n");
     struct P : PendingMarketProbeBase {
@@ -760,24 +755,22 @@ static void test_MM_prior_bar_gapped_limit_disqualifies_current_pair() {
     };
     p.run(bars, 4);
 
-    // Derived, not measured: buy 11, sell 5.5, then add the resting unit.
-    CHECK(near(p.position_after_fills, 6.5));
-    // Derived, not measured: only the sale closes a lot at the open.
+    // expectation corrected: 6.5 -> -4.5, because only the limit buys.
+    CHECK(near(p.position_after_fills, -4.5));
     CHECK(p.trades_after_fills == 1);
-    if (p.trades_after_fills == 1) {
-        CHECK(p.get_trade(0).is_long);
-        // Derived, not measured: the market buy opens the lot.
-        CHECK(p.get_trade(0).entry_id == "PAIR-L");
-        // Derived, not measured: the market sell takes half of it.
-        CHECK(p.get_trade(0).exit_id == "PAIR-S");
-        // Derived, not measured: the final close takes both remaining long lots.
-        CHECK(p.trade_count() == 3);
-        if (p.trade_count() == 3) {
-            // Derived, not measured: the older long has 11 - 5.5 units left.
-            CHECK(p.get_trade(1).is_long && p.get_trade(1).entry_id == "PAIR-L");
-            // Derived, not measured: the resting buy opened the last unit.
-            CHECK(p.get_trade(2).is_long && p.get_trade(2).entry_id == "REST-L");
-        }
+    // expectation corrected: 3 -> 2, because the final close takes one short remainder.
+    CHECK(p.trade_count() == 2);
+    if (p.trade_count() == 2) {
+        const Trade& first = p.get_trade(0);
+        CHECK(!first.is_long);
+        CHECK(first.entry_id == "PAIR-S");
+        CHECK(first.exit_id == "REST-L");
+        CHECK(near(first.qty, 1.0));
+        const Trade& rest = p.get_trade(1);
+        CHECK(!rest.is_long);
+        CHECK(rest.entry_id == "PAIR-S");
+        CHECK(rest.exit_id == "__close__");
+        CHECK(near(rest.qty, 4.5));
     }
 }
 
@@ -872,11 +865,9 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     CHECK(near(cancel_rearm.position_after_fills, -2.5));
 }
 
-// A current-bar candidate that replaces a prior-bar entry is a mutation, not
-// one side of an exact two-call pair. A rests as a limit on bar 0; on bar 1 B
-// is called first and A is replaced by a MARKET candidate. Because A preserves
-// its older broker sequence, leaked finalization would gross-reject B at 110%
-// and leave A long. The tainted ordinary path fills A then B and holds B short.
+// Recorded: the market buy reusing the older limit's id is refused at
+// its call and withdraws the limit too. Only the market sell fills at
+// the next open. The whole short stays open until the final close.
 static void test_MM_prior_bar_entry_replacement_taints_current_pair_set() {
     std::printf(
         "test_MM_prior_bar_entry_replacement_taints_current_pair_set\n");
@@ -903,11 +894,13 @@ static void test_MM_prior_bar_entry_replacement_taints_current_pair_set() {
     p.run(bars, 4);
 
     CHECK(near(p.position_after_fills, -5.5));
-    CHECK(p.trades_after_fills == 1);
-    if (p.trades_after_fills == 1) {
-        CHECK(p.get_trade(0).is_long);
-        CHECK(p.get_trade(0).entry_id == "REP-A");
-        CHECK(p.get_trade(0).exit_id == "REP-B");
+    // expectation corrected: 1 -> 0, because neither buy fills at the open.
+    CHECK(p.trades_after_fills == 0);
+    CHECK(p.trade_count() == 1);
+    if (p.trade_count() == 1) {
+        CHECK(!p.get_trade(0).is_long);
+        CHECK(p.get_trade(0).entry_id == "REP-B");
+        CHECK(p.get_trade(0).exit_id == "__close__");
         CHECK(near(p.get_trade(0).qty, 5.5));
     }
 }
