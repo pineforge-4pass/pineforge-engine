@@ -8813,16 +8813,23 @@ bool PineExecutionAdapter::admit_submit_transaction(
     row.capture_fill_margin(at_send->open_units(), staged_.syminfo.pointvalue,
                             row.is_long ? config_.margin_long : config_.margin_short,
                             funds.opening_equity(live, admitted));
-    if (!row.price_fits(funds.slipped)) {
-        withdraw_unfunded_replacement(row.source_id, price_fields(row));
-        return false;
-    }
     if (admitted.signed_units != amount.signed_units || admitted.roundoff != amount.roundoff) {
         request.intent = admitted;
         row.affordability_close_only = true;
         row.projection_remaining_qty = std::abs(admitted.signed_units);
     }
-    return true;
+    if (row.price_fits(funds.slipped)) return true;
+
+    // Only a price failure alone can leave a matching order in place.
+    // If cost already removed the opening, withdraw the old order but
+    // keep what it played into the book for the rest of this calculation.
+    if (row.affordability_close_only) {
+        withdraw_unfunded_replacement(row.source_id);
+        projection_.cancel(projected, working_position(live));
+    } else {
+        withdraw_unfunded_replacement(row.source_id, price_fields(row));
+    }
+    return false;
 }
 
 void PineExecutionAdapter::withdraw_live_predecessor(
