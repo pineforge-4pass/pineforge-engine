@@ -49,10 +49,10 @@
     "rule": "POOC slipped all-in short affordability at source close",
     "class": "D",
     "evidence": "Same-pass slipped short affordability 74491fa1; slipped_short w4-f14m-*; introducing/current blame 74491fa1",
-    "predicate": "Frozen source equity/close/quantity and existing POOC scope, no mode",
-    "old": "        && !snapshot.sizing.at_fill && !stream_mode_",
-    "new": "        && !snapshot.sizing.at_fill",
-    "window": "    if (config_.process_orders_on_close && !config_.calc_on_order_fills\n        && config_.slippage > 0 && default_sized && !priced && !is_long\n        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)\n        && !snapshot.sizing.at_fill\n        && finite_positive(snapshot.sizing.frozen_units)\n        && finite_positive(snapshot.sizing.mark) && std::isfinite(snapshot.sizing.equity)\n        && snapshot.sizing.fx == 1.0) {"
+    "predicate": "Use the slipped send quote and the opening's margin against send equity, independent of input mode",
+    "old": "    if (admitted.signed_units != 0.0 && !stream_mode_ && (row.close_first_entry",
+    "new": "    if (admitted.signed_units != 0.0 && (row.close_first_entry",
+    "window": "        return true;\n    }\n    if (admitted.signed_units != 0.0 && (row.close_first_entry\n        || order_action::price_fits(funds.equity, std::abs(opening),\n                                    row.margin_per_price_unit(row.is_long), funds.slipped)))\n        return true;\n    withdraw_unfunded_replacement(row);\n    return false;"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -60,10 +60,10 @@
     "rule": "Next-open slipped short affordability at source signal tick",
     "class": "D",
     "evidence": "INT28-FIX; tests/fixtures/slipped_short int28fix-adm-s-s / -ou-s4 and long/zero-slip controls; introducing/current blame 74491fa1",
-    "predicate": "Source-call affordability facts, no mode",
-    "old": "        && !snapshot.sizing.at_fill && !stream_mode_",
-    "new": "        && !snapshot.sizing.at_fill",
-    "window": "        && !coof_recalc_active_ && config_.slippage > 0 && default_sized && !priced\n        && !is_long && current == 0.0\n        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)\n        && !snapshot.sizing.at_fill\n        && finite_positive(snapshot.sizing.frozen_units)\n        && finite_positive(snapshot.sizing.mark) && std::isfinite(snapshot.sizing.equity)\n        && snapshot.sizing.fx == 1.0"
+    "predicate": "Use the sending bar's close for the tick mark, signed slippage and equity in every input mode",
+    "old": "    row.send_close = finite_positive(close) && !stream_mode_ ? close : row.sizing.mark;",
+    "new": "    row.send_close = finite_positive(close) ? close : row.sizing.mark;",
+    "window": "    const double close = pine ? pine->current_bar_.close : row.sizing.mark;\n    row.send_close = finite_positive(close) ? close : row.sizing.mark;\n    // Even an on-grid close can differ from the tick product used to cost the opening.\n    const auto quote = order_action::nearest_tick(row.send_close, staged_.syminfo.mintick,\n        (row.is_long ? 1.0 : -1.0) * config_.slippage);\n    row.send_close_equity = strategy_equity_at(quote.mark, row.sizing.fx);\n    row.send_account_price = quote.slipped * row.sizing.fx;\n    const order_action::SubmitFunds funds{quote, staged_.syminfo.pointvalue, row.sizing.fx,\n        config_.margin_long / 100.0, config_.margin_short / 100.0, row.send_close_equity};"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -104,10 +104,10 @@
     "rule": "All-in money default sizing scope",
     "class": "D",
     "evidence": "R4; resolve_terms default_money_candidate; source-time frozen equity; introducing/current blame 73817c1d",
-    "predicate": "Same frozen money tuple and existing grid/fee scope, no mode",
-    "old": "                && !stream_mode_ && config_.pyramiding >= 0 && config_.pyramiding <= 1",
-    "new": "                && config_.pyramiding >= 0 && config_.pyramiding <= 1",
-    "window": "                && staged_.account_fx_effective_from_ms.empty()\n                && config_.commission_value == 0.0 && config_.slippage == 0\n                && !config_.process_orders_on_close && !config_.calc_on_order_fills\n                && config_.pyramiding >= 0 && config_.pyramiding <= 1\n                && !cap.active() && risk_.max_intraday_loss <= 0.0\n                && risk_.max_drawdown <= 0.0 && risk_.max_cons_loss_days == 0\n                && ordinary_book;"
+    "predicate": "The shared admission scope checks grid, fee, pyramiding, FX and risk without a mode exclusion",
+    "old": "        || config_.commission_value != 0.0 || stream_mode_ || config_.pyramiding < 0 || config_.pyramiding > 1",
+    "new": "        || config_.commission_value != 0.0 || config_.pyramiding < 0 || config_.pyramiding > 1",
+    "window": "        || !source.oca_name.empty() || source.birth.from_fill() || source.crosses_zero\n        || !pinned_lot_grid()\n        || config_.calc_on_order_fills || bar_magnifier_\n        || config_.commission_value != 0.0 || config_.pyramiding < 0 || config_.pyramiding > 1\n        || staged_.syminfo.pointvalue != 1.0 || source.sizing.fx != 1.0\n        || staged_.account_fx != 1.0 || !staged_.account_fx_effective_from_ms.empty()\n        || !finite_positive(staged_.syminfo.mintick) || !finite_positive(source.sizing.mark)\n        || !std::isfinite(source.sizing.equity) || cap.active()\n        || risk_.max_intraday_loss > 0.0 || risk_.max_drawdown > 0.0\n        || risk_.max_cons_loss_days > 0 || risk_.max_position_size > 0.0) {"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -115,10 +115,10 @@
     "rule": "Whole-lot tie sizing scope",
     "class": "D",
     "evidence": "R4; tests/fixtures/whole_lot_tie jd-rev-tie-* / jd-flat-tie-gapdown; introducing/current blame 73817c1d",
-    "predicate": "Source-call whole-lot affordability, no mode",
-    "old": "                && !stream_mode_ && config_.pyramiding >= 0 && config_.pyramiding <= 1",
-    "new": "                && config_.pyramiding >= 0 && config_.pyramiding <= 1",
-    "window": "                && staged_.account_fx_effective_from_ms.empty()\n                && config_.commission_value == 0.0 && config_.slippage == 0\n                && !config_.process_orders_on_close && !config_.calc_on_order_fills\n                && config_.pyramiding >= 0 && config_.pyramiding <= 1\n                && !cap.active() && risk_.max_intraday_loss <= 0.0\n                && risk_.max_drawdown <= 0.0 && risk_.max_cons_loss_days == 0\n                && ordinary_book;"
+    "predicate": "Use the submitted units or the quantity floored to the grid, with no mode test in the shared scope",
+    "old": "    if (source.affordability_close_only || stream_mode_",
+    "new": "    if (source.affordability_close_only",
+    "window": "    const double unified_units = result.units && finite_positive(*result.units)\n        ? *result.units\n        : (std::isfinite(source.requested_qty)\n            ? floor_quantity_grid(std::abs(source.requested_qty), staged_.quantity_grid)\n            : kNaN);\n    if (source.affordability_close_only\n        || !unified_admission_scope(source, market_or_stop, facts.position.signed_units, unified_units))\n        return false;\n    result.units = unified_units;\n    return !opposite;"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -126,10 +126,10 @@
     "rule": "Exact whole-lot signal-equity tie / reversal close-only admission",
     "class": "D",
     "evidence": "TAIL-D; whole_lot_tie jd-drift-under / -over, jd-rev-notie-pair; introducing/current blame 73817c1d",
-    "predicate": "Source equity, realized residue and signal close already known; no mode",
-    "old": "                && !stream_mode_ && !cap.active()",
-    "new": "                && !cap.active()",
-    "window": "                && staged_.account_fx == 1.0\n                && staged_.account_fx_effective_from_ms.empty()\n                && (!native_state.spec || native_state.spec->intrabar.is_none())\n                && !cap.active()\n                && risk_.max_intraday_loss <= 0.0\n                && risk_.max_drawdown <= 0.0 && risk_.max_cons_loss_days == 0\n                && nearest_tick(facts.raw_price, staged_.syminfo.mintick)"
+    "predicate": "Only a reduction to the closing amount at submission marks the order close-only, regardless of input mode",
+    "old": "    if (admitted.signed_units != 0.0 && !stream_mode_",
+    "new": "    if (admitted.signed_units != 0.0",
+    "window": "    const auto admitted = funds.admit(*plan, amount, required);\n    if (admitted.signed_units != 0.0\n        && (admitted.signed_units != amount.signed_units || admitted.roundoff != amount.roundoff)) {\n        request.intent = admitted;\n        row.affordability_close_only = true;\n        return true;\n    }"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -148,10 +148,10 @@
     "rule": "POOC long fractional-grid rounded-money admission",
     "class": "D",
     "evidence": "R4; pooc_money_scope; source_money_round and source buying-power fixtures; introducing/current blame 73817c1d",
-    "predicate": "Same source-call equity/units/mark and existing POOC qualifications, no mode",
-    "old": "        && !stream_mode_ && !cap.active()",
-    "new": "        && !cap.active()",
-    "window": "        && staged_.syminfo.pointvalue == 1.0 && staged_.account_fx == 1.0\n        && source.sizing.fx == 1.0 && staged_.account_fx_effective_from_ms.empty()\n        && (!native_state.spec || native_state.spec->intrabar.is_none())\n        && !cap.active()\n        && risk_.max_intraday_loss <= 0.0 && risk_.max_drawdown <= 0.0\n        && risk_.max_cons_loss_days == 0\n        && (pooc_default_all_in || pooc_explicit_fixed);"
+    "predicate": "The shared scope accepts all-in defaults and explicit fixed units at the side's margin rate, independent of mode",
+    "old": "    if (stream_mode_ || !default_all_in && !explicit_units) return false;",
+    "new": "    if (!default_all_in && !explicit_units) return false;",
+    "window": "    const bool default_all_in = !std::isfinite(source.requested_qty)\n        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)\n        && config_.default_qty_value == 100.0;\n    const bool explicit_units = std::isfinite(source.requested_qty)\n        && (source.qty_type < 0 || source.qty_type == static_cast<int>(QtyType::FIXED));\n    if (!default_all_in && !explicit_units) return false;\n    const double margin = source.is_long ? config_.margin_long : config_.margin_short;\n    if (!finite_positive(margin) || margin > 100.0) return false;"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -159,10 +159,10 @@
     "rule": "Explicit percent-commission money admission at next open",
     "class": "D",
     "evidence": "R4; explicit_money_scope; source buying-power scope; introducing/current blame 73817c1d",
-    "predicate": "Source-call affordability tuple and actual grid, no mode",
-    "old": "            && !stream_mode_ && config_.pyramiding >= 0 && config_.pyramiding <= 1",
-    "new": "            && config_.pyramiding >= 0 && config_.pyramiding <= 1",
-    "window": "            && config_.slippage == 0\n            && config_.commission_type == static_cast<int>(CommissionType::PERCENT)\n            && !config_.process_orders_on_close && !config_.calc_on_order_fills\n            && config_.pyramiding >= 0 && config_.pyramiding <= 1\n            && !cap.active() && risk_.max_intraday_loss <= 0.0\n            && risk_.max_drawdown <= 0.0 && risk_.max_cons_loss_days == 0\n            && finite_positive(source.projection_affordability_equity)"
+    "predicate": "Keep the source equity, sending mark and held units together for explicit entries without a mode exclusion",
+    "old": "    if (snapshot.affordability_policy_active && !stream_mode_ && !price_present(stop_price)) {",
+    "new": "    if (snapshot.affordability_policy_active && !price_present(stop_price)) {",
+    "window": "    snapshot.affordability_policy_active = (default_sized\n        ? (config_.default_qty_type == static_cast<int>(QtyType::FIXED)\n           || config_.default_qty_type == static_cast<int>(QtyType::CASH)\n           || (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)\n               && config_.default_qty_value > 100.0))\n        : true);\n    if (snapshot.affordability_policy_active && !price_present(stop_price)) {\n        snapshot.projection_affordability_equity = snapshot.sizing.equity;\n        snapshot.projection_affordability_signal_price = sending_funds.mark;\n        snapshot.projection_affordability_held_qty = held_on_side;\n    }"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -170,10 +170,10 @@
     "rule": "All-in reversal gap cannot manufacture source buying power",
     "class": "D",
     "evidence": "R4; legacy pine_fills 5497-5519; ShortSeed all-in rejection controls; introducing/current blame 73817c1d",
-    "predicate": "Frozen source equity and gap price condition, no mode; wave edits the surrounding qualification",
-    "old": "            && !stream_mode_ && view.resolved_price > source.sizing.price;",
-    "new": "            && view.resolved_price > source.sizing.price;",
-    "window": "            && config_.commission_type == static_cast<int>(CommissionType::PERCENT)\n            && config_.commission_value == 0.0 && config_.slippage == 0\n            && !config_.process_orders_on_close && !config_.calc_on_order_fills\n            && view.resolved_price > source.sizing.price;\n        const bool nested_price_gap_affordable = nested_price_gap_scope\n            && source_price_band_affordable(equity, source.sizing.frozen_units,\n                view.resolved_price, staged_.syminfo.mintick);"
+    "predicate": "Compare the booked price with the stored send budget for the opening units, including gaps in either input mode",
+    "old": "    return !stream_mode_ && order_action::price_fits(source.fill_budget(), units,",
+    "new": "    return order_action::price_fits(source.fill_budget(), units,",
+    "window": "// Compare the per-unit send budget with the price already selected for\n// settlement, including any tick rounding and market slippage.\nbool PineExecutionAdapter::unified_fill_admits(const PlacementSnapshot& source, double units,\n                                               double booked_price) const {\n    return order_action::price_fits(source.fill_budget(), units,\n                                    source.margin_per_price_unit(source.is_long), booked_price);\n}"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -181,10 +181,10 @@
     "rule": "All-in same-open reversal retains source-call admission",
     "class": "D",
     "evidence": "R4; same_open_reversal and ShortSeed rejection controls; introducing/current blame 9e6196ca",
-    "predicate": "Same open/order transaction and frozen admission snapshot, no mode",
-    "old": "                && !stream_mode_;",
-    "new": "               ;",
-    "window": "                && position_open_bar_index_ == view.cursor.point.interval_index\n                && !position_open_priced_ && config_.slippage == 0\n                && !config_.process_orders_on_close && !config_.calc_on_order_fills\n               ;\n            if (same_open_reversal) {\n                const double held_fraction = (physical.signed_units > 0.0\n                    ? config_.margin_long : config_.margin_short) / 100.0;"
+    "predicate": "A prior fill cannot resize the order's own units; use the frozen quantity or the explicit grid floor in every mode",
+    "old": "    const double own_units = !stream_mode_ && std::isfinite(source.frozen_market_own_units)",
+    "new": "    const double own_units = std::isfinite(source.frozen_market_own_units)",
+    "window": "    const bool opening_order = source.family == PineOrderFamily::Entry\n        || source.family == PineOrderFamily::Order;\n    // A prior fill can turn some or all of the closing quantity into an\n    // opening. It cannot change the units the order itself was sized for.\n    const double own_units = std::isfinite(source.frozen_market_own_units)\n        ? source.frozen_market_own_units\n        : std::isfinite(source.sizing.frozen_units) ? source.sizing.frozen_units\n        : explicit_entry_quantity_floor(std::abs(source.requested_qty), staged_.quantity_grid);"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -192,10 +192,10 @@
     "rule": "Rounded money affordability of a positive price gap",
     "class": "D",
     "evidence": "R4; price_gap_scope; source_money_round; introducing/current blame 73817c1d",
-    "predicate": "Same source-call quantity/equity/grid and fill-price gap, no mode",
-    "old": "                && !stream_mode_ && !magnified && !source.birth.from_fill()",
-    "new": "                && !magnified && !source.birth.from_fill()",
-    "window": "                && config_.commission_type == static_cast<int>(CommissionType::PERCENT)\n                && config_.commission_value == 0.0 && config_.slippage == 0\n                && !config_.process_orders_on_close && !config_.calc_on_order_fills\n                && !magnified && !source.birth.from_fill()\n                && !source.projection_after_close\n                && view.resolved_price > source.sizing.price\n                && ((physical.signed_units == 0.0"
+    "predicate": "Use the booked fill price and the order's own units with the same close-first treatment in every mode",
+    "old": "        if (!stream_mode_ && !funded_after_close && !(scoped_admission && source.close_first_entry)",
+    "new": "        if (!funded_after_close && !(scoped_admission && source.close_first_entry)",
+    "window": "        const bool funded_after_close = source.affordability_policy_active && source.close_first_entry\n            && source.projection_after_close && source_market_entry(source)\n            && physical_now.signed_units == 0.0 && !source.affordability_close_only;\n        if (!funded_after_close && !(scoped_admission && source.close_first_entry)\n            && !unified_fill_admits(source, own_units, order_action::booked_fill_price(view)))\n            return NativePrecommitVerdict::Refuse;\n    }"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -434,10 +434,10 @@
     "rule": "Once-per-script-bar after-script adverse margin checkpoint",
     "class": "T",
     "evidence": "R4; W5/W13 margin checkpoint and earlier-path-call receipts; introducing/current blame 73817c1d",
-    "predicate": "Modeled script close checkpoint; not observed-print input",
-    "old": "    if (stream_mode_) return;",
-    "new": "    if (!modeled_input()) return;",
-    "window": "    if (!skip_quiet(QuietHook::TerminalExplicitMarket, bound && explicit_entries < 2))\n        apply_terminal_explicit_market_policy(context);\n    update_risk_state(bar.close);\n    if (!modeled_input()) return;\n    withdraw_waypoint_margin_calls();\n    waypoint_chain_bar_ = std::numeric_limits<std::int64_t>::min();\n    {"
+    "predicate": "Check the modeled script close only when the kernel does not already hold margin terms for the position",
+    "old": "    if (stream_mode_ || position_has_margin_terms()) return;",
+    "new": "    if (!modeled_input() || position_has_margin_terms()) return;",
+    "window": "    if (!skip_quiet(QuietHook::TerminalExplicitMarket, bound && explicit_entries < 2))\n        apply_terminal_explicit_market_policy(context);\n    update_risk_state(bar.close);\n    if (!modeled_input() || position_has_margin_terms()) return;\n    withdraw_waypoint_margin_calls();\n    waypoint_chain_bar_ = std::numeric_limits<std::int64_t>::min();\n    {"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -544,10 +544,10 @@
     "rule": "Whole-flat source-time all-in buying power",
     "class": "D",
     "evidence": "a747ad5b; source_buying_power flat-* / pooc-* and whole_lot_tie; TAIL-D settled qualification",
-    "predicate": "Same frozen source tuple, no mode",
-    "old": "                && !config_.calc_on_order_fills && !stream_mode_",
-    "new": "                && !config_.calc_on_order_fills",
-    "window": "                && staged_.syminfo.pointvalue == 1.0 && source.sizing.fx == 1.0\n                && staged_.account_fx_effective_from_ms.empty()\n                && config_.commission_value == 0.0 && config_.slippage == 0\n                && !config_.calc_on_order_fills\n                && finite_positive(staged_.syminfo.mintick)\n                && !source.birth.from_fill() && source.oca_name.empty()\n                && !cap.active() && risk_.max_intraday_loss <= 0.0"
+    "predicate": "Check the submitted amount against the sending budget and projected position even from flat, independent of mode",
+    "old": "    if (!stream_mode_ && !admit_submit_transaction(snapshot, request, sending_funds, projected, current, placed_amount)) return;",
+    "new": "    if (!admit_submit_transaction(snapshot, request, sending_funds, projected, current, placed_amount)) return;",
+    "window": "    if (own_at_call == 0.0 && (opposite_at_call == 0.0 || snapshot.sizing.equity < 0.0)) return;\n    double own = direction_blocked ? 0.0 : own_at_call;\n    auto placed_amount = native_order::Transact::sum(side * opposite_at_call, side * own);\n    if (!admit_submit_transaction(snapshot, request, sending_funds, projected, current, placed_amount)) return;\n    if (snapshot.affordability_close_only) {\n        own = 0.0;\n        placed_amount = std::get<native_order::Transact>(request.intent);\n    }"
   },
   {
     "file": "src/source/pine_adapter.cpp",
