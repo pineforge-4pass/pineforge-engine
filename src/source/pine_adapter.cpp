@@ -27947,14 +27947,11 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     return false;
                 return fill_shortfall();
             };
-            // "NO call at the fill price on the fill bar" for an inside-bar
-            // stop reversal. A stop reached at the opening print gets the open
-            // check. Later lower-timeframe opens are inside the chart bar too.
             const bool chart_open_fill = event.cursor.point.path_phase == NativePathPhase::Open
                 && context.sub_index == 0 && finite_positive(event.raw_price)
                 && finite_positive(policy_script_bar_.open)
                 && event.raw_price == policy_script_bar_.open;
-            const bool stop_turn = finite_positive(event.closed_units)
+            const bool inside_stop_turn = !chart_open_fill && finite_positive(event.closed_units)
                 && source_stop_entry(*placement_snapshot);
             // The entire new book pays this fill's ticket, whether the
             // order was waiting for a price or for the next open.
@@ -28013,31 +28010,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && ((market_after_close && !contract_entry && contract_deficit) || !non_unit_long
                     || open_turn_shortfall
                     || (contract_entry && event.closed_units == 0.0 ? contract_deficit : reversal_shortfall()));
-            const bool inside_stop_turn = stop_turn && !chart_open_fill && !bar_magnifier_;
-            // No check at the fill price itself (measured on TradingView
-            // 2026-12-04 with a per-order commission and the magnifier off).
-            // Later path points are checked (2026-12-09); a magnified fill keeps its fill check.
-            // A stop that turns the position inside the bar is therefore
-            // handed to the path checks below.
-            // A non-inside stop turn is judged on the marked equity at the fill
-            // with the closed side's share of the turn's ticket given back:
-            // the new side pays its own opening commission, not the exit
-            // commission of the side it closes (TradingView class measured
-            // 2026-12-05). The share follows the engine's split of one ticket
-            // by units
-            // (quote_execution_commissions). A turn that paid no ticket is
-            // judged on the equity read already.
-            std::optional<double> turn_funds;
-            if (stop_turn && !chart_open_fill && finite_positive(event.current_ticket)) {
-                const auto fill_money = source_margin_money(
-                    event.resolved_price, context.sub_bar_open_ms);
-                const double turned = event.closed_units + std::abs(event.opened_units);
-                const double closing_share = event.current_ticket * event.closed_units / turned;
-                const double before_exit_fee = strategy_equity_at(fill_money.mark, std::nullopt)
-                    + closing_share;
-                if (fill_money.valid && std::isfinite(before_exit_fee))
-                    turn_funds = before_exit_fee;
-            }
             if (opening_check_due && !inside_stop_turn && !short_preempted_by_priced_exit
                 && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                  event.resolved_price)) {
@@ -28047,7 +28019,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                     sibling_book, adds_book_last, context,
                     ((new_book_at_open && !contract_entry && std::isfinite(paid_equity))
                         || (contract_entry && order_fee))
-                        ? std::optional<double>(paid_equity) : turn_funds);
+                        ? std::optional<double>(paid_equity) : std::nullopt);
             } else if (opening_check_due && !inside_stop_turn && exit_first_at_open
                        && !same_point_pair_fill_follows(*placement_snapshot, event.handle(),
                                                         event.resolved_price)) {
