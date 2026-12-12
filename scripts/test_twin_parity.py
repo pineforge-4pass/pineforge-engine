@@ -316,6 +316,48 @@ class TwinParity(unittest.TestCase):
             })
         self.assertTrue(mixed_line in (tests / "twin_parity_ledger.md").read_text())
 
+    def test_refresh_keeps_a_pinned_twin_that_needs_the_private_fixtures(self) -> None:
+        name = "test_case"
+        header = "missing_fixture.hpp"
+        root, _, _ = self.fixture(
+            f'#include "{header}"\nvoid test() {{ CHECK(current == 9); }}\n', "")
+        tests = root / "tests"
+        rows = tests / "private_fixture_rows.txt"
+        entry = {"reason": "Invented reason.", "baseAssertions": 10,
+                 "twin": "test_case_l4d.cpp", "twinAssertions": 11,
+                 "twinAssertionSha256": "committed"}
+
+        def refresh(overlay: str, given: dict = entry) -> dict:
+            output = io.StringIO()
+            with mock.patch.dict(os.environ, {"PINEFORGE_PRIVATE_FIXTURES": overlay}), \
+                    contextlib.redirect_stdout(output):
+                rewrites = fixture_tool.refresh_observable_rewrites(
+                    {name: given}, tests, {name: [{}, {}]})
+            self.printed = output.getvalue()
+            return rewrites[name]
+
+        pin = "d1" * 20
+        refused = f"cannot refresh observable rewrite {name}: missing local include"
+        rows.write_text("other_family_l4d\n")
+        with self.assertRaisesRegex(checker.ParityError, refused):
+            refresh("")
+        rows.write_text("test_case_l4d\n")
+        with self.assertRaisesRegex(checker.ParityError, refused):
+            refresh(pin)
+        with self.assertRaisesRegex(checker.ParityError, refused):
+            refresh("", {"reason": entry["reason"], "baseAssertions": 10})
+
+        # Only the count of the recorded base is known without the fixtures.
+        self.assertEqual(refresh(""), {**entry, "baseAssertions": 2})
+        self.assertEqual(
+            self.printed, f"KEPT, private fixtures not present: observable rewrite {name}\n")
+
+        (tests / header).write_text("// overlay header\n")
+        self.assertEqual(refresh(pin), {
+            **entry, "baseAssertions": 2, "twinAssertions": 1,
+            "twinAssertionSha256": hashlib.sha256(b"CHECK(current == 9)\n").hexdigest()})
+        self.assertEqual(self.printed, "")
+
     def test_pinned_family_can_skip_only_without_the_overlay(self):
         root, inventory, ledger = self.fixture(BASE, "")
         twin = root / "tests/test_case_l4d.cpp"

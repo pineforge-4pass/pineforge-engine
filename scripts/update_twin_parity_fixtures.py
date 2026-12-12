@@ -73,6 +73,19 @@ def refresh_observable_rewrites(
         try:
             twin = parity.find_twin(tests_dir, name)
             twin_rows = parity.extract_assertions(twin.read_text(), twin.name, root=tests_dir)
+        except parity.MissingLocalIncludeError as error:
+            # The checker skips a pinned family when the private fixtures are
+            # absent. Its twin cannot be read here either, so the committed
+            # evidence stays; a run with the fixtures recomputes it.
+            evidence = {field: entry[field] for field in
+                        ("twin", "twinAssertions", "twinAssertionSha256") if field in entry}
+            if (parity.private_fixtures_overlay() or len(evidence) != 3
+                    or not parity.has_pinned_private_row(tests_dir.parent, name)):
+                raise parity.ParityError(
+                    f"cannot refresh observable rewrite {name}: {error}") from error
+            print(f"KEPT, private fixtures not present: observable rewrite {name}")
+            rewrites[name].update(evidence)
+            continue
         except (OSError, UnicodeError, parity.ParityError) as error:
             raise parity.ParityError(
                 f"cannot refresh observable rewrite {name}: {error}") from error
