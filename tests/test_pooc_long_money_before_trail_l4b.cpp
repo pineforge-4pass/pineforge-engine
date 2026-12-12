@@ -114,16 +114,24 @@ void test_funded_and_preserved_entry_active_controls() {
     }
 }
 
-void test_competing_entry_keeps_its_existing_path() {
+// A waiting order that never fills holds no units and needs no margin, so the
+// call at the low and the trail are those of the first test. Recorded on
+// TradingView 2026-12-12 with a small fee per order: the waiting limit changes
+// neither the calls nor their sizes, and the call comes before the trail.
+void test_waiting_entry_changes_nothing() {
     LongTrail engine;
     engine.parked = true;
     engine.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(engine.rows().size() == 1);
-    if (!engine.rows().empty()) {
-        CHECK(engine.rows()[0].exit_id == "LX");
-        CHECK(near(engine.rows()[0].qty, 866832.09));
-        CHECK(near(engine.rows()[0].exit_price, 1.15227));
-    }
+    CHECK(engine.rows().size() == 2);
+    if (engine.rows().size() != 2) return;
+    const auto& margin = engine.rows()[0];
+    const auto& trail = engine.rows()[1];
+    CHECK(margin.exit_id == "__margin_call__");
+    CHECK(near(margin.qty, 1.0));
+    CHECK(near(margin.exit_price, 1.15194));
+    CHECK(trail.exit_id == "LX");
+    CHECK(near(trail.qty, 866831.09));
+    CHECK(near(trail.exit_price, 1.15227));
 }
 
 void test_later_waypoint_cannot_precede_the_trail_fill() {
@@ -158,7 +166,7 @@ void test_later_waypoint_cannot_precede_the_trail_fill() {
 int main() {
     test_rounding_slice_precedes_resolved_trail();
     test_funded_and_preserved_entry_active_controls();
-    test_competing_entry_keeps_its_existing_path();
+    test_waiting_entry_changes_nothing();
     test_later_waypoint_cannot_precede_the_trail_fill();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

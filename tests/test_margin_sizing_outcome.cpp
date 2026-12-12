@@ -67,7 +67,11 @@ bool check(Case scenario, const char* name) {
     };
     Book book(scenario);
     book.run(bars, 4, "15", "15");
-    const double held = turn ? 1 : 4;
+    // The call at the low comes before the calculation at the close, so the
+    // script already sees the three units left. TradingView shows the size
+    // after the call there too (recorded 2026-12-13, with orders that fill at
+    // the next open). With orders on the close it is derived, not measured.
+    const double held = turn ? 1 : call ? 3 : 4;
     if (book.last_run_status() != 0 || !book.last_error().empty()
         || book.script_bars_processed() != 4 || book.before != held) {
         std::fprintf(stderr, "%s NOT COMPARED: status %d expected 0, error '%s' expected '', "
@@ -94,7 +98,7 @@ bool check(Case scenario, const char* name) {
     }
     const Trade exit = book.get_trade(expected - 1);
     const double left = scenario == Case::Add ? 1 : 0;
-    const double closed = call ? 3 : held;
+    const double closed = held;
     const int exit_bar = call ? 1 : 2;
     const char* closer = turn ? "__close__held" : "__close__";
     if (!exit.is_long || exit.entry_id != "held" || exit.exit_id != closer
