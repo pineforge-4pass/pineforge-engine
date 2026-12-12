@@ -327,6 +327,37 @@ bool entry_after_flatten(Settings settings, int held, int side) {
          {"again", "__close__", placing, later, static_cast<double>(side)}});
 }
 
+// Derived, not measured: an exit of the held trade beside an entry that adds to
+// it, both reached by this print. TradingView showed the order for entries and
+// plain orders at a close (measured 2026-12-12): market orders and stops first,
+// the buys before the sells, then the limits, the buys before the sells. An
+// exit's stop or limit takes the same place.
+bool exit_beside_add(Settings settings, int held, Kind exit, Kind add, bool named, bool exit_first) {
+    const auto rank = [](int side, Kind kind) {
+        return (kind == Kind::Limit ? 2 : 0) + (side < 0 ? 1 : 0);
+    };
+    const char* kinds[] = {"market", "stop", "limit"};
+    const Expected closing{"X", -static_cast<double>(held), exit == Kind::Limit};
+    const Expected opening{"add", static_cast<double>(held), add == Kind::Limit};
+    const bool closes_first = rank(-held, exit) < rank(held, add);
+    const std::string name = std::string(named ? "" : "unnamed ") + kinds[static_cast<int>(exit)]
+        + " exit beside " + kinds[static_cast<int>(add)] + " entry, first call "
+        + (exit_first ? "X" : "add");
+    return check(settings, name, held, [&](Host& s) {
+        const auto leave = [&] {
+            s.strategy_exit("X", named ? "held" : "", exit == Kind::Limit ? print - held : missing,
+                            exit == Kind::Stop ? print + held : missing);
+        };
+        if (exit_first) leave();
+        s.strategy_entry("add", held > 0, add == Kind::Limit ? print + held : missing,
+                         add == Kind::Stop ? print - held : missing, 1);
+        if (!exit_first) leave();
+    }, {closes_first ? closing : opening, closes_first ? opening : closing,
+        {"__close__", -static_cast<double>(held), false, later}},
+       {{"held", "X", 0, placing, static_cast<double>(held)},
+        {"add", "__close__", placing, later, static_cast<double>(held)}});
+}
+
 // Derived, not measured: a named close fills before the sell stop or limit.
 // Only a close called first reduces the size of the reversing entry.
 bool reversal(Settings settings, Kind kind, bool close_first, bool recalculate) {
@@ -368,6 +399,16 @@ int main() {
         failures += !adds_after_flatten(settings, 2, true);
         for (int held : {1, -1})
             for (int side : {1, -1}) failures += !entry_after_flatten(settings, held, side);
+        for (bool exit_first : {false, true}) {
+            for (int held : {1, -1}) {
+                for (Kind exit : {Kind::Stop, Kind::Limit})
+                    for (Kind add : {Kind::Market, Kind::Stop, Kind::Limit})
+                        failures += !exit_beside_add(settings, held, exit, add, true, exit_first);
+                // The whole position is closed before the limit entry opens, so
+                // an exit without an entry name takes the held trade alone.
+                failures += !exit_beside_add(settings, held, Kind::Stop, Kind::Limit, false, exit_first);
+            }
+        }
         for (Kind kind : {Kind::Stop, Kind::Limit})
             for (bool close_first : {false, true})
                 for (bool recalculate : {false, true})
