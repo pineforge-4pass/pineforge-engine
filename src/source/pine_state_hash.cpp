@@ -412,6 +412,16 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.s("order-projection/v1");
         f.d(projection_.adjustment());
     }
+    if (projection_.restored_at() != 0 || !projection_.plays().empty()) {
+        f.s("order-book/v1");
+        f.u(projection_.restored_at());
+        f.u(projection_.plays().size());
+        for (const auto& play : projection_.plays()) {
+            f.u(play.call);
+            f.d(play.units.signed_units); f.d(play.units.roundoff);
+            f.b(play.close); f.s(play.id);
+        }
+    }
     if (trade_scratch_run_ && trade_scratch_run_->claims_released_through) {
         f.s("released-claims/v1");
         f.u(trade_scratch_run_->claims_released_through);

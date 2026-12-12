@@ -8592,32 +8592,38 @@ std::optional<native_order::Transact> PineExecutionAdapter::working_movement(
         std::get_if<native_order::RemainingUnits>(&live->remaining));
 }
 
-// The replacement key has already matched. Resolve the previous amount
-// from its live handle or queued request only if both calls count now.
+// What this order plays into the book of the running calculation. The
+// order is its live handle or its queued request.
+template<class Order>
+std::optional<order_action::BookPlay> PineExecutionAdapter::book_play(
+        const PlacementSnapshot& row, const Order& order) const {
+    if (!contributes_now(row)) return std::nullopt;
+    const auto units = working_movement(row, order, detail::run_position(require_host()).signed_units);
+    if (!units) return std::nullopt;
+    return order_action::BookPlay{
+        row.command_ordinal, *units, row.family == PineOrderFamily::Close, row.source_id};
+}
+
+bool PineExecutionAdapter::contributes_now(const PlacementSnapshot& row) const {
+    const auto* point = detail::callback_point(require_host());
+    return point && contributes_to_position(
+        row, capture_order_birth(), point->decision.script_bar_open_ms);
+}
+
+// The replacement key has already matched. The older order's play stays in
+// the book. Only the same function corrects its earlier market call; any
+// other call is played in full, or not at all when it waits for a price.
 template<class Previous>
 order_action::PositionProjection PineExecutionAdapter::projection_after_replacement(
         const PlacementSnapshot* prior, const Previous& previous,
         const PlacementSnapshot& row, const native_order::Request& request) const {
-    const auto* point = detail::callback_point(require_host());
-    if (!point || !prior) return projection_;
-    const auto birth = capture_order_birth();
-    const auto open = point->decision.script_bar_open_ms;
-    if (!contributes_to_position(*prior, birth, open) || !contributes_to_position(row, birth, open))
-        return projection_;
-    const double held = detail::run_position(require_host()).signed_units;
-    const auto old_amount = working_movement(*prior, previous, held);
-    if (!old_amount) return projection_;
-
     auto projected = projection_;
-    if (corrects_replaced_order(*prior, row)) {
-        // Only the same function corrects its earlier market call.
-        if (const auto next = working_movement(row, request, held))
-            projected.replace(*old_amount, *next);
-    } else {
-        // The working book will include the new signed amount in full.
-        // Keep the old call's projected balance as its working slot empties.
-        projected.cancel(projection_.position(old_amount->signed_units) + old_amount->roundoff, 0.0);
-    }
+    auto played = prior ? book_play(*prior, previous) : std::nullopt;
+    if (!played) return projected;
+    if (!corrects_replaced_order(*prior, row) || !contributes_now(row))
+        projected.keep(std::move(*played));
+    else if (auto next = book_play(row, request))
+        projected.replace(std::move(*played), std::move(*next));
     return projected;
 }
 
@@ -8686,55 +8692,49 @@ double PineExecutionAdapter::working_position(double held, WorkingClaim* claim) 
     return held;
 }
 
-// Count the lots of the book at this call: the held lots less the units
-// that closes take, then each market entry and order of this calculation in
-// call order. Units close the oldest lots first, the rest opens a lot. So a
-// turn keeps none of the lots it closed, an order that only closes takes no
-// slot, and one that opens takes a slot like an entry.
-std::size_t PineExecutionAdapter::lots_at_call(double closed) const {
+// Count the lots of the book at this call: the open lots, then every market
+// call of this calculation in call order, as it was played. So a turn keeps
+// none of the lots it closed, an order that only closes takes no slot, one
+// that opens takes a slot like an entry, and an order replaced or refused
+// later leaves its lot in the book.
+std::size_t PineExecutionAdapter::lots_at_call() const {
     auto& host = require_host();
     const auto physical = detail::run_position(host);
     const double held = physical.signed_units;
-    std::vector<std::pair<std::uint64_t, double>> played;
-    if (closed > 0.0 && held != 0.0)
-        played.emplace_back(0, -std::copysign(std::min(closed, std::abs(held)), held));
+    auto played = projection_.plays();
+    const auto play = [&](std::uint64_t call, double units, bool close, const SourceId& id) {
+        if (projection_.plays_as_ordered(call)) played.push_back({call, {units}, close, id});
+    };
     each_projected_order([&](const PlacementSnapshot& row, const native_order::Request& request,
                              const native_order::RemainingUnits* remaining) {
-        if (!claim_active(row.command_ordinal)
-            || (row.family != PineOrderFamily::Entry && row.family != PineOrderFamily::Order)) return;
+        const bool close = row.family == PineOrderFamily::Close || row.family == PineOrderFamily::CloseAll;
+        const auto move = working_movement(row, request, held, remaining);
+        if (!move && close) return;
         // An order sized at its fill opens a lot of units not known yet.
         const double unknown = std::copysign(std::numeric_limits<double>::infinity(), row.is_long - 0.5);
-        const auto move = working_movement(row, request, held, remaining);
-        played.emplace_back(row.command_ordinal, move ? move->signed_units : unknown);
+        play(row.command_ordinal, move ? move->signed_units : unknown,
+             row.family == PineOrderFamily::Close, row.source_id);
     });
+    const auto* point = detail::callback_point(host);
+    if (point && close_batch_bar_ == point->decision.coordinate.interval_index)
+        for (const auto& site : close_batch_callsites_)
+            if (site.second.active)
+                play(site.second.queue_sequence, -std::copysign(site.second.target, held), true,
+                     site.second.id);
     const auto records = open_ledger_records();
     if (played.empty()) return records.value_or(physical.lot_count);
 
-    std::vector<double> lots;
-    if (records) {
+    std::vector<order_action::BookLot> book;
+    const auto open_lots = records ? std::vector<NativeOpenLot>{} : host.native_open_lots(kNaN);
+    if (records)
         for (const auto& record : pyramiding_records_)
-            lots.push_back(std::copysign(record.units, held));
-    } else {
-        for (const auto& lot : host.native_open_lots(kNaN)) lots.push_back(lot.signed_units);
-    }
+            book.push_back({record.id, std::copysign(record.units, held)});
+    for (const auto& lot : open_lots) book.push_back({lot.entry_label, lot.signed_units});
     std::stable_sort(played.begin(), played.end(),
-        [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& order : played) {
-        double units = order.second;
-        auto lot = lots.begin();
-        for (; lot != lots.end() && units != 0.0 && (units > 0.0) != (*lot > 0.0); ++lot) {
-            const double rest = *lot + units;
-            if (std::abs(rest) > internal::kQtyEpsilon && (rest > 0.0) == (*lot > 0.0)) {
-                *lot = rest;
-                units = 0.0;
-                break;
-            }
-            units = std::abs(rest) > internal::kQtyEpsilon ? rest : 0.0;
-        }
-        lots.erase(lots.begin(), lot);
-        if (units != 0.0) lots.push_back(units);
-    }
-    return lots.size();
+        [](const auto& a, const auto& b) { return a.call < b.call; });
+    for (const auto& order : played)
+        order_action::play_into_book(book, order, internal::kQtyEpsilon);
+    return book.size();
 }
 
 // A market entry called again in its calculation corrects its order. That
@@ -8813,14 +8813,12 @@ bool PineExecutionAdapter::admit_submit_transaction(
     if (row.price_fits(funds.slipped)) return true;
 
     // Only a price failure alone can leave a matching order in place.
-    // If cost already removed the opening, withdraw the old order but
-    // keep what it played into the book for the rest of this calculation.
-    if (row.affordability_close_only) {
+    // If cost already removed the opening, withdraw the old order. Either
+    // way the book keeps what it played for the rest of this calculation.
+    if (row.affordability_close_only)
         withdraw_unfunded_replacement(row.source_id);
-        projection_.cancel(projected, working_position(live));
-    } else {
+    else
         withdraw_unfunded_replacement(row.source_id, price_fields(row));
-    }
     return false;
 }
 
@@ -8842,7 +8840,8 @@ void PineExecutionAdapter::withdraw_live_predecessor(
 
 // A replacement that cannot open still withdraws the order it replaces.
 // A failed price amendment leaves a matching instruction in place.
-// A cost or capacity refusal always ends the prior instruction.
+// A cost or capacity refusal always ends the prior instruction. What that
+// instruction has played stays in the book.
 void PineExecutionAdapter::withdraw_unfunded_replacement(
         const SourceId& id, std::optional<order_action::PriceFields> failed_price) {
     const auto withdraw = [&](const PlacementSnapshot& row) {
@@ -8853,9 +8852,13 @@ void PineExecutionAdapter::withdraw_unfunded_replacement(
         const native_order::RequestHandle handle = prior->second;
         const auto& rows = std::as_const(placement_);
         const auto row = rows.find(handle.incarnation);
-        if ((row == rows.end() || withdraw(row->second))
-            && require_host().cancel(handle).status == native_order::CancelStatus::Cancelled)
-            retire(handle);
+        if (row == rows.end() || withdraw(row->second)) {
+            auto played = row == rows.end() ? std::nullopt : book_play(row->second, handle);
+            if (require_host().cancel(handle).status == native_order::CancelStatus::Cancelled) {
+                if (played) projection_.keep(std::move(*played));
+                retire(handle);
+            }
+        }
     }
     // Only the predecessor's key is withdrawn. A replacement does not
     // issue a group cancellation or withdraw exits attached to other keys.
@@ -8865,10 +8868,17 @@ void PineExecutionAdapter::withdraw_unfunded_replacement(
         };
         pending_write(queue).erase(std::remove_if(queue.begin(), queue.end(), same_key), queue.end());
     };
-    remove_key(pending_entries_);
-    remove_key(pending_same_bar_commands_);
-    remove_key(pending_coof_requests_);
-    remove_key(delayed_market_orders_);
+    const auto remove_played = [&](auto& queue) {
+        for (const auto& queued : queue)
+            if (queued.replacement_key == id && withdraw(queued.snapshot))
+                if (auto played = book_play(queued.snapshot, queued.request))
+                    projection_.keep(std::move(*played));
+        remove_key(queue);
+    };
+    remove_played(pending_entries_);
+    remove_played(pending_same_bar_commands_);
+    remove_played(pending_coof_requests_);
+    remove_played(delayed_market_orders_);
     remove_key(deferred_open_marketable_sells_);
 }
 
@@ -9140,13 +9150,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // Every entry sees the slots on the side projected at its call.
     // Waiting for a price consumes no slot.
     const auto entry_cap = static_cast<std::size_t>(std::max(1, config_.pyramiding));
-    // Named closes already exclude claims released by a cancel. Only the
-    // whole-position close still needs the adjustment to restore held lots.
-    const double restored = is_long ? projection_.adjustment() : -projection_.adjustment();
-    const double closed = close_all_pending_now
-        ? std::max(0.0, std::abs(current) - std::max(0.0, restored)) : projected_close_qty;
     const bool projected_on_side = projected != 0.0 && (projected > 0.0) == is_long;
-    if (projected_on_side && lots_at_call(closed) >= entry_cap
+    if (projected_on_side && lots_at_call() >= entry_cap
         && (priced || !corrects_market_entry(id))) {
         if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
         return withdraw_unfunded_replacement(id);
@@ -16398,7 +16403,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     // retired its native handle. Count the lifecycle transition once.
     if (removed_exit || !cancelled.empty() || waiting_order_count() < before) {
         const double held = detail::run_position(require_host()).signed_units;
-        projection_.cancel(held, working_position(held));
+        projection_.restore(held, working_position(held), command_ordinal_);
         if (!trade_scratch_run_) trade_scratch_run_ = std::make_shared<detail::CommandScratchRun>();
         trade_scratch_run_->claims_released_through = command_ordinal_;
     }

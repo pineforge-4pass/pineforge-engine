@@ -2686,6 +2686,9 @@ private:
         const native_order::RemainingUnits* = nullptr) const;
     std::optional<native_order::Transact> working_movement(
         const PlacementSnapshot&, native_order::RequestHandle, double held) const;
+    bool contributes_now(const PlacementSnapshot&) const;
+    template<class Order>
+    std::optional<order_action::BookPlay> book_play(const PlacementSnapshot&, const Order&) const;
     template<class Previous>
     order_action::PositionProjection projection_after_replacement(
         const PlacementSnapshot*, const Previous&,
@@ -2706,7 +2709,7 @@ private:
         double units = 0.0;
     };
     double working_position(double held, WorkingClaim* claim = nullptr) const;
-    std::size_t lots_at_call(double closed) const;
+    std::size_t lots_at_call() const;
     bool corrects_market_entry(const SourceId& id) const;
     double position_at_call(double held, WorkingClaim* claim = nullptr) const {
         return projection_.position(working_position(held, claim));
