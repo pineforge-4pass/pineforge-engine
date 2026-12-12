@@ -744,17 +744,19 @@ void run_gate_control(GateControl control) {
         probe.run(bars, 4);
     }
 
-    // Expectation corrected: CalcOnFills 3 -> 2 and ExtraObject 4 -> 3. A
-    // close queues only the units the projected position holds on its
-    // side, so close(Short) queues nothing when the projection is long.
-    // Each count is derived from the rule; the old value had no
-    // TradingView reading.
+    // Expectation corrected: ExtraObject 4 -> 3. A close queues only the
+    // units the projected position holds on its side, so close(Short)
+    // queues nothing when the projection is long. The count is derived
+    // from the rule; the old value had no TradingView reading.
     // Derived, not measured: a waiting stop does not move the projected
     // position, so the held short keeps the one entry slot. PricedEntry
     // expects the stop and the close: 3 -> 2.
+    // CalcOnFills: Long, Short and close(Short) all work. Recorded on
+    // TradingView in December 2026 with the same four calls: the trades are
+    // the same with and without calculation on fills. Expectation
+    // corrected: 2 -> 3. The old value had no TradingView reading.
     const std::size_t expected_queued =
-        (control == GateControl::ProcessOnClose || control == GateControl::CalcOnFills
-         || control == GateControl::PricedEntry)
+        (control == GateControl::ProcessOnClose || control == GateControl::PricedEntry)
             ? 2U : 3U;
     // close(Short) is sized at its call for the short unit that the pending
     // Short order will open. At the open it fills before that order, finds
@@ -775,9 +777,11 @@ void run_gate_control(GateControl control) {
     // close buys from flat. Expectation corrected: false -> true. Recorded
     // on TradingView in December 2026 with the same five calls: the close
     // of Short opens a lot of its own, and the Short entry closes it.
+    // The same holds with calculation on fills. Recorded on TradingView in
+    // December 2026. Expectation corrected: false -> true. The old value
+    // had no TradingView reading.
     const bool artifact_expected =
         control != GateControl::AnyCloseRule
-        && control != GateControl::CalcOnFills
         && control != GateControl::ExtraObject
         && control != GateControl::PricedEntry;
     if (probe.queued_count() != expected_queued
