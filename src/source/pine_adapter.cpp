@@ -8468,7 +8468,23 @@ bool PineExecutionAdapter::claim_active(std::uint64_t command_ordinal) const noe
         || command_ordinal > trade_scratch_run_->claims_released_through;
 }
 
+namespace {
+
+// Only a market order or a close that was taken moves the position in its own
+// calculation. An order resting at a price does not.
+bool moves_at_its_call(const PlacementSnapshot& row) noexcept {
+    return !row.immediately && !row.signal_price_refused
+        && !std::isfinite(row.exit_levels.limit) && !std::isfinite(row.exit_levels.stop)
+        && (row.family == PineOrderFamily::Entry || row.family == PineOrderFamily::Order
+            || row.family == PineOrderFamily::Close || row.family == PineOrderFamily::CloseAll);
+}
+
+}  // namespace
+
+// Every standing order is asked on each exit call, so the order answers first
+// and the current calculation is worked out only for one that can count.
 bool PineExecutionAdapter::claim_active(const PlacementSnapshot& row) const {
+    if (!moves_at_its_call(row)) return false;
     const auto* point = detail::callback_point(require_host());
     return point && claim_active(row.command_ordinal)
         && contributes_to_position(row, capture_order_birth(), point->decision.script_bar_open_ms);
@@ -8495,11 +8511,7 @@ void PineExecutionAdapter::entry(const SourceId& id, bool is_long, double limit_
 // Check the placement before reading a possibly spilled working request.
 bool PineExecutionAdapter::contributes_to_position(
         const PlacementSnapshot& row, const OrderBirth& birth, std::int64_t script_open) const {
-    if (!current_evaluation(row) || row.immediately || row.signal_price_refused
-        || std::isfinite(row.exit_levels.limit) || std::isfinite(row.exit_levels.stop)
-        || (row.family != PineOrderFamily::Entry && row.family != PineOrderFamily::Order
-            && row.family != PineOrderFamily::Close && row.family != PineOrderFamily::CloseAll))
-        return false;
+    if (!current_evaluation(row) || !moves_at_its_call(row)) return false;
     if (row.birth.cause() == OrderBirthCause::Unattributed)
         return row.placement_script_open_ms == script_open;
     return row.birth.cause() == birth.cause() && row.birth.bar() == birth.bar()
