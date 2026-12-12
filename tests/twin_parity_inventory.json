@@ -378,9 +378,9 @@
     },
     "test_pine_cap_boundary": {
       "baseAssertions": 142,
-      "reason": "re-pinned to the head's print; synthetic test, no TradingView reading",
+      "reason": "the first entry spends the configured limit; the reversing entry closes the first lot, so the later close adds no fill",
       "twin": "test_pine_cap_boundary_l4a.cpp",
-      "twinAssertionSha256": "bcf9b9ee10c210197884d6578b1ed0882429b4f4e5b6804db50e3e174e093569",
+      "twinAssertionSha256": "23587c1d94740ee6a80ff39b71cdf922dd6cf204225c60def22b3c8c11c1eb50",
       "twinAssertions": 142
     },
     "test_pooc_coof_reversal_gross_admission": {
@@ -396,6 +396,13 @@
       "twin": "test_pooc_global_full_exit_l4c.cpp",
       "twinAssertionSha256": "6c90c8b2cddcc1c9b9f35af2e5d78f3fc46f3e8bf13e3a40685159aba3681e73",
       "twinAssertions": 66
+    },
+    "test_pooc_long_money_before_trail": {
+      "baseAssertions": 38,
+      "reason": "the entry-active control checks the entry bar's timestamp and close for the trail exit, matching the TradingView reading instead of the former next-open expectation",
+      "twin": "test_pooc_long_money_before_trail_l4b.cpp",
+      "twinAssertionSha256": "46c18c330e00accd1e526d8464760529347fca8988669474119b885ff9758ca7",
+      "twinAssertions": 38
     },
     "test_pooc_open_money_event": {
       "baseAssertions": 57,
@@ -452,9 +459,9 @@
     },
     "test_strategy_commands_extra": {
       "baseAssertions": 26,
-      "reason": "a named partial close fixes its reserved units when it is called, so the close sibling's NaN quantity rows become its reserved units, and the raw market order row checks the queued order instead of NaN limit and stop prices",
+      "reason": "both reservation cases check the deferred close's unset quantity directly with std::isnan; the raw market order row checks the queued order instead of NaN limit and stop prices",
       "twin": "test_strategy_commands_extra_l4d.cpp",
-      "twinAssertionSha256": "80c45f44fcd91d50ab3589a0ab1f5dc79de1d2046554324f046d582d6b8023b2",
+      "twinAssertionSha256": "81883de4c62080aa436de8a382a23513b4ef1a576623756082897cf44e36b50c",
       "twinAssertions": 26
     },
     "test_trail_activation_tick_bar": {
