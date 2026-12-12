@@ -9255,8 +9255,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // Every entry sees the slots on the side projected at its call.
     // Waiting for a price consumes no slot.
     const auto entry_cap = static_cast<std::size_t>(std::max(1, config_.pyramiding));
-    const double closed = close_all_pending_now ? std::abs(current)
-        : preceding_close_qty + preceding_live_close_qty;
+    // A cancel puts the projection back to the holding, and with it the
+    // slots of the held lots that a waiting close had given up.
+    const double restored = is_long ? projection_.adjustment() : -projection_.adjustment();
+    const double closed = std::max(0.0, (close_all_pending_now ? std::abs(current)
+        : preceding_close_qty + preceding_live_close_qty) - std::max(0.0, restored));
     const bool projected_on_side = projected != 0.0 && (projected > 0.0) == is_long;
     if (projected_on_side && accepted_entries_in_cycle(is_long, id, closed) >= entry_cap) {
         if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
