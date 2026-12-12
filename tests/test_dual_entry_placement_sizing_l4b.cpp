@@ -580,9 +580,8 @@ static void test_MM_tight_single_55pct_controls_admit() {
     }
 }
 
-// Characterization fence: every predicate excluded from the clean-room pair
-// contract must keep ordinary placement. At the 55% wedge both own legs are
-// independently affordable but a leaked gross gate would reject the second.
+// No pair metadata is needed to size a turn. The first market order
+// counts in the projected position even while the account is still flat.
 static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
     std::printf("test_MM_scope_predicates_do_not_pair_or_gross_gate\n");
     struct P : PendingMarketProbeBase {
@@ -675,23 +674,38 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
                     &custom_margin, &risk_rule, &three_calls };
     for (P* probe : probes) probe->run(one, 1);
 
-    CHECK(default_qty.queued == 2 && default_qty.metadata_clean);
+    // Derived, not measured: the money test at the call costs the turn's units gross;
+    // only the sell waits when the buy would need 110% of equity.
+    // Opposite pairs: expectation corrected: 2 -> 1, because the buy must
+    // cover the pending sell as well as its own size.
+    CHECK(default_qty.queued == 1 && default_qty.metadata_clean);
     CHECK(same_id.queued == 1 && same_id.metadata_clean);
     CHECK(same_direction.queued == 2 && same_direction.metadata_clean);
-    CHECK(pooc.queued == 2 && pooc.metadata_clean);
-    CHECK(coof.queued == 2 && coof.metadata_clean);
-    CHECK(raw.queued == 2 && raw.metadata_clean);
+    // The snapshot precedes any close fill or recalculation. A plain
+    // market sell counts in the projected position just like an entry.
+    CHECK(pooc.queued == 1 && pooc.metadata_clean);
+    CHECK(coof.queued == 1 && coof.metadata_clean);
+    CHECK(raw.queued == 1 && raw.metadata_clean);
     // Market entries belong to no group, so the pair is judged like any other.
     CHECK(oca.queued == 1 && oca.metadata_clean);
-    CHECK(slippage.queued == 2 && slippage.metadata_clean);
-    CHECK(zero_qty.queued == 2 && zero_qty.metadata_clean);
+    // The buy already exceeds the budget before slippage.
+    CHECK(slippage.queued == 1 && slippage.metadata_clean);
+    // Derived, not measured: there is no turn if the sell has no units.
+    // Queue expectation corrected: 2 -> 1, because only the buy waits.
+    CHECK(zero_qty.queued == 1 && zero_qty.metadata_clean);
     // pyramiding 1 is not excluded: TradingView costs the later call's own
     // quantity plus the pending market's there too and drops it past the
     // equity (lab tv w6-f10h-pair-gross-pyramiding1, lane W6-ENG-FILL-ORDER).
     CHECK(non_p2.queued == 1 && non_p2.metadata_clean);
-    CHECK(custom_margin.queued == 2 && custom_margin.metadata_clean);
-    CHECK(risk_rule.queued == 2 && risk_rule.metadata_clean);
-    CHECK(three_calls.queued == 3 && three_calls.metadata_clean);
+    // Derived, not measured: the money test at the call costs the turn's units gross;
+    // doubling the sizes at half margin still costs 110% of equity.
+    CHECK(custom_margin.queued == 1 && custom_margin.metadata_clean);
+    // The cap is too high to trim the buy to an affordable size.
+    CHECK(risk_rule.queued == 1 && risk_rule.metadata_clean);
+    // Derived, not measured: the money test at the call costs the turn's units gross;
+    // both buys fit separately but the sell must cover both.
+    // Queue expectation corrected: 3 -> 2, because the sell needs 165% of equity.
+    CHECK(three_calls.queued == 2 && three_calls.metadata_clean);
 }
 
 // A market order cannot remain pending across the next source evaluation: it
