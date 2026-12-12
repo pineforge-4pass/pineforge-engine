@@ -99,7 +99,7 @@
 | `second` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |
 | `time` | var | ✅ Runtime | `current_bar_.timestamp` | |
 | `time_close` | var | ✅ Runtime | `pine_time_close(...)` in `session_time.hpp` | |
-| `time_tradingday` | var | ✅ Runtime | `pine_time_tradingday(bar_ms, session, tz)` in `session_time.hpp` | Sprint G1; derives session-day open in `syminfo_.timezone`; DST-edge fallback for Havana/Lord_Howe |
+| `time_tradingday` | var | ✅ Runtime | `pine_time_tradingday(bar_ms, session, tz)` in `session_time.hpp` | Sprint G1; 00:00 UTC of the date of the bar's trading day, its session day in `syminfo_.timezone` (#1384); DST-edge fallback for Havana/Lord_Howe |
 | `timenow` | var | 🔧 Transpiler | The current bar's `time` (`current_bar_.timestamp`); codegen warns it is not wall-clock time | |
 | `volume` | var | ✅ Runtime | `current_bar_.volume` on `BacktestEngine` | |
 | `weekofyear` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |

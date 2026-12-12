@@ -18,12 +18,14 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include "report_scratch.hpp"
@@ -330,14 +332,44 @@ public:
     const NativeCurrentPointView* current_point() const noexcept {
         if (!in_callback_ || !current_frame_ || !std::holds_alternative<NativeRunning>(state_))
             return nullptr;
-        return &current_frame_->point;
+        return published_point_ ? published_point_ : &current_frame_->point;
     }
+    // A calculation can share an execution's callback. Present its decision
+    // to host reads without changing the anchor commands execute against.
+    class CalculationScope {
+    public:
+        explicit CalculationScope(NativeExecutionConsumer& consumer)
+            : consumer_(consumer), point_(consumer.current_frame_.value().point),
+              previous_(consumer.published_point_) {
+            point_.decision.coordinate.provenance = NativePriceProvenance::Calculation;
+            consumer_.published_point_ = &point_;
+        }
+        ~CalculationScope() { consumer_.published_point_ = previous_; }
+        CalculationScope(const CalculationScope&) = delete;
+        CalculationScope& operator=(const CalculationScope&) = delete;
+
+    private:
+        NativeExecutionConsumer& consumer_;
+        NativeCurrentPointView point_;
+        const NativeCurrentPointView* previous_;
+    };
     std::optional<NativeTrailState> trail_state(
         const BacktestEngine& engine, const native_order::RequestHandle& target) const;
     NativeCurrentExecutionPreview inspect_current_execution(
         const BacktestEngine& engine, const NativeCurrentExecution& command) const;
     NativeCurrentExecutionResult execute_current(
         BacktestEngine& engine, const NativeCurrentExecution& command);
+    // Attach the opening's terms to the physical position until it ends.
+    void set_position_margin(BacktestEngine&, order_action::MaintenanceTerms,
+                             const native_order::ExecutionAppliedEvent&, std::optional<double> deferred_quote,
+                             std::function<double(double, bool)> call_price);
+    bool has_position_margin() const noexcept;
+    void withdraw_waiting_margin(BacktestEngine& engine);
+    // Retirement can still refer to the last opened cycle after its final
+    // lot closes. The allocator already carries that history across flat.
+    static std::int64_t last_opened_cycle(const BacktestEngine& engine) noexcept {
+        return engine.next_position_cycle_seq_ - 1;
+    }
     // The book as one aggregate, off the engine's lots. Defined here so every
     // host read of it (NativeStrategyHost::physical_position) and every margin
     // check inlines it.
@@ -495,16 +527,13 @@ public:
         }
         return 0;
     }
-    // NativeStrategyHost::declare_native_bar_open_hook /
-    // declare_native_precommit_hook (the optional-hook and quiet-point changes): which optional hooks the
-    // host implements. A capability of the host, not of a run, so it is kept
+    // Which hooks the host implements. A capability of the host, kept
     // across runs and folded into nothing: the kernel skips only work whose
     // one reader is the missing hook, and the run is the one the host would
     // get with an empty hook, value for value.
     void declare_bar_open_hook(bool implemented) noexcept { bar_open_hook_ = implemented; }
     void declare_precommit_hook(bool implemented) noexcept { precommit_hook_ = implemented; }
     bool has_bar_open_hook() const noexcept { return bar_open_hook_; }
-    bool has_precommit_hook() const noexcept { return precommit_hook_; }
     // The v19 broker-state hash's closed-row half (pineforge-broker-state/v19,
     // BacktestEngine::broker_state_hash_from_execution_hash): a running digest
     // of `rows`' six folded fields, each final row folded once. See the
@@ -525,8 +554,8 @@ public:
     void closed_rows_amended(std::size_t first) { rewind_closed_rows(first); }
     // L8c: these are storage-boundary seeds of folds already represented by
     // the logical closed-row sequence, not additional decision/hash inputs.
-    // The source host supplies the phase/money seeds because it owns those
-    // folds; the consumer owns the digest, report folds and sink writer.
+    // The host supplies the phase digest. The kernel retains the two
+    // signed sums at the boundary for amendments of the unsealed tail.
     struct ClosedTradePrefix {
         std::size_t base = 0;
         std::uint64_t rows_digest = 1469598103934665603ULL;
@@ -553,8 +582,12 @@ public:
     // The caller has proved all five seal conditions and exit-phase finality.
     // L18 spills every reachable row BEFORE this call retires its storage.
     void seal_closed_rows(BacktestEngine& engine, std::size_t global_end,
-                          std::uint64_t exit_phase_digest,
-                          double source_gains, double source_losses);
+                          std::uint64_t exit_phase_digest);
+    // Older callers supplied the money seed. It now comes from the rows.
+    void seal_closed_rows(BacktestEngine& engine, std::size_t global_end,
+                          std::uint64_t exit_phase_digest, double, double) {
+        seal_closed_rows(engine, global_end, exit_phase_digest);
+    }
     // Complete report folds from the sealed prefix, resident rows and the
     // presented open-lot view. The engine owns the no-copy report path.
     void finish_streamed_trade_metrics(const BacktestEngine& engine, ReportC* out,
@@ -761,11 +794,8 @@ public:
     // reaches it. Independent of set_host_cache: no switch, no fallback, and
     // neither call allocates (the host allocates first, so a failure surfaces
     // there). The consumer never reads, hashes or records it.
-    NativeHostState* host_state() const noexcept { return host_state_.get(); }
-    NativeHostState* adopt_host_state(std::unique_ptr<NativeHostState> state) noexcept {
-        host_state_ = std::move(state);
-        return host_state_.get();
-    }
+    NativeHostState* host_state() const noexcept;
+    NativeHostState* adopt_host_state(std::unique_ptr<NativeHostState> state) noexcept;
     // The open activation scope: a window inside one PreOpen callback, at an
     // Open current frame, in which every request a successful submit or replace
     // leaves live -- of any trigger kind -- is granted its activation at that
@@ -1091,9 +1121,11 @@ private:
     };
     struct MatchCandidate {
         native_order::RequestHandle handle;
-        // The request's place in the queue (LiveRequest::priority), which
-        // the tie between two rows at one cursor is broken by.
+        // The queue sequence breaks ties within a rank and price.
         uint64_t priority = 0;
+        uint64_t point_priority = 0;
+        double level_priority = 0.0;
+        uint64_t call_ordinal = 0;
         double t = 0.0;
         double price = 0.0;
         MatchKind kind = MatchKind::Fill;
@@ -1134,14 +1166,12 @@ private:
     // rest into that heap.
     class MatchRows {
     public:
-        // The order match_path picks its winner in: the earliest cursor, then
-        // the oldest request by its place in the queue, then the kind.
+        // Geometry selects the batch. Rank orders only that batch.
         static bool precedes(const MatchCandidate& row, const MatchCandidate& other) noexcept {
-            return row.t < other.t
-                || (row.t == other.t && row.priority < other.priority)
-                || (row.t == other.t && row.priority == other.priority
-                    && static_cast<std::uint8_t>(row.kind)
-                           < static_cast<std::uint8_t>(other.kind));
+            return std::tie(row.t, row.point_priority, row.level_priority,
+                            row.call_ordinal, row.priority, row.kind)
+                 < std::tie(other.t, other.point_priority, other.level_priority,
+                            other.call_ordinal, other.priority, other.kind);
         }
         void clear() noexcept {
             rows_.clear();
@@ -1520,8 +1550,13 @@ private:
     void record_report_point(BacktestEngine& engine, int64_t report_ts) const;
     void record_open_position_report_rows(BacktestEngine& engine) const;
     void match_point(BacktestEngine& engine, const NativeDriverPoint& point);
-    void match_discrete(BacktestEngine& engine, const NativeDriverPoint& point);
+    // Returns whether the point reached its own margin check after matching.
+    bool match_discrete(BacktestEngine& engine, const NativeDriverPoint& point, NativeMarginCheckKind kind);
     void match_segment(BacktestEngine& engine, const NativeDriverPoint& dest, double from_price);
+    void settle_point_margin(BacktestEngine&, const NativeDriverPoint&);
+    std::optional<native_order::RequestHandle> queue_waiting_margin(BacktestEngine&, const NativeCoordinate&);
+    void trade_waiting_margin(BacktestEngine&, const NativeDriverPoint&);
+    void end_position_margin() noexcept;
     // match_path's no-live-request branch, taken in front of the call (the
     // optional-hook and quiet-point changes): a point with nothing live has no trigger, allowance, trail,
     // receipt or callback work, so matching it is opening its epoch and, on a
@@ -1727,7 +1762,7 @@ private:
                                  bool continuous, double from_price);
     // One kernel-originated reduction: the margin model's liquidation, and
     // (L9) the risk block's own flatten. `origin`, `label` and `comment` name
-    // which, and only a resting liquidation is retained as margin state.
+    // which. A signed order carries the timeline position of its look.
     bool kernel_submit_liquidation(BacktestEngine& engine, double level, double units,
                                    std::int64_t decision_time_ms,
                                    int decision_bar_index,
@@ -1735,7 +1770,9 @@ private:
                                    native_order::RequestOrigin origin =
                                        native_order::RequestOrigin::KernelLiquidation,
                                    const char* label = nullptr,
-                                   const char* comment = nullptr);
+                                   const char* comment = nullptr,
+                                   std::optional<order_action::Transact> transaction = {},
+                                   std::uint64_t sent = 0);
     std::optional<std::size_t> record_margin_call(
         BacktestEngine& engine, const native_order::ExecutionAppliedEvent& applied,
         const native_order::DefinitionRef& definition, double position_before,
@@ -2052,6 +2089,7 @@ private:
     mutable bool consuming_request_ = false;
     bool draining_notifications_ = false;
     std::optional<CurrentExecutionFrame> current_frame_;
+    const NativeCurrentPointView* published_point_ = nullptr; // borrowed during CalculationScope
     uint64_t pre_open_birth_point_ordinal_ = 0;
     int64_t pre_open_birth_time_ms_ = 0;
     std::vector<native_order::RequestHandle> pre_open_births_;
@@ -2181,10 +2219,8 @@ private:
     // V19-B: the newest driver point and account observation the run
     // produced, retained or not -- the stream's high water, which
     // event_high_water() answers under every retention -- and the instants
-    // of the last two walked driver points, the only driver facts a decision reads
-    // (fx_roll_margin_check's previous point). The high waters are readback
-    // state and fold nowhere; the two instants fold with the margin state
-    // they serve.
+    // of the last two walked points for FX rolls. The high waters are
+    // readback state only.
     struct DriverMark {
         uint64_t ordinal = 0;
         int64_t effective_time_ms = 0;

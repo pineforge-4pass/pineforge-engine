@@ -67,7 +67,7 @@ inline std::uint64_t walk_supersessor(const ps::PlacementTable& rows,
     std::uint64_t first = 0;
     for (const auto& row : rows) {
         const auto& peer = row.second;
-        if (peer.placement_cycle != q.placement_cycle) continue;
+        if (peer.last_opening_at_placement() != q.last_opening_at_placement()) continue;
         const bool predecessor = peer.projection_predecessor != 0
             && (peer.projection_predecessor == incarnation
                 || peer.projection_predecessor == q.legs.target().incarnation);
@@ -116,7 +116,7 @@ void k3_oracle(const ps::PlacementTable& rows, std::int64_t cycle,
     std::vector<std::uint64_t> expected, expected_candidates, actual_candidates;
     for (const auto& candidate : rows) {
         const auto& q = candidate.second;
-        if (!oracle_exit(q.family) || q.placement_cycle != cycle || q.from_entry.empty()
+        if (!oracle_exit(q.family) || q.last_opening_at_placement() != cycle || q.from_entry.empty()
             || q.legs.target().incarnation == 0 || oracle_withdrawn(q.legs)
             || oracle_filled_limit(q)) continue;
         if (!contains(roots, candidate.first) && !contains(askable, candidate.first)
@@ -126,7 +126,7 @@ void k3_oracle(const ps::PlacementTable& rows, std::int64_t cycle,
         std::uint64_t first = 0;
         for (const auto& row : rows) {
             const auto& peer = row.second;
-            if (!oracle_exit(peer.family) || peer.placement_cycle != cycle) continue;
+            if (!oracle_exit(peer.family) || peer.last_opening_at_placement() != cycle) continue;
             ++counting->oracle_pairs;
             if (row.first <= candidate.first || peer.family != q.family
                 || peer.source_id != q.source_id || peer.from_entry != q.from_entry

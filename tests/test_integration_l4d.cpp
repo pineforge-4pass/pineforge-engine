@@ -5732,8 +5732,8 @@ static void test_strategy_close_immediate_cancels_prior_same_bar_market_reentry(
     CHECK(strat.callsite_queue_empty_after_close);
 }
 
-static void test_strategy_close_pooc_keeps_same_bar_pending_entry() {
-    std::printf("test_strategy_close_pooc_keeps_same_bar_pending_entry\n");
+static void test_stop_entry_at_the_cap_before_a_close_places_nothing() {
+    std::printf("test_stop_entry_at_the_cap_before_a_close_places_nothing\n");
 
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -5766,10 +5766,16 @@ static void test_strategy_close_pooc_keeps_same_bar_pending_entry() {
     };
     strat.run(bars, 3);
 
+    // The held lot fills the cap of one when the stop entry is called, so the
+    // call places nothing; the close that follows doesn't bring it back.
+    // Derived, not measured, for orders that fill on the close. The related
+    // TradingView recording fills at the next open: one lot is held at a cap
+    // of one, a stop entry on its side is called and then everything is
+    // closed. Price reaches the stop's level and the entry never trades.
     CHECK(strat.trade_count() == 1);
     CHECK(strat.get_trade(0).entry_id == "L0");
-    CHECK(strat.get_signed_position_size() > 0.0);
-    CHECK(strat.get_open_entry_id() == "L1");
+    CHECK(near(strat.get_signed_position_size(), 0.0));
+    CHECK(strat.get_open_entry_id().empty());
 }
 
 static void test_strategy_close_pooc_partial_close_keeps_other_exit_bracket() {
@@ -6306,7 +6312,7 @@ int main() {
     test_strategy_close_pooc_keeps_same_bar_market_reentry();
     test_strategy_close_pooc_keeps_same_bar_market_reversal();
     test_strategy_close_immediate_cancels_prior_same_bar_market_reentry();
-    test_strategy_close_pooc_keeps_same_bar_pending_entry();
+    test_stop_entry_at_the_cap_before_a_close_places_nothing();
     test_strategy_close_pooc_partial_close_keeps_other_exit_bracket();
     test_strategy_close_fifo_only_closes_requested_leg_size();
     test_strategy_close_pooc_fifo_only_closes_requested_leg_size();

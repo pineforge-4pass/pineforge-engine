@@ -74,7 +74,9 @@ static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
 // expectation corrected: 90760 -> 90808, because the merged adapter members grew the measured layout.
 // expectation corrected: 90808 -> 90864, because the history-tick execution state of #1223 adds 56 bytes to PineExecutionAdapter.
 // expectation corrected: 90864 -> 90880, because two PyramidEntry fields add 16 bytes.
-static_assert(sizeof(Adapter) == 90880, "PineExecutionAdapter size changed");
+// expectation corrected: 90880 -> 90864, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
+// expectation corrected: 90864 -> 90808, because the order model changes PineExecutionAdapter's members (the separate gains and losses and the owed follow-up units go, the position projection and the per-leg session flag come), measured on the build box (Linux x86_64 GNU Release).
+static_assert(sizeof(Adapter) == 90808, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
@@ -87,7 +89,9 @@ static_assert(sizeof(Adapter) == 90880, "PineExecutionAdapter size changed");
 // prefix members, #1421.
 // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
 // #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
-static_assert(sizeof(Host) == 110336,
+// expectation corrected: 110336 -> 110320, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
+// expectation corrected: 110320 -> 110264, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
+static_assert(sizeof(Host) == 110264,
               "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
@@ -109,8 +113,9 @@ static_assert(sizeof(Host) == 110336,
 // and drawdown (#900).
 // expectation corrected: 19 -> 20, because native_calendar::FixedGridLeads keeps the stamp
 // lead the declared day roll removed (#1530).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 20u,
-              "the merged engine layout requires layout stamp 20");
+// expectation corrected: 21 -> 22, because the order model moves NativeExecutionConsumer's size and its selected epoch by 8 bytes under the engine layout.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 22u,
+              "the order model's consumer layout requires layout stamp 22");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -179,11 +184,15 @@ int main() {
     bool pins_hold = true;
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
     // expectation corrected: 90864 -> 90880, because two PyramidEntry fields add 16 bytes.
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90880);
+    // expectation corrected: 90880 -> 90864, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
+    // expectation corrected: 90864 -> 90808, because the order model changes PineExecutionAdapter's members, measured on the build box (Linux x86_64 GNU Release).
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90808);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
     // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
     // #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110336);
+    // expectation corrected: 110336 -> 110320, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
+    // expectation corrected: 110320 -> 110264, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110264);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
@@ -266,12 +275,17 @@ int main() {
     // expectation corrected: pine_view_ 89160 -> 89216, retired_row_scratch_ 89168 -> 89224, staged_scopes_ 89840 -> 89896
     // (+56 each), because #1223's history-tick state grows the adapter ahead of them; adapter_ stays at 6488.
     // #1533 then moves adapter_ to 6512 (+24 B, below).
+    // expectation corrected: pine_view_ 89216 -> 89200, retired_row_scratch_ 89224 -> 89208, staged_scopes_ 89896 -> 89880
+    // (-16 each, with sizeof 90880 -> 90864), measured on the Linux x86_64 libstdc++ build.
+    // expectation corrected: pine_view_ 89200 -> 89144, retired_row_scratch_ 89208 -> 89152, staged_scopes_ 89880 -> 89824
+    // (-56 each, with sizeof 90864 -> 90808), because the order model changes the adapter members ahead of them,
+    // measured on the build box (Linux x86_64 GNU Release).
     pins_hold &= pin("PineExecutionAdapter::pine_view_",
-                     member_offset(adapter, access(BeforeScratch{})), 89216);
+                     member_offset(adapter, access(BeforeScratch{})), 89144);
     pins_hold &= pin("PineExecutionAdapter::retired_row_scratch_",
-                     member_offset(adapter, access(RetiredScratch{})), 89224);
+                     member_offset(adapter, access(RetiredScratch{})), 89152);
     pins_hold &= pin("PineExecutionAdapter::staged_scopes_",
-                     member_offset(adapter, access(AfterScratch{})), 89896);
+                     member_offset(adapter, access(AfterScratch{})), 89824);
     // #1533 adds an engine member ahead of adapter_: +24 B, measured on the Linux x86_64 libstdc++ build.
     pins_hold &= pin("PineStrategyHost::adapter_",
                      member_offset(host, access(HostAdapter{})), 6512);

@@ -174,8 +174,10 @@ int main() {
     expect_pooc("S1,A,S2@1(untouched) pyr3 pooc", 0, 3, -1.0, "A", "S1", 4.0);
     expect_pooc("P0-B v5 pyr1 pooc", 1, 1, 0.0, "Long", "Short", 4.0);
     expect_pooc("P0-B v5 pyr3 pooc", 1, 3, 0.0, "Long", "Short", 4.0);
-    expect_pooc("S1,A,S2@2.5(touched) pyr1 pooc", 2, 1, -1.0, "A", "S2", 2.5);
-    expect_pooc("S1,A,S2@2.5(touched) pyr3 pooc", 2, 3, -1.0, "A", "S2", 2.5);
+    // Derived, not measured: the close reaches A and S1 at 4, buy first.
+    // S2 opens the short when the next bar reaches 2.5.
+    expect_pooc("S1,A,S2@2.5(touched) pyr1 pooc", 2, 1, -1.0, "A", "S1", 4.0);
+    expect_pooc("S1,A,S2@2.5(touched) pyr3 pooc", 2, 3, -1.0, "A", "S1", 4.0);
     std::printf("test_l9b_open_marketable_shapes: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

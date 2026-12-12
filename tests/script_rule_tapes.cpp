@@ -12,9 +12,7 @@
 // generated files include are included here first; their #pragma once makes
 // the includes inside the namespaces no-ops.
 //
-// The module also exports the ScriptRuleSwitches of its own library copy, so
-// the test can turn each switch off in turn. Test code only: nothing here is
-// part of the library.
+// The module lets the test disable the inert-exit rule in its library copy.
 
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/source/pine_adapter.hpp>
@@ -49,21 +47,16 @@
 
 extern "C" {
 
-// Sets one switch (0 explicit_qty_decimal_floor, 1 equity_tick_mark,
-// 2 pooc_bracket_skips_inert_exits); returns its new state, or -1 for an
-// unknown switch.
+// Return the new state, or -1 for an unknown switch.
 int script_rule_tapes_set_switch(int which, int on) {
     auto& switches = pineforge::source::detail::script_rule_switches();
-    bool* field = which == 0 ? &switches.explicit_qty_decimal_floor
-                : which == 1 ? &switches.equity_tick_mark
-                : which == 2 ? &switches.pooc_bracket_skips_inert_exits
-                             : nullptr;
-    if (field == nullptr) return -1;
-    *field = on != 0;
-    return *field ? 1 : 0;
+    if (which != 2) return -1;
+    switches.pooc_bracket_skips_inert_exits = on != 0;
+    return switches.pooc_bracket_skips_inert_exits ? 1 : 0;
 }
 
-int script_rule_tapes_switch_count(void) { return 3; }
+// expectation corrected: 3 -> 1, because only the bracket control remains in this module.
+int script_rule_tapes_switch_count(void) { return 1; }
 
 }  // extern "C"
 

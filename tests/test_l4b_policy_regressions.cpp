@@ -249,12 +249,14 @@ public:
     }
 };
 
-void deferred_percent_close_resolves_the_grown_cohort_at_fill() {
+void percent_close_keeps_the_filled_cohort_at_the_call() {
     DeferredPercentClose host;
     run(host, {bar(1'000), bar(2'000), bar(3'000), bar(4'000), bar(5'000)});
     CHECK(host.trade_count() == 1);
-    if (host.trade_count() == 1) CHECK(near(host.get_trade(0).qty, 2.0));
-    CHECK(near(host.live_position_size(), 2.0));
+    // Derived, not measured: the close targets half of the two units
+    // held at the call, so the pending buy leaves 2 + 2 - 1 = 3.
+    if (host.trade_count() == 1) CHECK(near(host.get_trade(0).qty, 1.0));
+    CHECK(near(host.live_position_size(), 3.0));
 }
 
 class CashCommissionSizing final : public source::PineNativeHost {
@@ -382,7 +384,7 @@ int main() {
     affordability_close_only_is_projected_from_its_placement_fact();
     blocked_direction_waits_for_its_fill();
     maximum_position_size_is_live_and_inclusive();
-    deferred_percent_close_resolves_the_grown_cohort_at_fill();
+    percent_close_keeps_the_filled_cohort_at_the_call();
     cash_entry_fee_is_charged_and_reserved_by_percent_sizing();
     volume_weighted_cap_is_provider_supplied();
     empty_close_drop_changes_the_hashed_adapter_receipts();

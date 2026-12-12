@@ -452,32 +452,31 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
     out->total_trades = 0;
     out->trades_len = 0;
     out->net_profit = 0.0;
+    internal::ProfitSums sums;
+    const auto account = [&](double pnl) { out->net_profit = report::add_profit(sums, pnl); };
     if (report_mode_ != ReportMode::FULL) {
         // O1 R13: summary and streamed capture keep the logical total and the
-        // exact left fold and materialize no TradeC row array. Every row
+        // two signed totals and materialize no TradeC row array. Every row
         // enters once, in report order: the closed rows first, then one
         // rebuilt range-end row per open lot. A streamed run's closed rows
         // are already at the sink cursor, so only their fold prefix is read.
         out->trades = nullptr;
-        double net = 0.0;
         if (sink_generation) {
-            net = report_closed_net_profit();
-            out->net_profit = net;
+            sums = report_closed_profit_sums();
+            out->net_profit = sums.net();
             out->total_trades = n_closed;
         } else {
             for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
                 const Trade trade = trades_.numeric_at(index);
                 report::validate_trade(trade);
                 ++out->total_trades;
-                net = report::finite_value(net + trade.pnl, "summary.net_pnl");
-                out->net_profit = net;
+                account(trade.pnl);
             }
         }
         for (const auto& row : range_end_trades_) {
             report::validate_trade(row);
             ++out->total_trades;
-            net = report::finite_value(net + row.pnl, "summary.net_pnl");
-            out->net_profit = net;
+            account(row.pnl);
         }
         return;
     }
@@ -485,7 +484,8 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
         // The hook can re-mark open lots, but closed history is immutable.
         // Never materialize that history merely to discard it at finalization.
         const int open_count = (int)range_end_trades_.size();
-        out->net_profit = report_closed_net_profit();
+        sums = report_closed_profit_sums();
+        out->net_profit = sums.net();
         out->total_trades = n_closed;
         out->trades = open_count > 0 ? new TradeC[open_count] : nullptr;
         for (int i = 0; i < open_count; ++i) {
@@ -494,15 +494,13 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
             out->trades[i] = report_trade_row(row);
             out->trades_len = i + 1;
             out->total_trades = n_closed + i + 1;
-            out->net_profit = report::finite_value(
-                out->net_profit + out->trades[i].pnl, "summary.net_pnl");
+            account(out->trades[i].pnl);
         }
         return;
     }
 
     if (n > 0) {
         out->trades = new TradeC[n];
-        double net_profit = 0.0;
 
         for (int i = 0; i < n; i++) {
             // Closed and terminal rows are detached values. Only the FULL
@@ -528,31 +526,31 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
             // A partial report keeps each fully initialized row, including
             // this one if only the following aggregate overflows.
             out->trades_len = out->total_trades = i + 1;
-            net_profit = report::finite_value(net_profit + t.pnl, "summary.net_pnl");
-            out->net_profit = net_profit;
+            account(t.pnl);
         }
     } else {
         out->trades = nullptr;
     }
 }
 
-double BacktestEngine::report_closed_net_profit() const {
-    double sum = 0.0;
+internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
+    internal::ProfitSums sums;
     if (trades_.base() != 0) {
         const auto* consumer = static_cast<const NativeExecutionConsumer*>(
             execution_consumer_slot_.ptr.get());
         if (!consumer || consumer->closed_trade_prefix().base != trades_.base())
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                 "report trade fold is missing its sealed prefix");
-        sum = report::finite_value(consumer->closed_trade_prefix().pnl, "summary.net_pnl");
+        const auto& prefix = consumer->closed_trade_prefix();
+        sums = {prefix.source_gains, prefix.source_losses};
+        report::finite_value(sums.net(), "summary.net_pnl");
     }
-    // Continue the original left fold; the decision counters use other seeds.
     for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
         const Trade trade = trades_.numeric_at(index);
         report::validate_trade(trade);
-        sum = report::finite_value(sum + trade.pnl, "summary.net_pnl");
+        (void)report::add_profit(sums, trade.pnl);
     }
-    return sum;
+    return sums;
 }
 
 void BacktestEngine::compute_report_sink_trade_metrics(
@@ -2250,6 +2248,7 @@ void OpenReportRowSource::release() noexcept {
     // Keep the report count even for synthetic rows, without retaining
     // their contents. The engine's report row accessors now refuse.
     count_ = size();
+    pnl_ = pnl();
     present_ = true;
     synthetic_.clear();
 }
@@ -2268,19 +2267,19 @@ void OpenReportRowSource::begin(
         excursions = std::make_shared<OwnedExcursions>();
         excursions->values.set_directory(owner_->trades_.scratch_directory());
     }
-    double marked = 0.0;
+    internal::ProfitSums marked;
     for (std::size_t index = 0; index < count; ++index) {
         const Trade built = build_row(index, true);
         if (!internal::closed_row_all_finite(built))
             throw std::logic_error("non-finite open-position report row");
         if (excursions)
             excursions->values.push_back({built.max_runup, built.max_drawdown});
-        marked += built.pnl;
+        marked.add(built.pnl);
     }
     // Publish only the complete, validated generation. A callback, row guard
     // or scratch failure leaves no terminal row addressable and no row PnL.
     excursions_ = std::move(excursions);
-    pnl_ = marked;
+    pnl_ = marked.net();
     count_ = count;
     present_ = count != 0;
 }

@@ -26,8 +26,8 @@
  * ✓ Read a closed row's own identifiers — its entry and exit ticket, its exit
  *   comment and its close cause — with the pineforge.h accessors, which take
  *   any handle this header produces
- * ✓ Arm a WAIT_FOR_APPLIED child after its owner's print, or bound to the
- *   whole book, and size its close with on_close_units
+ * ✓ Arm a WAIT_FOR_APPLIED child after its owner's print, or bind a closing
+ *   child to the whole book
  * ✓ Ask the kernel what a SIZED request would resolve to, before submitting
  * ✓ Extend the run specification with the fields pf_native_run_spec_v1 predates
  * ✓ Declare an auxiliary finer feed — up front, or from `on_run_begin` —
@@ -39,9 +39,8 @@
  * ✗ Streaming has no new symbols: strategy_stream_begin / _push_bar /
  *   _push_tick / _advance_time / _end / _fill_report take any handle this
  *   header produces, unchanged.
- * ✓ Answer the kernel's policy hooks: a host-sized close's units
- *   (on_close_units), a candidate's settlement price and opening shape
- *   (on_execution_terms), the last gate before a fill (on_precommit), where
+ * ✓ Answer the kernel's policy hooks: a candidate's settlement price and
+ *   opening shape (on_execution_terms), where
  *   an anchored leg is armed (on_anchored_level), and the host's own state
  *   folded into the broker-state hash (on_hash_extension). The per-bar hash
  *   rows need no new symbol: `report_policy` =
@@ -74,12 +73,9 @@
  *   [C]  on_native_margin_call             pf_native_callbacks_v1::on_margin_call -- the call's whole
  *                                          MarginCallEvent is strategy_native_margin_call_v1, by the
  *                                          ordinal the hook is handed
- *   [C]  resolve_execution_terms           pf_native_callbacks_v1::on_close_units (the units of a host-sized
- *                                          close) and pf_native_callbacks_v1::on_execution_terms (the price,
+ *   [C]  resolve_execution_terms           pf_native_callbacks_v1::on_execution_terms (the price,
  *                                          the opening shape and the grid policy)
- *   [C]  validate_execution_precommit      pf_native_callbacks_v1::on_precommit -- the plan, the inspection
- *                                          and the projected account flattened into
- *                                          pf_native_precommit_view_v1, the closed rows' P&L borrowed
+ *   [--] validate_execution_precommit      C fills use the kernel's admission.
  *   [C]  resolve_anchored_level            pf_native_callbacks_v1::on_anchored_level
  *   [C]  resolve_margin_requirement        pf_native_callbacks_v1::on_margin_requirement
  *   [C]  margin_check_allowed              pf_native_callbacks_v1::on_margin_check
@@ -88,8 +84,6 @@
  *                                          declaring ownership
  *   [C]  closed_lot_excursion              pf_native_callbacks_v1::on_lot_excursion
  *   [C]  declare_native_bar_open_hook      pf_native_callbacks_v1::on_bar_open -- a table without it
- *                                          declares none, once, when the host is created
- *   [C]  declare_native_precommit_hook     pf_native_callbacks_v1::on_precommit -- a table without it
  *                                          declares none, once, when the host is created
  *   [C]  current_partial_bar               strategy_native_partial_bar_v1
  *   [C]  native_recalculation_count        strategy_native_recalculations_v1
@@ -353,13 +347,6 @@ typedef enum pf_native_intent_e {
     PF_NATIVE_INTENT_REDUCE     = 1, /**< Reduce; see #pf_native_reduction_t. */
     PF_NATIVE_INTENT_TRANSACT   = 2, /**< `intent_value` signed units. */
     PF_NATIVE_INTENT_REVERSE_TO = 3, /**< `intent_value` target signed exposure. */
-    PF_NATIVE_INTENT_HOST_SIZED = 4, /**< A close sized by on_close_units: the
-                                      *   cohort close (#PF_NATIVE_OWNER_BIND_COHORT)
-                                      *   or a WAIT_FOR_APPLIED child that carries
-                                      *   the arm tail (#pf_native_arm_scope_t;
-                                      *   the kernel admits it under BOOK only).
-                                      *   Refused PF_NATIVE_E_UNSUPPORTED under
-                                      *   any other owner. */
     PF_NATIVE_INTENT_SIZED      = 5  /**< Kernel-sized opening (L3). */
 } pf_native_intent_t;
 
@@ -449,12 +436,11 @@ typedef enum pf_native_arm_first_match_e {
     PF_NATIVE_ARM_FIRST_MATCH_AFTER_ARM_PRINT = 1
 } pf_native_arm_first_match_t;
 
-/** What an armed CLOSING child (REDUCE, FLATTEN, a host-sized close) closes —
+/** What an armed CLOSING child (REDUCE or FLATTEN) closes —
  *  `native_order::NativeArmScope`. OWNER_LOT (the default) is the lot its
  *  owner's fill opened, and nothing a later add brings. BOOK binds it, at the
  *  arm, to the whole position that fill left, so a protective leg placed with
- *  its entry covers later adds. A host-sized close may wait for its owner only
- *  under BOOK (its units are #pf_native_callbacks_v1::on_close_units'); a
+ *  its entry covers later adds. A
  *  waiting transaction closes nothing and must keep OWNER_LOT. */
 typedef enum pf_native_arm_scope_e {
     PF_NATIVE_ARM_SCOPE_OWNER_LOT = 0,
@@ -473,12 +459,8 @@ typedef enum pf_native_owner_e {
     PF_NATIVE_OWNER_WAIT_FOR_APPLIED = 1, /**< One parent in `owner_incarnations`. */
     PF_NATIVE_OWNER_BIND_OPENING     = 2, /**< One opening + `owner_cycle`. */
     PF_NATIVE_OWNER_BIND_OPENINGS    = 3, /**< `owner_n` openings + `owner_cycle`. */
-    /** `cohort` from #strategy_native_cohort_open_v1. The kernel pairs this
-     *  owner with exactly one intent — a host-sized CLOSE — so a cohort close
-     *  is spelled #PF_NATIVE_INTENT_HOST_SIZED with this owner and no
-     *  quantity of its own: the roster's live openings are the target and the
-     *  cohort authority decides the units. That pairing is the only shape in
-     *  which HOST_SIZED is accepted here. */
+    /** Cohort owner word for readout. No C request intent accepts this owner;
+     *  use BIND_OPENINGS to close a selection of opening handles. */
     PF_NATIVE_OWNER_BIND_COHORT      = 4
 } pf_native_owner_t;
 
@@ -491,7 +473,7 @@ typedef enum pf_native_group_e {
 /** What a filled group member does to its siblings. */
 typedef enum pf_native_group_effect_e {
     PF_NATIVE_GROUP_CANCEL = 0,
-    PF_NATIVE_GROUP_REDUCE = 1
+    PF_NATIVE_GROUP_REDUCE = 1 /**< Deduct the fill from siblings on its side and cancel known opposite siblings. */
 } pf_native_group_effect_t;
 
 /** Which identity text #strategy_native_cancel_where_v1 compares.
@@ -1427,18 +1409,6 @@ typedef enum pf_native_plan_e {
     PF_NATIVE_PLAN_REVERSE_TO = 3  /**< Reach `plan_units` signed exposure. */
 } pf_native_plan_t;
 
-/** What #pf_native_callbacks_v1::on_precommit answers —
- *  `NativePrecommitVerdict`. */
-typedef enum pf_native_precommit_verdict_e {
-    PF_NATIVE_PRECOMMIT_ADMIT                  = 0, /**< The kernel's own path. */
-    PF_NATIVE_PRECOMMIT_REFUSE                 = 1, /**< A nonfinancial
-                                                     *   #PF_NATIVE_MATCH_REJECT_HOST_PRECOMMIT. */
-    PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN = 2  /**< Admit, and the host owns this one
-                                                     *   opening's margin check: the
-                                                     *   kernel's initial-margin gate is
-                                                     *   skipped for it. */
-} pf_native_precommit_verdict_t;
-
 /** Which trigger of an anchored leg the owner's fill supplies —
  *  `NativeAnchoredTrigger`, #pf_native_anchored_level_view_v1::trigger. */
 typedef enum pf_native_anchored_trigger_e {
@@ -1896,23 +1866,17 @@ typedef struct pf_native_margin_decision_v1 {
     double   equity;
 } pf_native_margin_decision_v1;
 
-/** The facts a host-sized CLOSE is resolved from, handed to
- *  #pf_native_callbacks_v1::on_close_units.
- *
- *  It is the UNITS half of `NativeExecutionTermsFacts`, and only that half:
- *  `scope_exposure_units` is what the bound scope holds at this candidate —
- *  for a cohort close, the live units of the roster's own openings and
- *  nothing else. The price half and the opening shape stay the kernel's. */
+/** reserved; ignored since ABI 8 */
 typedef struct pf_native_close_view_v1 {
-    uint32_t struct_size;   /**< sizeof(pf_native_close_view_v1). */
-    uint32_t version;       /**< PF_NATIVE_API_VERSION. */
-    uint64_t incarnation;   /**< The request being resolved. */
-    double   scope_exposure_units;   /**< What the bound scope holds here. */
-    double   default_resolved_price; /**< The price the kernel would settle at. */
-    double   position_units;         /**< The whole physical book, signed. */
+    uint32_t struct_size;
+    uint32_t version;
+    uint64_t incarnation;
+    double   scope_exposure_units;
+    double   default_resolved_price;
+    double   position_units;
     uint64_t cursor_ordinal;
     int64_t  cursor_effective_time_ms;
-    uint32_t is_buy;        /**< 0/1: the side this candidate would trade on. */
+    uint32_t is_buy;
     uint32_t reserved0;
 } pf_native_close_view_v1;
 
@@ -1995,8 +1959,7 @@ typedef struct pf_native_terms_view_v1 {
 } pf_native_terms_view_v1;
 
 /** The price half of the terms #pf_native_callbacks_v1::on_execution_terms
- *  answers — `ExecutionTerms` less its units, which
- *  #pf_native_callbacks_v1::on_close_units answers for a host-sized close.
+ *  answers — settlement price, opening shape and grid policy.
  *  The runtime fills it with the kernel's default (`default_resolved_price`,
  *  TRANSACT, SNAP) before the call. */
 typedef struct pf_native_terms_v1 {
@@ -2007,45 +1970,40 @@ typedef struct pf_native_terms_v1 {
     uint32_t grid_policy;    /**< #pf_native_grid_policy_t. */
 } pf_native_terms_v1;
 
-/** The last facts before one execution's physical effect, handed to
- *  #pf_native_callbacks_v1::on_precommit — `NativePrecommitView`: the plan,
- *  the prices, the settlement inspection, and the account the fill would
- *  leave (the projection's closed rows' P&L, borrowed for the call, in
- *  roster order). Offered once per ready attempt, never for an inspection,
- *  and only when the settlement is ready to apply. */
+/** reserved; ignored since ABI 8 */
 typedef struct pf_native_precommit_view_v1 {
-    uint32_t struct_size;              /**< sizeof(pf_native_precommit_view_v1). */
-    uint32_t version;                  /**< PF_NATIVE_API_VERSION. */
-    uint64_t incarnation;              /**< The request about to execute. */
-    uint32_t intent;                   /**< #pf_native_intent_t of that request. */
-    uint32_t plan;                     /**< #pf_native_plan_t. */
-    double   plan_units;               /**< See #pf_native_plan_t. */
+    uint32_t struct_size;
+    uint32_t version;
+    uint64_t incarnation;
+    uint32_t intent;
+    uint32_t plan;
+    double   plan_units;
     double   raw_price;
     double   resolved_price;
     double   inspected_closed_units;
     double   inspected_opened_units;
     double   inspected_current_ticket;
-    uint32_t current;                  /**< 1 for #strategy_native_execute_current_v1. */
-    uint32_t would_open;               /**< 0/1: the fill opens a lot. */
-    uint32_t incoming_short;           /**< 0/1: the opened lot is short. */
-    uint32_t reserved0;                /**< Always 0. */
+    uint32_t current;
+    uint32_t would_open;
+    uint32_t incoming_short;
+    uint32_t reserved0;
     double   resulting_abs_units;
     uint64_t resulting_lot_count;
     double   resulting_abs_notional;
-    double   realized_balance;         /**< After the fill, account currency. */
-    double   remaining_entry_cost;     /**< Paid costs on the resulting book. */
-    double   marked_equity;            /**< After the fill, at its price. */
+    double   realized_balance;
+    double   remaining_entry_cost;
+    double   marked_equity;
     int64_t  cycle_after;
     double   signed_units_after;
-    const double* closed_row_pnl;      /**< `closed_row_count` values; borrowed. */
+    const double* closed_row_pnl;
     uint64_t closed_row_count;
     uint64_t cursor_ordinal;
     int64_t  cursor_effective_time_ms;
     double   cursor_t;
     int32_t  cursor_interval_index;
-    uint8_t  cursor_provenance;        /**< #pf_native_price_provenance_t. */
-    uint8_t  cursor_path_phase;        /**< #pf_native_path_phase_t. */
-    uint8_t  reserved1[2];             /**< Always 0. */
+    uint8_t  cursor_provenance;
+    uint8_t  cursor_path_phase;
+    uint8_t  reserved1[2];
 } pf_native_precommit_view_v1;
 
 /** One anchored leg's materialization, handed to
@@ -2595,39 +2553,22 @@ typedef struct pf_native_callbacks_v1 {
     int (*on_lot_excursion)(void* user, const pf_native_lot_excursion_v1* facts,
                             double* favorable, double* adverse);
 
-    /** How many units a host-sized CLOSE takes — the units half of
-     *  `resolve_execution_terms` (the price half is `on_execution_terms`).
-     *  Consulted for #PF_NATIVE_INTENT_HOST_SIZED candidates and nothing
-     *  else; without it a cohort close resolves no quantity and stands
-     *  deferred, which is exactly what the C++ default does. ANSWERING
-     *  callback: return #PF_NATIVE_ANSWER_DEFAULT to keep that default, any
-     *  other value to close @p units of
-     *  #pf_native_close_view_v1::scope_exposure_units. */
+    /** reserved; ignored since ABI 8 */
     int (*on_close_units)(void* user, const pf_native_close_view_v1* view, double* units);
-    /* ── The additive policy-hook tail (the C policy-hook integration). Read only when
-     * `struct_size` is the policy layout or the current sizeof; a caller
-     * sending an earlier layout stops at `on_close_units` (or at
-     * `on_margin_call`) and gets the kernel's own answers for all four,
-     * exactly the C++ defaults. All four are ANSWERING callbacks. The
-     * reserved marker after this tail publishes the current layout whose
-     * lot-excursion facts include their fee tail. ── */
+
+    /* The policy callbacks below are present in the policy and full tables.
+     * Shorter tables use the kernel's defaults. */
     /** The price half of `resolve_execution_terms`, consulted at EVERY
      *  matching candidate once installed. ANSWERING callback: return
      *  #PF_NATIVE_ANSWER_DEFAULT to keep the kernel's terms, any other value
      *  to settle at @p out's price, shape and grid policy. @p out arrives
      *  holding the kernel's own. A shape or grid word outside its enumeration
      *  is the kernel's #PF_NATIVE_MATCH_REJECT_INVALID_TERMS, as is a shape
-     *  other than TRANSACT on anything but an opening. The units half stays
-     *  `on_close_units`'. */
+     *  other than TRANSACT on anything but an opening. */
     int (*on_execution_terms)(void* user, const pf_native_terms_view_v1* view,
                               pf_native_terms_v1* out);
 
-    /** The last gate before one execution's physical effect —
-     *  `validate_execution_precommit`. ANSWERING callback: return
-     *  #PF_NATIVE_ANSWER_DEFAULT to admit it on the kernel's own path, any
-     *  other value to use @p verdict (#pf_native_precommit_verdict_t). A
-     *  verdict word outside the enumeration refuses, the conservative
-     *  reading of an answer the kernel cannot act on. */
+    /** reserved; ignored since ABI 8 */
     int (*on_precommit)(void* user, const pf_native_precommit_view_v1* view,
                         uint32_t* verdict);
 
@@ -2664,9 +2605,7 @@ typedef struct pf_native_callbacks_v1 {
 #define PF_NATIVE_CALLBACKS_V1_BASE_SIZE \
     ((uint32_t)offsetof(pf_native_callbacks_v1, on_recalculate))
 
-/** Byte length of #pf_native_callbacks_v1 with the six-hook tail but without
- *  the policy-hook tail — the second of its four published layouts, and the
- *  `sizeof` every caller compiled before that tail existed sends. */
+/** Byte length of the published hook table, before the policy hooks. */
 #define PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE \
     ((uint32_t)offsetof(pf_native_callbacks_v1, on_execution_terms))
 

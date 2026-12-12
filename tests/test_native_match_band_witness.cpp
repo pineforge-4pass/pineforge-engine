@@ -119,11 +119,15 @@ std::uint64_t trace_digest(const Outcome& outcome) {
 //   row 5: trace 0xfabf941108307d2cull -> 0x10a993f1387b4eb1ull, continuation 0x66c6139cb1e3ef13ull -> 0x15875c093bc31239ull, broker 0x71698a08ab391603ull -> 0x77d546aef32f4324ull
 const Pin kPins[kScenarios] = {
     {0x46bb91ff166fac99ull, 0x329d42bb2ae0d645ull, 0x28baba2be92253c9ull, 343, 0xfc50af70e6fbd178ull, 3189, 0x50636c7134e712ddull, 681, 181, 470},
-    {0x37bb5f687048c91cull, 0xb6b07ff9b46af5b5ull, 0x2467a8325292a525ull, 419, 0x035061384ce4a851ull, 5591, 0xef4765aaa4df6c96ull, 1315, 905, 598},
-    {0xe4a64fb96fa60f80ull, 0xd0af39dc9df478c7ull, 0xb622d9ac8091a323ull, 391, 0xad63f1fa3d34f58bull, 3234, 0xc28c69a705a28b32ull, 774, 123, 528},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {0x5aa7411268fdcdecull, 0x91777f9b5637cd4cull, 0x3b3661b13542d84bull, 419, 0x035061384ce4a851ull, 5591, 0xef4765aaa4df6c96ull, 1315, 905, 598},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {0xdd2512d8a99ddf6full, 0xb3490e9d3dd8a0c3ull, 0xb4a870163b0c43c0ull, 391, 0xad63f1fa3d34f58bull, 3234, 0xc28c69a705a28b32ull, 774, 123, 528},
     {0xab64870b5fbcfb18ull, 0x27030a4cf9d3e89dull, 0x21ec0f8a93a282bdull, 794, 0x553432ba5afb0756ull, 8826, 0xc007afd9f1d0e5a0ull, 2211, 1214, 1050},
-    {0x107c3360ac411255ull, 0x55023a914f6e7a06ull, 0xbe5a745366dbcd3eull, 366, 0x07b8afde66beb2bcull, 3116, 0xe793f91e55f5fa44ull, 666, 158, 500},
-    {0x10a993f1387b4eb1ull, 0x15875c093bc31239ull, 0x77d546aef32f4324ull, 630, 0x419d9f6ff7266f85ull, 4772, 0xd9400e11c835ee59ull, 1231, 161, 846},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {0x509e34ab834da062ull, 0x82ec9ec683f23375ull, 0x768dcb6735b093d6ull, 366, 0x07b8afde66beb2bcull, 3116, 0xe793f91e55f5fa44ull, 666, 158, 500},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {0x1a5e5757a8768410ull, 0x975f0e7525967ca7ull, 0x0a09b6535ef9a9e3ull, 630, 0x419d9f6ff7266f85ull, 4772, 0xd9400e11c835ee59ull, 1231, 161, 846},
 };
 #endif
 

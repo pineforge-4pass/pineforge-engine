@@ -162,11 +162,11 @@ Prints point_prints(double price) {
 
 enum class Observation { SeparateClose, Fill, Refusal, Call, NoCall };
 
-// off_call >= 0 gives the run without the magnifier its own first-call size.
+// The first call on the entry bar defaults to the entry price.
 // clear_fill_bar also requires, with the magnifier, no margin call anywhere on the fill bar.
 void short_row(const char* row, const Order& order, Observation observation,
                double call_size = 0.0, const Prints* fill_path = nullptr,
-               double off_call = -1.0, bool clear_fill_bar = false) {
+               double call_price = missing, bool clear_fill_bar = false) {
     const int before = failures;
     const auto path = fill_path ? *fill_path : point_prints(order.next_open);
     const double fill = !std::isfinite(order.stop) ? path.front()
@@ -217,7 +217,7 @@ void short_row(const char* row, const Order& order, Observation observation,
             }
             continue;
         }
-        // A missing stop fill cannot establish that no call occurred at its price.
+        // Check the entry before comparing its first call.
         const double opened = order.buy ? order.quantity : -order.quantity;
         if (strategy.entry_fills != 1 || strategy.entry_opened != opened ||
             strategy.entry_bar_time != 240'000 || strategy.entry_price != fill) {
@@ -225,7 +225,7 @@ void short_row(const char* row, const Order& order, Observation observation,
                          " bar %lld expected 240000, price %.17g expected %.17g%s\n", row, mode,
                          strategy.entry_fills, strategy.entry_opened, opened,
                          static_cast<long long>(strategy.entry_bar_time), strategy.entry_price, fill,
-                         observation == Observation::Fill ? "" : "; fill-price call NOT COMPARED");
+                         observation == Observation::Fill ? "" : "; first call NOT COMPARED");
             ++failures;
             continue;
         }
@@ -240,20 +240,21 @@ void short_row(const char* row, const Order& order, Observation observation,
         }
         if (observation == Observation::Fill) continue;
         double first_call = 0.0;
+        double first_price = missing;
         for (int i = 0; i < strategy.trade_count(); ++i) {
             const auto trade = strategy.get_trade(i);
             if (trade.is_long == order.buy && trade.entry_id == "Entry" && trade.exit_comment == "Margin call" &&
-                trade.entry_bar_index == 3 && trade.exit_bar_index == 3 &&
-                trade.entry_price == fill && trade.exit_price == fill) {
+                trade.entry_bar_index == 3 && trade.exit_bar_index == 3 && trade.entry_price == fill) {
                 first_call = trade.qty;
+                first_price = trade.exit_price;
                 break;
             }
         }
-        const double want = !magnified && off_call >= 0.0 ? off_call
-            : observation == Observation::NoCall ? 0.0 : call_size;
-        if (first_call != want) {
-            std::fprintf(stderr, "%s (%s): FAIL first call at %.17g on entry bar: %.17g expected %.17g\n",
-                         row, mode, fill, first_call, want);
+        const double want = observation == Observation::NoCall ? 0.0 : call_size;
+        const double want_price = std::isfinite(call_price) ? call_price : fill;
+        if (first_call != want || (first_call != 0.0 && first_price != want_price)) {
+            std::fprintf(stderr, "%s (%s): FAIL first call on entry bar: %.17g at %.17g expected %.17g at %.17g\n",
+                         row, mode, first_call, first_price, want, want_price);
             ++failures;
         }
         if (magnified && clear_fill_bar) {
@@ -331,10 +332,11 @@ int main() {
     // Measured on TradingView with owned scripts (2026-12-04)
     short_row("T3 separate close entry-bar call",
               {11200, 1, false, 10, 23, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 1);
-    // Q=floor(13165/1000)-1. sf=14400-(13265-300+200)=1235, in [1200,1500): four.
-    // Measured on TradingView with owned scripts (2026-12-04)
+    // expectation corrected: (13265, 1) -> (12465, 5), because 14400-(12465-300+1000) keeps the 1235 shortfall.
+    // Measured on TradingView with owned scripts (2026-12-04): four units called after the separate close.
+    // Derived, not measured: these inputs keep the shortfall without spending the earlier close's gain.
     short_row("V-qty T3 twelve contracts",
-              {13265, 1, false, 12, 24, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 4);
+              {12465, 5, false, 12, 24, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 4);
 
     // The same 1001-long -> 1000-short stop at 19. Fees: 1001 on the seed, 2001 on the turn.
     // Use an exactly representable deficit at 19 so admission and the intrabar check can be seen separately.
@@ -346,17 +348,26 @@ int main() {
     // Measured on TradingView with owned scripts (2026-12-04, 2026-12-05)
     short_row("T4 stop reversal gaps at open", stop, Observation::Call, 1, &gap);
 
-    // A 10-short turned by a 10-long stop at 20 inside the bar, pv=1. The one cash order
-    // fee of 20 is split 10 / 10 over the closed and opened units. Funds before the turn's
-    // fee are capital-20. The bar runs on to 21, so a later check is not at the fill price.
-    // With the magnifier the long is called on its fill bar at the bar's adverse extreme, which
-    // in this rising bar is the fill: 205-10=195 < 200, one contract is called at the fill.
     const Prints rise{19, 19, 20, 21, 21, 21};
-    // Measured on TradingView with owned scripts (2026-12-05)
-    // Derived from the measured rule; not measured on TradingView: the numbers.
+    // Derived, not measured. The fill look omits the opening half of the fee:
+    // 225 - 20 - 10 = 195 < 200. At 21, equity is 225 - 20 - 20 + 10 = 195.
+    // The shortage of 15 is below one unit, so the first call takes one.
+    // expectation corrected: 20 -> 21 with the magnifier, because the call
+    // waits for the next path point, as it does without the magnifier.
     short_row("Q1 stop turn short by its own fee",
               {225, -10, true, 10, 19, CommissionType::CASH_PER_ORDER, 20, 20, false, 20, 1},
-              Observation::Call, 1, &rise, 0);
+              Observation::Call, 1, &rise, 21);
+    // TradingView recorded this shape on 2026-12-05: a long stop turns a
+    // smaller short inside a magnified bar with a fee per order.
+    // Derived, not measured: 235 - 30 = 205 before the turn. Its fee is
+    // 10 for closing 5 and 20 for opening 10. The fill look sees 195 < 200;
+    // paid equity is 175. At 21, equity is 175 + 10 = 185. The shortage
+    // is 210 - 185 = 25, so the call takes 4 * floor(25 / 21) = 4 units.
+    // They fit (185 / 6 > 21) and 185 - 30 > 6 * 21. Crediting the closing
+    // share at the fill would give 200 - (175 + 10) = 15, only one at 20.
+    short_row("Q2 stop turn closes fewer units than it opens",
+              {235, -5, true, 10, 19, CommissionType::CASH_PER_ORDER, 30, 20, false, 20, 1},
+              Observation::Call, 4, &rise, 21);
 
     // Market turn at 20. After the seed fee and the whole turning ticket,
     // sf=10000-(10100-20-220)=140; at Q=11, sf=11000-(11100-20-240)=160. Both < m=1000.

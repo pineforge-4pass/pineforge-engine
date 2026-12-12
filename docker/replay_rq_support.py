@@ -280,11 +280,10 @@ def nondyadic_source(qty, entry, exit_price):
     pointvalue, fx, fee = 1.0, 1.0, 0.07
     entry_commission = fee * qty
     exit_commission = fee * qty
-    # engine_orders.cpp:102-104: subtract, multiply left to right, then
-    # subtract the sum of the two fees. A full close retains its entry fee.
+    # Only profit uses the tick products. Excursions track the raw move.
+    bought, sold = round(entry * 10) * 0.1, round(exit_price * 10) * 0.1
     gross = (exit_price - entry) * qty * pointvalue * fx
-    pnl = gross
-    pnl -= entry_commission + exit_commission
+    pnl = (sold - bought) * qty * pointvalue * fx - (entry_commission + exit_commission)
     entry_cost = entry * qty * pointvalue * fx
     return {"qty": qty, "entry_price": entry, "exit_price": exit_price,
             "pnl": pnl, "commission": entry_commission + exit_commission,
@@ -324,8 +323,18 @@ def sources(shape):
     return [source(4, fee=fee), source(2, fee=fee)]
 
 
+def signed_net(results):
+    gains = losses = 0.0
+    for result in results:
+        if result > 0:
+            gains += result
+        else:
+            losses += result
+    return gains + losses
+
+
 def assert_exact(document, shape, *, capital=10000.0):
-    """C1 independent scenario oracle AND settlement-operand fold; no tolerance."""
+    """Independent settlement operands and final row balances; no tolerance."""
     expected = sources(shape)
     same(document["replay"]["initial_capital"], capital)
     same(document["replay"]["pointvalue"], 1.0)
@@ -368,11 +377,13 @@ def assert_exact(document, shape, *, capital=10000.0):
     for rows in parents.values():
         assert {row["slice_count"] for row in rows} == {len(rows)}
         assert sorted(row["slice_index"] for row in rows) == list(range(len(rows)))
-    # Two independent folds: expected schedule operands and real retained R10.
-    reference, replayed = [0.0], [0.0]
-    for index, wanted in enumerate(expected):
-        reference.append(reference[-1] + wanted["pnl"])
-        replayed.append(replayed[-1] + originals[index][0])
+    # In these schedules the splits are exact. Compare the independently
+    # priced closes with the reported slices at every physical boundary.
+    reference, replayed = [], []
+    for cutoff in range(len(expected) + 1):
+        reference.append(signed_net(row["pnl"] for row in expected[:cutoff]))
+        replayed.append(signed_net(row["pnl"] for row in document["trades"]
+                                   if not row["open_at_end"] and row["settlement_index"] < cutoff))
         same(replayed[-1], reference[-1])
     same(document["replay"]["net_profit_sum"], reference[-1])
     same(document["replay"]["net_profit_sum"], replayed[-1])
@@ -434,10 +445,9 @@ def assert_q_schedule(document, shape, *, selected_anchor=False):
             term = ((128.0 - 128.0) - (1.0 + 1.0)) + term
         if shape == "cancellation":
             large = float(1 << 54)
-            two_lot_average = (1.0 + large) / 2.0
             if bar == 2:
-                term = (large - two_lot_average) * 2.0
+                term = (large - 1.0) + (large - large)
             if bar == 3:
-                three_lot_average = ((two_lot_average * 2.0) + (large * 2.0)) / 3.0
-                term = ((large * 2.0) - three_lot_average) * 3.0
+                mark = large * 2.0
+                term = (mark - 1.0) + (mark - large) + (mark - mark)
         same(point["equity_term"], term)

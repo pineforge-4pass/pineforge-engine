@@ -40,8 +40,7 @@ private:
 
     void on_source_bar(const Bar&) override {
         const auto position = physical_position();
-        const bool after_fill = current_partial_bar().has_value();
-        if (!after_fill) {
+        if (!current_partial_bar()) {
             auto& result = results.at(bar_index_);
             result.position = position.signed_units;
             result.closed = closed_trade_count();
@@ -62,6 +61,9 @@ private:
             return;
         }
         const bool restart = shape_ == Shape::CloseAll && bar_index_ == 4;
+        // The owned script recorded on 2026-12-06 also sends on the
+        // closing calculation after a fill on the last stretch.
+        const bool after_fill = !results.at(bar_index_).fills.empty();
         if ((bar_index_ == 0 || (after_fill && (bar_index_ <= 2 || restart)))
             && position.lot_count < (restart ? 4U : 6U))
             strategy_entry(std::to_string(position.lot_count), true, no_price, no_price, 1.0);

@@ -186,8 +186,8 @@ bool& ema_na_warmup_flag();
 // newest holder. The answer is na while bar_index - origin < length - 1 or
 // while no present value is available; an offset is the winning call's chart
 // bar minus the current chart bar. A site that runs on every bar gives the
-// same answers when its inputs are present. Range under CallWindow also waits
-// for length present executions of its site.
+// same answers when its inputs are present. Range always waits for length
+// present samples.
 //
 // The following historical notes describe the default BarRing policy.
 // Per-context bar index for bar-addressed window state (thread-local).
@@ -1937,40 +1937,21 @@ public:
 };
 
 class Range {
-    struct Bars {
-        Highest highest;
-        Lowest lowest;
-        explicit Bars(int length) : highest(length), lowest(length) {}
-        std::optional<int> unused_bar_length() const noexcept {
-            return initial_extreme_length(lowest) ? initial_extreme_length(highest) : std::nullopt;
-        }
-        void observe_owned_storage(OwnedStorage& out) const noexcept {
-            observe_owned_members(out, highest, lowest);
-        }
-    };
-    struct Calls {
-        int length_;
-        ::pineforge::detail::ExtremeCallWindow highest_, lowest_;
-        explicit Calls(int length)
-            : length_(length > 0 ? length : 0),
-              highest_(static_cast<std::size_t>(length_), window_cache_capacity()),
-              lowest_(static_cast<std::size_t>(length_), window_cache_capacity()) {}
-        double sample(double src, bool advance);
-        void observe_owned_storage(OwnedStorage& out) const noexcept {
-            observe_owned_members(out, highest_, lowest_);
-        }
-    };
-    ::pineforge::detail::ExtremeWindowStorage<Bars, Calls> state_;
-    friend std::optional<int> initial_extreme_length(const Range& value) noexcept {
-        return value.state_.unused_bar_length();
-    }
+    int length_;
+    ::pineforge::detail::ExtremeCallWindow highest_, lowest_;
+    double sample(double src, bool advance);
+
+    // Both constructor forms already use present samples; no conversion is needed.
+    friend std::optional<int> initial_extreme_length(const Range&) noexcept { return std::nullopt; }
 public:
-    explicit Range(int length, ExtremeWindow window = ExtremeWindow::BarRing) : state_(length, window) {}
+    explicit Range(int length, ExtremeWindow = ExtremeWindow::BarRing)
+        : length_(length > 0 ? length : 0),
+          highest_(static_cast<std::size_t>(length_), window_cache_capacity()),
+          lowest_(static_cast<std::size_t>(length_), window_cache_capacity()) {}
     double compute(double src);
     double recompute(double src);
-public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        state_.observe_owned_storage(out);
+        observe_owned_members(out, highest_, lowest_);
     }
 };
 

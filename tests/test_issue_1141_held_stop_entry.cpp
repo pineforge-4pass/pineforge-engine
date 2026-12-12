@@ -628,6 +628,8 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     const double base = c.base_price;
     const double dir = c.stop_is_long ? 1.0 : -1.0;
     const double stop_px = base + dir * c.stop_distance;
+    // Where close_all ends a position that the refused stop never turned.
+    const double refused_close_px = stop_px - dir * 2.0;
     if (c.shape == Shape::MarketReversalNextBarStop) {
         if (c.expect_stop_fill) {
             return {
@@ -653,21 +655,21 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {tag + "-held", tag + "-rev1", c.stop_is_long, c.default_qty_value, 0, 2, base, base, false},
             {tag + "-rev1", tag + "-back", !c.stop_is_long, c.default_qty_value, 2, 3, base, base, false},
             {tag + "-back", tag + "-rev2", c.stop_is_long, c.default_qty_value, 3, 4, base, base, false},
-            {tag + "-rev2", tag + "-stop", !c.stop_is_long, c.default_qty_value, 4, 5, base, stop_px, false},
+            {tag + "-rev2", "__close__", !c.stop_is_long, c.default_qty_value, 4, 6, base, refused_close_px, false},
         };
     }
     if (c.shape == Shape::UnreversedOppositePosition) {
         const double tp_px = base + dir * 2.0;
         return {
             {tag + "-held", tag + "-tp", c.stop_is_long, c.default_qty_value, 0, 2, base, tp_px, true},
-            {tag + "-opp", tag + "-stop", !c.stop_is_long, c.default_qty_value, 2, 3, tp_px, stop_px, false},
+            {tag + "-opp", "__close__", !c.stop_is_long, c.default_qty_value, 2, 4, tp_px, refused_close_px, false},
         };
     }
     if (c.shape == Shape::MarketReversalPyr2AtCap) {
         return {
             {tag + "-held1", tag + "-rev", c.stop_is_long, c.default_qty_value, 0, 3, base, base, false},
             {tag + "-held2", tag + "-rev", c.stop_is_long, c.default_qty_value, 1, 3, base, base, false},
-            {tag + "-rev", tag + "-stop", !c.stop_is_long, c.default_qty_value, 3, 4, base, stop_px, false},
+            {tag + "-rev", "__close__", !c.stop_is_long, c.default_qty_value, 3, 5, base, refused_close_px, false},
         };
     }
     if (c.shape == Shape::CoplacedWhileHoldingEntry
@@ -678,8 +680,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
         return {
             {first, tag + "-held", !c.stop_is_long, c.default_qty_value, 0, 1, base, base, false},
             {tag + "-held", tag + "-rev", c.stop_is_long, c.default_qty_value, 1, 2, base, base, false},
-            {tag + "-rev", tag + "-stop", !c.stop_is_long, c.default_qty_value, 2, 3, base, stop_px, false},
-            {tag + "-stop", "__close__", c.stop_is_long, c.default_qty_value, 3, 4, stop_px, close_px, false},
+            {tag + "-rev", "__close__", !c.stop_is_long, c.default_qty_value, 2, 4, base, close_px, false},
         };
     }
     if (c.shape == Shape::MarketReversalSameBarStop) {
@@ -711,27 +712,25 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
         return {
             {tag + "-A", "__close__", c.stop_is_long, c.default_qty_value, 0, 1, base, base, false},
             {tag + "-L", tag + "-B", c.stop_is_long, c.default_qty_value, 1, 3, base, c.limit_price, false},
-            {tag + "-B", tag + "-S", !c.stop_is_long, c.default_qty_value, 3, 3, c.limit_price, c.stop_price, false},
+            {tag + "-B", "__close__", !c.stop_is_long, c.default_qty_value, 3, 6, c.limit_price, c.close_price, false},
         };
     }
     if (c.shape == Shape::Margin0CoplacedCloseThenStop) {
-        const double close_px = stop_px - dir * 2.0;
         return {
             {tag + "-A", "__close__" + tag + "-A", c.stop_is_long, c.default_qty_value, 0, 1, base, base, false},
-            {tag + "-S", "__close__", c.stop_is_long, c.default_qty_value, 2, 3, stop_px, close_px, false},
         };
     }
     if (c.shape == Shape::StopReversalNextBarStop) {
         const double rev_stop_px = base - dir * 2.0;
         return {
             {tag + "-held", tag + "-rev", c.stop_is_long, c.default_qty_value, 0, 2, base, rev_stop_px, false},
-            {tag + "-rev", tag + "-stop", !c.stop_is_long, c.default_qty_value, 2, 3, rev_stop_px, stop_px, false},
+            {tag + "-rev", "__close__", !c.stop_is_long, c.default_qty_value, 2, 4, rev_stop_px, refused_close_px, false},
         };
     }
     if (c.shape == Shape::MarketReversalStopExitAfterReversal) {
         return {
             {tag + "-held", tag + "-rev", c.stop_is_long, c.default_qty_value, 0, 2, base, base, false},
-            {tag + "-rev", tag + "-stop", !c.stop_is_long, c.default_qty_value, 2, 4, base, stop_px, false},
+            {tag + "-rev", "__close__", !c.stop_is_long, c.default_qty_value, 2, 5, base, refused_close_px, false},
         };
     }
     const double loss_px = stop_px - dir * kLossDistance;
@@ -886,85 +885,77 @@ int main() {
          true, true, true, true, 2, 100000.0, 1.0, 0.0, 100.0, 100.0,
          2046.0, 25.0, kNaN, kNaN, kNaN, kNaN, 0.0},
 
-        // Round 4 BOUNDARY rows (TradingView not read; kept as today / main).
-        // Main behaviour derived from 7a14dff~2 (rule3 absent at submit_or_replace:5109-5115)
-        // and pre-guard validate_precommit (7a14dff~4:18985-18990): prior_cycle_close_only
-        // (pine_adapter.cpp:19044-19055) -> CloseOpposite (19098) when created_side != live_side
-        // (g1-g5, r2b, r3b: stop closes opposite lot to flat), and ReverseTo (18864) when
-        // created_side == live_side (r1b, r4b: stop reverses opposite lot to stop side).
-        // G1: TradingView not read; kept as today (held stop in an OCA group).
+        // Boundary rows. Each calls the stop when the book already holds all the entries its
+        // side may have, so the call is refused for good. Derived from the recorded rows
+        // above, not measured.
+        // G1: the stop in an OCA group.
         {"g1", "boundary-g1-held-stop-in-oca-group", Shape::MarketReversalNextBarStop,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0, "g1", 1},
-        // G2: TradingView not read; kept as today (more than one opposite market entry before firing).
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0, "g1", 1},
+        // G2: more than one opposite market entry before the stop's price.
         {"g2", "boundary-g2-multiple-opposite-market-entries", Shape::MarketReversalMultipleOppositeEntries,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
-        // G3: TradingView not read; kept as today (guard alone with magnifier on, outside flat co-placed shape).
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
+        // G3: the stop called on the next bar, with the magnifier on.
         {"g3", "boundary-g3-guard-alone-with-magnifier-on", Shape::MarketReversalNextBarStop,
-         false, true, true, true, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
-        // G4: TradingView not read; kept as today (stop opposite a held position that was not reversed).
+         false, true, false, true, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
+        // G4: the held position ends at its exit, not at a turn.
         {"g4", "boundary-g4-stop-opposite-unreversed-position", Shape::UnreversedOppositePosition,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
-        // G5: TradingView not read; kept as today (guard under pyramiding=2 at cap).
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
+        // G5: two lots held at pyramiding=2.
         {"g5", "boundary-g5-guard-pyramiding-2", Shape::MarketReversalPyr2AtCap,
-         false, true, true, false, 2, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
-        // R1: TradingView not read; kept as today (co-placed while already holding entry lots).
+         false, true, false, false, 2, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
+        // Measured on TradingView (2026-12-12): the market entry called before the stop
+        // fills its side, so the stop's call is refused for good.
+        // expectation corrected: -1 -> +1, because the last long stays open until close_all.
         {"r1b", "boundary-r1-coplaced-while-holding-entry-lot", Shape::CoplacedWhileHoldingEntry,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, -1.0},
-        // R2: TradingView not read; kept as today (co-placed with fixed qty other than read unit qty).
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
+        // R2: called with the market entry, two units each.
         {"r2b", "boundary-r2-coplaced-fixed-qty-other-than-one", Shape::MarketReversalSameBarStop,
-         false, true, true, false, 1, kCapital, 2.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
-        // R3: TradingView not read; kept as today (co-placed market entry in an OCA group).
+         false, true, false, false, 1, kCapital, 2.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 2.0},
+        // R3: called with a market entry in an OCA group.
         {"r3b", "boundary-r3-coplaced-market-entry-in-oca", Shape::MarketReversalSameBarStop,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0, "", 0, "r3g", 2},
-        // R4: TradingView not read; kept as today (co-placed while holding a lot opened by strategy.order).
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0, "", 0, "r3g", 2},
+        // Measured on TradingView (2026-12-12): the market entry called before the stop
+        // fills its side, so the stop's call is refused for good.
+        // expectation corrected: -1 -> +1, because the last long stays open until close_all.
         {"r4b", "boundary-r4-coplaced-while-holding-order-lot", Shape::CoplacedWhileHoldingOrder,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, -1.0},
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
 
-        // Round 5 BOUNDARY rows (not read; kept as today / main).
-        // G6: not read; kept as today (exit bound by from_entry to B pending when S triggers).
+        // G6: the turn has an exit of its own. Derived like the rows above.
         {"g6", "boundary-g6-bound-exit-pending-for-reversal", Shape::LimitReversalSameBarStop,
-         true, true, true, false, 1, 100000.0, 2.0, 0.1, 25.0, 100.0,
-         2316.00, 0.0, 2318.03, 2320.07, 2321.81, 2321.00, 0.0, "", 0, "", 0, true},
-        // G7: not read; kept as today (held lot opened on a bar that also ran strategy.close_all).
+         true, true, false, false, 1, 100000.0, 2.0, 0.1, 25.0, 100.0,
+         2316.00, 0.0, 2318.03, 2320.07, 2321.81, 2321.00, -2.0, "", 0, "", 0, true},
+        // G7: the held lot opened on a bar that also ran strategy.close_all.
         {"g7", "boundary-g7-held-lot-opened-on-close-all-bar", Shape::LimitReversalCloseAllHeldBar,
-         true, true, true, false, 1, 100000.0, 2.0, 0.1, 25.0, 100.0,
-         2316.00, 0.0, 2318.03, 2320.07, 2321.81, 2321.00, 0.0},
+         true, true, false, false, 1, 100000.0, 2.0, 0.1, 25.0, 100.0,
+         2316.00, 0.0, 2318.03, 2320.07, 2321.81, 2321.00, -2.0},
 
-        // Round 6 review rows (not read; kept as today / main).
-        // M0: not read; kept as today (margins 0, POOC, pyr=1, qty=1, bar t from flat
-        // entry("A", long) + entry("S", long, stop), bar t+1 close("A"), bar t+2 reach S).
-        // Derived from main (e500569e:src/source/pine_adapter.cpp:5109-5115, 12171):
-        // S has projection_over_pyramiding=false on main so withdraw_unplaced_cap_adds
-        // leaves S live at bar 1 open; close("A") closes A at bar 1 close (base); S opens
-        // long from flat at bar 2 (stop_px) and close_all closes S at bar 3 (close_px).
+        // M0: margins 0. The market entry A fills its side in the book before S is called,
+        // so S is refused, and the close of A leaves the book flat. Derived, not measured.
         {"m0", "margin0-coplaced-close-then-stop", Shape::Margin0CoplacedCloseThenStop,
-         true, true, true, true, 1, kCapital, 1.0, 0.0, 0.0, 0.0,
-         2046.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
-        // N2: not read; kept as today (stop co-placed from flat with bar magnifier off;
-        // r1/r2/u1/u2 read held next-bar stops with magnifier off while r1-mag1/r2-mag1/w1/w2
-        // read flat co-placement only with magnifier on).
+         true, true, false, true, 1, kCapital, 1.0, 0.0, 0.0, 0.0,
+         2046.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
+        // N2: called with the market entry from a flat book, with the magnifier off.
+        // Derived, not measured.
         {"n2", "boundary-n2-coplaced-magnifier-off", Shape::MarketReversalSameBarStop,
-         false, true, true, false, 1, 100000.0, 1.0, 0.0, 100.0, 100.0,
-         2060.0, 8.0, kNaN, kNaN, kNaN, kNaN, 0.0},
-        // G4K: not read; kept as today (held position reversed by a stop entry, not a read
-        // market or unmagnified limit reversal; split from reversed_held_position).
+         false, true, false, false, 1, 100000.0, 1.0, 0.0, 100.0, 100.0,
+         2060.0, 8.0, kNaN, kNaN, kNaN, kNaN, 1.0},
+        // G4K: a stop entry turns the held position. Derived, not measured.
         {"g4k", "boundary-g4k-stop-entry-reversal", Shape::StopReversalNextBarStop,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
-        // G6S: not read; kept as today (exit bound by from_entry to the stop itself pending
-        // when the stop triggers; split from no_bound_exit_pending_for_stop_or_reversal).
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
+        // G6S: an exit bound to the refused stop is called later. Derived, not measured.
         {"g6s", "boundary-g6s-bound-exit-pending-for-stop", Shape::MarketReversalStopExitAfterReversal,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
 
         // Third TradingView reading for #1141's shape (engine issue #1128).
         // x rows: process_orders_on_close=false, pyramiding=1, magnifier off.

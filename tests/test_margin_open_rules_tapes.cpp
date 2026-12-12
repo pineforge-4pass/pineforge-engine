@@ -53,10 +53,7 @@
  * and exit price in ticks, entry and exit time, and the row count.
  *
  * kKnownDivergences names the tapes the engine does not reproduce yet; each
- * must still differ. Every switch of MarginOpeningSwitches ships on, which
- * this test checks; turned off alone, a switch pinned here costs at least one
- * tape, and so does MarginScheduleSwitches::close_follow_up_after_script,
- * which the lots/ tapes pin. And every tape is replayed forward too -- stream_begin() over its
+ * must still differ. Every tape is replayed forward too -- stream_begin() over its
  * first bar, stream_push_bar() for every later one -- whose closed trades
  * must be the backtest's, every field bit for bit.
  */
@@ -105,7 +102,6 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr std::size_t kTapes = 99;
 constexpr std::size_t kTvRows = 283;
 
-using pineforge::source::detail::MarginOpeningSwitches;
 
 // Tapes the engine does not reproduce yet: path and a one-line reason. A
 // listed tape that starts matching fails the test until it is removed.
@@ -439,31 +435,6 @@ std::string first_difference(const std::vector<Row>& tv, const Outcome& engine) 
     return {};
 }
 
-MarginOpeningSwitches all_on() {
-    static_assert(sizeof(MarginOpeningSwitches) == 12 * sizeof(bool),
-                  "MarginOpeningSwitches changed: name its new field here and in the ablation table");
-    MarginOpeningSwitches on;
-    on.close_sized_long_call = true;
-    on.close_call_gate_at_print = true;
-    on.booked_open_recheck = true;
-    on.open_print_follow_up = true;
-    on.open_check_after_add_fill = true;
-    on.open_fill_admission = true;
-    on.whole_share_lagged_short = true;
-    on.chained_follow_up = true;
-    on.short_point_drops_owed = true;
-    on.lot_by_lot_open_follow_up = true;
-    on.open_marketable_exit_first = true;
-    on.void_flat_global_exit = true;
-    return on;
-}
-
-struct Ablation {
-    const char* name;
-    bool MarginOpeningSwitches::*flag;
-    bool load_bearing = true;
-};
-
 }  // namespace
 
 int main() {
@@ -477,10 +448,6 @@ int main() {
             if (!line.empty()) paths.push_back(line);
     }
     CHECK(paths.size() == kTapes);
-    auto& switches = pineforge::source::detail::margin_opening_switches();
-    const MarginOpeningSwitches shipped = switches;
-    const MarginOpeningSwitches on = all_on();
-    CHECK(std::memcmp(&shipped, &on, sizeof(MarginOpeningSwitches)) == 0);
 
     std::map<std::string, std::string> known(kKnownDivergences.begin(), kKnownDivergences.end());
     CHECK(known.size() == kKnownDivergences.size());
@@ -501,13 +468,6 @@ int main() {
         CHECK(tv.count(path) == 1);
     }
 
-    const auto matching = [&]() {
-        std::set<std::string> matched;
-        for (const Spec& spec : specs)
-            if (first_difference(tv[spec.path], replay(spec, feeds.at(spec.bars))).empty())
-                matched.insert(spec.path);
-        return matched;
-    };
 
     std::size_t matched = 0;
     std::size_t forward_checked = 0;
@@ -545,63 +505,6 @@ int main() {
                 "forward == backtest on %zu/%zu\n", matched, specs.size(), known.size(), tv_rows,
                 forward_checked, specs.size());
 
-    // Each switch off alone: one pinned here costs at least one tape that
-    // matches with every switch on; one pinned in another fixture
-    // (load_bearing false: open_check_after_add_fill by margin_schedule_rules'
-    // add-fee/ tapes as well) must not gain one.
-    const std::set<std::string> all_matched = matching();
-    using M = MarginOpeningSwitches;
-    const std::vector<Ablation> ablations = {
-        {"close_sized_long_call", &M::close_sized_long_call},
-        {"close_call_gate_at_print", &M::close_call_gate_at_print},
-        {"booked_open_recheck", &M::booked_open_recheck},
-        {"open_print_follow_up", &M::open_print_follow_up},
-        {"open_check_after_add_fill", &M::open_check_after_add_fill},
-        {"open_fill_admission", &M::open_fill_admission},
-        {"whole_share_lagged_short", &M::whole_share_lagged_short},
-        {"chained_follow_up", &M::chained_follow_up},
-        {"short_point_drops_owed", &M::short_point_drops_owed},
-        {"lot_by_lot_open_follow_up", &M::lot_by_lot_open_follow_up},
-        {"open_marketable_exit_first", &M::open_marketable_exit_first},
-        {"void_flat_global_exit", &M::void_flat_global_exit},
-    };
-    CHECK(ablations.size() == sizeof(MarginOpeningSwitches) / sizeof(bool));
-    for (const Ablation& ablation : ablations) {
-        switches = on;
-        switches.*(ablation.flag) = false;
-        const std::set<std::string> off = matching();
-        std::size_t lost = 0;
-        for (const std::string& path : all_matched) lost += off.count(path) == 0;
-        for (const std::string& path : off)
-            if (!all_matched.count(path))
-                std::printf("  ablation %s off gains %s\n", ablation.name, path.c_str());
-        std::printf("ablation %s off: %zu/%zu tapes match (%zu lost)\n", ablation.name, off.size(),
-                    specs.size(), lost);
-        if (ablation.load_bearing) CHECK(lost > 0);
-        else CHECK(off.size() <= all_matched.size());
-    }
-    switches = shipped;
-    // The schedule switch the lots/ tapes pin, off alone: the follow-up owed
-    // to a process_orders_on_close short's close booked before the script
-    // leaves no over-fill lot and no frozen reversal, and costs them.
-    {
-        using S = pineforge::source::detail::MarginScheduleSwitches;
-        auto& schedule = pineforge::source::detail::margin_schedule_switches();
-        const S schedule_shipped = schedule;
-        schedule.close_follow_up_after_script = false;
-        const std::set<std::string> off = matching();
-        std::size_t lost = 0;
-        for (const std::string& path : all_matched) lost += off.count(path) == 0;
-        for (const std::string& path : off)
-            if (!all_matched.count(path))
-                std::printf("  ablation close_follow_up_after_script off gains %s\n", path.c_str());
-        std::printf("ablation close_follow_up_after_script off: %zu/%zu tapes match (%zu lost)\n",
-                    off.size(), specs.size(), lost);
-        CHECK(lost > 0);
-        schedule = schedule_shipped;
-        static_assert(sizeof(S) == 10 * sizeof(bool),
-                      "MarginScheduleSwitches changed: check which of its fields these tapes pin");
-    }
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;
 }

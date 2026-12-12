@@ -153,6 +153,8 @@ private:
     pf_pending_order_v1_t mirror_{};
 };
 
+// Derived, not measured: the open has one calculation. Its add trades
+// on the fall, so the low's calculation places the exit.
 void native_route_later_same_open() {
     LaterSameOpenRoute route;
     const Bar bars[] = {
@@ -168,12 +170,16 @@ void native_route_later_same_open() {
     CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::FillEvaluation));
     CHECK(row.pine_birth_reach
           == static_cast<std::int32_t>(compat::pine::HistoricalBirthReach::ExtremeWaypoints));
-    CHECK(row.pine_exit_activation_present == 1U);
-    CHECK(row.pine_exit_activation_limit_continuation_present == 1U);
+    // Derived, not measured: the add gets its calculation at the first
+    // extreme, so the exit needs no opening hold.
+    // The rule itself was recorded on 2026-12-12.
+    CHECK(row.pine_exit_activation_present == 0U);
+    CHECK(row.pine_exit_activation_limit_continuation_present == 0U);
+    // Derived, not measured: an absent continuation has a zero cause.
     CHECK(row.pine_exit_activation_limit_continuation_cause
           == static_cast<std::int32_t>(compat::pine::LimitContinuationCause::LaterSameOpen));
-    CHECK(row.pine_exit_activation_entry_bar_at_birth == 1);
-    CHECK(row.leg_activation_limit_first_bar == 1);
+    CHECK(row.pine_exit_activation_entry_bar_at_birth == 0);
+    CHECK(row.leg_activation_limit_first_bar == 0);
 }
 } // namespace
 

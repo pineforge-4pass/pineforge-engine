@@ -83,9 +83,7 @@ bool expect_last(const Script& script, const char* row, int count, int entry, in
     return false;
 }
 
-// No TradingView side: engine opt-in rows. The four rows below pin what the
-// engine does with the session_legs setting; TradingView's count for this
-// rule per session leg is not measured.
+// TradingView counts fills per session leg, including with no session metadata.
 
 // Two night round trips cost four fills. The day round trip costs two, so a
 // shared count latches while flat at 09:30. Per leg the 11:15 short is fill
@@ -130,12 +128,16 @@ bool one_night_still_halts() {
     return expect_last(s, "one night", 4, at(0, 30), at(0, 45), true);
 }
 
-// On the same bars without the switch, three night fills and two morning
-// fills precede the target. Slot six closes at 10:15 before the bracket.
-bool default_keeps_trading_day() {
+// expectation corrected: cap close at 10:15 -> bracket at 17:45, because
+// the morning range has its own fill count without any metadata.
+// #1382: TradingView reset the order count
+// at each leg, so the night fills cannot force the morning short to close.
+bool default_counts_each_leg() {
     Script s(carried_exit_steps(), false);
     s.replay();
-    return expect_last(s, "default day", 4, at(10, 0), at(10, 15), true);
+    // Derived, not measured: the short stays below the new leg's six-fill
+    // limit, so the bracket closes it at 17:45.
+    return expect_last(s, "default leg", 4, at(10, 0), at(17, 45), false);
 }
 } // namespace
 
@@ -143,6 +145,6 @@ int main() {
     int failed = !day_entry_is_admitted();
     failed += !day_entry_is_held();
     failed += !one_night_still_halts();
-    failed += !default_keeps_trading_day();
+    failed += !default_counts_each_leg();
     return failed != 0;
 }

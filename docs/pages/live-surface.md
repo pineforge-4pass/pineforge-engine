@@ -7,7 +7,7 @@ fields for a host that runs a strategy live by recomputing `run_backtest_full`
 over its accumulated bars. They were written for the earlier Python `pineforge-live`
 runtime, which is retired; the native runner in `runner/` replaces it.
 ABI v4 shipped in v1.0.0; v0.13.1, the last 0.x release, had ABI 3.
-The current `PF_ABI_VERSION` is 7 from 1.16.0, requiring rebuilt strategy
+The current `PF_ABI_VERSION` is 8, requiring rebuilt strategy
 libraries while preserving this surface and its C layouts. Every one
 of the 25 symbols is
 **default off / read-only** and **never changes a historical run**: the
@@ -17,8 +17,7 @@ internal use. Historical identity is pinned on synthetic tapes by the CTest row
 `test_live_flags_off_identity` (every flag toggled on then off, and an idle
 abort, leave the trades unchanged), and was measured over the corpus when the
 surface landed ([Evidence](#live_surface_evidence)).
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
 
 **No new evaluator in this surface.** A recomputing host calls
 `run_backtest_full` again. The optional native C++ runner in this engine repository

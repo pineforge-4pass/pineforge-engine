@@ -521,13 +521,17 @@ struct BindOpenings {
     std::shared_ptr<const OpeningReadback> external_openings;
 };
 /// Bind to a host-built roster (cohort_open / cohort_add / cohort_remove), read at
-/// the match rather than frozen at submit. The C surface pairs it with exactly one
-/// intent, a host-sized close, whose units the on_close_units hook answers.
+/// the match rather than frozen at submit. This owner pairs with a C++ host-sized close.
 struct BindCohort {
     CohortHandle cohort;
 };
+/// A cohort supplies the live trades and quantity for a close. Lot order
+/// determines whether that quantity comes from the oldest lots in the book
+/// or from the covered trades' own lots.
+enum class CloseOrder : std::uint8_t { OldestFirst, OwnFirst };
 using Owner = std::variant<Independent, WaitForApplied, BindOpening, BindOpenings, BindCohort>;
 
+/// Reduce deducts the fill from siblings on its side and cancels known opposite siblings.
 enum class GroupEffect : std::uint8_t { Cancel = 0, Reduce = 1 };
 struct NoGroup {};
 struct Member {
@@ -536,6 +540,40 @@ struct Member {
     GroupEffect effect = GroupEffect::Cancel;
 };
 using Group = std::variant<NoGroup, Member>;
+
+/// A destination on a modeled walk. The slot is the position in traversal
+/// order (opening, first turn, second turn, close), independent of the quote.
+struct PathPoint {
+    std::int64_t interval_index;
+    std::int32_t sub_index;
+    std::int32_t slot;
+
+    static int slot_of(NativePathPhase phase, bool high_first) noexcept {
+        switch (phase) {
+        case NativePathPhase::Open:  return 0;
+        case NativePathPhase::High:  return high_first ? 1 : 2;
+        case NativePathPhase::Low:   return high_first ? 2 : 1;
+        case NativePathPhase::Close: return 3;
+        default:                     return -1;
+        }
+    }
+
+    static PathPoint next_open(const NativeDecisionContext& context) noexcept {
+        const std::int64_t bar = context.coordinate.interval_index;
+        return context.is_terminal_sub_bar ? PathPoint{bar + 1, 0, 0}
+                                          : PathPoint{bar, context.sub_index + 1, 0};
+    }
+};
+
+inline bool operator<(const PathPoint& a, const PathPoint& b) noexcept {
+    if (a.interval_index != b.interval_index) return a.interval_index < b.interval_index;
+    if (a.sub_index != b.sub_index) return a.sub_index < b.sub_index;
+    return a.slot < b.slot;
+}
+
+inline bool operator==(const PathPoint& a, const PathPoint& b) noexcept {
+    return a.interval_index == b.interval_index && a.sub_index == b.sub_index && a.slot == b.slot;
+}
 
 /// Aggregate field order keeps market construction:
 ///   Request{Transact{1.0}, "buy", "comment"}
@@ -554,7 +592,33 @@ struct Request {
     Owner owner = Independent{};
     Group group = NoGroup{};
     TriggerAnchor anchor = Absolute{};
+    // Zero preserves queue order. A host can supply a priority for each
+    // point or take the common side and price ordering below.
+    struct FillPointPriority {
+        std::uint64_t open = 0;
+        std::uint64_t path = 0;
+    } fill_priority{};
+    /// When present, the trigger first participates at this point of the walk.
+    std::optional<PathPoint> destination{};
+    /// The order in which requests were sent. At one level within a rank the
+    /// lower number comes first. Equal numbers use the queue.
+    std::uint64_t call_ordinal = 0;
 };
+
+/// Lower priorities run first. Columns are buys and sells; rows follow
+/// Trigger. A stop-limit competes at its limit, including on its arm print.
+inline Request::FillPointPriority fill_point_priority(const Trigger& trigger, bool buy) noexcept {
+    constexpr std::uint64_t priority[][2] = {
+        {1, 3}, // market
+        {5, 6}, // limit
+        {2, 4}, // stop
+        {5, 6}, // stop-limit
+        {2, 4}, // trailing stop
+    };
+    static_assert(std::size(priority) == std::variant_size_v<Trigger>);
+    const auto rank = priority[trigger.index()][!buy];
+    return {rank, rank};
+}
 
 /// Complete request schema, including owner text and every opening handle.
 /// intent/trigger/capacity/owner/group/anchor have an unsigned variant `tag`;
@@ -576,7 +640,7 @@ public:
 inline OrderIntent intent_from_physical(const execution::Action& action) {
     if (std::holds_alternative<execution::Flatten>(action)) return Flatten{};
     if (const auto* transact = std::get_if<order_action::Transact>(&action)) {
-        return Transact{transact->signed_units};
+        return *transact;
     }
     const auto& reduce = std::get<order_action::Reduce>(action);
     return Reduce{ExplicitUnits{reduce.units}};
@@ -590,10 +654,12 @@ inline Request market_request(execution::Action action,
 
 inline bool has_market_defaults(const Request& request) noexcept {
     return std::holds_alternative<Market>(request.trigger)
+        && !request.destination
         && std::holds_alternative<ImmediateRemaining>(request.capacity)
         && std::holds_alternative<Independent>(request.owner)
         && std::holds_alternative<NoGroup>(request.group)
-        && std::holds_alternative<Absolute>(request.anchor);
+        && std::holds_alternative<Absolute>(request.anchor)
+        && request.fill_priority.open == 0 && request.fill_priority.path == 0;
 }
 
 struct EventId {
@@ -631,6 +697,13 @@ struct RemainingFlattenAll {};
 /// kernel's number and may answer with a different one.
 struct RemainingUnits {
     double q = 0.0;
+    double roundoff = 0.0;
+
+    // A budget takes a prefix. The last slice spends the rounding remainder.
+    Transact slice(double amount, bool buy) const noexcept {
+        const double tail = amount < q ? 0.0 : roundoff;
+        return {buy ? amount : -amount, buy ? tail : -tail};
+    }
 };
 struct RemainingDeferred {};
 /// A dynamic cohort has no currently live member.  This is a live deferral,
@@ -643,6 +716,7 @@ struct RemainingProjectionUnbound {};
 struct RemainingProjectionFlattenAll {};
 struct RemainingProjectionUnits {
     double q = 0.0;
+    double roundoff = 0.0;
 };
 struct RemainingProjectionDeferred {};
 struct RemainingProjectionNoTarget {};
@@ -1690,6 +1764,8 @@ struct ExecutionProposal {
     double raw_price = 0.0;
     double resolved_price = 0.0;
     ExecutionPlan physical_action{};
+    /// The membership that authorized this match. The fill receipt reports
+    /// the lots the close order settles against.
     ExecutionScope scope = execution::Book{};
     PositionIdentity pre_fill = PositionFlat{};
     double inspected_closed_units = 0.0;
@@ -2021,6 +2097,8 @@ public:
     void cohort_add(CohortHandle cohort, RequestHandle origin);
     void cohort_remove(CohortHandle cohort, RequestHandle origin);
     bool cohort_contains(CohortHandle cohort, const RequestHandle& opening) const;
+    void stage_close_order(CloseOrder order) const noexcept { instance_->staged_close_order = order; }
+    void set_close_order(CloseOrder order) const noexcept { instance_->close_order = order; }
 
     /// R1 producer convenience: prepare then install one command. Bound opening
     /// enrollment requires CommandContext observations via prepare_submit.
@@ -2415,6 +2493,7 @@ private:
     LiveRequest make_live(DefinitionRef definition,
                           const CommandContext& context,
                           EventId accepted) const;
+    ExecutionScope cohort_fill_scope(SelectedExposure&& covered) const;
     enum class ReceiptLookup : std::uint8_t { Absent = 0, Present = 1, Conflict = 2 };
     /// What a chain walk keeps of the chain's ids besides its total: the ids
     /// of a chain of up to kInlineAdjustmentIds links, in chain order, or --
@@ -2434,9 +2513,10 @@ private:
                                ChainIds* ids,
                                double* total);
     ReceiptLookup receipt_lookup(const EventId& cause, const RequestHandle& recipient,
-                                 GroupEffect effect, uint64_t* outcome) const;
+                                 GroupEffect effect, const ExecutionAppliedEvent& fill) const;
     bool authenticate_receipt_outcome(const CommandEvent& event, const EventId& cause,
-                                      const RequestHandle& recipient, GroupEffect effect) const;
+                                      const RequestHandle& recipient, GroupEffect effect,
+                                      const ExecutionAppliedEvent& fill) const;
     /// The first retained group-effect key whose cause is above `retired`
     /// (the end of the keys when none): the base retire_history moves to. Reads
     /// the external log, so it may throw; apply_receipt_base cannot.
@@ -2516,6 +2596,10 @@ private:
     struct InstanceBinding {
         uint64_t generation = 1;
         bool expired = false;
+        // Native roster closes select their members. A front end projects
+        // its close order before the run and when its settings change.
+        CloseOrder staged_close_order = CloseOrder::OwnFirst;
+        CloseOrder close_order = CloseOrder::OwnFirst;
         std::exception_ptr resident_read_failure;
         LimitPenetrationPolicy staged_limit_penetration{};
         LimitPenetrationPolicy limit_penetration{};

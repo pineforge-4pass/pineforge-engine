@@ -228,7 +228,11 @@ int main() {
         const auto live_allocation_bytes = shared_allocation_bytes<no::LiveRequest>();
         REQUIRE(definition_allocation_bytes != live_allocation_bytes);
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-        CHECK(definition_allocation_bytes == 456);
+        // expectation corrected: 456 -> 496, measured by a Release build (glibc x86_64),
+        // in two named parts: Request::fill_priority adds two std::uint64_t (16 bytes),
+        // and the request's optional destination adds 24 bytes, even when it is empty.
+        // Internal storage only; a smaller layout is left to later memory work.
+        CHECK(definition_allocation_bytes == 496);
 #endif
         exercise(false, live_allocation_bytes);
         exercise(true, live_allocation_bytes);

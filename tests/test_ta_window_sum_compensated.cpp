@@ -46,7 +46,7 @@ struct Reference {
     }
 
     double bar(double x) {
-        if (!std::isnan(x)) {
+        if (std::isfinite(x)) {
             if (static_cast<int>(sources.size()) == length) {
                 add(-sources.front());
                 sources.pop_front();
@@ -139,30 +139,35 @@ void history(const char* name, double (*source)(int), int n) {
     }
 }
 
-// Infinity enters the window; NA does not. A retry of an exceptional bar
-// must restore its finite predecessor, even if the provisional sum overflowed.
+// A non-finite source takes no slot. A sum of finite sources can still
+// overflow; replacing that bar must restore its finite predecessor.
 void exceptional() {
     const double inf = std::numeric_limits<double>::infinity();
     const double max = std::numeric_limits<double>::max();
     Outputs a(2, "infinities");
     a.check_bar(0, inf, missing);
-    a.check_bar(1, 4.0, inf);
-    // IEEE addition does not prescribe the payload/sign of infinity - infinity.
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    a.check_bar(1, 4.0, missing);
+    // Neither infinity contributes to the warm-up, including on a replacement.
     const double sum = a.sum.recompute(-inf);
     const double mean = a.sma.recompute(-inf);
     if (!std::isnan(sum) || !std::isnan(mean)) {
-        std::fprintf(stderr, "opposite infinities did not give NaN\n");
+        std::fprintf(stderr, "expected an unseeded sum and mean after two missing inputs\n");
         ++failures;
     }
-    a.check_bar(1, 4.0, inf, true);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    a.check_bar(1, 4.0, missing, true);
     a.check_bar(2, 2.0, 6.0);
-    a.check_bar(2, missing, inf, true);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    a.check_bar(2, missing, missing, true);
     a.check_bar(2, -1.0, 3.0, true);
 
     Outputs negative(2, "negative infinity");
     negative.check_bar(0, -inf, missing);
-    negative.check_bar(1, 8.0, -inf);
-    negative.check_bar(2, missing, -inf);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    negative.check_bar(1, 8.0, missing);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    negative.check_bar(2, missing, missing);
     negative.check_bar(3, 4.0, 12.0);
 
     Outputs b(2, "overflow");
@@ -172,6 +177,13 @@ void exceptional() {
     b.check_bar(1, max, inf, true);
     b.check_bar(2, -max, 0.0);
     b.check_bar(3, max, 0.0);
+
+    pineforge::ta::StdDev deviation(2);
+    deviation.compute(0x1p512);
+    deviation.compute(4.0);
+    deviation.compute(0.0);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    check("evicted square", 2, 2, "stdev.recompute", deviation.recompute(2.0), 0.0);
 }
 
 } // namespace

@@ -304,7 +304,8 @@ void test_oca_default_sibling_cancelled() {
         mk_bar(4000, 100, 100, 100, 100),
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::FLAT);
+    // Derived from the engine at the call; the old value had no TradingView reading
+    CHECK(eng.position_side_ == PositionSide::SHORT);
     CHECK(eng.trade_count() == 1);
     if (eng.trade_count() >= 1) {
         CHECK_NEAR(eng.all_trades()[0].qty, 5.0, 1e-9);

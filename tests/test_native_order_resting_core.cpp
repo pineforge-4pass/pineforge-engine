@@ -485,6 +485,54 @@ EventId fill_group_source(WorkingRequestCore& core, RequestHandle handle, double
     return EventId{kRun, std::get<ExecutionAppliedEvent>(core.history().back()).ordinal};
 }
 
+void reduce_group_trades_by_side() {
+    for (const bool direct : {false, true}) {
+        WorkingRequestCore core(kRun);
+        uint64_t inc = 1, ord = 1;
+        const auto member = [&](double units, int64_t cohort) {
+            auto order = market_tx(units);
+            order.group = Member{12, cohort, GroupEffect::Reduce};
+            return core.submit(order, 1, inc, ord).handle.value();
+        };
+        const auto buy = member(13, 1);
+        const auto sell = member(-17, 2);
+        const auto source = member(4, 3);
+        const auto cause = fill_group_source(core, source, 4, inc, ord);
+        for (const auto& target : {buy, sell}) {
+            const auto outcome = ord;
+            if (direct) {
+                auto result = core.apply_group_effect(cause, target, ord);
+                CHECK(std::holds_alternative<Installed>(result));
+                ord += std::get<Installed>(result).events.count;
+            } else {
+                commit_mutation(core, core.prepare_group_effect(cause, target, ord), ord);
+            }
+            CHECK(ord == outcome + 1);
+            const auto receipt = core.group_effect_receipt(target == buy ? 0 : 1);
+            CHECK(receipt.cause == cause && receipt.recipient == target);
+            CHECK(receipt.effect == GroupEffect::Reduce && receipt.outcome_ordinal == outcome);
+            const auto replay = core.prepare_group_effect(cause, target, ord);
+            CHECK(std::holds_alternative<NoChange>(replay)
+                  && std::get<NoChange>(replay).reason == NoChangeReason::AlreadyApplied);
+            const auto& event = core.history().back();
+            if (target == buy) {
+                const auto* reduced = std::get_if<ReservationReducedEvent>(&event);
+                CHECK(reduced && reduced->recipient == buy && reduced->cause == cause
+                      && reduced->actual_deduction == 4);
+                const auto* live = core.find_live(buy);
+                CHECK(live && std::get<RemainingUnits>(live->remaining).q == 9);
+            } else {
+                const auto* ended = std::get_if<CancelledEvent>(&event);
+                CHECK(ended && ended->handle() == sell && ended->cause == cause
+                      && ended->reason == CancelReason::Group);
+                CHECK(ended && std::get<pineforge::native_order::RemainingProjectionUnits>(
+                                       ended->unexecuted).q == 17);
+                CHECK(!core.find_live(sell));
+            }
+        }
+    }
+}
+
 // A group deduction's arithmetic. DBL_MAX pending plus DBL_MAX overflows
 // binary64 and is still refused with UnrepresentableReservation: no sub-ulp
 // deduction, which R5 lane K-ULP5's ruling does not absorb. The two sub-ulp
@@ -586,7 +634,10 @@ void checked_reservation_arithmetic() {
         Request recipient{Reduce{ExplicitUnits{p60}}, "r", ""};
         recipient.group = Member{5, 2, GroupEffect::Reduce};
         const auto dest = core.submit(recipient, 1, inc, ord);
-        auto bind = core.prepare_evaluation(*dest.handle, print_ctx(ord + 1), long_book(1), ord);
+        // Bind a buy to test absorption: a sell would be cancelled by the buy fill.
+        TargetObservation book;
+        book.current_position = PositionNonflat{1, Side::Short};
+        auto bind = core.prepare_evaluation(*dest.handle, print_ctx(ord + 1), book, ord);
         commit_mutation(core, std::move(bind), ord);
         CHECK(std::get<RemainingUnits>(core.find_live(*dest.handle)->remaining).q == p60);
         Request filler{Transact{1.0}, "f", ""};
@@ -1084,6 +1135,7 @@ int main() {
     partial_retain_and_target_exhaust();
     group_reduce_defer_and_quantity_bound();
     owner_applied_wait_through_close_only();
+    reduce_group_trades_by_side();
     checked_reservation_arithmetic();
     stale_prepare_and_parent_terminal();
     stop_activation_and_receipt_dedup();

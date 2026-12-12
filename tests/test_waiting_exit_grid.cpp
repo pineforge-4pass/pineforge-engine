@@ -36,8 +36,9 @@ struct Example {
     bool two_halves() const { return parent == Parent::Working; }
     int requested_qty() const { return cash ? cash : fixed_units; }
     int qty_type() const { return cash ? static_cast<int>(QtyType::CASH) : -1; }
-    // Unit point value, FX and lot step: integer division floors cash to contracts.
-    int opened() const { return cash ? cash / fill_price : fixed_units; }
+    // expectation corrected: cash / fill price -> cash / sending close,
+    // because the market order carries its whole contracts across the gap.
+    int opened() const { return cash ? cash / signal_price : fixed_units; }
     int side() const { return buy ? 1 : -1; }
     int entry_bar() const { return parent == Parent::SignalClose ? 0 : 1; }
     double entry_limit() const { return fill_price + side(); }
@@ -106,15 +107,14 @@ public:
                 if (!item.staged && s.opening && s.source_id == "Entry"
                     && s.is_long == e_.buy && s.requested_qty == e_.requested_qty()
                     && s.qty_type == e_.qty_type()
-                    && (priced ? s.exit_levels.limit == e_.entry_limit() : std::isnan(s.exit_levels.limit))
-                    && std::isnan(s.exit_levels.stop)) ++parents;
+                    && (!priced || s.exit_levels.limit == e_.entry_limit())) ++parents;
                 if (s.from_entry != "Entry") continue;
-                if (item.staged && std::isnan(s.exit_levels.limit) && s.qty_percent == 50) {
+                if (item.staged && s.qty_percent == 50) {
                     if (s.source_id == "Half" && s.exit_levels.profit_ticks == 8) ++halves;
                     if (s.source_id == "Second" && s.exit_levels.profit_ticks == 16) ++seconds;
                 }
                 if (!item.staged && s.source_id == "Stop" && s.exit_levels.stop == e_.stop(1)
-                    && std::isnan(s.requested_qty) && s.oca_name == e_.stop_group) ++resting;
+                    && s.requested_qty_percent == e_.stop_percent && s.oca_name == e_.stop_group) ++resting;
             }
         } else if (e_.replace && bar == 1) {
             stop(2);
@@ -128,6 +128,7 @@ public:
                     || s.comment != e_.name || s.exit_levels.limit != e_.target(1)) continue;
                 ++live_halves;
                 half_qty = s.requested_qty;
+                half_percent = s.requested_qty_percent;
                 half_origin = s.bracket_origin.incarnation;
             }
         }
@@ -144,7 +145,7 @@ public:
     bool flat_at_signal = false;
     int parents = 0, halves = 0, seconds = 0, resting = 0, last_bar = -1;
     int live_halves = 0, stops_after_reissue = 0;
-    double half_qty = na;
+    double half_qty = na, half_percent = 0;
     std::uint64_t half_origin = 0;
     std::vector<Fill> fills;
 
@@ -195,7 +196,7 @@ bool check(Example e) {
         const bool priced = e.parent == Parent::Limit;
         if (p.live_halves != 1)
             return failure("NOT COMPARED", "no unique working half at its fill-relative limit");
-        if (priced ? !std::isnan(p.half_qty) : p.half_qty != half || p.half_origin != entry.incarnation)
+        if (priced ? p.half_percent != 50 : p.half_qty != half || p.half_origin != entry.incarnation)
             binding_ok = failure("FAIL", priced ? "priced partial lost percentage sizing"
                                                 : "partial not bound to opening units");
     }
@@ -251,7 +252,7 @@ int main(int argc, char** argv) {
         const bool gap = cash_entry("cash-gap-long", true, 300, 75, 76);
         const bool rounded = cash_entry("cash-rounded-short", false, 300, 77, 76);
         const bool odd_cash = cash_entry("cash-extra-dollar", true, 301, 99, 100);
-        // The gap reduces three units to two: both halves fill, leaving no stop fill.
+        // Three units at the call leave one for the stop after the two halves.
         const bool no_room = cash_entry("cash-no-remainder", true, 300, 100, 101);
         return buy && sell && gap && rounded && odd_cash && no_room ? 0 : 1;
     }

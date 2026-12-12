@@ -81,6 +81,8 @@ int main() {
     const auto night = wednesday + (19 * 60 + 45) * minute;
     const auto morning = wednesday + (9 * 60 + 30) * minute;
     struct Row { const char* name; std::int64_t start; bool buy; };
+    // Not measured on TradingView: each invented minute path ends with its chart bar;
+    // a limit fills at the better opening quote or when that path first crosses its level.
     const Row rows[] = {
         // Friday 20:00 opens at 97; the minute high of 102 crosses the sell (100 + 96)/2 = 98.
         {"Friday night sell", night + 2 * day, false},

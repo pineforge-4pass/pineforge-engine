@@ -111,8 +111,7 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     // clock's when it names none (PhysicalExecutionContext::account_fx).
     const double fx = context.account_fx ? *context.account_fx
                                          : active_account_currency_fx();
-    double pnl = (was_long ? (fill_price - pe.price) : (pe.price - fill_price))
-                 * close_qty * pv * fx;
+    double pnl = lot_profit(pe.price, fill_price, close_qty, was_long, fx);
     pnl -= entry_commission + exit_commission;
     // Percent P&L is the NET pnl (after both commissions, so computed AFTER
     // the subtraction above -- order matters) over the entry cost,
@@ -123,8 +122,9 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     // Section B rules this settlement convention; its calibration record is
     // a TradingView export (2026-06-12, trade #258 short: 102.44 USD on a
     // 2276.66 entry is 4.50%).
-    const double entry_cost = pe.price * close_qty * pv
-                              * fx;
+    // The percentage is reported against the displayed entry cost. Split
+    // rows and their replay use that same entry price from the trade row.
+    const double entry_cost = pe.price * close_qty * pv * fx;
     double pnl_pct = (entry_cost > 0.0) ? (pnl / entry_cost) * 100.0 : 0.0;
 
     Trade trade;
@@ -271,20 +271,24 @@ void BacktestEngine::record_close_trade(Trade trade) {
     if (report_replay_state()) record_report_replay_close(trades_.size());
     trades_.push_back(std::move(trade));
     if (stream_observe_actions_) stream_observe_exit(trades_.size() - 1);
-    const double previous_net_profit = net_profit_sum_;
-    net_profit_sum_ += trade_pnl;
-    // Knuth TwoSum recovers this addition's exact binary64 residual without
-    // changing the authoritative cached sum. Accumulate absolute residuals
-    // upward so vanished intermediate profits cannot disappear from the
-    // uncertainty used by a later rounded-money margin comparison.
-    if (previous_net_profit == net_profit_roundoff_value_
-        && std::isfinite(previous_net_profit) && std::isfinite(trade_pnl)
-        && std::isfinite(net_profit_sum_)
+    add_closed_profit(trade_pnl);
+    if (trade_pnl > 0) ++win_trades_count_;
+    else if (trade_pnl < 0) ++loss_trades_count_;
+    else ++eventrades_count_;
+}
+
+void BacktestEngine::add_closed_profit(double trade_pnl) {
+    auto sums = closed_profit_sums();
+    const double previous = trade_pnl > 0.0 ? sums.gains : sums.losses;
+    sums.add(trade_pnl);
+    const double updated = trade_pnl > 0.0 ? sums.gains : sums.losses;
+    // Track the rounding of the addition that actually took place. The
+    // margin guard consumes this bound; it never adjusts the account value.
+    if (net_profit_sum_ == net_profit_roundoff_value_
+        && std::isfinite(previous) && std::isfinite(trade_pnl) && std::isfinite(updated)
         && std::isfinite(net_profit_roundoff_bound_)) {
-        const double virtual_pnl = net_profit_sum_ - previous_net_profit;
-        const double residual =
-            (previous_net_profit - (net_profit_sum_ - virtual_pnl))
-            + (trade_pnl - virtual_pnl);
+        const double virtual_pnl = updated - previous;
+        const double residual = (previous - (updated - virtual_pnl)) + (trade_pnl - virtual_pnl);
         if (std::isfinite(residual)) {
             if (residual != 0.0) {
                 net_profit_roundoff_bound_ = std::nextafter(
@@ -297,10 +301,7 @@ void BacktestEngine::record_close_trade(Trade trade) {
     } else {
         net_profit_roundoff_bound_ = std::numeric_limits<double>::infinity();
     }
-    net_profit_roundoff_value_ = net_profit_sum_;
-    if (trade_pnl > 0) { gross_profit_sum_ += trade_pnl; win_trades_count_++; }
-    else if (trade_pnl < 0) { gross_loss_sum_ += trade_pnl; loss_trades_count_++; }
-    else { ++eventrades_count_; }  // strategy.eventrades: P&L exactly zero (== 0, no epsilon)
+    set_closed_profit_sums(sums);
 }
 
 void BacktestEngine::validate_close_trade_counters(const Trade* rows, size_t count) const {

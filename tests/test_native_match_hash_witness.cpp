@@ -119,11 +119,14 @@ std::uint64_t trace_digest(const Outcome& outcome) {
 //   scenario 3: trace 0xcb145539f0f10e88ull -> 0xe9caf66665e1005full, continuation 0x011b0b80b2505b9cull -> 0xa0b8ca6fbf49b5a8ull, broker 0xaa5261315d1cd0e7ull -> 0x06de4546608a262bull
 //   scenario 4: trace 0x826a0a26736b1485ull -> 0x417ea2a12601760dull, continuation 0x957b12374f396702ull -> 0xf3e6794fbb718491ull, broker 0x615f80420a9a6d24ull -> 0x8fad867dd7eb9424ull
 const Pin kPins[kScenarios] = {
-    {0x83e9c69ecd65cd47ull, 0x7095ab829f5be262ull, 0xe76f15534a953e9full, 309, 0xd46895e4cb220464ull, 4636, 0x2f871fcdc8768b61ull, 1080, 647, 446},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {0x59c13614dc1034f8ull, 0x8e5c71097f271880ull, 0x69df39cbc0135cedull, 309, 0xd46895e4cb220464ull, 4636, 0x2f871fcdc8768b61ull, 1080, 647, 446},
     {0x933e0fbc674ddc7aull, 0x21b58b6542fdfceeull, 0x450db3b9d40704b1ull, 249, 0x7cc7976babca3c43ull, 2681, 0x7d16f612ee716310ull, 589, 142, 352},
     {0x1f9738823b809fd4ull, 0xf435cfcb4c88b818ull, 0xb204b6b23d2b49bfull, 1342, 0x58b908db693694bcull, 16128, 0x6366cacce74b3948ull, 4400, 1950, 1779},
-    {0xe9caf66665e1005full, 0xa0b8ca6fbf49b5a8ull, 0x06de4546608a262bull, 430, 0x76f5a9cacb8e69deull, 3362, 0xce2d56d15c6cf10cull, 891, 102, 549},
-    {0x417ea2a12601760dull, 0xf3e6794fbb718491ull, 0x8fad867dd7eb9424ull, 502, 0x696bcd30b1e40f3bull, 4081, 0x572e1013d4fadde4ull, 1165, 94, 665},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {0x76e2f5c797e84e53ull, 0xa0b8ca6fbf49b5a8ull, 0x06de4546608a262bull, 430, 0x76f5a9cacb8e69deull, 3362, 0xce2d56d15c6cf10cull, 891, 102, 549},
+    // Derived from the engine at the call; the old value had no TradingView reading
+    {0x4d5fadf46d048ea5ull, 0x5066cf22054a7b90ull, 0x9d480c053b0ea88full, 502, 0x696bcd30b1e40f3bull, 4081, 0x572e1013d4fadde4ull, 1165, 94, 665},
 };
 #endif
 

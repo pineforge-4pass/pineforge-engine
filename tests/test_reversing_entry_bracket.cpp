@@ -38,9 +38,11 @@ constexpr Case cases[] = {
     {Shape::Held, true, Leg::Limit},
     // measured on TradingView with owned scripts (2026-12-03)
     {Shape::Held, true, Leg::Stop},
-    // measured on TradingView with owned scripts (2026-12-03)
+    // Recorded on TradingView 2026-12-12: the buy fills first even when called second.
+    // Long opens two; Short closes one and XL closes the other (limit measured 2026-12-03).
     {Shape::Second, true, Leg::Limit},
-    // measured on TradingView with owned scripts (2026-12-03)
+    // Recorded on TradingView 2026-12-12: the buy fills first even when called second.
+    // Long opens two; Short closes one and XL closes the other (stop measured 2026-12-03).
     {Shape::Second, true, Leg::Stop},
 };
 
@@ -125,15 +127,24 @@ Result check(const Case& c) {
             && fill.phase == NativePathPhase::Open && (is_long ? fill.opened > 0 : fill.opened < 0);
     };
     const int prior_bar = c.shape == Shape::Held ? 1 : fill_bar;
-    if (host.last_run_status() != 0 || !host.last_error().empty()
-        || fills.size() != (turns ? 2U : 1U)
-        || (turns && (!opened(fills.front(), !c.is_long, prior_bar) || fills.front().closed != 0))
-        || !opened(fills.back(), c.is_long, fill_bar)
-        || (turns ? !(fills.back().closed > 0) : fills.back().closed != 0)) {
+    const bool buy_called_second = c.shape == Shape::Second && c.is_long;
+    const bool setup = fills.size() == (turns ? 2U : 1U) && (buy_called_second
+        ? opened(fills.front(), true, fill_bar) && fills.front().opened == 2 && fills.front().closed == 0
+            && fills.back().id == entry_id(false) && fills.back().bar == fill_bar
+            && fills.back().phase == NativePathPhase::Open
+            && fills.back().closed == 1 && fills.back().opened == 0
+        : (!turns || (opened(fills.front(), !c.is_long, prior_bar) && fills.front().closed == 0))
+            && opened(fills.back(), c.is_long, fill_bar)
+            && (turns ? fills.back().closed > 0 : fills.back().closed == 0));
+    if (host.last_run_status() != 0 || !host.last_error().empty() || !setup) {
         std::cerr << name << " NOT COMPARED: expected ";
-        if (turns) std::cerr << entry_id(!c.is_long) << " from flat at open " << prior_bar << ", then ";
-        std::cerr << entry_id(c.is_long) << (turns ? " reversal" : " from flat") << " at open "
-                  << fill_bar << "; observed " << fills.size() << " entry fills:";
+        if (buy_called_second) {
+            std::cerr << "Long opens two and Short closes one";
+        } else {
+            if (turns) std::cerr << entry_id(!c.is_long) << " from flat at open " << prior_bar << ", then ";
+            std::cerr << entry_id(c.is_long) << (turns ? " reversal" : " from flat");
+        }
+        std::cerr << " at open " << fill_bar << "; observed " << fills.size() << " entry fills:";
         for (const auto& f : fills)
             std::cerr << ' ' << f.id << '@' << f.bar << " open_phase=" << (f.phase == NativePathPhase::Open)
                       << " opened=" << f.opened << " closed=" << f.closed;
@@ -144,6 +155,18 @@ Result check(const Case& c) {
     int exits = 0;
     for (int i = 0; i < host.report_trade_count(); ++i) {
         const auto trade = host.get_report_trade(i);
+        if (buy_called_second) {
+            if (host.report_trade_count() != 2 || trade.entry_id != entry_id(true)
+                || !trade.is_long || trade.qty != 1 || trade.open_at_end
+                || trade.entry_bar_index != fill_bar || trade.exit_bar_index != fill_bar
+                || trade.exit_id != (i == 0 ? entry_id(false) : exit_id(true))) {
+                std::cerr << name << " FAIL: expected two long units closed by Short then XL at bar "
+                          << fill_bar << "; observed " << host.report_trade_count() << " trades, "
+                          << trade.entry_id << " -> " << trade.exit_id << " qty=" << trade.qty << '\n';
+                return Result::WrongExit;
+            }
+            if (i == 0) continue;
+        }
         if (trade.entry_id != entry_id(c.is_long)) continue;
         const bool profit = c.is_long ? trade.exit_price > trade.entry_price
                                       : trade.exit_price < trade.entry_price;

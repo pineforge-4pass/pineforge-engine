@@ -32,8 +32,10 @@
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/bar.hpp>
+#include "native_execution_consumer.hpp"
 #include "run_results_errors.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -361,10 +363,7 @@ static_assert(static_cast<int>(pineforge::NativeMarginCheckKind::FxRoll)
                   == PF_NATIVE_MARGIN_CHECK_FX_ROLL, "NativeMarginCheckKind drifted");
 static_assert(static_cast<int>(pineforge::NativeMarginCheckKind::IntrabarSample)
                   == PF_NATIVE_MARGIN_CHECK_INTRABAR_SAMPLE, "NativeMarginCheckKind drifted");
-/* The hook tails are append-only: the base layout must still end exactly
- * where PF_NATIVE_CALLBACKS_V1_BASE_SIZE says, the six-hook tail must be the
- * seven function pointers below it, and the policy-hook tail the four after
- * those. */
+/* The two reserved pointers still occupy their published positions. */
 static_assert(PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE
                   == PF_NATIVE_CALLBACKS_V1_BASE_SIZE + 7u * sizeof(void (*)(void)),
               "the pf_native_callbacks_v1 hook tail moved");
@@ -535,22 +534,10 @@ PF_PIN_WORD(no::DriverEligibilityClass::ConfirmedAfterCalculationClose,
             PF_NATIVE_DRIVER_CLASS_CONFIRMED_AFTER_CALCULATION_CLOSE);
 PF_PIN_WORD(no::DriverEligibilityClass::CurrentExecution,
             PF_NATIVE_DRIVER_CLASS_CURRENT_EXECUTION);
-PF_PIN_WORD(pineforge::NativePrecommitVerdict::Admit, PF_NATIVE_PRECOMMIT_ADMIT);
-PF_PIN_WORD(pineforge::NativePrecommitVerdict::Refuse, PF_NATIVE_PRECOMMIT_REFUSE);
-PF_PIN_WORD(pineforge::NativePrecommitVerdict::AdmitWithHostMargin,
-            PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN);
 PF_PIN_WORD(pineforge::NativeAnchoredTrigger::Limit, PF_NATIVE_ANCHORED_TRIGGER_LIMIT);
 PF_PIN_WORD(pineforge::NativeAnchoredTrigger::Stop, PF_NATIVE_ANCHORED_TRIGGER_STOP);
 PF_PIN_WORD(pineforge::NativeAnchoredTrigger::TrailArm, PF_NATIVE_ANCHORED_TRIGGER_TRAIL_ARM);
 PF_PIN_WORD(pineforge::NativeCurrentPriceRule::AsPresented, PF_NATIVE_PRICE_AS_PRESENTED);
-/* The plan the precommit view names is an alternative of a variant, in this
- * order; the visit in precommit_pod() names each one. */
-static_assert(std::variant_size_v<no::ExecutionPlan> == 4, "ExecutionPlan grew");
-static_assert(std::is_same_v<std::variant_alternative_t<0, no::ExecutionPlan>,
-                             pineforge::execution::Flatten>
-                  && std::is_same_v<std::variant_alternative_t<3, no::ExecutionPlan>,
-                                    pineforge::execution::ReverseTo>,
-              "pf_native_plan_e drifted from ExecutionPlan");
 static_assert(std::variant_size_v<no::Remaining> == 5, "Remaining grew");
 PF_PIN_WORD(no::NativeArmFirstMatch::AtArmPrint, PF_NATIVE_ARM_FIRST_MATCH_AT_ARM_PRINT);
 PF_PIN_WORD(no::NativeArmFirstMatch::AfterArmPrint, PF_NATIVE_ARM_FIRST_MATCH_AFTER_ARM_PRINT);
@@ -1477,12 +1464,10 @@ public:
      * PRESENTED struct it can read. */
     CCallbackHost(const pf_native_callbacks_v1& table, std::uint32_t caller_size)
         : table_(table), caller_table_size_(caller_size) {
-        /* The table is this host's for its whole life, so what it leaves
-         * out is declared once: a missing on_bar_open is a bar-open hook
-         * that does nothing, a missing on_precommit the default admission
-         * (the optional-hook and quiet-point changes). */
+        /* The table stands for the host's lifetime. A C host always uses
+         * the kernel's admission. */
         declare_native_bar_open_hook(table_.on_bar_open != nullptr);
-        declare_native_precommit_hook(table_.on_precommit != nullptr);
+        pineforge::NativeExecutionConsumer::bound(*this).declare_precommit_hook(false);
     }
 
     const pf_native_callbacks_v1& table() const noexcept { return table_; }
@@ -1680,30 +1665,7 @@ private:
             const pineforge::NativeExecutionTermsFacts& facts) const override {
         no::ExecutionTerms terms{facts.default_resolved_price, std::nullopt,
                                  no::OpeningShape::Transact};
-        /* The price half first, the units half after it: the C++ hook
-         * answers both at once, and so does this pair. */
-        if (table_.on_execution_terms && !answer_execution_terms(facts, terms)) return terms;
-        if (!table_.on_close_units) return terms;
-        if (!facts.definition
-            || !std::holds_alternative<no::HostSized>(facts.definition->request.intent)) {
-            return terms;
-        }
-        pf_native_close_view_v1 view;
-        std::memset(&view, 0, sizeof(view));
-        view.struct_size = static_cast<std::uint32_t>(sizeof(view));
-        view.version = PF_NATIVE_API_VERSION;
-        view.incarnation = facts.target.incarnation;
-        view.scope_exposure_units = facts.scope_exposure_units;
-        view.default_resolved_price = facts.default_resolved_price;
-        view.position_units = facts.position.signed_units;
-        view.cursor_ordinal = facts.cursor.point.ordinal;
-        view.cursor_effective_time_ms = facts.cursor.point.effective_time_ms;
-        view.is_buy = facts.is_buy ? 1u : 0u;
-        double units = 0.0;
-        if (table_.on_close_units(table_.user, &view, &units) == PF_NATIVE_ANSWER_DEFAULT) {
-            return terms;
-        }
-        terms.units = units;
+        if (table_.on_execution_terms) (void)answer_execution_terms(facts, terms);
         return terms;
     }
 
@@ -1712,9 +1674,6 @@ private:
      * units -- the kernel's own InvalidTerms for every candidate. */
     bool answer_execution_terms(const pineforge::NativeExecutionTermsFacts& facts,
                                 no::ExecutionTerms& terms) const;
-
-    pineforge::NativePrecommitVerdict validate_execution_precommit(
-            const pineforge::NativePrecommitView& view) const override;
 
     std::optional<double> resolve_anchored_level(
             const pineforge::NativeAnchoredLevelView& view) const override;
@@ -2177,8 +2136,7 @@ bool translate_event(const pineforge::NativeMarketEvent& event, pf_native_event_
 
 /* ── C POD → C++ value ──────────────────────────────────────────── */
 
-int translate_intent(const pf_native_request_v1& in, bool has_sizing_tail,
-                     bool has_arm_tail, no::OrderIntent& out) {
+int translate_intent(const pf_native_request_v1& in, bool has_sizing_tail, no::OrderIntent& out) {
     switch (in.intent) {
     case PF_NATIVE_INTENT_FLATTEN:
         out = no::Flatten{};
@@ -2188,24 +2146,6 @@ int translate_intent(const pf_native_request_v1& in, bool has_sizing_tail,
         return PF_NATIVE_OK;
     case PF_NATIVE_INTENT_REVERSE_TO:
         out = no::ReverseTo{in.intent_value};
-        return PF_NATIVE_OK;
-    case PF_NATIVE_INTENT_HOST_SIZED:
-        /* HostSized is the adapter's sizing seam and a C host sizes with
-         * SIZED -- with two exceptions the kernel leaves no other spelling
-         * for, both a CLOSE whose units on_close_units answers. The cohort
-         * close: native_order.cpp accepts BindCohort only for
-         * HostSized{Close}, the roster's own live openings are the target
-         * and the cohort authority decides the units. And a WAIT_FOR_APPLIED
-         * child carrying the arm tail: the kernel admits a waiting
-         * HostSized{Close} under NativeArmScope::Book alone and refuses the
-         * owner-lot relation with its own typed InvalidOwner, so that choice
-         * is left to it. Any other owner stays unsupported rather than being
-         * accepted and then rejected at the candidate. */
-        if (in.owner != PF_NATIVE_OWNER_BIND_COHORT
-            && !(has_arm_tail && in.owner == PF_NATIVE_OWNER_WAIT_FOR_APPLIED)) {
-            return PF_NATIVE_E_UNSUPPORTED;
-        }
-        out = no::HostSized{no::HostSizedKind::Close, std::nullopt};
         return PF_NATIVE_OK;
     case PF_NATIVE_INTENT_REDUCE: {
         no::Reduce reduce{no::ExplicitUnits{in.intent_value}};
@@ -2387,7 +2327,7 @@ int translate_request(const pf_native_request_v1& in, const no::RunIdentity& run
         || in.version != PF_NATIVE_API_VERSION) {
         return PF_NATIVE_E_STRUCT;
     }
-    if (int rc = translate_intent(in, has_sizing_tail, has_arm_tail, out.intent);
+    if (int rc = translate_intent(in, has_sizing_tail, out.intent);
         rc != PF_NATIVE_OK) {
         return rc;
     }
@@ -2543,15 +2483,17 @@ std::uint32_t working_intent_tag(const no::OrderIntent& intent, double& value) {
         } else if constexpr (std::is_same_v<T, no::ReverseTo>) {
             value = alternative.signed_units;
             return PF_NATIVE_INTENT_REVERSE_TO;
-        } else if constexpr (std::is_same_v<T, no::HostSized>) {
-            return PF_NATIVE_INTENT_HOST_SIZED;
-        } else {
+        } else if constexpr (std::is_same_v<T, no::Sized>) {
             if (const auto* cash = std::get_if<no::CashValue>(&alternative.basis)) {
                 value = cash->cash;
             } else {
                 value = std::get<no::EquityFraction>(alternative.basis).fraction;
             }
             return PF_NATIVE_INTENT_SIZED;
+        } else {
+            // Non-C intents can be observed on a C++ host. Preserve the
+            // variant discriminator in readouts without accepting it as input.
+            return static_cast<std::uint32_t>(intent.index());
         }
     }, intent);
 }
@@ -2675,71 +2617,6 @@ bool CCallbackHost::answer_execution_terms(const pineforge::NativeExecutionTerms
         return false;
     }
     return true;
-}
-
-pineforge::NativePrecommitVerdict CCallbackHost::validate_execution_precommit(
-        const pineforge::NativePrecommitView& view) const {
-    if (!table_.on_precommit) return NativeStrategyHost::validate_execution_precommit(view);
-    pf_native_precommit_view_v1 pod;
-    std::memset(&pod, 0, sizeof(pod));
-    pod.struct_size = static_cast<std::uint32_t>(sizeof(pod));
-    pod.version = PF_NATIVE_API_VERSION;
-    pod.incarnation = view.target.incarnation;
-    if (view.definition) {
-        double value = 0.0;
-        pod.intent = working_intent_tag(view.definition->request.intent, value);
-    }
-    std::visit([&pod](const auto& plan) {
-        using T = std::decay_t<decltype(plan)>;
-        if constexpr (std::is_same_v<T, pineforge::execution::Flatten>) {
-            pod.plan = PF_NATIVE_PLAN_FLATTEN;
-        } else if constexpr (std::is_same_v<T, pineforge::order_action::Reduce>) {
-            pod.plan = PF_NATIVE_PLAN_REDUCE;
-            pod.plan_units = plan.units;
-        } else if constexpr (std::is_same_v<T, pineforge::order_action::Transact>) {
-            pod.plan = PF_NATIVE_PLAN_TRANSACT;
-            pod.plan_units = plan.signed_units;
-        } else if constexpr (std::is_same_v<T, pineforge::execution::ReverseTo>) {
-            pod.plan = PF_NATIVE_PLAN_REVERSE_TO;
-            pod.plan_units = plan.signed_units;
-        } else {
-            static_assert(!sizeof(T), "untranslated execution plan");
-        }
-    }, view.plan);
-    pod.raw_price = view.raw_price;
-    pod.resolved_price = view.resolved_price;
-    pod.inspected_closed_units = view.inspected_closed_units;
-    pod.inspected_opened_units = view.inspected_opened_units;
-    pod.inspected_current_ticket = view.inspected_current_ticket;
-    pod.current = view.current ? 1u : 0u;
-    pod.would_open = view.account.would_open ? 1u : 0u;
-    pod.incoming_short = view.account.incoming_short ? 1u : 0u;
-    pod.resulting_abs_units = view.account.resulting_abs_units;
-    pod.resulting_lot_count = static_cast<std::uint64_t>(view.account.resulting_lot_count);
-    pod.resulting_abs_notional = view.account.resulting_abs_notional;
-    pod.realized_balance = view.account.realized_balance;
-    pod.remaining_entry_cost = view.account.remaining_entry_cost;
-    pod.marked_equity = view.account.marked_equity;
-    pod.cycle_after = view.account.cycle_after;
-    pod.signed_units_after = view.account.signed_units_after;
-    pod.closed_row_pnl = view.closed_row_pnl.empty() ? nullptr : view.closed_row_pnl.data();
-    pod.closed_row_count = static_cast<std::uint64_t>(view.closed_row_pnl.size());
-    fill_view_cursor(view.cursor, pod.cursor_ordinal, pod.cursor_effective_time_ms,
-                     pod.cursor_t, pod.cursor_interval_index, pod.cursor_provenance,
-                     pod.cursor_path_phase);
-    std::uint32_t verdict = PF_NATIVE_PRECOMMIT_ADMIT;
-    if (table_.on_precommit(table_.user, &pod, &verdict) == PF_NATIVE_ANSWER_DEFAULT) {
-        return pineforge::NativePrecommitVerdict::Admit;
-    }
-    switch (verdict) {
-    case PF_NATIVE_PRECOMMIT_ADMIT: return pineforge::NativePrecommitVerdict::Admit;
-    case PF_NATIVE_PRECOMMIT_REFUSE: return pineforge::NativePrecommitVerdict::Refuse;
-    case PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN:
-        return pineforge::NativePrecommitVerdict::AdmitWithHostMargin;
-    default:
-        /* An answer the kernel cannot act on admits nothing. */
-        return pineforge::NativePrecommitVerdict::Refuse;
-    }
 }
 
 std::optional<double> CCallbackHost::resolve_anchored_level(
@@ -3467,9 +3344,17 @@ PF_API pf_strategy_t strategy_native_host_create_v1(const pf_native_callbacks_v1
          * before it and are not read beyond their published length. */
         if (caller_size == sizeof(pf_native_callbacks_v1)
             && callbacks->reserved1 != 0u) return nullptr;
-        pf_native_callbacks_v1 table;
-        std::memset(&table, 0, sizeof(table));
-        std::memcpy(&table, callbacks, callbacks->struct_size);
+        pf_native_callbacks_v1 table{};
+        // The first reserved slot follows the excursion hook. Copy only
+        // the caller's active prefix, then the live policy hooks by name.
+        constexpr auto prefix = offsetof(pf_native_callbacks_v1, on_lot_excursion)
+                              + sizeof(table.on_lot_excursion);
+        std::memcpy(&table, callbacks, std::min<std::size_t>(caller_size, prefix));
+        if (caller_size >= PF_NATIVE_CALLBACKS_V1_POLICY_SIZE) {
+            table.on_execution_terms = callbacks->on_execution_terms;
+            table.on_anchored_level = callbacks->on_anchored_level;
+            table.on_hash_extension = callbacks->on_hash_extension;
+        }
         /* The retained copy is always the current layout. */
         table.struct_size = static_cast<std::uint32_t>(sizeof(table));
         auto host = std::make_unique<CCallbackHost>(table, caller_size);
