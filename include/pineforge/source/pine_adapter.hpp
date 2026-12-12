@@ -2395,7 +2395,6 @@ private:
                                                double live_basis);
     void reconcile_exit_reservations_after_margin();
     double active_staged_fx(std::int64_t) const noexcept;
-    void apply_fx_open_margin_slice(const Bar&, const NativeDecisionContext&);
     void apply_fx_opening_margin_slice(const native_order::ExecutionAppliedEvent&,
                                        const NativeDecisionContext&);
     bool leveraged_entry_bar_checked() const noexcept;

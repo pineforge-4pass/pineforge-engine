@@ -6849,28 +6849,6 @@ double PineExecutionAdapter::active_staged_fx(std::int64_t timestamp_ms) const n
     return pine ? pine->account_currency_fx_at(timestamp_ms) : staged_.account_fx;
 }
 
-// TradingView revalues a carried position at the first broker open under a new
-// account FX rate (ab9714be pine_fills.cpp:830-1000, the TV-pinned 1x long
-// row; test_affordability_fx G, G2, NEW-S1): its money at the OPEN price, its
-// lot-floored 4x restore, executed at the open before any resting order sees
-// the bar -- exactly the open checkpoint submit_margin_call_slice takes, at the
-// position side's own margin (the margin and cancellation comparison: that formula was always per-side,
-// ab9714be's leveraged cells were only switched off). A survivor that is not a
-// 1x long is then checked over the rest of the bar by the kernel's liquidation
-// (on_applied re-schedules the path). The kernel's own FxRoll point is not
-// this checkpoint -- see margin_check_allowed.
-void PineExecutionAdapter::apply_fx_open_margin_slice(
-        const Bar& bar, const NativeDecisionContext& context) {
-    const double rate = active_staged_fx(context.sub_bar_open_ms);
-    const double prior = last_fx_rate_;
-    last_fx_rate_ = rate;
-    if (!std::isfinite(prior) || prior == rate || position_has_margin_terms()) return;
-    const auto position = detail::run_position(require_host());
-    if (position.signed_units == 0.0
-        || position_open_script_bar_ >= context.script_bar_open_ms) return;
-    (void)submit_margin_call_slice(bar.open, context);
-}
-
 void PineExecutionAdapter::apply_fx_opening_margin_slice(
         const native_order::ExecutionAppliedEvent& event,
         const NativeDecisionContext& context) {
@@ -21459,7 +21437,9 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     if (!skip_quiet(QuietHook::DueCapClose, !cap.due_cause().has_value()))
         execute_due_cap_close(context);
     // Record the open's FX even when maintenance settles after matching.
-    apply_fx_open_margin_slice(bar, context);
+    // The source hash records the presented rate. Position maintenance
+    // gets the execution rate from the kernel's own point clock.
+    last_fx_rate_ = active_staged_fx(context.sub_bar_open_ms);
     if (!position_has_margin_terms())
         apply_open_margin_schedule(bar, prior_policy_bar, prior_policy_bar_valid, context);
     const bool no_intraday_loss_rule = !(risk_.max_intraday_loss > 0.0);
