@@ -1396,7 +1396,7 @@ threshold (the largest, `test_magnified_aggregated_tape`, 3.4 s under
 sanitizers).
 
 A push to `main` that changes more than documentation and a manual dispatch of
-`ci.yml` run every profile without the exclusion. Their sanitizers CTest stage
+`ci-post.yml` run every profile without the exclusion. Their sanitizers CTest stage
 has no verifier deadline: main's full set ran out of the old 30-minute
 default twice, and the owner rule of 2026-10-12 removes stage and row
 deadlines rather than raising them again. Standalone manual dispatch of `native-live.yml` is also full.

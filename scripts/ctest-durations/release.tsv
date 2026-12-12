@@ -2048,8 +2048,13 @@ test_ta_extremes_call_window	0.01
 test_ta_extremes_edge	0.02
 test_ta_extremes_ring	0.03
 test_ta_full_window_arithmetic	0.11
-test_ta_history_cache	970.79
 test_ta_history_cache_faults	0.01
+test_ta_history_cache_slice_1	39.37
+test_ta_history_cache_slice_2	335.88
+test_ta_history_cache_slice_3	335.88
+test_ta_history_cache_slice_4	335.88
+test_ta_history_cache_slice_5	335.88
+test_ta_history_cache_slices_cover	0.07
 test_ta_indicators_extras	0.01
 test_ta_kc_basis	0.01
 test_ta_kc_range	0.01

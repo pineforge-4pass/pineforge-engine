@@ -454,7 +454,7 @@ static void semantic_caps(WindowCacheCapacity capacity) {
 
 int main(int argc, char** argv) {
     const std::string_view group = argc > 1 ? argv[1] : "";
-    if (argc > 2 || (argc == 2 && group != "history" && group != "sequence")) return 2;
+    if (argc > 2) return 2;
     if (argc == 1 || group == "history") {
         cold_pages();
         moved_cache_owners();
@@ -470,19 +470,33 @@ int main(int argc, char** argv) {
         }
     }
     if (group == "history") return 0;
-    // The four comparisons share one default sequence.
+
+    const bool all_sequences = argc == 1 || group == "sequence";
+    const bool one_chunk = all_sequences || group == "sequence_1_chunk";
+    const bool two_chunks = all_sequences || group == "sequence_2_chunks";
+    const bool bypass = all_sequences || group == "sequence_bypass";
+    const bool sixty_four_chunks = all_sequences || group == "sequence_64_chunks";
+    if (!one_chunk && !two_chunks && !bypass && !sixty_four_chunks) return 2;
+
+    // Rebuild the default once per invocation. Only the first comparison
+    // owns the length check, even when CTest runs the comparisons separately.
     const auto large = ta_tape({});
-    // The fixed-window cadence intersects at 150 modulo 7*29; the final
-    // series-length call is outside its ordinary modulo-17 cadence.
-    constexpr auto fixed_calls = occurrences(18050, 7, 3) + occurrences(18050, 29, 5)
-                                 - occurrences(18050, 7 * 29, 150);
-    constexpr auto series_calls = occurrences(18050, 17, 4) + 1;
-    require(large.values.size() == 15 * fixed_calls + 8 * series_calls + 6 * 32,
-            "TA tape contains every value, offset and replacement tick");
-    require(ta_tape({1}).values == large.values, "one-chunk TA tape equals default bit for bit");
-    require(ta_tape({2}).values == large.values, "two-chunk TA tape equals default bit for bit");
-    require(ta_tape({0}).values == large.values, "bypass TA tape equals default bit for bit");
-    require(ta_tape({64}).values == large.values, "64-chunk TA tape equals default bit for bit");
+    if (one_chunk) {
+        // The fixed-window cadence intersects at 150 modulo 7*29; the final
+        // series-length call is outside its ordinary modulo-17 cadence.
+        constexpr auto fixed_calls = occurrences(18050, 7, 3) + occurrences(18050, 29, 5)
+                                     - occurrences(18050, 7 * 29, 150);
+        constexpr auto series_calls = occurrences(18050, 17, 4) + 1;
+        require(large.values.size() == 15 * fixed_calls + 8 * series_calls + 6 * 32,
+                "TA tape contains every value, offset and replacement tick");
+        require(ta_tape({1}).values == large.values, "one-chunk TA tape equals default bit for bit");
+    }
+    if (two_chunks)
+        require(ta_tape({2}).values == large.values, "two-chunk TA tape equals default bit for bit");
+    if (bypass)
+        require(ta_tape({0}).values == large.values, "bypass TA tape equals default bit for bit");
+    if (sixty_four_chunks)
+        require(ta_tape({64}).values == large.values, "64-chunk TA tape equals default bit for bit");
     if (argc == 1)
         std::puts("TA history cache: all values, offsets, caps, and checkpoints verified");
 }
