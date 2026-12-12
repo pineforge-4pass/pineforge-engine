@@ -488,10 +488,12 @@ bool BacktestEngine::feed_defines_sessions(const SessionDates& dates) const noex
 }
 
 void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator, const std::string& tf) const {
-    // Fixed periods end on the last accepted input. For whole days and
-    // longer periods a quote stream waits for the nominal close or next open.
+    // Periods within a day end on the last accepted input. For whole days,
+    // also when given in minutes, and for longer periods a quote stream waits
+    // for the nominal close or next open.
+    const bool within_day = !tf_is_daily(tf) && !tf_is_daily_or_higher(tf);
     aggregator.set_early_close_completes(
-        !tf_is_daily_or_higher(tf) || feed_defines_sessions(daily_stamp_calendar_));
+        within_day || feed_defines_sessions(daily_stamp_calendar_));
 }
 
 }  // namespace pineforge
