@@ -8696,7 +8696,7 @@ double PineExecutionAdapter::working_position(double held, WorkingClaim* claim) 
 bool PineExecutionAdapter::closes_whole(double units, double held) const noexcept {
     const double rest = std::abs(held) - units;
     if (!staged_.quantity_grid) return rest <= internal::kQtyEpsilon;
-    return rest <= 0.0 || order_action::held_step_count(rest, *staged_.quantity_grid) == 0.0;
+    return rest <= 0.0 || std::round(std::abs(rest) / *staged_.quantity_grid) == 0.0;
 }
 
 // Count the lots of the book at this call: the open lots, then every market
