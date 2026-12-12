@@ -2607,6 +2607,58 @@ class ProfileOptions(unittest.TestCase):
         cfg = validate_config(args, which=which)
         return cmake_cache_definitions(cfg), cmake_configure_argv(cfg)
 
+    def test_generator_defaults_to_ninja_for_sanitizer_shards(self):
+        with mock.patch('ci_verify.shutil.which', return_value='/tools/ninja') as lookup:
+            _, argv = self.definitions('sanitizers', ['--ctest-shard', '1/2'])
+        self.assertEqual(argv.count('-G'), 1)
+        self.assertEqual(argv[argv.index('-G') + 1], 'Ninja')
+        lookup.assert_called_once_with('ninja')
+
+    def test_generator_honors_explicit_choice(self):
+        with mock.patch('ci_verify.shutil.which', return_value='/tools/ninja') as lookup:
+            _, argv = self.definitions(
+                'sanitizers', ['--ctest-shard', '1/2', '--generator', 'Unix Makefiles'])
+        self.assertEqual(argv.count('-G'), 1)
+        self.assertEqual(argv[argv.index('-G') + 1], 'Unix Makefiles')
+        lookup.assert_not_called()
+
+    def test_generator_leaves_whole_builds_to_cmake(self):
+        for profile in ('release', 'debug', 'kernel'):
+            with self.subTest(profile=profile), \
+                    mock.patch('ci_verify.shutil.which', return_value='/tools/ninja') as lookup:
+                _, argv = self.definitions(profile)
+                self.assertNotIn('-G', argv)
+                lookup.assert_not_called()
+
+    def test_generator_reports_missing_ninja(self):
+        from io import StringIO
+
+        with mock.patch('ci_verify.shutil.which', return_value=None) as lookup, \
+                mock.patch('sys.stdout', new_callable=StringIO) as output:
+            _, argv = self.definitions('sanitizers', ['--ctest-shard', '1/2'])
+        self.assertNotIn('-G', argv)
+        self.assertEqual(output.getvalue().splitlines(), [
+            "ci_verify: selected build uses CMake's default generator because ninja was not found on PATH"])
+        lookup.assert_called_once_with('ninja')
+
+    def test_generator_stops_before_cmake_on_cache_mismatch(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as temporary:
+            build = Path(temporary)
+            (build / 'CMakeCache.txt').write_text('CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n')
+            scripted = Scripted(build, ROOT, 'sanitizers', configure=1)
+            with mock.patch('ci_verify.shutil.which', return_value='/tools/ninja'), \
+                    mock.patch('sys.stderr', new_callable=StringIO) as errors:
+                code = run_driver('sanitizers', build, scripted, extra=['--ctest-shard', '1/2'])
+            self.assertEqual(code, 1)
+            self.assertEqual(failure_stages(load_summary(build)), ['configure'])
+            cmake_calls = [argv[:2] for argv in scripted.invocations if argv[0] == 'cmake']
+            self.assertEqual(errors.getvalue().splitlines(), [
+                'ci_verify: this build directory was made with another generator; '
+                'delete it or pass --generator'], cmake_calls)
+            self.assertEqual(cmake_calls, [])
+
     def test_release_keeps_tutorial_on_native_off(self):
         values, argv = self.definitions('release')
         self.assertEqual(values['CMAKE_BUILD_TYPE'], 'Release')
