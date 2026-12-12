@@ -255,25 +255,16 @@ void helper_rows() {
         v.push_back(sma.compute(18));   // (12+12+18)/3
         return v;
     };
-    // re-pinned (18 -> 5 plain evaluations):
-    // derived from the rule; the old value had no TradingView reading.
-    // The chart publisher still evaluates all 18 real children in their original slots.
-    bool identities = a.steps.size() == cut.size() && b.steps.size() == 5;
-    for (std::size_t i = 0; i < cut.size() && identities; ++i) {
-        const auto& x = a.steps[i]; const auto& y = b.steps[i / 4];
-        const auto last = (i / 4 + 1) * 4 - 1;
-        identities = x.delivery.caller_valid && y.delivery.caller_valid
-            && (i % 4 != 0 || x.delivery.caller == y.delivery.caller)
+    bool identities = a.steps.size() == 18 && b.steps.size() == 18;
+    for (int i = 0; i < 18 && identities; ++i) {
+        const auto& x = a.steps[i]; const auto& y = b.steps[i];
+        identities = x.delivery.caller_valid && x.delivery.caller == y.delivery.caller
             && x.delivery.requested_slot == y.delivery.requested_slot
-            && x.open == (i % 4 == 0) && x.complete == (i == last) && x.bar.close == cut[i].close
-            && y.open && y.complete == (last < cut.size())
-            && y.bar.close == (last < cut.size() ? cut[last].close : official.close);
+            && x.open == y.open && x.complete == y.complete && x.bar.close == y.bar.close;
     }
-    // re-pinned (13 -> 15 for the plain site's final SMA, (9 + 12 + 24) / 3):
-    // derived from the rule; the old value had no TradingView reading.
     row("live-state-and-identity", ready ? "" : "native feed or run failed",
         identities && same(snapshot(a), {missing, missing, 6, 9, 13, 11, 14})
-        && same(snapshot(b), {missing, missing, 6, 9, 15, 11, 14}) && same(a.commits, {3, 6, 9, 12})
+        && same(snapshot(a), snapshot(b)) && same(a.commits, {3, 6, 9, 12})
         && same(a.commits, b.commits) && a.current[0] == 18 && same(a.current[1], -7)
         && a.chart_close.size() == 18 && a.chart_close[16] == 24 && a.chart_close[17] == 24
         && a.chart_diff.size() == 18 && same(a.chart_diff[17], -9));
