@@ -6136,12 +6136,6 @@ double PineExecutionAdapter::strategy_equity_at(
     return fx && pine ? pine->marked_equity_at(mark, *fx) : host_->native_marked_equity(mark);
 }
 
-// The marked account already includes every paid ticket.
-double PineExecutionAdapter::opening_funds_at(double mark, std::optional<double> fx) const {
-    if (!finite_positive(mark) || (fx && !finite_positive(*fx))) return kNaN;
-    return strategy_equity_at(mark, fx);
-}
-
 void PineExecutionAdapter::mark_sizing_equity(
         PineSizingSnapshot& sizing, double mark, std::optional<double> fx) const noexcept {
     sizing.equity = percent_commission_live_equity(mark, fx);
@@ -11713,43 +11707,6 @@ bool PineExecutionAdapter::reversal_precedes_other_orders(
             return false;
     }
     return true;
-}
-
-// An entry from flat or one order that turns the whole position at the next
-// open. A separate close can precede the entry, follow it or fill ahead of it.
-bool PineExecutionAdapter::single_contract_entry(
-        const PlacementSnapshot& entry, const NativeCoordinate& point, double closing,
-        std::optional<std::size_t> prior_trades) const {
-    if (!(std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12)
-        || (entry.is_long ? config_.margin_long : config_.margin_short) != 100.0
-        || config_.process_orders_on_close || config_.calc_on_order_fills || bar_magnifier_
-        || !staged_.account_fx_effective_from_ms.empty()
-        || point.path_phase != NativePathPhase::Open || !source_market_entry(entry)
-        || entry.birth.bar() != point.interval_index - 1 || entry.replaced_opening
-        || std::isfinite(entry.forced_execution_price)
-        || !entry.oca_name.empty() || entry.oca_type != 0
-        || entry.close_first_entry || entry.projection_after_close
-        || closing != pooc_open_basis_)
-        return false;
-    const bool default_units = !std::isfinite(entry.requested_qty)
-        && (config_.default_qty_type == static_cast<int>(QtyType::FIXED)
-            || (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-                && config_.default_qty_value == 100.0));
-    if (!has_requested_units(entry) && !default_units)
-        return false;
-    const auto placed = static_cast<PositionSide>(entry.projection_position_side);
-    if (placed != PositionSide::FLAT)
-        return closing > 0.0 && ((placed == PositionSide::LONG) != entry.is_long);
-    if (closing != 0.0) return false;
-    // An immediate close may have made the book flat during the calculation
-    // that placed the entry. An earlier bar's close, or a fill at the signal
-    // bar's open, was already in the account before that calculation.
-    const auto& account = require_host();
-    const auto count = prior_trades.value_or(account.closed_trade_count());
-    if (count == 0) return true;
-    const auto prior = account.closed_trade(count - 1);
-    return prior.exit_time < entry.placement_script_open_ms || is_open_phase_exit(count - 1)
-        || (prior.exit_id.rfind("__close__", 0) != 0 && prior.exit_id != "__pine_close_all");
 }
 
 // Same ancestry and sealed-row fallback as the whole-position percentage

@@ -2355,7 +2355,6 @@ private:
     // The kernel's marked equity at `mark` (every open entry fee charged),
     // at `fx` when given: strategy.equity under a cash commission.
     double strategy_equity_at(double mark, std::optional<double> fx) const noexcept;
-    double opening_funds_at(double mark, std::optional<double> fx) const;
     // Records both equities a sizing snapshot carries at `mark`: `equity`
     // (percent_commission_live_equity) and, for a cash-fee percent-of-equity
     // default quantity, `strategy_equity`.
@@ -2452,8 +2451,6 @@ private:
     bool priced_exit_precedes_opening(bool short_book, std::uint64_t opening,
                                       const SourceId& opening_id, const NativeDecisionContext&,
                                       const PlacementSnapshot* filled, bool* at_open) const;
-    bool single_contract_entry(const PlacementSnapshot&, const NativeCoordinate&, double closing,
-                               std::optional<std::size_t> prior_trades = std::nullopt) const;
     double open_print_follow_up_units(double held_before, double equity_before, double entry,
                                       double called, double fill, bool short_book,
                                       std::int64_t sub_bar_open_ms) const;
