@@ -2856,7 +2856,6 @@ private:
     void end_per_entry_exit(std::size_t index);
     void cancel_working_legs(
         const detail::ExitScratchRows<native_order::RequestHandle>& legs, bool retire_ended = false);
-    void order_per_entry_point_ties();
     void record_market_review(admission::Checkpoint, int,
                               const std::vector<native_order::RequestHandle>&);
     void refresh_pending_sizing_after_margin(
@@ -2891,7 +2890,6 @@ private:
     void fill_crossed_stops(const std::vector<OpeningStopFill>&);
     void reaccept_gapped_bracket_behind_same_id_add(
         const Bar&, const NativeDecisionContext&);
-    void order_open_marketable_limit_entries(const Bar&, const NativeDecisionContext&);
     void apply_terminal_explicit_market_policy(const NativeDecisionContext&);
     void apply_terminal_explicit_market_policy(const NativeDecisionContext&, bool execute_now);
     bool enqueue_pooc_fifo_close(const SourceId&, const std::string&,
@@ -3429,9 +3427,8 @@ private:
     void remember_live(const native_order::RequestHandle&, PlacementSnapshot&&);
     void forget_live(const native_order::RequestHandle&) noexcept;
     void requeue_live(const native_order::RequestHandle&);
-    // After a source evaluation, queue this bar's same-side limits by level,
-    // least marketable first, for a shared fill at the next open (#1366).
-    void order_same_bar_limit_levels();
+    // The host still calls this hook. Limit levels now compare at the fill.
+    void order_same_bar_limit_levels() noexcept {}
     void clear_live() noexcept;
     void erase_placement(std::uint64_t);
     void count_live(const PlacementSnapshot&, bool adding) noexcept;
@@ -3462,7 +3459,7 @@ private:
     void refresh_configuration_scopes(const PineStrategyConfig& config) noexcept;
     bool bind_bracket_to_market_turn();
     void release_market_turn_brackets(const NativeDecisionContext&);
-    void order_same_point_entries(); // Queue entries in order at their shared fill point.
+    void order_same_point_entries(); // Finish bracket binding and entry sizing.
     void note_full_close_exit_cancel(const std::vector<std::pair<std::uint64_t, std::uint64_t>>&);
     std::uint64_t reopen_after_full_close(native_order::RequestHandle, const SourceId&, bool) const;
     void order_same_cycle_opposite_market_entries();

@@ -9960,34 +9960,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
 #endif
         check_slippage_fill_price(coof_market_fill, std::isfinite(next_extreme));
     }
-    if (pure_stop_entry && explicit_fixed && current != 0.0
-        && ((current > 0.0) != is_long) && source_point
-        && !config_.process_orders_on_close && !config_.calc_on_order_fills) {
-        auto* pine_host = pine_view_of(&require_host());
-        const auto next = pine_host
-            ? pine_host->scheduler_.next_source_bar(
-                source_point->decision.coordinate.interval_index)
-            : std::optional<Bar>{};
-        if (next) {
-            for (const auto& handle : live_handles_) {
-                const auto found = placement_.find(handle.incarnation);
-                if (found == placement_.end()) continue;
-                const auto& prior = found->second;
-                const bool current_exit_limit =
-                    prior.family == PineOrderFamily::ExitLimit
-                    && prior.projection_created_bar
-                        == source_point->decision.coordinate.interval_index
-                    && finite_positive(prior.exit_levels.limit);
-                const bool both_reached = current > 0.0
-                    ? next->high >= prior.exit_levels.limit && next->low <= stop_price
-                    : next->low <= prior.exit_levels.limit && next->high >= stop_price;
-                if (!current_exit_limit || !both_reached) continue;
-                request.intent = native_order::Transact{signed_target};
-                request.owner = native_order::WaitForApplied{handle};
-                break;
-            }
-        }
-    }
     request.group = group_for(oca_name, oca_type);
     if (close_all_precedes && !priced && current_point
         && !config_.process_orders_on_close) {
@@ -10545,14 +10517,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 return prior.replacement_key == id
                     && prior.snapshot.paired_reversal_parent == preceding_close_all;
             });
-        // Under close_entries_rule = "ANY" a market entry issued after a whole
-        // close transacts its own units against the held position
-        // (opposite_opening_shape). When the close_all re-queued this id's
-        // live market entry behind itself (close_all(), #1052), a later call
-        // of the id on the same bar replaces that order where its first call
-        // stood in the calculation, ahead of the close_all: the replacement
-        // fills first, as that transaction, the close_all closes what it
-        // leaves, and no copy of the entry waits behind the close to open.
+        // A replacement of an earlier working entry keeps no second
+        // copy waiting for the close. Its own call sets its place.
         if (config_.close_entries_rule_any && close_all_precedes && !priced
             && snapshot.projection_after_close
             && current != 0.0 && ((current > 0.0) != is_long)
@@ -10591,68 +10557,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 if (queued != pending_entries_.end())
                     pending_write(pending_entries_).erase(queued);
                 snapshot.paired_reversal_parent = {};
-                const auto accepted = submit_or_replace(
+                (void)submit_or_replace(
                     std::move(request), std::move(snapshot), true, id);
-                if (!accepted) return;
-                // The kernel fills one point's requests oldest first and the
-                // replacement is its newest. Every request the calculation
-                // issued after the replaced order (the close_all and what
-                // followed it) is re-priced in place, in its own order, so
-                // each stands behind the replacement again. Only the order
-                // changes: handles, trigger state and bindings are kept.
-                auto& native_host = require_host();
-                const auto working = native_host.native_working_requests();
-                struct Later {
-                    native_order::RequestHandle handle;
-                    native_order::Request request;
-                    std::uint64_t queue = 0;
-                };
-                std::vector<Later> later;
-                for (const auto& handle : live_handles_) {
-                    if (handle == *accepted) continue;
-                    const auto row = placements.find(handle.incarnation);
-                    if (row == placements.end()
-                        || row->second.command_ordinal <= replaced_ordinal) {
-                        continue;
-                    }
-                    const auto live = std::find_if(working.begin(), working.end(),
-                        [&](const NativeWorkingRequest& candidate) {
-                            return candidate.definition->handle == handle;
-                        });
-                    if (live == working.end()) continue;
-                    const auto& definition = *live->definition;
-                    later.push_back({handle, definition.request,
-                        definition.priority != 0 ? definition.priority
-                                                 : definition.handle.incarnation});
-                }
-                std::stable_sort(later.begin(), later.end(),
-                    [](const Later& left, const Later& right) {
-                        return left.queue < right.queue;
-                    });
-                native_order::ReplaceOptions in_place;
-                in_place.keep_handle = true;
-                in_place.retain_trigger_state = true;
-                in_place.keep_binding = detail::carry_reissue_bindings();
-                // All or nothing. A request can only be sent to the back, a
-                // refused replace leaves its target where it stood, and the
-                // host has no dry run, so a move cannot be taken back once a
-                // later one is refused. The first replace is therefore the
-                // check: refused, nothing has moved and the queue is as it was.
-                // A refusal after a move, of a request the kernel holds as
-                // accepted, is a broken invariant: the run fails rather than
-                // go on with the order half changed.
-                bool any_moved = false;
-                for (const auto& moved : later) {
-                    const auto result = native_host.replace(
-                        moved.handle, moved.request, in_place);
-                    if (result.status != native_order::ReplaceStatus::Replaced) {
-                        if (!any_moved) break;
-                        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                            "Pine entry re-order refused after its first move");
-                    }
-                    requeue_live(moved.handle);
-                    any_moved = true;
-                }
                 return;
             }
         }
@@ -16348,66 +16254,21 @@ void PineExecutionAdapter::flush_pending_entries() {
         [](const PendingEntry& entry) {
             return entry.snapshot.retained_parent_topology;
         });
-    if (recreated_parent) {
-        for (auto& entry : queued) {
-            (void)submit_or_replace(std::move(entry.request), std::move(entry.snapshot), true,
-                                    entry.replacement_key);
-        }
-        return;
-    }
-    if (!queued.empty() && !pending_bracket_legs_.empty()) {
-        auto brackets = std::move(pending_write(pending_bracket_legs_));
+    std::vector<PendingBracketLeg> brackets;
+    if (!recreated_parent && !queued.empty() && !pending_bracket_legs_.empty()) {
+        brackets = std::move(pending_write(pending_bracket_legs_));
         pending_write(pending_bracket_legs_).clear();
-        struct Candidate {
-            int rank = 4;
-            std::size_t index = 0;
-            bool entry = false;
-        };
-        std::vector<Candidate> ordered;
-        ordered.reserve(queued.size() + brackets.size());
-        for (std::size_t index = 0; index < queued.size(); ++index) {
-            ordered.push_back({queued[index].snapshot.is_long ? 1 : 2, index, true});
-        }
-        const double queued_position = detail::run_position(require_host()).signed_units;
-        for (std::size_t index = 0; index < brackets.size(); ++index) {
-            const auto& snapshot = brackets[index].snapshot;
-            int rank = 4;
-            if (snapshot.family == PineOrderFamily::ExitStop) {
-                rank = queued_position < 0.0 ? 1 : 2;
-            } else if (snapshot.family == PineOrderFamily::ExitLimit) {
-                rank = 3;
-            }
-            ordered.push_back({rank, index, false});
-        }
-        std::stable_sort(ordered.begin(), ordered.end(), [](const Candidate& left,
-                                                             const Candidate& right) {
-            return left.rank < right.rank;
-        });
-        for (const auto& candidate : ordered) {
-            if (candidate.entry) {
-                auto& entry = queued[candidate.index];
-                (void)submit_or_replace(std::move(entry.request), std::move(entry.snapshot), true,
-                                        entry.replacement_key);
-                continue;
-            }
-            auto& leg = brackets[candidate.index];
-            const auto accepted = submit_or_replace(std::move(leg.request), std::move(leg.snapshot),
-                                                    false, leg.replacement_key);
-            if (accepted) bracket_family(leg.family_key).push_back(*accepted);
-        }
-        return;
     }
-    std::stable_sort(queued.begin(), queued.end(), [](const PendingEntry& left,
-                                                       const PendingEntry& right) {
-        const auto* left_stop = std::get_if<native_order::Stop>(&left.request.trigger);
-        const auto* right_stop = std::get_if<native_order::Stop>(&right.request.trigger);
-        const int left_rank = !left_stop ? 2 : (left.snapshot.is_long ? 0 : 1);
-        const int right_rank = !right_stop ? 2 : (right.snapshot.is_long ? 0 : 1);
-        return left_rank < right_rank;
-    });
+    // Give the parents handles before binding their children. Neither
+    // the parent's side nor a child's price changes submission order.
     for (auto& entry : queued) {
         (void)submit_or_replace(std::move(entry.request), std::move(entry.snapshot), true,
                                 entry.replacement_key);
+    }
+    for (auto& leg : brackets) {
+        const auto accepted = submit_or_replace(std::move(leg.request), std::move(leg.snapshot),
+                                                false, leg.replacement_key);
+        if (accepted) bracket_family(leg.family_key).push_back(*accepted);
     }
 }
 
@@ -16695,11 +16556,8 @@ void PineExecutionAdapter::flush_pending_same_bar_commands(
         return;
     }
 
-    // Legacy `finalize_same_bar_market_tx_book` retains command order within
-    // each broker-side pass but moves every BUY member before every SELL
-    // member.  The generic request core keeps submission order on an equal
-    // point, so materialising the source batch in that order is sufficient
-    // and does not add a source branch to generic matching.
+    // The provisional book below sizes the queued transactions. The
+    // matcher uses each command's own ordinal when their fills tie.
     const bool cap_close_continuation =
         cap.configuration().count_pooc_full_close && queued.size() == 2U
         && std::count_if(queued.begin(), queued.end(), [](const auto& command) {
@@ -24142,100 +24000,6 @@ void PineExecutionAdapter::reaccept_gapped_bracket_behind_same_id_add(
     }
 }
 
-void PineExecutionAdapter::order_open_marketable_limit_entries(
-        const Bar& bar, const NativeDecisionContext& context) {
-    // TradingView fills the orders executable at a bar's opening price in
-    // this order: every MARKET order first, entries and exits alike, then the
-    // buy LIMIT entries the open has already reached, lowest limit first,
-    // whether a limit was placed at the previous close or has rested since an
-    // earlier bar; neither the order they were placed in nor their ids decide
-    // (R-A, tests/fixtures/open_fill_order). The native matcher breaks a
-    // same-point tie by queue order, so re-pricing each such entry in place
-    // (ReplaceOptions::keep_handle), lowest limit first, takes them behind
-    // every other request in that order. Each still books the opening print,
-    // as it would have at its own place in the queue.
-    if (config_.process_orders_on_close || config_.calc_on_order_fills
-        || !modeled_input() || coof_recalc_active_ || context.sub_index != 0) {
-        return;
-    }
-    const double open_fill = source_bar_fill_tick(bar.open, staged_.syminfo.mintick);
-    const auto marketable = [&](const PlacementSnapshot& row) {
-        return row.family == PineOrderFamily::Entry && row.opening && row.is_long
-            && finite_positive(row.exit_levels.limit) && !finite_positive(row.exit_levels.stop)
-            && !finite_positive(row.exit_levels.trail_points)
-            && !finite_positive(row.exit_levels.trail_price)
-            && !finite_positive(row.exit_levels.trail_offset)
-            && open_fill <= limit_fill_level(row.exit_levels.limit, staged_.syminfo.mintick, true);
-    };
-    if (!has_live_family(PineOrderFamily::Entry) || !any_live_row(live_handles_, placement_, marketable)) return;
-    // A flat book holding MARKET entries of both sides is the opposite-pair
-    // family, whose own route decides its open: TradingView fills that pair
-    // before the limit too, and also books the pair's later call as one
-    // transaction admitted at its gross (tape r1c-ra-prior-limit cells M and
-    // N), which this route does not model.
-    const auto market_entry = [](const PlacementSnapshot& row, bool is_long) {
-        return row.family == PineOrderFamily::Entry && row.opening && row.is_long == is_long
-            && !finite_positive(row.exit_levels.limit) && !finite_positive(row.exit_levels.stop);
-    };
-    if (detail::run_position(require_host()).signed_units == 0.0
-        && any_live_row(live_handles_, placement_,
-                        [&](const PlacementSnapshot& row) { return market_entry(row, true); })
-        && any_live_row(live_handles_, placement_,
-                        [&](const PlacementSnapshot& row) { return market_entry(row, false); })) {
-        return;
-    }
-    auto& host = require_host();
-    struct Marketable {
-        native_order::RequestHandle handle;
-        native_order::Request request;
-        double level = 0.0;
-        std::uint64_t priority = 0;
-    };
-    std::vector<Marketable> limits;
-    std::uint64_t last_market = 0;
-    for (const auto& working : host.native_working_requests()) {
-        const auto& definition = *working.definition;
-        const std::uint64_t priority = definition.priority != 0
-            ? definition.priority : definition.handle.incarnation;
-        if (std::holds_alternative<native_order::Market>(definition.request.trigger)) {
-            last_market = std::max(last_market, priority);
-            continue;
-        }
-        const auto* limit = std::get_if<native_order::Limit>(&definition.request.trigger);
-        if (!limit || open_fill > limit->price) continue;
-        const auto found = placement_.find(definition.handle.incarnation);
-        if (found == placement_.end() || !marketable(found->second)) continue;
-        limits.push_back({definition.handle, definition.request, limit->price, priority});
-    }
-    std::sort(limits.begin(), limits.end(), [](const auto& left, const auto& right) {
-        return left.priority < right.priority;
-    });
-    bool in_order = true;
-    for (std::size_t i = 0; i < limits.size(); ++i) {
-        if (limits[i].priority < last_market
-            || (i > 0 && limits[i].level < limits[i - 1].level)) {
-            in_order = false;
-        }
-    }
-    if (in_order) return;
-    std::stable_sort(limits.begin(), limits.end(), [](const auto& left, const auto& right) {
-        return left.level < right.level;
-    });
-    // A priced entry keeps a host-resolved quantity (entry(): only an
-    // unpriced default quantity is lowered onto the core's Sized intent), so
-    // the same request re-prices with nothing frozen to re-measure.
-    native_order::ReplaceOptions reprice;
-    reprice.keep_handle = true;
-    for (const auto& row : limits) {
-        const auto result = host.replace(row.handle, row.request, reprice);
-        if (result.status != native_order::ReplaceStatus::Replaced) continue;
-        if (const auto found = placement_.find(row.handle.incarnation);
-            found != placement_.end()) {
-            found->second.forced_execution_price = open_fill;
-        }
-    }
-}
-
 void PineExecutionAdapter::apply_terminal_explicit_market_policy(
         const NativeDecisionContext& context) {
     apply_terminal_explicit_market_policy(context, true);
@@ -24537,7 +24301,6 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
             }))) {
         reaccept_gapped_bracket_behind_same_id_add(bar, context);
     }
-    order_open_marketable_limit_entries(bar, context);
     pending_write(source_shadow_pending_).clear();
     coof_script_bar_ = bar;
     coof_script_bar_valid_ = true;
@@ -26080,101 +25843,6 @@ void PineExecutionAdapter::per_entry_exits_after_fill(
     }
 }
 
-// TradingView's order at one point of the path, among the orders a held
-// global exit with relative legs meets there beside an add of the held side
-// (global_exit_per_entry_levels): stop and market orders before limit orders,
-// and among the stop and market orders the buys before the sells; two orders
-// on one tick meet at one point. A long's limit add that a gapped open passes
-// together with the exit's stop fills after that stop closed the position,
-// and waits for the next call for its own bracket (tests/fixtures/
-// per_entry_exit). The native matcher breaks a same-point tie by queue order,
-// so after the script those orders are re-priced in place
-// (ReplaceOptions::keep_handle) into that order, as
-// order_open_marketable_limit_entries does at an open. An add sized by the
-// core (an unpriced default quantity, which a re-price would size again) or
-// another trigger keeps the queue as it is.
-void PineExecutionAdapter::order_per_entry_point_ties() {
-    if (!detail::exit_binding_rule_switches().global_exit_per_entry_levels) return;
-    const auto physical = detail::run_position(require_host());
-    if (physical.signed_units == 0.0) return;
-    const bool long_side = physical.signed_units > 0.0;
-    const auto exit_leg = [&](const PlacementSnapshot& row) {
-        return (row.family == PineOrderFamily::ExitLimit
-                || row.family == PineOrderFamily::ExitStop)
-            && row.from_entry.empty() && std::isnan(row.requested_qty) && row.oca_name.empty()
-            && (finite_positive(row.exit_levels.profit_ticks)
-                || finite_positive(row.exit_levels.loss_ticks))
-            && std::isnan(row.exit_levels.trail_points)
-            && std::isnan(row.exit_levels.trail_offset)
-            && std::isnan(row.exit_levels.trail_price);
-    };
-    const auto add = [&](const PlacementSnapshot& row) {
-        return row.opening && row.family == PineOrderFamily::Entry && row.is_long == long_side;
-    };
-    if (!any_live_row(live_handles_, placement_, exit_leg)
-        || !any_live_row(live_handles_, placement_, add) || !per_entry_exit_scope()) {
-        return;
-    }
-    auto& host = require_host();
-    struct Ranked {
-        std::uint64_t incarnation = 0;
-        std::uint64_t request = 0;
-        int rank = 0;
-        std::uint64_t priority = 0;
-    };
-    detail::ExitScratchRows<Ranked> rows(*this);
-    auto& versions = detail::exit_scratch_versions(rows.context());
-    bool supported = true;
-    detail::exit_scratch_working(rows.context(), host, [&](const NativeWorkingRequest& working) {
-        const auto& definition = *working.definition;
-        const auto found = placement_.find(definition.handle.incarnation);
-        if (found == placement_.end()) return true;
-        const bool leg = exit_leg(found->second);
-        if (!leg && !add(found->second)) return true;
-        const auto& trigger = definition.request.trigger;
-        int order_class = 0;
-        if (std::holds_alternative<native_order::Limit>(trigger)) {
-            order_class = 1;
-        } else if (!std::holds_alternative<native_order::Market>(trigger)
-                   && !std::holds_alternative<native_order::Stop>(trigger)) {
-            supported = false;
-            return false;
-        }
-        if (std::holds_alternative<native_order::Sized>(definition.request.intent)) {
-            supported = false;
-            return false;
-        }
-        const bool buy = leg ? !long_side : long_side;
-        rows.push_back({definition.handle.incarnation,
-                        versions.request(rows.scope(), definition.request),
-                        order_class * 2 + (buy ? 0 : 1),
-                        definition.priority != 0 ? definition.priority
-                                                 : definition.handle.incarnation});
-        return true;
-    });
-    if (!supported) return;
-    detail::ExitScratchRows<Ranked> by_priority(*this);
-    rows.ordered(
-        [](const Ranked& row) { return row.priority; },
-        [&](const Ranked& row, std::size_t) { by_priority.push_back(row); return true; });
-    native_order::ReplaceOptions reprice;
-    reprice.keep_handle = true;
-    std::size_t index = 0;
-    bool unchanged_prefix = true;
-    by_priority.ordered(
-        [](const Ranked& row) { return static_cast<std::uint64_t>(row.rank); },
-        [&](const Ranked& row, std::size_t) {
-            unchanged_prefix = unchanged_prefix
-                && by_priority[index].incarnation == row.incarnation;
-            ++index;
-            if (!unchanged_prefix) {
-                const native_order::RequestHandle handle{rows.context().run, row.incarnation};
-                (void)host.replace(handle, versions.request(row.request), reprice);
-            }
-            return true;
-        });
-}
-
 void PineExecutionAdapter::end_per_entry_exit(std::size_t index) {
     const SourceId exit_id = per_entry_exits_[index].exit_id;
     const SourceId from_entry = per_entry_exits_[index].from_entry;
@@ -26655,9 +26323,6 @@ void PineExecutionAdapter::on_bar_close_policy(
         last_bar_dual_entry_path_ = 0;
         last_bar_dual_entry_script_open_ms_ = context.script_bar_open_ms;
     }
-    // The script's orders are placed: TradingView's order at one point among
-    // a held global exit's legs and an add beside it (order_per_entry_point_ties).
-    if (bound) order_per_entry_point_ties();
     // Quiet: the terminal policy is a process_orders_on_close pass at
     // pyramiding 0 outside streams over two or more explicit-quantity
     // opening entries this bar placed.
@@ -31415,7 +31080,7 @@ bool PineExecutionAdapter::fill_pooc_close_pair(
         native_order::RequestHandle handle;
         PlacementSnapshot row;
         bool priced = false;
-        int rank = 0;
+        std::uint64_t rank = 0;
     };
     std::vector<Leg> legs;
     const int bar_index = projection_bar_index(context);
@@ -31449,9 +31114,11 @@ bool PineExecutionAdapter::fill_pooc_close_pair(
                                   : close_tick < row.exit_levels.limit)) {
             return false;
         }
+        // Compare the submitted ranks before converting the legs to
+        // immediate executions at the closing print.
+        const auto working = require_host().native_working_request(handle);
         legs.push_back({handle, row, stop || limit,
-                        limit ? (row.is_long ? 4 : 5)
-                              : (stop ? (row.is_long ? 1 : 3) : (row.is_long ? 0 : 2))});
+                        working ? working->definition->request.fill_priority.path : 0});
     }
     if (legs.size() != 2 || legs[0].row.is_long == legs[1].row.is_long
         || legs[0].priced == legs[1].priced) {
@@ -31601,34 +31268,10 @@ bool PineExecutionAdapter::bind_bracket_to_market_turn() {
         requeue_live(def.handle);
         bound = true;
     }
-    if (bound && first) {
-        // The later call's transaction reverses the first. The batch may
-        // have queued its buy first; keep both sizes and restore call order.
-        const auto rank = [](const native_order::RequestDefinition& def) {
-            return def.priority ? def.priority : def.handle.incarnation;
-        };
-        if (rank(*parent) < rank(*first)
-            && host.replace(parent->handle, parent->request, keep).status == native_order::ReplaceStatus::Replaced)
-            requeue_live(parent->handle);
-    }
     return bound;
 }
 
-// The entry/reversal fill ordering, family F10. TradingView fills the entries that
-// reach one fill point in a fixed order of side and kind -- buy market, buy
-// stop, sell market, sell stop, buy limit, sell limit -- and entries of one
-// rank in the order they were placed (lab tv w6-f10a-open-pair,
-// w6-f10b-limit-class and w6-f10c-same-side-class, tests/fixtures/
-// same_point_entries). The kernel breaks a tie at one cursor oldest request
-// first, so after a source evaluation this queues the flat entries it placed
-// in that order: every request from the first one out of order on is
-// re-priced in place (ReplaceOptions::keep_handle), which keeps its handle
-// and ranks it newest. Only entries already marketable at the evaluation's
-// price can share the next fill point, and a pure-stop book is
-// defer_open_marketable_sells' at that open. The scope is the flat
-// explicit-quantity family same_bar_market_tx_scope() settles as one broker
-// batch of frozen transactions, which is what the tapes measure, widened by
-// same_point_pair_scope() to the configurations lane W6B-ENG-PAIRS measured.
+// Finish binding and sizing. The matcher orders the requests it reaches.
 void PineExecutionAdapter::order_same_point_entries() {
     if (!config_.calc_on_order_fills) whole_lot_qty_close_side_ = 0;
     non_pooc_close_cancel_pending_ = false;
@@ -31637,123 +31280,10 @@ void PineExecutionAdapter::order_same_point_entries() {
     auto& host = require_host();
     if (!same_point_pair_scope() || detail::run_position(host).signed_units != 0.0) {
         order_same_cycle_opposite_market_entries();
-        return;
-    }
-    const auto point = detail::callback_point(host);
-    if (!point || !finite_positive(point->price)) return;
-    const int bar = projection_bar_index(point->decision);
-    const double signal = point->price;
-    struct Candidate {
-        native_order::RequestHandle handle;
-        int rank = 0;
-        std::uint64_t queue = 0;
-    };
-    std::vector<Candidate> candidates;
-    bool pure_stops = true;
-    for (const auto& handle : live_handles_) {
-        const auto found = placement_.find(handle.incarnation);
-        if (found == placement_.end()) continue;
-        const auto& row = found->second;
-        const bool stop = finite_positive(row.exit_levels.stop);
-        const bool limit = finite_positive(row.exit_levels.limit);
-        if (row.family != PineOrderFamily::Entry || !row.opening
-            || row.projection_created_bar != bar
-            || !current_evaluation(row)
-            || row.projection_position_side != static_cast<std::int32_t>(PositionSide::FLAT)
-            || !finite_positive(row.requested_qty)
-            || !(row.qty_type < 0 || row.qty_type == static_cast<int>(QtyType::FIXED))
-            || !row.oca_name.empty() || row.birth.from_fill() || (stop && limit)
-            || finite_positive(row.exit_levels.trail_points)
-            || finite_positive(row.exit_levels.trail_price)
-            || finite_positive(row.exit_levels.trail_offset)
-            || (stop && (row.is_long ? row.exit_levels.stop > signal
-                                     : row.exit_levels.stop < signal))) {
-            continue;
-        }
-        if (limit) {
-            const double level = limit_fill_level(
-                row.exit_levels.limit, staged_.syminfo.mintick, row.is_long);
-            if (row.is_long ? level < signal : level > signal) continue;
-        }
-        pure_stops = pure_stops && stop;
-        candidates.push_back({handle, limit ? (row.is_long ? 4 : 5)
-                                            : (stop ? (row.is_long ? 1 : 3)
-                                                    : (row.is_long ? 0 : 2)), 0});
-    }
-    if (candidates.size() < 2 || pure_stops) return;
-    // Under pyramiding above 1 the rank covers the books lane W6B-ENG-PAIRS
-    // measured -- a two-leg pair, or legs of one side -- and nothing else:
-    // a third entry-like order of either side, one resting from an earlier
-    // bar, or a replaced or cancelled call keeps the legacy source order its
-    // pinned cases assert (test_dual_entry_placement_sizing_l4b MM cases).
-    if (config_.pyramiding > 1) {
-        if (source_batch_mutated_) return;
-        for (const auto& candidate : candidates) {
-            const auto found = placement_.find(candidate.handle.incarnation);
-            if (found != placement_.end() && found->second.replaced_opening) return;
-        }
-        const auto buys = [](const Candidate& c) { return c.rank == 0 || c.rank == 1 || c.rank == 4; };
-        const auto buy_count = std::count_if(candidates.begin(), candidates.end(), buys);
-        const bool both_sides = buy_count != 0
-            && buy_count != static_cast<std::ptrdiff_t>(candidates.size());
-        if (both_sides && candidates.size() > 2) return;
-        for (const auto& handle : live_handles_) {
-            const auto found = placement_.find(handle.incarnation);
-            if (found == placement_.end() || !found->second.opening
-                || (found->second.family != PineOrderFamily::Entry
-                    && found->second.family != PineOrderFamily::Order)) {
-                continue;
-            }
-            const bool candidate = std::any_of(candidates.begin(), candidates.end(),
-                [&](const Candidate& c) { return c.handle == handle; });
-            if (!candidate) return;
-        }
-    }
-    const auto working = host.native_working_requests();
-    const auto definition = [&](const native_order::RequestHandle& handle) {
-        const auto row = std::find_if(working.begin(), working.end(),
-            [&](const NativeWorkingRequest& request) {
-                return request.definition->handle == handle;
-            });
-        return row == working.end() ? nullptr : row->definition.get();
-    };
-    for (auto& candidate : candidates) {
-        const auto* live = definition(candidate.handle);
-        if (!live) return;
-        candidate.queue = live->priority != 0 ? live->priority : live->handle.incarnation;
-    }
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const Candidate& left, const Candidate& right) {
-                         if (left.rank != right.rank) return left.rank < right.rank;
-                         return left.queue < right.queue;
-                     });
-    std::size_t first = candidates.size();
-    std::uint64_t highest = 0;
-    for (std::size_t index = 0; index < candidates.size(); ++index) {
-        if (candidates[index].queue < highest) {
-            first = index;
-            break;
-        }
-        highest = candidates[index].queue;
-    }
-    native_order::ReplaceOptions in_place;
-    in_place.keep_handle = true;
-    for (std::size_t index = first; index < candidates.size(); ++index) {
-        const auto& handle = candidates[index].handle;
-        const auto* live = definition(handle);
-        if (!live) return;
-        const native_order::Request request = live->request;
-        const auto result = host.replace(handle, request, in_place);
-        if (result.status != native_order::ReplaceStatus::Replaced) return;
-        // This changes order only, through the same live bookkeeping.
-        // Preserve the existing survivor order and append the moved handle.
-        requeue_live(handle);
     }
 }
 
-// Engine #1146: restrict the long-before-short same-cycle opposite market-entry
-// reorder and call-order sizing to the TradingView read shape; one line per
-// term so each excluded configuration stays on engine main's path.
+// The existing sizing pass works on amounts in call order.
 bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
         [[maybe_unused]] const NativePhysicalPosition& base_pos,
         [[maybe_unused]] int cycle_bar,
@@ -31902,11 +31432,7 @@ bool PineExecutionAdapter::same_cycle_opposite_market_read_shape(
     return true;
 }
 
-// Engine #1146: among market entry requests that fill in the same fill cycle
-// on opposite sides, fill long before short while keeping script call order
-// within each side, sizing each transaction in call order against the book
-// after any preceding same-bar closes. Limit/stop entries, same-side pairs,
-// and sequential calc_on_order_fills fills keep their existing order.
+// Size each transaction in call order against the book after earlier closes.
 void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
     if (config_.calc_on_order_fills || coof_recalc_active_ || config_.pyramiding == 0) return;
     auto& host = require_host();
@@ -31990,7 +31516,6 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         bool is_long = false;
         double own_units = 0.0;
         double transaction_units = 0.0;
-        std::size_t call_order_index = 0;
         double projected_before = 0.0;
         double held_opposite = 0.0;
         bool waiting = false;
@@ -32064,7 +31589,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
             first_cand_is_long = row.is_long;
         }
         candidates.push_back({handle, queue, row.command_sequence, row.source_sequence,
-                              row.is_long, own_units, 0.0, 0U, 0.0, 0.0});
+                              row.is_long, own_units});
     }
     // The waiting entry was called after its close, so after every live
     // candidate of the bar; it has no queue place until it is released.
@@ -32078,7 +31603,7 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
         else ++short_count;
         candidates.push_back({native_order::RequestHandle{},
                               std::numeric_limits<std::uint64_t>::max(), row.command_sequence,
-                              row.source_sequence, row.is_long, own_units, 0.0, 0U, 0.0, 0.0,
+                              row.source_sequence, row.is_long, own_units, 0.0, 0.0, 0.0,
                               true});
     }
     if (long_count == 0 || short_count == 0) return;
@@ -32204,13 +31729,11 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
                       return left.source_sequence < right.source_sequence;
                   return left.handle.incarnation < right.handle.incarnation;
               });
-    for (std::size_t idx = 0; idx < candidates.size(); ++idx) {
-        auto& candidate = candidates[idx];
+    for (auto& candidate : candidates) {
         for (; later_close < closes.size() && closes[later_close].queue < candidate.queue;
              ++later_close) {
             if (projected != 0.0 && !close_projection(closes[later_close])) return;
         }
-        candidate.call_order_index = idx;
         candidate.projected_before = projected;
         const bool opposite = projected != 0.0
             && ((projected > 0.0) != candidate.is_long);
@@ -32223,18 +31746,8 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
             : (projected + (candidate.is_long ? candidate.own_units : -candidate.own_units));
     }
 
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const Candidate& left, const Candidate& right) {
-                         return left.is_long && !right.is_long;
-                     });
-
     bool noop_firing = true;
-    for (std::size_t idx = 0; idx < candidates.size(); ++idx) {
-        const auto& cand = candidates[idx];
-        if (cand.call_order_index != idx) {
-            noop_firing = false;
-            break;
-        }
+    for (const auto& cand : candidates) {
         const auto* live_def = definition_of(cand.handle);
         if (!live_def) {
             noop_firing = false;
@@ -32275,15 +31788,14 @@ void PineExecutionAdapter::order_same_cycle_opposite_market_entries() {
             break;
         }
     }
-    // No-op firing: the long entry is already first and each request already trades its units; rewrite nothing.
+    // No replacement is needed if every request already trades its units.
     if (noop_firing) return;
 
     native_order::ReplaceOptions in_place;
     in_place.keep_handle = true;
     for (const auto& candidate : candidates) {
         if (candidate.waiting) {
-            // Released as release_paired_entries releases it at the close's
-            // fill, but here, so that it ranks after the bar's closes.
+            // Submit the waiting entry with the amount just computed.
             if (pending_entries_.size() != 1U
                 || pending_entries_[0].snapshot.command_sequence != candidate.command_sequence)
                 return;
@@ -33035,132 +32547,12 @@ void PineExecutionAdapter::forget_live(const native_order::RequestHandle& handle
 }
 
 void PineExecutionAdapter::requeue_live(const native_order::RequestHandle& handle) {
-    // order_same_point_entries moves an existing row, never a new admission.
+    // A reissue moves an existing row, never a new admission.
     assert(std::find(live_handles_.begin(), live_handles_.end(), handle) != live_handles_.end());
     forget_live(handle);
     pending_write(live_handles_).push_back(handle);
     count_live(placement_.at(handle.incarnation), true);
     assert_live_counts();
-}
-
-// #1366: limit orders of one side placed on one bar that all trade at the
-// next bar's open. TradingView fills them least marketable level first, the
-// lowest buy limit and the highest sell limit, whatever the placement order,
-// entries and strategy.exit limit legs alike (measured on a TradingView export
-// of an owned diagnostic script, tests/fixtures/limit_open_order_tv/). The
-// kernel breaks a tie at one cursor oldest request first, so after a source
-// evaluation this queues those limits by level: from the first one out of
-// order on, each is re-priced in place (ReplaceOptions::keep_handle), which
-// keeps its handle and ranks it newest. Two different levels share a fill
-// point only where a print gaps through both, the open; equal levels keep
-// their placement order, so a touch inside the bar fills as before. Only
-// plain absolute limits without an OCA group, all entries or all exit legs of
-// one side, that are the newest working requests, so no other order changes
-// its place; never under process_orders_on_close, calc_on_order_fills,
-// history ticks or the bar magnifier.
-void PineExecutionAdapter::order_same_bar_limit_levels() {
-    if (!host_ || live_handles_.size() < 2 || config_.process_orders_on_close
-        || config_.calc_on_order_fills || coof_recalc_active_
-        || config_.calc_on_every_history_tick || bar_magnifier_) {
-        return;
-    }
-    auto& host = require_host();
-    const auto point = detail::callback_point(host);
-    if (!point) return;
-    const int bar = projection_bar_index(point->decision);
-    const std::int64_t script_open_ms = point->decision.script_bar_open_ms;
-    const double held = detail::run_position(host).signed_units;
-    struct Candidate {
-        native_order::RequestHandle handle;
-        double level = 0.0;
-        std::uint64_t queue = 0;
-    };
-    std::vector<Candidate> candidates;
-    bool buy = false;
-    bool exit_legs = false;
-    for (const auto& handle : live_handles_) {
-        const auto found = placement_.find(handle.incarnation);
-        if (found == placement_.end()) continue;
-        const auto& row = found->second;
-        if (row.projection_created_bar != bar || row.placement_script_open_ms != script_open_ms
-            || !current_evaluation(row)) {
-            continue;
-        }
-        const bool exit_leg = row.family == PineOrderFamily::ExitLimit;
-        if (!exit_leg && row.family != PineOrderFamily::Entry
-            && row.family != PineOrderFamily::Order) {
-            continue;
-        }
-        if (!finite_positive(row.exit_levels.limit) || price_present(row.exit_levels.stop)
-            || price_present(row.exit_levels.trail_points)
-            || price_present(row.exit_levels.trail_price)
-            || price_present(row.exit_levels.trail_offset)
-            || price_present(row.exit_levels.profit_ticks)
-            || price_present(row.exit_levels.loss_ticks)
-            || !row.oca_name.empty() || row.oca_type != 0) {
-            continue;
-        }
-        if (exit_leg && held == 0.0) return;
-        const bool row_buy = exit_leg ? held < 0.0 : row.is_long;
-        if (!candidates.empty() && (row_buy != buy || exit_leg != exit_legs)) return;
-        buy = row_buy;
-        exit_legs = exit_leg;
-        candidates.push_back({handle, 0.0, 0});
-    }
-    if (candidates.size() < 2) return;
-    const auto working = host.native_working_requests();
-    std::uint64_t newest_other = 0;
-    for (const auto& request : working) {
-        const auto& def = *request.definition;
-        const std::uint64_t queue = def.priority != 0 ? def.priority : def.handle.incarnation;
-        const auto candidate = std::find_if(candidates.begin(), candidates.end(),
-            [&](const Candidate& c) { return c.handle == def.handle; });
-        if (candidate == candidates.end()) {
-            newest_other = std::max(newest_other, queue);
-            continue;
-        }
-        const auto* limit = std::get_if<native_order::Limit>(&def.request.trigger);
-        if (!limit || !finite_positive(limit->price)
-            || !std::holds_alternative<native_order::Absolute>(def.request.anchor)) {
-            return;
-        }
-        candidate->level = limit->price;
-        candidate->queue = queue;
-    }
-    for (const auto& candidate : candidates) {
-        if (candidate.queue == 0 || candidate.queue <= newest_other) return;
-    }
-    std::sort(candidates.begin(), candidates.end(),
-              [](const Candidate& left, const Candidate& right) {
-                  return left.queue < right.queue;
-              });
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [buy](const Candidate& left, const Candidate& right) {
-                         return buy ? left.level < right.level : left.level > right.level;
-                     });
-    std::size_t first = candidates.size();
-    std::uint64_t highest = 0;
-    for (std::size_t index = 0; index < candidates.size(); ++index) {
-        if (candidates[index].queue < highest) {
-            first = index;
-            break;
-        }
-        highest = candidates[index].queue;
-    }
-    native_order::ReplaceOptions in_place;
-    in_place.keep_handle = true;
-    for (std::size_t index = first; index < candidates.size(); ++index) {
-        const auto& handle = candidates[index].handle;
-        const auto row = std::find_if(working.begin(), working.end(),
-            [&](const NativeWorkingRequest& request) {
-                return request.definition->handle == handle;
-            });
-        if (row == working.end()) return;
-        const native_order::Request request = row->definition->request;
-        if (host.replace(handle, request, in_place).status != native_order::ReplaceStatus::Replaced)
-            return;
-        requeue_live(handle);
-    }
 }
 
 void PineExecutionAdapter::clear_live() noexcept {
