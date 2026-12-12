@@ -203,7 +203,7 @@ struct MaintenanceTerms {
     double rate, multiple;
 
     double slice(double held, double mark, double point_value, double fx, double equity) const noexcept {
-        return slice(held, mark, point_value, fx, equity, std::nullopt);
+        return slice(held, mark, point_value, fx, equity, 1.0);
     }
 
     double slice(double held, double mark, double point_value, double fx,
@@ -213,14 +213,18 @@ struct MaintenanceTerms {
             return 0.0;
         // Use the contract value at the check, before execution costs,
         // both for the requirement and for the margin each unit releases.
-        const double shortfall = money_round(std::abs(held) * unit_value * rate) - equity;
+        const double need = money_round(std::abs(held) * mark * point_value * fx * rate);
+        const double shortfall = money_round(need - equity);
         if (!(shortfall > 0.0)) return 0.0;
         const double restore = shortfall / (unit_value * rate);
         // Without a declared grid the restore is one undivided amount.
         const double step = quantity_step.value_or(restore + (restore == 0.0));
-        const double units = std::floor(restore / step) * step;
-        // A restore below one step calls one unit, without the multiplier.
-        return std::min(std::abs(held), multiple * units + (units == 0.0));
+        const double steps = std::floor(restore / step);
+        // Convert the minimum to whole steps too. A capped sale takes
+        // the actual book, including any residue of a previous split.
+        const double count = steps > 0.0 ? multiple * steps : std::max(1.0, std::round(1.0 / step));
+        const double amount = count * step;
+        return std::min(std::abs(held), amount);
     }
 
     // Older callers can supply equity at a different mark. The execution
@@ -228,9 +232,7 @@ struct MaintenanceTerms {
     double slice(double held, double mark, double point_value, double fx,
                  double equity, double equity_mark, double /*call_price*/,
                  std::optional<double> quantity_step = 1.0) const noexcept {
-        const double marked = static_cast<double>(decimal_amount(equity)
-            + (decimal_amount(mark) - decimal_amount(equity_mark))
-                * decimal_amount(held) * decimal_amount(point_value) * decimal_amount(fx));
+        const double marked = equity + (mark - equity_mark) * held * point_value * fx;
         return slice(held, mark, point_value, fx, marked, quantity_step);
     }
 };

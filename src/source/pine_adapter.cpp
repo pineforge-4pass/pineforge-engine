@@ -3138,12 +3138,7 @@ void PineExecutionAdapter::reset_for_run() {
     kernel_margin_resize_point_ = std::numeric_limits<std::uint64_t>::max();
     close_margin_point_ = std::numeric_limits<std::uint64_t>::max();
     close_margin_cancelled_bar_ = std::numeric_limits<std::int64_t>::min();
-    close_margin_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-    close_margin_follow_up_units_ = 0.0;
     close_margin_open_bar_ = std::numeric_limits<std::int64_t>::min();
-    owed_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-    owed_follow_up_point_ = -1;
-    owed_follow_up_units_ = 0.0;
     long_tick_margin_active_ = false;
     long_tick_margin_bar_ = std::numeric_limits<std::int64_t>::min();
     long_tick_margin_point_ = -1;
@@ -3152,8 +3147,6 @@ void PineExecutionAdapter::reset_for_run() {
     open_exit_first_origin_ = 0;
     open_exit_first_id_.clear();
     open_exit_first_fill_ = 0.0;
-    open_call_sequence_ = false;
-    unrepeated_margin_calls_.clear();
     close_call_after_script_bar_ = std::numeric_limits<std::int64_t>::min();
     close_call_after_script_book_ = 0.0;
     close_call_after_script_units_ = 0.0;
@@ -11326,16 +11319,6 @@ void PineExecutionAdapter::flush_pending_closes() {
             return lot.second <= internal::kQtyEpsilon;
         }), lots.end());
     };
-    // A named close of the whole position keeps the quantity the script saw
-    // if a margin call fills ahead of it at this bar's close. It buys back
-    // the remaining short and opens the excess with the close's comment.
-    // A call before the script is already reflected in the target.
-    bool frozen_close = false;
-    if (PF_RARE(owed_follow_up_bar_ != std::numeric_limits<std::int64_t>::min())) {
-        const auto point = detail::callback_point(require_host());
-        frozen_close = point && owed_follow_up_bar_ == point->decision.script_bar_open_ms
-            && owed_follow_up_point_ == 3 && config_.process_orders_on_close;
-    }
     for (const auto& site : sites) {
         const auto physical = detail::run_position(require_host());
         // ab9714be pine_strategy_commands.cpp:694-696: strategy_close returns immediately when position is flat (<= kQtyEpsilon)
@@ -11344,7 +11327,6 @@ void PineExecutionAdapter::flush_pending_closes() {
         const double target = std::min(site.target, available);
         // ab9714be pine_orders.cpp:344: close within kQtyEpsilon of held position executes Flatten action
         const bool closes_full = target >= available - internal::kQtyEpsilon;
-        const bool frozen_full = frozen_close && closes_full;
         if (closes_full) {
             // The pass's entries on the closed side survive the close and open
             // after it, whichever call came first: entry() already refused the
@@ -11360,7 +11342,7 @@ void PineExecutionAdapter::flush_pending_closes() {
         // availability/ledger target off the owner's arithmetic.
         std::optional<native_order::BindOpenings> prefix;
         fifo_prefix_size = 0;
-        if (!frozen_full && !closes_full) prefix = source_fifo_prefix_openings(fifo_lots, target);
+        if (!closes_full) prefix = source_fifo_prefix_openings(fifo_lots, target);
 
         // A partial target is the owner's binary64 ledger/availability
         // arithmetic (ab9714be pine_strategy_commands.cpp:1397-1408), which
@@ -11370,10 +11352,7 @@ void PineExecutionAdapter::flush_pending_closes() {
         const bool off_grid = staged_.quantity_grid
             && !native_order::quantity_on_grid(target, *staged_.quantity_grid);
         native_order::Request request;
-        request.intent = PF_RARE(frozen_full)
-            ? native_order::OrderIntent{native_order::HostSized{native_order::HostSizedKind::Open,
-                  physical.signed_units < 0.0 ? native_order::Side::Long : native_order::Side::Short}}
-            : closes_full || prefix
+        request.intent = closes_full || prefix
             ? native_order::OrderIntent{native_order::Flatten{}}
             : off_grid
             ? native_order::OrderIntent{native_order::HostSized{
@@ -11394,7 +11373,6 @@ void PineExecutionAdapter::flush_pending_closes() {
         snapshot.comment = site.comment;
         snapshot.requested_qty = closes_full ? kNaN : target;
         snapshot.projection_remaining_qty = target;
-        snapshot.crosses_zero = frozen_full;
         snapshot.qty_percent = closes_full ? 100.0 : (target / available * 100.0);
         snapshot.is_long = false;
         snapshot.sizing = sizing_snapshot();
@@ -12480,17 +12458,6 @@ void PineExecutionAdapter::close_all() {
             snapshot.forced_execution_price = source_bar_fill_tick(next, tick)
                 + (buy ? 1.0 : -1.0) * config_.slippage * tick;
         }
-    }
-    // A carried short's follow-up owed to this process_orders_on_close close
-    // is booked after the script (book_owed_close_follow_up): the close_all
-    // keeps the book the script saw, placed as the transaction that crosses
-    // zero on the smaller book, ahead of the script's later orders (lab tv
-    // tape tests/fixtures/margin_open_rules lots/close-all-overfill-gap).
-    if (PF_RARE(owed_follow_up_bar_ != std::numeric_limits<std::int64_t>::min()) && point
-        && owed_follow_up_bar_ == point->decision.script_bar_open_ms && owed_follow_up_point_ == 3
-        && config_.process_orders_on_close && held < 0.0) {
-        request.intent = native_order::Transact{-held};
-        snapshot.crosses_zero = true;
     }
     const auto accepted = submit_or_replace(
         std::move(request), std::move(snapshot), false, "__pine_close_all");
@@ -17882,6 +17849,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
 }
 
 void PineExecutionAdapter::cancel_all() {
+    detail::run_consumer(require_host()).include_current_margin_quote();
     cancel_all_except(0);
 }
 
@@ -18377,17 +18345,10 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
                                         native_order::OpeningShape::Transact};
     const auto snapshot = placement_.find(facts.target.incarnation);
     if (snapshot == placement_.end()) {
-        // R5: a kernel-originated liquidation carries no source placement row.
-        // Its fill price is still TradingView's: the fire price it was rested
-        // at, on the chart tick ladder, plus the EXIT side's own market
-        // slippage (ab9714be pine_fills.cpp:1712-1726). A short's checkpoint
-        // marked on the ladder, so its fire price is rounded there first.
         if (facts.definition
             && facts.definition->origin == native_order::RequestOrigin::KernelLiquidation) {
-            double fire = facts.trigger_level ? *facts.trigger_level : facts.raw_price;
-            if (facts.is_buy) fire = nearest_tick(fire, staged_.syminfo.mintick);
-            if (finite_positive(fire))
-                result.resolved_price = source_margin_fill_price(fire, facts.is_buy);
+            const double print = facts.trigger_level.value_or(facts.raw_price);
+            result.resolved_price = kernel_margin_fill_price(print, facts.is_buy);
         }
         return result;
     }
@@ -21021,130 +20982,21 @@ PineExecutionAdapter::SourceMarginMoney PineExecutionAdapter::source_margin_mone
     return money;
 }
 
-// TradingView's slice quantity from that money: the lot-floored restore taken
-// four times, floored to the lot again, and the family R whole-drop band for a
-// restore that floors below one lot.
+// The adapter supplies a mark and a conversion scale. The kernel owns
+// the quantity calculation and the price test for the remaining book.
 double PineExecutionAdapter::source_margin_units(
-        const SourceMarginMoney& money, bool opening_checkpoint, bool gated, double print) const {
-    if (!money.valid || !(money.required > money.equity)) return 0.0;
-    const bool opening_basis = !money.long_tick_book && opening_checkpoint
-        && money.required == money.exact_required;
-    const double raw_minimum = opening_basis
-        ? money.held - money.equity / money.unit_margin
-        : (money.required - money.equity) / money.unit_margin;
-    if (!(raw_minimum > 0.0) || !std::isfinite(raw_minimum)) return 0.0;
-    // ab9714be pine_fills.cpp:1572-1575: a dust-sized restore requirement is
-    // not a broker action.  It must be discarded before lot quantization, so
-    // floating-point residue at a 1x full-margin opening cannot become a
-    // 4x epsilon Reduce (and a phantom trade row).
-    // On TradingView's own money a shortfall of any size is a call: a dust
-    // restore falls to the one-unit call below (tests/fixtures/
-    // margin_ledger_rules and margin_call_rules: one unit of an NYSE:F long
-    // ledger and of a margin-50 ETH long admitted one ulp under its cost).
-    const bool dust_unit = money.long_tick_book
-        || std::isfinite(gain_loss_signal_equity(money.mark));
-    if (raw_minimum <= internal::kQtyEpsilon && !dust_unit) return 0.0;
-    double minimum = raw_minimum;
-    if (staged_.quantity_grid) {
-        // The lots the restore floors to count the shortfall as TradingView's
-        // money, on its ten-significant-digit ladder: a shortfall of exactly
-        // two units' margin floors to two, not one below it for binary64
-        // residue (synthetic NYSE:F book: 600 shares 50.00 short at the 25.00
-        // mark take 8 at the close, where an unrounded difference of
-        // 49.99999999999999 floors to one unit and calls 4 instead;
-        // the margin_opposite fixtures establish the rounding rule).
-        // The qualifying long rounds only the requirement, never the deficit.
-        // Other books retain the shortfall ladder their fixtures pin.
-        const double floor_basis = opening_basis || money.long_tick_book
-            ? raw_minimum
-            : source_money_round_unit_capped(money.required - money.equity) / money.unit_margin;
-        minimum = std::floor(floor_basis / *staged_.quantity_grid)
-            * *staged_.quantity_grid;
-    }
-    double units = minimum > 0.0 ? 4.0 * minimum : 0.0;
-    if (units > 0.0 && staged_.quantity_grid) {
-        units = std::floor(units / *staged_.quantity_grid + 1e-6)
-            * *staged_.quantity_grid;
-    }
-    if (!(units > 0.0) && staged_.quantity_grid
-        && *staged_.quantity_grid <= 1.0
-        && (raw_minimum > internal::kQtyEpsilon || dust_unit) && raw_minimum < 1.0) {
-        const double candidate = std::min(1.0, money.held);
-        const double rounded = floor_quantity_grid(candidate, staged_.quantity_grid);
-        const double guard = std::max(1e-12, std::abs(candidate) * 1e-12);
-        // The one unit is taken only where it restores the book at the call's
-        // own fill: TradingView prices the whole position's requirement at the
-        // liquidation's slipped print -- a short's buy is the slippage ticks
-        // above the mark, a long's sell below it -- against the equity at the
-        // mark, and closes nothing when that requirement exceeds the equity by
-        // a unit's margin or more. A long's sell never does, nor does a call at
-        // zero slippage. A synthetic NYSE:F short of 1000 shares filled
-        // at 20.00, 15.00 short at 20.01, takes no one-unit call at slippage 1:
-        // 1000 x 20.02 exceeds equity by 25.00, over one unit's margin.
-        // At slippage 3, 400 shares filled at 20.00, 10.00 short at 20.03,
-        // lack 22.00 at the 20.06 fill and also take no one-unit call.
-        // These synthetic slipped_short books illustrate the slipped-short margin rule;
-        // an otherwise similar book inside the band can take the call.
-        const double slip = config_.slippage > 0
-            ? config_.slippage * staged_.syminfo.mintick : 0.0;
-        const bool short_book = detail::run_position(require_host()).signed_units < 0.0;
-        const double fill_required = money.exact_required
-            * (finite_positive(print) ? print : money.mark + (short_book ? slip : -slip))
-            / money.mark;
-        if ((candidate >= money.held - guard || std::abs(rounded - candidate) <= guard)
-            && fill_required - money.equity < money.unit_margin)
-            units = candidate;
-    }
-    units = std::min(money.held, units);
-    // ab9714be pine_fills.cpp:1708: the final slice quantity carries the same
-    // slack gate, so a floored-to-dust restore closes nothing at all.
-    if (!(units > internal::kQtyEpsilon) || !std::isfinite(units)) return 0.0;
-    if (PF_RARE(money.short_book) && gated
-        && short_call_vetoed(money, units, opening_checkpoint, print))
-        return 0.0;
-    return units;
+        const SourceMarginMoney& money, bool, bool gated, double print) const {
+    if (!money.valid) return 0.0;
+    const order_action::MaintenanceTerms terms{1.0, 4.0};
+    const double units = terms.slice(money.held, money.mark, money.scale, 1.0,
+                                     money.equity, staged_.quantity_grid);
+    const double price = finite_positive(print) ? print : kernel_margin_fill_price(money.mark, money.short_book);
+    return !gated || order_action::price_fits(money.equity, (money.held - units) * money.scale,
+                                              1.0, price) ? units : 0.0;
 }
 
-// TradingView takes a short's call only where it restores the book at the
-// call's own slipped print p': the units called, priced there, must exceed
-// the whole position's requirement at p' less the equity at the mark (switch
-// short_call_gate). The one-unit band above is its one-unit case. A long's
-// sell never binds, nor does a call at zero slippage, whose print is its mark;
-// with slippage it suppresses the calls whose deficit is below about a third
-// of the position's slippage cost: on OANDA:EURUSD at slippage 1 a short of
-// synthetic 50000 units found 0.10 short at a 2.00000 high would call 0.20,
-// worth 0.400002 at the 2.00001 fill, below the 0.60 the book lacks there,
-// so nothing is called until a later high needs a larger call (lab tv tapes
-// tests/fixtures/margin_call_rules short-cutoff-gate/, 67 tapes, and
-// tests/fixtures/margin_schedule_rules gate/). An opening checkpoint at a
-// fill keeps the earlier rules.
-bool PineExecutionAdapter::short_call_vetoed(
-        const SourceMarginMoney& money, double units, bool opening_checkpoint, double print) const {
-    if (opening_checkpoint
-        || !money.short_book || !(config_.slippage > 0) || !finite_positive(money.scale)
-        || !finite_positive(staged_.syminfo.mintick)) {
-        return false;
-    }
-    const double fill = finite_positive(print) ? print : source_margin_fill_price(money.mark, true);
-    if (!finite_positive(fill)) return false;
-    return !(units * fill * money.scale > money.held * fill * money.scale - money.equity);
-}
-
-// The follow-up TradingView takes after a margin call of `called` units on a
-// long of several lots, sized on `money`, the book before that call, and
-// filled at `fill`. Its broker checks the book again after each lot the call
-// closes, first in first out, on a state that has taken the lot out of the
-// book but not yet booked its P&L -- the lot relieves the shortfall by its
-// cost (its entry fee was booked when it opened) -- while each lot before it,
-// booked, relieves it by what its sale fetched net of its exit fee. The last
-// of those checks that is still short is called again: four times its
-// lot-floored shortfall. So a call whose first lots cost less than the
-// shortfall is followed; one that starts inside a lot costing more is not
-// (lab tv tapes tests/fixtures/add_sibling_margin tailb-lots12-pooc-c0s0,
-// tailb-lots30-pooc-c10s3 and tailb-lots30-mkt-c10s2; the grid bots'
-// calls on BINANCE BTC and ETH daily bars; lane TAIL-B). Only on a
-// fractional lot grid, at a percent commission or none: a whole-unit book's
-// follow-up is whole_unit_follow_up_due's.
+// Compatibility read for callers supplying a historical money snapshot.
+// No execution path schedules a follow-up here.
 double PineExecutionAdapter::lagged_margin_follow_up_units(
         const std::vector<NativeOpenLot>& lots, const SourceMarginMoney& money, double called,
         double fill, std::int64_t sub_bar_open_ms) const {
@@ -21204,8 +21056,8 @@ double PineExecutionAdapter::source_margin_fill_price(double fire, bool close_is
 }
 
 double PineExecutionAdapter::kernel_margin_fill_price(double print, bool buy) const {
-    const double fire = buy ? nearest_tick(print, staged_.syminfo.mintick) : print;
-    return finite_positive(fire) ? source_margin_fill_price(fire, buy) : kNaN;
+    const double slip = std::copysign(static_cast<double>(config_.slippage), buy ? 1.0 : -1.0);
+    return order_action::nearest_tick(print, staged_.syminfo.mintick, slip).slipped;
 }
 
 // ab9714be pine_fills.cpp:5159-5221: a rounded whole-lot tie is rejected only
@@ -21425,7 +21277,6 @@ bool PineExecutionAdapter::submit_margin_call_units(
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), false,
                                             kMarginCallLabel);
     if (!accepted) return false;
-    if (PF_RARE(open_call_sequence_)) unrepeated_margin_calls_.push_back(accepted->incarnation);
     (void)require_host().execute_current({*accepted, NativeCurrentPriceRule::NearestTick});
     return true;
 }
@@ -22514,253 +22365,6 @@ std::size_t PineExecutionAdapter::add_sibling_lots(std::int64_t placed) const {
     return count;
 }
 
-// Whether TradingView follows a margin call of `called_units` on the book as it
-// stands before that call with a call of one more unit at its next check
-// point: on a whole-unit lot grid, a call of four times a floored restore of
-// at least one lot (not the one unit a sub-lot restore takes) that leaves part
-// of the book, when the book's oldest lot is one unit. Long or short, the
-// oldest lot called whole or in part, at a market opening's fill (the next
-// path point books it) or under process_orders_on_close at the next open (that
-// open books it): lab tv tapes tests/fixtures/margin_residual
-// w5b-sb-es-fixed-n, -pooc-fixed-n, w5b-es-short-q111111, -q1122,
-// -pooc-q1122, -q115 (CME_MINI:ES1!) and w5b-f-q1x12 (NYSE:F). A book whose
-// oldest lot is larger takes no follow-up (w5b-es-q21111, -pooc-q21111,
-// -q222), nor a one-unit oldest lot on a finer grid (w5b-eth-q111, 1 ETH on
-// 0.0001 lots); lane W5B-ENG-MARGIN-RESIDUAL.
-bool PineExecutionAdapter::whole_unit_follow_up_due(double called_units, double mark) const {
-    if (!staged_.quantity_grid || *staged_.quantity_grid != 1.0) return false;
-    const double held = std::abs(detail::run_position(require_host()).signed_units);
-    if (!(called_units >= 4.0) || !(called_units < held)) return false;
-    const auto lots = require_host().native_open_lots(mark);
-    return !lots.empty() && std::abs(std::abs(lots.front().signed_units) - 1.0) < 1e-9;
-}
-
-// The runs whose margin calls TradingView follows (margin_follow_up_units):
-// slipped, with no commission or a percent one, on a whole-unit lot grid --
-// or on any lot grid under a percent commission: on OANDA:EURUSD's 0.01 lots
-// at slippage 2 and commission 0.05 %, a synthetic short's call of 0.20
-// can leave a deficit at its fill; if that deficit is 0.30 at a 2.00002
-// fill, the next-point follow-up is 4 x 0.14 = 0.56 units on that lot grid
-// (the margin_open_print fixtures establish the follow-up rule).
-bool PineExecutionAdapter::margin_follow_up_scope() const noexcept {
-    if (!(config_.slippage > 0) || !staged_.quantity_grid
-        || !(*staged_.quantity_grid > 0.0)) {
-        return false;
-    }
-    const bool percent = config_.commission_type == static_cast<int>(CommissionType::PERCENT);
-    if (config_.commission_value != 0.0 && !percent) return false;
-    return *staged_.quantity_grid == 1.0 || (config_.commission_value > 0.0 && percent);
-}
-
-// What TradingView's follow-up to a margin call of `called_units` filled at
-// `fill` takes. The book the call left is re-marked at that fill: without a
-// commission the follow-up is one unit, due while that book is short by more
-// than two of the slippage steps -- the called book short by more than the
-// unit's margin and those steps (the follow-up rule; a close's call,
-// followed so at the next open). Under a percent commission a call of any
-// size is followed while the book it left, re-marked there, is short by more
-// than two slippage steps for each unit called and the exit fees of those
-// units and of one more, and the follow-up takes four times the shortfall's
-// lot floor over the fill, or one unit where that floors to none: on NYSE:F
-// at slippage 2 and commission 0.05 %, use synthetic check snapshots.
-// A re-marked deficit of 30.00 at a 25.02 fill, above the fee/slip band,
-// calls 4 x floor(30.00 / 25.02) = 4 whole shares at the next point.
-// A sub-unit restore takes the one-unit fallback if it restores the book.
-// A deficit of 0.01 below the fee/slip band takes no follow-up instead.
-// These illustrate the margin_open_print fixtures without trade records;
-// each snapshot supplies its own deficit. Zero where none is due.
-double PineExecutionAdapter::margin_follow_up_units(
-        double called_units, double fill, std::int64_t sub_bar_open_ms) const {
-    const auto money = source_margin_money(fill, sub_bar_open_ms);
-    if (!money.valid || !staged_.quantity_grid || !(*staged_.quantity_grid > 0.0)
-        || !(called_units > internal::kQtyEpsilon)) {
-        return 0.0;
-    }
-    const double fx = active_staged_fx(sub_bar_open_ms);
-    const double step = config_.slippage * staged_.syminfo.mintick
-        * staged_.syminfo.pointvalue * fx;
-    const double shortfall = money.required - money.equity;
-    const bool commissioned = config_.commission_value > 0.0
-        && config_.commission_type == static_cast<int>(CommissionType::PERCENT);
-    if (!commissioned) return shortfall > 2.0 * step ? std::min(1.0, money.held) : 0.0;
-    // The book after the call has paid the called units' exit fees; the book
-    // it called, re-marked at the fill, had not -- and the follow-up's own
-    // unit pays one more.
-    const double exit_fees = (called_units + 1.0) * fill * staged_.syminfo.pointvalue * fx
-        * config_.commission_value / 100.0;
-    if (!(shortfall - exit_fees > 2.0 * step * called_units)) return 0.0;
-    const double grid = *staged_.quantity_grid;
-    const double minimum = std::floor(
-        source_money_round_unit_capped(shortfall) / money.unit_margin / grid) * grid;
-    double units = std::floor(4.0 * minimum / grid + 1e-6) * grid;
-    if (!(units > internal::kQtyEpsilon)) units = 1.0;
-    units = std::min(units, money.held);
-    return units > internal::kQtyEpsilon && std::isfinite(units) ? units : 0.0;
-}
-
-// TradingView follows a margin call on a whole-unit lot grid at the bar's
-// next path point while the call did not restore the book at its own fill
-// (margin_follow_up_units) -- without a commission a one-unit call only: one
-// of four called at a synthetic 25.00 high, 0.10 short at its 25.01 fill, is
-// not followed at the 24.94 low (the margin_opposite fixtures establish
-// the one-unit restriction). That point books the follow-up where its own
-// check calls nothing and its print is inside the call's fill (below it for a
-// short); a print at or beyond the fill is judged by its own check alone. A
-// follow-up so taken is followed alike, and the close is the last point a bar
-// offers. A long's call is never followed -- its sell lowers the requirement
-// with the equity -- nor is a call at zero slippage, whose fill is its mark.
-// Synthetic NYSE:F snapshots at slippage 1 illustrate the three cases:
-// a one-share call at 25.00 leaving a 0.10 re-marked deficit can owe one
-// more at a later low of 24.97; a call at 26.00 leaving a 0.01 surplus
-// owes none. A call at 27.00 followed by a 27.005 high reaches a point
-// beyond that fill: its own check, rather than the owed follow-up, decides.
-// If that check calls, a later low of 26.95 may follow the new call.
-// These are independent synthetic checks of the follow-up rule in slipped_short.
-// `called_units` is the call's size, `fill` its own fill,
-// `current` the print its check point fired at.
-void PineExecutionAdapter::follow_margin_call(
-        double called_units, double fill, double current,
-        const NativeDecisionContext& context) {
-    if (!(called_units > internal::kQtyEpsilon) || !margin_follow_up_scope()) return;
-    if (config_.commission_value == 0.0 && std::abs(called_units - 1.0) > 1e-9) return;
-    const Bar& bar = policy_script_bar_;
-    const bool high_first = source_path_uses_high_first(bar);
-    const double tick = staged_.syminfo.mintick;
-    const double guard = tick * 1e-6;
-    auto phase = context.coordinate.path_phase;
-    double at = current;
-    double called = called_units;
-    while (finite_positive(fill)) {
-        const auto position = detail::run_position(require_host());
-        if (position.signed_units == 0.0) return;
-        const bool short_book = position.signed_units < 0.0;
-        const double units = margin_follow_up_units(called, fill, context.sub_bar_open_ms);
-        if (!(units > 0.0)) return;
-        double next = next_source_path_waypoint(bar, phase, at, high_first);
-        auto next_phase = NativePathPhase::None;
-        if (phase == NativePathPhase::Open) {
-            next_phase = high_first ? NativePathPhase::High : NativePathPhase::Low;
-        } else if (std::isfinite(next)) {
-            next_phase = next == bar.high ? NativePathPhase::High : NativePathPhase::Low;
-        } else if (phase == NativePathPhase::High || phase == NativePathPhase::Low) {
-            next = bar.close;
-            next_phase = NativePathPhase::Close;
-        }
-        if (!finite_positive(next) || next_phase == NativePathPhase::None) return;
-        const double next_mark = nearest_tick(next, tick);
-        if (short_book ? next_mark >= fill - guard : next_mark <= fill + guard) return;
-        if (source_margin_units(source_margin_money(next, context.sub_bar_open_ms), false) > 0.0)
-            return;
-        // A follow-up that falls on the close is booked there after the
-        // script (close_point_margin_call).
-        if (next_phase == NativePathPhase::Close && close_point_margin_scope()) {
-            close_margin_follow_up_bar_ = context.script_bar_open_ms;
-            close_margin_follow_up_units_ = units;
-            return;
-        }
-        // A carried process_orders_on_close short's follow-up that falls on
-        // the close is owed there and booked after the script, ahead of the
-        // fills of the orders the script placed (book_owed_close_follow_up),
-        // as the path walk's is: orders resting beside the short do not book
-        // it before the script, so the script reads the book before it.
-        if (next_phase == NativePathPhase::Close && short_book
-            && config_.process_orders_on_close && !config_.calc_on_order_fills
-            && !coof_recalc_active_ && !bar_magnifier_ && modeled_input()) {
-            owed_follow_up_bar_ = context.script_bar_open_ms;
-            owed_follow_up_point_ = 3;
-            owed_follow_up_units_ = units;
-            return;
-        }
-        if (!submit_margin_call_units(next, context, units, true)) return;
-        fill = source_margin_fill_price(next, short_book);
-        called = units;
-        at = next;
-        phase = next_phase;
-    }
-}
-
-// The runs whose short calls take the lagged follow-up (switch
-// lagged_short_follow_up): a fractional lot grid, at a percent commission or
-// none, point money on one FX rate. A whole-share book keeps its pinned
-// follow-ups (whole_unit_follow_up_due, margin_follow_up_units).
-bool PineExecutionAdapter::lagged_short_scope() const noexcept {
-    return source_margin_call_enabled_ && staged_.quantity_grid
-        && *staged_.quantity_grid > 0.0 && *staged_.quantity_grid < 1.0
-        && staged_.account_fx_effective_from_ms.empty()
-        && (config_.commission_value == 0.0
-            || config_.commission_type == static_cast<int>(CommissionType::PERCENT));
-}
-
-// The follow-up TradingView takes after a short's call (switch
-// lagged_short_follow_up). Its broker checks the book again at the call's fill
-// `fill`, lot by lot, first in first out, on the state that has taken the
-// called units of a lot out of the book but not yet booked their P&L or exit
-// fee -- each earlier lot booked, at the fill, net of its exit fee -- and the
-// last of those checks still short is called again: four times its
-// lot-floored restore at the fill, at the bar's next path point and ungated.
-// `taken` lists the units the call took from each lot with the lot's entry
-// price, `equity_before` is the equity at the fill before the call and
-// `held_before` the units held then. On OANDA:EURUSD at slippage 1 a short of
-// synthetic 50000 units can remain short after a 0.40 call at 2.00001:
-// the last still-short unbooked-lot check, not the final booked state,
-// decides the next call. At slippage 0, synthetic lots of 0.25 and 40000
-// can likewise leave the first lot's check short after that lot is removed;
-// its lot-floored restore is followed at the close (lab tv tapes tests/fixtures/margin_call_rules
-// short-cutoff-gate/cutoff-*, tests/fixtures/margin_schedule_rules lag/).
-double PineExecutionAdapter::lagged_short_follow_up_units(
-        const std::vector<std::pair<double, double>>& taken, double equity_before,
-        double held_before, double fill, std::int64_t sub_bar_open_ms) const {
-    if (!lagged_short_scope() || taken.empty() || !finite_positive(fill)
-        || !std::isfinite(equity_before) || !finite_positive(held_before)
-        || !finite_positive(config_.margin_short)) {
-        return 0.0;
-    }
-    const double grid = *staged_.quantity_grid;
-    const double fx = active_staged_fx(sub_bar_open_ms);
-    const double point = staged_.syminfo.pointvalue * fx;
-    const double unit_margin = fill * point * (config_.margin_short / 100.0);
-    const double fee = config_.commission_value / 100.0;
-    if (!finite_positive(unit_margin)) return 0.0;
-    const double lot_value = grid * fill * point;
-    double out = 0.0;
-    double booked_fees = 0.0;
-    double last_short = 0.0;
-    for (const auto& [units, entry] : taken) {
-        if (!(units > 0.0)) continue;
-        out += units;
-        const double remaining = held_before - out;
-        if (!(remaining > internal::kQtyEpsilon)) break;
-        const double exact = remaining * unit_margin;
-        const double required = std::isfinite(lot_value) && lot_value < 1.0
-            ? source_money_round_unit_capped(exact) : exact;
-        // The called units are out of the book: their open P&L at the fill,
-        // (entry - fill) a unit for a short, leaves the equity unbooked.
-        const double equity = equity_before - booked_fees + (fill - entry) * units * point;
-        const double deficit = required - equity;
-        if (deficit > 0.0) last_short = deficit;
-        booked_fees += units * fill * point * fee;
-    }
-    if (!(last_short > 0.0) || !std::isfinite(last_short)) return 0.0;
-    const double minimum = std::floor(source_money_round_unit_capped(last_short) / unit_margin / grid) * grid;
-    double units = std::floor(4.0 * minimum / grid + 1e-6) * grid;
-    units = std::min(units, held_before - out);
-    if (!(units > internal::kQtyEpsilon) || !std::isfinite(units)) return 0.0;
-    return units;
-}
-
-// The opening-call schedule applies to a full-margin
-// position of one lot that a process_orders_on_close close fill opened, at a
-// percent commission with slippage, on a lot grid of at most one, point value
-// 1 on one FX rate -- the shape the tapes under
-// tests/fixtures/margin_open_rules pin. The caller checks that the fill was
-// the previous bar's close; a book two or more entries or adds of that bar
-// opened keeps its own rules, except for the call sized at that close on a
-// fractional lot grid (`several_lots`, switch lot_by_lot_open_follow_up):
-// every lot the close's fills opened is in its book -- an over-fill lot a
-// frozen close opened (close_follow_up_after_script) and the entry beside it,
-// or several entries -- and its follow-up is checked lot by lot
-// (open_print_lot_follow_up_units; lab tv tapes
-// tests/fixtures/margin_open_rules lots/).
 bool PineExecutionAdapter::close_sized_open_call_scope(bool short_book, bool several_lots) const {
     const double margin = short_book ? config_.margin_short : config_.margin_long;
     if (!config_.process_orders_on_close || config_.calc_on_order_fills
@@ -22775,9 +22379,6 @@ bool PineExecutionAdapter::close_sized_open_call_scope(bool short_book, bool sev
     }
     const auto position = detail::run_position(require_host());
     if (position.signed_units == 0.0 || (position.signed_units < 0.0) != short_book) return false;
-    // Several lots on a fractional lot grid only: a whole-share book keeps its
-    // one-unit follow-ups (whole_unit_follow_up_due), which no tape has decided
-    // beside this schedule.
     return position.lot_count == 1
         || (several_lots && position.lot_count > 1 && *staged_.quantity_grid < 1.0);
 }
@@ -22799,335 +22400,9 @@ double PineExecutionAdapter::close_sized_open_units(
     return source_margin_units(money, false, true, print);
 }
 
-// The follow-up TradingView takes after a call of `called` units filled at
-// `fill` on a one-lot book: the book checked again at the fill with the
-// called units out of it but their P&L and exit fee unbooked
-// (`equity_before` is the equity at the fill before the call, `entry` the
-// lot's entry price), four times its lot-floored restore at the fill, or one
-// unit where that floors to none and the unit restores the book there -- the
-// one-unit fallback, on any lot grid (lab tv tapes
-// tests/fixtures/margin_open_rules po/short-follow-up-one-unit: 0.0004 and
-// then 1 ETH at one print; lag/whole-share-follow-up: 1 + 1 NYSE:F shares).
-double PineExecutionAdapter::open_print_follow_up_units(
-        double held_before, double equity_before, double entry, double called, double fill,
-        bool short_book, std::int64_t sub_bar_open_ms) const {
-    if (!staged_.quantity_grid || !(*staged_.quantity_grid > 0.0) || !finite_positive(fill)
-        || !finite_positive(entry) || !std::isfinite(equity_before)
-        || !(called > internal::kQtyEpsilon)) {
-        return 0.0;
-    }
-    const double remaining = held_before - called;
-    if (!(remaining > internal::kQtyEpsilon)) return 0.0;
-    const double grid = *staged_.quantity_grid;
-    const double point = staged_.syminfo.pointvalue * active_staged_fx(sub_bar_open_ms);
-    const double margin = (short_book ? config_.margin_short : config_.margin_long) / 100.0;
-    const double unit_margin = fill * point * margin;
-    if (!finite_positive(unit_margin)) return 0.0;
-    const double exact = remaining * unit_margin;
-    const double lot_value = grid * fill * point;
-    const double required = std::isfinite(lot_value) && lot_value < 1.0
-        ? source_money_round_unit_capped(exact) : exact;
-    // The called units' open P&L at the fill leaves the equity unbooked.
-    const double side = short_book ? -1.0 : 1.0;
-    const double equity = equity_before - side * (fill - entry) * called * point;
-    const double deficit = required - equity;
-    if (!(deficit > 0.0) || !std::isfinite(deficit)) return 0.0;
-    const double minimum = std::floor(source_money_round_unit_capped(deficit) / unit_margin / grid) * grid;
-    double units = std::floor(4.0 * minimum / grid + 1e-6) * grid;
-    if (!(units > internal::kQtyEpsilon) && exact - equity < unit_margin)
-        units = std::min(1.0, remaining);
-    units = std::min(units, remaining);
-    return units > internal::kQtyEpsilon && std::isfinite(units) ? units : 0.0;
-}
-
-// open_print_follow_up_units on a book of several lots (switch
-// lot_by_lot_open_follow_up): the call's units are taken first in first out,
-// `taken` listing the units it took from each lot with the lot's entry price,
-// and the book is checked after each lot as the lagged follow-up checks it
-// (lagged_short_follow_up_units), long or short -- that lot's called units out
-// of the book with their P&L and exit fee unbooked, the earlier lots' booked
-// at the fill net of their exit fees, the rest re-marked there -- and the
-// last check still short is called four times its lot-floored restore at the
-// fill, with the one-unit fallback. Synthetic OANDA:EURUSD longs of 10
-// and 40000 units can have their initial call cross a lot boundary;
-// with lots of 5, 10 and 40000, it can cross two boundaries instead.
-// In either case the last still-short check sizes the follow-up (lab tv tapes
-// tests/fixtures/margin_open_rules lots/two-longs-one-close,
-// lots/three-longs-last-short).
-double PineExecutionAdapter::open_print_lot_follow_up_units(
-        const std::vector<std::pair<double, double>>& taken, double equity_before,
-        double held_before, double fill, bool short_book, std::int64_t sub_bar_open_ms) const {
-    if (!staged_.quantity_grid || !(*staged_.quantity_grid > 0.0) || taken.empty()
-        || !finite_positive(fill) || !std::isfinite(equity_before)
-        || !finite_positive(held_before)) {
-        return 0.0;
-    }
-    const double grid = *staged_.quantity_grid;
-    const double point = staged_.syminfo.pointvalue * active_staged_fx(sub_bar_open_ms);
-    const double margin = (short_book ? config_.margin_short : config_.margin_long) / 100.0;
-    const double unit_margin = fill * point * margin;
-    if (!finite_positive(unit_margin)) return 0.0;
-    const double fee = config_.commission_value / 100.0;
-    const double side = short_book ? -1.0 : 1.0;
-    const double lot_value = grid * fill * point;
-    double out = 0.0;
-    double booked_fees = 0.0;
-    double last_short = 0.0;
-    double last_exact = 0.0;
-    double last_equity = 0.0;
-    double last_remaining = 0.0;
-    for (const auto& [units, entry] : taken) {
-        if (!(units > 0.0)) continue;
-        out += units;
-        const double remaining = held_before - out;
-        if (!(remaining > internal::kQtyEpsilon)) break;
-        const double exact = remaining * unit_margin;
-        const double required = std::isfinite(lot_value) && lot_value < 1.0
-            ? source_money_round_unit_capped(exact) : exact;
-        const double equity = equity_before - booked_fees - side * (fill - entry) * units * point;
-        const double deficit = required - equity;
-        if (deficit > 0.0) {
-            last_short = deficit;
-            last_exact = exact;
-            last_equity = equity;
-            last_remaining = remaining;
-        }
-        booked_fees += units * fill * point * fee;
-    }
-    if (!(last_short > 0.0) || !std::isfinite(last_short)) return 0.0;
-    const double minimum = std::floor(source_money_round_unit_capped(last_short) / unit_margin / grid) * grid;
-    double units = std::floor(4.0 * minimum / grid + 1e-6) * grid;
-    if (!(units > internal::kQtyEpsilon) && last_exact - last_equity < unit_margin)
-        units = std::min(1.0, last_remaining);
-    units = std::min(units, held_before - out);
-    return units > internal::kQtyEpsilon && std::isfinite(units) ? units : 0.0;
-}
-
-// The calls the open takes after a call sized at the source close
-// (close_sized_open_units): that call at the open's print, then the book it
-// booked checked at the open's own mark -- unit margin at the open, its
-// one-unit band and the short gate priced at the same print (switch
-// booked_open_recheck; short there with nothing booked, the sequence ends)
-// -- and then the follow-up of the last call at that print
-// (open_print_follow_up_units, switch open_print_follow_up), except that a
-// short's re-check that booked owes it to the bar's first extreme (switch
-// short_point_drops_owed). On
-// a synthetic OANDA:EURUSD short at slippage 1 can give up 0.20 at an open
-// three ticks above the close, then 0.12 on a still-short booked book;
-// a larger weekend gap can enlarge both calls (lab tv tapes
-// tests/fixtures/margin_open_rules po/short-booked-recheck,
-// po/short-weekend-gap). TradingView does not repeat these calls at one
-// price: on_applied's recheck_at_fill stands down while they book.
 bool PineExecutionAdapter::run_close_sized_open_calls(
         double units, double opening_mark, const NativeDecisionContext& context) {
-    const auto position = detail::run_position(require_host());
-    if (position.signed_units == 0.0 || !(units > 0.0)) return false;
-    const bool short_book = position.signed_units < 0.0;
-    const double print = source_margin_fill_price(opening_mark, short_book);
-    // A book of several lots keeps each lot's units and entry price, first in
-    // first out, for the follow-up's lot-by-lot check (switch
-    // lot_by_lot_open_follow_up).
-    struct Before {
-        double held = 0.0, equity = kNaN, entry = kNaN;
-        std::vector<std::pair<double, double>> lots;
-    };
-    const auto before_call = [&]() {
-        Before b;
-        b.held = std::abs(detail::run_position(require_host()).signed_units);
-        b.equity = source_margin_money(print, context.sub_bar_open_ms).equity;
-        const auto lots = require_host().native_open_lots(print);
-        if (lots.size() == 1) {
-            b.entry = lots.front().entry_price;
-        } else {
-            for (const auto& lot : lots)
-                b.lots.emplace_back(std::abs(lot.signed_units), lot.entry_price);
-        }
-        return b;
-    };
-    const auto called_since = [&](const Before& b) {
-        return b.held - std::abs(detail::run_position(require_host()).signed_units);
-    };
-    open_call_sequence_ = true;
-    Before last = before_call();
-    if (!submit_margin_call_units(opening_mark, context, units)) {
-        open_call_sequence_ = false;
-        return false;
-    }
-    double last_called = called_since(last);
-    bool rechecked = false;  // the booked re-check booked units
-    if (detail::run_position(require_host()).signed_units != 0.0) {
-        // The open's check of the booked book is a check like any other: its
-        // call passes the short gate at the print (short_call_vetoed), and
-        // where it finds the book short but books nothing the open is a point
-        // short itself, so the follow-up the call before it owes is dropped
-        // as at a path point (execute_owed_short_follow_up). On OANDA:EURUSD
-        // at slippage 1, consider an independent synthetic re-check snapshot:
-        // 50000 units 0.12 short at a 2.00003 mark would call 0.20.
-        // At the 2.00004 fill those units cover about 0.40, below the
-        // book's 0.62 deficit, so the short gate vetoes the re-check.
-        // Neither that call nor the preceding call's owed follow-up books;
-        // the next high is decided by its own check.
-        const auto booked = source_margin_money(opening_mark, context.sub_bar_open_ms);
-        const double again = source_margin_units(booked, false, true, print);
-        if (again > 0.0) {
-            const Before before = before_call();
-            if (submit_margin_call_units(opening_mark, context, again)) {
-                last = before;
-                last_called = called_since(before);
-                rechecked = true;
-            }
-        } else if (booked.valid && booked.required > booked.equity) {
-            open_call_sequence_ = false;
-            return true;
-        }
-    }
-    // A booked re-check on a book of several lots is followed by nothing: the
-    // lot-by-lot follow-up is pinned only where the re-check books nothing (lab
-    // tv tape lots/two-shorts-one-close), and no tape has decided the one a
-    // short's booked re-check owes to the first extreme there.
-    if (PF_RARE(rechecked && !last.lots.empty())) {
-        open_call_sequence_ = false;
-        return true;
-    }
-    if (detail::run_position(require_host()).signed_units != 0.0) {
-        double more = 0.0;
-        if (last.lots.empty()) {
-            more = open_print_follow_up_units(
-                last.held, last.equity, last.entry, last_called, print, short_book,
-                context.sub_bar_open_ms);
-        } else {
-            std::vector<std::pair<double, double>> taken;
-            double left = last_called;
-            for (const auto& [size, entry] : last.lots) {
-                if (!(left > internal::kQtyEpsilon)) break;
-                const double take = std::min(left, size);
-                taken.emplace_back(take, entry);
-                left -= take;
-            }
-            more = open_print_lot_follow_up_units(taken, last.equity, last.held, print,
-                                                  short_book, context.sub_bar_open_ms);
-        }
-        if (more > 0.0) {
-            // A re-check that booked owes its follow-up to the bar's first
-            // extreme, where a point short itself drops it (rule 7), as the
-            // opening print's check. On
-            // synthetic OANDA:EURUSD at slippage 1: a re-check of 0.20 at a 2.00001
-            // print can owe 0.12 to the low, booked at 1.99981; where
-            // the first extreme is a high short itself, TradingView drops the
-            // owed 0.24 and books the high's own 40.00 instead (lab tv tapes
-            // tests/fixtures/margin_open_rules po/short-recheck-owes-low,
-            // po/short-recheck-owed-dropped-high).
-            if (rechecked && short_book && short_path_points_scope(context)) {
-                owed_follow_up_bar_ = context.script_bar_open_ms;
-                owed_follow_up_point_ = 1;
-                owed_follow_up_units_ = more;
-            } else {
-                (void)submit_margin_call_units(opening_mark, context, more);
-            }
-        }
-    }
-    open_call_sequence_ = false;
-    return true;
-}
-
-// A short's call of `units` at `mark` taken by the adapter itself, executed at
-// the mark's print with the exit side's slippage; with the lagged follow-up in
-// scope, the follow-up it owes the bar's next path point (zero for none). The
-// book and the money at the fill are read before the call books. On a
-// whole-share book, whole_share_lag_units supplies the follow-up.
-double PineExecutionAdapter::call_short_with_lagged_follow_up(
-        double mark, double units, const NativeDecisionContext& context) {
-    const auto before = detail::run_position(require_host());
-    if (!(before.signed_units < 0.0)) {
-        (void)submit_margin_call_units(mark, context, units, true);
-        return 0.0;
-    }
-    const double fill = source_margin_fill_price(mark, true);
-    const bool whole = PF_RARE(whole_share_lag_scope());
-    const bool lagged = (whole || lagged_short_scope()) && finite_positive(fill);
-    const auto money = lagged ? source_margin_money(fill, context.sub_bar_open_ms)
-                              : SourceMarginMoney{};
-    const auto lots = lagged ? require_host().native_open_lots(fill) : std::vector<NativeOpenLot>{};
-    if (!submit_margin_call_units(mark, context, units, true)) return 0.0;
-    if (!lagged || !money.valid) return 0.0;
-    const double held_before = std::abs(before.signed_units);
-    const double called = held_before - std::abs(detail::run_position(require_host()).signed_units);
-    std::vector<std::pair<double, double>> taken;
-    double left = called;
-    for (const auto& lot : lots) {
-        if (!(left > internal::kQtyEpsilon)) break;
-        const double size = std::abs(lot.signed_units);
-        const double take = std::min(left, size);
-        taken.emplace_back(take, lot.entry_price);
-        left -= take;
-    }
-    return whole ? whole_share_lag_units(taken, money.equity, held_before, fill,
-                                         context.sub_bar_open_ms)
-                 : lagged_short_follow_up_units(taken, money.equity, held_before, fill,
-                                                context.sub_bar_open_ms);
-}
-
-// The whole-share books whose short calls take the lagged follow-up
-// (switch whole_share_lagged_short, with lagged_short_follow_up): a lot grid
-// of one share, at a percent commission or none, point money on one FX rate.
-bool PineExecutionAdapter::whole_share_lag_scope() const noexcept {
-    return source_margin_call_enabled_ && staged_.quantity_grid
-        && *staged_.quantity_grid == 1.0 && staged_.account_fx_effective_from_ms.empty()
-        && (config_.commission_value == 0.0
-            || config_.commission_type == static_cast<int>(CommissionType::PERCENT));
-}
-
-// lagged_short_follow_up_units on a whole-share book, with the one-unit
-// fallback: where the last still-short check's restore floors to no lot, one
-// share is called if it restores that book at the fill. Synthetic NYSE:F:
-// at full margin, 200 shares at 25.00 require 5000.00; an unbooked prior unit
-// leaves 199 at 4975.00. With adjusted equity 4965.00, the 10.00 shortfall
-// floors to zero whole units and calls one more; an eagerly booked
-// close would use another money basis (lab tv tapes
-// tests/fixtures/margin_open_rules lag/whole-share-chain,
-// replica/f-path-follow-up-0209).
-double PineExecutionAdapter::whole_share_lag_units(
-        const std::vector<std::pair<double, double>>& taken, double equity_before,
-        double held_before, double fill, std::int64_t sub_bar_open_ms) const {
-    if (taken.empty() || !finite_positive(fill) || !std::isfinite(equity_before)
-        || !finite_positive(held_before) || !finite_positive(config_.margin_short)) {
-        return 0.0;
-    }
-    const double point = staged_.syminfo.pointvalue * active_staged_fx(sub_bar_open_ms);
-    const double unit_margin = fill * point * (config_.margin_short / 100.0);
-    const double fee = config_.commission_value / 100.0;
-    if (!finite_positive(unit_margin)) return 0.0;
-    const double lot_value = fill * point;
-    double out = 0.0;
-    double booked_fees = 0.0;
-    double last_short = 0.0;
-    double last_remaining = 0.0;
-    double last_equity = 0.0;
-    for (const auto& [units, entry] : taken) {
-        if (!(units > 0.0)) continue;
-        out += units;
-        const double remaining = held_before - out;
-        if (!(remaining > internal::kQtyEpsilon)) break;
-        const double exact = remaining * unit_margin;
-        const double required = std::isfinite(lot_value) && lot_value < 1.0
-            ? source_money_round_unit_capped(exact) : exact;
-        const double equity = equity_before - booked_fees + (fill - entry) * units * point;
-        const double deficit = required - equity;
-        if (deficit > 0.0) {
-            last_short = deficit;
-            last_remaining = remaining;
-            last_equity = equity;
-        }
-        booked_fees += units * fill * point * fee;
-    }
-    if (!(last_short > 0.0) || !std::isfinite(last_short)) return 0.0;
-    const double minimum = std::floor(source_money_round_unit_capped(last_short) / unit_margin);
-    double units = std::floor(4.0 * minimum + 1e-6);
-    if (!(units > internal::kQtyEpsilon) && last_remaining * unit_margin - last_equity < unit_margin)
-        units = 1.0;
-    units = std::min(units, held_before - out);
-    if (!(units > internal::kQtyEpsilon) || !std::isfinite(units)) return 0.0;
-    return units;
+    return submit_margin_call_units(opening_mark, context, units);
 }
 
 // A carried process_orders_on_close short checked over its bar's path before
@@ -23156,137 +22431,14 @@ bool PineExecutionAdapter::short_path_points_scope(const NativeDecisionContext& 
     });
 }
 
-// The follow-up owed at `point` of this script bar (a close owes 4: the next
-// bar's open), booked at `price`'s print with the exit side's slippage ahead
-// of the point's own check.
-void PineExecutionAdapter::execute_owed_short_follow_up(
-        int point, double price, const NativeDecisionContext& context) {
-    if (owed_follow_up_bar_ == std::numeric_limits<std::int64_t>::min()) return;
-    const bool due = owed_follow_up_bar_ == context.script_bar_open_ms
-        && owed_follow_up_point_ == point;
-    if (!due) {
-        // A follow-up whose point has passed is dead.
-        if (owed_follow_up_bar_ != context.script_bar_open_ms || owed_follow_up_point_ < point) {
-            owed_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-            owed_follow_up_point_ = -1;
-            owed_follow_up_units_ = 0.0;
-        }
-        return;
-    }
-    const double units = owed_follow_up_units_;
-    owed_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-    owed_follow_up_point_ = -1;
-    owed_follow_up_units_ = 0.0;
-    const auto position = detail::run_position(require_host());
-    if (!(position.signed_units < 0.0) || !(units > 0.0) || !finite_positive(price)) return;
-    const double mark = nearest_tick(price, staged_.syminfo.mintick);
-    // The point's own check comes first: where it finds the book short --
-    // whether its call books or is vetoed -- the owed follow-up is dropped
-    // (switch short_point_drops_owed; lab tv tapes
-    // tests/fixtures/margin_open_rules lag/: a synthetic NYSE:F high 12.00 short
-    // with its unit vetoed books nothing owed; an OANDA:EURUSD high can call 40.00).
-    const auto here = source_margin_money(price, context.sub_bar_open_ms);
-    if (here.valid && here.required > here.equity) return;
-    const double more = call_short_with_lagged_follow_up(
-        mark, std::min(units, std::abs(position.signed_units)), context);
-    if (more > 0.0 && point < 3) {
-        owed_follow_up_bar_ = context.script_bar_open_ms;
-        owed_follow_up_point_ = point + 1;
-        owed_follow_up_units_ = more;
-    }
-}
-
-// The follow-up owed to the close of a carried process_orders_on_close short
-// (switch close_follow_up_after_script): the close's own check still comes
-// first, and where it finds the book short the follow-up is dropped (switch
-// short_point_drops_owed); otherwise it waits for the script and is booked
-// after it (book_owed_close_follow_up).
-void PineExecutionAdapter::hold_owed_close_follow_up(
-        double close, const NativeDecisionContext& context) {
-    if (owed_follow_up_bar_ == std::numeric_limits<std::int64_t>::min()) return;
-    const auto drop = [&]() {
-        owed_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-        owed_follow_up_point_ = -1;
-        owed_follow_up_units_ = 0.0;
-    };
-    if (owed_follow_up_bar_ != context.script_bar_open_ms || owed_follow_up_point_ != 3) {
-        // A follow-up whose point has passed is dead.
-        if (owed_follow_up_bar_ != context.script_bar_open_ms || owed_follow_up_point_ < 3) drop();
-        return;
-    }
-    if (!(detail::run_position(require_host()).signed_units < 0.0)
-        || !(owed_follow_up_units_ > 0.0) || !finite_positive(close)) {
-        drop();
-        return;
-    }
-    const auto here = source_margin_money(close, context.sub_bar_open_ms);
-    if (here.valid && here.required > here.equity) drop();
-}
-
-// A carried process_orders_on_close short's follow-up owed to this close
-// (hold_owed_close_follow_up), booked after the script at the close's print,
-// ahead of the fills of the orders the script placed there (switch
-// close_follow_up_after_script). The script read the book before it, and its
-// orders keep the sizes they were placed with: a strategy.close(id) or
-// close_all() buys the units the script saw and opens the excess long as its
-// own lot (flush_pending_closes, size_close_alls_at_placement), a
-// reversal entry's excess joins the entry's own lot
-// (apply_frozen_reversal_close). A synthetic OANDA:EURUSD short of
-// 40000 owing 0.20 at a 2.00000 close books them at 2.00001 after
-// the script's strategy.close("S"), which then buys 40000: it closes
-// 39999.80 and opens 0.20 long, its entry the close order, ahead of the entry
-// "L" (lab tv tapes tests/fixtures/margin_open_rules lots/).
-void PineExecutionAdapter::book_owed_close_follow_up(
-        const Bar& bar, const NativeDecisionContext& context) {
-    if (owed_follow_up_bar_ != context.script_bar_open_ms || owed_follow_up_point_ != 3) return;
-    const double owed_units = owed_follow_up_units_;
-    owed_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-    owed_follow_up_point_ = -1;
-    owed_follow_up_units_ = 0.0;
-    const auto held = detail::run_position(require_host());
-    if (!(held.signed_units < 0.0) || !(owed_units > 0.0) || !source_margin_call_enabled_
-        || !finite_positive(bar.close)) {
-        return;
-    }
-    // A close_all placed after the follow-up came due holds its size already.
-    auto closes = same_bar_close_alls(context);
-    closes.erase(std::remove_if(closes.begin(), closes.end(), [](const auto& close) {
-        return close.second.crosses_zero;
-    }), closes.end());
-    const double units = std::min(owed_units, std::abs(held.signed_units));
-    if (!submit_margin_call_units(nearest_tick(bar.close, staged_.syminfo.mintick), context,
-                                  units, true)) {
-        return;
-    }
-    const double left = std::abs(detail::run_position(require_host()).signed_units);
-    record_close_call_after_script(std::abs(held.signed_units),
-                                   std::abs(held.signed_units) - left, context);
-    size_close_alls_at_placement(closes, held.signed_units);
-}
-
-// TradingView checks a carried process_orders_on_close short at every point
-// of its bar's path before the script runs at the close -- the open
-// (on_bar_open), the nearer extreme, the farther one, the close -- each on the
-// book the earlier points left, a follow-up owed at a point booked there
-// first (switches short_path_points, lagged_short_follow_up; lab tv tapes
-// tests/fixtures/margin_call_rules short-cutoff-gate and
-// tests/fixtures/margin_schedule_rules: on a high-first bar a call at the high
-// is followed at the low's print), except one owed to the close, which is
-// booked after the script there (hold_owed_close_follow_up). A follow-up the
-// close owes is booked at the next bar's open.
 void PineExecutionAdapter::walk_short_path_points(
         const Bar& bar, const NativeDecisionContext& context) {
     const bool high_first = source_path_uses_high_first(bar);
     const double path[] = {high_first ? bar.high : bar.low, high_first ? bar.low : bar.high,
                            bar.close};
     for (int index = 0; index < 3; ++index) {
-        const int point = index + 1;
         const double price = path[index];
         if (!finite_positive(price)) continue;
-        if (point == 3)
-            hold_owed_close_follow_up(price, context);
-        else
-            execute_owed_short_follow_up(point, price, context);
         const auto position = detail::run_position(require_host());
         if (!(position.signed_units < 0.0)) return;
         const auto money = source_margin_money(price, context.sub_bar_open_ms);
@@ -23294,97 +22446,11 @@ void PineExecutionAdapter::walk_short_path_points(
         const double units = std::min(source_margin_units(money, false),
                                       std::abs(position.signed_units));
         if (!(units > 0.0)) continue;
-        const double more = call_short_with_lagged_follow_up(money.mark, units, context);
-        if (more > 0.0) {
-            owed_follow_up_bar_ = context.script_bar_open_ms;
-            owed_follow_up_point_ = point + 1;
-            owed_follow_up_units_ = more;
-        }
+        (void)submit_margin_call_units(money.mark, context, units, true);
     }
 }
 
-// A short's call the kernel or a rested path point booked at a path extreme
-// outside process_orders_on_close (switch lagged_short_follow_up): the
-// follow-up it owes the bar's next path point -- the other extreme, rested
-// there, or the close, booked there after the script ahead of the close's own
-// check (close_point_margin_call). The book before the call is the one after
-// it with the called units back: the event's closed trades, first in first
-// out, and their exit fees (synthetic OANDA:EURUSD 15m, margin 1 %: a short of
-// several lots can owe a follow-up at the close after a high-point call;
-// its size comes from the last still-short unbooked-lot check).
-void PineExecutionAdapter::schedule_lagged_short_follow_up(
-        const native_order::ExecutionAppliedEvent& event, const NativeDecisionContext& context) {
-    const auto phase = context.coordinate.path_phase;
-    if (phase != NativePathPhase::High && phase != NativePathPhase::Low) return;
-    // A slipped run under a percent commission keeps the follow-up its
-    // pinned rule takes (follow_margin_call, margin_follow_up_units: lab tv
-    // tape tests/fixtures/margin_open_print taili-mop-eur).
-    if (config_.process_orders_on_close || !close_point_margin_scope() || !lagged_short_scope()
-        || margin_follow_up_scope()
-        || !policy_script_bar_valid_ || policy_script_bar_.timestamp != context.script_bar_open_ms
-        || event.closed_trade_count == 0 || !finite_positive(event.resolved_price)) {
-        return;
-    }
-    const auto position = detail::run_position(require_host());
-    if (!(position.signed_units < 0.0)) return;
-    const auto& host = require_host();
-    const double fill = event.resolved_price;
-    const double fx = active_staged_fx(context.sub_bar_open_ms);
-    const double point = staged_.syminfo.pointvalue * fx;
-    const double fee = config_.commission_value / 100.0;
-    std::vector<std::pair<double, double>> taken;
-    double called = 0.0;
-    double fees = 0.0;
-    for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
-        const auto index = event.first_trade_index + i;
-        if (index >= static_cast<std::size_t>(host.trade_count())) return;
-        const Trade& trade = host.get_trade(static_cast<int>(index));
-        if (trade.is_long) return;
-        taken.emplace_back(trade.qty, trade.entry_price);
-        called += trade.qty;
-        fees += trade.qty * fill * point * fee;
-    }
-    const auto after = source_margin_money(fill, context.sub_bar_open_ms);
-    if (!after.valid) return;
-    const double more = lagged_short_follow_up_units(
-        taken, after.equity + fees, std::abs(position.signed_units) + called, fill,
-        context.sub_bar_open_ms);
-    if (!(more > 0.0)) return;
-    const Bar& bar = policy_script_bar_;
-    const bool high_first = source_path_uses_high_first(bar);
-    const bool first_extreme = high_first ? phase == NativePathPhase::High
-                                          : phase == NativePathPhase::Low;
-    if (!first_extreme) {
-        owed_follow_up_bar_ = context.script_bar_open_ms;
-        owed_follow_up_point_ = 3;
-        owed_follow_up_units_ = more;
-        return;
-    }
-    // The other extreme: rested at its print, reached from this one.
-    const double next = high_first ? bar.low : bar.high;
-    const double from = high_first ? bar.high : bar.low;
-    if (!finite_positive(next) || !finite_positive(from)) return;
-    native_order::Request request;
-    request.intent = native_order::Reduce{native_order::ExplicitUnits{
-        std::min(more, std::abs(position.signed_units))}};
-    request.label = kMarginCallLabel;
-    request.comment = "Margin call";
-    request.trigger = next < from ? native_order::Trigger{native_order::Limit{next, true}}
-                                  : native_order::Trigger{native_order::Stop{next}};
-    PlacementSnapshot snapshot;
-    snapshot.family = PineOrderFamily::Margin;
-    snapshot.source_id = request.label;
-    snapshot.requested_qty = more;
-    snapshot.is_long = true;
-    snapshot.forced_execution_price = source_margin_fill_price(next, true);
-    snapshot.waypoint_margin_call = true;
-    snapshot.sizing = sizing_snapshot();
-    (void)submit_or_replace(std::move(request), std::move(snapshot), false,
-                            "__margin_follow_up__");
-}
-
-// A deficit the open's check found and vetoed -- the one-unit band's veto or
-// the gate (short_call_vetoed) -- stays pending, and while it is pending
+// A deficit that could not be covered at the opening quote stays pending.
 // TradingView checks margin at the first path point whose segment touches a
 // resting exit, before that exit (switch pending_veto_first). A call there
 // re-issues the exit for the reduced book, which, marketable there, fills at
@@ -23685,35 +22751,6 @@ bool PineExecutionAdapter::schedule_margin_call_path(
         source_margin_money(adverse, context.sub_bar_open_ms), false) > 0.0;
 }
 
-// The one unit a restore that floors below one lot takes (source_margin_units'
-// band), before its fill is tested; zero for any other restore.
-double PineExecutionAdapter::source_margin_one_unit(const SourceMarginMoney& money) const {
-    if (!money.valid || !(money.required > money.equity) || !staged_.quantity_grid
-        || !(*staged_.quantity_grid <= 1.0)) {
-        return 0.0;
-    }
-    const double raw = (money.required - money.equity) / money.unit_margin;
-    if (!(raw > internal::kQtyEpsilon) || !(raw < 1.0)) return 0.0;
-    const double floor_basis = source_money_round_unit_capped(money.required - money.equity)
-        / money.unit_margin;
-    if (std::floor(floor_basis / *staged_.quantity_grid) * *staged_.quantity_grid > 0.0)
-        return 0.0;
-    const double candidate = std::min(1.0, money.held);
-    const double rounded = floor_quantity_grid(candidate, staged_.quantity_grid);
-    const double guard = std::max(1e-12, std::abs(candidate) * 1e-12);
-    return candidate >= money.held - guard || std::abs(rounded - candidate) <= guard
-        ? candidate : 0.0;
-}
-
-// Whether that one unit restores the book at `fill`, the call's own fill: the
-// whole position's requirement at the fill against the equity at the mark
-// (source_margin_units, the slipped-short margin rule).
-bool PineExecutionAdapter::source_margin_unit_restores(
-        const SourceMarginMoney& money, double fill) const {
-    return money.valid && finite_positive(fill)
-        && money.exact_required * fill / money.mark - money.equity < money.unit_margin;
-}
-
 // Where the close's own check is the one after the script: a run whose
 // orders fill at the next open, with no fill recalculation or magnifier.
 bool PineExecutionAdapter::close_point_margin_scope() const noexcept {
@@ -23740,34 +22777,6 @@ bool PineExecutionAdapter::close_point_margin_scope() const noexcept {
 // (close_point_margin_call_at_open).
 bool PineExecutionAdapter::close_point_margin_call(
         const Bar& bar, const NativeDecisionContext& context, bool cancelled) {
-    const bool follow_up = close_margin_follow_up_bar_ == context.script_bar_open_ms;
-    const double follow_up_units = close_margin_follow_up_units_;
-    close_margin_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-    close_margin_follow_up_units_ = 0.0;
-    // A short's lagged follow-up owed at this close (schedule_lagged_short_follow_up)
-    // is booked first, after the script, ahead of the close's own check; the
-    // close_all orders the script placed here keep the size they were placed
-    // with, as behind any call at the close.
-    if (PF_RARE(owed_follow_up_bar_ != std::numeric_limits<std::int64_t>::min())) {
-        const bool owed = owed_follow_up_bar_ == context.script_bar_open_ms
-            && owed_follow_up_point_ == 3;
-        const double owed_units = owed_follow_up_units_;
-        owed_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-        owed_follow_up_point_ = -1;
-        owed_follow_up_units_ = 0.0;
-        const auto held = detail::run_position(require_host());
-        if (owed && held.signed_units < 0.0 && owed_units > 0.0 && source_margin_call_enabled_) {
-            auto closes = same_bar_close_alls(context);
-            const double units = std::min(owed_units, std::abs(held.signed_units));
-            if (submit_margin_call_units(nearest_tick(bar.close, staged_.syminfo.mintick),
-                                         context, units, true)) {
-                const double left = std::abs(detail::run_position(require_host()).signed_units);
-                record_close_call_after_script(std::abs(held.signed_units),
-                                               std::abs(held.signed_units) - left, context);
-                size_close_alls_at_placement(closes, held.signed_units);
-            }
-        }
-    }
     const auto position = detail::run_position(require_host());
     if (position.signed_units == 0.0 || !source_margin_call_enabled_) return false;
     // A full-margin long on the reversal schedule has its own money check.
@@ -23775,17 +22784,8 @@ bool PineExecutionAdapter::close_point_margin_call(
         return false;
     const auto money = source_margin_money(bar.close, context.sub_bar_open_ms);
     if (!money.valid || source_margin_rounded_tie_veto()) return false;
-    const double one_unit = source_margin_one_unit(money);
-    double units = std::min(source_margin_units(money, false),
-                            std::abs(position.signed_units));
-    if (units > 0.0 && !cancelled) return book_close_point_call(money.mark, units, context, false);
-    if (one_unit > 0.0) return book_close_point_call(money.mark, one_unit, context, true);
-    if (units > 0.0) return book_close_point_call(money.mark, units, context, true);
-    // The close's own check calls nothing: a follow-up owed there is booked
-    // after the script (follow_margin_call).
-    if (follow_up && follow_up_units > 0.0)
-        return book_close_point_call(money.mark, follow_up_units, context, cancelled);
-    return false;
+    const double units = source_margin_units(money, false, !cancelled);
+    return units > 0.0 && book_close_point_call(money.mark, units, context, cancelled);
 }
 
 // A call booked at the close after the script: at the close, after which
@@ -23805,7 +22805,6 @@ bool PineExecutionAdapter::book_close_point_call(
         record_close_call_after_script(std::abs(position.signed_units),
                                        std::abs(position.signed_units) - left, context);
         size_close_alls_at_placement(closes, position.signed_units);
-        close_point_follow_up(mark, units, context);
         return true;
     }
     const bool buy = position.signed_units < 0.0;
@@ -23929,29 +22928,6 @@ void PineExecutionAdapter::size_close_alls_at_placement(
     }
 }
 
-// A call taken at the close whose book, re-marked at the call's own fill, is
-// still short of margin by more than two slippage steps (its exit fee added
-// back) is followed at the next path point, as a call inside a bar is
-// (follow_margin_call, margin_follow_up_units): after the close that point is
-// the next open, where the follow-up waits behind the orders the script placed
-// at the close and is taken only where that open's print is not beyond the
-// call's fill (close_point_margin_call_at_open). A call of any size is followed
-// so: a synthetic NYSE:F call at slippage 1 can leave 200 shares 0.10 short
-// at its 25.01 fill off a 25.00 close; a 24.995 next open can take one more,
-// behind the script's close_all. The follow-up is owed at the next point,
-// rather than being booked ahead of the script's queued orders.
-void PineExecutionAdapter::close_point_follow_up(
-        double mark, double called_units, const NativeDecisionContext& context) {
-    if (!margin_follow_up_scope()) return;
-    const auto position = detail::run_position(require_host());
-    if (position.signed_units == 0.0) return;
-    const bool buy = position.signed_units < 0.0;
-    const double fill = source_margin_fill_price(mark, buy);
-    const double units = margin_follow_up_units(called_units, fill, context.sub_bar_open_ms);
-    if (!(units > 0.0)) return;
-    (void)book_close_point_call(mark, units, context, true, fill);
-}
-
 // The next open of a close that owed a one-unit call (close_point_margin_call):
 // the book is the one that close checked, so its money is re-read at that
 // close's mark and the unit is tested at this open's fill. One the close left
@@ -23990,26 +22966,16 @@ bool PineExecutionAdapter::close_point_margin_call_at_open(
         for (const auto& handle : queued) withdraw(handle);
         return false;
     }
-    // A one-unit call is tested at this open's fill against the money of the
-    // book at that close; a follow-up is taken where this open's print is not
-    // beyond the fill of the call it follows (w13-b1s-close-f; synthetic short:
-    // opens at or inside a 25.00 fill take their unit; an open at 25.04
-    // takes none).
     const bool buy = position.signed_units < 0.0;
     const double fill = source_margin_fill_price(bar.open, buy);
-    const double open_mark = nearest_tick(bar.open, staged_.syminfo.mintick);
-    const double guard = staged_.syminfo.mintick * 1e-6;
     const auto money = source_margin_money(prior.close, context.sub_bar_open_ms);
     std::vector<native_order::RequestHandle> kept;
     double units = 0.0;
     for (const auto& handle : queued) {
         const auto found = placement_.find(handle.incarnation);
         if (found == placement_.end()) continue;
-        const double followed = found->second.follow_up_fill;
-        const bool taken = finite_positive(followed)
-            ? (buy ? open_mark <= followed + guard : open_mark >= followed - guard)
-            : (!(source_margin_one_unit(money) > 0.0)
-               || source_margin_unit_restores(money, fill));
+        const double left = money.held - found->second.requested_qty;
+        const bool taken = order_action::price_fits(money.equity, left * money.scale, 1.0, fill);
         if (!taken) {
             withdraw(handle);
             continue;
@@ -24024,17 +22990,6 @@ bool PineExecutionAdapter::close_point_margin_call_at_open(
     if (behind_orders) return true;
     for (const auto& handle : kept) withdraw(handle);
     if (!submit_margin_call_units(bar.open, context, units, true)) return false;
-    // A follow-up so taken is followed alike, at this same open while the
-    // book re-marked at its fill is still short by more than two slippage
-    // steps (margin_follow_up_units; w13-b5s-none-f; synthetic next open at 25.00 with
-    // one-tick buy slippage: successive unit buys each fill at 25.01).
-    for (int more = 0; more < 8 && margin_follow_up_scope(); ++more) {
-        if (detail::run_position(require_host()).signed_units == 0.0) break;
-        const double follow_up = margin_follow_up_units(units, fill, context.sub_bar_open_ms);
-        if (!(follow_up > 0.0)) break;
-        if (!submit_margin_call_units(bar.open, context, follow_up, true)) break;
-        units = follow_up;
-    }
     return false;
 }
 
@@ -25668,7 +24623,6 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     retire_origin_prefixes();
     restore_carried_trail_retunes();
     trail_state_at_open_.clear();
-    unrepeated_margin_calls_.clear();
     if (cancelled_close_exit_bar_ >= 0
         && (config_.process_orders_on_close
             || context.coordinate.interval_index > cancelled_close_exit_bar_ + 1)) {
@@ -25972,20 +24926,6 @@ void PineExecutionAdapter::apply_open_margin_schedule(const Bar& bar, const Bar&
         close_call_after_script_book_ = 0.0;
         close_call_after_script_units_ = 0.0;
     }
-    // A follow-up the previous close owes this open (walk_short_path_points),
-    // booked ahead of the open's own check.
-    if (PF_RARE(owed_follow_up_bar_ != std::numeric_limits<std::int64_t>::min())) {
-        if (prior_policy_bar_valid && owed_follow_up_bar_ == prior_policy_bar.timestamp
-            && owed_follow_up_point_ == 4 && short_path_points_scope(context)) {
-            owed_follow_up_bar_ = context.script_bar_open_ms;
-            owed_follow_up_point_ = 0;
-            execute_owed_short_follow_up(0, bar.open, context);
-        } else if (owed_follow_up_bar_ != context.script_bar_open_ms) {
-            owed_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-            owed_follow_up_point_ = -1;
-            owed_follow_up_units_ = 0.0;
-        }
-    }
     const auto opening_position = detail::run_position(require_host());
     const bool long_full_margin = opening_position.signed_units > 0.0
         && std::abs(config_.margin_long - 100.0) < 1e-12;
@@ -26038,25 +24978,8 @@ void PineExecutionAdapter::apply_open_margin_schedule(const Bar& bar, const Bar&
             const double open_shortfall = at_open.valid && at_open.required > at_open.equity
                 ? (at_open.required - at_open.equity) / at_open.unit_margin : 0.0;
             const bool at_close = at_close_units > 0.0 && at_close_units >= open_shortfall;
-            const bool follow_up = whole_unit_follow_up_due(
-                at_close ? at_close_units : source_margin_units(at_open, false), opening_mark);
-            const double held_before = opening_position.signed_units;
-            const auto lots_before = pooc_adds_at_prior_close
-                ? require_host().native_open_lots(opening_mark) : std::vector<NativeOpenLot>{};
-            const bool called = at_close
-                ? submit_margin_call_units(opening_mark, context, at_close_units)
-                : submit_margin_call_slice(opening_mark, context);
-            if (called && follow_up) (void)submit_margin_call_units(opening_mark, context, 1.0);
-            // The adds' book takes the broker's follow-up at this same open
-            // (lagged_margin_follow_up_units).
-            if (called && pooc_adds_at_prior_close) {
-                const double taken = held_before
-                    - detail::run_position(require_host()).signed_units;
-                const double more = lagged_margin_follow_up_units(
-                    lots_before, at_open, taken, source_margin_fill_price(opening_mark, false),
-                    context.sub_bar_open_ms);
-                if (more > 0.0) (void)submit_margin_call_units(opening_mark, context, more);
-            }
+            if (at_close) (void)submit_margin_call_units(opening_mark, context, at_close_units);
+            else (void)submit_margin_call_slice(opening_mark, context);
         }
     }
     // Margin rule 3: a commission-free full-margin long with slippage is
@@ -26361,12 +25284,6 @@ void PineExecutionAdapter::apply_open_margin_schedule(const Bar& bar, const Bar&
                     && remainder * at_open.unit_margin > at_open.equity);
             }
         }
-        // So is a short two or more of that bar's flat entries opened at the
-        // close: a call there can take a one-unit follow-up at this open
-        // (whole_unit_follow_up_due).
-        const bool opening_follow_up = !whole_market_close_waits && close_margined_units > 0.0
-            && flat_sibling_placement(2)
-            && whole_unit_follow_up_due(close_margined_units, opening_mark);
         const bool opening_margin_applied =
             !whole_market_close_waits && !open_exit_fills_first
             && (close_margined_units > 0.0
@@ -26374,31 +25291,6 @@ void PineExecutionAdapter::apply_open_margin_schedule(const Bar& bar, const Bar&
                     ? run_close_sized_open_calls(close_margined_units, opening_mark, context)
                     : submit_margin_call_units(opening_mark, context, close_margined_units))
                 : submit_margin_call_slice(opening_mark, context));
-        if (opening_margin_applied && opening_follow_up) {
-            (void)submit_margin_call_units(opening_mark, context, 1.0);
-        } else if (opening_margin_applied && close_margined_units > 0.0 && !close_sized_calls) {
-            // The call sized at the previous close and executed here is
-            // followed at this same open, at its own fill, while the book it
-            // left, re-marked at that fill, is still short
-            // (margin_follow_up_units): TradingView books the follow-up at
-            // the first slice's price (switch close_call_follow_up_at_open).
-            // Synthetic check snapshots illustrate the margin_call_rules fixtures
-            // (NYSE:F 15m, commission 0.05 %, slippage 2): an initial call
-            // at a 25.02 open fills at 25.04; if still short at that fill,
-            // its follow-up also fills at 25.04, before any high-point check.
-            // Waiting for the high instead changes that check's book. One
-            // follow-up restores the book at that fill -- four times its
-            // lot-floored shortfall, or one unit under one lot of it -- so
-            // none follows it.
-            const double fill = source_margin_fill_price(opening_mark, true);
-            if (margin_follow_up_scope()
-                && detail::run_position(require_host()).signed_units != 0.0) {
-                const double follow_up = margin_follow_up_units(
-                    close_margined_units, fill, context.sub_bar_open_ms);
-                if (follow_up > 0.0)
-                    (void)submit_margin_call_units(opening_mark, context, follow_up, true, fill);
-            }
-        }
         // pine_fills.cpp:2525-2678 gives an opening slice priority over the
         // remaining path.  The surviving book is then evaluated over the
         // suffix: a restored bracket at an earlier level wins naturally, while
@@ -27937,13 +26829,6 @@ void PineExecutionAdapter::on_bar_close_policy(
     close_first_script_bar_ = std::numeric_limits<std::int64_t>::min();
     close_first_side_ = 0;
     whole_lot_qty_close_side_ = 0;
-    // A carried process_orders_on_close short's follow-up owed to this close
-    // is booked now, after the script and ahead of the close's fills
-    // (book_owed_close_follow_up).
-    if (PF_RARE(owed_follow_up_bar_ != std::numeric_limits<std::int64_t>::min()) && bound
-        && config_.process_orders_on_close) {
-        book_owed_close_follow_up(bar, context);
-    }
     // Quiet: the close fills are a process_orders_on_close pass outside fill
     // recalculation and streams, and fill only what this bar placed -- an
     // opening entry or any exit leg. "This bar" is the index
@@ -28184,14 +27069,9 @@ bool PineExecutionAdapter::priced_exit_precedes_opening(
 // exit legs marketable at that open have filled there (open_exit_first_bar_),
 // on the book they leave.
 void PineExecutionAdapter::run_opening_checkpoint(
-        double fill, bool market, bool sibling_book, bool adds_book_last,
+        double fill, bool market, bool, bool adds_book_last,
         const NativeDecisionContext& context, std::optional<double> paid_order_equity) {
-    if (position_has_margin_terms()) {
-        // A market opening can owe a check at the opening print itself.
-        // A priced entry is checked at the first path point after the fill.
-        if (market) detail::run_consumer(require_host()).include_current_margin_quote();
-        return;
-    }
+    if (position_has_margin_terms()) return;
     const auto opened_position = detail::run_position(require_host());
     const double opening_exact_required = std::abs(opened_position.signed_units) * fill
         * staged_.syminfo.pointvalue * active_staged_fx(context.sub_bar_open_ms);
@@ -28228,54 +27108,14 @@ void PineExecutionAdapter::run_opening_checkpoint(
         const double print = source_bar_fill_tick(
             fill + config_.slippage * staged_.syminfo.mintick,
             staged_.syminfo.mintick);
-        const double held = std::abs(detail::run_position(require_host()).signed_units);
-        if (submit_margin_call_slice(print, context)) {
-            follow_margin_call(
-                held - std::abs(detail::run_position(require_host()).signed_units),
-                source_margin_fill_price(print, true), fill, context);
-        }
+        (void)submit_margin_call_slice(print, context);
     } else if (!defer_slipped_pooc_rounding) {
-        // A sibling book's call can take a one-unit follow-up at
-        // the bar's next path point (whole_unit_follow_up_due).
-        const bool follow_up = sibling_book
-            && whole_unit_follow_up_due(source_margin_units(source_margin_money(
-                   fill, context.sub_bar_open_ms), true), fill);
-        // The last of a bar's adds on a long: the call, and the
-        // broker's follow-up after it (lagged_margin_follow_up_units),
-        // are sized on the print the adds' fill slipped from, the
-        // call executed there with its own slippage and the
-        // follow-up taken at the bar's next path point. At margins
-        // of 100 the book's shortfall is the same at any mark, so
-        // the print decides the call only through its divisor: a
-        // synthetic shortfall of 30.005 is 1.2002 lots of ETH over the
-        // 25.00 print and 1.1992406... over the 25.02 fill slipped
-        // from it. On a 0.0001 grid, the call is 4.8008, four times the
-        // first lot floor, rather than 4.7968 from the slipped divisor
-        // (int30-c4-grid-pk-mkt; lot floor before multiplying by four).
         const bool adds_book = adds_book_last && opened_position.signed_units > 0.0;
         const double print = source_bar_fill_tick(
             fill - config_.slippage * staged_.syminfo.mintick,
             staged_.syminfo.mintick);
-        const auto print_money = adds_book
-            ? source_margin_money(print, context.sub_bar_open_ms) : SourceMarginMoney{};
-        const auto lots_before = adds_book
-            ? require_host().native_open_lots(print) : std::vector<NativeOpenLot>{};
-        const bool called = adds_book && config_.slippage != 0
-            ? submit_margin_call_slice(print, context)
-            : submit_margin_call_slice(fill, context, true, std::nullopt, paid_order_equity);
-        const double next = next_source_path_waypoint(
-            policy_script_bar_, context.coordinate.path_phase, fill,
-            source_path_uses_high_first(policy_script_bar_));
-        if (called && follow_up && finite_positive(next))
-            (void)submit_margin_call_units(next, context, 1.0, true);
-        if (called && adds_book && finite_positive(next)) {
-            const double taken = opened_position.signed_units
-                - detail::run_position(require_host()).signed_units;
-            const double more = lagged_margin_follow_up_units(
-                lots_before, print_money, taken, source_margin_fill_price(print, false),
-                context.sub_bar_open_ms);
-            if (more > 0.0) (void)submit_margin_call_units(next, context, more, true);
-        }
+        if (adds_book && config_.slippage != 0) (void)submit_margin_call_slice(print, context);
+        else (void)submit_margin_call_slice(fill, context, true, std::nullopt, paid_order_equity);
     }
 }
 
@@ -30318,87 +29158,8 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && policy_script_bar_valid_
                 && policy_script_bar_.timestamp == context.script_bar_open_ms
                 && after_margin.signed_units != 0.0 && !one_x_long) {
-                // A carried POOC short filled at the previous close rechecks
-                // its already-slipped fill: mark and forced execution both
-                // reuse event.resolved_price unchanged until margin is covered.
-                // TradingView repeats at one price (tests/fixtures/margin_residual
-                // px-f2b-eth-short-0/1, -eth-slip-3). Population confirmations:
-                // third-party ETHUSDT.P 1D and OANDA:EURUSD strategies
-                // also repeat their calls at the same slipped fill.
-                // Not the calls after one sized at the source close
-                // (run_close_sized_open_calls): those are TradingView's whole
-                // sequence at that print.
-                const auto unrepeated = PF_RARE(!unrepeated_margin_calls_.empty())
-                    ? std::find(unrepeated_margin_calls_.begin(), unrepeated_margin_calls_.end(),
-                                event.handle().incarnation)
-                    : unrepeated_margin_calls_.end();
-                const bool sequence_call = unrepeated != unrepeated_margin_calls_.end();
-                if (sequence_call) unrepeated_margin_calls_.erase(unrepeated);
-                const bool recheck_at_fill = config_.process_orders_on_close
-                    && !config_.calc_on_order_fills && config_.slippage != 0
-                    && after_margin.signed_units < 0.0
-                    && position_open_phase_ == NativePathPhase::Close
-                    && position_open_script_bar_ != context.script_bar_open_ms
-                    && finite_positive(event.resolved_price) && !sequence_call;
-                // An opening call on a carried short can leave a follow-up
-                // due at the next path point even when that point's direct
-                // mark is already covered. Run that source rule before the
-                // remaining-path scheduler, which otherwise jumps to the
-                // adverse extreme when it sees no direct call at the first
-                // waypoint.
-                const bool opening_call = context.coordinate.path_phase == NativePathPhase::Open
-                    && finite_positive(event.raw_price)
-                    && policy_script_bar_valid_
-                    && policy_script_bar_.timestamp == context.script_bar_open_ms
-                    && source_same_point(event.raw_price, policy_script_bar_.open,
-                                         staged_.syminfo.mintick)
-                    && !placement_snapshot->waypoint_margin_call
-                    && !(event.definition
-                         && event.definition->origin
-                                == native_order::RequestOrigin::KernelLiquidation)
-                    && after_margin.signed_units < 0.0
-                    && position_open_script_bar_ != context.script_bar_open_ms
-                    && !config_.process_orders_on_close
-                    && !config_.calc_on_order_fills && !coof_recalc_active_
-                    && !bar_magnifier_;
-                if (opening_call)
-                    follow_margin_call(event.closed_units, event.resolved_price,
-                                       event.raw_price, context);
-                // ab9714be pine_fills.cpp:2525-2678 then :1266-1751:
-                // after an opening slice, the survivor is checked over the
-                // unconsumed bar suffix.  Submission from this Applied point
-                // uses A35 remaining-path eligibility and sizes from the
-                // already-reduced physical book.
-                if (!recheck_at_fill || !submit_margin_call_slice(
-                        event.resolved_price, context, false, event.resolved_price))
-                    (void)schedule_margin_call_path(policy_script_bar_, context);
+                (void)schedule_margin_call_path(policy_script_bar_, context);
             }
-            // A full-margin long that pays a fixed fee per order pays it again
-            // on every call. On the bar it opened, recheck the reduced long at
-            // this call's fill on the equity with every paid fee charged: the
-            // money's restoring basis adds the open entry fee back and would
-            // hide the deficit the call's own fee leaves. Call again while a
-            // deficit remains, and only where the sale freed more margin than
-            // its own fee, so that each further call narrows the deficit.
-            if (one_x_long && context.coordinate.path_phase == NativePathPhase::Open
-                && policy_script_bar_valid_
-                && policy_script_bar_.timestamp == context.script_bar_open_ms
-                && position_open_script_bar_ == context.script_bar_open_ms
-                && config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER)
-                && config_.commission_value > 0.0
-                && !config_.process_orders_on_close && !config_.calc_on_order_fills
-                && finite_positive(event.resolved_price)
-                && finite_positive(event.current_ticket)
-                && event.closed_units * event.resolved_price * staged_.syminfo.pointvalue
-                        * active_staged_fx(context.sub_bar_open_ms) > event.current_ticket) {
-                (void)submit_margin_call_slice(
-                    event.resolved_price, context, false, event.resolved_price,
-                    strategy_equity_at(event.resolved_price, std::nullopt));
-            }
-            // A short's call at a path extreme owes the bar's next point its
-            // lagged follow-up (schedule_lagged_short_follow_up).
-            if (PF_RARE(after_margin.signed_units < 0.0))
-                schedule_lagged_short_follow_up(event, context);
         }
         if (placement_snapshot->family == PineOrderFamily::Risk
             && event.closed_units > 0.0 && !settles_prior_intraday_loss) {
@@ -31295,22 +30056,9 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         const int filled_at = phase == NativePathPhase::Open ? 0
             : phase == NativePathPhase::Close ? 3
             : ((phase == NativePathPhase::High) == high_first ? 1 : 2);
-        const double print = filled_at == 0 ? policy_script_bar_.open
-            : filled_at == 3 ? policy_script_bar_.close
-            : phase == NativePathPhase::High ? policy_script_bar_.high : policy_script_bar_.low;
         withdraw_waypoint_margin_calls();
-        // A call so taken is followed as one the kernel's check takes.
-        follow_margin_call(event.closed_units, event.resolved_price, print, context);
         if (detail::run_position(require_host()).signed_units != 0.0)
             (void)rest_waypoint_margin_call(policy_script_bar_, filled_at + 1, 3, context);
-    }
-    // The kernel's path check calls as the opening print does, and is
-    // followed alike (follow_margin_call).
-    if (event.definition
-        && event.definition->origin == native_order::RequestOrigin::KernelLiquidation
-        && !std::holds_alternative<native_order::Transact>(event.request().intent)
-        && event.closed_units > 0.0) {
-        follow_margin_call(event.closed_units, event.resolved_price, event.raw_price, context);
     }
     if (ordinary_open && placement_snapshot
         && placement_snapshot->family == PineOrderFamily::Entry

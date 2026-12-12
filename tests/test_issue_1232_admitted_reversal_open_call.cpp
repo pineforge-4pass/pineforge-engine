@@ -139,10 +139,11 @@ void admitted_reversal(double point_value) {
 }
 
 void close_owed_before_cover() {
-    // R2: derived from the rule; the old value had no TradingView reading.
-    // The first print of bar 2 triggers the call. Checked at that print's
-    // tick price (65), the shortfall is 32.5, an eighth of one contract's
-    // margin, so the call takes one whole unit; it fills at the slipped 66.
+    // R2: measured. The first print of bar 2 finds a shortfall of an eighth
+    // of one contract's margin, so one whole unit is called at the tick
+    // price. Tested at the slipped price the call would trade at, what it
+    // leaves does not fit the equity, so nothing fills on bar 2. The call
+    // waits for the next open, where it fits at the slipped open.
     const double qty = 64.0, quote = 64.0, tick = 1.0, point_value = 4.0;
     const double entry = quote - tick, signal = quote + tick, open = quote - tick;
     const double deficit = signal * point_value / 8.0;
@@ -153,13 +154,9 @@ void close_owed_before_cover() {
     book.short_qty = qty;
     book.cover_limit = open;
     book.feed(quote, signal, open, tick);
-    // Re-pinned 12-12 (CORE 22:25): derived, not measured; the old value had no TradingView reading.
-    // -56 -> -63: the call takes 1 at 66 on bar 2, not 8, leaving 63.
-    CHECK(book.signal_position == -63.0);
+    CHECK(book.signal_position == -64.0);
     CHECK(book.trade_count() == 2);
-    // Re-pinned 12-12 (CORE 22:25): derived, not measured; the old value had no TradingView reading.
-    book.expect_trade(0, false, 1.0, 1, entry, 2, signal + tick, "__margin_call__");
-    // Re-pinned 12-12 (CORE 22:25): derived, not measured; the old value had no TradingView reading.
+    book.expect_trade(0, false, 1.0, 1, entry, 3, open + tick, "__margin_call__");
     book.expect_trade(1, false, 63.0, 1, entry, 3, open, "Cover");
     CHECK(book.position() == 0.0);
 }

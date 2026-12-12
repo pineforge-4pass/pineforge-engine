@@ -22,6 +22,8 @@ struct Terms {
     double tick = 1;
     double point = 1;
     bool at_close = false;
+    CommissionType fee_type = CommissionType::CASH_PER_CONTRACT;
+    int close_all_bar = -1;
 };
 
 struct Entry {
@@ -45,7 +47,8 @@ public:
         source::PineStrategyConfig config;
         config.initial_capital = terms.capital;
         config.margin_long = config.margin_short = terms.margin;
-        config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+        config.commission_type = static_cast<int>(terms.fee_type);
+        close_all_bar_ = terms.close_all_bar;
         config.commission_value = terms.fee;
         config.slippage = terms.slip;
         config.process_orders_on_close = terms.at_close;
@@ -58,6 +61,7 @@ public:
     }
 
     void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == close_all_bar_) strategy_close_all();
         for (std::size_t i = 0; i < orders_.size(); ++i) {
             const auto& order = orders_[i];
             if (pine_bar_index() == order.bar)
@@ -82,6 +86,7 @@ public:
 
 private:
     std::vector<Entry> orders_;
+    int close_all_bar_;
 };
 
 Bar flat(double quote) { return {quote, quote, quote, quote, 1, 0}; }
@@ -135,10 +140,250 @@ bool check(const char* name, Terms terms, std::initializer_list<Entry> orders,
     }
     return true;
 }
+
+bool tie(const char* name, double capital, int ticks, int first, int last, int called) {
+    const double price = ticks * .01;
+    const double sign = first > 0 ? 1 : -1;
+    return check(name, {capital, 100, 0, 0, 1, .01},
+                 {{0, double(first), price}, {0, double(last), price}},
+                 {flat(price), flat(price)}, {{1, Phase::Open, double(called), price}},
+                 first + last - sign * called, 1);
+}
+
+class Orders final : public source::PineStrategyHost {
+public:
+    using Script = void (*)(Orders&, int);
+    Orders(Terms t, int depth, Script script) : script_(script) {
+        attach_pine_execution_adapter();
+        source::PineStrategyConfig config;
+        config.initial_capital = t.capital;
+        config.margin_long = config.margin_short = t.margin;
+        config.process_orders_on_close = t.at_close;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = t.fee;
+        config.pyramiding = depth;
+        configure_pine_strategy(config);
+        set_syminfo_string("tickerid", "AAA:XXX");
+        set_syminfo_mintick(t.tick);
+        set_syminfo_metadata("qty_step", t.step);
+    }
+    void on_source_bar(const Bar&) override { script_(*this, pine_bar_index()); }
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
+                                 const NativeDecisionContext&) override {
+        if (e.opened_units != 0) opened.push_back(e.opened_units);
+        if (e.closed_units != 0) closed.push_back(e.closed_units);
+    }
+    bool play(const char* name, std::vector<Bar> bars, std::vector<double> entries,
+              std::vector<double> exits, double final_position) {
+        int count = 0;
+        for (auto& bar : bars) bar.timestamp = ++count * 60'000;
+        run(bars.data(), count, "1", "1");
+        if (last_run_status() || !last_error().empty() || script_bars_processed() != count) {
+            std::fprintf(stderr, "%s NOT COMPARED: status %d/0, error '%s'/'', bars %lld/%d\n",
+                         name, last_run_status(), last_error().c_str(),
+                         static_cast<long long>(script_bars_processed()), count);
+            return false;
+        }
+        if (opened == entries && closed == exits && live_position_size() == final_position)
+            return true;
+        std::fprintf(stderr, "%s FAIL: opens %zu/%zu closes %zu/%zu position %.17g/%.17g\n",
+                     name, opened.size(), entries.size(), closed.size(), exits.size(),
+                     live_position_size(), final_position);
+        return false;
+    }
+private:
+    Script script_;
+    std::vector<double> opened, closed;
+};
+
+bool fractional_orders() {
+    // Derived from the rule: each cash amount buys a fractional lot.
+    // The oldest name closes while its replacement joins the second lot.
+    Orders longs({1000, 100, .1, 0, .01}, 3, [](Orders& s, int i) {
+        if (i == 0) {
+            s.strategy_entry("first", true, market, market, 125.0 / 100);
+            s.strategy_entry("second", true, market, market, 75.0 / 100);
+        }
+        if (i == 1) {
+            s.strategy_close("first");
+            s.strategy_entry("third", true, market, market, 175.0 / 100);
+        }
+        if (i == 2) s.strategy_close_all();
+    });
+    bool ok = longs.play("named fractional replacement", std::vector<Bar>(4, flat(100)),
+                         {1.25, .75, 1.75}, {1.25, 2.5}, 0);
+
+    // Derived from the rule: risk 15 across ten points buys 1.5.
+    // The limit takes half; the turn closes the still protected half.
+    Orders turn({1000, 1, 0, 0, .01, 1, 1, true}, 1, [](Orders& s, int i) {
+        constexpr double risk = 15.0 / (100 - 90);
+        if (i == 0) s.strategy_entry("long", true, market, market, risk);
+        if (i == 1) {
+            s.strategy_exit("half", "long", 105, market, market, market, market, 50);
+            s.strategy_exit("rest", "long", 110, 90);
+        }
+        if (i == 2) s.strategy_entry("short", false, market, market, risk);
+        if (i == 3) s.strategy_close_all();
+    });
+    ok &= turn.play("fractional reversal", {flat(100), flat(100), {100, 106, 99, 101, 1, 0},
+                                            flat(101), flat(101)}, {1.5, -1.5}, {.75, .75, 1.5}, 0);
+    return ok;
+}
+
+bool tiny_deficit() {
+    // Derived from the rule: six half-ulp gains added to 65536 are lost
+    // individually. Their combined loss adds three ulps to gross loss.
+    // A running net gives zero instead of a 4.3656e-11 shortfall.
+    constexpr double tick = 0x1p-37;
+    Orders account({100000, 100, 0, 0, 1, tick, 1, true}, 1, [](Orders& s, int i) {
+        if (i < 18 && i % 2 == 0) s.strategy_entry("gain", true, market, market, i < 4 ? 2 : 1);
+        if (i < 18 && i % 2 != 0) s.strategy_close_all();
+        if (i == 18) s.strategy_entry("pair", true, market, market, 2);
+    });
+    std::vector<Bar> bars{flat(1), flat(32769), flat(32769), flat(1)};
+    for (int i = 0; i < 6; ++i) {
+        bars.push_back(flat(1));
+        bars.push_back(flat(1 + tick));
+    }
+    bars.insert(bars.end(), {flat(1 + 6 * tick), flat(1), flat(50000), flat(50000)});
+    std::vector<double> entries(9, 1);
+    entries[0] = entries[1] = 2;
+    auto exits = entries;
+    exits.push_back(1);
+    entries.push_back(2);
+    return account.play("positive residual", bars, entries, exits, 1);
+}
+
+struct Batch {
+    const char* name;
+    double capital, close, open, fee, first, second, sale;
+    long long opened, sold, call_first, call_second, left;
+};
+
+class OpeningBatch final : public source::PineStrategyHost {
+public:
+    explicit OpeningBatch(const Batch& row) : row_(row) {
+        attach_pine_execution_adapter();
+        source::PineStrategyConfig c;
+        c.initial_capital = row.capital;
+        c.margin_long = c.margin_short = 100;
+        c.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+        c.commission_value = row.fee;
+        c.pyramiding = 2;
+        configure_pine_strategy(c);
+        set_syminfo_string("tickerid", "AAA:XXX");
+        set_syminfo_mintick(.01);
+        set_syminfo_metadata("qty_step", .0001);
+    }
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() != 0) return;
+        strategy_entry("first", row_.first > 0, market, market, std::abs(row_.first));
+        strategy_entry("second", true, market, market, row_.second);
+        if (row_.sale) strategy_order("sale", false, row_.sale);
+    }
+    static long long steps(double q) { return std::llround(q * 10000); }
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
+                                 const NativeDecisionContext&) override {
+        at_open &= e.interval_index() == 1 && e.cursor.point.path_phase == Phase::Open
+            && std::llround(e.resolved_price * 100) == std::llround(row_.open * 100);
+        if (e.opened_units != 0) increases.push_back(steps(e.opened_units));
+        if (e.closed_units != 0) decreases.push_back(steps(e.closed_units));
+    }
+    bool play() {
+        auto send = flat(row_.close), open = flat(row_.open);
+        send.timestamp = 60'000;
+        open.timestamp = 120'000;
+        const Bar bars[] = {send, open};
+        run(bars, 2, "1", "1");
+        const int lots = row_.sale ? 2 : 1;
+        if (last_run_status() || !last_error().empty() || script_bars_processed() != 2
+            || increases != std::vector<long long>(lots, row_.opened)) {
+            std::fprintf(stderr, "%s NOT COMPARED: status %d/0, error '%s'/'', bars %lld/2, "
+                         "opens %zu/%d, first steps %lld/%lld\n", row_.name, last_run_status(),
+                         last_error().c_str(), static_cast<long long>(script_bars_processed()),
+                         increases.size(), lots, increases.empty() ? 0 : increases[0], row_.opened);
+            return false;
+        }
+        std::vector<long long> expected{row_.sold};
+        if (row_.call_first) expected.push_back(row_.call_first + row_.call_second);
+        const int count = 1 + (row_.call_first != 0) + (row_.call_second != 0);
+        if (!at_open || decreases != expected || trade_count() != count
+            || steps(live_position_size()) != row_.left) {
+            std::fprintf(stderr, "%s FAIL: at open %d/1, closes %zu/%zu, trades %d/%d, "
+                         "remaining steps %lld/%lld; details NOT COMPARED\n", row_.name, int(at_open),
+                         decreases.size(), expected.size(), trade_count(), count,
+                         steps(live_position_size()), row_.left);
+            return false;
+        }
+        const long long want[] = {row_.sold, row_.call_first, row_.call_second};
+        for (int i = 0; i < count; ++i) {
+            const auto t = get_trade(i);
+            if (steps(t.qty) != want[i] || (t.exit_comment == "Margin call") != (i != 0)) {
+                std::fprintf(stderr, "%s FAIL: trade %d steps %lld/%lld margin %d/%d\n", row_.name,
+                             i, steps(t.qty), want[i], int(t.exit_comment == "Margin call"), i != 0);
+                return false;
+            }
+        }
+        return true;
+    }
+private:
+    const Batch& row_;
+    bool at_open = true;
+    std::vector<long long> increases, decreases;
+};
+
+bool batches() {
+    // Derived from the rule: quantities below the orders are in steps.
+    // The buy fits before its fee and the sale covers the resulting cost.
+    // A larger pair needs a call: a covered sale keeps the pair's quantity;
+    // a smaller sale leaves a shortage and replaces that quantity.
+    const Batch rows[] = {
+        {"fee gap", 995058.387993, 1825.52, 1825.51, 45, -54.5082161791, 490.573945612, 0,
+         5450821, 545082, 0, 0, 4905739},
+        {"fee flat", 948645.1923140001, 1834.29, 1834.29, 45, -51.7172961917, 465.4556657249, 0,
+         5171728, 517172, 0, 0, 4654556},
+        {"covered capped", 1000000, 1821.47, 1821.48, 0, 329.4042723734, 329.4042723734, 219.6028482489,
+         3294042, 2196028, 1098014, 3294042, 0},
+        {"covered gap down", 998610.148192, 1825.52, 1825.51, 0, 328.2166664376, 328.2166664376,
+         218.8111109584, 3282166, 2188111, 1094055, 3282041, 125},
+        {"still short gap", 1000006.26, 1825.14, 1825.13, 0, 328.7439626549, 328.7439626549,
+         54.7906604425, 3287439, 547906, 2191500, 0, 3835472},
+        {"still short gap up", 985225.8067559999, 1880.00, 1880.16, 0, 314.4337681136,
+         314.4337681136, 52.4056280189, 3144337, 524056, 2098004, 0, 3666614},
+        {"still short flat", 998610.215567, 1834.29, 1834.29, 0, 326.6474381587, 326.6474381587,
+         54.4412396931, 3266474, 544412, 2177648, 0, 3810888},
+    };
+    bool ok = true;
+    for (const auto& row : rows) ok &= OpeningBatch(row).play();
+    return ok;
+}
 } // namespace
 
 int main() {
     bool ok = true;
+    // Derived from the rule: round requirement and then shortage to
+    // ten significant digits. The final division is ordinary binary64.
+    ok &= tie("long first step", 1061913.4800000002, 503, 105558, 105559, 4);
+    ok &= tie("short first step", 1054579.2000000004, 464, -113640, -113641, 4);
+    ok &= tie("long just below", 1067075.3100000005, 511, 104411, 104411, 1);
+    ok &= tie("short just below two", 1064029.1600000001, 502, -105980, -105980, 4);
+    ok &= tie("short second step", 1050822.3600000008, 612, -85852, -85853, 8);
+    // Derived from the rule: one cent either side of three contracts.
+    for (int sign : {1, -1}) {
+        ok &= tie(sign > 0 ? "long minus cent" : "short minus cent",
+                  500.01, 500, sign * 51, sign * 52, 8);
+        ok &= tie(sign > 0 ? "long exact" : "short exact",
+                  500, 500, sign * 51, sign * 52, 12);
+        ok &= tie(sign > 0 ? "long plus cent" : "short plus cent",
+                  499.99, 500, sign * 51, sign * 52, 12);
+    }
+    // Derived from the rule: 12.12 / (404 * .01) reaches three,
+    // while 13.44 / (448 * .01) is just below it.
+    ok &= tie("exact quotient", 1000005.04, 404, 123764, 123765, 12);
+    ok &= tie("binary quotient", 898625.2799999998, 448, 100294, 100295, 8);
+    ok &= fractional_orders();
+    ok &= tiny_deficit();
+    ok &= batches();
     // Derived from the rule: 20 at half margin need 1000. The ticket
     // leaves 940, so 4 * floor(60 / 50) trades before the low.
     const std::vector<Bar> path{flat(100), {100, 102, 99, 100, 1, 0}};
@@ -156,8 +401,10 @@ int main() {
     // required margin by 40. Two steps fit in 120 / 52, hence eight.
     const std::vector<Bar> rise{flat(100), {100, 104, 100, 100, 1, 0}};
     ok &= check("high", {1000}, {{0, -20, 100}}, rise, {{1, Phase::High, 8, 104}}, -12, 1);
+    // Derived from the rule: without a step the full restore survives.
+    constexpr double undivided = 4 * (120.0 / 52);
     ok &= check("undeclared step", {1000, 50, 0, 0, 0}, {{0, -20, 100}}, rise,
-                {{1, Phase::High, 8, 104}}, -12, 1);
+                {{1, Phase::High, undivided, 104}}, undivided - 20, 1);
 
     // Derived from the rule: neither deficit buys a quarter of a unit.
     // One whole unit is taken, limited to the position still held.
@@ -214,15 +461,34 @@ int main() {
                 {{1, Phase::Open, 8, 104}}, 12, 1);
 
     // Derived from the rule: five contracts require 5000 against 3600.
-    // At 100 the deficit spans fourteen price steps, capped at all five.
-    // Both a higher and an equal next open take the entire batch at once.
+    // The deficit spans 1.4 contracts. After the first of the four
+    // sales, four contracts are still short by less than one contract.
+    // The following three covered checks leave that one-unit call live.
     const Terms contracts{3600, 100, 0, 0, 1, 1, 10, true};
     const std::initializer_list<Entry> five{
         {0, 1, 100}, {0, 1, 100}, {0, 1, 100}, {0, 1, 100}, {0, 1, 100}};
     ok &= check("five at a gap", contracts, five, {flat(100), flat(101)},
-                {{1, Phase::Open, 5, 101}}, 0, 5);
+                {{1, Phase::Open, 4, 101}, {1, Phase::Open, 1, 101}}, 0, 5);
     ok &= check("five at a repeat", contracts, five, {flat(100), flat(100)},
-                {{1, Phase::Open, 5, 100}}, 0, 5);
+                {{1, Phase::Open, 4, 100}, {1, Phase::Open, 1, 100}}, 0, 5);
+
+    // Derived from the rule: 16 units, 2.5 short. The first sale
+    // leaves a deficit of 150 (four), the second 50 (one), and the
+    // next six units close out of a larger lot. The last deficit wins.
+    ok &= check("later lot", {1350, 100, 0, 0, 1, 1, 1, true},
+                {{0, 1, 100}, {0, 1, 100}, {0, 7, 100}, {0, 7, 100}},
+                {flat(100), flat(100)}, {{1, Phase::Open, 8, 100}, {1, Phase::Open, 1, 100}},
+                7, 4);
+    // Derived from the rule: a fractional first lot leaves 1.25
+    // units short at the buy, so five more close before the next tick.
+    ok &= check("fractional short lots", {1450, 100, 0, 0, .25, 1, 1, true},
+                {{0, -.25, 100}, {0, -8, 100}, {0, -7.75, 100}},
+                {flat(100), flat(100)}, {{1, Phase::Open, 6, 100}, {1, Phase::Open, 5, 100}},
+                -5, 4);
+    // Derived from the rule: on a wider first lot the initial sale
+    // already covers the shortage. No follow-up is manufactured.
+    ok &= check("larger oldest", contracts, {{0, 2, 100}, {0, 2, 100}, {0, 1, 100}},
+                {flat(100), flat(100)}, {{1, Phase::Open, 4, 100}}, 1, 2);
 
     // Derived from the rule: covering one would leave 49 * 101 = 4949
     // against equity of 4940 at the open. The lower prints are funded.
@@ -236,5 +502,32 @@ int main() {
     ok &= check("call fill waits", {5010, 100, 0, 1}, {{0, -50, 99}},
                 {flat(99), {100, 101, 99, 99, 1, 0}},
                 {{1, Phase::Open, 1, 101}, {1, Phase::Low, 1, 100}}, -48, 2);
+
+    // Derived from the rule: selling at B-1 leaves equity B-1 at B.
+    // One divided by B is below .0001. The fallback takes the entire
+    // position at B+1 before the higher point or the script's close.
+    constexpr double b = 1 << 15;
+    ok &= check("open below one step", {b, 100, 0, 1, .0001, 1, 1, false,
+                                       CommissionType::PERCENT, 1}, {{0, -1, b - 1}},
+                {flat(b), {b, b + 1, b - 3, b - 1, 1, 0}, flat(b - 1)},
+                {{1, Phase::Open, 1, b + 1}}, 0, 1);
+
+    // Derived from the rule: at the close the required 500 exceeds
+    // 480 after fees. Buying one at the gap would leave 4 * 125 > 480.
+    // The new point has a deficit of 270, so it closes all five instead.
+    ok &= check("carried order fails budget", {500, 100, 4, 0, 1, 1, 1, true},
+                {{0, -5, 100}}, {flat(100), flat(125)}, {{1, Phase::Open, 5, 125}}, 0, 1);
+
+    // Derived from the rule: at the high of 102 the long lacks 5,
+    // whereas a mark of 101 covers it at 150%. Sell one at 101 anyway.
+    ok &= check("covered at the sale", {3035, 150, 0, 1}, {{0, 20, 101}},
+                {flat(100), {100, 102, 100, 100, 1, 0}}, {{1, Phase::High, 1, 101}}, 19, 1);
+
+    // Derived from the rule: the restore falls below a step. Ten
+    // steps are 0.9999999999999988, more than four ulps from 1.
+    // A literal unit fails submission; ten integer steps trade.
+    constexpr double step = .09999999999999988;
+    ok &= check("grid residue", {200, 100, 0, 0, step}, {{0, -20 * step, 100}}, small,
+                {{1, Phase::High, 10 * step, 101}}, -(20 * step - 10 * step), 1);
     return ok ? 0 : 1;
 }
