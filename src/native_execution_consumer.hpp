@@ -360,9 +360,10 @@ public:
         BacktestEngine& engine, const NativeCurrentExecution& command);
     // Attach the opening's terms to the physical position until it ends.
     void set_position_margin(BacktestEngine&, order_action::MaintenanceTerms,
-                             const native_order::ExecutionAppliedEvent&,
+                             const native_order::ExecutionAppliedEvent&, std::optional<double> deferred_quote,
                              std::function<double(double, bool)> call_price);
     bool has_position_margin() const noexcept;
+    void include_current_margin_quote() noexcept;
     // Retirement can still refer to the last opened cycle after its final
     // lot closes. The allocator already carries that history across flat.
     static std::int64_t last_opened_cycle(const BacktestEngine& engine) noexcept {
