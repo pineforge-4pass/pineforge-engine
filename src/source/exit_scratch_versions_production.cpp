@@ -375,7 +375,20 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
     } else if constexpr (std::is_same_v<V, native_order::RequestHandle>) {
         a(v.run, v.incarnation);
     } else if constexpr (std::is_same_v<V, native_order::Request>) {
-        a(v.intent, v.label, v.comment, v.trigger, v.capacity, v.owner, v.group, v.anchor);
+        a(v.intent, v.label, v.comment);
+        // A numbered request prefixes its trigger with a call. Without
+        // that prefix the trigger and all subsequent fields stay in place.
+        constexpr std::uint64_t numbered = std::variant_size_v<native_order::Trigger>;
+        if constexpr (Archive::reading) {
+            std::uint64_t index = 0;
+            a(index);
+            if (index == numbered) a(v.call_ordinal, index);
+            read_variant(a, v.trigger, index);
+        } else {
+            if (v.call_ordinal) a(numbered, v.call_ordinal);
+            a(v.trigger);
+        }
+        a(v.capacity, v.owner, v.group, v.anchor);
         if (a.has_destination) {
             if constexpr (Archive::reading) v.destination = native_order::PathPoint{};
             a(*v.destination);
@@ -389,8 +402,9 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         a(v.signed_units);
         if (a.has_request_amount) a(v.roundoff);
     } else if constexpr (std::is_same_v<V, native_order::Market>) {
-        // The call number is a later request field: present with the amount bit.
-        if (a.has_request_amount) a(v.call_ordinal);
+        // Preserve the old empty marker's word in amount records.
+        std::uint64_t reserved = 0;
+        if (a.has_request_amount) a(reserved);
     } else if constexpr (std::is_same_v<V, native_order::ReverseTo>) {
         a(v.signed_units);
     } else if constexpr (std::is_same_v<V, native_order::Reduce>) {
@@ -715,9 +729,7 @@ template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
 }
 std::uint64_t optional_field_flags(const native_order::Request& v) noexcept {
     const auto* amount = std::get_if<native_order::Transact>(&v.intent);
-    const auto* market = std::get_if<native_order::Market>(&v.trigger);
-    const auto amount_flag = (v.fill_priority.open || v.fill_priority.path || (amount && amount->roundoff != 0.0)
-                              || (market && market->call_ordinal != 0))
+    const auto amount_flag = (v.fill_priority.open || v.fill_priority.path || (amount && amount->roundoff != 0.0))
         ? request_amount_flag : 0;
     return amount_flag | (v.destination ? destination_flag : 0);
 }

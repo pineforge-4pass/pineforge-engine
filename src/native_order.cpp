@@ -1466,6 +1466,12 @@ struct IsVector<std::vector<Item, Allocator>> : std::true_type {};
 
 template <class Ar, class T> void archive_value(Ar& ar, T& item);
 
+// The journal has always stored a word for this now empty marker.
+template <class Ar> void archive_value(Ar& ar, Market&) {
+    uint64_t reserved = 0;
+    ar(reserved);
+}
+
 template <class Ar> void archive_io(Ar& ar, BindOpenings& item);
 template <class Ar> void archive_io(Ar& ar, OpeningsClose& item);
 template <class Ar> void archive_io(Ar& ar, SelectedExposure& item);
@@ -1791,7 +1797,19 @@ template <class Ar> void archive_io(Ar& ar, SelectedExposure& item) {
     ar(item.cycle); ar(item.incarnations);
 }
 template <class Ar> void archive_io(Ar& ar, Request& item) {
-    ar(item.intent); ar(item.label); ar(item.comment); ar(item.trigger);
+    ar(item.intent); ar(item.label); ar(item.comment);
+    // Only numbered requests prefix the ordinary trigger with a call.
+    constexpr uint32_t numbered = std::variant_size_v<Trigger>;
+    if constexpr (Ar::saving) {
+        if (item.call_ordinal) { ar(numbered); ar(item.call_ordinal); }
+        ar(item.trigger);
+    } else {
+        uint32_t index = 0;
+        ar(index);
+        item.call_ordinal = 0;
+        if (index == numbered) { ar(item.call_ordinal); ar(index); }
+        archive_variant_load<0>(ar, item.trigger, index);
+    }
     ar(item.capacity); ar(item.owner); ar(item.group);
     // With the bit clear, the two priorities still follow the anchor directly.
     constexpr uint32_t destination_bit = uint32_t{1} << 31;

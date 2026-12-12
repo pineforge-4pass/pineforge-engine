@@ -2845,9 +2845,10 @@ private:
                              double stop, double trail_points, double trail_offset,
                              double trail_price, double qty_percent, const std::string& comment,
                              double qty, const std::string& oca_name, double profit_ticks,
-                             double loss_ticks, std::uint64_t command_sequence, double intent_percent);
+                             double loss_ticks, std::uint64_t command_sequence,
+                             std::uint64_t command_ordinal, double intent_percent);
     void submit_per_entry_child(const PerEntryExit& exit, const PerEntryExitChild& child,
-                                std::uint64_t command_sequence,
+                                std::uint64_t command_sequence, std::uint64_t command_ordinal = 0,
                                 std::optional<PineOrderFamily> only_leg = std::nullopt);
     void per_entry_exits_at_entry_fill(const PlacementSnapshot& opening,
                                        const native_order::ExecutionAppliedEvent& event);

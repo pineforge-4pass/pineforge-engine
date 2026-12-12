@@ -176,10 +176,6 @@ PAYLOAD_MEMBERS(native_order::Sized, M(side) M(basis) M(time) M(price) M(grid_po
 PAYLOAD_MEMBERS(native_order::ExplicitUnits, M(units))
 PAYLOAD_MEMBERS(native_order::ScopeFraction, M(fraction) M(claim) M(basis))
 PAYLOAD_MEMBERS(native_order::Reduce, M(size))
-void encode_payload(PayloadWriter& w, const native_order::Market& v) {
-    // Zero leaves ties to the queue and keeps the record of an unnumbered market order.
-    if (v.call_ordinal != 0) w.member("call_ordinal", v.call_ordinal);
-}
 PAYLOAD_MEMBERS(native_order::Limit, M(price) M(fill_through) M(ignore_penetration))
 PAYLOAD_MEMBERS(native_order::Stop, M(price))
 PAYLOAD_MEMBERS(native_order::StopLimit, M(stop) M(limit))
@@ -208,6 +204,7 @@ PAYLOAD_MEMBERS(native_order::PathPoint, M(interval_index) M(sub_index) M(slot))
 PAYLOAD_MEMBERS(native_order::Request,
     M(intent) M(label) M(comment) M(trigger) M(capacity) M(owner) M(group) M(anchor)
     M(fill_priority)
+    if (v.call_ordinal) M(call_ordinal)
     if (v.destination) w.member("destination", *v.destination);)
 
 void encode_payload(PayloadWriter& w, const OrderBirth& v) {

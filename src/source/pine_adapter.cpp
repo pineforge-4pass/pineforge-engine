@@ -5870,8 +5870,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
     }
     snapshot.placement_open_epoch = broker_open_epoch_;
     if (snapshot.command_ordinal == 0) snapshot.command_ordinal = ++command_ordinal_;
-    if (auto* market = std::get_if<native_order::Market>(&request.trigger))
-        market->call_ordinal = snapshot.command_ordinal;
+    request.call_ordinal = snapshot.command_ordinal;
     if (snapshot.command_sequence == 0) {
         if (source_command_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
             throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
@@ -13244,6 +13243,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                                          "Pine source command sequence exhausted");
     }
     const std::uint64_t command_sequence = ++source_command_sequence_;
+    const std::uint64_t command_ordinal = ++command_ordinal_;
     const auto next_queue_sequence = [&] {
         if (source_sequence_ >= static_cast<std::uint64_t>(
                 std::numeric_limits<std::int64_t>::max())) {
@@ -13401,7 +13401,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         && per_entry_exit_call(exit_id, from_entry, limit_price, stop_price, source_trail_points,
                                source_trail_offset, source_trail_price, qty_percent, comment,
                                named_call ? requested_qty : qty, oca_name,
-                               profit_ticks, loss_ticks, command_sequence, intent_percent)) {
+                               profit_ticks, loss_ticks, command_sequence, command_ordinal, intent_percent)) {
         return;
     }
     // At the opening entry fill a bracket with both prices exactly on the
@@ -14572,6 +14572,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             snapshot.pending_bound_exit = pending_bound_exit;
             snapshot.is_long = false;
             snapshot.command_sequence = command_sequence;
+            snapshot.command_ordinal = command_ordinal;
             save_comments(trade_scratch_run_, comment_key(snapshot), exit_comments);
             snapshot.chain_origin_sequence = reserved_slot;
             snapshot.bracket_origin = std::move(bracket_origin);
@@ -25324,7 +25325,8 @@ bool PineExecutionAdapter::per_entry_exit_call(
         const SourceId& exit_id, const SourceId& from_entry, double limit, double stop,
         double trail_points, double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
-        double profit_ticks, double loss_ticks, std::uint64_t command_sequence, double intent_percent) {
+        double profit_ticks, double loss_ticks, std::uint64_t command_sequence,
+        std::uint64_t command_ordinal, double intent_percent) {
     const auto exit_comments = issuing_comments(trade_scratch_run_);
     const auto notes_key = comment_key(ExitCommentOwner::PerEntry, exit_id, from_entry);
     const auto tracked = [&] {
@@ -25427,7 +25429,7 @@ bool PineExecutionAdapter::per_entry_exit_call(
         per_entry_exits_.push_back(std::move(added));
         const PerEntryExit& exit = per_entry_exits_.back();
         for (const auto& child : exit.children) {
-            submit_per_entry_child(exit, child, command_sequence);
+            submit_per_entry_child(exit, child, command_sequence, command_ordinal);
         }
         return true;
     }
@@ -25474,14 +25476,14 @@ bool PineExecutionAdapter::per_entry_exit_call(
                 if (placement_.at(leg.incarnation).family == changed) replace.push_back(leg);
             }
             cancel_working_legs(replace);
-            submit_per_entry_child(per_entry_exits_[index], child, command_sequence, changed);
+            submit_per_entry_child(per_entry_exits_[index], child, command_sequence, command_ordinal, changed);
             continue;
         }
         // A shared group's existing children keep their native remainder,
         // even when both legs are gone. Only new openings need orders.
         if (same_definition && (shared_group ? position < existing_children : !legs.empty())) continue;
         cancel_working_legs(legs);
-        submit_per_entry_child(per_entry_exits_[index], child, command_sequence);
+        submit_per_entry_child(per_entry_exits_[index], child, command_sequence, command_ordinal);
     }
     return true;
 }
@@ -25492,6 +25494,7 @@ bool PineExecutionAdapter::per_entry_exit_call(
 void PineExecutionAdapter::submit_per_entry_child(const PerEntryExit& exit,
                                                   const PerEntryExitChild& child,
                                                   std::uint64_t command_sequence,
+                                                  std::uint64_t command_ordinal,
                                                   std::optional<PineOrderFamily> only_leg) {
     const double tick = staged_.syminfo.mintick;
     const double side = exit.long_side ? 1.0 : -1.0;
@@ -25544,6 +25547,7 @@ void PineExecutionAdapter::submit_per_entry_child(const PerEntryExit& exit,
         snapshot.deferred_cohort = true;
         snapshot.is_long = false;
         snapshot.command_sequence = command_sequence;
+        snapshot.command_ordinal = command_ordinal;
         snapshot.exit_levels = {limit, stop, kNaN, kNaN, kNaN, exit.profit_ticks, exit.loss_ticks};
         snapshot.birth = birth;
         snapshot.birth_reach = compat::pine::select_historical_birth_reach(birth, false);
