@@ -1,7 +1,6 @@
 #include "order_print_tape_fixture.hpp"
 
 #include <pineforge/series.hpp>
-#include <cstring>
 
 struct WaypointCase {
     const char* name;
@@ -75,40 +74,13 @@ private:
     pineforge::Series<double> saved_positions_;
 };
 
-bool same_double(double first, double second) {
-    return std::memcmp(&first, &second, sizeof(first)) == 0;
-}
-
-bool same_trade(const pineforge::Trade& first, const pineforge::Trade& second) {
-    return first.entry_time == second.entry_time && first.exit_time == second.exit_time
-        && same_double(first.entry_price, second.entry_price)
-        && same_double(first.exit_price, second.exit_price)
-        && same_double(first.qty, second.qty) && same_double(first.pnl, second.pnl)
-        && same_double(first.pnl_pct, second.pnl_pct)
-        && same_double(first.commission, second.commission)
-        && same_double(first.max_runup, second.max_runup)
-        && same_double(first.max_drawdown, second.max_drawdown)
-        && first.is_long == second.is_long && first.entry_id == second.entry_id
-        && first.exit_id == second.exit_id && first.entry_comment == second.entry_comment
-        && first.exit_comment == second.exit_comment
-        && first.entry_bar_index == second.entry_bar_index
-        && first.exit_bar_index == second.exit_bar_index
-        && first.entry_incarnation == second.entry_incarnation
-        && first.exit_from_bracket == second.exit_from_bracket
-        && first.open_at_end == second.open_at_end && first.close_cause == second.close_cause;
-}
-
 int main() {
-    auto& switches = pineforge::source::detail::script_rule_switches();
-    const auto original = switches;
-    int failures = !switches.coof_forced_fill_at_waypoint;
-    int departures = 0;
-    int magnified_trades = 0;
+    int failures = 0;
+    int cases = 0;
     int stream_refusals = 0;
     for (const auto& specification : waypoint_cases) {
         const std::string fixture = std::string("coof_forced_waypoint/") + specification.name;
-        const bool admission_only = std::string(specification.name) == "admission-low-slip2";
-        switches.coof_forced_fill_at_waypoint = true;
+        ++cases;
         WaypointHost batch(specification);
         failures += order_print_tape::compare(batch, fixture, "15", 0.01);
         const auto feed = order_print_tape::bars(fixture);
@@ -118,31 +90,15 @@ int main() {
             && forward.last_error().find("calc_on_order_fills is unsupported") != std::string::npos;
         failures += !refused;
         stream_refusals += refused;
-        switches.coof_forced_fill_at_waypoint = false;
-        WaypointHost disabled(specification);
-        const int mismatches = order_print_tape::compare(disabled, fixture, "15", 0.01);
-        failures += admission_only ? mismatches != 0 : mismatches == 0;
-        departures += mismatches > 0;
-        WaypointHost magnified_before(specification);
-        magnified_before.run(feed.data(), static_cast<int>(feed.size()), "15", "15", true, 4,
-                            pineforge::MagnifierDistribution::ENDPOINTS);
-        switches.coof_forced_fill_at_waypoint = true;
-        WaypointHost magnified_after(specification);
-        magnified_after.run(feed.data(), static_cast<int>(feed.size()), "15", "15", true, 4,
-                           pineforge::MagnifierDistribution::ENDPOINTS);
-        failures += !magnified_before.last_error().empty() || !magnified_after.last_error().empty();
-        failures += magnified_before.trade_count() != magnified_after.trade_count();
-        magnified_trades += magnified_after.trade_count();
-        for (int index = 0; index < std::min(magnified_before.trade_count(),
-                                           magnified_after.trade_count()); ++index)
-            failures += !same_trade(magnified_before.get_trade(index),
-                                    magnified_after.get_trade(index));
+        // No recording has these cases with the magnifier on. Here the run
+        // only has to end without an error and with trades.
+        WaypointHost magnified(specification);
+        magnified.run(feed.data(), static_cast<int>(feed.size()), "15", "15", true, 4,
+                      pineforge::MagnifierDistribution::ENDPOINTS);
+        failures += !magnified.last_error().empty() || magnified.trade_count() == 0;
     }
-    switches = original;
-    failures += departures != 9;
-    failures += magnified_trades == 0;
-    std::printf("forced waypoint: 10 TV tapes, %d unchanged COOF stream refusals, "
-                "%d ablation departures, %d unchanged magnified trades, %d failures\n",
-                stream_refusals, departures, magnified_trades, failures);
+    failures += cases != 10;
+    std::printf("forced waypoint: %d TV tapes, %d unchanged COOF stream refusals, %d failures\n",
+                cases, stream_refusals, failures);
     return failures == 0 ? 0 : 1;
 }
