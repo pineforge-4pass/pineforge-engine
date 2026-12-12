@@ -11166,13 +11166,14 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // Explicit closes use the entry quantity floor before an ANY close is
     // converted to a percentage or a FIFO close becomes a native request.
     // With live exposure, a request below one step closes it all; a pending
-    // entry keeps the original quantity. Larger reductions are already
-    // bounded by the native close scope.
+    // entry keeps the original quantity.
     if (finite_positive(qty) && staged_.quantity_grid) {
         const double floored = explicit_entry_quantity_floor(qty, staged_.quantity_grid);
         if (floored > 0.0) qty = floored;
         else if (closable > 0.0) qty = closable;
     }
+    // A close takes no more than the id's own lots hold, whatever it asks.
+    if (finite_positive(qty) && closable > 0.0) qty = std::min(qty, closable);
     double requested_percent = std::isnan(qty_percent) ? 100.0 : qty_percent;
     double effective_qty = qty;
     const double current = detail::run_position(require_host()).signed_units;
