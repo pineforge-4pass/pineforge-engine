@@ -104,8 +104,12 @@ bool run(const Row& row, bool held_long) {
                 && script.after == -dir * 3.0;
             break;
         case Sequence::DirectTurn:
+            // Derived, not measured: derived from the rule; no TradingView reading yet.
+            // expectation corrected: 1 -> 2, because cancelling protection
+            // restores the holding before the turn, and the close fills first;
+            // derived from the rule; the old value had no TradingView reading.
             ok = ok && script.reopen_fills == 0 && script.turn_fills == 1
-                && script.turn_closed == 0.0 && script.after == -dir;
+                && script.turn_closed == 0.0 && script.after == -dir * 2.0;
             break;
         case Sequence::CloseOnly:
             ok = ok && script.reopen_fills == 0 && script.turn_fills == 0 && script.after == 0.0;

@@ -411,6 +411,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(kSourceAdapterDomain);
     hash_exit_scratch(f, exit_scratch_.get());
     f.u(source_sequence_); f.u(command_ordinal_); f.u(broker_open_epoch_);
+    if (projection_.adjustment() != 0.0) {
+        f.s("order-projection/v1");
+        f.d(projection_.adjustment());
+    }
     f.i(last_broker_open_ms_); f.u(source_command_sequence_); f.b(host_ != nullptr);
     if (config_.calc_on_every_history_tick) {
         f.b(history_declared_pooc_); f.b(history_declared_coof_);
@@ -563,10 +567,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
             f.b(context.opposite_opening_pending); f.b(context.pure_stop_entry);
             f.b(context.coof_market_next_open); f.b(context.coof_priced_next_open);
             f.b(context.coof_market_at_second_extreme); f.b(context.paired_all_in_reentry);
-        }
-        // Folded only when set, so a batch without an R1 reissue keeps its digest.
-        if (command.staged_reversal) {
-            f.b(command.staged_reversal); f.d(command.staged_reversal_held_units);
         }
     }
     f.u(source_shadow_pending_.size());

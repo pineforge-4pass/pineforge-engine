@@ -766,8 +766,7 @@ static void test_MM_prior_bar_gapped_limit_disqualifies_current_pair() {
     }
 }
 
-// Pair lifecycle: removing or replacing one leg must clear the survivor's
-// frozen gross transaction. Otherwise an orphan could open own+removed-peer.
+// Removing a leg changes what the next call sees. It does not resize a survivor.
 static void test_MM_cancel_and_replacement_unpair_survivors() {
     std::printf("test_MM_cancel_and_replacement_unpair_survivors\n");
     struct Cancel : PendingMarketProbeBase {
@@ -793,7 +792,9 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     CHECK(cancel.trade_count() == 1);
     if (cancel.trade_count() == 1) {
         CHECK(cancel.get_trade(0).entry_id == "CAN-L");
-        CHECK(near(cancel.get_trade(0).qty, 2.5));
+        // TradingView, recorded 2026-12-02 with a script that makes the same calls with the same sizes, on both sides, over a whole chart.
+        // expectation corrected: 2.5 -> 5, because the buy keeps its original transaction.
+        CHECK(near(cancel.get_trade(0).qty, 5.0));
     }
 
     struct Replace : PendingMarketProbeBase {

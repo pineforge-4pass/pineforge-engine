@@ -4,6 +4,7 @@
 // native-host surface: no native kernel type learns a Pine source identifier,
 // sizing convention, or lifecycle vocabulary from it.
 #include <pineforge/native_host.hpp>
+#include <pineforge/order_projection.hpp>
 #include <pineforge/compat/pine/exit_activation.hpp>
 #include <pineforge/compat/pine/exit_lifecycle.hpp>
 #include <pineforge/compat/pine/intraday_cap.hpp>
@@ -1975,6 +1976,7 @@ public:
     PineCancellationReceipt* fixture_mutable_cancellation(int index) noexcept;
     void fixture_remove_entry_without_named_cancel(const SourceId&);
     void begin_source_evaluation() noexcept {
+        projection_ = {};
         named_entry_cancel_tokens_.clear();
         pending_same_bar_close_qty_ = 0.0;
         source_batch_mutated_ = false;
@@ -2178,11 +2180,6 @@ private:
         PlacementSnapshot snapshot;
         SourceId replacement_key;
         bool opening = false;
-        // A same-id MARKET reissue booked as a transaction of its own units
-        // and the held opposite units it left out, which the
-        // short-seed book puts back.
-        bool staged_reversal = false;
-        double staged_reversal_held_units = 0.0;
         std::optional<native_order::Request> unbatched_request;
         std::optional<PlacementSnapshot> unbatched_snapshot;
         EntrySubmissionContext unbatched_context;
@@ -2684,7 +2681,16 @@ private:
     std::size_t accepted_entries_in_cycle(bool is_long, const SourceId& id) const;
     bool opposite_entry_opening_pending(bool is_long) const;
     bool keeps_sequential_sizing(bool is_long, double position) const noexcept;
-    double position_at_call(double held, const SourceId* replacing = nullptr) const;
+    bool contributes_to_position(const PlacementSnapshot&, const OrderBirth&, std::int64_t) const;
+    std::optional<native_order::Transact> working_movement(
+        const PlacementSnapshot&, const native_order::Request&, double held,
+        const native_order::RemainingUnits* = nullptr) const;
+    void project_replacement(const PlacementSnapshot&, const native_order::Request&,
+                             const PlacementSnapshot&, const native_order::Request&);
+    double working_position(double held) const;
+    double position_at_call(double held) const {
+        return projection_.position(working_position(held));
+    }
     void submit_entry_with_policy(native_order::Request request, PlacementSnapshot snapshot,
                                  const SourceId& id, const EntrySubmissionContext& context);
     void reroute_incomplete_fixed_batch(bool invalidate_batch);
@@ -2782,7 +2788,7 @@ private:
     // and every other exit row it names -- so no later margin call revives
     // one, including dormant rows and the other rows of the withdrawn
     // lifecycle.
-    void retire_cancelled_exits(
+    bool retire_cancelled_exits(
         const SourceId* id,
         const std::vector<std::pair<std::uint64_t, std::uint64_t>>& cancelled);
     void purge_brackets_after_applied_reversal(
@@ -2916,7 +2922,8 @@ private:
     bool admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
                                   const order_action::SubmitFunds&, double projected,
                                   double live, native_order::Transact amount);
-    void withdraw_unfunded_replacement(const SourceId&);
+    void withdraw_unfunded_replacement(const SourceId&,
+        std::optional<order_action::PriceFields> failed_price = std::nullopt);
     void withdraw_live_predecessor(const SourceId&);
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
@@ -3077,8 +3084,8 @@ private:
     // at that opening's fill places its one order for
     // (arm_standing_exits_for_opening).
     native_order::RequestHandle materializing_parent_{};
-    // Preserve the published adapter layout without storing a cycle or side.
-    std::uint64_t : 64;
+    // Use the reserved word without changing the published host layout.
+    order_action::PositionProjection projection_{};
     std::uint32_t : 32;
     std::uint32_t whole_lot_qty_close_entry_seq_ = 0;
     std::uint64_t next_sequential_group_ = 0;
