@@ -26941,22 +26941,10 @@
   },
   {
    "file": "src/native_order_book.hpp",
-   "symbol": "key",
-   "scope": [
-    "struct WorkingRequestCore :: BookSpill #1",
-    "void spill ( const LiveRequest & row , const ResidentMeta & meta ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "key = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order_book.hpp",
    "symbol": "blobs",
    "scope": [
     "struct WorkingRequestCore :: BookSpill #1",
-    "void spill ( const LiveRequest & row , const ResidentMeta & meta ) #1",
-    "else #1"
+    "void spill ( const LiveRequest & row , const ResidentMeta & meta ) #1"
    ],
    "cls": "grow",
    "spelling": "blobs . append ( . . . )",
@@ -26979,8 +26967,7 @@
    "symbol": "rows",
    "scope": [
     "struct WorkingRequestCore :: BookSpill #1",
-    "void spill ( const LiveRequest & row , const ResidentMeta & meta ) #1",
-    "else #2"
+    "void spill ( const LiveRequest & row , const ResidentMeta & meta ) #1"
    ],
    "cls": "grow",
    "spelling": "rows . insert ( . . . )",
@@ -36893,7 +36880,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1"
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < native_order :: RequestHandle >",
@@ -36905,7 +36892,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1"
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < SourceId >",
@@ -36917,7 +36904,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1"
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < const CohortRow * >",
@@ -36929,7 +36916,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1"
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1"
    ],
    "cls": "grow",
    "spelling": "cohorts . reserve ( . . . )",
@@ -36941,7 +36928,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1"
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1"
    ],
    "cls": "grow",
    "spelling": "cohorts . push_back ( . . . )",
@@ -36953,7 +36940,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1",
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1",
     "for ( const auto * cohort : cohorts ) #1",
     "for ( const auto & origin : cohort -> second . opened ) #1",
     "if ( prior ! = placement_ . end ( ) && prior -> second . is_long ! = is_long ) #1"
@@ -36968,7 +36955,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1",
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1",
     "for ( const auto * cohort : cohorts ) #1",
     "for ( const auto & origin : cohort -> second . opened ) #1",
     "if ( prior ! = placement_ . end ( ) && prior -> second . is_long ! = is_long ) #1"
@@ -36983,7 +36970,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1"
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < native_order :: RequestHandle >",
@@ -36995,8 +36982,8 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1",
-    "for ( const auto & handle : live_handles_ ) #2",
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1",
+    "for ( const auto & handle : live_handles_ ) #1",
     "if ( ( family = = PineOrderFamily :: ExitLimit || family = = PineOrderFamily :: ExitStop || family = = PineOrderFamily :: ExitTrail ) && std :: find ( carried_ids . begin ( ) , carried_ids . end ( ) , leg -> second . from_entry ) ! = carried_ids . end ( ) ) #1"
    ],
    "cls": "grow",
@@ -37009,7 +36996,7 @@
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
     "void PineExecutionAdapter :: place_entry ( const SourceId & id , bool is_long , double limit_price , double stop_price , double qty , const std :: string & comment , const std :: string & oca_name , int oca_type , int qty_type ) #1",
-    "if ( special_sell_replacement && current_point ) #1",
+    "if ( ( special_sell_replacement && current_point ) || ( ! priced && opposite_at_call > 0 . 0 ) ) #1",
     "for ( const auto & handle : dynamic_carried_legs ) #1"
    ],
    "cls": "assign",
