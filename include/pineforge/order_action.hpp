@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <optional>
 
@@ -177,6 +178,17 @@ struct SubmitFunds {
     }
 };
 
+// Widen the shortest decimal that identifies each booked input, rather
+// than carrying its binary representation error into a change of mark.
+inline long double decimal_amount(double value) noexcept {
+    char digits[32];
+    const auto end = std::to_chars(digits, digits + sizeof digits, value,
+                                   std::chars_format::general).ptr;
+    long double amount = value;
+    (void)std::from_chars(digits, end, amount);
+    return amount;
+}
+
 // rate must be positive; the run spec rejects zero
 struct MaintenanceTerms {
     double rate, multiple;
@@ -186,22 +198,29 @@ struct MaintenanceTerms {
     }
 
     double slice(double held, double mark, double point_value, double fx,
-                 double equity, double equity_mark, double call_price) const noexcept {
+                 double equity, double equity_mark, double call_price,
+                 std::optional<double> quantity_step = 1.0) const noexcept {
         const double unit_value = mark * point_value * fx;
         const double call_value = call_price * point_value * fx;
         if (!finite(unit_value) || !(unit_value > 0.0) || !finite(call_value)
             || !(call_value > 0.0) || !finite(held) || !finite(equity))
             return 0.0;
-        const double basis = equity_mark * point_value * fx;
-        const double marked_equity = equity + (unit_value - basis) * held;
-        if (!(money_round(std::abs(held) * unit_value * rate) > marked_equity)) return 0.0;
-        // The checkpoint decides whether a call is due. Size that call at
-        // its own booking: both the deficit and one unit's release move there.
-        const double slope = std::abs(held) * rate - held;
-        const double basis_deficit = std::abs(held) * basis * rate - equity;
-        const double call_deficit = basis_deficit + (call_value - basis) * slope;
-        const double whole_units = std::trunc(call_deficit / (call_value * rate));
-        return std::min(std::abs(held), std::max(1.0, multiple * whole_units));
+        // Only the requirement is rounded to ten significant digits.
+        // Compare both amounts in the account's precision at each price.
+        const auto deficit = [&](double price, double value) {
+            const double marked = static_cast<double>(decimal_amount(equity)
+                + (decimal_amount(price) - decimal_amount(equity_mark))
+                    * decimal_amount(held) * decimal_amount(point_value) * decimal_amount(fx));
+            return money_round(std::abs(held) * value * rate) - marked;
+        };
+        if (!(deficit(mark, unit_value) > 0.0)) return 0.0;
+        const double call_deficit = deficit(call_price, call_value);
+        const double restore = std::max(0.0, call_deficit / (call_value * rate));
+        // Without a grid the entire restore is one undivided amount.
+        const double step = quantity_step.value_or(restore + (restore == 0.0));
+        const double units = std::floor(restore / step) * step;
+        // A restore below one step calls one unit, without the multiplier.
+        return std::min(std::abs(held), multiple * units + (units == 0.0));
     }
 };
 

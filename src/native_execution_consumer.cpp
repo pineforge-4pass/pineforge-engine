@@ -4841,14 +4841,25 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     const auto cursor = make_cursor(point, 1.0);
     const double fx = margin_check_fx(engine, cursor);
     const double held = position(engine).signed_units;
-    const double basis = state.booked_mark.value_or(point.raw_price);
     const bool at_fill = state.booked_mark && point.coordinate.ordinal == state.opening_point
         && point.raw_price == state.opening_print;
-    const double check_price = at_fill ? basis : point.raw_price;
+    const double check_price = at_fill ? *state.booked_mark : point.raw_price;
     state.booked_mark.reset();
     const double booked_call = state.call_price(point.raw_price, held < 0.0);
+    // Mark the lots directly at the checkpoint. Subtracting two already
+    // converted contract values can turn a funded position into a deficit.
+    using order_action::decimal_amount;
+    const long double mark = decimal_amount(check_price);
+    const long double scale = std::copysign(decimal_amount(engine.syminfo_.pointvalue)
+        * decimal_amount(fx), held);
+    long double equity = decimal_amount(engine.initial_capital_ + engine.net_profit_sum_);
+    for (const auto& lot : engine.pyramid_entries_) {
+        equity += (mark - decimal_amount(lot.price)) * decimal_amount(lot.qty) * scale
+            - decimal_amount(engine.open_entry_commission(lot));
+    }
     const double units = state.terms.slice(held, check_price, engine.syminfo_.pointvalue,
-                                           fx, engine.marked_equity_at(basis, fx), basis, booked_call);
+                                           fx, static_cast<double>(equity), check_price, booked_call,
+                                           spec_ptr()->quantity_grid);
     if (!(units > 0.0)) return;
     const auto old_context = callback_context_;
     const auto old_time = engine.current_bar_.timestamp;
