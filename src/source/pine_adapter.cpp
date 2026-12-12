@@ -8745,7 +8745,7 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::admit_submit_transaction(
                             row.is_long ? config_.margin_long : config_.margin_short,
                             funds.opening_equity(live, admitted));
     if (admitted.signed_units != amount.signed_units || admitted.roundoff != amount.roundoff) {
-        request.intent = admitted;
+        request.intent = staged_.quantity_grid ? native_order::Transact{std::copysign(*staged_.quantity_grid * order_action::held_step_count(admitted.signed_units, *staged_.quantity_grid), admitted.signed_units)} : admitted;
         row.affordability_close_only = true;
         row.projection_remaining_qty = std::abs(admitted.signed_units);
     }
