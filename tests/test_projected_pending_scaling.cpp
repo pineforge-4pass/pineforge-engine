@@ -395,16 +395,23 @@ void allocation_failure_fallback() {
 
 int main(int argc, char** argv) {
     const std::string_view group = argc > 1 ? argv[1] : "";
-    if (argc > 2 || (argc == 2 && group != "observers" && group != "scaling")) return 2;
-    if (argc == 1 || group == "observers") {
+    const bool observers = argc == 1 || group == "observers";
+    const bool scaling = argc == 1 || group == "scaling";
+    const bool lower = scaling || group == "scaling_through_2000";
+    const bool upper = scaling || group == "scaling_from_2000";
+    if (argc > 2 || !(observers || lower || upper)) return 2;
+    if (observers) {
         allocation_failure_fallback();
         if (failures) return 1;
     }
-    if (argc == 1 || group == "scaling") {
+    if (lower || upper) {
         const Bar bars[] = {{100, 100, 100, 100, 1, 60'000},
                             {100, 100, 100, 100, 1, 120'000}};
         std::uint64_t previous = 0;
+        // Both groups run 2000: it ends one ratio and starts the next.
+        // The full run still visits each count once, in increasing order.
         for (const int count : std::array<int, 4>{{500, 1000, 2000, 4000}}) {
+            if ((!lower && count < 2000) || (!upper && count > 2000)) continue;
             ScalingHost host(count);
             host.run(bars, 2, "1", "1");
             CHECK(host.last_error().empty());
@@ -415,7 +422,7 @@ int main(int argc, char** argv) {
             if (failures != 0) return 1;
         }
     }
-    if (argc == 1 || group == "observers") {
+    if (observers) {
         MutationHost mutation;
         const Bar fills[] = {{100, 100, 100, 100, 1, 60'000},
                              {50, 50, 50, 50, 1, 120'000}};

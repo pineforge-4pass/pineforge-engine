@@ -1928,8 +1928,7 @@ CaptureStorage trade_capture_and_read_storage(
     return storage;
 }
 
-void sink_trade_capture_and_reads_are_bounded(Directory& directory) {
-    CHECK(TradeLedger::kSinkCacheRows == 65536);
+void sink_trade_capture_and_reads_are_bounded(Directory& directory, int first_mode, int end_mode) {
     // A sink run holds the provisional byte default's geometry; the legacy sink
     // rows are only the explicit row setting's case (ledger_default_cache_rows.hpp).
     const auto rows = ledger_oracle::default_cache_rows();
@@ -1939,16 +1938,8 @@ void sink_trade_capture_and_reads_are_bounded(Directory& directory) {
     // The page table (one pointer per 256 slots, the last page clipped) is part
     // of the charge.
     const auto page_table_bytes = ((rows + 255) / 256) * sizeof(void*);
-    CHECK(cache_bound == fixed_bytes + rows * TradeLedger::kLedgerEntryBytes + page_table_bytes);
-    CHECK(cache_bound - fixed_bytes <= TradeLedger::kDefaultLedgerCacheMaxBytes);
     const auto point_bytes = sizeof(pf_equity_point_t);
     const auto curve_line_bytes = detail::ReadThroughCache::line_bytes(point_bytes);
-    const CacheDefaults defaults;
-    CHECK(defaults.equity_curve_pages.capacity_bytes
-          == report_sink::kScratchWindowPoints * curve_line_bytes);
-    CHECK(defaults.ledger_rows.automatic());
-    CHECK(defaults.ledger_cache_max_bytes == TradeLedger::kDefaultLedgerCacheMaxBytes);
-    CHECK(CacheDefaults::ledger_cache_rows(defaults.ledger_rows) == TradeLedger::kSinkCacheRows);
     // Every population below holds fewer rows than the default cache (215,070),
     // so each row owns the slot of its ordinal and the pages follow the
     // population: 1,000 rows lie on four whole pages of 256 slots (1,024 slots),
@@ -1958,10 +1949,23 @@ void sink_trade_capture_and_reads_are_bounded(Directory& directory) {
     const auto small_slots = ledger_oracle::touched_slots(rows, 1000, 0, 1000);
     const auto capped_slots = ledger_oracle::touched_slots(rows, 70000, 0, 70000);
     const auto large_slots = ledger_oracle::touched_slots(rows, 100000, 0, 100000);
-    CHECK(small_slots == 4 * 256);
-    CHECK(capped_slots == 274 * 256);
-    CHECK(large_slots == 391 * 256);
-    for (int mode = 0; mode < 3; ++mode) {
+    // The first group owns the common geometry checks. Each mode needs all
+    // three populations together for the heap report and the growth bounds.
+    if (first_mode == 0) {
+        CHECK(TradeLedger::kSinkCacheRows == 65536);
+        CHECK(cache_bound == fixed_bytes + rows * TradeLedger::kLedgerEntryBytes + page_table_bytes);
+        CHECK(cache_bound - fixed_bytes <= TradeLedger::kDefaultLedgerCacheMaxBytes);
+        const CacheDefaults defaults;
+        CHECK(defaults.equity_curve_pages.capacity_bytes
+              == report_sink::kScratchWindowPoints * curve_line_bytes);
+        CHECK(defaults.ledger_rows.automatic());
+        CHECK(defaults.ledger_cache_max_bytes == TradeLedger::kDefaultLedgerCacheMaxBytes);
+        CHECK(CacheDefaults::ledger_cache_rows(defaults.ledger_rows) == TradeLedger::kSinkCacheRows);
+        CHECK(small_slots == 4 * 256);
+        CHECK(capped_slots == 274 * 256);
+        CHECK(large_slots == 391 * 256);
+    }
+    for (int mode = first_mode; mode < end_mode; ++mode) {
         const bool selected = mode == 1;
         const bool observed = mode == 2;
         const auto small = trade_capture_and_read_storage(directory,
@@ -2167,7 +2171,11 @@ int main(int argc, char** argv) {
     const std::string_view group = argc > 1 ? argv[1] : "";
     const bool reads = argc == 1 || group == "reads";
     const bool capture = argc == 1 || group == "capture";
-    const bool trades = argc == 1 || group == "trades";
+    const bool all_trades = argc == 1 || group == "trades";
+    constexpr std::array<std::string_view, 3> modes{
+        "trades_ordinary", "trades_selected", "trades_observed"};
+    const auto mode = std::find(modes.begin(), modes.end(), group);
+    const bool trades = all_trades || mode != modes.end();
     if (argc > 2 || !(reads || capture || trades)) return 2;
     try {
         if (reads) {
@@ -2231,7 +2239,7 @@ int main(int argc, char** argv) {
 #endif
         }
         if (capture) selected_capture_storage_is_bounded(directory);
-        if (trades) {
+        if (all_trades || mode == modes.begin()) {
             trade_capture_and_read_storage(directory, "trades-open-selected.ndjson",
                                            23, true, true, true);
             trade_capture_and_read_storage(directory, "trades-open-ordinary.ndjson",
@@ -2240,7 +2248,11 @@ int main(int argc, char** argv) {
                                            23, false, true, true, true);
             trade_capture_and_read_storage(directory, "trades-host-recorded.ndjson",
                                            23, true, false, false, false, true);
-            sink_trade_capture_and_reads_are_bounded(directory);
+        }
+        if (trades) {
+            const int first = all_trades ? 0 : static_cast<int>(mode - modes.begin());
+            const int end = all_trades ? static_cast<int>(modes.size()) : first + 1;
+            sink_trade_capture_and_reads_are_bounded(directory, first, end);
         }
     } catch (const std::exception& error) {
         ++failures;

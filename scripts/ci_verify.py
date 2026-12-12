@@ -655,7 +655,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    'debug': 837, 'sanitizers': 828, 'native': 933,  # expectation corrected: 835/826/931 -> 837/828/933, because the resident map prefix and cover register in all three.
+    'debug': 843, 'sanitizers': 834, 'native': 939,  # expectation corrected: 835/826/931 -> 843/834/939, because the resident map adds two rows, trades two, scaling one and cache setup three.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
     # (selected + 29 then; the current slow pin covers 169): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
@@ -666,7 +666,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 856, 'kernel': 318,  # expectation corrected: 854/316 -> 856/318, because the resident map split adds two public rows in both profiles.
+    'release': 862, 'kernel': 320,  # expectation corrected: 854/316 -> 862/320, because only the four extra resident map and trade rows also run in kernel.
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -814,15 +814,17 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-RELEASE_MIN_TESTS = 886
-KERNEL_MIN_TESTS = 319
+RELEASE_MIN_TESTS = 892
+KERNEL_MIN_TESTS = 321
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
     'kernel': (KERNEL_MIN_TESTS, 31),
 }
 
-# expectation corrected: 884/575 and 317/286 -> 886/577 and 319/288, because
-# the public resident map prefix and cover run with or without fixtures.
+# expectation corrected: 884/575 and 317/286 -> 892/583 and 321/290, because
+# the resident map prefix and cover and two extra trade rows run in both
+# profiles. One scaling and three cache setup rows need the source layer.
+# All eight rows are public.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 

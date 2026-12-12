@@ -14,6 +14,7 @@
 #include "ledger_default_cache_rows.hpp"
 #include "../src/cache_policy_validation.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -506,11 +507,13 @@ void run_freeze(const std::vector<Bar>& bars) {
     CHECK(same_policy(stream.cache_policy_config(), CacheDefaults{}));
 }
 
+constexpr std::array<int, 5> setup_modes{0, 1, 2, 3, 1};
+
 // Baseline-compatible behavioral RED: no new declarations are needed. The
 // old consumer makes omission and an explicit old-default byte value finite.
 // Omission holds the provisional byte default's geometry; the explicit
 // old-default byte value holds exactly the legacy 65,536 rows.
-void descriptor_default_and_explicit_run_setup() {
+void descriptor_default_and_explicit_run_setup(std::size_t first, std::size_t end) {
     auto bars = feed();
     const auto population = TradeLedger::kDefaultCacheRows + 3;
     while (bars.size() < population) {
@@ -524,7 +527,8 @@ void descriptor_default_and_explicit_run_setup() {
     auto policy = descriptor(&entry, 1);
     // Reconfiguration between runs must preserve presence, not guess from
     // equality with the default byte value. Null and empty both restore AUTO.
-    for (const int mode : {0, 1, 2, 3, 1}) {
+    for (std::size_t i = first; i < end; ++i) {
+        const int mode = setup_modes[i];
         entry.capacity_bytes = mode == 2 ? 0
             : TradeLedger::cache_capacity_bytes(TradeLedger::kDefaultCacheRows);
         const auto empty = descriptor(nullptr, 0);
@@ -720,7 +724,13 @@ void module_constructors() {
 
 int main(int argc, char** argv) {
     const std::string_view group = argc > 1 ? argv[1] : "";
-    if (argc > 2 || (argc == 2 && group != "policy" && group != "setup" && group != "output"))
+    const bool setup = argc == 1 || group == "setup";
+    constexpr std::array<std::string_view, setup_modes.size() - 1> transitions{
+        "setup_null_to_explicit", "setup_explicit_to_zero",
+        "setup_zero_to_empty", "setup_empty_to_explicit"};
+    const auto transition = std::find(transitions.begin(), transitions.end(), group);
+    if (argc > 2 || (!setup && transition == transitions.end()
+                     && group != "policy" && group != "output"))
         return 2;
     try {
         const auto bars = feed();
@@ -733,8 +743,14 @@ int main(int argc, char** argv) {
             copy_and_next_run(bars);
             run_freeze(bars);
         }
-        if (argc == 1 || group == "setup")
-            descriptor_default_and_explicit_run_setup();
+        // Each transition needs both full runs on the same engine. The
+        // unsplit path keeps all five runs on one engine without overlap.
+        if (setup) {
+            descriptor_default_and_explicit_run_setup(0, setup_modes.size());
+        } else if (transition != transitions.end()) {
+            const auto first = static_cast<std::size_t>(transition - transitions.begin());
+            descriptor_default_and_explicit_run_setup(first, first + 2);
+        }
         if (argc == 1 || group == "output") {
             byte_identity(bars);
             module_constructors();

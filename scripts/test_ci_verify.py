@@ -95,8 +95,8 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Removing public rows lowers both floors equally. The gap is the number
 # of pinned placeholders that skip without the overlay.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-# expectation corrected: 575/884 and 286/317 -> 577/886 and 288/319, because the resident map split adds two public rows.
-LAB_SHARD_FLOORS = {'release': {False: 577, True: 886}, 'kernel': {False: 288, True: 319}}
+# expectation corrected: 575/884 and 286/317 -> 583/892 and 290/321, because four of eight new public rows run in kernel.
+LAB_SHARD_FLOORS = {'release': {False: 583, True: 892}, 'kernel': {False: 290, True: 321}}
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
 # campaign/src/remote/shards.mjs, merged in b53dba5e44 (PR #211).
@@ -4214,10 +4214,10 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(ctest_argv[ctest_argv.index('-LE') + 1], 'l4-pending')
 
     def test_pr_exclusion_proves_registered_minus_labelled_equals_ran(self):
-        # expectation corrected: 835/826/931/854/316 -> 837/828/933/856/318, because the resident map split adds two rows.
+        # expectation corrected: 835/826/931/854/316 -> 843/834/939/862/320, because kernel gains four resident map and trade rows and source builds gain four more.
         self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 837, 'sanitizers': 828, 'native': 933,
-                          'release': 856, 'kernel': 318})
+                         {'debug': 843, 'sanitizers': 834, 'native': 939,
+                          'release': 862, 'kernel': 320})
         self.assertNotIn('test_open_report_rows_flat', ci_verify.PINNED_SLOW_TEST_ROWS)
         self.assertNotIn('test_open_report_rows_flat_slices_cover',
                          ci_verify.PINNED_SLOW_TEST_ROWS)
@@ -5450,11 +5450,11 @@ class PrivateFixtureFloors(unittest.TestCase):
         # overlay flag picks between the table's two readings and nothing else
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
-        # expectation corrected: 884/575 and 317/286 -> 886/577 and 319/288, because the resident map split adds two public rows.
+        # expectation corrected: 884/575 and 317/286 -> 892/583 and 321/290, because four of eight new public rows run in kernel.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,
-                         {'release': (886, 309), 'kernel': (319, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 886, 'kernel': 319})
-        self.assertEqual(ABSENT_FLOOR, {'release': 577, 'kernel': 288})
+                         {'release': (892, 309), 'kernel': (321, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 892, 'kernel': 321})
+        self.assertEqual(ABSENT_FLOOR, {'release': 583, 'kernel': 290})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -5498,10 +5498,10 @@ class PrivateFixtureFloors(unittest.TestCase):
                              FULL_FLOOR['release'])
             self.assertEqual(validate_config(parse_args(['kernel'])).min_tests,
                              FULL_FLOOR['kernel'])
-        # expectation corrected: 835/826/931/854/316 -> 837/828/933/856/318, because the resident map split adds two rows.
+        # expectation corrected: 835/826/931/854/316 -> 843/834/939/862/320, because kernel gains four resident map and trade rows and source builds gain four more.
         self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 837, 'sanitizers': 828, 'native': 933,
-                          'release': 856, 'kernel': 318})
+                         {'debug': 843, 'sanitizers': 834, 'native': 939,
+                          'release': 862, 'kernel': 320})
 
     def test_overlay_flag_moves_the_floor_and_is_the_only_input(self):
         # F9: the flag must MOVE the value. A test that only reads the
@@ -5757,8 +5757,8 @@ class PrivateFixtureFloors(unittest.TestCase):
                               f'placeholder rows (full floor {FULL_FLOOR[profile]})', log)
 
     def test_the_heads_real_absent_shapes_at_the_fixed_rule(self):
-        # The full kernel registry with all placeholders skipping meets the
-        # absent floor exactly: 319 - 31 = 288.
+        # expectation corrected: 317 - 31 = 286 -> 321 - 31 = 290, because
+        # the four extra resident map and trade rows run without the overlay.
         code, summary, _, _ = self.absent_run(
             'kernel', FULL_FLOOR['kernel'], self.pinned_probe(31))
         self.assertEqual(code, 0, summary['failures'])
@@ -5767,8 +5767,8 @@ class PrivateFixtureFloors(unittest.TestCase):
 
         # Drop one public row and one pinned placeholder from Release. Fewer
         # skips must not hide the missing public row from the fixed floor.
-        # expectation corrected: 882 - 308 = 574 -> 884 - 308 = 576, because
-        # two public resident map rows raise the Release absent floor from 575 to 577.
+        # expectation corrected: 882 - 308 = 574 -> 890 - 308 = 582, because
+        # eight public rows raise the Release absent floor from 575 to 583.
         full = FULL_FLOOR['release']
         pinned = full - ABSENT_FLOOR['release']
         code, summary, _, _ = self.absent_run('release', full - 2, self.pinned_probe(pinned - 1))
@@ -5780,8 +5780,8 @@ class PrivateFixtureFloors(unittest.TestCase):
     def test_min_tests_values_are_never_lowered(self):
         # Use the same absent run throughout. Requesting the full count must
         # fail even though the default and an explicit absent count both pass.
-        # expectation corrected: 317/286 -> 319/288, because the resident map
-        # split raises the kernel's full and absent floors by two.
+        # expectation corrected: 317/286 -> 321/290, because the resident map
+        # and trade splits raise both kernel floors by four.
         full = FULL_FLOOR['kernel']
         absent = ABSENT_FLOOR['kernel']
         pinned = self.pinned_probe(full - absent)
@@ -6007,8 +6007,8 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # D1 floors are independent policy literals, not read back from the
         # implementation being tested. Exercise the real enforcement branch
         # without repeating an engine configure/build or scripted source guard.
-        # expectation corrected: 854/316 -> 856/318, because both profiles gain two resident map rows.
-        for profile, floor in (('release', 856), ('kernel', 318)):
+        # expectation corrected: 854/316 -> 862/320, because four of eight new public rows run in kernel.
+        for profile, floor in (('release', 862), ('kernel', 320)):
             pinned = self.pinned_probe(1)
             cases = (
                 (floor, floor - 5, floor - 5, pinned, 'passed', ''),
@@ -6495,8 +6495,8 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    # expectation corrected: 884/317 -> 886/319, because both profiles gain two public resident map rows.
-                    'RELEASE_MIN_TESTS': 886, 'KERNEL_MIN_TESTS': 319,
+                    # expectation corrected: 884/317 -> 892/321, because four of eight new public rows run in kernel.
+                    'RELEASE_MIN_TESTS': 892, 'KERNEL_MIN_TESTS': 321,
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}
