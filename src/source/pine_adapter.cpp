@@ -898,17 +898,13 @@ double explicit_entry_quantity_floor(double units, const std::optional<double>& 
     return decimal && *decimal < units ? *decimal : floored;
 }
 
-// Units take precedence over a percentage. If they cut to no steps, the
-// reservation is unsized: the whole available lot, as for an omitted size.
-void resolve_reduction_units(double& units, double& percent,
-                             const std::optional<double>& grid) noexcept {
+// Units take precedence over a percentage. If they cut to no steps, they
+// count as not given: the call's percentage sizes it, and without one it
+// takes the whole available lot, as for an omitted size.
+void resolve_reduction_units(double& units, const std::optional<double>& grid) noexcept {
     if (!grid || !finite_non_negative(units)) return;
     const double steps = order_action::asked_step_count(units, *grid);
-    if (steps == 0.0) {
-        units = percent = kNaN;
-        return;
-    }
-    units = steps * *grid;
+    units = steps == 0.0 ? kNaN : steps * *grid;
 }
 
 double source_money_floor_lot(double units, const std::optional<double>& grid) noexcept {
@@ -10706,7 +10702,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         }
     }
     require_cohort_ticket();
-    resolve_reduction_units(qty, qty_percent, staged_.quantity_grid);
+    resolve_reduction_units(qty, staged_.quantity_grid);
     const bool default_fifo_close = !config_.close_entries_rule_any
         && std::isnan(qty) && std::isnan(qty_percent);
     // On the lower-timeframe path these orders are already working or waiting
@@ -12091,7 +12087,7 @@ void PineExecutionAdapter::exit_with_leg_comments(
         exit_comments = std::make_shared<const PineExitComments>(
             PineExitComments{comment, comment_profit, comment_loss, comment_trailing});
     ExitCommentCall call(trade_scratch_run_, std::move(exit_comments));
-    resolve_reduction_units(qty, qty_percent, staged_.quantity_grid);
+    resolve_reduction_units(qty, staged_.quantity_grid);
     // Units take precedence at the call. A percentage can later be lowered
     // to executable units and still remains a percentage in the mirror.
     const double intent_percent = std::isfinite(qty) ? kNaN
