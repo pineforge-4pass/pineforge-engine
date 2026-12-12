@@ -3587,17 +3587,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
     // which is what keeps it out of L3b's PLACEMENT decision, where a
     // candidate verdict does not exist yet. The two together are the whole
     // statement "the source owns opening admission".
-    // R5: the broker model itself is the kernel's. TradingView's two margin
-    // percents ARE the maintenance fractions (strategy(margin_long=,
-    // margin_short=) is the fraction of the position's value the account must
-    // keep, and the emulator liquidates the moment it cannot), the check is
-    // made at the remaining path's adverse mark and rests there, and the
-    // whole model is present exactly when the call is enabled -- which is how
-    // set_margin_call_enabled() keeps its C-ABI semantics without a second
-    // switch. The money rules TradingView layers on top (its equity basis,
-    // its ten-significant-digit requirement, its lot-floored 4x slice with
-    // the whole-drop band, its scheduling) are host policy and live in the
-    // three hooks below, never in this spec.
+    // The run model requires terms for both sides. The physical position
+    // gets its own side's terms at the opening fill, independently of this
+    // declaration. Keep the kernel's default marked equity for all fees.
     const double margin_long_fraction = config.margin_long / 100.0;
     const double margin_short_fraction = config.margin_short / 100.0;
     if (source_margin_call_enabled_
@@ -3624,14 +3616,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
         // a solved level -- and a 1x long, whose slope solves no level at all,
         // still has to be checked.
         margin.check = NativeLiquidationCheck::PathAdverseExtremeMark;
-        // TradingView's margin equity charges only a PERCENT entry commission
-        // against the account; a cash or per-contract entry fee is added back
-        // (percent_commission_live_equity).
-        margin.basis =
-            (config.commission_type == static_cast<int>(CommissionType::PERCENT)
-             && config.commission_value > 0.0)
-                ? NativeMarginEquityBasis::MarkedEquity
-                : NativeMarginEquityBasis::MarkedEquityBeforeOpenCommission;
         // margin_liquidation_price() reads this level: closed money alone.
         margin.level_base = NativeLiquidationLevelBase::RealizedOnly;
         // TradingView's own liquidation ticket. The adapter's host classifies
@@ -18453,17 +18437,11 @@ bool PineExecutionAdapter::margin_check_allowed(const NativeMarginCheckPoint&) c
     return true;
 }
 
-// TradingView's money (MG-A + MG-B), restated for the kernel's breach test at
-// the mark it measured. nullopt would keep the kernel's own unrounded
-// requirement against its own marked equity, which is a different broker.
+// The host forwards this hook even when the run has no position terms.
+// Leave both sides of the comparison to the consumer.
 std::optional<NativeMarginDecision> PineExecutionAdapter::resolve_margin_requirement(
-        const NativeMarginRequirementView& view) const {
-    const auto money = source_margin_money(view.mark, view.cursor.point.open_ms);
-    if (!money.valid) return std::nullopt;
-    NativeMarginDecision decision;
-    decision.required = money.required;
-    decision.equity = money.equity;
-    return decision;
+        const NativeMarginRequirementView&) const {
+    return std::nullopt;
 }
 
 bool PineExecutionAdapter::position_has_margin_terms() const {

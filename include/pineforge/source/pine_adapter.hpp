@@ -1853,11 +1853,8 @@ public:
     // financial commit. Host held-units publication must follow validation.
     void preflight_id_pair_precommit(const NativePrecommitView&) const;
     NativePrecommitVerdict validate_precommit(const NativePrecommitView&) const;
-    // Timing and money for positions not opened from flat.
-    // TradingView's margin money at one mark: the requirement (on its
-    // ten-significant-digit ladder where a lot is worth under one unit of
-    // account) against its fee-adjusted live equity. One implementation, read
-    // by the adapter's own checkpoints and by the kernel's requirement hook.
+    // Money at a mark for the remaining source checkpoints and readers.
+    // The kernel's position checks read the account directly.
     struct SourceMarginMoney {
         bool valid = false;
         double mark = 0.0;
