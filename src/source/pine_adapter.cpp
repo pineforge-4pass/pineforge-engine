@@ -9319,7 +9319,10 @@ void PineExecutionAdapter::capture_order_funds(PlacementSnapshot& row) const {
     const auto* pine = pine_view_of(host_);
     const double close = pine ? pine->current_bar_.close : row.sizing.mark;
     row.send_close = finite_positive(close) ? close : row.sizing.mark;
-    row.send_close_equity = strategy_equity_at(row.send_close, row.sizing.fx);
+    // The equity marks the held position on the tick, as the script's own
+    // equity does (script_mark_price) and as the opening is costed below.
+    row.send_close_equity = strategy_equity_at(
+        pine ? pine->script_mark_price(row.send_close) : row.send_close, row.sizing.fx);
     const double account_unit = staged_.syminfo.pointvalue * row.sizing.fx;
     row.long_margin_per_price_unit = account_unit * (config_.margin_long / 100.0);
     row.short_margin_per_price_unit = account_unit * (config_.margin_short / 100.0);
