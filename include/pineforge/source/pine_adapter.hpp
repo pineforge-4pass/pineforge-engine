@@ -2350,10 +2350,7 @@ private:
     // The units an exit's from_entry holds; none when it names no entry.
     std::optional<double> from_entry_units(const SourceId&) const noexcept;
     bool from_entry_filled_this_cycle(const SourceId&) const;
-    double percent_commission_live_equity(double) const noexcept;
-    // The same equity at an explicit account-currency rate: the rate an
-    // execution converts at, which its terms facts carry
-    // (NativeExecutionTermsFacts::active_fx); none, the presented clock's.
+    // Sizing snapshot only. A margin point uses the marked account.
     double percent_commission_live_equity(double, std::optional<double> fx) const noexcept;
     // The kernel's marked equity at `mark` (every open entry fee charged),
     // at `fx` when given: strategy.equity under a cash commission.

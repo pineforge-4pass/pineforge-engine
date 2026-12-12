@@ -6107,10 +6107,6 @@ PineExecutionAdapter::cohort_heap_estimate() const noexcept {
     return result;
 }
 
-double PineExecutionAdapter::percent_commission_live_equity(double mark) const noexcept {
-    return percent_commission_live_equity(mark, std::nullopt);
-}
-
 double PineExecutionAdapter::percent_commission_live_equity(
         double mark, std::optional<double> fx) const noexcept {
     if (!host_) return std::numeric_limits<double>::quiet_NaN();
@@ -6122,8 +6118,7 @@ double PineExecutionAdapter::percent_commission_live_equity(
     // cash-per-order/contract fees without changing generic accounting or
     // marked equity itself.  A percent-of-equity default QUANTITY does not
     // read this: TradingView sizes it from strategy.equity, cash fees charged
-    // (default_sizing_cash, the cash-sizing fee correction).  source_margin_money also
-    // charges cash-per-contract fees for its tape-pinned margin policy.
+    // (default_sizing_cash, the cash-sizing fee correction).
     double restored = 0.0;
     for (const auto& fact : open_entry_fees_) {
         if (!std::isfinite(fact.nonpercent_fee))
@@ -18232,18 +18227,8 @@ bool PineExecutionAdapter::intraday_loss_breached(double mark_price) const {
         || (std::isfinite(tick_price) && reaches_cap(broker.native_marked_equity(tick_price)));
 }
 
-// =========================================================== R5 margin policy
-// The kernel (src/native_execution_consumer.cpp, the kernel execution sampler) owns the
-// margin MECHANISM: when the requirement is tested, the liquidation request it
-// originates, its Superseded re-pricing, its receipt and its MarginCallEvent.
-// The answers below are the only TradingView-specific things left in that
-// loop -- when TradingView would check, what money it compares, and how many
-// units it takes -- and each is answered on the kernel's own facts.
-
-// TradingView's money at one mark, which is what `required > equity` is made
-// of. This is the single implementation: `submit_margin_call_slice` (the
-// checkpoints the kernel has no point for) and `resolve_margin_requirement`
-// (the kernel's own path check) both read it, so the two routes cannot drift.
+// Snapshot for the remaining source checkpoints. A point sees the whole
+// paid ticket. Only the kernel's look at a fill omits that lot's own fee.
 PineExecutionAdapter::SourceMarginMoney PineExecutionAdapter::source_margin_money(
         double mark_price, std::int64_t sub_bar_open_ms) const {
     SourceMarginMoney money;
@@ -18288,16 +18273,7 @@ PineExecutionAdapter::SourceMarginMoney PineExecutionAdapter::source_margin_mone
             }
         }
     }
-    // Apply the margin fee convention to the kernel's marked account.
-    money.equity = percent_commission_live_equity(mark_price);
-    // Per-contract margin charges open entry fees here. A long charged per order
-    // uses paid equity for its opening-bar recheck when the sale releases more
-    // margin than its fee. The recorded second call where the sale releases
-    // less than the fee is outside that rule; this basis still restores the fee.
-    if (config_.commission_type == static_cast<int>(CommissionType::CASH_PER_CONTRACT)
-        && config_.commission_value > 0.0) {
-        money.equity = strategy_equity_at(mark_price, std::nullopt);
-    }
+    money.equity = strategy_equity_at(mark_price, fx);
     money.valid = finite_positive(money.unit_margin) && std::isfinite(money.equity);
     return money;
 }
