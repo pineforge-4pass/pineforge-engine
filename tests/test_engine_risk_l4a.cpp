@@ -1515,6 +1515,127 @@ void test_pine_max_position_size_nonbinding_same_bar_pair() {
     CHECK(std::abs(s.live_position_size()) < 1e-9);
 }
 
+bool compare_risk_trade_count(const RiskHost& s, int expected) {
+    const auto& error = s.last_error();
+    CHECK(error.empty());
+    if (!error.empty()) {
+        std::printf("NOT COMPARED: expected no run error, got %.*s\n",
+                    static_cast<int>(error.size()), error.data());
+        return false;
+    }
+    const int count = s.trade_count();
+    CHECK(count == expected);
+    if (count == expected) return true;
+    std::printf("NOT COMPARED: expected %d closed trades, got %d\n", expected, count);
+    return false;
+}
+
+// ── 7e. The limit cuts the new side of an entry at its call ──────────────
+// TradingView never cuts the units that close, and cuts the new side to the
+// limit: measured for the turn of a held position (2026-12-10). An entry is
+// sized against the orders called before it, and buys fill before sells.
+// The rows put both together. They are derived, not measured.
+void test_position_limit_cuts_a_pair_at_the_call() {
+    class PairHost final : public RiskHost {
+    public:
+        PairHost(double limit, double first, double second, bool on_close)
+            : limit_(limit), first_(first), second_(second) {
+            source::PineStrategyConfig config{};
+            config.initial_capital = 1000000.0;
+            config.default_qty_type = static_cast<int>(QtyType::FIXED);
+            config.default_qty_value = 1.0;
+            config.process_orders_on_close = on_close;
+            config.pyramiding = 1;
+            config.commission_value = 0.0;
+            config.slippage = 0;
+            configure_pine_strategy(config);
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_position_size(limit_);
+            if (bar_index_ != 0) return;
+            call(first_);
+            call(second_);
+        }
+    private:
+        void call(double units) {
+            strategy_entry(units > 0.0 ? "L" : "S", units > 0.0, kNaN, kNaN, std::abs(units));
+        }
+        double limit_, first_, second_;
+    };
+    struct Case { double limit, first, second, closed, end; };
+    const Case cases[] = {
+        {10.0, -1.0, 2.0, 1.0, 2.0},
+        {2.0, -1.0, 2.0, 1.0, 2.0},
+        {1.0, -1.0, 2.0, 1.0, 1.0},
+        {10.0, 2.0, -1.0, 2.0, -1.0},
+        {1.0, 2.0, -1.0, 1.0, -1.0},
+    };
+    const Bar bars[] = {flat_risk_bar(0, 100.0), flat_risk_bar(1, 100.0), flat_risk_bar(2, 100.0)};
+    for (const auto& row : cases) for (bool on_close : {true, false}) {
+        std::printf("position limit %g, entries %g and %g, orders on close %d\n",
+                    row.limit, row.first, row.second, on_close);
+        PairHost s(row.limit, row.first, row.second, on_close);
+        s.run(bars, 3, "60", "60");
+        if (!compare_risk_trade_count(s, 1)) continue;
+        const Trade closed = s.row(0);
+        CHECK(closed.entry_id == "L");
+        CHECK(closed.exit_id == "S");
+        CHECK(closed.is_long);
+        CHECK(near(closed.qty, row.closed));
+        CHECK(near(s.position(), row.end));
+    }
+}
+
+// A waiting stop keeps the units of its call too: one that closes the long
+// held then, and the new side cut to the limit. The unit added before the
+// stop is reached changes neither. Derived, not measured.
+void test_position_limit_cuts_a_waiting_stop_at_the_call() {
+    class StopHost final : public RiskHost {
+    public:
+        explicit StopHost(bool is_long) : is_long_(is_long) {
+            source::PineStrategyConfig config{};
+            config.initial_capital = 1000000.0;
+            config.default_qty_type = static_cast<int>(QtyType::FIXED);
+            config.default_qty_value = 1.0;
+            config.pyramiding = 2;
+            config.commission_value = 0.0;
+            config.slippage = 0;
+            configure_pine_strategy(config);
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_position_size(2.0);
+            if (bar_index_ == 0) strategy_entry("first", is_long_, kNaN, kNaN, 1.0);
+            if (bar_index_ == 1) {
+                strategy_entry("turn", !is_long_, kNaN, is_long_ ? 95.0 : 105.0, 4.0);
+                strategy_entry("add", is_long_, kNaN, kNaN, 1.0);
+            }
+            if (bar_index_ == 2) before_stop = live_position_size();
+        }
+        double before_stop = kNaN;
+    private:
+        bool is_long_;
+    };
+    for (bool is_long : {true, false}) {
+        std::printf("position limit with a waiting stop, %s\n", is_long ? "long" : "short");
+        const double last = is_long ? 90.0 : 110.0;
+        const Bar bars[] = {
+            flat_risk_bar(0, 100.0), flat_risk_bar(1, 100.0), flat_risk_bar(2, 100.0),
+            bar(kT0_UTC + 3 * kHour_ms, 100.0, is_long ? 100.0 : last, is_long ? last : 100.0, last),
+        };
+        StopHost s(is_long);
+        s.run(bars, 4, "60", "60");
+        const double sign = is_long ? 1.0 : -1.0;
+        CHECK(near(s.before_stop, sign * 2.0));
+        if (!compare_risk_trade_count(s, 2)) continue;
+        for (int i = 0; i < 2; ++i) {
+            CHECK(s.row(i).entry_id == (i ? "add" : "first"));
+            CHECK(s.row(i).exit_id == "turn");
+            CHECK(near(s.row(i).qty, 1.0));
+        }
+        CHECK(near(s.position(), -sign));
+    }
+}
+
 void test_intraday_loss_capped_entry_on_close_follows_timed_session() {
     std::printf("test_intraday_loss_capped_entry_on_close_follows_timed_session\n");
     constexpr const char* loss_comment = "Close Position (Max intraday Loss)";
@@ -1557,21 +1678,6 @@ void test_intraday_loss_capped_entry_on_close_follows_timed_session() {
         CHECK(next.pnl > 0.0);
         CHECK(next.entry_time == bars[5].timestamp);
     }
-}
-
-bool compare_risk_trade_count(const RiskHost& s, int expected) {
-    const auto& error = s.last_error();
-    CHECK(error.empty());
-    if (!error.empty()) {
-        std::printf("NOT COMPARED: expected no run error, got %.*s\n",
-                    static_cast<int>(error.size()), error.data());
-        return false;
-    }
-    const int count = s.trade_count();
-    CHECK(count == expected);
-    if (count == expected) return true;
-    std::printf("NOT COMPARED: expected %d closed trades, got %d\n", expected, count);
-    return false;
 }
 
 void test_position_cap_at_fill() {
@@ -1999,6 +2105,8 @@ int main() {
     test_pine_max_position_size_cuts_to_room_left();
     test_pine_max_position_size_no_room_left_refused();
     test_pine_max_position_size_nonbinding_same_bar_pair();
+    test_position_limit_cuts_a_pair_at_the_call();
+    test_position_limit_cuts_a_waiting_stop_at_the_call();
     test_position_cap_at_fill();
     test_losing_day_ending_in_a_win_blocks_later_entries();
     test_intraday_loss_first_breached_extreme();
