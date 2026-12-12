@@ -265,6 +265,15 @@ native_order::OrderIntent entry_transaction(const PlacementSnapshot& row, double
 // present price level, including 0.0.
 bool price_present(double value) noexcept { return !std::isnan(value); }
 
+// Membership comes from the prices in the call. A reached stop or limit
+// keeps its group even when the adapter submits it again as a market request.
+std::pair<const std::string&, int> opening_group(double limit, double stop,
+                                                 const std::string& name, int type) {
+    if (price_present(limit) || price_present(stop)) return {name, type};
+    static const std::string empty;
+    return {empty, 0};
+}
+
 bool pure_stop_entry_marketable_at(const PlacementSnapshot& snapshot, double open) noexcept {
     if (snapshot.family != PineOrderFamily::Entry) return false;
     if (!finite_positive(snapshot.exit_levels.stop)) return false;
@@ -9014,7 +9023,8 @@ void PineExecutionAdapter::withdraw_unfunded_replacement(
 
 void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double limit_price,
                                        double stop_price, double qty, const std::string& comment,
-                                       const std::string& oca_name, int oca_type, int qty_type) {
+                                       const std::string& name, int type, int qty_type) {
+    const auto [oca_name, oca_type] = opening_group(limit_price, stop_price, name, type);
     require_cohort_ticket(&id);
     native_order::Request request;
     // Both infinities and na use the declared quantity.
@@ -9047,8 +9057,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         snapshot.family = PineOrderFamily::Entry;
         snapshot.source_id = id;
         snapshot.comment = comment;
-        snapshot.oca_name = oca_name;
-        snapshot.oca_type = oca_type;
+        // The pre-run projection reports the literal command.
+        snapshot.oca_name = name;
+        snapshot.oca_type = type;
         snapshot.qty_type = qty_type;
         snapshot.requested_qty = normalized_qty;
         snapshot.is_long = is_long;
@@ -16714,8 +16725,11 @@ void PineExecutionAdapter::cancel_all_except(std::uint64_t keep_incarnation) {
 }
 
 void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, double limit_price,
-                                 double stop_price, const std::string& oca_name, int oca_type,
+                                 double stop_price, const std::string& name, int type,
                                  const std::string& comment) {
+    // The quantity spelling is a property of the call, independent of membership.
+    const bool default_sized = std::isnan(qty) || (type == 1 && !std::isfinite(qty));
+    const auto [oca_name, oca_type] = opening_group(limit_price, stop_price, name, type);
     if (intraday_loss_orders_blocked()) return withdraw_unfunded_replacement(id);
     if (const auto point = detail::callback_point(require_host());
         point && cap_placement_denied(point->decision)) {
@@ -16796,7 +16810,6 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
         limit_price, staged_.syminfo.mintick, value_field::order_limit_price);
     stop_price = source_level_on_price_grid(
         stop_price, staged_.syminfo.mintick, value_field::order_stop_price);
-    const bool default_sized = std::isnan(qty) || (oca_type == 1 && !std::isfinite(qty));
     const double normalized_qty = default_sized ? qty
         : floor_quantity_grid(std::abs(qty), staged_.quantity_grid);
     // The group governs the sibling's lifetime. The order itself transacts
@@ -16887,10 +16900,6 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
         }
     }
     request.group = group_for(oca_name, oca_type);
-    if (oca_type == 1) {
-        // The applied event cancels the other members of this group.
-        request.group = native_order::NoGroup{};
-    }
     if (default_sized && oca_type == 2) {
         if (auto* member = std::get_if<native_order::Member>(&request.group)) {
             // Pine's default-sized RAW sibling is cancelled after an OCA
@@ -25898,28 +25907,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             consumed_partial_exit_cycles_.insert_or_assign(
                 placement_snapshot->source_id + "\x1f" + placement_snapshot->from_entry, consumed);
         }
-    }
-    if (placement_snapshot && placement_snapshot->family == PineOrderFamily::Order
-        && placement_snapshot->oca_type == 1 && !placement_snapshot->oca_name.empty()) {
-        const auto cancel_siblings = [&] {
-            detail::ExitScratchRows<native_order::RequestHandle> siblings(*this);
-            for (const auto& handle : live_handles_) {
-                if (handle == event.handle()) continue;
-                const auto peer = placement_.find(handle.incarnation);
-                if (peer != placement_.end()
-                    && (peer->second.family == PineOrderFamily::Order
-                        || peer->second.family == PineOrderFamily::Entry)
-                    && peer->second.oca_type == 1
-                    && peer->second.oca_name == placement_snapshot->oca_name) {
-                    siblings.push_back(handle);
-                }
-            }
-            for (const auto& sibling : siblings) {
-                const auto result = require_host().cancel(sibling);
-                if (result.status == native_order::CancelStatus::Cancelled) retire(sibling);
-            }
-        };
-        cancel_siblings();
     }
     // The over-fill lot a frozen strategy.close(id) or close_all() opened as it
     // crossed a carried short to a long (book_owed_close_follow_up) is a lot of

@@ -313,9 +313,10 @@ static void test_exact_book_controls_remain_ordinary() {
          "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
          "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=1]",
          10.0, 0, "[]", "[]"},
+        // A market order belongs to no group, so this is the pair without one.
         {Shape::OCA,
-         "[Long:M:L:q=na:l=na:s=na:o=G/1:c=0:r=0,"
-         "Short:M:S:q=na:l=na:s=na:o=G/1:c=0:r=0]",
+         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
+         "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=0]",
          10.0, 0, "[]", "[]"},
         {Shape::PRICED_THIRD,
          "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
@@ -365,7 +366,7 @@ static void test_exact_book_controls_remain_ordinary() {
 
     Probe oca(Shape::OCA);
     run_probe(oca);
-    CHECK(oca.candidates_after_signal == 0);
+    CHECK(oca.candidates_after_signal == 1);
 
     Probe canceled(Shape::CANCELED_THIRD);
     run_probe(canceled);

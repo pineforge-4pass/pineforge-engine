@@ -681,7 +681,8 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
     CHECK(pooc.queued == 2 && pooc.metadata_clean);
     CHECK(coof.queued == 2 && coof.metadata_clean);
     CHECK(raw.queued == 2 && raw.metadata_clean);
-    CHECK(oca.queued == 2 && oca.metadata_clean);
+    // Market entries belong to no group, so the pair is judged like any other.
+    CHECK(oca.queued == 1 && oca.metadata_clean);
     CHECK(slippage.queued == 2 && slippage.metadata_clean);
     CHECK(zero_qty.queued == 2 && zero_qty.metadata_clean);
     // pyramiding 1 is not excluded: TradingView costs the later call's own
