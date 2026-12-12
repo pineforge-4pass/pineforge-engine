@@ -1,4 +1,5 @@
 #include <pineforge/bar.hpp>
+#include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -154,11 +155,16 @@ bool tie(const char* name, double capital, int ticks, int first, int last, int c
 class Orders final : public source::PineStrategyHost {
 public:
     using Script = std::function<void(Orders&, int)>;
-    Orders(Terms t, int depth, Script script) : script_(script) {
+    Orders(Terms t, int depth, Script script, double percent = 0) : script_(script) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig config;
         config.initial_capital = t.capital;
         config.margin_long = config.margin_short = t.margin;
+        config.slippage = t.slip;
+        if (percent > 0) {
+            config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+            config.default_qty_value = percent;
+        }
         config.process_orders_on_close = t.at_close;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
         config.commission_value = t.fee;
@@ -172,7 +178,16 @@ public:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext&) override {
         if (e.opened_units != 0) opened.push_back(e.opened_units);
-        if (e.closed_units != 0) closed.push_back(e.closed_units);
+        if (e.closed_units != 0) {
+            closed.push_back(e.closed_units);
+            positions.push_back(live_position_size());
+        }
+    }
+    std::vector<double> positions;
+    double named_units(const char* id) const {
+        const auto ledger = source_id_ledger_view();
+        const auto found = ledger.find(id);
+        return found == ledger.end() ? 0 : found->second;
     }
     bool play(const char* name, std::vector<Bar> bars, std::vector<double> entries,
               std::vector<double> exits, double final_position) {
@@ -270,6 +285,25 @@ bool split_lots() {
     ok &= opposite.play("opposing flow and exit",
                         {flat(100), flat(100), flat(100), flat(101)}, {1.001}, {1, .001}, 0);
     return ok;
+}
+
+bool named_turn() {
+    // Derived from the rule: 100% opens 10 short. At 106 the shortage
+    // is 120, calling four. Six remain; 940 buys eight at the next open.
+    double named = 0;
+    Orders turn({1000, 100}, 1, [&](Orders& s, int i) {
+        if (i == 0) s.strategy_entry("held", false);
+        if (i == 2) {
+            named = s.named_units("held");
+            s.strategy_close("held");
+            s.strategy_entry("new", true);
+        }
+    }, 100);
+    if (!turn.play("named balance", {flat(100), flat(100), flat(106), flat(106)},
+                   {-10, 8}, {4, 6}, 8)) return false;
+    if (named == 6 && turn.positions == std::vector<double>{-6, 0}) return true;
+    std::fprintf(stderr, "named balance FAIL: named %.17g/6, expected -6 then flat\n", named);
+    return false;
 }
 
 bool tiny_deficit() {
@@ -403,6 +437,15 @@ bool batches() {
 
 int main() {
     bool ok = true;
+    // Derived from the rule: round the restore before dividing by the
+    // step, or the quotient loses one step before the multiplier.
+    const order_action::MaintenanceTerms terms{1, 4};
+    const double slice = terms.slice(-4360.8009, 2587.52, 1, 1, 10889015.6472, .0001);
+    const auto called_steps = std::llround(slice / .0001);
+    if (called_steps != 6100728) {
+        std::fprintf(stderr, "restore quotient FAIL: steps %lld/6100728\n", called_steps);
+        ok = false;
+    }
     // Derived from the rule: round requirement and then shortage to
     // ten significant digits. The final division is ordinary binary64.
     ok &= tie("long first step", 1061913.4800000002, 503, 105558, 105559, 4);
@@ -425,6 +468,7 @@ int main() {
     ok &= tie("binary quotient", 898625.2799999998, 448, 100294, 100295, 8);
     ok &= fractional_orders();
     ok &= split_lots();
+    ok &= named_turn();
     ok &= tiny_deficit();
     ok &= batches();
     // Derived from the rule: 20 at half margin need 1000. The ticket
@@ -572,5 +616,89 @@ int main() {
     constexpr double step = .09999999999999988;
     ok &= check("grid residue", {200, 100, 0, 0, step}, {{0, -20 * step, 100}}, small,
                 {{1, Phase::High, 10 * step, 101}}, -(20 * step - 10 * step), 1);
+
+    // Derived from the rule: 150 short at 99. At 100 the shortage of
+    // 150 buys four at 101. Before their loss, 146 at 101 lack 38,
+    // so one waits. At the covered high, 145 * 101.8 exceeds 14729.2.
+    ok &= check("fill order fails funds", {15000, 100, 0, 10, 1, .1},
+                {{0, -150, 99}}, {flat(100), {100, 100.8, 99, 99, 1, 0}},
+                {{1, Phase::Open, 4, 101}}, -146, 1);
+
+    // Derived from the rule: the smaller high gives equity 14758.4.
+    // 145 * 101.6 fits that look but not the fill's earlier 14708.
+    // At that purchase the unbooked deficit is 117, owing four at the low.
+    ok &= check("covered look renews funds", {15000, 100, 0, 10, 1, .1},
+                {{0, -150, 99}}, {flat(100), {100, 100.6, 99, 99, 1, 0}},
+                {{1, Phase::Open, 4, 101}, {1, Phase::High, 1, 1016 * .1},
+                 {1, Phase::Low, 4, 100}}, -141, 3);
+
+    // Derived from the rule: after the high's buy, its fee leaves
+    // 9998.48 against 9999 at the close. Cancellation withdraws the call.
+    // The next look sends it again for the closing batch on this bar.
+    Orders cancelled({10300.5, 100, 2, 0, 1, 1, 1, true}, 1, [](Orders& s, int i) {
+        if (i == 0) s.strategy_entry("held", false, market, market, 100);
+        if (i == 1) s.strategy_cancel_all();
+    });
+    ok &= cancelled.play("cancel and replace at close", {flat(100), {100, 101, 100, 101, 1, 0}},
+                         {-100}, {1, 1}, -98);
+
+    // Derived from the rule: the two buys lack 200 and send eight.
+    // A later sale leaves two and no fresh deficit. The signed order
+    // sells eight, closing the two and opening six on the other side.
+    Orders pending({1000, 100}, 2, [](Orders& s, int i) {
+        if (i == 0) {
+            s.strategy_entry("a", true, market, market, 6);
+            s.strategy_entry("b", true, market, market, 6);
+            s.strategy_order("sell", false, 10);
+        }
+    });
+    ok &= pending.play("fixed pending amount", {flat(100), flat(100)}, {6, 6, -6}, {10, 2}, -6);
+
+    // Derived from the rule: with no grid the balance rounds to the
+    // same ten digits as the requirement. No dust order is due.
+    ok &= check("undivided tie", {999.99999999, 100, 0, 0, 0},
+                {{0, 10, 100}}, {flat(100), flat(100)}, {}, 10, 0);
+
+    // Derived from the rule: the short sells at 99. Its close mark
+    // lacks ten. At the gap, the carried buy takes one at 99 before
+    // the ordinary buy limit takes the other nine at 98.
+    Orders ranked({1000, 100, 0, 1, 1, 1, 1, true}, 1, [](Orders& s, int i) {
+        if (i == 0) {
+            s.strategy_entry("held", false, market, market, 10);
+            s.strategy_order("bid", true, 9, 98);
+        }
+    });
+    ok &= ranked.play("carried market before limit", {flat(100), flat(98)}, {-10}, {1, 9}, 0);
+    if (ranked.trade_count() != 2 || ranked.get_trade(0).exit_comment != "Margin call"
+        || ranked.get_trade(0).exit_price != 99 || ranked.get_trade(1).exit_price != 98) {
+        std::fprintf(stderr, "carried market before limit FAIL: expected buys at 99 then 98\n");
+        ok = false;
+    }
+
+    // Derived from the rule: the fee on the high's first cover leaves
+    // 9998.48 for 9999. After cancellation the close looks again.
+    // The same-side market close gets there first; the waiting buy
+    // opens one before the open's next look can see a flat position.
+    Orders crossing({10300.5, 100, 2}, 1, [](Orders& s, int i) {
+        if (i == 0) s.strategy_entry("held", false, market, market, 100);
+        if (i == 1) {
+            s.strategy_cancel_all();
+            s.strategy_close_all();
+        }
+    });
+    ok &= crossing.play("flat inside batch", {flat(100), {100, 101, 100, 101, 1, 0}, flat(101)},
+                        {-100, 1}, {1, 99}, 1);
+
+    // Derived from the rule: the pair's shortage sends an order,
+    // but the take-profit leaves nothing held at the next look.
+    Orders flat_look({1000, 100}, 2, [](Orders& s, int i) {
+        if (i == 0) {
+            s.strategy_entry("a", true, market, market, 6);
+            s.strategy_entry("b", true, market, market, 6);
+            s.strategy_order("take", false, 12, 101);
+        }
+    });
+    ok &= flat_look.play("flat at look", {flat(100), flat(101), flat(101)},
+                         {6, 6}, {12}, 0);
     return ok ? 0 : 1;
 }

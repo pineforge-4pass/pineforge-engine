@@ -6437,36 +6437,24 @@ double PineExecutionAdapter::cohort_exposure_for(const SourceId& id) const noexc
 
 double PineExecutionAdapter::cohort_exposure_for(const CohortFacts& facts) const noexcept {
     PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_call", this, run_counter_, 1);
-    // Quantities follow source insertion order, never the lookup table's
-    // hash buckets. Each retained position contributes separately.
-    // Repeated incarnations contribute once per occurrence, in that order.
-    // Allocation-free: pending-order readback calls this const noexcept member.
-    // Finite/positive filtering and the final clamp preserve overflow to zero.
-    // Reordering, regrouping or multiplying repeated units changes bits.
-    // Diagnostic work belongs to the returned value, never adapter state.
-    // The seam receives the original roster and map by const reference.
-    // Global positions keep their order after prefix retirement.
-    // A unit row without a retained position contributes no term.
-    const auto folded = detail::fold_cohort_exposure(facts.origins,
-                                                    facts.live_units_by_origin);
-    PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_step", this, run_counter_, folded.steps);
-    PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_window", this, run_counter_,
-                               facts.origins.members().size());
-    PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_rows", this, run_counter_,
-                               facts.live_units_by_origin.size());
-    if (folded.path == 2)
-        PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_path_b", this, run_counter_, 1);
-    if (folded.path == 3)
-        PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_b_abandoned", this, run_counter_, 1);
-#ifdef PINEFORGE_COHORT_EXPOSURE_FIXTURES
-    detail::verify_cohort_exposure(facts.origins, facts.live_units_by_origin,
-                                  folded.total);
-#endif
-    // The fixture oracle is independent of the selected production path.
-    // It checks every call, including both empty-state early returns.
-    // No aggregate or reservation state is updated by this read.
-    // Callers receive only the clamped exposure value.
-    return folded.total;
+    // The roster identifies the openings. Only the settled lots give
+    // their size, including during notification of a partial reduction.
+    struct Exposure {
+        const CohortFacts& facts;
+        double units = 0.0;
+    } exposure{facts};
+    if (host_ && !facts.opened.empty()) {
+        (void)host_->visit_native_open_lot_values(
+            &exposure, [](void* context, std::uint64_t origin, double, double units) {
+                auto& held = *static_cast<Exposure*>(context);
+                const auto& openings = held.facts.opened;
+                if (std::any_of(openings.begin(), openings.end(), [origin](const auto& handle) {
+                        return handle.incarnation == origin;
+                    })) held.units += std::abs(units);
+                return true;
+            });
+    }
+    return std::isfinite(exposure.units) ? exposure.units : 0.0;
 }
 
 // The units of the position an exit's entry (from_entry) holds; none for an
@@ -20191,8 +20179,8 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
     preflight_id_pair_precommit(view);
     if (snapshot != placement_.end() && !unified_fill_admits(snapshot->second, view))
         return NativePrecommitVerdict::Refuse;
-    if (!view.account.would_open) return NativePrecommitVerdict::Admit;
-    if (snapshot == placement_.end()) return NativePrecommitVerdict::Refuse;
+    // Only placements made by this adapter have a source opening budget.
+    if (!view.account.would_open || snapshot == placement_.end()) return NativePrecommitVerdict::Admit;
     const auto& source = snapshot->second;
     const auto physical_now = detail::run_position(require_host());
     const bool opening_order = source.family == PineOrderFamily::Entry
@@ -21285,8 +21273,8 @@ bool PineExecutionAdapter::slipped_long_unit_shortfall(double quote) const {
     if (!pine || !finite_positive(quote) || !(held > 0.0)) return false;
     const double deficit = source_money_round_unit_capped(held * quote)
         - pine->native_marked_equity(quote);
-    return deficit > 0.0 && deficit / quote < 1.0
-        && std::floor(source_money_round_unit_capped(deficit) / quote / *staged_.quantity_grid) == 0.0;
+    const double restore = order_action::money_round(source_money_round_unit_capped(deficit) / quote);
+    return deficit > 0.0 && restore < 1.0 && std::floor(restore / *staged_.quantity_grid) == 0.0;
 }
 
 // Margin rule 4: a call at an extreme of the bar whose script closes the

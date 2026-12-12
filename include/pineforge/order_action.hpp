@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <optional>
+#include <variant>
 
 namespace pineforge::order_action {
 
@@ -202,6 +204,16 @@ inline long double decimal_amount(double value) noexcept {
 struct MaintenanceTerms {
     double rate, multiple;
 
+    static double comparable_equity(double equity, std::optional<double> grid) noexcept {
+        return grid ? equity : money_round(equity);
+    }
+
+    bool fits(double equity, double left, double point_value, double fx, double price,
+              std::optional<double> grid) const noexcept {
+        return price_fits(comparable_equity(equity, grid), std::abs(left),
+                          point_value * fx * rate, price);
+    }
+
     double slice(double held, double mark, double point_value, double fx, double equity) const noexcept {
         return slice(held, mark, point_value, fx, equity, 1.0);
     }
@@ -214,11 +226,12 @@ struct MaintenanceTerms {
         // Use the contract value at the check, before execution costs,
         // both for the requirement and for the margin each unit releases.
         const double need = money_round(std::abs(held) * mark * point_value * fx * rate);
-        const double shortfall = money_round(need - equity);
+        const double shortfall = money_round(need - comparable_equity(equity, quantity_step));
         if (!(shortfall > 0.0)) return 0.0;
-        const double restore = shortfall / (unit_value * rate);
-        // Without a declared grid the restore is one undivided amount.
-        const double step = quantity_step.value_or(restore + (restore == 0.0));
+        // No step means there is no cut and the amount stays undivided.
+        if (!quantity_step) return std::min(std::abs(held), multiple * (shortfall / (unit_value * rate)));
+        const double restore = money_round(shortfall / (unit_value * rate));
+        const double step = *quantity_step;
         const double steps = std::floor(restore / step);
         // Convert the minimum to whole steps too. A capped sale takes
         // the actual book, including any residue of a previous split.
