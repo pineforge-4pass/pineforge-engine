@@ -243,6 +243,18 @@ bool unit_exit(const char* name, double qty, double limit, double stop, double c
     }, closed);
 }
 
+// Recorded on TradingView: a margin call cuts the shortage over the step
+// down to whole steps, with no allowance for the last bit. Derived, not
+// measured: a shortage of 117.1 at 11.71 a unit is 9.9999999999999982
+// units in binary, so nine steps are short and four times nine are called.
+bool shortage_below_whole_step() {
+    const order_action::MaintenanceTerms terms{1.0, 4.0};
+    const double called = terms.slice(1000, 11.71, 1, 1, 11592.9, 1.0);
+    if (called == 36) return true;
+    std::fprintf(stderr, "shortage below a whole step FAIL: called %.17g/36\n", called);
+    return false;
+}
+
 // Keep the behavioral rows runnable on the base, which lacks the share helper.
 using namespace pineforge::order_action;
 template<class Units>
@@ -280,5 +292,6 @@ int main() {
     ok &= reduce_held("zero close of ten, half percent", 10,
                       [](Book& b) { b.strategy_close("held", "", 0, 50); }, 5);
     ok &= shares(1.0);
+    ok &= shortage_below_whole_step();
     return ok ? 0 : 1;
 }
