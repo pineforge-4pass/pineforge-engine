@@ -3017,6 +3017,69 @@ class CTestTargetMapping(unittest.TestCase):
         self.assertIn('unrelated', plan['buildTargets'])
         self.assertEqual(plan['fixtures']['input_fixture']['setup'], ['other'])
 
+    def receipt_project(self):
+        from test_abi_receipt_skips import cmake_quote, receipt_command
+
+        _, build = self.project('Ninja')
+        budget = receipt_command(build, 'check_runtime_budget.py',
+                                 ['--v16-frozen-receipt', str(build / 'provider.json')],
+                                 '--require-receipts')
+        budget[budget.index('--candidate') + 1] = str(build / 'unrelated')
+        with (build / 'CTestTestfile.cmake').open('a') as source:
+            source.write(f'add_test(test_abi_receipt_skips {cmake_quote(sys.executable)})\n')
+            source.write(f'add_test(test_abi_receipt_commands {cmake_quote(sys.executable)} '
+                         f'{cmake_quote(str(ROOT / "tests/test_abi_receipt_commands.py"))})\n')
+            source.write('add_test(test_l4g_runtime_budget ' + ' '.join(map(cmake_quote, budget)) + ')\n')
+        return build
+
+    def check_receipt_project(self, build):
+        # Run the repository check with a single synthetic provider. Its
+        # manifest exists, but its input receipt and compile database do not.
+        with mock.patch.object(sys, 'path', [str(ROOT / 'tests'), *sys.path]):
+            import test_abi_receipt_commands as commands
+        cache = {'CMAKE_HOME_DIRECTORY': str(ROOT), 'PINEFORGE_BUILD_SOURCE_LAYER': 'ON',
+                 'PINEFORGE_REQUIRE_ABI_RECEIPTS': 'ON'}
+        with mock.patch.object(commands, 'BUILD', build), \
+                mock.patch.object(commands, 'read_cache', return_value=cache), \
+                mock.patch.object(commands, 'PROVIDERS', {'v16-frozen': {'manifest': build / 'input.txt'}}), \
+                mock.patch.object(commands.receipt_tests.PrivateFixtureManifests, 'ROW_PROVIDERS',
+                                  {'test_l4g_runtime_budget': ('v16-frozen',)}):
+            commands.RepositoryCommands().test_receipt_inputs_in_the_configured_registry()
+
+    def test_receipt_registry_on_a_four_way_selected_build(self):
+        build = self.receipt_project()
+        check = 'test_abi_receipt_commands'
+        names = ('row [reader]', check, 'other', 'test_l4g_runtime_budget', 'test_abi_receipt_skips')
+        weights = {name: ci_verify.Decimal(len(names) - i) for i, name in enumerate(names)}
+        selected = ci_verify.timed_ctest_partitions(names, 4, weights, set())[1]
+        self.assertEqual(selected, (check,))
+        plan = ci_verify.ctest_build_inventory(
+            self.inventory(build), build, names, selected, archive_targets=())
+        self.assertEqual(plan['targetMap']['test_l4g_runtime_budget'], ['unrelated'])
+        self.assertNotIn('unrelated', plan['buildTargets'])
+        self.assertNotIn('reader', plan['buildTargets'])
+        summary = {
+            'ctestShard': {'index': 2, 'count': 4}, 'ctestBuildInventoryAfter': plan,
+            'stages': [{'name': 'ctest', 'status': 'running'}],
+        }
+        (build / 'ci-summary.json').write_text(json.dumps(summary))
+        self.check_receipt_project(build)
+        summary['stages'][-1]['status'] = 'passed'
+        (build / 'ci-summary.json').write_text(json.dumps(summary))
+        with self.assertRaisesRegex(ValueError, 'row .*reader.*: .*command'):
+            self.check_receipt_project(build)
+
+    def test_full_build_rejects_a_missing_receipt_command(self):
+        build = self.receipt_project()
+        built = default_runner(['cmake', '--build', str(build)], stream_output=False)
+        self.assertEqual(built.returncode, 0, built.stdout.decode())
+        tests = check_abi_receipt_skips.registered_tests(build)
+        budget = next(row for row in tests if row['name'] == 'test_l4g_runtime_budget')
+        self.assertIn('--require-receipts', budget.pop('command'))
+        with mock.patch.object(check_abi_receipt_skips, 'registered_tests', return_value=tests), \
+                self.assertRaisesRegex(ValueError, 'test_l4g_runtime_budget: .*command'):
+            self.check_receipt_project(build)
+
     def dispatch(self, profile, *, shard=None, **exits):
         temporary = tempfile.TemporaryDirectory(prefix='ci-build-dispatch-')
         self.addCleanup(temporary.cleanup)

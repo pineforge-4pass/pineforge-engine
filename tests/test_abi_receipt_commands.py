@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import io
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -99,12 +100,45 @@ class ReceiptCommands(unittest.TestCase):
         self.check_command(command, 'foreign', reason=str(script))
 
 
+def built_commands(tests, build):
+    """Keep every command except programs deliberately left to other shards."""
+    path = build / 'ci-summary.json'
+    if not path.is_file():
+        return tests
+    summary = json.loads(path.read_text())
+    plan = summary.get('ctestBuildInventoryAfter')
+    # A completed run's inventory says nothing about a later standalone CTest.
+    if not plan:
+        return tests
+    stage = summary['stages'][-1]
+    if stage['name'] != 'ctest' or stage['status'] != 'running':
+        return tests
+
+    root = build.resolve()
+    unbuilt = {root / output for output in plan['configuredTargetOutputs']
+               if output not in plan['targetOutputs']}
+    selected = set(plan['selectedNames'])
+
+    def omitted(test):
+        # CTest omits the command for an unbuilt executable. A candidate
+        # or library argument alone never makes a command unavailable.
+        name = test['name']
+        if test.get('command') is not None or name in selected:
+            return False
+        command = plan['rowInputs'][name]['command']
+        return (checker.MODES.keys().isdisjoint(command)
+                and checker.registered_path(command[0], test, 'command').resolve() in unbuilt)
+
+    return [test for test in tests if not omitted(test)]
+
+
 class RepositoryCommands(unittest.TestCase):
     def test_receipt_inputs_in_the_configured_registry(self):
         self.assertIsNotNone(BUILD, 'the repository control requires --build-dir')
         cache = read_cache(BUILD / 'CMakeCache.txt')
         self.assertEqual(Path(cache['CMAKE_HOME_DIRECTORY']).resolve(), checker.ROOT)
         tests = checker.registered_tests(BUILD, CTEST)
+        rows = checker.gated_rows(built_commands(tests, BUILD))
         registry = {test['name']: test for test in tests}
         self.assertIn('test_abi_receipt_skips', registry)
         layer = cache['PINEFORGE_BUILD_SOURCE_LAYER']
@@ -131,7 +165,6 @@ class RepositoryCommands(unittest.TestCase):
             mode = 'require' if cache['PINEFORGE_REQUIRE_ABI_RECEIPTS'] == 'ON' else 'skip'
             want[name] = (mode, [p for p in paths if not p.is_file()],
                           database if database and not database.is_file() else None)
-        rows = checker.gated_rows(tests)
         self.assertEqual({row.name: (row.mode, list(row.missing), row.database) for row in rows}, want)
         with contextlib.redirect_stdout(output):
             code = checker.report(rows, BUILD, str(BUILD))

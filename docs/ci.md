@@ -337,7 +337,22 @@ python3 scripts/ci_verify.py debug --build-dir build-ci-debug --jobs 16 \
   --ccache --ctest-shard I/4
 ```
 
-Every shard performs its own configure and full build before running CTest.
+Every shard configures and builds before running CTest. Multi-shard
+`sanitizers`, `live-sanitizers` and the private Release leg build the
+targets needed by their selected rows, the engine archives and any local
+install or gate inputs. Other runs build all enabled targets.
+`ctest-build-mapping` maps the complete registry to producers, including
+commands CTest omits until their executable exists. For these partial
+builds, `ctestBuildInventory` and `ctestBuildInventoryAfter` in
+`ci-summary.json` must agree on the rows, inputs and `buildTargets`.
+
+During that CTest run, `test_abi_receipt_commands` checks every available
+command, including receipt commands assigned to other shards. An omitted
+command is outside the check only when the row is unselected, its
+configured executable is outside the build plan and its command has no
+receipt mode. Missing receipt commands still fail. Full builds and the
+standalone receipt checker require a command for every registered row.
+
 The caller must collect all N original summaries and logs and accept only
 their complete union. Live-only profiles use `build/runner`; all others use `build`.
 The lab's `shards.mjs` and `recipes.mjs` consume `ctest-shard-union/v1` and must match
@@ -674,7 +689,7 @@ That flag turns a transport skip into failure. A local native run using system
 curl may report the existing unsupported-WebSocket skip; that is not the required
 Linux transport proof.
 
-`live-sanitizers` performs a full all-target build, then runs the complete
+`live-sanitizers` builds the required targets for its selection from the
 `build-ci-live-sanitizers/runner` CTest inventory (at least twenty-one rows while
 `runner/transport.cpp` exists, twenty after its removal), including
 `native_live_e2e` and `native_live_startup_e2e`, and requires any additional
