@@ -27,7 +27,8 @@ namespace {
 constexpr double N = std::numeric_limits<double>::quiet_NaN();
 bool near(double a, double b) { return std::abs(a-b) < 1e-7; }
 enum class Guard { None, RawParent, PricedParent, CompetingOrder,
-                   DirectPartial, ReachableStop, LimitBelowLow };
+                   DirectPartial, WholeByUnits, CloseAll,
+                   ReachableStop, LimitBelowLow };
 
 class RecrossProbe : public pineforge::source::PineStrategyHost {
 public:
@@ -66,9 +67,13 @@ public:
             const bool last = trade_count() >= 2;
             if (last && bar_index_ == 3 && guard_ == Guard::CompetingOrder)
                 strategy_order("Far", false, 1, 20.0);
-            if (last && trade_count() == 2 && bar_index_ == 3
-                && guard_ == Guard::DirectPartial)
-                strategy_close("L", "PARTIAL", 1, N, true);
+            if (last && trade_count() == 2 && bar_index_ == 3) {
+                if (guard_ == Guard::DirectPartial)
+                    strategy_close("L", "PARTIAL", 1, N, true);
+                if (guard_ == Guard::WholeByUnits)
+                    strategy_close("L", "WHOLE", 832, N, true);
+                if (guard_ == Guard::CloseAll) strategy_close("", "ALL");
+            }
             const double target = last && guard_ == Guard::LimitBelowLow ? 11.95
                 : last && high_ ? (eur_ ? 1.175 : 12.20)
                 : (eur_ ? 1.173199565095035 : 12.011758862989522);
@@ -140,22 +145,27 @@ void check_panel(bool eur, bool high = false, bool fresh = false) {
 // These guards exercise the remaining path after the reentry, separately
 // from the recorded panels above.
 void check_guards() {
-    // Derived from the rule, not measured; the old values had no TradingView reading.
-    // As recorded on TradingView with owned scripts, the calculation
-    // at the low sends orders that can trade from there to the close.
-    // The stop and the lower limit are already through at the low.
-    // The other limit is crossed on the rise. After a partial close
-    // the remaining lot's reissued bracket first trades at the next open.
-    struct Row { Guard guard; int exit_bar; double exit_price; };
+    // Recorded on TradingView (2026-12-13), long and short: an exit sent by
+    // the calculation at the second extreme works on the way to the close.
+    // It fills on that bar at its limit, or at the extreme when its limit or
+    // stop is already passed there. When that calculation first closes one
+    // unit of three, the unit trades at the extreme and the exit takes the
+    // other two on the same bar at its limit.
+    // Derived, not measured: the same holds however the position was opened
+    // and beside an order far away, and a close of all the units, by
+    // quantity or by close_all, leaves the exit nothing.
+    struct Row { Guard guard; double exit_price; };
     const Row rows[] = {
-        {Guard::RawParent,      3, 12.02},
-        {Guard::PricedParent,   3, 12.02},
-        {Guard::CompetingOrder, 3, 12.02},
-        {Guard::DirectPartial,  4, 12.04},
-        {Guard::ReachableStop,  3, 11.97},
-        {Guard::LimitBelowLow,  3, 11.97},
+        {Guard::RawParent,      12.02},
+        {Guard::PricedParent,   12.02},
+        {Guard::CompetingOrder, 12.02},
+        {Guard::DirectPartial,  12.02},
+        {Guard::WholeByUnits,   11.97},
+        {Guard::CloseAll,       11.97},
+        {Guard::ReachableStop,  11.97},
+        {Guard::LimitBelowLow,  11.97},
     };
-    for (const auto& [g, exit_bar, exit_price] : rows) {
+    for (const auto& [g, exit_price] : rows) {
         RecrossProbe p(false, false, false, g);
         const auto b = bars(false);
         p.run(b.data(), b.size());
@@ -168,15 +178,95 @@ void check_guards() {
         CHECK(last.entry_bar_index == 3);
         CHECK(near(last.entry_price, 12.04));
         CHECK(near(last.qty, partial ? 831 : 832));
-        CHECK(last.exit_bar_index == exit_bar);
+        CHECK(last.exit_bar_index == 3);
         CHECK(near(last.exit_price, exit_price));
         if (partial) {
             CHECK(near(p.get_trade(2).qty, 1));
             CHECK(p.get_trade(2).exit_bar_index == 3);
-            // Derived from the rule, not measured; the old value had no TradingView reading.
-            // As recorded on TradingView with owned scripts, the market
-            // close trades at the low where the calculation sent it.
             CHECK(near(p.get_trade(2).exit_price, 11.97));
+        }
+    }
+}
+
+// The same pair of calls in a script that calculates at the bar's close only.
+// Recorded on TradingView (2026-12-13), long and short: a close of one unit
+// of three trades at the next open, and an exit called beside it takes the
+// other two at its level on the first bar that reaches it, that same next bar
+// included. The order of the two calls, a stop in place of the limit and a
+// quantity of three written into the exit make no difference. After a close
+// of all three units, by quantity or by close_all, the exit does nothing,
+// also when it was called first.
+enum class Pair { CloseThenExit, ExitThenClose, CloseThenStop, CloseThenExitOfThree,
+                  WholeThenExit, ExitThenWhole, CloseAllThenExit };
+
+class BarCloseProbe : public pineforge::source::PineStrategyHost {
+public:
+    BarCloseProbe(Pair pair, bool is_long) : pair_(pair), long_(is_long) {
+        initial_capital_ = 100000;
+        pyramiding_ = 0;
+        margin_long_ = margin_short_ = 100;
+        qty_step_ = 1;
+        syminfo_.pointvalue = 1;
+        set_syminfo_mintick(.01);
+        slippage_ = 0;
+        calc_on_order_fills_ = false;
+        process_orders_on_close_ = false;
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) strategy_entry("E", long_, N, N, 3);
+        if (bar_index_ != 1) return;
+        const bool exit_first = pair_ == Pair::ExitThenClose || pair_ == Pair::ExitThenWhole;
+        if (exit_first) send_exit();
+        if (pair_ == Pair::CloseAllThenExit) strategy_close_all();
+        else strategy_close("E", "K", whole() ? 3 : 1);
+        if (!exit_first) send_exit();
+    }
+    bool whole() const {
+        return pair_ == Pair::WholeThenExit || pair_ == Pair::ExitThenWhole
+            || pair_ == Pair::CloseAllThenExit;
+    }
+private:
+    void send_exit() {
+        const bool stop = pair_ == Pair::CloseThenStop;
+        const double level = stop ? (long_ ? 9.96 : 10.04) : (long_ ? 10.20 : 9.80);
+        strategy_exit("X", "E", stop ? N : level, stop ? level : N, N, N, N, 100, "",
+                      pair_ == Pair::CloseThenExitOfThree ? 3 : N);
+    }
+    Pair pair_;
+    bool long_;
+};
+
+void check_bar_close_pairs() {
+    for (const Pair pair : {Pair::CloseThenExit, Pair::ExitThenClose, Pair::CloseThenStop,
+                            Pair::CloseThenExitOfThree, Pair::WholeThenExit,
+                            Pair::ExitThenWhole, Pair::CloseAllThenExit}) {
+        for (const bool is_long : {true, false}) {
+            // The short bars are the long ones mirrored at 10.
+            const std::vector<Bar> b = is_long ? std::vector<Bar>{
+                {10.00,10.10,9.90,10.00,1,1000}, {10.00,10.10,9.90,10.00,1,2000},
+                {10.02,10.30,9.95,10.10,1,3000}, {10.10,10.15,10.05,10.10,1,4000},
+            } : std::vector<Bar>{
+                {10.00,10.10,9.90,10.00,1,1000}, {10.00,10.10,9.90,10.00,1,2000},
+                {9.98,10.05,9.70,9.90,1,3000}, {9.90,9.95,9.85,9.90,1,4000},
+            };
+            BarCloseProbe p(pair, is_long);
+            p.run(b.data(), b.size());
+            CHECK(p.last_error().empty());
+            const bool whole = p.whole();
+            CHECK(p.trade_count() == (whole ? 1 : 2));
+            if (p.trade_count() != (whole ? 1 : 2)) continue;
+            const auto& closed = p.get_trade(0);
+            CHECK(near(closed.qty, whole ? 3 : 1));
+            CHECK(closed.entry_bar_index == 1 && closed.exit_bar_index == 2);
+            CHECK(near(closed.exit_price, is_long ? 10.02 : 9.98));
+            if (whole) continue;
+            const double level = pair == Pair::CloseThenStop ? (is_long ? 9.96 : 10.04)
+                                                             : (is_long ? 10.20 : 9.80);
+            const auto& rest = p.get_trade(1);
+            CHECK(near(rest.qty, 2));
+            CHECK(rest.exit_id == "X");
+            CHECK(rest.exit_bar_index == 2);
+            CHECK(near(rest.exit_price, level));
         }
     }
 }
@@ -191,6 +281,7 @@ int main(int argc, char**) {
         check_panel(true, true);
     }
     check_guards();
+    check_bar_close_pairs();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
