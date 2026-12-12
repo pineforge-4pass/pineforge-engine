@@ -20,7 +20,7 @@ namespace {
 using namespace entry_amount;
 
 // L opens on the allowed side. First and Last open on the blocked side.
-enum class Call { BuyL, CloseL, First, FirstStop, CancelFirst, Last };
+enum class Call { BuyL, CloseL, First, FirstStop, CancelFirst, Last, Setting };
 
 struct Row {
     const char* name;
@@ -59,7 +59,20 @@ const Row rows[] = {
     {"a stop again from flat, then a new position",
      {{0, Call::BuyL}, {1, Call::FirstStop}, {2, Call::CloseL}, {3, Call::FirstStop}, {4, Call::BuyL}}, "", 1},
     {"a stop from flat, then a position", {{1, Call::FirstStop}, {4, Call::BuyL}}, "", 1},
+    // Derived from the rows above, not measured: the setting comes after the
+    // stop was placed. The stop keeps the units of its call.
+    {"a stop before the setting", {{1, Call::FirstStop}, {2, Call::Setting}},
+     "First closes 0 opens 2 at 97; ", -2},
+    {"a stop on a position before the setting",
+     {{0, Call::BuyL}, {1, Call::FirstStop}, {2, Call::Setting}}, "First closes 1 opens 2 at 97; ", -2},
 };
+
+// Here the setting is a call like any other. Otherwise it holds from the start.
+bool sets_late(const Row& row) {
+    for (const auto& [bar, call] : row.calls)
+        if (call == Call::Setting) return true;
+    return false;
+}
 
 class Book final : public Host {
 public:
@@ -76,7 +89,7 @@ public:
         configure_pine_strategy(config);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
-        set_pine_risk_direction(side > 0 ? 1 : -1);
+        if (!sets_late(row)) set_direction();
     }
 
     void on_source_bar(const Bar&) override {
@@ -89,6 +102,8 @@ public:
     double held = missing;
 
 private:
+    void set_direction() { set_pine_risk_direction(side_ > 0 ? 1 : -1); }
+
     void send(Call call) {
         const bool allowed = side_ > 0;
         const double units = percent_ ? missing : 2;
@@ -100,6 +115,7 @@ private:
             strategy_entry("First", !allowed, missing, close_price - side_ * stop_distance, units);
             break;
         case Call::CancelFirst: strategy_cancel("First"); break;
+        case Call::Setting: set_direction(); break;
         case Call::Last: strategy_entry("Last", !allowed, missing, missing, units); break;
         }
     }
@@ -141,6 +157,8 @@ int main() {
     for (const auto& row : rows)
         for (const double side : {1.0, -1.0})
             for (const bool percent : {false, true}) {
+                // A percentage gives a stop that opens other units.
+                if (percent && sets_late(row)) continue;
                 ++ran;
                 failed += !check(row, side, percent);
             }
