@@ -432,6 +432,70 @@ void run_percent_partial_close_control() {
     CHECK(probe.has_materialized_close_trade());
 }
 
+// The same calls from a held long. The half close is sold last, out of
+// the units the long entry has just bought, so it opens nothing.
+class PercentPartialCloseHeldLong final : public pineforge::source::PineStrategyHost {
+public:
+    PercentPartialCloseHeldLong() {
+        initial_capital_ = 1'000'000.0;
+        default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
+        default_qty_value_ = 10.0;
+        pyramiding_ = 1;
+        commission_value_ = 0.0;
+        slippage_ = 0;
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("Long", true);
+        } else if (bar_index_ == 1) {
+            held_ = signed_position_size();
+            strategy_entry("Short", false);
+            strategy_entry("Long", true);
+            strategy_close("Short");
+            strategy_close("Long", "", kNaN, 50.0);
+        }
+    }
+
+    double held_ = kNaN;
+    PositionSide final_side() const { return position_side_; }
+    double final_qty() const { return signed_position_size(); }
+};
+
+void run_percent_partial_close_held_long() {
+    PercentPartialCloseHeldLong probe;
+    Bar bars[] = {
+        make_bar(100.0, 100.0, 100.0, 100.0, 600'000),
+        make_bar(100.0, 100.5, 89.5, 90.0, 1'200'000),
+        make_bar(90.0, 90.5, 89.5, 90.0, 1'800'000),
+        make_bar(90.0, 90.0, 90.0, 90.0, 2'400'000),
+    };
+    probe.run(bars, 4);
+
+    // S = 1000; equity at the second close = 1e6 - 1000 * 10 = 990'000.
+    const double kS = 1'000.0;
+    const double kL = (990'000.0 * (10.0 / 100.0)) / 90.0;
+    CHECK(std::fabs(probe.held_ - kS) < 1e-6);
+    CHECK(kL > kS / 2.0);  // test-shape sanity
+    CHECK(probe.final_side() == PositionSide::LONG);
+    // Measured on TradingView (2026-12-12): the half close sells half the seed out of the new long.
+    CHECK(std::fabs(probe.final_qty() - (kL - kS / 2.0)) < 1e-6);
+    int half_closes = 0;
+    for (int i = 0; i < probe.trade_count(); ++i) {
+        const Trade& trade = probe.get_trade(i);
+        // Measured on TradingView (2026-12-12): the half close opens nothing.
+        CHECK(trade.entry_id != "__close__Long");
+        if (trade.exit_id != "__close__Long") continue;
+        ++half_closes;
+        CHECK(trade.is_long);
+        CHECK(trade.entry_id == "Long");
+        CHECK(trade.entry_time == 1'800'000);
+        CHECK(trade.exit_time == 1'800'000);
+        CHECK(std::fabs(trade.qty - kS / 2.0) < 1e-6);
+    }
+    CHECK(half_closes == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -440,6 +504,7 @@ int main() {
     run_cash_remnant_case();
     run_percent_gap_decline_control();
     run_percent_partial_close_control();
+    run_percent_partial_close_held_long();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
