@@ -280,7 +280,8 @@ def synthetic(tmp_path, pnls=(13.25, -4.5, 0.0, -0.0, 2.0), *, outputs=False):
     report = run_json.ReportC()
     trades = (run_json.TradeC * len(pnls))()
     curve = (run_json.EquityPointC * (len(pnls) + 3))()
-    rows, cumulative = [], 0.0
+    rows = []
+    gains = losses = 0.0
     for index, pnl in enumerate(pnls):
         trade = trades[index]
         trade.entry_time = 1700000000000 + index * 60000
@@ -291,7 +292,10 @@ def synthetic(tmp_path, pnls=(13.25, -4.5, 0.0, -0.0, 2.0), *, outputs=False):
         trade.max_runup, trade.max_drawdown, trade.commission = 3.0 + index, -2.0 - index, 0.25
         trade.entry_bar_index, trade.exit_bar_index = index, index + 2
         trade.open_at_end = int(index == len(pnls) - 1)
-        cumulative += pnl  # deliberately not Python's version-dependent sum()
+        if pnl > 0.0:
+            gains += pnl
+        else:
+            losses += pnl
         rows.append(["T", index + 1, "long" if trade.is_long else "short", trade.entry_time,
                      trade.exit_time, trade.entry_price, trade.exit_price, trade.qty, trade.pnl,
                      trade.pnl_pct, trade.max_runup, trade.max_drawdown, trade.commission,
@@ -304,7 +308,7 @@ def synthetic(tmp_path, pnls=(13.25, -4.5, 0.0, -0.0, 2.0), *, outputs=False):
         # E before T proves that report order is obtained through replay.
         rows.insert(index, ["E", point.time_ms, finite(point.equity), point.open_profit])
     report.total_trades, report.trades, report.trades_len = len(pnls), trades, len(pnls)
-    report.net_profit, report.input_bars_processed = cumulative, len(curve) * 5
+    report.net_profit, report.input_bars_processed = gains + losses, len(curve) * 5
     report.script_bars_processed = len(curve)
     report.equity_curve, report.equity_curve_len = curve, len(curve)
     report.bar_magnifier_enabled = 1
@@ -371,7 +375,7 @@ def diagnostics(result):
 
 @pytest.mark.parametrize("outputs", [False, True])
 @pytest.mark.parametrize("pnls", [(), (0.0,), (-0.0, 0.0),
-    (13.25, -4.5, 0.0, -0.0, 2.0), (1e16, 1.0, -1e16)])
+    (13.25, -4.5, 0.0, -0.0, 2.0), (1e16, 1.0, -1e16), (1e16, -1e16, 1.0)])
 def test_clean_same_synthetic_report_is_byte_equal(tmp_path, outputs, pnls):
     sink, metadata, expected = synthetic(tmp_path, pnls, outputs=outputs)
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
