@@ -1142,6 +1142,8 @@ list(APPEND TEST_SOURCES test_margin_residual_tapes)
 list(APPEND TEST_SOURCES test_margin_call_rules_tapes)
 # A close after a liquidation, an add or a refused turn on invented bars.
 list(APPEND TEST_SOURCES test_margin_sizing_outcome)
+# The same shortfall with a fractional restore, a sub-step restore and no grid.
+list(APPEND TEST_SOURCES test_margin_restore_step)
 # The margin-call schedule rules (MarginScheduleSwitches) on 39 TradingView
 # tapes of synthetic controls (tests/fixtures/margin_schedule_rules, README.md
 # there), in a backtest and in a forward (stream) run.
