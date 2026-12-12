@@ -258,7 +258,15 @@ struct MaintenanceTerms {
             return 0.0;
         // Use the contract value at the check, before execution costs,
         // both for the requirement and for the margin each unit releases.
-        const double need = money_round(std::abs(held) * mark * point_value * fx * rate);
+        const double required = std::abs(held) * mark * point_value * fx * rate;
+        // A shortcut with the same answer. Rounding to ten digits moves an
+        // amount of any size by at most half a step, five parts in ten billion
+        // of it, so the few roundings below cannot close a gap of one part in
+        // a million. An amount too small to scale rounds to no number, which
+        // is no call either. The requirement is never negative, so zero or
+        // negative equity always takes the long way.
+        if (required * 1.000001 < equity) return 0.0;
+        const double need = money_round(required);
         const double shortfall = money_round(money_short(equity, need, quantity_step));
         if (!(shortfall > 0.0)) return 0.0;
         // No step means there is no cut and the amount stays undivided.
