@@ -28,9 +28,11 @@ struct Row {
 
     int sign() const { return buy ? 1 : -1; }
     // Money rounds to one currency unit at this size, so the rounded case needs
-    // a tick that is small against it. 1/128 keeps every price exact.
+    // a tick that is small against it. 1/128 keeps every price exact. It has
+    // seven decimals, and the stop keeps price times ten to the seventh below
+    // 2^52, where a double still holds every whole number and every half.
     double tick() const { return rounded_budget ? 0.0078125 : 1; }
-    double stop() const { return rounded_budget ? 1'000'000'000.0 : buy ? 30 : 18; }
+    double stop() const { return rounded_budget ? 400'000'000.0 : buy ? 30 : 18; }
     double mark() const { return stop() - sign() * 6 * tick(); }
     const char* close_label() const { return closer == Closer::MarketClose ? "__close__Base" : "Guard"; }
     double close_price() const {
@@ -44,8 +46,8 @@ struct Row {
     }
 
     // Full margin, whole contracts, no fees. A resting buy above the close
-    // normally funds. In the rounded case 5999999999.625 rounds to 6000000000
-    // for sizing: six at the stop. At the close those six cost 5999999999.71875.
+    // normally funds. In the rounded case 2399999999.625 rounds to 2400000000
+    // for sizing: six at the stop. At the close those six cost 2399999999.71875.
     double own() const {
         if (rounded_budget) return 6;
         if (action == Action::Explicit) return 20;
@@ -53,8 +55,13 @@ struct Row {
         return std::floor(capital() * percent / 100 / stop());
     }
     bool declined() const { return action != Action::Market && own() * mark() > capital(); }
+    // Derived, not measured: a declined reversal keeps the closing units it was
+    // given at its call, whichever order closes the position first. Recorded on
+    // TradingView 2026-12-13 with both orders sent in one calculation, the
+    // reversal first; here the other order is sent one bar apart. The old
+    // engine traded the units only after a protective stop had closed it.
     double expected_position() const {
-        if (action == Action::Cancel || closer != Closer::ProtectiveStop) return 0;
+        if (action == Action::Cancel) return 0;
         if (action == Action::Market) return sign() * own();
         const double from_flat = action == Action::Held ? 0 : held;
         return sign() * (from_flat + (declined() ? 0 : own())) + 0.0;
@@ -73,7 +80,7 @@ std::array<Bar, 7> prices(const Row& r) {
     const double c = guard_only ? r.close_price() : r.stop();
     const double t = r.tick();
     // The rounded buy declines at placement. Five ticks lower, its six units
-    // cost 5999999999.484375, which rounds down and fits at the open, so the
+    // cost 2399999999.484375, which rounds down and fits at the open, so the
     // guard stays live for the rise to the buy stop.
     const double o = r.rounded_budget && r.action == Action::AfterExit ? m - 5 * t : m;
     bars[4] = r.buy ? bar(4, o, c + t, o - t, c) : bar(4, o, o + t, c - t, c);
@@ -269,7 +276,6 @@ int check(const Row& r) {
     const Fill* flip = p.fills.size() > prefix ? &p.fills[prefix] : nullptr;
     const double expected = r.expected_position();
     const bool settled = cancel ? p.after_cancel.count == 0 && p.fills.size() == prefix
-        : other_closer ? terms == 0 && p.fills.size() == prefix
         : flip && p.fills.size() == prefix + 1
             && flip->is("Flip", market ? 5 : 4, market ? r.close_price() : r.stop(),
                         guard_first ? 0 : held, expected)
