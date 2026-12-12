@@ -187,7 +187,11 @@ void test_ki56_clean_room_tv_quantities() {
     const Bar holding_tape[] = {bar(1900.21, 2000), bar(1896.99, 62000)};
     holding.run(holding_tape, 2);
     // Derived, not measured: the probe's buy limit far below the close is
-    // sized at its own level and refused by the cost test at the close.
+    // sized at its own level, but its units and the held unit at the calling
+    // close cost more than the equity, so the order is refused at the call
+    // and nothing is pending. TradingView refuses the same far limit (read
+    // 2026-12-13) when orders are processed at the next open; this host
+    // processes them on the close.
     CHECK(std::isnan(holding.position()));
 
     FeeHost margin(FeeHost::Mode::KiMargin);
