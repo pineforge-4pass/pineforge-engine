@@ -2467,9 +2467,6 @@ private:
                                       const PlacementSnapshot* filled, bool* at_open) const;
     bool single_contract_entry(const PlacementSnapshot&, const NativeCoordinate&, double closing,
                                std::optional<std::size_t> prior_trades = std::nullopt) const;
-    void run_opening_checkpoint(double fill, bool market, bool sibling_book,
-                                bool adds_book_last, const NativeDecisionContext&,
-                                std::optional<double> paid_order_equity = std::nullopt);
     double open_print_follow_up_units(double held_before, double equity_before, double entry,
                                       double called, double fill, bool short_book,
                                       std::int64_t sub_bar_open_ms) const;
