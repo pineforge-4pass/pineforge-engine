@@ -51,24 +51,25 @@ bool check(Amount a, bool sell_first) {
     const bool units = a == Amount::Fixed || a == Amount::UntypedUnits;
     bool ok = report(!measured ? "NOT COMPARED" : (p.qualified == units ? "PASS" : "FAIL"),
                      sell_first ? "sell qualification" : "buy qualification", a);
-    // Derived, not measured: the second order includes the first order's
-    // size plus one, so one unit remains even if the buy of six fills first.
+    // The second call transacts the projected opposite book plus its own
+    // unit. At the close the buy fills first, whichever call came first:
+    // after a sell it opens both, and the sell then closes its own units.
+    // TradingView recorded this order for entries with fixed units. For cash
+    // and percent amounts it is derived, not measured.
     const double contracts = a == Amount::Cash || units ? 5 : 5.25;
     const std::array<const Fill*, 2> observed{p.only_fill("budget"), p.only_fill("unit")};
     const auto matches = [&](const std::array<const Fill*, 2>& rows) {
         const auto& budget = *rows[0];
         const auto& unit = *rows[1];
-        const auto point = units ? ClosePoint::Calculation : ClosePoint::AfterCalculation;
-        return budget.at_close(point) && unit.at_close(point) && p.fills.size() == 2
+        return budget.at_close(ClosePoint::AfterCalculation)
+            && unit.at_close(ClosePoint::AfterCalculation) && p.fills.size() == 2
             && budget.price == 80 && budget.bar == 0 && unit.price == 80 && unit.bar == 0
-            && (units ? budget.incarnation != p.original : budget.incarnation == p.original)
-            && (units ? unit.incarnation != p.fixed_id : unit.incarnation == p.fixed_id)
-            && (units && sell_first
-                ? unit.ordinal < budget.ordinal && unit.opened == 6 && unit.closed == 0
-                    && budget.closed == 5 && budget.opened == 0
-                : budget.ordinal < unit.ordinal && budget.opened == (sell_first ? -contracts : contracts)
-                    && budget.closed == 0 && unit.closed == contracts
-                    && unit.opened == (sell_first ? 1 : -1))
+            && budget.incarnation == p.original && unit.incarnation == p.fixed_id
+            && (sell_first
+                ? unit.ordinal < budget.ordinal && unit.opened == contracts + 1 && unit.closed == 0
+                    && budget.closed == contracts && budget.opened == 0
+                : budget.ordinal < unit.ordinal && budget.opened == contracts && budget.closed == 0
+                    && unit.closed == contracts && unit.opened == -1)
             && p.live_position_size() == (sell_first ? 1 : -1);
     };
     const bool matched = measured && observed[0] && observed[1] && matches(observed);
@@ -91,13 +92,15 @@ bool check_mixed(Amount a, bool buy, Book book) {
     // Each contract costs 80 * 2. The quarter-lot floor buys 5 from 825
     // or 5.25 from 4.25% of 20,000. A budget placed second reverses the
     // first contract. Placed first, it uses the only same-side opening slot.
-    const double signed_qty = (buy ? 1 : -1) * (a == Amount::Cash ? 5 : 5.25);
+    // The buy fills first. It carries the units of the sell called before
+    // it, and the second fill closes what that leaves on the other side.
+    // Derived for these amounts, not measured.
+    const double size = a == Amount::Cash ? 5 : 5.25;
     const auto* budget = p.only_fill("budget");
     const auto* unit = p.only_fill("unit");
     bool ok = p.before == 2 && !p.five_id && budget && unit && p.fills.size() == 2 && p.ordinary_close
         && budget->incarnation == p.original && unit->incarnation == p.fixed_id
-        && budget->price == 80 && unit->price == 80 && budget->bar == 0 && unit->bar == 0
-        && budget->opened == signed_qty;
+        && budget->price == 80 && unit->price == 80 && budget->bar == 0 && unit->bar == 0;
     if (ok && three) {
         // was engine-only; per the projected cap (#1141) the ignored add
         // gets no handle or fill refusal. Only the budget precedes the turn.
@@ -108,14 +111,17 @@ bool check_mixed(Amount a, bool buy, Book book) {
             if (const auto* rejected = std::get_if<no::MatchRejectedEvent>(&*event.command))
                 ok &= rejected->request().label != "five";
         }
-        // Derived, not measured: the cap blocks the extra five, so the turn
-        // closes the budget order's units and opens one on the other side.
-        ok &= budget->ordinal < unit->ordinal
-            && budget->closed == 0 && unit->closed == std::abs(signed_qty)
-            && unit->opened == (buy ? -1 : 1) && p.live_position_size() == unit->opened;
+        ok &= (buy ? budget->ordinal < unit->ordinal && budget->opened == size && budget->closed == 0
+                         && unit->closed == size && unit->opened == -1
+                   : unit->ordinal < budget->ordinal && unit->opened == size + 1 && unit->closed == 0
+                         && budget->closed == size && budget->opened == 0)
+            && p.live_position_size() == (buy ? -1 : 1);
     } else if (ok) {
-        ok = unit->ordinal < budget->ordinal && unit->opened == (buy ? -1 : 1)
-            && unit->closed == 0 && budget->closed == 1 && p.live_position_size() == signed_qty;
+        ok = (buy ? budget->ordinal < unit->ordinal && budget->opened == size + 1 && budget->closed == 0
+                        && unit->closed == 1 && unit->opened == 0
+                  : unit->ordinal < budget->ordinal && unit->opened == 1 && unit->closed == 0
+                        && budget->closed == 1 && budget->opened == -size)
+            && p.live_position_size() == (buy ? size : -size);
     }
     return report(ok ? "PASS" : "FAIL", label, a);
 }
