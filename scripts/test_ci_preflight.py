@@ -12179,6 +12179,9 @@ class GkeCompareReaderTests(unittest.TestCase):
                    'second compare response is missing a rename origin'),
     }
     ENDPOINT = 'repos/pfrel/pineforge-engine/compare/' + 'b' * 40 + '...' + 'a' * 40
+    MERGE_BASE, HEAD = 'c' * 40, 'a' * 40
+    BASE_TREE, HEAD_TREE = (f'repos/pfrel/pineforge-engine/git/trees/{commit}?recursive=1'
+                            for commit in ('c' * 40, 'a' * 40))
 
     def setUp(self):
         workflow = ROOT / '.github/workflows/gke-pr.yml'
@@ -12193,7 +12196,7 @@ class GkeCompareReaderTests(unittest.TestCase):
         return [{'filename': f'.github/workflows/check-{index}.yml', 'status': 'modified'}
                 for index in range(count)]
 
-    def run_reader(self, job, response, *, source=None, crash_transport=False):
+    def run_reader(self, job, response, *, source=None, crash_transport=False, trees=None):
         # No inherited PATH: neither this reader nor its real classifier can
         # accidentally find the machine's gh executable or call the network.
         with tempfile.TemporaryDirectory() as directory:
@@ -12206,6 +12209,7 @@ class GkeCompareReaderTests(unittest.TestCase):
                                            ROOT / 'scripts/ci_docs_only.py')
             script.write_text(self.reader(job) if source is None else source, encoding='utf-8')
             fixture.write_text(json.dumps({'endpoint': self.ENDPOINT, 'response': response,
+                                           'trees': trees or {},
                                            'crash_transport': crash_transport}), encoding='utf-8')
             gh.write_text(f'#!{sys.executable} -I\n' + r'''
 import json
@@ -12222,6 +12226,9 @@ if len(sys.argv) != 3 or sys.argv[1] != "api":
 endpoint = sys.argv[2]
 with calls.open("a", encoding="utf-8") as log:
     log.write(json.dumps(endpoint) + "\n")
+if endpoint in fixture["trees"]:
+    print(json.dumps(fixture["trees"][endpoint]))
+    raise SystemExit(0)
 if (endpoint != fixture["endpoint"]
         and not re.fullmatch(re.escape(fixture["endpoint"]) + r"\?per_page=100&page=[1-9]\d*",
                              endpoint)):
@@ -12280,10 +12287,97 @@ print(json.dumps(fixture["response"] if not requests else {"files": None}))
             with self.subTest(job=job):
                 self.assert_read(job, self.rows(50))
 
-    def test_exactly_300_files_fail_closed(self):
-        for job, (_, _, message, _) in self.READERS.items():
+    def run_cut_list(self, job, listed, before, after, **changed_answers):
+        """Read a change whose compare answer GitHub cut at 300 files.
+
+        `before` and `after` map a path to its mode and object: the trees of the
+        merge base and of the head. Each tree also lists a directory, whose own
+        object moves with any file in it. `changed_answers` replaces keys of the
+        tree answers.
+        """
+        def answer(commit, files):
+            return {'truncated': False, 'tree': [
+                {'path': 'docs', 'mode': '040000', 'type': 'tree', 'sha': commit},
+                *({'path': path, 'mode': mode, 'sha': sha,
+                   'type': 'commit' if mode == '160000' else 'blob'}
+                  for path, (mode, sha) in files.items())]}
+
+        trees = {self.BASE_TREE: answer(self.MERGE_BASE, before),
+                 self.HEAD_TREE: answer(self.HEAD, after)}
+        for endpoint, keys in changed_answers.items():
+            trees[getattr(self, endpoint)].update(keys)
+        self.assertGreaterEqual(len(listed), 300, 'the case must reach the cut list')
+        rows = [{'filename': path, 'status': 'modified'} for path in listed[:300]]
+        return self.run_reader(job, {'files': rows, 'merge_base_commit': {'sha': self.MERGE_BASE}},
+                               trees=trees)
+
+    def assert_cut_list_read(self, job, listed, before, after, expected, classes):
+        import ci_docs_only
+        result, data, requests, output = self.run_cut_list(job, listed, before, after)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        paths = data.decode('utf-8').removesuffix('\0').split('\0')
+        self.assertEqual(paths, expected)
+        self.assertEqual(requests, [self.ENDPOINT, self.BASE_TREE, self.HEAD_TREE])
+        self.assertEqual(ci_docs_only.classify_paths(paths), classes)
+        if job == 'result':
+            names = ('docs_only', 'github_only', 'arm_relevant')
+            self.assertEqual(output, ''.join(f'{name}={"true" if value else "false"}\n'
+                                             for name, value in zip(names, classes)))
+
+    @staticmethod
+    def pages(count):
+        """`count` changed documentation pages and one source file nobody touched."""
+        pages = [f'docs/pages/page-{index:03}.md' for index in range(count)]
+        source = {'src/engine.cpp': ('100644', '1' * 40)}
+        return (pages, {**source, **{page: ('100644', '2' * 40) for page in pages}},
+                {**source, **{page: ('100644', '3' * 40) for page in pages}})
+
+    def test_300_or_more_documents_stay_documentation(self):
+        for job in self.READERS:
+            for count in (300, 448):
+                with self.subTest(job=job, count=count):
+                    pages, before, after = self.pages(count)
+                    self.assert_cut_list_read(job, pages, before, after, pages,
+                                              (True, False, False))
+
+    def test_a_code_file_beyond_the_cut_list_makes_the_change_code(self):
+        for job in self.READERS:
+            for count in (300, 448):
+                with self.subTest(job=job, count=count):
+                    pages, before, after = self.pages(count)
+                    after['src/engine.cpp'] = ('100644', '4' * 40)
+                    self.assert_cut_list_read(job, pages, before, after,
+                                              [*pages, 'src/engine.cpp'], (False, False, True))
+
+    def test_every_kind_of_change_is_read_from_the_trees(self):
+        pages, before, after = self.pages(300)
+        before.update({'corpus': ('160000', '5' * 40), 'scripts/run.sh': ('100644', '6' * 40),
+                       'tests/moved_from.cpp': ('100644', '7' * 40),
+                       'tests/removed.cpp': ('100644', '8' * 40)})
+        after.update({'corpus': ('160000', '9' * 40), 'scripts/run.sh': ('100755', '6' * 40),
+                      'tests/added.cpp': ('100644', '0' * 40),
+                      'tests/moved_to.cpp': ('100644', '7' * 40)})
+        expected = ['corpus', *pages, 'scripts/run.sh', 'tests/added.cpp',
+                    'tests/moved_from.cpp', 'tests/moved_to.cpp', 'tests/removed.cpp']
+        for job in self.READERS:
             with self.subTest(job=job):
-                self.assert_refused(job, {'files': self.rows(300)}, message)
+                self.assert_cut_list_read(job, pages, before, after, expected,
+                                          (False, False, True))
+
+    def test_a_truncated_tree_fails_closed(self):
+        read = [self.ENDPOINT, self.BASE_TREE, self.HEAD_TREE]
+        for job, (_, _, message, _) in self.READERS.items():
+            for endpoint, count in (('BASE_TREE', 2), ('HEAD_TREE', 3)):
+                for truncated in (True, None):
+                    with self.subTest(job=job, tree=endpoint, truncated=truncated):
+                        result, data, requests, output = self.run_cut_list(
+                            job, *self.pages(448), **{endpoint: {'truncated': truncated}})
+                        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn(message, result.stderr)
+                        self.assertIsNone(data, 'a failed reader must not publish a path file')
+                        self.assertEqual(output, '',
+                                         'a failed reader must not publish classification')
+                        self.assertEqual(requests, read[:count])
 
     def test_missing_null_and_non_list_files_fail_closed(self):
         for job, (_, message, _, _) in self.READERS.items():
@@ -12355,7 +12449,7 @@ print(json.dumps(fixture["response"] if not requests else {"files": None}))
         body = source[body_start:stop]
         if not keep_cap:
             body, count = re.subn(
-                r'(?m)^if len\(rows\) >= 300:\n    raise SystemExit\([^\n]+\)\n', '', body)
+                r'(?m)^if len\(rows\) >= 300:\n(?:    [^\n]*\n)+', '', body)
             self.assertEqual(count, 1)
         endpoint = ('endpoint = f"repos/{repo}/compare/{base}...{head}?per_page=100&page={page}"'
                     if job == 'admit' else
@@ -12426,6 +12520,26 @@ print(json.dumps(fixture["response"] if not requests else {"files": None}))
                     self.assertIn(
                         f'gke-pr.yml {job} must read the immutable compare list independently',
                         gke_admit_workflow_findings(self.workflow_with_reader(job, mutated)))
+
+    def test_preflight_pins_the_tree_reader_and_still_admits_the_one_that_stops(self):
+        for job, (_, _, truncated, _) in self.READERS.items():
+            trees, stop = (form.replace('TRUNCATED', truncated) for form in (
+                ci_preflight.GKE_COMPARE_TREES, ci_preflight.GKE_COMPARE_STOP))
+            self.assertIn(trees, _jobs(self.workflow)[job], 'the shipped reader reads the trees')
+            self.assertEqual(gke_admit_workflow_findings(
+                in_job(self.workflow, job, trees, stop)), [])
+            for before, after in (
+                    ('response["merge_base_commit"]["sha"]', 'os.environ["BASE_SHA"]'),
+                    ('is not False', 'is True'),
+                    ('(entry["mode"], entry["sha"])', 'entry["sha"]'),
+                    ('before.keys() | after.keys()', 'before.keys()'),
+                    ('if before.get(path) != after.get(path)', 'if path in before')):
+                with self.subTest(job=job, mutation=after):
+                    self.assertIn(before, trees)
+                    self.assertIn(
+                        f'gke-pr.yml {job} must read the immutable compare list independently',
+                        gke_admit_workflow_findings(in_job(
+                            self.workflow, job, trees, trees.replace(before, after, 1))))
 
 
 class GkePrArmProofTests(unittest.TestCase):

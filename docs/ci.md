@@ -1582,8 +1582,10 @@ variants already include a visible link to <https://pineforge.dev> on every
 page rendered by the theme, including source listings.
 
 The only job of `ci.yml` is `authz`; PR proof work lives in `gke-pr`.
-Admission checks the live PR, reads the payload-bound compare list once and fails closed at 300 files;
-the base tree's [`scripts/ci_docs_only.py`](../scripts/ci_docs_only.py) classifies the paths.
+Admission checks the live PR and reads the payload-bound compare list once. GitHub cuts that list at
+300 files; from there on the step reads the trees of the merge base and of the head, and takes every
+path whose blob or mode differs. It fails closed when GitHub truncates a tree.
+The base tree's [`scripts/ci_docs_only.py`](../scripts/ci_docs_only.py) classifies the paths.
 A changed path is documentation when it is a Markdown file (`*.md`) or lies
 under `docs/`, unless it lies under `.github/`, `benchmarks/`, `scripts/` or
 `tests/`, is a CMake file or a git control file such as `.gitattributes`, or is
