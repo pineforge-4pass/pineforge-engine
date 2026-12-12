@@ -495,20 +495,37 @@ void run_retention_binding() {
 } // namespace
 
 int main(int argc, char** argv) {
+    struct Sweep {
+        int bars;
+        std::string_view fixed;
+        std::string_view proportional[2];  // recording off, on
+    };
+    constexpr Sweep sweeps[] = {
+        {2000, "retired_2000", {"retired_2000", "retired_2000"}},
+        {4000, "retired_4000_fixed", {"retired_4000_off", "retired_4000_on"}},
+        {8000, "retired_8000_fixed", {"retired_8000_off", "retired_8000_on"}},
+    };
     const std::string_view group = argc > 1 ? argv[1] : "";
-    const bool retired = argc == 1 || group == name(Shape::RetiredBrackets);
+    const bool all_retired = argc == 1 || group == name(Shape::RetiredBrackets);
+    bool retired = all_retired;
+    for (const auto& sweep : sweeps)
+        if (group == sweep.fixed || group == sweep.proportional[0] || group == sweep.proportional[1])
+            retired = true;
     const bool missing_front = argc == 1 || group == name(Shape::MissingFront);
     const bool churn = argc == 1 || group == name(Shape::Churn);
     if (argc > 2 || !(retired || missing_front || churn)) return 2;
     try {
-        // All retired bracket sizes and recording modes share this reference.
+        // Every bracket part starts with the same first run, even when its
+        // own history or recording mode occurs later in the sweep.
         QuietRate reference{};
-        for (const int n : {2000, 4000, 8000}) {
+        for (const auto& sweep : sweeps) {
+            const int n = sweep.bars;
             // History and quiet length also vary independently: each size
             // runs both the same history and one proportional to its bars.
             for (const int history : {64, n / 16}) {
                 for (const bool recording : {false, true}) {
-                    if (retired) {
+                    const auto part = history == 64 ? sweep.fixed : sweep.proportional[recording];
+                    if (retired && (!reference.bars || all_retired || group == part)) {
                         const auto quiet = run_shape(Shape::RetiredBrackets, n, history, recording);
                         if (!reference.bars) reference = quiet;
                         require(quiet.rows * reference.bars == reference.rows * quiet.bars,

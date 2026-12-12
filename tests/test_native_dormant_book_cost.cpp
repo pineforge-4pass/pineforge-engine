@@ -351,7 +351,11 @@ StreamWindow stream(std::size_t rows, bool always_eager, bool force_one,
 int main(int argc, char** argv) {
     try {
         const std::string_view group = argc == 2 ? argv[1] : "";
-        if (group == "batch" || group == "stream") --argc;
+        const bool eager_only = group == "stream_eager";
+        const bool small_only = group == "stream_small";
+        const bool large_only = group == "stream_large";
+        const bool stream_only = group == "stream" || eager_only || small_only || large_only;
+        if (group == "batch" || stream_only) --argc;
         const bool io_only = argc == 2 && std::strcmp(argv[1], "--io-only") == 0;
         require(argc == 1 || io_only, "dormant cost test received an unknown argument");
 #if !defined(__linux__)
@@ -364,7 +368,7 @@ int main(int argc, char** argv) {
                 / static_cast<double>(rows_b - rows_a);
         };
 #endif
-        if (group != "stream") {
+        if (!stream_only) {
             const Costs small = batch(resident + 512, "small");
             const Costs large = batch(resident + resident, "large");
             // 24 placement bars leave the same late [32,40) window untouched.
@@ -460,39 +464,60 @@ int main(int argc, char** argv) {
             return 0;
         }
 #ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        const auto eager_small = stream(resident + 512, true, false, "small");
-        const auto eager_large = stream(resident + resident, true, false, "large");
+        StreamWindow eager_small, eager_large;
+        if (!large_only) eager_small = stream(resident + 512, true, false, "small");
+        if (!small_only) eager_large = stream(resident + resident, true, false, "large");
 #if defined(__linux__)
-        // Reuse the two existing eager runs; no extra warmup or tick work.
-        // Large-window minimum minus small-window maximum is conservative.
-        const auto eager_slope = pread_slope(eager_small.costs.preads.high, eager_large.costs.preads.low,
-                                            spilled_rows[0], spilled_rows[1]);
-        std::printf("eager read slope lower bound %zu->%zu = %.6f\n",
-                    spilled_rows[0], spilled_rows[1], eager_slope);
-        require(eager_slope >= 1.0,
-                "eager pread control costs less than one pread per additional spilled row");
+        if (!small_only && !large_only) {
+            // Large-window minimum minus small-window maximum is conservative.
+            const auto eager_slope = pread_slope(eager_small.costs.preads.high, eager_large.costs.preads.low,
+                                                spilled_rows[0], spilled_rows[1]);
+            std::printf("eager read slope lower bound %zu->%zu = %.6f\n",
+                        spilled_rows[0], spilled_rows[1], eager_slope);
+            require(eager_slope >= 1.0,
+                    "eager pread control costs less than one pread per additional spilled row");
+        }
 #endif
-        const auto forced_small = stream(resident + 512, false, true, "small");
-        const auto forced_large = stream(resident + resident, false, true, "large");
-        require(forced_small.eager_forced == 1 && forced_large.eager_forced == 1,
+        if (eager_only) {
+#if defined(__linux__)
+            dormant_io::print_fdmap();
+#endif
+            return 0;
+        }
+
+        // Only recovery compares the two forced windows. In that build the
+        // large part also needs the small forced run before its own.
+        StreamWindow forced_small, forced_large;
+        if (!large_only || PINEFORGE_TEST_DORMANT_RECOVERS != 0)
+            forced_small = stream(resident + 512, false, true, "small");
+        if (!small_only) forced_large = stream(resident + resident, false, true, "large");
+        const auto each_size = [&](auto check) {
+            return (large_only || check(forced_small, eager_small))
+                && (small_only || check(forced_large, eager_large));
+        };
+        require(each_size([](const auto& forced, const auto&) { return forced.eager_forced == 1; }),
                 "dormant cost excursion did not force exactly one eager point");
-        require(forced_small.fast_before > 0 && forced_large.fast_before > 0,
+        require(each_size([](const auto& forced, const auto&) { return forced.fast_before > 0; }),
                 "forced eager excursion never entered the fast path");
-        require(forced_small.continuation == eager_small.continuation
-                    && forced_large.continuation == eager_large.continuation,
+        require(each_size([](const auto& forced, const auto& eager) {
+                    return forced.continuation == eager.continuation;
+                }),
                 "forced eager excursion changed continuation bytes");
         if constexpr (PINEFORGE_TEST_DORMANT_RECOVERS != 0) {
-            require(forced_large.costs.allocations.high <= forced_small.costs.allocations.high * 2,
-                    "dormant recovery allocations grow with the spilled book");
-            require(forced_large.costs.lookup_rows.high == forced_small.costs.lookup_rows.high
-                        && forced_large.costs.lookup_steps.high == forced_small.costs.lookup_steps.high,
-                    "dormant recovery lookup cost grows with the spilled book");
+            if (!small_only) {
+                require(forced_large.costs.allocations.high <= forced_small.costs.allocations.high * 2,
+                        "dormant recovery allocations grow with the spilled book");
+                require(forced_large.costs.lookup_rows.high == forced_small.costs.lookup_rows.high
+                            && forced_large.costs.lookup_steps.high == forced_small.costs.lookup_steps.high,
+                        "dormant recovery lookup cost grows with the spilled book");
 #if defined(__linux__)
-            require(forced_large.costs.preads.high == forced_small.costs.preads.high,
-                    "dormant recovery preads grow with the spilled book");
+                require(forced_large.costs.preads.high == forced_small.costs.preads.high,
+                        "dormant recovery preads grow with the spilled book");
 #endif
-            require(forced_small.fast_after > forced_small.fast_before
-                        && forced_large.fast_after > forced_large.fast_before,
+            }
+            require(each_size([](const auto& forced, const auto&) {
+                        return forced.fast_after > forced.fast_before;
+                    }),
                     "dormant recovery never re-entered the fast path");
         } else {
             const auto equal_to_base = [](Window actual, Window reference) {
@@ -500,21 +525,25 @@ int main(int argc, char** argv) {
                 return actual.high <= reference.high + jitter
                     && reference.low <= actual.low + jitter;
             };
-            require(equal_to_base(forced_small.costs.allocations, eager_small.costs.allocations)
-                        && equal_to_base(forced_large.costs.allocations, eager_large.costs.allocations),
+            require(each_size([&](const auto& forced, const auto& eager) {
+                        return equal_to_base(forced.costs.allocations, eager.costs.allocations);
+                    }),
                     "persistent eager fallback allocations differ from the eager reference");
-            require(equal_to_base(forced_small.costs.lookup_rows, eager_small.costs.lookup_rows)
-                        && equal_to_base(forced_large.costs.lookup_rows, eager_large.costs.lookup_rows)
-                        && equal_to_base(forced_small.costs.lookup_steps, eager_small.costs.lookup_steps)
-                        && equal_to_base(forced_large.costs.lookup_steps, eager_large.costs.lookup_steps),
+            require(each_size([&](const auto& forced, const auto& eager) {
+                        return equal_to_base(forced.costs.lookup_rows, eager.costs.lookup_rows);
+                    }) && each_size([&](const auto& forced, const auto& eager) {
+                        return equal_to_base(forced.costs.lookup_steps, eager.costs.lookup_steps);
+                    }),
                     "persistent eager fallback lookup costs differ from the eager reference");
 #if defined(__linux__)
-            require(equal_to_base(forced_small.costs.preads, eager_small.costs.preads)
-                        && equal_to_base(forced_large.costs.preads, eager_large.costs.preads),
+            require(each_size([&](const auto& forced, const auto& eager) {
+                        return equal_to_base(forced.costs.preads, eager.costs.preads);
+                    }),
                     "persistent eager fallback preads differ from the eager reference");
 #endif
-            require(forced_small.fast_after == forced_small.fast_before
-                        && forced_large.fast_after == forced_large.fast_before,
+            require(each_size([](const auto& forced, const auto&) {
+                        return forced.fast_after == forced.fast_before;
+                    }),
                     "persistent eager fallback resumed fast matching without recovery enabled");
         }
 #endif

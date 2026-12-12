@@ -3711,21 +3711,35 @@ function(pineforge_add_unit_test test_name)
         add_test(NAME test_ta_history_cache_slices_cover
             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_ta_history_cache_split.py)
     elseif(test_name STREQUAL "test_multi_day_periods_bounded")
-        add_test(NAME test_multi_day_periods_bounded_slice_1 COMMAND ${test_name} table)
+        add_test(NAME test_multi_day_periods_bounded_slice_1 COMMAND ${test_name} table_regular)
         add_test(NAME test_multi_day_periods_bounded_slice_2 COMMAND ${test_name} partition)
         add_test(NAME test_multi_day_periods_bounded_slice_3 COMMAND ${test_name} date_order)
         add_test(NAME test_multi_day_periods_bounded_slice_4
             COMMAND ${test_name} f16_f17_long_unordered_feed_memory)
+        add_test(NAME test_multi_day_periods_bounded_slice_5 COMMAND ${test_name} table_daily)
+        add_test(NAME test_multi_day_periods_bounded_slice_6 COMMAND ${test_name} table_sessions)
+        add_test(NAME test_multi_day_periods_bounded_slice_7 COMMAND ${test_name} table_aux)
+        add_test(NAME test_multi_day_periods_bounded_slice_8 COMMAND ${test_name} table_around)
         set_tests_properties(
             test_multi_day_periods_bounded_slice_1
             test_multi_day_periods_bounded_slice_2
             test_multi_day_periods_bounded_slice_3
             test_multi_day_periods_bounded_slice_4
+            test_multi_day_periods_bounded_slice_5
+            test_multi_day_periods_bounded_slice_6
+            test_multi_day_periods_bounded_slice_7
+            test_multi_day_periods_bounded_slice_8
             PROPERTIES COST 700)
     elseif(test_name STREQUAL "test_retirement_work_scaling")
-        add_test(NAME test_retirement_work_scaling_slice_1 COMMAND ${test_name} retired_brackets)
+        add_test(NAME test_retirement_work_scaling_slice_1 COMMAND ${test_name} retired_2000)
         add_test(NAME test_retirement_work_scaling_slice_2 COMMAND ${test_name} missing_front)
         add_test(NAME test_retirement_work_scaling_slice_3 COMMAND ${test_name} churn)
+        add_test(NAME test_retirement_work_scaling_slice_4 COMMAND ${test_name} retired_4000_fixed)
+        add_test(NAME test_retirement_work_scaling_slice_5 COMMAND ${test_name} retired_4000_off)
+        add_test(NAME test_retirement_work_scaling_slice_6 COMMAND ${test_name} retired_4000_on)
+        add_test(NAME test_retirement_work_scaling_slice_7 COMMAND ${test_name} retired_8000_fixed)
+        add_test(NAME test_retirement_work_scaling_slice_8 COMMAND ${test_name} retired_8000_off)
+        add_test(NAME test_retirement_work_scaling_slice_9 COMMAND ${test_name} retired_8000_on)
     elseif(test_name STREQUAL "test_native_dormant_book_switch")
         add_test(NAME test_native_dormant_book_switch_slice_1 COMMAND ${test_name} unprepared)
         add_test(NAME test_native_dormant_book_switch_slice_2 COMMAND ${test_name} prepared)
@@ -3749,7 +3763,9 @@ function(pineforge_add_unit_test test_name)
         add_test(NAME test_cache_policy_v1_slice_6 COMMAND ${test_name} setup_empty_to_explicit)
     elseif(test_name STREQUAL "test_native_dormant_book_cost")
         add_test(NAME test_native_dormant_book_cost_slice_1 COMMAND ${test_name} batch)
-        add_test(NAME test_native_dormant_book_cost_slice_2 COMMAND ${test_name} stream)
+        add_test(NAME test_native_dormant_book_cost_slice_2 COMMAND ${test_name} stream_eager)
+        add_test(NAME test_native_dormant_book_cost_slice_3 COMMAND ${test_name} stream_small)
+        add_test(NAME test_native_dormant_book_cost_slice_4 COMMAND ${test_name} stream_large)
     elseif(test_name STREQUAL "test_parent_terminal_scratch")
         add_test(NAME test_parent_terminal_scratch_slice_1 COMMAND ${test_name} scratch)
         add_test(NAME test_parent_terminal_scratch_slice_2 COMMAND ${test_name} limits)
@@ -4094,7 +4110,10 @@ endforeach()
 
 if(TEST test_retirement_work_scaling_slice_1)
     set_property(TEST test_retirement_work_scaling_slice_1 test_retirement_work_scaling_slice_2
-        test_retirement_work_scaling_slice_3 APPEND PROPERTY LABELS no-sanitizers)
+        test_retirement_work_scaling_slice_3 test_retirement_work_scaling_slice_4
+        test_retirement_work_scaling_slice_5 test_retirement_work_scaling_slice_6
+        test_retirement_work_scaling_slice_7 test_retirement_work_scaling_slice_8
+        test_retirement_work_scaling_slice_9 APPEND PROPERTY LABELS no-sanitizers)
 endif()
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
