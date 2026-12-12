@@ -3460,8 +3460,10 @@ and quantities"); what a host sees:
   `pf_native_run_spec_ext_v1`. The Pine adapter does not declare it and keeps
   its own `1e-10` rule (`docs/native-settlement.md`, "Quantity tolerance").
 - A deduction an OCA-Reduce sibling cannot take is absorbed, and the run goes
-  on (the absorbed-deduction rule). In a group with `GroupEffect::Reduce` a member's fill is
-  deducted from every live sibling: from its remaining units (a
+  on (the absorbed-deduction rule). With `GroupEffect::Reduce`, a fill cancels
+  siblings known to trade on the opposite side and deducts its units from
+  siblings on the same side or whose direction is still unknown.
+  The deduction comes from the sibling's remaining units (a
   `ReservationReducedEvent`; C `PF_NATIVE_EVENT_RESERVATION_REDUCED`), or,
   while its units are not known, into its pending total (a
   `DeferredGroupAdjustmentEvent`; C `PF_NATIVE_EVENT_DEFERRED_GROUP`), which

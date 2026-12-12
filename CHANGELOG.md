@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Withdrawing a resting entry or order with `strategy.cancel` withdraws its whole cancel group, even on a later bar. In a reduce group, a fill lowers orders on its side by the filled units and cancels orders on the other side.
 - On an intraday chart, the route for a daily `request.security` site no longer depends on the symbol type.
 - API removal: `BacktestEngine::session_template_knows_early_close()` is removed. No engine code calls it; the early-close rule that used it no longer keys on the instrument class.
 - A stop that turns a position checks its opening units against the sending bar's equity. A shortfall after the fill is handled by the margin check.

@@ -531,6 +531,7 @@ struct BindCohort {
 enum class CloseOrder : std::uint8_t { OldestFirst, OwnFirst };
 using Owner = std::variant<Independent, WaitForApplied, BindOpening, BindOpenings, BindCohort>;
 
+/// Reduce deducts the fill from siblings on its side and cancels known opposite siblings.
 enum class GroupEffect : std::uint8_t { Cancel = 0, Reduce = 1 };
 struct NoGroup {};
 struct Member {
@@ -2512,9 +2513,10 @@ private:
                                ChainIds* ids,
                                double* total);
     ReceiptLookup receipt_lookup(const EventId& cause, const RequestHandle& recipient,
-                                 GroupEffect effect, uint64_t* outcome) const;
+                                 GroupEffect effect, const ExecutionAppliedEvent& fill) const;
     bool authenticate_receipt_outcome(const CommandEvent& event, const EventId& cause,
-                                      const RequestHandle& recipient, GroupEffect effect) const;
+                                      const RequestHandle& recipient, GroupEffect effect,
+                                      const ExecutionAppliedEvent& fill) const;
     /// The first retained group-effect key whose cause is above `retired`
     /// (the end of the keys when none): the base retire_history moves to. Reads
     /// the external log, so it may throw; apply_receipt_base cannot.

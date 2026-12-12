@@ -544,6 +544,37 @@ Side side_from_opened(double opened_units) noexcept {
     return opened_units < 0.0 ? Side::Short : Side::Long;
 }
 
+std::optional<Side> declared_side(const OrderIntent& intent) noexcept {
+    if (const auto* tx = as_transact(intent)) return side_from_opened(tx->signed_units);
+    if (const auto* turn = as_reverse_to(intent)) return side_from_opened(turn->signed_units);
+    if (const auto* sized = as_host_sized(intent)) return sized->side;
+    if (const auto* sized = as_sized(intent)) return sized->side;
+    return std::nullopt;
+}
+
+// A close trades against its bound position. Until it binds, or when only
+// the consumer can read the cohort, neither side can be assumed.
+std::optional<bool> working_is_buy_on(const OrderIntent& intent, const Authority& authority,
+                                      std::optional<Side> cohort_side = std::nullopt) noexcept {
+    if (const auto side = declared_side(intent)) return *side == Side::Long;
+    if (const auto* close = std::get_if<BookClose>(&authority)) return close->side == Side::Short;
+    if (const auto* close = std::get_if<OpeningClose>(&authority)) return close->side == Side::Short;
+    if (const auto* close = std::get_if<OpeningsClose>(&authority)) return close->side == Side::Short;
+    if (std::holds_alternative<CohortClose>(authority) && cohort_side)
+        return *cohort_side == Side::Short;
+    return std::nullopt;
+}
+
+bool opposite_group_sides(const ExecutionAppliedEvent& fill, const Request& recipient,
+                          const Authority& authority) noexcept {
+    // A transaction that only closed units still declares its side. The
+    // unsigned closed quantity of a pure close cannot tell us which way it traded.
+    const auto side = fill.opened_units != 0.0 ? side_from_opened(fill.opened_units)
+                                              : declared_side(fill.request().intent);
+    const auto buy = working_is_buy_on(recipient.intent, authority);
+    return side && buy && (*side == Side::Long) != *buy;
+}
+
 bool position_matches(const PositionIdentity& position, int64_t cycle, Side side) noexcept {
     const auto* nonflat = std::get_if<PositionNonflat>(&position);
     return nonflat && nonflat->cycle == cycle && nonflat->side == side && cycle > 0;
@@ -3692,7 +3723,8 @@ std::size_t WorkingRequestCore::retire_cohort_receipts(std::size_t through) noex
 bool WorkingRequestCore::authenticate_receipt_outcome(const CommandEvent& event,
                                                       const EventId& cause,
                                                       const RequestHandle& recipient,
-                                                      GroupEffect effect) const {
+                                                      GroupEffect effect,
+                                                      const ExecutionAppliedEvent& fill) const {
     if (const auto* reduced = std::get_if<ReservationReducedEvent>(&event)) {
         return effect == GroupEffect::Reduce && reduced->cause == cause
             && reduced->recipient == recipient && reduced->effect == GroupEffect::Reduce
@@ -3704,14 +3736,13 @@ bool WorkingRequestCore::authenticate_receipt_outcome(const CommandEvent& event,
             && deferred->definition && deferred->definition->handle == recipient;
     }
     if (const auto* cancelled = std::get_if<CancelledEvent>(&event)) {
-        const bool allowed_effect = effect == GroupEffect::Cancel
-            || (effect == GroupEffect::Reduce
-                && std::holds_alternative<RemainingProjectionFlattenAll>(cancelled->unexecuted)
-                && cancelled->definition
-                && as_flatten(cancelled->definition->request.intent));
-        return allowed_effect && cancelled->reason == CancelReason::Group
-            && cancelled->cause == cause && cancelled->definition
-            && cancelled->definition->handle == recipient;
+        if (cancelled->reason != CancelReason::Group || cancelled->cause != cause
+            || !cancelled->definition || cancelled->handle() != recipient) return false;
+        if (effect == GroupEffect::Cancel) return true;
+        if (effect != GroupEffect::Reduce) return false;
+        if (std::holds_alternative<RemainingProjectionFlattenAll>(cancelled->unexecuted))
+            return as_flatten(cancelled->request().intent) != nullptr;
+        return opposite_group_sides(fill, cancelled->request(), cancelled->prior_authority);
     }
     return false;
 }
@@ -3903,7 +3934,7 @@ GroupEffectReceipt WorkingRequestCore::group_effect_receipt(std::size_t index) c
 // log by position, and both handles of a key are the core's own run.
 WorkingRequestCore::ReceiptLookup WorkingRequestCore::receipt_lookup(
         const EventId& cause, const RequestHandle& recipient, GroupEffect effect,
-        uint64_t* outcome) const {
+        const ExecutionAppliedEvent& fill) const {
     assert(cause.ordinal > retired_through_ && "native group receipt lookup is below the window");
     const uint64_t base = group_effect_receipt_base();
     const uint64_t count = group_effect_receipt_count();
@@ -3937,11 +3968,10 @@ WorkingRequestCore::ReceiptLookup WorkingRequestCore::receipt_lookup(
     // A retired cause never reaches this lookup or keeps a key.
     if (found.outcome > retired_through_) {
         const CommandEvent* event = event_at(EventId{identity_, found.outcome});
-        if (!event || !authenticate_receipt_outcome(*event, cause, recipient, effect)) {
+        if (!event || !authenticate_receipt_outcome(*event, cause, recipient, effect, fill)) {
             return ReceiptLookup::Conflict;
         }
     }
-    if (outcome) *outcome = found.outcome;
     return ReceiptLookup::Present;
 }
 
@@ -4640,33 +4670,7 @@ bool WorkingRequestCore::trigger_permits_driver(const Trigger& trigger,
 
 bool WorkingRequestCore::working_is_buy(const LiveRequest& live,
                                         std::optional<Side> cohort_side) const noexcept {
-    if (const auto* transact = as_transact(live.request().intent)) {
-        return transact->signed_units > 0.0;
-    }
-    if (const auto* reverse_to = as_reverse_to(live.request().intent)) {
-        return reverse_to->signed_units > 0.0;
-    }
-    if (const auto* sized = as_host_sized(live.request().intent)) {
-        if (sized->kind == HostSizedKind::Open && sized->side) {
-            return *sized->side == Side::Long;
-        }
-    }
-    if (const auto* native_sized = as_sized(live.request().intent)) {
-        return native_sized->side == Side::Long;
-    }
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        return close->side == Side::Short;
-    }
-    if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        return close->side == Side::Short;
-    }
-    if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        return close->side == Side::Short;
-    }
-    if (std::holds_alternative<CohortClose>(live.authority) && cohort_side) {
-        return *cohort_side == Side::Short;
-    }
-    return false;
+    return working_is_buy_on(live.request().intent, live.authority, cohort_side).value_or(false);
 }
 
 EligibilityFacts WorkingRequestCore::eligibility_facts(
@@ -7780,8 +7784,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     if (member->effect == GroupEffect::Reduce && !(payload->filled_working > 0.0)) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    uint64_t seen = 0;
-    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, &seen);
+    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, *payload);
     if (lookup == ReceiptLookup::Present) return NoChange{NoChangeReason::AlreadyApplied};
     if (lookup == ReceiptLookup::Conflict) {
         return PreparationError{CoreFailure::ConflictingReceipt, applied, recipient};
@@ -7810,19 +7813,22 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     plan.receipt_recipient = recipient;
     plan.receipt_effect = member->effect;
 
+    if (member->effect == GroupEffect::Cancel
+        || std::holds_alternative<RemainingFlattenAll>(live.remaining)
+        || opposite_group_sides(*payload, live.request(), live.authority)) {
+        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+        plan.events.emplace_back(make_cancelled(
+                ordinal, live, CancelReason::Group, applied,
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
+        plan.live_change = kLiveErase;
+        plan.live_index = live_index;
+        plan.receipt_outcome = ordinal;
+        return finish_mutation(std::move(plan));
+    }
+
     if (std::holds_alternative<RemainingUnbound>(live.remaining)
         || std::holds_alternative<RemainingDeferred>(live.remaining)
         || std::holds_alternative<NoTarget>(live.remaining)) {
-        if (member->effect == GroupEffect::Cancel) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            plan.events.emplace_back(make_cancelled(
-                    ordinal, live, CancelReason::Group, applied,
-                    payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            plan.receipt_outcome = ordinal;
-            return finish_mutation(std::move(plan));
-        }
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         PendingDeferred after;
         PendingAdjustments before = live.pending;
@@ -7867,18 +7873,6 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
             plan.live_index = live_index;
             plan.live_row = std::move(updated);
         }
-        plan.receipt_outcome = ordinal;
-        return finish_mutation(std::move(plan));
-    }
-
-    if (member->effect == GroupEffect::Cancel
-        || std::holds_alternative<RemainingFlattenAll>(live.remaining)) {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        plan.events.emplace_back(make_cancelled(
-                ordinal, live, CancelReason::Group, applied,
-                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
-        plan.live_change = kLiveErase;
-        plan.live_index = live_index;
         plan.receipt_outcome = ordinal;
         return finish_mutation(std::move(plan));
     }
@@ -7951,8 +7945,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     if (member->effect == GroupEffect::Reduce && !(payload->filled_working > 0.0)) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    uint64_t seen = 0;
-    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, &seen);
+    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, *payload);
     if (lookup == ReceiptLookup::Present) return NoChange{NoChangeReason::AlreadyApplied};
     if (lookup == ReceiptLookup::Conflict) {
         return PreparationError{CoreFailure::ConflictingReceipt, applied, recipient};
@@ -7990,16 +7983,19 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
         return Installed{finish_direct(first)};
     };
 
+    if (effect == GroupEffect::Cancel
+        || std::holds_alternative<RemainingFlattenAll>(live.remaining)
+        || opposite_group_sides(*payload, live.request(), live.authority)) {
+        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+        return end_with_receipt(make_cancelled(
+                ordinal, live, CancelReason::Group, applied,
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index),
+                                ordinal);
+    }
+
     if (std::holds_alternative<RemainingUnbound>(live.remaining)
         || std::holds_alternative<RemainingDeferred>(live.remaining)
         || std::holds_alternative<NoTarget>(live.remaining)) {
-        if (effect == GroupEffect::Cancel) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            return end_with_receipt(make_cancelled(
-                    ordinal, live, CancelReason::Group, applied,
-                    payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index),
-                                    ordinal);
-        }
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         PendingDeferred after;
         PendingAdjustments before = live.pending;
@@ -8041,15 +8037,6 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
         if (!absorbed) live.pending = after;
         receipt(ordinal);
         return Installed{finish_direct(first)};
-    }
-
-    if (effect == GroupEffect::Cancel
-        || std::holds_alternative<RemainingFlattenAll>(live.remaining)) {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        return end_with_receipt(make_cancelled(
-                ordinal, live, CancelReason::Group, applied,
-                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index),
-                                ordinal);
     }
 
     const double before_q = working_units(live.remaining);

@@ -16438,85 +16438,76 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     const auto waiting = [&] {
         return pending_same_bar_commands_.size() + pending_entries_.size()
             + pending_bracket_legs_.size() + delayed_market_orders_.size()
+            + pending_coof_requests_.size() + deferred_open_marketable_sells_.size()
             + anchored_relative_legs_.size();
     };
     const auto before = waiting();
-    stash_id_bound_exits(id);
+    // A resting member, sent or still in a queue, takes its cancel group along.
+    const auto member = [](const PlacementSnapshot& row) {
+        const auto [name, type] = opening_group(row.exit_levels.limit, row.exit_levels.stop,
+                                                row.oca_name, row.oca_type);
+        return type == 1 && !name.empty();
+    };
+    const auto visit_members = [&](auto visit) {
+        for (const auto& handle : live_handles_) {
+            const auto row = placement_.find(handle.incarnation);
+            if (row != placement_.end() && member(row->second) && !coof_leg_reaches_exit(row->second)
+                && detail::run_consumer(require_host()).request_core().find_live(handle))
+                visit(row->second);
+        }
+        const auto queued = [&](const auto& queue) {
+            for (const auto& item : queue) if (member(item.snapshot)) visit(item.snapshot);
+        };
+        queued(pending_same_bar_commands_);
+        queued(pending_entries_);
+        queued(pending_coof_requests_);
+        queued(deferred_open_marketable_sells_);
+    };
+    std::vector<SourceId> groups, peers;
+    visit_members([&](const PlacementSnapshot& row) {
+        if (row.source_id == id) groups.push_back(row.oca_name);
+    });
+    const auto in_group = [&](const PlacementSnapshot& row) {
+        return member(row) && std::find(groups.begin(), groups.end(), row.oca_name) != groups.end();
+    };
+    if (!groups.empty()) visit_members([&](const PlacementSnapshot& row) {
+        if (row.source_id != id && in_group(row)
+            && std::find(peers.begin(), peers.end(), row.source_id) == peers.end())
+            peers.push_back(row.source_id);
+    });
+    // Stash each entry's exits before removing the orders they are bound to.
+    const auto withdraw_entry = [&](const SourceId& key) {
+        stash_id_bound_exits(key);
+        NamedEntryCancelToken token;
+        for (const auto& handle : live_handles_) {
+            const auto row = placement_.find(handle.incarnation);
+            if (row == placement_.end()) continue;
+            if (row->second.family == PineOrderFamily::Entry && row->second.source_id == key)
+                token.entry_incarnation = handle.incarnation;
+            else if (AdapterLookupIndex::exit_leg(row->second.family) && row->second.from_entry == key
+                     && !token.surviving_exit_incarnation)
+                token.surviving_exit_incarnation = handle.incarnation;
+        }
+        if (token.entry_incarnation) named_entry_cancel_tokens_[key] = token;
+        else named_entry_cancel_tokens_.erase(key);
+    };
+    withdraw_entry(id);
+    for (const auto& peer : peers) withdraw_entry(peer);
     if (PF_RARE(!id_bound_exits_.empty())) {
         id_bound_exits_.erase(std::remove_if(id_bound_exits_.begin(), id_bound_exits_.end(),
             [&](const IdBoundExit& row) { return row.exit_id == id; }), id_bound_exits_.end());
     }
-    // A limit entry's withdrawal reaches its cancel group only in the
-    // calculation that wrote it. A fill can start another pass on the same bar.
-    std::optional<OrderBirth> current_birth;
-    std::vector<SourceId> cancel_groups;
-    const auto in_current_pass = [&](const PlacementSnapshot& row) {
-        return current_birth && row.birth.cause() == current_birth->cause()
-            && row.birth.bar() == current_birth->bar()
-            && row.birth.timestamp() == current_birth->timestamp()
-            && row.birth.evaluation_ordinal() == current_birth->evaluation_ordinal();
-    };
-    const auto collect_group = [&](const PlacementSnapshot& row,
-                                   const native_order::RequestHandle* handle) {
-        if (row.source_id != id || row.family != PineOrderFamily::Entry
-            || row.oca_type != 1 || row.oca_name.empty()
-            || !price_present(row.exit_levels.limit)) return;
-        if (!current_birth) {
-            if (!detail::callback_point(require_host())) return;
-            current_birth = capture_order_birth();
-        }
-        if (!in_current_pass(row)) return;
-        if (handle) {
-            if (coof_leg_reaches_exit(row)) return;
-            if (auto* consumer = bound_consumer()) {
-                if (!as_native_consumer(*consumer).request_core().find_live(*handle)) return;
-            } else {
-                const auto working = require_host().native_working_requests();
-                if (std::none_of(working.begin(), working.end(), [&](const NativeWorkingRequest& request) {
-                        return request.definition->handle == *handle;
-                    })) return;
-            }
-        }
-        if (std::find(cancel_groups.begin(), cancel_groups.end(), row.oca_name) == cancel_groups.end())
-            cancel_groups.push_back(row.oca_name);
-    };
-    NamedEntryCancelToken token;
-    for (const auto& handle : live_handles_) {
-        const auto snapshot = placement_.find(handle.incarnation);
-        if (snapshot == placement_.end()) continue;
-        const auto family = snapshot->second.family;
-        if (family == PineOrderFamily::Entry && snapshot->second.source_id == id) {
-            token.entry_incarnation = handle.incarnation;
-            collect_group(snapshot->second, &handle);
-        } else if ((family == PineOrderFamily::ExitLimit || family == PineOrderFamily::ExitStop
-                    || family == PineOrderFamily::ExitTrail)
-                   && snapshot->second.from_entry == id
-                   && token.surviving_exit_incarnation == 0) {
-            token.surviving_exit_incarnation = handle.incarnation;
-        }
-    }
-    if (token.entry_incarnation != 0) named_entry_cancel_tokens_[id] = token;
-    else named_entry_cancel_tokens_.erase(id);
-    for (const auto& command : pending_same_bar_commands_) collect_group(command.snapshot, nullptr);
-    for (const auto& entry : pending_entries_) collect_group(entry.snapshot, nullptr);
+    // A peer contributes only its opening, never an unrelated exit under its id.
     const auto matches_cancel = [&](const PlacementSnapshot& row) {
-        return row.source_id == id
-            || (!cancel_groups.empty() && row.family == PineOrderFamily::Entry
-                && row.oca_type == 1 && in_current_pass(row)
-                && std::find(cancel_groups.begin(), cancel_groups.end(), row.oca_name)
-                    != cancel_groups.end());
+        return (row.source_id == id && row.family != PineOrderFamily::Close
+                && row.family != PineOrderFamily::CloseAll) || in_group(row);
+    };
+    const auto remove_orders = [&](auto& queue) {
+        queue.erase(std::remove_if(queue.begin(), queue.end(),
+            [&](const auto& item) { return matches_cancel(item.snapshot); }), queue.end());
     };
     const auto same_bar_before = pending_same_bar_commands_.size();
-    // strategy.cancel(id) cancels entry/order/exit orders, never strategy.close
-    // or strategy.close_all (#1057).
-    const auto is_close_family = [](PineOrderFamily family) noexcept {
-        return family == PineOrderFamily::Close || family == PineOrderFamily::CloseAll;
-    };
-    pending_write(pending_same_bar_commands_).erase(std::remove_if(pending_same_bar_commands_.begin(),
-        pending_same_bar_commands_.end(), [&](const PendingSameBarCommand& command) {
-            return matches_cancel(command.snapshot)
-                && !is_close_family(command.snapshot.family);
-        }), pending_same_bar_commands_.end());
+    remove_orders(pending_write(pending_same_bar_commands_));
     if (pending_same_bar_commands_.size() != same_bar_before)
         source_batch_mutated_ = true;
     if (!close_batch_callsites_.empty()) {
@@ -16536,10 +16527,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
                     const auto found = placement_.find(handle.incarnation);
                     if (found == placement_.end()) continue;
                     const auto& row = found->second;
-                    const bool exit_leg = row.family == PineOrderFamily::ExitLimit
-                        || row.family == PineOrderFamily::ExitStop
-                        || row.family == PineOrderFamily::ExitTrail;
-                    if (exit_leg && row.source_id == id && row.from_entry == site.id) {
+                    if (AdapterLookupIndex::exit_leg(row.family) && row.source_id == id && row.from_entry == site.id) {
                         cancelled_old_exit = true;
                         break;
                     }
@@ -16548,10 +16536,7 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
             if (!cancelled_old_exit) {
                 for (const auto& leg : pending_bracket_legs_) {
                     const auto& row = leg.snapshot;
-                    const bool exit_leg = row.family == PineOrderFamily::ExitLimit
-                        || row.family == PineOrderFamily::ExitStop
-                        || row.family == PineOrderFamily::ExitTrail;
-                    if (exit_leg && row.source_id == id && row.from_entry == site.id) {
+                    if (AdapterLookupIndex::exit_leg(row.family) && row.source_id == id && row.from_entry == site.id) {
                         cancelled_old_exit = true;
                         break;
                     }
@@ -16566,14 +16551,17 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
             pending_same_bar_close_qty_ += command.snapshot.requested_qty;
     }
     pending_relative_exits_.erase(std::remove_if(pending_relative_exits_.begin(), pending_relative_exits_.end(),
-        [&](const PendingRelativeExit& value) { return value.exit_id == id || value.from_entry == id; }),
+        [&](const PendingRelativeExit& value) {
+            return value.exit_id == id || value.from_entry == id
+                || std::find(peers.begin(), peers.end(), value.from_entry) != peers.end();
+        }),
         pending_relative_exits_.end());
     withdraw_anchored_relative_legs(&id, nullptr);
     withdraw_anchored_relative_legs(nullptr, &id);
+    for (const auto& peer : peers) withdraw_anchored_relative_legs(nullptr, &peer);
     pending_write(pending_entries_).erase(std::remove_if(pending_entries_.begin(), pending_entries_.end(),
         [&](const PendingEntry& entry) {
-            if (!matches_cancel(entry.snapshot) || is_close_family(entry.snapshot.family))
-                return false;
+            if (!matches_cancel(entry.snapshot)) return false;
             if (entry.snapshot.command_sequence == whole_lot_qty_close_entry_seq_)
                 whole_lot_qty_close_entry_seq_ = 0;
             return true;
@@ -16581,13 +16569,9 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     pending_write(pending_bracket_legs_).erase(std::remove_if(pending_bracket_legs_.begin(), pending_bracket_legs_.end(),
         [&](const PendingBracketLeg& leg) { return leg.snapshot.source_id == id; }),
         pending_bracket_legs_.end());
-    delayed_market_orders_.erase(
-        std::remove_if(delayed_market_orders_.begin(), delayed_market_orders_.end(),
-            [&](const DelayedMarketOrder& order) {
-                return order.snapshot.source_id == id
-                    && !is_close_family(order.snapshot.family);
-            }),
-        delayed_market_orders_.end());
+    remove_orders(delayed_market_orders_);
+    remove_orders(deferred_open_marketable_sells_);
+    remove_orders(pending_write(pending_coof_requests_));
     // A gapped stop waiting for a margin-call revival is withdrawn with the
     // rest of the id (retire_cancelled_exits).
     pending_margin_revivals_.erase(std::remove_if(pending_margin_revivals_.begin(),
@@ -16598,7 +16582,6 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
     for (const auto& handle : live_handles_) {
         const auto snapshot = placement_.find(handle.incarnation);
         if (snapshot != placement_.end() && matches_cancel(snapshot->second)
-            && !is_close_family(snapshot->second.family)
             && !coof_leg_reaches_exit(snapshot->second)) {
             matches.push_back(handle);
         }

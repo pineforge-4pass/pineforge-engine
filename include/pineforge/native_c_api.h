@@ -473,7 +473,7 @@ typedef enum pf_native_group_e {
 /** What a filled group member does to its siblings. */
 typedef enum pf_native_group_effect_e {
     PF_NATIVE_GROUP_CANCEL = 0,
-    PF_NATIVE_GROUP_REDUCE = 1
+    PF_NATIVE_GROUP_REDUCE = 1 /**< Deduct the fill from siblings on its side and cancel known opposite siblings. */
 } pf_native_group_effect_t;
 
 /** Which identity text #strategy_native_cancel_where_v1 compares.
