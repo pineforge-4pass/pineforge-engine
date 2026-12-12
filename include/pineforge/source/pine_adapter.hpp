@@ -371,15 +371,10 @@ struct PlacementSnapshot {
     bool history_whole_lot_close = false;
     // A stored price refusal contributes no projected or executable units.
     bool signal_price_refused = false;
+    // Retain both cap fields for stored snapshots and named readback.
+    // An entry over the cap no longer creates a snapshot.
     bool projection_over_pyramiding = false;
     bool projection_opposite_market_predecessor = false;
-    // Set when a pure stop entry under process_orders_on_close (pyramiding=1,
-    // bar magnifier on, fixed unit qty, no OCA) is co-placed from flat on the
-    // same bar as an earlier same-direction market entry (#1141). Kept separate
-    // from projection_over_pyramiding so only validate_precommit's #1141 guard
-    // reads it; margin-0 withdrawal, exit reservations and observers keep
-    // main's projection_over_pyramiding value. It sits in the padding before
-    // projection_predecessor so every pinned PlacementSnapshot offset holds.
     bool coplaced_stop_over_pyramiding = false;
     std::uint64_t projection_predecessor = 0;
     // The source_sequence of the oldest row reached by following
@@ -522,9 +517,7 @@ struct ExitBindingRuleSwitches {
     // flattens, resting from an earlier bar, survives that close when it is
     // a stop, as a limit does.
     bool resting_stop_entry_survives_close = true;
-    // Under process_orders_on_close a priced add of an id holding no lot,
-    // still at the pyramiding cap once its bar's closes are done, leaves the
-    // book at the next opening, judged at that opening only.
+    // Retained for the exit binding fixture. The entry cap now applies at the call.
     bool priced_add_at_cap_not_placed = true;
     // A held global exit with relative legs (profit, loss) covers the
     // position entry by entry once it holds two entries: each entry has its
@@ -2685,7 +2678,7 @@ private:
     bool same_bar_market_tx_scope() const;
     bool fixed_unmargined_market_batch_scope() const;
     void reroute_fixed_entries_before_request(bool invalidate_batch = true);
-    std::size_t accepted_entries_in_cycle(bool is_long, const SourceId& id) const;
+    std::size_t accepted_entries_in_cycle(bool is_long, const SourceId& id, double closed) const;
     bool opposite_entry_opening_pending(bool is_long) const;
     bool keeps_sequential_sizing(bool is_long, double position) const noexcept;
     bool contributes_to_position(const PlacementSnapshot&, const OrderBirth&, std::int64_t) const;
@@ -2927,7 +2920,6 @@ private:
     void withdraw_void_exits(const SourceId& entry_id);
     void settle_void_global_exits(bool market_entry);
     void bind_pending_exits_to_fill(const SourceId& entry_id);
-    void withdraw_unplaced_cap_adds(const NativeDecisionContext& context);
     void stash_id_bound_exits(const SourceId& entry_id);
     void rearm_id_bound_exits(const SourceId& entry_id);
     // An opening that fills while a quantity-named exit of its id stands
