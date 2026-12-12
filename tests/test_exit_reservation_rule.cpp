@@ -49,6 +49,8 @@
 //    first exit was refused as a partial exit behind a full one (the older
 //    exit's one unit was all its entry held when it was last sized), one unit
 //    stayed open, and the later exits no longer matched the trade list.
+//    Bar 7 is this file's own: in the list those two exits fill at a shared
+//    stop, here the bar opens beyond both limits.
 // 6. partial-fill-spent [b61aa352]: a 4-unit entry, a qty-2 exit at a far
 //    stop, and a limit exit "x" that asks for 3 and fills the 2 unreserved
 //    units. The far exit is then re-issued with qty 1, which frees a unit,
@@ -573,8 +575,13 @@ std::vector<Row> rows() {
         {"add-on-chain", two_slots, kChainTape, chain,
          {Fill{2, "Long", "LongT1", 1, 95}, Fill{2, "Long", "LongT2", 1, 95},
           Fill{4, "LongAdd", "LongAddT1", 1, 105},
-          // First in first out: the first add-on's last lot, then a Long lot.
-          Fill{7, "LongAdd", "LongT1", 1, 116}, Fill{7, "Long", "LongT2", 1, 116},
+          // Bar 7 opens beyond both limits. The order is recorded on
+          // TradingView, 2026-12-13; the prices here are our own. The exit with
+          // the farther limit fills first, whichever was called first, and
+          // closes the older lot. The nearer one then closes a unit of their
+          // own entry. So T2 at 114 takes the first add-on's last lot, then T1
+          // at 112 a Long lot.
+          Fill{7, "LongAdd", "LongT2", 1, 116}, Fill{7, "Long", "LongT1", 1, 116},
           Fill{10, "Long", "LongT1", 1, 113}, Fill{10, "Long", "LongT2", 1, 113},
           // The three exits of the second add-on's entry bar: the first
           // add-on's standing exit takes the oldest lot, a Long one.
