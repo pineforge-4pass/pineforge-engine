@@ -331,8 +331,27 @@ public:
     const NativeCurrentPointView* current_point() const noexcept {
         if (!in_callback_ || !current_frame_ || !std::holds_alternative<NativeRunning>(state_))
             return nullptr;
-        return &current_frame_->point;
+        return published_point_ ? published_point_ : &current_frame_->point;
     }
+    // A calculation can share an execution's callback. Present its decision
+    // to host reads without changing the anchor commands execute against.
+    class CalculationScope {
+    public:
+        explicit CalculationScope(NativeExecutionConsumer& consumer)
+            : consumer_(consumer), point_(consumer.current_frame_.value().point),
+              previous_(consumer.published_point_) {
+            point_.decision.coordinate.provenance = NativePriceProvenance::Calculation;
+            consumer_.published_point_ = &point_;
+        }
+        ~CalculationScope() { consumer_.published_point_ = previous_; }
+        CalculationScope(const CalculationScope&) = delete;
+        CalculationScope& operator=(const CalculationScope&) = delete;
+
+    private:
+        NativeExecutionConsumer& consumer_;
+        NativeCurrentPointView point_;
+        const NativeCurrentPointView* previous_;
+    };
     std::optional<NativeTrailState> trail_state(
         const BacktestEngine& engine, const native_order::RequestHandle& target) const;
     NativeCurrentExecutionPreview inspect_current_execution(
@@ -2064,6 +2083,7 @@ private:
     mutable bool consuming_request_ = false;
     bool draining_notifications_ = false;
     std::optional<CurrentExecutionFrame> current_frame_;
+    const NativeCurrentPointView* published_point_ = nullptr; // borrowed during CalculationScope
     uint64_t pre_open_birth_point_ordinal_ = 0;
     int64_t pre_open_birth_time_ms_ = 0;
     std::vector<native_order::RequestHandle> pre_open_births_;

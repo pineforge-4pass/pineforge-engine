@@ -1136,8 +1136,14 @@ void PineScheduler::recalculate(const native_order::ExecutionAppliedEvent& event
     host.adapter_.begin_coof_recalc(
         event, coof_context, first_open, host.broker_fill_event_seq_);
     try {
-        host.scheduler_publish_source_bar(
-            callback_bar, true, callback_advances_source_bar);
+        {
+            // A retained fill is also the bar's calculation. Keep its
+            // execution quote and phase while the script reads the book.
+            std::optional<NativeExecutionConsumer::CalculationScope> calculation;
+            if (keep_fill) calculation.emplace(detail::run_consumer(host));
+            host.scheduler_publish_source_bar(
+                callback_bar, true, callback_advances_source_bar);
+        }
         // Low/high/close recalculations stage source requests until the
         // callback has finished so their statement order is complete.  Drain
         // that source queue while the fill coordinate is still current; the
