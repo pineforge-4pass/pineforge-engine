@@ -1,55 +1,7 @@
-/*
- * test_adapter_fill_qty_probe.cpp -- R5 lane B-ADAPTER, item 2 (AUDIT3-opus2 H4).
- *
- * strategy_pending_order_fill_qty (PendingIntentView::probe_fill_qty) reports
- * quantity and whether the planned fill opens any units. The quantity can be
- * the opening leg or the transaction, depending on the order and its sizing
- * rule (include/pineforge/pineforge.h). Its partition 3
- * (AT_FILL) is a default cash / percent-of-equity entry the adapter sizes at
- * its fill: resolve_terms books default_sizing_units() there -- the kernel's
- * native_sized_units() (CashValue, the percentage fee reserve) under the
- * source lot floor, on the source's own sizing equity. Until this lane the
- * probe divided locally: no fee reserve, marked equity instead of the sizing
- * equity, the plain grid floor for a percentage. AUDIT3-opus2's probe printed
- * 500 where the run books 499.5 (50 % of 100 000 at 100 with a 0.1 % fee).
- *
- * The differential: every combination of fee 0 / 0.1 %, quantity grid none /
- * 0.001 and default cash / percent, on a default-sized LIMIT entry (and a cash
- * STOP entry carrying slippage) probed at the price it then fills at. The
- * probe must answer the booked quantity bit for bit.
- *
- * The local quotients H4 left beside the kernel's conversion are ruled in
- * docs/design/native-feature-parity.md (SZ10a): the typed quantity's own
- * conversion now goes through the kernel (test_adapter_typed_entry_admission),
- * and the four "affordable price" quotients -- sig10( sig10(E) / notional per
- * price ) at the placement money band, the paired-reversal whole drop, the
- * terms-time default money candidate and the carried money scope -- stay the
- * source's: they are not a units conversion but TradingView's ten-significant-
- * digit whole-drop PRICE (445 famr3 tapes, test_tv_money_band_l4b; 202 famr
- * tapes, test_tv_money_precision_l4b). Section 2 measures why no kernel query
- * can stand in for them: on a seven-digit decimal tie the kernel's conversion
- * and plain binary64 both refuse the lot the source's rule admits.
- *
- * Sections 3 to 5 compare the probe's close_only with the shape the fill of
- * the same row books in the same run: (3) a same-bar opposite market
- * predecessor, (4) the short-seed final Short, and (5) the fill's shapes the
- * probe models, the shape_* tests: a close before a pyramiding stop, a frozen
- * reversal, a host-sized strategy.order, a row probed in the callback that
- * queued it, a priced replacement of a market entry, a sequential pair member
- * and an entry against the allowed risk direction.
- *
- * Section 6 replays issue 910's shapes 1 and 3 as the issue words them -- a
- * stop entry placed behind a same-bar close of a SHORT, and a strategy.order
- * with its OWN quantity placed against a short, alone, in an OCA cancel group
- * and behind a same-bar close -- and compares the report's close_only and
- * quantity with the units the fill of the same row closes and opens and the
- * position it leaves.
- *
- * The pending-order matrix also follows the same working incarnation across
- * placement, the close (where present), and the target's applied event.
- * The close timing cases distinguish a close ahead of the target from one
- * staged after it. These are engine observations on synthetic bars.
- */
+// Derived, not measured: compare the pending order's quantity and close-only status with its own fill.
+// Track the same order across intervening closes, replacements and additions.
+// The quantity comparison includes the fee reserve and lot step. The price
+// budget for admission is a separate calculation, tested at a decimal tie.
 
 #include <algorithm>
 #include <cmath>
@@ -166,8 +118,7 @@ void a_default_entry_probe_answers_its_booked_quantity() {
             }
         }
     }
-    // A cash STOP entry is sized at its slipped fill as well (the percentage
-    // stop is the frozen default-stop partition, not this one).
+    // Measured on TradingView (2026-12-12): a cash buy from flat keeps the quantity set at its stop level.
     for (const double fee : {0.0, 0.1}) {
         Row row{};
         row.name = "cash stop slip 2";
@@ -210,14 +161,7 @@ public:
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
 };
 
-// The whole-drop band's arithmetic against the kernel's conversion on one
-// decimal tie of the famr3 F7 shape (seven-digit money): a 10 000-lot order at
-// tick(close) = 0.9999 with a sizing equity of 9 998.99999996. The source's
-// rule rounds the money to ten significant digits first: sig10(E) = 9 999,
-// P = sig10(9 999 / 10 000) = 0.9999, which is not below the price -- the
-// order stands. The kernel's conversion of the same money at the same price
-// buys 9 999.99999996 lots, fewer than 10 000, and so does plain binary64
-// (E / Q = 0.999899999996 < 0.9999): neither can answer the source's decision.
+// Derived, not measured: rounding equity to 9999 admits 10000 lots at 0.9999 even though the raw quotient falls short.
 void the_money_band_price_is_not_the_kernel_conversion() {
     NativeRunSpec spec;
     spec.identity.session_key = "b-adapter-sz10";
@@ -353,18 +297,18 @@ void test_same_bar_predecessor(bool market_first) {
                  p.last_error().c_str(), f.last_error().c_str());
     CHECK(p.last_error().empty() && f.last_error().empty());
     CHECK(stop.index >= 0 && stop.rc == 0);
-    // The probed row is the row that fills (same script, same incarnation).
+    // Derived, not measured: the pending order and its fill must have the same identity.
     CHECK(f.filled_s != 0 && stop.incarnation == f.filled_s);
     CHECK(stop.predecessor == (market_first ? 1 : 0));
     CHECK(near(before, 1.0) && closed > 0.0 && near(closed, before));
     CHECK(after <= 0.0);
     CHECK(stop.close_only == (after == 0.0 ? 1 : 0));
-    // was engine-only; per #1374 the stop reports only the units left to open.
+    // Derived, not measured: the stop reports only the units left to open.
     CHECK(near(stop.qty, -after));
 }
 
-// At placement the seed is still short. Only after __close__Short fills at the
-// next open can the probe see the two long lots the final Short will face.
+// Derived, not measured: both long lots become visible at the next open,
+// after the order closing the initial short fills.
 class ShortSeedReplay final : public pineforge::source::PineStrategyHost {
 public:
     explicit ShortSeedReplay(QtyType sizing) {
@@ -436,9 +380,7 @@ void test_short_seed_replay(QtyType sizing) {
                  seed, first, second, f.before_final, f.average_before_final, after,
                  static_cast<unsigned long long>(f.filled_short), p.last_error().c_str(), f.last_error().c_str());
 
-    // Scenario setup (the collision's own shape is the target of
-    // test_short_seed_collision_percent and test_short_seed_close_collision):
-    // these lines only confirm the replay reached the shape under probe.
+    // Derived, not measured: both long lots must be open before the final sell.
     CHECK(p.last_error().empty() && f.last_error().empty());
     CHECK(p.pine_bar_index() == 1);
     CHECK(long_entry.index >= 0 && long_entry.rc == 0);
@@ -467,11 +409,11 @@ void test_short_seed_replay(QtyType sizing) {
     }
 }
 
-// The probe's close_only against the shape the fill books, in one run: the
-// host probes the row inside a callback (on_native_applied_event, after the
-// named fill has moved the position) and records what the row's own fill
-// then does to the position. Bars start at a non-zero timestamp so a
-// same-bar placement time is never the field's default of 0.
+// Derived, not measured: the close-only answer must match the position
+// after the pending order fills. Query the order after the preceding
+// fill has changed the position. Bars start at a nonzero timestamp so
+// the placement time is distinct from its default value of zero.
+
 struct ShapeRecord {
     PendingProbe probe;
     double after = kNaN;    // position right after the row fills
@@ -581,10 +523,10 @@ void shape_host_sized_order_reports_close_opposite() {
     CHECK(r.probe.close_only == 1);
 }
 
-// (d) a priced reversal queued in the callback that placed it (pending_entries_,
-// flushed after the script) is probed in that same callback: its queued copy
-// still carries the default FLAT created side, but its flush stamps the live
-// side, so the fill reverses through it (ReverseTo), never close-only.
+// Derived, not measured: the queued sell reverses the long even when
+// queried before submission. The queued copy has no recorded side yet;
+// submission records the live position before the sell fills.
+
 class QueuedReversal final : public pineforge::source::PineStrategyHost {
 public:
     QueuedReversal() {
@@ -633,16 +575,8 @@ void shape_queued_row_is_probed_on_its_flush_side() {
     CHECK(host.probe.close_only == 0);
 }
 
-// The 0-to-1 direction of the prior-cycle predicate: a priced entry that
-// replaced a same-id market entry (replaced_default_market_incarnation), then an
-// opposite market entry on the same bar. Once the short is live the fill of X
-// only closes it; the probe says 1.
-// A nonzero commission keeps every same-bar market batch scope off
-// (same_bar_market_tx_scope needs commission 0, the p2 and fixed-batch scopes
-// pyramiding 2): the market X is then submitted live, so the priced X finds it
-// in live_by_source_key_ and replaces it (replaced_opening,
-// projection_predecessor_market). Under the batch scope the market X was only
-// staged, the priced X found no predecessor, and the market X filled long 1.
+// Derived, not measured: the replacement buy closes the later short without opening a long.
+// The commission lets the first market order reach the book before the replacement.
 class ReplacedMarketThenOpposite final : public ShapeReplay {
 public:
     ReplacedMarketThenOpposite() : ShapeReplay("S", "X", kEntryRow, 1) {
@@ -677,19 +611,13 @@ void shape_priced_replacement_of_a_market_entry_closes_only() {
                 r.after, host.last_error().c_str());
     CHECK(host.last_error().empty());
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.filled == r.probe.incarnation);
-    // The shape was built: the probed row is the replacement of the market X.
+    // Derived, not measured: the pending buy must replace the earlier market order.
     CHECK(r.probe.index >= 0 && r.probe.replaced_market != 0);
     CHECK(near(r.after, 0.0));
     CHECK(r.probe.close_only == 1);
 }
 
-// (c1) a frozen reversal transaction (construction of
-// test_same_cycle_frozen_transaction_exactly_flattens_long,
-// tests/oracle/test_oracle_reversal_close_only.cpp): long 1, a priced FIXED
-// short stop S of 1 freezes the transaction 2, a same-bar long add L2 makes
-// the book long 2. S's fill books CloseOpposite of the frozen 2
-// (resolve_source_terms, frozen_reversal_closes) and ends flat; the probe,
-// after L2 has filled, must say close_only 1 and that 2.
+// Derived, not measured: the later buy raises the long to two, so the two-unit sell closes both lots and opens nothing.
 class FrozenReversal final : public ShapeReplay {
 public:
     FrozenReversal() : ShapeReplay("L2", "S", kEntryRow, 2) {}
@@ -717,11 +645,7 @@ void shape_frozen_reversal_reports_its_close() {
     CHECK(near(r.probe.qty, 0.0));
 }
 
-// (b) a sequential bracketed pair (construction of RaceProbe,
-// tests/test_same_tick_multi_entry_race.cpp: seed short 50, then two default
-// market longs on one bar, each with its own full bracket). The first buy
-// closes the short and opens its full 200. The probe in the submitting
-// callback reports that this order is not close-only.
+// Derived, not measured: the first of two bracketed buys closes the 50-unit short and opens 200 long.
 class SequentialPair final : public pineforge::source::PineStrategyHost {
 public:
     SequentialPair() {
@@ -780,12 +704,7 @@ void shape_sequential_pair_member_is_not_close_only() {
     CHECK(r.probe.close_only == 0);
 }
 
-// An entry against the allowed risk direction (strategy.risk.allow_entry_in
-// long only) can only close: live_direction_gate in resolve_source_terms books
-// CloseOpposite of the opposite book against an opposite position, and the
-// probe's direction branch reports `opposite`. Long 1 by market on bar 0, a
-// short stop S at 95 placed on bar 1 against it, probed on bar 2 with S
-// resting; bar 13's low 94 fills S, which ends flat.
+// Derived, not measured: when only longs are allowed, the sell stop can close the long but cannot open a short.
 class DirectionGated final : public pineforge::source::PineStrategyHost {
 public:
     DirectionGated() {
@@ -831,9 +750,7 @@ void shape_direction_gated_entry_closes_only() {
     CHECK(r.probe.close_only == 1);
 }
 
-// Issue #910's shapes 1 and 3 as the issue words them. Besides the report,
-// each replay records what the row's own fill then books: the units it closes
-// and opens (ExecutionAppliedEvent) and the position it leaves.
+// Derived, not measured: compare each report with the units closed, the units opened and the resulting position.
 struct BookedFill {
     std::uint64_t incarnation = 0;  // of the row that filled
     double closed = kNaN, opened = kNaN, after = kNaN;
@@ -864,15 +781,7 @@ void check_reported_transaction(const PendingProbe& probe, const BookedFill& fil
     CHECK(near(probe.qty, opened));
 }
 
-// Shape 1 as worded: the position is SHORT and, on one bar, the script closes
-// the short and then places a long stop entry with the default quantity
-// (CloseThenStop above closes a LONG, so its L2 is on the held side and is
-// submitted at once). Here L2 opposes the position it is placed against: it
-// waits behind the close and is submitted when the close fills, stamped
-// after-close. The issue's numbers -- a reported quantity of 1 that leaves 0.5
-// long -- need a 0.5 short at the fill, which opens on the next bar. L2's fill
-// is then a Transact of its own unit: it closes 0.5 and opens 0.5, and the
-// report, read while that short is open, says quantity 1 and not close-only.
+// Derived, not measured: after the first short closes, the one-unit buy stop closes a new half-unit short and opens half long.
 class CloseShortThenStop final : public pineforge::source::PineStrategyHost {
 public:
     CloseShortThenStop() {
@@ -933,16 +842,7 @@ void shape_close_short_then_stop_reports_the_fills_transaction() {
 // mirror_order_type exports a strategy.order row as 3.
 constexpr std::int32_t kOrderRow = 3;
 
-// Shape 3 as worded: the position is short and the script places a long
-// strategy.order WITH ITS OWN QUANTITY (OrderAgainstShort above gives none and
-// places its order while still flat). The order is placed on bar 1, against the
-// short of 1 that bar 0's market entry opened, and is probed on bar 2 while it
-// rests; bar 13's low of 94 fills its limit at 95.
-//   - Outside an OCA cancel group the request is an explicit Transact: the
-//     fill takes no shape decision and the kernel books the units as one
-//     signed transaction, closing the short and opening only what exceeds it.
-//   - In an OCA cancel group (oca_type 1) the request is host-sized and the
-//     fill closes the smaller of its quantity and the short, opening nothing.
+// Derived, not measured: a buy with an explicit quantity spends one unit closing the short before it opens a long.
 class OwnQuantityOrder final : public pineforge::source::PineStrategyHost {
 public:
     OwnQuantityOrder(double qty, bool oca_cancel) : qty_(qty), oca_cancel_(oca_cancel) {
@@ -992,8 +892,7 @@ void run_own_quantity_order(OwnQuantityOrder& host, const char* shape) {
     CHECK(host.probe.partition == PF_FILL_QTY_PARTITION_EXPLICIT);
 }
 
-// The issue's shape 3: an own quantity equal to the short. The fill only
-// closes and ends flat; the report must say so, with that quantity.
+// Derived, not measured: a buy equal to the short closes it and leaves the position flat.
 void shape_own_quantity_order_reports_its_close() {
     OwnQuantityOrder host(1.0, false);
     run_own_quantity_order(host, "own-quantity order");
@@ -1013,7 +912,7 @@ void shape_own_quantity_order_larger_than_the_short_opens_the_remainder() {
     check_reported_transaction(host.probe, host.fill);
 }
 
-// The OCA cancel-group variant of shape 3: host-sized, it closes only.
+// Derived, not measured: the one-unit buy in the cancel group also closes only the short.
 void shape_own_quantity_oca_cancel_order_reports_its_close() {
     OwnQuantityOrder host(1.0, true);
     run_own_quantity_order(host, "own-quantity OCA cancel order");
@@ -1370,7 +1269,7 @@ void pending_reports_match_later_applied_events() {
     };
     for (const auto& row : rows)
         for (bool buy : {true, false}) compare_pending_fill(row, buy);
-    // was engine-only; per F208 (#1302) the cash budget uses the resting limit.
+    // Derived, not measured: both cash budgets convert at the resting limit.
     for (bool buy : {true, false}) {
         const double limit = buy ? 95.0 : 105.0;
         compare_pending_fill({"cash-frozen", C::CashOrder, 10, 0, N::None,
@@ -1589,8 +1488,7 @@ int main() {
     the_money_band_price_is_not_the_kernel_conversion();
     std::printf("-- a priced entry after a same-bar opposite market reverses; without one it closes only\n");
     test_same_bar_predecessor(true);
-    // Control: the same target as test_prior_cycle_close_only
-    // (test_live_order_derived.cpp), kept here as the replay's other branch.
+    // Derived, not measured: without an earlier market buy, the sell stop closes only the later long.
     test_same_bar_predecessor(false);
     std::printf("-- a short seed's final Short reports what its fill reopens\n");
     test_short_seed_replay(QtyType::FIXED);

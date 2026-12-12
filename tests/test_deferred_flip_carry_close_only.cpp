@@ -1,39 +1,4 @@
-/*
- * test_deferred_flip_carry_close_only.cpp — regression for a deferred-flip
- * carry priced ENTRY that flips the opposite position but must NOT open its
- * own leg.
- *
- * Bug (pre-fix): a pending stop/limit ENTRY that reaches its trigger while an
- * OPPOSITE position is live performs a FULL reversal (close the opposite,
- * open the new direction) whenever ``created_position_side != FLAT``. The
- * close-only bracket path (apply_entry_order_fill's ``close_only_opposite``)
- * only fired for ``created_position_side == FLAT``. So a stop armed during a
- * PRIOR position cycle — a same-id "S" stop placed while SHORT, that survives
- * a flip to LONG and then triggers against that LONG — reopened a fresh SHORT
- * at the (stale) stop level instead of just closing the long. TradingView
- * closes the long and re-arms the entry (its open leg is superseded by the
- * same-bar re-issue); the ungated engine emitted a phantom short.
- * On corpus/validation/pyramid-deferred-flip-close-all-01 this was 25 phantom
- * / one-bar-early shorts (countAbsDelta 22 → 2).
- *
- * Fix: the close_only_opposite gate is ``created_position_side != position_side_``
- * (a reduce-only flip whenever the order was NOT placed in the cycle of the
- * position it now reverses), and the created!=FLAT case routes through
- * ``flip_market_position_to(..., close_only=true)`` which closes the whole
- * opposite position and stays flat.
- *
- * A genuine SAME-cycle reverse (the stop was placed while already holding the
- * position it flips: created_position_side == the reversed side) must STILL
- * open the new leg — the second test guards that.
- *
- * Exemplar in the wild (covered by the corpus run, reproduced minimally here):
- * pyramid-deferred-flip-close-all-01, the 2025-04-13 19:30 UTC phantom short —
- * TV closes the long at the stale 1589.71 stop ("flip short stop") and opens
- * NO short; the pre-fix engine opened a phantom short there.
- *
- * The double flip, intervening adds and default size are derived controls.
- * Their stops keep the transaction sized at the call across position cycles.
- */
+// Derived, not measured: a pending sell closes the long first. Only units left from the original sale can open a short.
 
 #include <cmath>
 #include <cstdio>
@@ -206,8 +171,7 @@ static void test_same_cycle_reverse_still_opens() {
 //   bar2: L2 fills -> live LONG 2
 //   bar3: S triggers; live 2 == frozen tx 2 -> close both longs, stay FLAT
 //
-// Pre-fix the ordinary same-cycle reversal path closes both longs and opens a
-// fresh SHORT 1.  This is the campaign's seven-row M2 residual in minimal form.
+// Derived, not measured: a two-unit sale against two long units leaves nothing to open short.
 // ──────────────────────────────────────────────────────────────────
 static void test_same_cycle_frozen_transaction_exactly_flattens_long() {
     std::printf("test_same_cycle_frozen_transaction_exactly_flattens_long\n");
@@ -343,7 +307,6 @@ static void test_same_cycle_explicit_fixed_live_less_than_frozen_unchanged() {
     CHECK(p.trade_count() == 1);
 }
 
-// Derived from the rule (a cash-sized stop reversal is sized at the call at its stop price); the old value had no TradingView reading.
 static void test_same_cycle_finite_cash_qty_unchanged() {
     std::printf("test_same_cycle_finite_cash_qty_unchanged\n");
     class Probe : public pineforge::source::PineStrategyHost {
@@ -379,7 +342,7 @@ static void test_same_cycle_finite_cash_qty_unchanged() {
     };
     p.run(bars, 5);
 
-    std::printf("cash stop: position=%.17g closed=%d\n", p.pos_size(), p.trade_count());
+    // Derived, not measured: the sell keeps the original long plus 1/95 of a unit, so the later add leaves a long balance.
     CHECK(near(p.pos_size(), 1.0 - 1.0 / 95.0));
     CHECK(p.trade_count() == 2);
 }

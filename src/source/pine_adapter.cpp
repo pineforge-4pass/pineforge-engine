@@ -9470,33 +9470,31 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const bool cash_sized = qty_type == static_cast<int>(QtyType::CASH);
     const bool percent_sized = qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY);
     const bool typed_sized = !default_sized && (cash_sized || percent_sized);
-    // Convert a resting stop's budget at its level. If that level has
-    // already been reached, convert at the signal close instead.
-    double stop_sizing_price = kNaN;
+    std::optional<PineSizingSnapshot> entry_budget;
     if (pure_stop_entry) {
+        auto& basis = entry_budget.emplace(sizing_snapshot());
         const double tick = staged_.syminfo.mintick;
         double level = directional_tick(stop_price, tick, is_long, value_field::entry_stop_price);
-        const double signal = source_point ? nearest_tick(source_point->price, tick) : kNaN;
+        const double signal = basis.mark;
         if (config_.process_orders_on_close
             && source_level_on_price_grid(level, tick) == source_level_on_price_grid(signal, tick))
             level = source_level_on_price_grid(level, tick);
         const bool marketable = finite_positive(signal)
             && (is_long ? level <= signal : level >= signal);
-        const double price = marketable ? signal : level;
-        stop_sizing_price = price + (is_long ? 1.0 : -1.0) * config_.slippage * tick;
+        // Size at the placed level, or the signal if it already reached
+        // that level. Slippage affects the fill, not the number of lots.
+        basis.price = marketable ? signal : level;
+        double slipped = basis.price + (is_long ? 1.0 : -1.0) * config_.slippage * tick;
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        stop_sizing_price = fixture_adapter_execution_value("slippage.default.stop", stop_sizing_price);
+        slipped = fixture_adapter_execution_value("slippage.default.stop", slipped);
 #endif
-        check_slippage_fill_price(stop_sizing_price, std::isfinite(price));
+        check_slippage_fill_price(slipped, std::isfinite(basis.price));
     }
-    std::optional<PineSizingSnapshot> typed_budget;
     if (typed_sized) {
-        auto basis = sizing_snapshot();
+        auto& basis = entry_budget ? *entry_budget : entry_budget.emplace(sizing_snapshot());
         const double tick = staged_.syminfo.mintick;
-        if (pure_stop_entry) {
-            basis.price = stop_sizing_price;
-        } else if (const auto arming_price = resting_limit_budget_price(
-                       is_long, limit_price, stop_price, basis.mark, tick)) {
+        if (const auto arming_price = resting_limit_budget_price(
+                is_long, limit_price, stop_price, basis.mark, tick)) {
             basis.price = *arming_price;
         } else if (!priced) {
             basis.price = default_market_sizing_price(basis.mark, is_long);
@@ -9504,7 +9502,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         double money = std::abs(qty);
         if (percent_sized) {
             double equity = basis.equity;
-            if (opposite_at_call > 0.0 && current != 0.0 && (current > 0.0) != is_long) {
+            if (!pure_stop_entry && opposite_at_call > 0.0 && current != 0.0 && (current > 0.0) != is_long) {
                 if (const auto* host = pine_view_of(&require_host()))
                     equity = host->project_native_settlement_at(execution::Flatten{},
                         execution::Fill{basis.mark, id, comment}, basis.fx).realized_balance;
@@ -9512,7 +9510,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             money = equity * money / 100.0;
         }
         basis.frozen_units = typed_quantity_units(money, percent_sized, basis.price, basis.fx);
-        typed_budget = basis;
     }
     if (current == 0.0 && priced && explicit_fixed) {
         for (const auto& pending : pending_same_bar_commands_) {
@@ -10175,7 +10172,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         whole_lot_qty_close_entry_seq_ = static_cast<std::uint32_t>(snapshot.command_sequence);
         snapshot.history_whole_lot_close = config_.calc_on_every_history_tick;
     }
-    snapshot.sizing = typed_budget ? *typed_budget : sizing_snapshot();
+    snapshot.sizing = entry_budget ? *entry_budget : sizing_snapshot();
     const auto sending_funds = capture_order_funds(snapshot);
     if (finite_positive(coof_market_fill)) {
         snapshot.forced_execution_price = coof_market_fill;
@@ -10392,8 +10389,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // Its equity and FX still belong to the execution that submitted it.
     const auto arming_price = resting_limit_budget_price(is_long, limit_price, stop_price,
                                                         snapshot.sizing.mark, staged_.syminfo.mintick);
-    if (pure_stop_entry) snapshot.sizing.price = stop_sizing_price;
-    else if (default_sized && arming_price) snapshot.sizing.price = *arming_price;
+    if (default_sized && arming_price) snapshot.sizing.price = *arming_price;
     bool pooc_fee_sized = false;
     if (default_sized && (pure_stop_entry || finite_positive(snapshot.sizing.price))) {
         if (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
@@ -10411,9 +10407,14 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 pooc_fee_sized = true;
             }
         }
-        snapshot.sizing.at_fill = (!pure_stop_entry || default_stop_freeze)
-            && config_.calc_on_order_fills && coof_recalc_active_;
+        snapshot.sizing.at_fill = !pure_stop_entry && config_.calc_on_order_fills && coof_recalc_active_;
     }
+    // A budget just below a lot boundary can have an off-grid quotient.
+    // Settle the lot count before submission so a later gap cannot reprice it.
+    if (staged_.quantity_grid && finite_positive(snapshot.sizing.frozen_units)
+        && !native_order::quantity_on_grid(snapshot.sizing.frozen_units, *staged_.quantity_grid))
+        snapshot.sizing.frozen_units = source_money_floor_lot(
+            snapshot.sizing.frozen_units, staged_.quantity_grid);
     // Limit the opening part while the call still owns the projected book.
     // Units on the opposite side close and do not use the new side's room.
     const double side = is_long ? 1.0 : -1.0;
@@ -10491,10 +10492,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && keeps_sequential_sizing(is_long, current);
     // A stop with an omitted size keeps its declaration and its placement
     // budget. Neither the budget nor its units are an explicit argument.
-    // A pure stop sized by the declared default percent is held like any other
-    // entry; at the magnified stop the fill quote still supplies its size.
-    // Any other pure stop keeps the signed transaction made at its call, even if
-    // the order waits for a replacement, another fill, or a lower bar.
+    // Keeping the host request does not change the size fixed at the call.
     const bool default_magnified_stop = default_stop_freeze && bar_magnifier_;
     const bool held_entry = (default_stop_freeze && opposite_at_call == 0.0)
         || default_magnified_stop
