@@ -18613,7 +18613,12 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
     if (snapshot != placement_.end() && !unified_fill_admits(snapshot->second, view))
         return NativePrecommitVerdict::Refuse;
     if (!view.account.would_open) return NativePrecommitVerdict::Admit;
-    if (snapshot == placement_.end()) return NativePrecommitVerdict::Refuse;
+    if (snapshot == placement_.end()) {
+        // An order the engine sends itself never has a row here. The engine
+        // judged its funds right before this fill, and no other check is due.
+        return view.definition && view.definition->origin != native_order::RequestOrigin::Host
+            ? NativePrecommitVerdict::AdmitWithHostMargin : NativePrecommitVerdict::Refuse;
+    }
     const auto& source = snapshot->second;
     const auto physical_now = detail::run_position(require_host());
     const bool opening_order = source.family == PineOrderFamily::Entry
