@@ -5285,7 +5285,8 @@ class PrivateFixtureFloors(unittest.TestCase):
         # joins the explicit slow-label policy.
         # expectation corrected: 93 -> 94, because the merged policy retains
         # the four population names and main's additional CLI name.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 94)
+        # expectation corrected: 94 -> 134, because 48 verifier slices replace eight.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 134)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):

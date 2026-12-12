@@ -118,14 +118,7 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
-    'test_ci_verify_slice_1',
-    'test_ci_verify_slice_2',
-    'test_ci_verify_slice_3',
-    'test_ci_verify_slice_4',
-    'test_ci_verify_slice_5',
-    'test_ci_verify_slice_6',
-    'test_ci_verify_slice_7',
-    'test_ci_verify_slice_8',
+    *sorted(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
@@ -5850,7 +5843,8 @@ class PreflightFailures(unittest.TestCase):
         self.assertEqual(actual, [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_accept_exact_literal_population(self):
-        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 43)
+        # expectation corrected: 43 -> 83, because 48 verifier rows replace eight.
+        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 83)
         self.assertEqual(EXPECTED_PR_SLOW_ROWS, tuple(sorted(EXPECTED_PR_SLOW_ROWS)))
         self.assertEqual(ci_preflight.PR_SLOW_ROWS, EXPECTED_PR_SLOW_ROWS)
         actual = [
@@ -5860,12 +5854,17 @@ class PreflightFailures(unittest.TestCase):
         self.assertEqual(actual, [[], []])
 
     def test_measured_slow_rows_refuse_each_missing_slice(self):
-        for family in ('test_ci_verify', 'test_native_command_after'):
-            for index in range(1, 9):
+        # Only the CMake list varies here. Exercise the real rule without
+        # re-reading and checking every workflow for every missing name.
+        cmake = self.literal_slow_sources()[3]
+        valid = ci_preflight.slow_row_findings(cmake)
+        for family, count in (('test_ci_verify', 48), ('test_native_command_after', 8)):
+            for index in range(1, count + 1):
                 name = f'{family}_slice_{index}'
                 with self.subTest(missing=name):
-                    names = tuple(row for row in EXPECTED_PR_SLOW_ROWS if row != name)
-                    self.assert_slow_population_refused(names)
+                    changed = cmake.replace(f'    {name}\n', '', 1)
+                    self.assertEqual([valid, ci_preflight.slow_row_findings(changed)],
+                                     [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_refuse_added_name(self):
         # The covers are already registered; adding one changes only the slow set.
@@ -5900,8 +5899,10 @@ class PreflightFailures(unittest.TestCase):
 
     def test_documented_slow_row_counts_match_literal_population(self):
         text = (ROOT / 'docs/ci.md').read_text()
-        slices = tuple(name for name in EXPECTED_PR_SLOW_ROWS
-                       if name.startswith('test_ci_verify_slice_'))
+        # The literal list sorts lexically, but the documented range is numeric.
+        slices = sorted((name for name in EXPECTED_PR_SLOW_ROWS
+                         if name.startswith('test_ci_verify_slice_')),
+                        key=lambda name: int(name.rsplit('_', 1)[1]))
         self.assertTrue(slices, 'verifier slice inventory must not be empty')
         ranges = re.findall(
             r'rows, among them `(test_ci_verify_slice_\d+)` through '
@@ -5930,17 +5931,19 @@ class PreflightFailures(unittest.TestCase):
         # already included in 93; neither is added a second time.
         # expectation corrected: 93 -> 94 and 50 -> 51, because main's CLI
         # row adds one direct name and one assignment site (39 -> 40).
-        self.assertEqual(inventory, [('94', '43', '51')])
-        self.assertIn('The timing list contains 43 names, and 51 additional names', text)
-        self.assertIn('making 94 distinct pinned slow names.', text)
+        # expectation corrected: 94 -> 134 and 43 -> 83, because the verifier adds
+        # 40 names to the timing list and none to the direct labels.
+        self.assertEqual(inventory, [('134', '83', '51')])
+        self.assertIn('The timing list contains 83 names, and 51 additional names', text)
+        self.assertIn('making 134 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):
         text = (ROOT / 'docs/ci.md').read_text()
         before = ('rows, among them `test_ci_verify_slice_1` through '
-                  '`test_ci_verify_slice_8`,')
+                  '`test_ci_verify_slice_48`,')
         self.assertEqual(text.count(before), 1)
-        changed = text.replace(before, before.replace('_8`', '_7`'), 1)
+        changed = text.replace(before, before.replace('_48`', '_47`'), 1)
         self.assertNotEqual(changed, text)
         self.assertEqual(len(changed.splitlines()), len(text.splitlines()))
         with mock.patch.object(Path, 'read_text', return_value=changed) as read_doc:
@@ -7458,7 +7461,7 @@ exit "$lookup_exit"
         # Read the real workflow and CMake registration, rather than deriving
         # expectations from the same selector that constructs the commands.
         cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
-        self.assertIn('set(PINEFORGE_CI_VERIFY_SLICE_COUNT 8)', cmake)
+        self.assertIn('set(PINEFORGE_CI_VERIFY_SLICE_COUNT 48)', cmake)
         self.assertIn('foreach(_pf_ci_verify_slice RANGE 1 ${PINEFORGE_CI_VERIFY_SLICE_COUNT})',
                       cmake)
         row = re.search(r'add_test\(NAME test_ci_verify_slice_\$\{_pf_ci_verify_slice\}'

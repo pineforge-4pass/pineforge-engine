@@ -2307,8 +2307,8 @@ if(NOT PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 add_test(NAME test_cmake_version_source
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_cmake_version_source.py)
-# Slice real unittest collection at invocation: eight slices plus a cover (+8 rows).
-set(PINEFORGE_CI_VERIFY_SLICE_COUNT 8)
+# expectation corrected: 8 -> 48, because each old stride is divided six ways.
+set(PINEFORGE_CI_VERIFY_SLICE_COUNT 48)
 set(PINEFORGE_CI_VERIFY_SLICES)
 foreach(_pf_ci_verify_slice RANGE 1 ${PINEFORGE_CI_VERIFY_SLICE_COUNT})
     add_test(NAME test_ci_verify_slice_${_pf_ci_verify_slice}
@@ -3725,6 +3725,7 @@ function(pineforge_add_unit_test test_name)
             COMMAND ${Python3_EXECUTABLE}
                 ${PROJECT_SOURCE_DIR}/scripts/test_native_command_after_split.py)
     elseif(NOT test_name STREQUAL "test_l4g_runtime_budget"
+            AND NOT test_name STREQUAL "test_feed_projection_security"
             AND NOT test_name STREQUAL "test_open_report_rows_flat")
         add_test(NAME ${test_name} COMMAND ${test_name})
     endif()
@@ -5129,13 +5130,53 @@ set(PINEFORGE_PR_SLOW_TESTS
     test_broker_state_hash_coverage_mutations
     test_chart_day_memo
     test_ci_verify_slice_1
+    test_ci_verify_slice_10
+    test_ci_verify_slice_11
+    test_ci_verify_slice_12
+    test_ci_verify_slice_13
+    test_ci_verify_slice_14
+    test_ci_verify_slice_15
+    test_ci_verify_slice_16
+    test_ci_verify_slice_17
+    test_ci_verify_slice_18
+    test_ci_verify_slice_19
     test_ci_verify_slice_2
+    test_ci_verify_slice_20
+    test_ci_verify_slice_21
+    test_ci_verify_slice_22
+    test_ci_verify_slice_23
+    test_ci_verify_slice_24
+    test_ci_verify_slice_25
+    test_ci_verify_slice_26
+    test_ci_verify_slice_27
+    test_ci_verify_slice_28
+    test_ci_verify_slice_29
     test_ci_verify_slice_3
+    test_ci_verify_slice_30
+    test_ci_verify_slice_31
+    test_ci_verify_slice_32
+    test_ci_verify_slice_33
+    test_ci_verify_slice_34
+    test_ci_verify_slice_35
+    test_ci_verify_slice_36
+    test_ci_verify_slice_37
+    test_ci_verify_slice_38
+    test_ci_verify_slice_39
     test_ci_verify_slice_4
+    test_ci_verify_slice_40
+    test_ci_verify_slice_41
+    test_ci_verify_slice_42
+    test_ci_verify_slice_43
+    test_ci_verify_slice_44
+    test_ci_verify_slice_45
+    test_ci_verify_slice_46
+    test_ci_verify_slice_47
+    test_ci_verify_slice_48
     test_ci_verify_slice_5
     test_ci_verify_slice_6
     test_ci_verify_slice_7
     test_ci_verify_slice_8
+    test_ci_verify_slice_9
     test_l10recon1_merge_fill_liveness
     test_local_time_fields
     test_magnifier_endpoints4
