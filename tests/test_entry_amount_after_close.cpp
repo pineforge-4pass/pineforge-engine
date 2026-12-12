@@ -45,18 +45,16 @@ bool check(Amount a, bool all) {
     return report(ok ? "PASS" : "FAIL", label, a);
 }
 
-class CashAddBeforeClose final : public Host {
+class AddBeforeClose final : public Host {
 public:
-    explicit CashAddBeforeClose(bool all) : Host(Amount::Cash), all(all) {
+    AddBeforeClose(Amount a, bool all) : Host(a), all(all) {
         auto& config = fixture_configuration();
-        config.default_qty_type = static_cast<int>(QtyType::CASH);
-        config.default_qty_value = 825;
         config.commission_type = static_cast<int>(pineforge::CommissionType::CASH_PER_CONTRACT);
         config.commission_value = 0.05;
     }
     void on_source_bar(const Bar&) override {
         last_bar = pine_bar_index();
-        if (last_bar == 0 || last_bar == 1) strategy_entry("L", true);
+        if (last_bar == 0 || last_bar == 1) entry("L", true);
         if (last_bar != 1) return;
         if (all) strategy_close_all();
         else strategy_close("");
@@ -64,12 +62,18 @@ public:
     const bool all;
 };
 
-bool whole_close_leaves_the_pending_cash_add(bool all) {
-    CashAddBeforeClose p(all);
+bool whole_close_leaves_the_pending_add(Amount a, bool all) {
+    AddBeforeClose p(a, all);
     const bool done = p.completed({flat(0, 100), bar(1, 100, 120, 100, 120),
                                    flat(2, 120), flat(3, 120)});
-    // At two currency units per point, the two cash calls buy 4 and
-    // 3.25 lots. Only the first has filled when the close is submitted.
+    // Floor to quarter lots at each call. A lot costs 100 * 2, then 120 * 2.
+    // Cash: 825 / 200 gives 4 and 825 / 240 gives 3.25.
+    // Equity: 4.25% of 20,000 / 200 gives 4.25. At the add, 4.25% of
+    // (20,000 + 4.25 * 40) / 240 gives 3.5.
+    // Default equity reserves the fee: 850 / 200.05 gives 4, then 4.25%
+    // of (20,000 + 4 * 40 - 4 * 0.05) / 240.05 gives 3.5.
+    const double held = a == Amount::Equity ? 4.25 : 4;
+    const double added = a == Amount::Cash ? 3.25 : 3.5;
     const auto* close = p.only_fill(all ? "__close__" : "__pine_close_all");
     const Fill* seed = nullptr;
     const Fill* add = nullptr;
@@ -77,22 +81,24 @@ bool whole_close_leaves_the_pending_cash_add(bool all) {
         if (fill.id == "L" && fill.bar == 1) seed = &fill;
         if (fill.id == "L" && fill.bar == 2) add = &fill;
     }
+    // Derived from the order model, not measured for this probe: at one price the buy fills first, so the add precedes the close.
     const bool ok = done && p.fills.size() == 3 && seed && close && add
-        && seed->opened == 4 && seed->ordinal < close->ordinal
-        && close->bar == 2 && close->closed == 4 && close->opened == 0
-        && close->ordinal < add->ordinal && add->closed == 0 && add->opened == 3.25
-        && p.live_position_size() == 3.25;
+        && seed->opened == held && seed->ordinal < add->ordinal
+        && add->closed == 0 && add->opened == added && add->ordinal < close->ordinal
+        && close->bar == 2 && close->closed == held && close->opened == 0
+        && p.live_position_size() == added;
     return report(ok ? "PASS" : "FAIL", all ? "close_all leaves the pending add"
-                                            : "empty close leaves the pending add", Amount::Cash);
+                                            : "empty close leaves the pending add", a);
 }
 } // namespace
 
 int main() {
     bool ok = true;
     for (bool all : {false, true}) {
-        ok &= whole_close_leaves_the_pending_cash_add(all);
-        for (auto a : {Amount::Cash, Amount::Equity, Amount::DefaultEquity})
+        for (auto a : {Amount::Cash, Amount::Equity, Amount::DefaultEquity}) {
+            ok &= whole_close_leaves_the_pending_add(a, all);
             ok &= check(a, all);
+        }
     }
     return ok ? 0 : 1;
 }
