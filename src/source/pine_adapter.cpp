@@ -5428,10 +5428,10 @@ bool PineExecutionAdapter::qualify_short_seed_plan(const ShortSeedPlan& plan) co
     };
     const bool fixed_default = config_.default_qty_type == static_cast<int>(QtyType::FIXED);
     const auto pure_default_market_entry = [&](const PlacementSnapshot& row) {
-        const bool sizing_shape = fixed_default ? std::isnan(row.sizing.frozen_units)
-            : finite_positive(row.sizing.frozen_units) && finite_positive(row.sizing.equity)
-                && finite_positive(row.sizing.price) && finite_positive(row.sizing.mark)
-                && finite_positive(row.sizing.fx);
+        const bool sizing_shape = finite_positive(row.sizing.frozen_units)
+            && finite_positive(row.sizing.equity)
+            && finite_positive(row.sizing.price) && finite_positive(row.sizing.mark)
+            && finite_positive(row.sizing.fx);
         return row.family == PineOrderFamily::Entry && row.deferred_cohort
             && std::isnan(row.requested_qty) && row.qty_type == -1 && sizing_shape
             && no_level(row.exit_levels) && !row.projection_after_close;
