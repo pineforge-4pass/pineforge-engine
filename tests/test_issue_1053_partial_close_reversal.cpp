@@ -386,6 +386,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::PercentOfEquitySizing:
     case Shape::PoeDefaultExplicitFixedEntry:
     case Shape::PoocAndCoof:
+    case Shape::PoocAndCoofRecalc:
     case Shape::NextOpenCancelGoneExit:
     case Shape::NextOpenCancelBeforeClose:
     case Shape::NextOpenCancelUnplacedId:
@@ -431,11 +432,6 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
             {turn, "__close__", !c.lot_is_long, 2.0 * lot_qty},
-        };
-    case Shape::PoocAndCoofRecalc:
-        return {
-            {first, "__close__" + first, c.lot_is_long, lot_qty},
-            {second, turn, c.lot_is_long, lot_qty},
         };
     case Shape::CloseAllReopen:
         return {
@@ -672,20 +668,13 @@ int main() {
          Schedule::PoocStaggered, Shape::PoocAndCoof, true, -1.0},
         {"nr-pooc-coof-m", "pooc-and-coof-short-to-long-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::PoocAndCoof, false, 1.0},
-        // scope pin: not read by TradingView; kept as today
-        // Prior engine (e500569e) ends flat (0, 2 trades) when close and opposite
-        // entry run inside a fill recalculation under process_orders_on_close:
-        // bar 2 open fill schedules recalculation (src/source/pine_scheduler_native.cpp:885-912,
-        // 999-1046), coof_recalc_active_ disables pooc_immediate_fifo so the close stays
-        // pending (src/source/pine_adapter.cpp:11949-11953), place_entry marks
-        // projection_after_close and stages the turn behind the close (:8426-8442,
-        // :9192-9243, :10180-10183), on_applied releases and executes the turn after
-        // the close fills (:27880-28022), and opposite_opening_shape returns Transact
-        // (:18962, :19023-19065).
-        {"nr-pooc-coof-recalc", "pooc-and-coof-recalc-not-read-keeps-main",
-         Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, true, 0.0},
-        {"nr-pooc-coof-recalc-m", "pooc-and-coof-recalc-short-to-long-not-read-keeps-main",
-         Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, false, 0.0},
+        // Recorded on TradingView (2026-12-13): the calculation after the extra unit's fill
+        // at the open sends both calls. The close trades one unit, the turn trades two, and
+        // one stays open.
+        {"nr-pooc-coof-recalc", "pooc-close-then-reverse-after-a-fill-long-to-short",
+         Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, true, -1.0},
+        {"nr-pooc-coof-recalc-m", "pooc-close-then-reverse-after-a-fill-short-to-long",
+         Schedule::PoocStaggered, Shape::PoocAndCoofRecalc, false, 1.0},
         // TradingView reading (2026-12-02): cancelling the bracket after the close sizes the turn against the book before the close.
         {"nr-cancel-flag", "next-open-cancel-flag-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelFlag, true, -2.0},
