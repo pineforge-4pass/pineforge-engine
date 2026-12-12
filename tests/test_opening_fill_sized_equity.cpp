@@ -43,8 +43,8 @@
  *     is refused. The short is 400 under margin, so 12 units are called at
  *     the open and the remaining 988 close on bar 4.
  * P5: the short explicitly requests 990 so the turn can default to a fixed
- *     1009 units with T2's prices and equity. At 100.20 the turn can close
- *     the short but cannot fund the long. One row closes 990 with no margin call.
+ *     1009 units with T2's prices and equity. At 100.20 the turn costs more
+ *     than that equity, so it fills nothing. The short is held and closes on bar 4.
  *
  * TradingView: measured on flat short openings (two readings) and a market turn (one reading);
  * flat long openings keep the previous allowance, not measured.
@@ -336,17 +336,20 @@ void turn_fixed_over_sized_equity() {
     Turn book({QtyType::FIXED, 1009.0}, 990.0);
     book.feed(turn_bars(100.2));
     CHECK(book.position_at(1) == -990.0);
-    // Derived from the engine at the call; the old value had no TradingView reading
+    // Derived, not measured: the fixed 1009 units cost more at the open than
+    // the equity at the calling close, so the turn fills nothing and the short
+    // is held. The same shape with an explicit size was measured on
+    // TradingView (2026-12-12).
     CHECK(book.position_at(2) == -990.0);
-    CHECK(book.position_at(3) == 0.0);
+    CHECK(book.position_at(3) == -990.0);
     CHECK(book.trade_count() == 1);
     if (book.trade_count() != 1) return;
-    const Trade closed_short = book.get_trade(0);
-    CHECK(!closed_short.is_long && closed_short.entry_id == "Short");
-    CHECK(closed_short.qty == 990.0 && near(closed_short.entry_price, kClose));
-    CHECK(closed_short.entry_time == at(1) && closed_short.exit_time == at(2));
-    CHECK(near(closed_short.exit_price, 100.2) && closed_short.exit_id == "Long");
-    CHECK(closed_short.exit_comment != "Margin call");
+    const Trade t = book.get_trade(0);
+    CHECK(!t.is_long && t.entry_id == "Short" && t.qty == 990.0);
+    CHECK(near(t.entry_price, kClose) && t.entry_time == at(1));
+    CHECK(near(t.exit_price, 100.2));
+    CHECK(t.exit_time == at(4) && t.exit_id != "Long");
+    CHECK(t.exit_comment != "Margin call");
 }
 
 }  // namespace
