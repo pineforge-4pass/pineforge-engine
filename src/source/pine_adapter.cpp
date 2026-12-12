@@ -9345,7 +9345,12 @@ bool PineExecutionAdapter::admit_submit_transaction(
         request.intent = native_order::Transact{std::copysign(plan->close_units(), amount.signed_units)};
         return true;
     }
-    // K2 :58: an empty replacement still withdraws its predecessor.
+    withdraw_unfunded_replacement(row);
+    return false;
+}
+
+// A replacement that cannot open still withdraws the order it replaces.
+void PineExecutionAdapter::withdraw_unfunded_replacement(const PlacementSnapshot& row) {
     const auto prior = live_by_source_key_.find(checked_live_key(row.source_id));
     if (prior != live_by_source_key_.end()) {
         const native_order::RequestHandle handle = prior->second;
@@ -9361,7 +9366,6 @@ bool PineExecutionAdapter::admit_submit_transaction(
     delayed_market_orders_.erase(
         std::remove_if(delayed_market_orders_.begin(), delayed_market_orders_.end(), same_key),
         delayed_market_orders_.end());
-    return false;
 }
 
 void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double limit_price,
@@ -11162,6 +11166,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && add_margin_exceeds_equity(std::abs(current), snapshot.sizing,
                                      is_long ? config_.margin_long : config_.margin_short,
                                      staged_.syminfo.mintick, staged_.syminfo.pointvalue)) {
+        withdraw_unfunded_replacement(snapshot);
         return;
     }
     // TradingView checks a default-quantity LIMIT entry that opens from flat
