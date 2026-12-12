@@ -289,6 +289,8 @@ void replay(const Case& c) {
     if (ok && final_bar > bars.back().timestamp) bars.push_back(flat_bar(final_bar));
 
     OffsetHost host(c.probe, c.session, c.timezone);
+    if (c.xau_slots)
+        host.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     host.run(bars.data(), static_cast<int>(bars.size()), c.tf, c.tf);
     CHECK(host.last_error().empty());
     int cells = 0, misses = 0, edges = 0, slots = 0;

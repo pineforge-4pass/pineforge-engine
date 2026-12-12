@@ -267,37 +267,17 @@ static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_inst
     return calendar_sum(ts, static_cast<int64_t>(local.tm_gmtoff) * 1000);
 }
 
-/// Minutes from symbol-local midnight to the symbol's DAY STAMP: the instant its daily bar
-/// starts and where the session-day ordinal rolls. It also anchors the default intraday
-/// grid; a recorded lead or window grid can choose a different origin.
-/// For every declared session that is the session open -- 09:30 ET on NYSE
-/// RTH, 09:15 IST on NSE, 17:00 CT on CME 1700-1600, 17:00 ET on OANDA forex
-/// 1700-1700, midnight on 24x7 -- with ONE exception the engine has to know
-/// by its session string: OANDA's 1800-1700 metals / CFD session (XAUUSD,
-/// XAGUSD, ...). It trades from 18:00 ET, but OANDA aligns every
-/// instrument's day at the 17:00 ET forex roll -- the stamp its native daily
-/// bars carry (engine_aux_security.cpp routes them by the session they
-/// COVER for that reason) -- and TradingView inherits that alignment.
-/// Pinned with `lab tv` on OANDA:XAUUSD 15, 2025-04-01..04-15
-/// (pin-xau-grid-240 / -45: entries on ta.change(time("<tf>"))): "240"
-/// buckets open 21:00Z / 01:00Z / 05:00Z / 09:00Z / 13:00Z / 17:00Z -- 17:00
-/// EDT, the 17:00-21:00 bucket holding only the 18:00-20:45 bars -- and "45"
-/// buckets 21:00Z / 21:45Z / 22:30Z / 23:15Z; the 18:00 ET session-open
-/// anchor put them at 22:00Z / 02:00Z / ... and 22:00Z / 22:45Z / 23:30Z.
-/// Every third-party XAUUSD DCA probe (request.security "240" RSI gate) shows
-/// the same 17:00-ET grid on TV against the engine's 18:00-ET one, the DCA
-/// legs agreeing to 1e-6 once the grid does. The stamp is also where the
-/// symbol's D bar OPENS -- time("D") on OANDA:XAUUSD 15 reads 17:00 ET on
-/// 147/147 entries of pin-time-hours (2025-04-01..07-01), never the 18:00
-/// ET session open -- so session_period_open_ms and the D/W/M bucket label
-/// sit on it (session_day_stamp_real_ms). The session OPEN keeps the
-/// trading window: session_day_open_real_ms / session_covered_instant_ms
-/// (where a native 17:00-stamped bar's content lies) and the close
-/// arithmetic (open + length = the next 17:00 stamp). No 1800-1700 bar
-/// trades in the 17:00-18:00 hour the two clocks attribute differently.
-/// The lead applies to the complete window list, with or without a day mask.
+// The span includes breaks between windows. Only the gap from the final
+// close of one cycle to the first open of the next can lead the day stamp.
+int internal::declared_stamp_lead(const std::string& session) {
+    if (tl_day_roll != kDayRollYes) return 0;
+    return 1440 - std::clamp(session_length_minutes(session), 0, 1440);
+}
+
+/// Civil minutes from midnight to the chart's day stamp. A stamp on the
+/// preceding civil date has a negative offset from the first open's date.
 static int session_day_stamp_offset_minutes(const std::string& session) {
-    return session_open_offset_minutes(session) - internal::declared_stamp_lead(session_grid_policy::stamp_lead_minutes(session));
+    return session_open_offset_minutes(session) - internal::declared_stamp_lead(session);
 }
 
 /// Session clock: exchange-tz milliseconds since (local-midnight + the symbol's day stamp).
@@ -355,20 +335,21 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
                                int64_t prefix_open_ms, bool civil = false) {
     if (bucket_sec <= 0) return {{0, 0}, ms, ms, ms, ms};
     const int64_t bucket_ms = bucket_sec * 1000;
-    const int stamp_minutes = session_day_stamp_offset_minutes(session);
+    const int lead = internal::declared_stamp_lead(session);
+    const int stamp_minutes = session_open_offset_minutes(session) - lead;
     const bool window_grid = bucket_sec <= kSecPerDay &&
         session_grid_policy::windows_anchor_own_grid(session);
-    const bool dated = !civil && !window_grid && !is_utc_tz(tz);
+    const bool dated = !civil && !window_grid && lead == 0 && !is_utc_tz(tz);
     const int64_t clock = calendar_sum(calendar_clock_ms(ms, tz, !dated), -int64_t{60000} * stamp_minutes);
     const int64_t day = floor_div_day(clock), stamp = day * 1440 + stamp_minutes;
     const int64_t into = (clock % kMsPerDay + kMsPerDay) % kMsPerDay;  // elapsed since the day's stamp
     SessionGridWindow grid_window;
-    const int span = std::min(1440, session_open_offset_minutes(session) - stamp_minutes +
-        session_length_minutes(session, into, window_grid ? &grid_window : nullptr));
+    const int span = std::min(1440, lead + session_length_minutes(
+        session, into - lead * int64_t{60000}, window_grid ? &grid_window : nullptr));
     const int64_t day_start = dated ? calendar_sum(ms, -into) : session_wall_minute_ms(stamp, tz);
-    const int64_t grid_start = window_grid && grid_window.open_minute != 0
-        ? session_wall_minute_ms(stamp + grid_window.open_minute, tz) : day_start;
-    const int close_minute = window_grid ? grid_window.close_minute : span;
+    const int64_t grid_start = window_grid && (grid_window.open_minute != 0 || lead != 0)
+        ? session_wall_minute_ms(stamp + lead + grid_window.open_minute, tz) : day_start;
+    const int close_minute = window_grid ? lead + grid_window.close_minute : span;
     const int64_t grid_end = dated ? calendar_sum(day_start, close_minute * int64_t{60000})
                                    : session_wall_minute_ms(stamp + close_minute, tz);
     int64_t origin = window_grid ? grid_start : day_start - session_grid_lead_ms(session);
@@ -674,8 +655,7 @@ static int64_t session_day_open_real_ms(int64_t d, const std::string& tz,
 }
 
 /// Real epoch of session-day `d`'s DAY STAMP: where the symbol's D bar
-/// opens (session_day_stamp_offset_minutes) -- the session open everywhere
-/// but 1800-1700, whose bar is stamped 17:00 ET an hour before it trades.
+/// opens (session_day_stamp_offset_minutes), which may precede its first trade.
 static int64_t session_day_stamp_real_ms(int64_t d, const std::string& tz,
                                          const std::string& session) {
     return session_wall_minute_ms(d * 1440 + session_day_stamp_offset_minutes(session), tz);
@@ -784,8 +764,13 @@ static std::optional<int64_t> masked_overnight_day_open(int64_t ms, const std::s
     if (!calendar || !native_calendar::extends_past_midnight(*calendar)) return std::nullopt;
     static const auto daily = *native_calendar::parse_timeframe("D");
     auto& memo = native_calendar::window_calendar_memo(*calendar);
-    if (const auto interval = native_calendar::interval_containing(*calendar, daily, ms, memo))
-        return interval->open_ms;
+    const int lead = internal::declared_stamp_lead(session);
+    const int64_t at = lead == 0 ? ms : session_covered_instant_ms(ms, tz, session);
+    if (const auto interval = native_calendar::interval_containing(*calendar, daily, at, memo)) {
+        if (lead == 0) return interval->open_ms;
+        const auto date = floor_div_day(calendar_clock_ms(interval->open_ms, tz, true));
+        return session_wall_minute_ms(date * 1440 + calendar->origin_minutes() - lead, tz);
+    }
     return std::nullopt;
 }
 
@@ -854,7 +839,7 @@ static int64_t period_open_ms(int64_t ms, const std::string& tz, const std::stri
         if (const auto open = masked_overnight_day_open(ms, tz, session)) return *open;
     }
     // The period's bar opens where its first session-day's D bar does: the
-    // day stamp (the session open on every session but 1800-1700).
+    // day stamp, whether it falls at the roll or the first trade.
     const int64_t d = calendar_session_day(ms, tz, session);
     return session_day_stamp_real_ms(session_period_first_day(d, session, period),
                                      tz, session);
@@ -2316,8 +2301,8 @@ int64_t TimeframeAggregator::bar_label_ms(int64_t ms) const {
             // first-present sub-bar already implied), but within that
             // session-day by the DAY STAMP: the forex daily / weekly bar
             // whose tape starts at 17:04 ET is still the 17:00 ET bar, and
-            // the 1800-1700 day that trades from 18:00 ET is its 17:00 ET
-            // stamped bar (session_day_stamp_offset_minutes). Under a
+            // a day declared to roll before trading carries that roll's
+            // stamp (session_day_stamp_offset_minutes). Under a
             // native partition the day stamp IS the native stamp of the
             // period holding `ms` (the Sun 17:00 CT stamp of a merged
             // Labor-Day bar, through Tuesday).
@@ -2426,8 +2411,7 @@ bool SessionDaySchedule::parse_many(const std::string& session) {
 // .. 15:30 and 09:30, 13:30: one inside the lunch break, one across it.
 // Only those two widths are read; every other width that does not divide
 // thirty minutes follows the same grid by extension. The entry reads the
-// literal windows, alone or before a ":days" list, as the 1800-1700 day stamp
-// reads its own: any other spelling, and every other session with a break,
+// literal windows, alone or before a ":days" list. Any other spelling
 // keeps its grid at the day stamp. The native calendar uses the same
 // session_grid_policy entry for its fixed buckets.
 int64_t session_grid_lead_ms(const std::string& session) {
@@ -2554,7 +2538,7 @@ std::vector<int64_t> internal::two_leg_trading_day_stamps(const std::string& tz,
 
 namespace internal {
 // The calling thread's declared day roll (runtime_ambient.hpp, DayRollScope):
-// kDayRollUnset outside every scope, the session string's rule.
+// kDayRollUnset outside every scope: no lead.
 thread_local signed char tl_day_roll = kDayRollUnset;
 }  // namespace internal
 

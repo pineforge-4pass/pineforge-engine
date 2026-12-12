@@ -15,6 +15,7 @@
 #include <pineforge/session_time.hpp>
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
+#include "../src/runtime_ambient.hpp"
 
 using namespace pineforge;
 
@@ -344,21 +345,18 @@ static void test_session_length_edge_cases() {
                 utc_ms(2025, 6, 11, 0, 0));
     CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), UTC, ALLDAY, CalendarPeriod::WEEK),
                 utc_ms(2025, 6, 9, 0, 0));
-    // A 1800-1700 session wraps midnight like forex: trading date == close
-    // date, the day closing 17:00 ET. (Re-pinned: b1449c3 wrote this parser
-    // edge case as "CME-style" with the New York zone, which makes it
-    // OANDA's 1800-1700 metals session -- whose D bar is stamped at the
-    // 17:00 ET roll an hour before it trades, so its D / W open is the
-    // stamp: pin-time-hours on OANDA:XAUUSD, see test_pine_time_day_stamp_grid.
-    // A real CME session is 1700-1600 America/Chicago, whose open IS its
-    // stamp; test_pine_time_day_stamp_grid rule E pins that grid.)
-    const std::string CME = "1800-1700";
-    CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), NY, CME, CalendarPeriod::DAY),
-                utc_ms(2025, 6, 9, 21, 0));
-    CHECK_EQ_MS(session_period_close_ms(utc_ms(2025, 6, 10, 7, 0), NY, CME, CalendarPeriod::DAY),
-                utc_ms(2025, 6, 10, 21, 0));
-    CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), NY, CME, CalendarPeriod::WEEK),
-                utc_ms(2025, 6, 8, 21, 0));
+    // The rolling feed in test_pine_time_day_stamp_grid dates this overnight
+    // session by the previous close; both its day and its week start there.
+    {
+        const internal::DayRollScope roll(internal::kDayRollYes);
+        const std::string session = "1800-1700";
+        CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), NY, session, CalendarPeriod::DAY),
+                    utc_ms(2025, 6, 9, 21, 0));
+        CHECK_EQ_MS(session_period_close_ms(utc_ms(2025, 6, 10, 7, 0), NY, session, CalendarPeriod::DAY),
+                    utc_ms(2025, 6, 10, 21, 0));
+        CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), NY, session, CalendarPeriod::WEEK),
+                    utc_ms(2025, 6, 8, 21, 0));
+    }
     // Day-of-week suffix does not disturb parsing.
     CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 14, 0), NY, "0930-1600:23456", CalendarPeriod::DAY),
                 utc_ms(2025, 6, 10, 13, 30));

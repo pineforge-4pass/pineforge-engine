@@ -183,6 +183,7 @@ void run_xau_daily(FinerRsiProbe& probe, const Bar* daily, int n_daily,
                    const Bar* aux, int n_aux) {
     probe.set_syminfo_timezone("America/New_York");
     probe.set_syminfo_session("1800-1700");
+    probe.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     probe.set_syminfo_type("cfd");
     CHECK(probe.set_aux_security_feed(aux, n_aux, "1"),
           "the 1m auxiliary feed installs");
@@ -297,6 +298,7 @@ void test_without_an_auxiliary_slice_the_read_is_unchanged() {
     FinerRsiProbe probe;
     probe.set_syminfo_timezone("America/New_York");
     probe.set_syminfo_session("1800-1700");
+    probe.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     probe.set_syminfo_type("cfd");
     probe.run(kWinter.minutes.data(), count(kWinter.minutes), "1", "1D", false, 4,
               MagnifierDistribution::ENDPOINTS);

@@ -125,10 +125,9 @@ bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period);
 /// Timezone/session-aware variants. The tz-less forms above evaluate the calendar in UTC and
 /// intraday buckets from each UTC midnight. Session symbols (equities RTH, forex) anchor HTF
 /// buckets on the exchange clock instead: daily boundaries at symbol-local midnight, intraday
-/// buckets offset by the symbol's day stamp -- the session open, except OANDA's 1800-1700
-/// metals session whose day (and TradingView's "45"/"240" grid) rolls at the 17:00 ET forex
-/// roll one hour before it opens (session_day_stamp_offset_minutes in timeframe.cpp cites the
-/// pin). One session's grid leads its stamp: "0930-1200,1300-1600" counts its buckets from
+/// buckets offset by the symbol's day stamp. The stamp is the first trading open unless the
+/// feed declares that its day starts at the previous close. One session's grid leads its
+/// stamp: "0930-1200,1300-1600" counts its buckets from
 /// 09:00 and opens the day's first at 09:30 (session_grid_lead_ms in timeframe.cpp cites it).
 /// With tz="UTC" and session ""/"24x7" these use the same UTC daily grid as the tz-less forms.
 bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period,
@@ -146,10 +145,8 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf,
 // anchor, timeframe.change("1D"), time("D")/time_close("D") — has to key on
 // this clock, the same one request.security aggregation already uses
 // (crosses_boundary / session_period_key above). The bar OPENS at the
-// session-day's DAY STAMP — the session open on every session but OANDA's
-// 1800-1700, whose D bar is stamped 17:00 ET an hour before it trades
-// (time("D") reads 17:00 ET on OANDA:XAUUSD, pin-time-hours; the session
-// open stays where the tape trades from). With tz="UTC" and an empty /
+// session-day's DAY STAMP — its first trading open, or the previous
+// close when the feed declares an early roll. With tz="UTC" and an empty /
 // "24x7" session all of these reduce to plain epoch integer math,
 // bit-identical to the UTC forms the corpus pins.
 //
@@ -175,8 +172,7 @@ int64_t session_trading_day_index(int64_t ms, const std::string& tz,
 } // namespace internal
 
 /// Open (Unix ms) of the symbol's D/W/M bar that contains `ms`: the day
-/// stamp of the period's first session-day (17:00 ET on OANDA 1800-1700,
-/// the session open elsewhere). CalendarPeriod::NONE returns `ms` unchanged.
+/// stamp of the period's first session-day. CalendarPeriod::NONE returns `ms` unchanged.
 int64_t session_period_open_ms(int64_t ms, const std::string& tz,
                                const std::string& session,
                                CalendarPeriod period);

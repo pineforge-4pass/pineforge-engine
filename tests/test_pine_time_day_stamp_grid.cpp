@@ -47,6 +47,7 @@
 #include <pineforge/na.hpp>
 #include <pineforge/session_time.hpp>
 #include <pineforge/timeframe.hpp>
+#include "../src/runtime_ambient.hpp"
 
 using namespace pineforge;
 
@@ -158,6 +159,7 @@ std::vector<int64_t> xau_session(int64_t open_z) {
 }
 
 void test_xau_time_d_is_the_1700_stamp() {
+    const internal::DayRollScope roll(internal::kDayRollYes);
     std::printf("A. OANDA:XAUUSD time(\"D\") == 17:00 ET stamp; \"240\" / \"60\" on the stamp grid\n");
     const int64_t mon_open = utc_ms(2025, 3, 31, 22, 0);     // Mon 18:00 EDT
     const int64_t mon_stamp = utc_ms(2025, 3, 31, 21, 0);    // Mon 17:00 EDT

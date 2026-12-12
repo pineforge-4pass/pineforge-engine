@@ -48,6 +48,7 @@
 
 #include <pineforge/bar.hpp>
 #include <pineforge/timeframe.hpp>
+#include "../src/runtime_ambient.hpp"
 
 using namespace pineforge;
 
@@ -134,6 +135,7 @@ void xau_session(std::vector<int64_t>& v, int64_t open_z) {
 // ─── A. "240" on OANDA:XAUUSD, EDT ────────────────────────────────────────────
 
 void test_xau_240_grid_edt() {
+    const internal::DayRollScope roll(internal::kDayRollYes);
     std::printf("A. XAUUSD '240' anchors at 17:00 EDT = 21:00Z\n");
     // Mon 2025-03-31 18:00 EDT = 22:00Z opens the Tuesday session; its day
     // stamp is 17:00 EDT = 21:00Z.
@@ -186,6 +188,7 @@ void test_xau_240_grid_edt() {
 // ─── B. "45" on OANDA:XAUUSD, EDT ─────────────────────────────────────────────
 
 void test_xau_45_grid_edt() {
+    const internal::DayRollScope roll(internal::kDayRollYes);
     std::printf("B. XAUUSD '45' grid 21:00Z / 21:45Z / 22:30Z / 23:15Z ...\n");
     const int64_t open = utc_ms(2025, 3, 31, 22, 0);
     TimeframeAggregator agg("45", "15", NY, XAU);
@@ -227,6 +230,7 @@ void test_xau_45_grid_edt() {
 // ─── C. EST ───────────────────────────────────────────────────────────────────
 
 void test_xau_240_grid_est() {
+    const internal::DayRollScope roll(internal::kDayRollYes);
     std::printf("C. XAUUSD '240' in EST anchors at 22:00Z\n");
     // Mon 2025-01-13 18:00 EST = 23:00Z; stamp 17:00 EST = 22:00Z.
     const int64_t stamp = utc_ms(2025, 1, 13, 22, 0);
@@ -247,6 +251,7 @@ void test_xau_240_grid_est() {
 // ─── D. The 1800-1700 session-day model is untouched ─────────────────────────
 
 void test_xau_session_day_model_unchanged() {
+    const internal::DayRollScope roll(internal::kDayRollYes);
     std::printf("D. 1800-1700 session-day anchors: D opens on the 17:00 ET stamp, completes on 16:45 ET\n");
     const int64_t tue_0300 = utc_ms(2025, 4, 1, 7, 0);   // Tue 03:00 EDT
     // The D bar opens at the stamp (pin-time-hours: time("D") == 17:00 ET),
@@ -337,6 +342,7 @@ void test_open_equals_stamp_grids_unchanged() {
     // OANDA forex: 17:00 EDT = 21:00Z anchors '240' and '45' — the very grid
     // XAUUSD now shares.
     {
+        const internal::DayRollScope roll(internal::kDayRollYes);
         TimeframeAggregator fx("240", "15", NY, FX), xau("240", "15", NY, XAU);
         CHECK_EQ_MS(fx.bucket_open_ms(utc_ms(2025, 3, 31, 21, 0)), utc_ms(2025, 3, 31, 21, 0));
         CHECK_EQ_MS(fx.bucket_open_ms(utc_ms(2025, 4, 1, 0, 45)), utc_ms(2025, 3, 31, 21, 0));

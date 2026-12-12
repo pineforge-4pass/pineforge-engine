@@ -1,6 +1,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/timeframe.hpp>
+#include "../src/runtime_ambient.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -109,7 +110,10 @@ int main() {
     // The 17:00 stamp and 18:00 open are exactly an hour apart: 17:00 + 1h = 18:00.
     ok &= check("1800-1700", "60", 1815, 1800);
     // At four hours the two origins do differ: the 18:15 input belongs to the 17:00 cell.
-    ok &= check("1800-1700", "240", 1815, 1700);
+    {
+        const pineforge::internal::DayRollScope roll(pineforge::internal::kDayRollYes);
+        ok &= check("1800-1700", "240", 1815, 1700);
+    }
     // 09:15 + 1h = 10:15. After the close, +7h = 16:15, past the last traded cell at 15:15.
     ok &= check_traded_and_gap("0915-1530", 1025, 1015, 1620, 1615);
 
