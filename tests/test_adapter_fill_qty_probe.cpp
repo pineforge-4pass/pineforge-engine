@@ -598,24 +598,29 @@ void shape_queued_row_is_probed_on_its_flush_side() {
     CHECK(host.probe.close_only == 0);
 }
 
-// Derived, not measured: the replacement buy closes the later short without opening a long.
+// Recorded on TradingView in December 2026: a market sell, the same id again as
+// a sell limit of two units, then a market buy of one. The buy still counts the
+// replaced sell and buys two units. The limit closes both and opens nothing.
+// expectation corrected: one entry per side -> two, because at one the recorded
+// limit call is refused and the id is left without an order. The recording fills
+// on the close; here the orders fill at the next open.
 // The commission lets the first market order reach the book before the replacement.
 class ReplacedMarketThenOpposite final : public ShapeReplay {
 public:
-    ReplacedMarketThenOpposite() : ShapeReplay("S", "X", kEntryRow, 1) {
+    ReplacedMarketThenOpposite() : ShapeReplay("L", "X", kEntryRow, 2) {
         source::PineStrategyConfig config;
         config.initial_capital = 1'000'000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 1.0;
-        config.pyramiding = 1;
+        config.pyramiding = 2;
         config.commission_value = 0.01;
         configure_pine_strategy(config);
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
-        strategy_entry("X", true, kNaN, kNaN, 1.0);
-        strategy_entry("X", true, kNaN, 105.0, 1.0);
-        strategy_entry("S", false, kNaN, kNaN, 1.0);
+        strategy_entry("X", false, kNaN, kNaN, 1.0);
+        strategy_entry("X", false, 105.0, kNaN, 2.0);
+        strategy_entry("L", true, kNaN, kNaN, 1.0);
     }
 };
 
@@ -629,12 +634,12 @@ void shape_priced_replacement_of_a_market_entry_closes_only() {
     };
     host.run(bars, 4);
     const auto& r = host.rec;
-    r.probe.print("replaced market", "X after S");
+    r.probe.print("replaced market", "X after L");
     std::printf("  replaced market: X position after its fill %.17g, error '%s'\n",
                 r.after, host.last_error().c_str());
     CHECK(host.last_error().empty());
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.filled == r.probe.incarnation);
-    // Derived, not measured: the pending buy must replace the earlier market order.
+    // The pending limit must replace the earlier market order.
     CHECK(r.probe.index >= 0 && r.probe.replaced_market != 0);
     CHECK(near(r.after, 0.0));
     CHECK(r.probe.close_only == 1);
