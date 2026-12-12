@@ -599,7 +599,8 @@ struct Request {
     } fill_priority{};
     /// When present, the trigger first participates at this point of the walk.
     std::optional<PathPoint> destination{};
-    /// Order of calls at one level within a rank. Equal numbers use the queue.
+    /// The order in which requests were sent. At one level within a rank the
+    /// lower number comes first. Equal numbers use the queue.
     std::uint64_t call_ordinal = 0;
 };
 
