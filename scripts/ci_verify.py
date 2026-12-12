@@ -2032,6 +2032,43 @@ def runner_e2e_test_names(source: Path) -> set[str]:
         {path.stem for path in (source / 'tests').glob('native_live*_e2e.py')}, source))
 
 
+def runner_corpus_inputs(cfg: VerifyConfig) -> set[str]:
+    """Read the required runner rows' wrapper prerequisites before configure."""
+    import ast
+    from cmake_test_includes import registration_statements
+
+    # The runner registers its prerequisite wrappers under conjunctions of
+    # build options. Their literal sources are needed before CTest exists.
+    definitions = cmake_cache_definitions(cfg)
+    if not cmake_on(definitions['PINEFORGE_BUILD_LIVE_RUNNER']):
+        return set()
+    wrappers = set()
+    enabled = [True]
+    for _, command in registration_statements(cfg.source / 'runner' / 'CMakeLists.txt'):
+        kind = command.name.lower()
+        if kind == 'if':
+            options = re.split(r'\s+AND\s+', command.body.strip())
+            enabled.append(enabled[-1] and all(cmake_on(definitions.get(key)) for key in options))
+        elif kind == 'endif':
+            enabled.pop()
+        elif kind == 'add_test' and enabled[-1]:
+            wrappers.update(cfg.source / arg.removeprefix('${PROJECT_SOURCE_DIR}/')
+                            for arg in _cmake_arguments(command.body) if arg.endswith('_ctest.py'))
+
+    files = set()
+    for wrapper in wrappers:
+        for node in ast.parse(wrapper.read_text()).body:
+            if not isinstance(node, ast.FunctionDef) or node.name != 'missing_prerequisites':
+                continue
+            for assignment in node.body:
+                if (isinstance(assignment, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == 'sources'
+                                for target in assignment.targets)):
+                    files.update(path.removeprefix('corpus/') for path in ast.literal_eval(assignment.value)
+                                 if path.startswith('corpus/data/'))
+    return files
+
+
 @dataclass
 class Completed:
     returncode: int
@@ -2736,6 +2773,7 @@ class Driver:
         self.cfg = cfg
         # The private leg (narrowed_private_release): decided once, at start.
         self.narrowed = narrowed_private_release(cfg.profile.name, cfg.exclude_label)
+        self.corpus_inputs: set[str] = set()
         self.logs = cfg.build_dir / 'ci-logs'
         self.install_prefix = cfg.build_dir / 'ci-install'
         self.smoke_dir = cfg.build_dir / 'ci-smoke'
@@ -3304,13 +3342,38 @@ class Driver:
             return False
         self.pass_stage('corpus-submodule-pin', value,
                         argv=['git', 'submodule', 'status', '--', 'corpus'])
-        if self.cfg.profile.live_runner and self.cfg.profile.source_layer:
-            feed = self.invoke('corpus-live-feed', [
-                'git', '-C', str(self.cfg.source / 'corpus'), 'lfs', 'pull',
-                '--include=data/ohlcv_ETH-USDT-USDT_1m.csv', '--exclude='])
-            if feed.returncode != 0:
-                return False
+        return self.pull_corpus_inputs(runner_corpus_inputs(self.cfg))
+
+    def pull_corpus_inputs(self, files: set[str]) -> bool:
+        """A runner and a configured test may require the same LFS object."""
+        missing = files - self.corpus_inputs
+        if not missing:
+            return True
+        stage = 'corpus-registered-feed' if self.corpus_inputs else 'corpus-live-feed'
+        feed = self.invoke(stage, [
+            'git', '-C', str(self.cfg.source / 'corpus'), 'lfs', 'pull',
+            '--include=' + ','.join(sorted(missing)), '--exclude='])
+        if feed.returncode:
+            return False
+        self.corpus_inputs.update(missing)
         return True
+
+    def ensure_corpus_inputs(self, test_dir: Path, build_inventory: dict | None) -> bool:
+        """Pull the union of the registered rows' corpus-relative LFS inputs."""
+        if build_inventory is not None:
+            properties = (row['properties'] for row in build_inventory['rowInputs'].values())
+        else:
+            inventory = self.invoke(
+                'corpus-test-inventory', ['ctest', '--test-dir', str(test_dir), '--show-only=json-v1'],
+                combine_stderr=False, stream_output=False)
+            if inventory.returncode:
+                return False
+            properties = ({prop['name']: prop['value'] for prop in row.get('properties', ())}
+                          for row in json.loads(inventory.stdout)['tests'])
+        prefix = 'corpus-lfs:'
+        files = {label[len(prefix):] for props in properties
+                 for label in _ctest_json_strings(props.get('LABELS', [])) if label.startswith(prefix)}
+        return self.pull_corpus_inputs(files)
 
     def verify_configured_profile(self, cache: dict[str, str]) -> str | None:
         profile = self.cfg.profile
@@ -3677,6 +3740,8 @@ class Driver:
                 f'{len(registry)} configured rows; {len(build_selected)} selected rows; '
                 f'{len(build_inventory["buildTargets"])} explicit build targets; '
                 'row inputs, fixtures, install inputs and output owners recorded')
+        if not self.narrowed and not self.ensure_corpus_inputs(test_dir, build_inventory):
+            return self.finish('failed', 1)
         build_argv = ['cmake', '--build', str(self.cfg.build_dir), '--parallel', str(self.cfg.jobs)]
         if build_inventory is not None:
             build_argv += ['--target', *build_inventory['buildTargets']]

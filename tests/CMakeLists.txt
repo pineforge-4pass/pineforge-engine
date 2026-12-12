@@ -2481,7 +2481,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
                 ${PROJECT_SOURCE_DIR}/tests/report_channel/test_off_identity.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test_report_channel_off_identity PROPERTIES
-        LABELS "report-channel" RUN_SERIAL TRUE)
+        LABELS "report-channel;corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv" RUN_SERIAL TRUE)
 endif()
 
 # The seven ABI-provider manifests and the four receipt-gated rows. The
@@ -8414,6 +8414,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND PINEFORGE_BUILD_CORPUS_STRATEGIES
             ${PROJECT_SOURCE_DIR}/tests/test_run_json_reversal_scratch.py
             --so $<TARGET_FILE:reversal_scratch_strategy>
             --artifacts ${CMAKE_CURRENT_BINARY_DIR}/reversal_scratch)
+    set_tests_properties(test_run_json_reversal_scratch PROPERTIES
+        LABELS "corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv")
 endif()
 # --- lane reversal-exit-scratch-binding end ---
 

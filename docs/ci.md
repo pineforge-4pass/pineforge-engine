@@ -730,11 +730,18 @@ Both live sanitizer profiles require those rows and the cover in their inventory
 inventory membership alone is not execution proof. Although the
 `native-live.yml` checkout step does not initialize submodules, its verifier
 already calls `ensure_corpus_submodule()` before source guards and configure.
-That method initializes and checks the recorded corpus gitlink. Source-layer
-live profiles now explicitly pull the LFS 1m feed, and `native-live.yml`
-installs `git-lfs`, as the corpus-parity workflow already does. A failed fetch
-stops verification before configure. With the build, corpus/feed and tracked
-receipt helper present, the probe rows run without a private-fixtures overlay.
+That method initializes and checks the recorded corpus gitlink. The registered
+runner wrappers declare their corpus inputs in `missing_prerequisites`, so
+the verifier can pull the 1m feed before source guards. `native-live.yml`
+installs `git-lfs`, as the corpus-parity workflow already does.
+
+For other rows, declare each LFS input with a CTest label
+`corpus-lfs:<path relative to corpus>`. After configure and before the
+build, the verifier reads these labels from the registered rows and pulls
+only the paths it has not already fetched. This includes the 1m feed for
+Release and Debug when Linux registers `test_run_json_jailed_nofile_e2e`.
+A row shared by multiple profiles needs only its registration to declare
+the input. No declaration means no pull. A failed pull stops verification.
 
 The kernel profile also gates the CTest row count: `tests/CMakeLists.txt`
 drops every test TU whose include closure reaches `pineforge/source/` or

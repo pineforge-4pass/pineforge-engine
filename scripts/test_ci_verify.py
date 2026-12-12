@@ -3730,6 +3730,36 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertNotIn('configure', scripted.names())
         self.assertNotIn('source-guard-c-abi', stage_names(summary))
 
+    def test_corpus_pull_follows_registered_rows_in_release_and_debug(self):
+        feed = 'data/ohlcv_ETH-USDT-USDT_1m.csv'
+        other = 'data/fixture.csv'
+        for profile in ('release', 'debug'):
+            for declared in (True, False):
+                with self.subTest(profile=profile, declared=declared), \
+                        tempfile.TemporaryDirectory() as temporary:
+                    build = Path(temporary) / 'build'
+                    scripted = Scripted(build, ROOT, profile, **{'source-guard-twin-parity': 0})
+
+                    def runner(argv, **kwargs):
+                        if argv[0] == 'ctest' and '--show-only=json-v1' in argv:
+                            rows = []
+                            for name, inputs in (('one', [feed]), ('two', [feed, other])):
+                                labels = ['ordinary']
+                                if declared:
+                                    labels.extend('corpus-lfs:' + path for path in inputs)
+                                rows.append({'name': name, 'properties': [
+                                    {'name': 'LABELS', 'value': labels}]})
+                            return Completed(0, json.dumps({'tests': rows}).encode())
+                        return scripted(argv, **kwargs)
+
+                    code = run_driver(profile, build, runner)
+                    summary = load_summary(build)
+                    self.assertEqual(code, 0, summary['failures'])
+                    pulls = [argv for argv in scripted.calls if argv[0] == 'git' and 'lfs' in argv]
+                    self.assertEqual(pulls, [[
+                        'git', '-C', str(ROOT / 'corpus'), 'lfs', 'pull',
+                        f'--include={other},{feed}', '--exclude=']] if declared else [])
+
     def test_build_failure_skips_ctest_and_install(self):
         code, summary, scripted, _ = self.run_profile(build=1)
         self.assertEqual(code, 1)
