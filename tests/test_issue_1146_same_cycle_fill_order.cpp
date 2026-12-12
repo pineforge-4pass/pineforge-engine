@@ -6,8 +6,7 @@
 //   - two same-bar pairs (t7, t8: trades 19-21 and 22-24),
 //   - 12 fill-cycle segments (pyramiding=3: f1-f4, fk1, fk2;
 //     pyramiding=1: h1-h4, hk1, hk2).
-// Two BOUNDARY rows (limit pair, stop pair) pin that non-market entries keep
-// their existing order ("TradingView not read; this change leaves it as it was").
+// Derived, not measured: only levels reached together share the close's rank.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -603,10 +602,9 @@ int main() {
                 {"hk2-turn", "__close__", true, 1.0},
             },
         },
-        // BOUNDARY (TradingView not read; this change leaves it as it was):
-        // opposite-side limit pair keeps existing order (short limit first).
+        // Derived, not measured: the close reaches both limits, buy first.
         {
-            "boundary_limit_pair_keeps_existing_order",
+            "boundary_limit_pair_buy_first_at_close",
             "bl",
             RowKind::BoundaryLimitPair,
             3,
@@ -617,11 +615,11 @@ int main() {
             0.0,
             0U,
             {
-                {"bl-short", "bl-long", false, 1.0},
+                {"bl-long", "bl-short", true, 1.0},  // Derived, not measured: buy before sell.
             },
         },
-        // BOUNDARY (TradingView not read; this change leaves it as it was):
-        // opposite-side stop pair keeps existing order (short stop first on O->L->H->C).
+        // Derived, not measured: neither stop is reached at the close.
+        // The next bar reaches the sell on its way to the low, then the buy.
         {
             "boundary_stop_pair_keeps_existing_order",
             "bs",
@@ -726,7 +724,7 @@ int main() {
             /*base2_qty=*/0.0,
             /*use_ls_ids=*/true,
         },
-        // BOUNDARY (not read; kept as today): (e) slippage 1.
+        // Derived, not measured: slippage moves the prices, not the rank.
         {
             "boundary_e_slippage_nonzero",
             "be",
@@ -740,7 +738,7 @@ int main() {
             1U,
             {
                 {"be-base", "be-turn", false, 1.0},
-                {"be-reopen", "be-turn", false, 1.0},
+                {"be-turn", "be-reopen", true, 1.0},  // Derived, not measured: buy first.
                 {"be-turn", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
@@ -777,7 +775,7 @@ int main() {
             /*base2_qty=*/0.0,
             /*use_ls_ids=*/true,
         },
-        // BOUNDARY (not read; kept as today): (g) live strategy.exit leg on the base.
+        // Derived, not measured: neither exit level is reached.
         {
             "boundary_g_live_exit_leg",
             "bg",
@@ -791,7 +789,7 @@ int main() {
             1U,
             {
                 {"bg-base", "bg-turn", false, 1.0},
-                {"bg-reopen", "bg-turn", false, 1.0},
+                {"bg-turn", "bg-reopen", true, 1.0},  // Derived, not measured: buy first.
                 {"bg-turn", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
@@ -802,7 +800,7 @@ int main() {
             /*entry_qty=*/1.0,
             /*with_exit_on_base=*/true,
         },
-        // BOUNDARY (not read; kept as today): (h) live OCA order on the book.
+        // Derived, not measured: the resting group member does not fill.
         {
             "boundary_h_live_oca_order",
             "bh",
@@ -816,7 +814,7 @@ int main() {
             1U,
             {
                 {"bh-base", "bh-turn", false, 1.0},
-                {"bh-reopen", "bh-turn", false, 1.0},
+                {"bh-turn", "bh-reopen", true, 1.0},  // Derived, not measured: buy first.
                 {"bh-turn", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
@@ -828,7 +826,7 @@ int main() {
             /*with_exit_on_base=*/false,
             /*with_oca_order=*/true,
         },
-        // BOUNDARY (not read; kept as today): (i) live strategy.order limit on bar 2.
+        // Derived, not measured: the raw limit is below the path.
         {
             "boundary_i_same_bar_order_limit",
             "bi",
@@ -842,7 +840,7 @@ int main() {
             1U,
             {
                 {"bi-base", "bi-turn", false, 1.0},
-                {"bi-reopen", "bi-turn", false, 1.0},
+                {"bi-turn", "bi-reopen", true, 1.0},  // Derived, not measured: buy first.
                 {"bi-turn", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
@@ -973,7 +971,7 @@ int main() {
             /*base2_qty=*/0.0,
             /*use_ls_ids=*/true,
         },
-        // BOUNDARY (not read; kept as today): one base lot of an unread size.
+        // Derived, not measured: the buy adds two before the sale takes four.
         {
             "boundary_j2_base_qty_3",
             "bj3",
@@ -987,7 +985,7 @@ int main() {
             1U,
             {
                 {"bj3-base", "bj3-turn", true, 3.0},
-                {"bj3-turn", "bj3-reopen", false, 1.0},
+                {"bj3-reopen", "bj3-turn", true, 1.0},  // Derived, not measured: FIFO after the base.
                 {"bj3-reopen", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
@@ -997,7 +995,7 @@ int main() {
             /*base_qty=*/3.0,
             /*entry_qty=*/kNaN,
         },
-        // BOUNDARY (not read; kept as today): a base of more than one lot.
+        // Derived, not measured: the turn takes both older lots before the add.
         {
             "boundary_j1_two_base_lots",
             "bj2",
@@ -1012,7 +1010,7 @@ int main() {
             {
                 {"bj2-base", "bj2-turn", true, 1.0},
                 {"bj2-base2", "bj2-turn", true, 1.0},
-                {"bj2-turn", "bj2-reopen", false, 1.0},
+                {"bj2-reopen", "bj2-turn", true, 1.0},  // Derived, not measured: FIFO after both lots.
                 {"bj2-reopen", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
@@ -1027,7 +1025,7 @@ int main() {
             /*default_qty_value=*/1.0,
             /*base2_qty=*/1.0,
         },
-        // BOUNDARY (not read; kept as today): margin other than 100
+        // Derived, not measured: the admitted pair keeps its rank.
         {
             "boundary_k_margin_25",
             "bk",
@@ -1040,7 +1038,7 @@ int main() {
             1.0,
             1U,
             {
-                {"bk-S", "bk-L", false, 1.0},
+                {"bk-L", "bk-S", true, 1.0},  // Derived, not measured: buy first.
                 {"bk-L", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
@@ -1057,7 +1055,7 @@ int main() {
             /*use_ls_ids=*/true,
             /*margin=*/25.0,
         },
-        // BOUNDARY (not read; kept as today): a default quantity type other than fixed
+        // Derived, not measured: explicit quantities override the percent default.
         {
             "boundary_l_qty_type_percent",
             "bqt",
@@ -1067,10 +1065,11 @@ int main() {
             false,
             false,
             false,
-            0.0,
-            0U,
+            1.0,  // Derived, not measured: buy two and sell one.
+            1U,   // Derived, not measured: the buy leaves one lot.
             {
-                {"bqt-S", "bqt-L", false, 1.0},
+                {"bqt-L", "bqt-S", true, 1.0},  // Derived, not measured: buy first.
+                {"bqt-L", "__close__", true, 1.0},  // Derived, not measured: close the rest.
             },
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/false,
@@ -1087,183 +1086,188 @@ int main() {
             /*margin=*/100.0,
             /*default_qty_type=*/QtyType::PERCENT_OF_EQUITY,
         },
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: the sell moves the projection short before the buy is sized.
         []() {
             Row r{"boundary_turn_first_no_close_p1", "btf", RowKind::MarketPair, 1,
-                  CommissionType::CASH_PER_ORDER, true, false, true, 0.0, 0U,
+                  CommissionType::CASH_PER_ORDER, true, false, true, 1.0, 1U,  // Derived, not measured: one long left.
                   {{"btf-base", "btf-turn", true, 1.0},
-                   {"btf-turn", "btf-reopen", false, 1.0}}};
+                   {"btf-reopen", "btf-turn", true, 1.0},  // Derived, not measured: buy first.
+                   {"btf-reopen", "__close__", true, 1.0}}};  // Derived, not measured: close the rest.
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: the next open reaches the remaining long's target.
         []() {
             Row r{"boundary_pending_relative_exit", "bpx", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
                   {{"bpx-base", "__close__bpx-base", false, 1.0},
-                   {"bpx-reopen", "bpx-turn", false, 1.0}}};
+                   {"bpx-turn", "bpx-reopen", true, 1.0},  // Derived, not measured: buy first.
+                   {"bpx-turn", "bpx-px", true, 1.0}}};  // Derived, not measured: target takes one.
             r.with_pending_rel_exit_on_turn = true;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: the one-unit target covers the same remaining lot.
         []() {
             Row r{"boundary_pending_relative_exit_unanchored", "bpxu", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, true, false, 0.0, 0U,
                   {{"bpxu-base", "__close__bpxu-base", false, 1.0},
-                   {"bpxu-reopen", "bpxu-turn", false, 1.0}}};
+                   {"bpxu-turn", "bpxu-reopen", true, 1.0},  // Derived, not measured: buy first.
+                   {"bpxu-turn", "bpxu-px", true, 1.0}}};  // Derived, not measured: target takes one.
             r.with_pending_rel_exit_on_turn = true;
             r.pending_rel_exit_qty = 1.0;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): close-all
+        // Derived, not measured: the entry buys two after the close buys one.
         []() {
             Row r{"boundary_close_all", "bca", RowKind::MarketPair, 3,
-                  CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,  // Derived, not measured: one long left.
                   {{"bca-base", "__close__", false, 1.0},
-                   {"bca-turn", "bca-reopen", true, 1.0}}};
+                   {"bca-turn", "bca-reopen", true, 1.0},
+                   {"bca-turn", "__close__", true, 1.0}}};  // Derived, not measured: close the rest.
             r.with_bar2_close_all = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): partial-close
+        // Derived, not measured: the two buys cover six and open two before the sale.
         []() {
             Row r{"boundary_partial_close", "bpc", RowKind::MarketPair, 3,
-                  CommissionType::CASH_PER_ORDER, false, false, false, -4.0, 2U,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,  // Derived, not measured: one long left.
                   {{"bpc-base", "__close__bpc-base", false, 2.0},
-                   {"bpc-base", "bpc-turn", false, 1.0},
-                   {"bpc-base", "__close__", false, 3.0},
-                   {"bpc-reopen", "__close__", false, 1.0}}};
+                   {"bpc-base", "bpc-turn", false, 4.0},  // Derived, not measured: cover the rest.
+                   {"bpc-turn", "bpc-reopen", true, 1.0},  // Derived, not measured: sell one.
+                   {"bpc-turn", "__close__", true, 1.0}}};  // Derived, not measured: close the rest.
             r.base_qty = 6.0;
             r.bar2_close_qty = 2.0;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: the two named closes each take the oldest lot.
         []() {
             Row r{"boundary_other_id_close", "boic", RowKind::MarketPair, 3,
-                  CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,  // Derived, not measured: one long left.
                   {{"boic-other", "__close__boic-base", false, 1.0},
                    {"boic-base", "__close__boic-other", false, 1.0},
-                   {"boic-reopen", "boic-turn", false, 1.0}}};
+                   {"boic-turn", "boic-reopen", true, 1.0},  // Derived, not measured: buy first.
+                   {"boic-turn", "__close__", true, 1.0}}};  // Derived, not measured: close the rest.
             r.with_other_id_close_setup = true;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: a lot opened by a raw order is still the oldest lot.
         []() {
             Row r{"boundary_order_base", "bob", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bob-base", "bob-turn", false, 1.0},
-                   {"bob-reopen", "bob-turn", false, 1.0},
+                   {"bob-turn", "bob-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bob-turn", "__close__", true, 1.0}}};
             r.base_via_order = true;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: the prior exit left one short.
         []() {
             Row r{"boundary_partial_exit_base", "bpeb", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bpeb-base", "bpeb-px", false, 1.0},
                    {"bpeb-base", "bpeb-turn", false, 1.0},
-                   {"bpeb-reopen", "bpeb-turn", false, 1.0},
+                   {"bpeb-turn", "bpeb-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bpeb-turn", "__close__", true, 1.0}}};
             r.base_qty = 2.0;
             r.partial_exit_base_qty = 1.0;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: two sales take one unit each from the buy.
         []() {
             Row r{"boundary_two_same_side_short", "btss", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"btss-base", "btss-turn", false, 1.0},
-                   {"btss-reopen", "btss-turn", false, 1.0},
-                   {"btss-reopen2", "btss-turn", false, 1.0},
+                   {"btss-turn", "btss-reopen", true, 1.0},  // Derived, not measured: first sale.
+                   {"btss-turn", "btss-reopen2", true, 1.0},  // Derived, not measured: second sale.
                    {"btss-turn", "__close__", true, 1.0}}};
             r.with_second_reopen = true;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: the sale takes a unit from the first buy.
         []() {
             Row r{"boundary_two_same_side_long", "btsl", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 2.0, 2U,
                   {{"btsl-base", "btsl-turn", false, 1.0},
-                   {"btsl-reopen", "btsl-turn", false, 1.0},
+                   {"btsl-turn", "btsl-reopen", true, 1.0},  // Derived, not measured: buys first.
                    {"btsl-turn", "__close__", true, 1.0},
                    {"btsl-turn2", "__close__", true, 1.0}}};
             r.with_second_turn = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): live exit limit leg only
+        // Derived, not measured: the resting limit does not fill.
         []() {
             Row r{"boundary_g_exit_limit_only", "bgl", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bgl-base", "bgl-turn", false, 1.0},
-                   {"bgl-reopen", "bgl-turn", false, 1.0},
+                   {"bgl-turn", "bgl-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bgl-turn", "__close__", true, 1.0}}};
             r.with_exit_limit_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): live exit stop leg only
+        // Derived, not measured: the resting stop does not fill.
         []() {
             Row r{"boundary_g_exit_stop_only", "bgs", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bgs-base", "bgs-turn", false, 1.0},
-                   {"bgs-reopen", "bgs-turn", false, 1.0},
+                   {"bgs-turn", "bgs-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bgs-turn", "__close__", true, 1.0}}};
             r.with_exit_stop_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): live exit trail leg only
+        // Derived, not measured: the trail never arms.
         []() {
             Row r{"boundary_g_exit_trail_only", "bgt", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bgt-base", "bgt-turn", false, 1.0},
-                   {"bgt-reopen", "bgt-turn", false, 1.0},
+                   {"bgt-turn", "bgt-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bgt-turn", "__close__", true, 1.0}}};
             r.with_exit_trail_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): live OCA order with name only
+        // Derived, not measured: a group name does not move the resting price.
         []() {
             Row r{"boundary_h_oca_name_only", "bhn", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bhn-base", "bhn-turn", false, 1.0},
-                   {"bhn-reopen", "bhn-turn", false, 1.0},
+                   {"bhn-turn", "bhn-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bhn-turn", "__close__", true, 1.0}}};
             r.with_oca_name_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): live OCA order with type only
+        // Derived, not measured: a group type does not move the resting price.
         []() {
             Row r{"boundary_h_oca_type_only", "bht", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bht-base", "bht-turn", false, 1.0},
-                   {"bht-reopen", "bht-turn", false, 1.0},
+                   {"bht-turn", "bht-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bht-turn", "__close__", true, 1.0}}};
             r.with_oca_type_only = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): same-bar entry with a limit level
+        // Derived, not measured: the later entry limit is not reached.
         []() {
             Row r{"boundary_i_same_bar_entry_limit", "bil", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bil-base", "bil-turn", false, 1.0},
-                   {"bil-reopen", "bil-turn", false, 1.0},
+                   {"bil-turn", "bil-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bil-turn", "__close__", true, 1.0}}};
             r.with_bar2_entry_limit = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): same-bar entry with a stop level
+        // Derived, not measured: the later entry stop is not reached.
         []() {
             Row r{"boundary_i_same_bar_entry_stop", "bis", RowKind::MarketPair, 3,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
                   {{"bis-base", "bis-turn", false, 1.0},
-                   {"bis-reopen", "bis-turn", false, 1.0},
+                   {"bis-turn", "bis-reopen", true, 1.0},  // Derived, not measured: buy first.
                    {"bis-turn", "__close__", true, 1.0}}};
             r.with_bar2_entry_stop = true;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): margin_long other than 100
+        // Derived, not measured: the long margin does not change the rank.
         []() {
             Row r{"boundary_k_margin_long_25_only", "bkl", RowKind::MarketPair, 1,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
-                  {{"bkl-S", "bkl-L", false, 1.0},
+                  {{"bkl-L", "bkl-S", true, 1.0},  // Derived, not measured: buy first.
                    {"bkl-L", "__close__", true, 1.0}}};
             r.base_qty = 0.0;
             r.entry_qty = kNaN;
@@ -1272,11 +1276,11 @@ int main() {
             r.margin_short_override = 100.0;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): margin_short other than 100
+        // Derived, not measured: the short margin does not change the rank.
         []() {
             Row r{"boundary_k_margin_short_25_only", "bks", RowKind::MarketPair, 1,
                   CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,
-                  {{"bks-S", "bks-L", false, 1.0},
+                  {{"bks-L", "bks-S", true, 1.0},  // Derived, not measured: buy first.
                    {"bks-L", "__close__", true, 1.0}}};
             r.base_qty = 0.0;
             r.entry_qty = kNaN;
@@ -1310,24 +1314,25 @@ int main() {
             r.use_ls_ids = true;
             return r;
         }(),
-        // BOUNDARY (not read): call order, as before the same-cycle ordering; engine main reorders this shape since #1159
+        // Derived, not measured: whole units have the same rank and call sizes.
         []() {
             Row r{"boundary_close_all_qty_step", "bcaq", RowKind::MarketPair, 3,
-                  CommissionType::CASH_PER_ORDER, false, false, false, 0.0, 0U,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,  // Derived, not measured: one long left.
                   {{"bcaq-base", "__close__", false, 1.0},
-                   {"bcaq-reopen", "bcaq-turn", false, 1.0}}};
+                   {"bcaq-turn", "bcaq-reopen", true, 1.0},  // Derived, not measured: buy first.
+                   {"bcaq-turn", "__close__", true, 1.0}}};  // Derived, not measured: close the rest.
             r.with_bar2_close_all = true;
             r.qty_step = 1.0;
             return r;
         }(),
-        // BOUNDARY (not read; engine main's result): partial-close with a quantity step
+        // Derived, not measured: the two buys cover six and open two before the sale.
         []() {
             Row r{"boundary_partial_close_qty_step", "bpcq", RowKind::MarketPair, 3,
-                  CommissionType::CASH_PER_ORDER, false, false, false, -4.0, 2U,
+                  CommissionType::CASH_PER_ORDER, false, false, false, 1.0, 1U,  // Derived, not measured: one long left.
                   {{"bpcq-base", "__close__bpcq-base", false, 2.0},
-                   {"bpcq-base", "bpcq-turn", false, 1.0},
-                   {"bpcq-base", "__close__", false, 3.0},
-                   {"bpcq-reopen", "__close__", false, 1.0}}};
+                   {"bpcq-base", "bpcq-turn", false, 4.0},  // Derived, not measured: cover the rest.
+                   {"bpcq-turn", "bpcq-reopen", true, 1.0},  // Derived, not measured: sell one.
+                   {"bpcq-turn", "__close__", true, 1.0}}};  // Derived, not measured: close the rest.
             r.base_qty = 6.0;
             r.bar2_close_qty = 2.0;
             r.qty_step = 1.0;
