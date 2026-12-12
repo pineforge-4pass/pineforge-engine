@@ -475,6 +475,18 @@ inline bool corrects_replaced_order(const PlacementSnapshot& prior,
     return corrects_replaced_order(prior.family, row.family);
 }
 
+// A call is a change of the order waiting under its id only when both come
+// from the same function and wait for the same kind of price. Any other
+// call is a new order.
+struct OrderKind {
+    PineOrderFamily family;
+    order_action::PriceFields prices;
+
+    bool matches(const OrderKind& other) const noexcept {
+        return corrects_replaced_order(family, other.family) && prices.matches(other.prices);
+    }
+};
+
 class PlacementTable;
 
 namespace detail {
@@ -2929,16 +2941,31 @@ private:
     // gets its own order of that exit.
     void arm_standing_exits_for_opening(const PlacementSnapshot& opening,
                                         const native_order::ExecutionAppliedEvent& event);
-    void place_entry(const SourceId& id, bool is_long, double limit_price, double stop_price,
-                     double qty, const std::string& comment, const std::string& oca_name,
-                     int oca_type, int qty_type);
+    // What became of a call that places an order.
+    enum class CallResult { Accepted, Refused, RefusedAtPrice };
+    // The order that takes the place of an older one of its id.
+    struct Successor {
+        const PlacementSnapshot& row;
+        native_order::Request& request;
+    };
+    CallResult place_entry(const SourceId& id, bool is_long, double limit_price, double stop_price,
+                           double qty, const std::string& comment, const std::string& oca_name,
+                           int oca_type, int qty_type);
+    CallResult place_order(const SourceId& id, bool is_long, double qty, double limit_price,
+                           double stop_price, const std::string& oca_name, int oca_type,
+                           const std::string& comment);
+    void settle_call(const SourceId& id, CallResult, const OrderKind&);
     order_action::SubmitFunds capture_order_funds(PlacementSnapshot&, const char* stop_field) const;
-    bool admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
-                                  const order_action::SubmitFunds&, double projected,
-                                  double live, native_order::Transact amount);
-    void withdraw_unfunded_replacement(const SourceId&,
-        std::optional<order_action::PriceFields> failed_price = std::nullopt);
-    void withdraw_live_predecessor(const PlacementSnapshot&, const native_order::Request&);
+    CallResult admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
+                                        const order_action::SubmitFunds&, double projected,
+                                        double live, native_order::Transact amount);
+    template<class Order>
+    order_action::PositionProjection projection_without(
+        const PlacementSnapshot* prior, const Order&, const Successor* next) const;
+    void end_live_order(const SourceId&, const Successor* next, const OrderKind* kept = nullptr);
+    void end_queued_order(const SourceId&, const Successor* next, const OrderKind* kept = nullptr);
+    void queue_entry(native_order::Request, PlacementSnapshot, const SourceId&,
+                     bool follows_pooc_flatten = false);
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
 
