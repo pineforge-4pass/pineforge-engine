@@ -2938,7 +2938,8 @@ are the consumer's delivery rules, applied around it.
 TradingView's `request.security` semantics are **not** in the kernel. The
 `barmerge.lookahead_on` merge latch, `barmerge.gaps_on` and the
 calling-bar publication gates, `ticker.heikinashi` substitution, the KI-55
-range-start cut with its OTC-daily pins, the historical lookahead projection,
+range-start cut, omission of a requested bucket that opens before the first
+chart bar, the historical lookahead projection,
 `request.security_lower_tf` emulation, the deferred auxiliary chart slice and
 the `validate_security_timeframes` diagnostics are state and code of the Pine
 source host (`source::PineStrategyHost`, `src/source/pine_security_eval.cpp`):

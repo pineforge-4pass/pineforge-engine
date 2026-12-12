@@ -1348,7 +1348,8 @@ private:
     // Pine-only rule the kernel step does not have: a stream (the kernel
     // takes confirmed bars only), the bar magnifier or an aggregated chart
     // (the calling-bar deferrals), the auxiliary feed, the range-start
-    // cut and its OTC-daily pins, the historical lookahead projection,
+    // cut, a requested bucket that opens before the first chart bar,
+    // the historical lookahead projection,
     // barmerge.lookahead_on, ticker.heikinashi, request.security_lower_tf,
     // sec_ids that are not the registration order, or a declaration the
     // kernel refuses.

@@ -352,13 +352,14 @@ void test_site_conditions() {
     condition("heikinashi", grid_bars(64), Site{"60", false, false, true}, Shape{}, false, false, {});
     condition("security_lower_tf", grid_bars(64), Site{"1", false, false, false, true}, Shape{},
               false, false, {});
-    // OTC daily pins (:1578): a forex intraday run that starts mid-day has no
-    // partial first D bar; the kernel delivers it at bar 71 and holds it until
-    // the first full day completes at bar 167. From midnight nothing differs.
+    // For every symbol type, a daily bucket that opens before the first chart
+    // bar is absent. Only the bare kernel delivers it at bar 71 and holds it
+    // through bar 166. From midnight the first day is whole and can route.
     Shape forex;
     forex.type = "forex";
     condition("forex D from 06:00Z", grid_bars(480, 24), Site{"D"}, forex, false, true, {{71, 166}});
-    condition("forex D from 00:00Z", grid_bars(480), Site{"D"}, forex, false, true, {});
+    // derived from the rule; the old value had no TradingView reading
+    condition("forex D from 00:00Z", grid_bars(480), Site{"D"}, forex, true, true, {});
     // A sec_id that is not the site's index (:1567): structural only.
     Site second;
     second.tf = "60";

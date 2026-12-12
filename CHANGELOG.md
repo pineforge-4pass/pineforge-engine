@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- On an intraday chart, the route for a daily `request.security` site no longer depends on the symbol type.
 - A stop that turns a position checks its opening units against the sending bar's equity. A shortfall after the fill is handled by the margin check.
 - Native C host ABI 8: rebuild modules. The former host-sized intent is
   rejected. The close-quantity and settlement-admission slots are reserved
