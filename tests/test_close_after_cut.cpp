@@ -1,6 +1,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
@@ -13,12 +14,17 @@ using namespace pineforge;
 using Phase = NativePathPhase;
 constexpr double omitted = std::numeric_limits<double>::quiet_NaN();
 
+// The phase names the end of a fill's stretch. Where the stretch matters
+// the row also gives the price and how much of the stretch was passed.
 struct Fill {
     std::string label;
     int bar;
     Phase phase;
     double closed, opened;
+    double price = omitted, passed = omitted;
 };
+
+bool same(double got, double want) { return std::isnan(want) || got == want; }
 
 struct Lot {
     const char* label;
@@ -52,7 +58,7 @@ public:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext&) override {
         fills_.push_back({e.request().label, e.interval_index(), e.cursor.point.path_phase,
-                          e.closed_units, e.opened_units});
+                          e.closed_units, e.opened_units, e.resolved_price, e.cursor.t});
     }
 
     bool check(const char* name, std::vector<Bar> bars, double at_call, double after_fill,
@@ -80,12 +86,15 @@ public:
         for (const auto& want : expected) {
             const auto& got = fills_[i++];
             if (got.label != want.label || got.bar != want.bar || got.phase != want.phase
-                || got.closed != want.closed || got.opened != want.opened) {
+                || got.closed != want.closed || got.opened != want.opened
+                || !same(got.price, want.price) || !same(got.passed, want.passed)) {
                 std::fprintf(stderr, "%s FAIL: fill %zu '%s'/'%s', bar %d/%d, phase %d/%d, "
-                             "closed %.17g/%.17g, opened %.17g/%.17g\n", name, i,
+                             "closed %.17g/%.17g, opened %.17g/%.17g, price %.17g/%.17g, "
+                             "passed %.17g/%.17g\n", name, i,
                              got.label.c_str(), want.label.c_str(), got.bar, want.bar,
                              int(got.phase), int(want.phase), got.closed, want.closed,
-                             got.opened, want.opened);
+                             got.opened, want.opened, got.price, want.price,
+                             got.passed, want.passed);
                 return false;
             }
         }
@@ -157,7 +166,9 @@ bool margin(const char* name, int side) {
                                 flat(100), flat(100), flat(100)};
     return book.check(name, bars, side * rest, 0, {{"next", -.5 * side}}, { // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
         {"held", 1, Phase::Open, 0, side * 1.001}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
-        {"__margin_call__", 2, Phase::Open, 1, 0}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
+        // Derived: the call is due at the open and trades where the next
+        // stretch starts, so at the open's price.
+        {"__margin_call__", 2, Phase::Low, 1, 0, 100 - side * .25, 0},
         {"__close__held", 5, Phase::Open, rest, 0}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
         {"next", 6, Phase::Open, 0, -.5 * side}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
     });
@@ -178,8 +189,10 @@ bool call_at_close() {
                                 {100, 106, 99, 100, 1, 0}, flat(100)};
     return book.check("cut at close", bars, -9, 1, {{"__close__held", 1}}, { // Measured on TradingView (2026-12-12): a close keeps the units of its call.
         {"held", 1, Phase::Open, 0, -10}, // Measured on TradingView (2026-12-12): a close keeps the units of its call.
-        {"__margin_call__", 4, Phase::High, 1, 0}, // Measured on TradingView (2026-12-12): a close keeps the units of its call.
-        {"__margin_call__", 4, Phase::Close, 1, 0}, // Measured on TradingView (2026-12-12): a close keeps the units of its call.
+        // Derived: the first call is due at the high and trades where the
+        // stretch to the close starts. The second trades at the close.
+        {"__margin_call__", 4, Phase::Close, 1, 0, 107, 0},
+        {"__margin_call__", 4, Phase::Close, 1, 0, 101},
         {"__close__held", 5, Phase::Open, 8, 1}, // Measured on TradingView (2026-12-12): a close keeps the units of its call.
     });
 }
