@@ -2709,6 +2709,7 @@ private:
         double units = 0.0;
     };
     double working_position(double held, WorkingClaim* claim = nullptr) const;
+    bool closes_whole(double units, double held) const noexcept;
     std::size_t lots_at_call() const;
     bool corrects_market_entry(const SourceId& id) const;
     double position_at_call(double held, WorkingClaim* claim = nullptr) const {

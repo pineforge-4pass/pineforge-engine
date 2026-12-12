@@ -8692,6 +8692,14 @@ double PineExecutionAdapter::working_position(double held, WorkingClaim* claim) 
     return held;
 }
 
+// Does a close of these units leave no whole step of the held units? Each is
+// its own sum, so equal numbers of steps can be two neighbouring doubles.
+bool PineExecutionAdapter::closes_whole(double units, double held) const noexcept {
+    const double rest = std::abs(held) - units;
+    if (!staged_.quantity_grid) return rest <= internal::kQtyEpsilon;
+    return rest <= 0.0 || order_action::held_step_count(rest, *staged_.quantity_grid) == 0.0;
+}
+
 // Count the lots of the book at this call: the open lots, then every market
 // call of this calculation in call order, as it was played. So a turn keeps
 // none of the lots it closed, an order that only closes takes no slot, one
@@ -8733,7 +8741,7 @@ std::size_t PineExecutionAdapter::lots_at_call() const {
     std::stable_sort(played.begin(), played.end(),
         [](const auto& a, const auto& b) { return a.call < b.call; });
     for (const auto& order : played)
-        order_action::play_into_book(book, order, internal::kQtyEpsilon);
+        order_action::play_into_book(book, order, [&](double rest) { return closes_whole(0.0, rest); });
     return book.size();
 }
 
@@ -9073,19 +9081,17 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
     }
     // A market entry follows a close of the whole position and opens from flat.
-    const double held_before_close = std::abs(current);
-    const bool market_after_close = close_first_fact && !priced && finite_positive(held_before_close)
+    const bool market_after_close = close_first_fact && !priced && current != 0.0
         && !opening_since_close
         && (close_all_pending_now
-            || (finite_positive(preceding_close_qty) && preceding_close_qty >= held_before_close)
-            || (finite_positive(preceding_live_close_qty) && preceding_live_close_qty >= held_before_close));
+            || (finite_positive(preceding_close_qty) && closes_whole(preceding_close_qty, current))
+            || (finite_positive(preceding_live_close_qty) && closes_whole(preceding_live_close_qty, current)));
     const bool named_close_flattens_same_side = !priced && close_precedes_entry
         && !close_all_pending_now
         && config_.pyramiding > 0
         && !config_.process_orders_on_close && !config_.calc_on_order_fills
         && current != 0.0 && ((current > 0.0) == is_long)
-        && (preceding_close_qty + preceding_live_close_qty) + internal::kQtyEpsilon
-            >= std::abs(current);
+        && closes_whole(preceding_close_qty + preceding_live_close_qty, current);
     limit_price = source_level_on_price_grid(
         limit_price, staged_.syminfo.mintick, value_field::entry_limit_price);
     stop_price = source_level_on_price_grid(
@@ -9243,7 +9249,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const bool pooc_pass = config_.process_orders_on_close
         && !config_.calc_on_order_fills && !coof_recalc_active_;
     const bool pooc_pass_flattens = pooc_pass && close_precedes_entry && current != 0.0
-        && projected_close_qty + internal::kQtyEpsilon >= std::abs(current);
+        && closes_whole(projected_close_qty, current);
     // The close of a queued opening is a separate, unresolved re-entry
     // rule. Keep it out of the projected slot count.
     const auto opposite_queued_after_flatten = [&] {

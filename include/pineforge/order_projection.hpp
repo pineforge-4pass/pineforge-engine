@@ -27,15 +27,16 @@ struct BookLot {
 };
 
 // Play one call into the book. It takes lots of the other side, oldest
-// first; what is left opens a lot.
-inline void play_into_book(std::vector<BookLot>& book, const BookPlay& play, double epsilon) {
+// first; what is left opens a lot. nothing(rest): no whole step is left.
+template<class Nothing>
+void play_into_book(std::vector<BookLot>& book, const BookPlay& play, const Nothing& nothing) {
     double units = play.units.signed_units;
     const auto take = [&](const auto& wanted) {
         for (auto& lot : book) {
             if (units == 0.0) return;
             if (lot.units == 0.0 || (lot.units > 0.0) == (units > 0.0) || !wanted(lot)) continue;
             const double rest = lot.units + units;
-            const bool spent = std::abs(rest) <= epsilon;
+            const bool spent = nothing(rest);
             const bool kept = !spent && (rest > 0.0) == (lot.units > 0.0);
             lot.units = kept ? rest : 0.0;
             units = spent || kept ? 0.0 : rest;
