@@ -271,7 +271,7 @@ the Pine adapter enforces them (`PineExecutionAdapter::update_risk_state`):
 
 | Pine limit                                            | Effect                                                                                                        |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `strategy.risk.allow_entry_in` | Block entries against the allowed direction.                                                                  |
+| `strategy.risk.allow_entry_in` | Block entries against the allowed direction at their call; units that close the opposite position stay.       |
 | `strategy.risk.max_position_size` | Block new entries when current `position_qty_` ≥ cap.                                                         |
 | `strategy.risk.max_drawdown` | Halt strategy when peak-to-trough drawdown crosses the cap (absolute $ or % of peak equity).                  |
 | `strategy.risk.max_intraday_loss` | Close the position when the intraday loss reaches the cap, then block placements for the rest of the risk day. |
