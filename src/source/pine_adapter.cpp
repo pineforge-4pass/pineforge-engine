@@ -8287,9 +8287,11 @@ bool PineExecutionAdapter::opposite_entry_opening_pending(bool is_long) const {
 void PineExecutionAdapter::entry(const SourceId& id, bool is_long, double limit_price,
                                  double stop_price, double qty, const std::string& comment,
                                  const std::string& oca_name, int oca_type, int qty_type) {
+    const std::uint64_t last_call = command_ordinal_;
     settle_call(id, place_entry(id, is_long, limit_price, stop_price, qty, comment,
                                 oca_name, oca_type, qty_type),
                 {PineOrderFamily::Entry, {price_present(limit_price), price_present(stop_price)}});
+    make_closes_again(last_call);
     if (PF_RARE(!id_bound_exits_.empty())) rearm_id_bound_exits(id);
 }
 
@@ -8501,7 +8503,28 @@ std::size_t PineExecutionAdapter::lots_at_call() const {
 std::size_t PineExecutionAdapter::lots_at_call(std::optional<std::size_t> records) const {
     auto& host = require_host();
     const auto physical = detail::run_position(host);
-    const double held = physical.signed_units;
+    const auto played = plays_at_call();
+    if (played.empty()) return records.value_or(physical.lot_count);
+
+    std::vector<order_action::BookLot> book;
+    const auto open_lots = records ? std::vector<NativeOpenLot>{} : host.native_open_lots(kNaN);
+    if (records)
+        for (const auto& record : pyramiding_records_)
+            book.push_back({record.id, std::copysign(record.units, physical.signed_units)});
+    for (const auto& lot : open_lots) book.push_back({lot.entry_label, lot.signed_units});
+    for (const auto& order : played) play_into_book(book, order);
+    return book.size();
+}
+
+void PineExecutionAdapter::play_into_book(
+        std::vector<order_action::BookLot>& book, const order_action::BookPlay& play) const {
+    order_action::play_into_book(book, play, [&](double rest) { return closes_whole(0.0, rest); });
+}
+
+// The market calls of this calculation in call order, each with the units
+// it has played into the book.
+std::vector<order_action::BookPlay> PineExecutionAdapter::plays_at_call() const {
+    const double held = detail::run_position(require_host()).signed_units;
     auto played = projection_.plays();
     const auto play = [&](std::uint64_t call, double units, bool close, const SourceId& id) {
         if (projection_.plays_as_ordered(call)) played.push_back({call, {units}, close, id});
@@ -8516,25 +8539,129 @@ std::size_t PineExecutionAdapter::lots_at_call(std::optional<std::size_t> record
         play(row.command_ordinal, move ? move->signed_units : unknown,
              row.family == PineOrderFamily::Close, row.source_id);
     });
-    const auto* point = detail::callback_point(host);
+    const auto* point = detail::callback_point(require_host());
     if (point && close_batch_bar_ == point->decision.coordinate.interval_index)
         for (const auto& site : close_batch_callsites_)
             if (site.second.active)
                 play(site.second.queue_sequence, -std::copysign(site.second.target, held), true,
                      site.second.id);
-    if (played.empty()) return records.value_or(physical.lot_count);
-
-    std::vector<order_action::BookLot> book;
-    const auto open_lots = records ? std::vector<NativeOpenLot>{} : host.native_open_lots(kNaN);
-    if (records)
-        for (const auto& record : pyramiding_records_)
-            book.push_back({record.id, std::copysign(record.units, held)});
-    for (const auto& lot : open_lots) book.push_back({lot.entry_label, lot.signed_units});
     std::stable_sort(played.begin(), played.end(),
         [](const auto& a, const auto& b) { return a.call < b.call; });
-    for (const auto& order : played)
-        order_action::play_into_book(book, order, [&](double rest) { return closes_whole(0.0, rest); });
-    return book.size();
+    return played;
+}
+
+// The close ends. What it had played stays in the book.
+bool PineExecutionAdapter::end_close(native_order::RequestHandle handle) {
+    const auto projected = projection_without(&placement_.at(handle.incarnation), handle, nullptr);
+    if (require_host().cancel(handle).status != native_order::CancelStatus::Cancelled) return false;
+    projection_ = projected;
+    retire(handle);
+    return true;
+}
+
+// Under "ANY" a close stands on the lots of its id and ends with the last
+// one. This fill has closed lots; a close that has none left would wait for
+// a lot that opens later.
+void PineExecutionAdapter::end_closes_without_lots(const native_order::ExecutionAppliedEvent& fill) {
+    auto& host = require_host();
+    const auto open_lots = host.native_open_lots(kNaN);
+    const auto gone = [&](const SourceId& id) {
+        bool closed = false;
+        for (std::size_t row = 0; row < fill.closed_trade_count && !closed; ++row) {
+            const auto index = fill.first_trade_index + row;
+            closed = index < static_cast<std::size_t>(host.trade_count())
+                && host.get_trade(static_cast<int>(index)).entry_id == id;
+        }
+        return closed && std::none_of(open_lots.begin(), open_lots.end(),
+            [&](const NativeOpenLot& lot) { return lot.entry_label == id; });
+    };
+    const auto& core = detail::run_consumer(host).request_core();
+    const auto& rows = std::as_const(placement_);
+    std::vector<native_order::RequestHandle> ended;
+    for (const auto& handle : live_handles_) {
+        const auto row = rows.find(handle.incarnation);
+        const auto* working = core.find_live(handle);
+        if (handle != fill.handle() && row != rows.end() && working
+            && row->second.family == PineOrderFamily::Close
+            && std::holds_alternative<native_order::BindCohort>(working->request().owner)
+            && gone(row->second.source_id)) ended.push_back(handle);
+    }
+    for (const auto& handle : ended)
+        if (host.cancel(handle).status == native_order::CancelStatus::Cancelled) retire(handle);
+}
+
+// A close that is bound to its lots (close_entries_rule "ANY") works like
+// an exit. When a later market order of the same calculation takes units of
+// its lot in the book, the close is made again behind that order. It gets
+// its own units, but at most what the position still shows. With nothing
+// left it ends. The book stays as it is: the close has played its units.
+void PineExecutionAdapter::make_closes_again(std::uint64_t last_call) {
+    if (!config_.close_entries_rule_any) return;
+    auto& host = require_host();
+    const double held = detail::run_position(host).signed_units;
+    if (held == 0.0) return;
+    const auto played = plays_at_call();
+    if (played.empty() || played.back().call <= last_call) return;
+
+    const auto open_lots = host.native_open_lots(kNaN);
+    std::vector<order_action::BookLot> book;
+    for (const auto& lot : open_lots) book.push_back({lot.entry_label, lot.signed_units});
+    auto play = played.begin();
+    for (; play->call <= last_call; ++play) play_into_book(book, *play);
+    const auto before = book;
+    for (; play != played.end(); ++play) play_into_book(book, *play);
+    const auto shown = [&](const std::vector<order_action::BookLot>& lots, const SourceId& id) {
+        double units = 0.0;
+        for (const auto& lot : lots)
+            if (lot.id == id && (lot.units > 0.0) == (held > 0.0)) units += std::abs(lot.units);
+        return units;
+    };
+    const auto& rows = std::as_const(placement_);
+    std::vector<native_order::RequestHandle> closes;
+    for (const auto& handle : live_handles_) {
+        const auto found = rows.find(handle.incarnation);
+        if (found == rows.end()) continue;
+        const auto& row = found->second;
+        if (row.family == PineOrderFamily::Close && row.command_ordinal <= last_call
+            && contributes_now(row) && shown(book, row.source_id) < shown(before, row.source_id))
+            closes.push_back(handle);
+    }
+    if (closes.empty()) return;
+
+    const double left = close_units_at_call(held, 0);
+    for (const auto& handle : closes) {
+        auto& row = placement_.at(handle.incarnation);
+        const auto working = host.native_working_request(handle);
+        auto previous = book_play(row, handle);
+        if (!working || !previous) continue;
+        const double own = std::abs(previous->units.signed_units);
+        const double units = std::min(own, left);
+        if (units == 0.0) {
+            (void)end_close(handle);
+            continue;
+        }
+        auto request = working->definition->request;
+        const native_order::Transact next{-std::copysign(units, held)};
+        if (std::holds_alternative<native_order::Transact>(request.intent)) request.intent = next;
+        else if (std::holds_alternative<native_order::Reduce>(request.intent))
+            request.intent = native_order::Reduce{native_order::ExplicitUnits{units}};
+        const std::uint64_t call = ++command_ordinal_;
+        request.call_ordinal = call;
+        native_order::ReplaceOptions same_order;
+        same_order.keep_handle = true;
+        if (host.replace(handle, request, same_order).status != native_order::ReplaceStatus::Replaced)
+            continue;
+        row.command_ordinal = call;
+        row.projection_remaining_qty = units;
+        if (std::isfinite(row.requested_qty)) row.requested_qty = units;
+        // A host sized close reads its limit from the remaining units.
+        if (std::holds_alternative<native_order::HostSized>(request.intent) && units < own)
+            row.fixed_exit_reservation = true;
+        if (row.frozen_market_instruction) row.frozen_market_transaction_units = units;
+        projection_.make_again(std::move(*previous), {call, next, true, row.source_id});
+        invalidate_retirement();
+    }
+    refresh_pending_view();
 }
 
 // A market entry called again in its calculation corrects its order. That
@@ -10323,9 +10450,46 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     }
     // Size before changing any order. An immediate request acts on the
     // live position even when its fill waits for the end of a leg.
-    const double projected_limit = !id.empty() && (immediately || default_full_any)
+    double projected_limit = !id.empty() && (immediately || default_full_any)
         ? std::numeric_limits<double>::infinity()
         : close_units_at_call(physical.signed_units, immediately ? 0 : scope.lots);
+    // Under "ANY" a close of another line may already stand on these lots.
+    // Its units leave the book once more before this call is sized. Where
+    // they are exactly what the book shows, the older close stays alone.
+    // Otherwise it ends, and this call gets what is left.
+    if (config_.close_entries_rule_any && !immediately && scope.lots != 0 && !id.empty()
+        && !(qty <= 0.0) && !(qty_percent <= 0.0)) {
+        const auto same_line = callsite_token == 0 ? live_by_source_key_.end()
+            : live_by_source_key_.find(checked_live_key(id + "#close#" + std::to_string(callsite_token)));
+        const auto& rows = std::as_const(placement_);
+        std::vector<native_order::RequestHandle> older;
+        double again = 0.0;
+        for (const auto& handle : live_handles_) {
+            if (same_line != live_by_source_key_.end() && same_line->second == handle) continue;
+            const auto found = rows.find(handle.incarnation);
+            if (found == rows.end() || found->second.family != PineOrderFamily::Close
+                || found->second.source_id != id) continue;
+            if (const auto play = book_play(found->second, handle)) {
+                older.push_back(handle);
+                again += std::abs(play->units.signed_units);
+            }
+        }
+        if (!older.empty()) {
+            const double held = physical.signed_units;
+            const double position = position_at_call(held);
+            const double shown = std::max(0.0, held > 0.0 ? position : -position);
+            projection_.keep({++command_ordinal_,
+                              {-std::copysign(std::min(again, shown), held)}, true, id});
+            const bool exactly = closes_whole(again, shown) && again <= shown + internal::kQtyEpsilon;
+            if (!exactly)
+                for (const auto& handle : older) (void)end_close(handle);
+            projected_limit = close_units_at_call(held, 0);
+            if (projected_limit == 0.0) {
+                refresh_pending_view();
+                return;
+            }
+        }
+    }
     if (projected_limit == 0.0 && (id.empty() || scope.lots != 0)) return;
     if (close_point && !id.empty()) {
         // A close of a queued entry counts even when there is no fill to close.
@@ -10794,7 +10958,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     native_order::Request request;
     request.owner = default_fifo_close
         ? native_order::Owner{native_order::Independent{}}
-        : owner_for_close(id, host_sized && !default_full_any);
+        : owner_for_close(id, host_sized);
     const bool counted = !host_sized && std::holds_alternative<native_order::Independent>(request.owner);
     request.intent = host_sized
         ? native_order::OrderIntent{native_order::HostSized{native_order::HostSizedKind::Close, std::nullopt}}
@@ -15776,8 +15940,10 @@ void PineExecutionAdapter::cancel_all_except(std::uint64_t keep_incarnation) {
 void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, double limit_price,
                                  double stop_price, const std::string& name, int type,
                                  const std::string& comment) {
+    const std::uint64_t last_call = command_ordinal_;
     settle_call(id, place_order(id, is_long, qty, limit_price, stop_price, name, type, comment),
                 {PineOrderFamily::Order, {price_present(limit_price), price_present(stop_price)}});
+    make_closes_again(last_call);
 }
 
 PineExecutionAdapter::CallResult PineExecutionAdapter::place_order(
@@ -15793,12 +15959,6 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::place_order(
     }
     require_cohort_ticket(&id);
     reroute_fixed_entries_before_request();
-    struct DeferredClose {
-        native_order::Request request;
-        PlacementSnapshot snapshot;
-        SourceId replacement_key;
-    };
-    std::vector<DeferredClose> deferred_closes;
     // Under process_orders_on_close with pyramiding=0, flush a queued POOC
     // close whose closed entry's exit was cancelled ahead of a following
     // opposite explicit-qty market strategy.order so both execute in script
@@ -16018,53 +16178,8 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::place_order(
                                           broker_open_epoch_ + 1U});
         return CallResult::Accepted;
     }
-    // Under close_entries_rule = "ANY", an opposite strategy.order() consumes its own net units before a close of the still-open named lots.
-    if (config_.close_entries_rule_any
-        && std::holds_alternative<native_order::Market>(request.trigger)) {
-        const double position = detail::run_position(require_host()).signed_units;
-        const auto point = detail::callback_point(require_host());
-        if (position != 0.0 && ((position > 0.0) != is_long) && point) {
-            const auto handles = live_handles_;
-            auto& consumer = detail::run_consumer(require_host());
-            for (const auto& handle : handles) {
-                const auto found = placement_.find(handle.incarnation);
-                if (found == placement_.end()) continue;
-                const auto& close = found->second;
-                if (close.family != PineOrderFamily::Close || close.immediately
-                    || close.placement_cycle() != require_host().position_cycle_seq()
-                    || close.placement_script_open_ms
-                        != point->decision.script_bar_open_ms) {
-                    continue;
-                }
-                const auto* live = consumer.request_core().find_live(handle);
-                if (!live) continue;
-                DeferredClose deferred{live->request(), close, {}};
-                if (close.close_callsite_token != 0) {
-                    deferred.replacement_key = close.source_id + "#close#"
-                        + std::to_string(close.close_callsite_token);
-                }
-                const auto cancelled = require_host().cancel(handle);
-                if (cancelled.status != native_order::CancelStatus::Cancelled) continue;
-                retire(handle);
-                deferred_closes.push_back(std::move(deferred));
-            }
-        }
-    }
     end_queued_order(id, &next);
     const auto accepted = submit_or_replace(std::move(request), std::move(snapshot), true, id);
-    for (auto& deferred : deferred_closes) {
-        // A close the kernel does not take back is kept the way close() keeps
-        // its own refused close: the source row stays observable, never a
-        // second executable request.
-        const PlacementSnapshot deferred_row = deferred.snapshot;
-        const auto resubmitted = submit_or_replace(std::move(deferred.request),
-                                                   std::move(deferred.snapshot), false,
-                                                   deferred.replacement_key);
-        if (!resubmitted) {
-            pending_write(source_shadow_pending_).push_back(
-                {deferred_row, "__close__" + deferred_row.source_id});
-        }
-    }
     if (!accepted) return CallResult::Accepted;
     const auto entry = placement_.find(accepted->incarnation);
     if (entry == placement_.end()) return CallResult::Accepted;
@@ -23894,6 +24009,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     if (!flipped_position && !current_debit_observed && event.closed_trade_count > 0)
         consume_closed_trade_rows(event,
             placement_snapshot ? &*placement_snapshot : nullptr);
+    if (config_.close_entries_rule_any && event.closed_units > 0.0) end_closes_without_lots(event);
     // The margin call's units have left their cohorts: the exits' queue
     // reserves the position that remains (rule PK).
     if (placement_snapshot && placement_snapshot->family == PineOrderFamily::Margin

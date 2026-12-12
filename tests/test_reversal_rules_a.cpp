@@ -249,14 +249,16 @@ Result half_close_then_turn(bool any) {
         s.entry("turn", true, turn);
     });
     // Derived, not measured: closing two of eight shorts leaves six,
-    // so the turn buys nine to close those six and open three long.
-    // ANY takes the two from the named lot; FIFO takes them from the first.
+    // so the turn buys nine.
+    // Recorded on TradingView (2026-12-03): under ANY it takes both whole lots,
+    // and the close doesn't trade. One of its nine units is left to open.
     if (any)
-        return compare(b, bars(), -2 * lot, 2, turn,
-                       {{"second", -half, "Close entry(s) order second", 2, 3, level, level, "partial"},
-                        {"first", -lot, "turn", 1, 3, level, level},
-                        {"second", -(lot - half), "turn", 2, 3, level, level},
-                        {"turn", turn, "", 3, 5, level, level}});
+        return compare(b, bars(), -2 * lot, 2, 1,
+                       {{"first", -lot, "turn", 1, 3, level, level},
+                        {"second", -lot, "turn", 2, 3, level, level},
+                        {"turn", 1, "", 3, 5, level, level}});
+    // FIFO takes the two from the first lot. The turn closes the other six
+    // and opens three.
     const double first_left = lot - half;
     return compare(b, bars(), -2 * lot, 2, turn,
                    {{"first", -half, "Close entry(s) order second", 1, 3, level, level, "partial"},
@@ -267,8 +269,7 @@ Result half_close_then_turn(bool any) {
 // #1236 2026-12-03: FIFO charges the named half close to the oldest lot.
 // The turn buys the remaining shorts and opens its own three units.
 Result first_in_first_out_half_close() { return half_close_then_turn(false); }
-// #1236 2026-12-03: the reading has the turn take both whole lots under ANY.
-// The engine closes half of the named lot first, then buys from the oldest.
+// #1236 2026-12-03: the turn takes both whole lots under ANY.
 Result any_lot_half_close() { return half_close_then_turn(true); }
 
 // #1167 2026-11-30: cancelling the first lot's own bracket restores its size to the
@@ -654,8 +655,7 @@ constexpr auto mark_named_close_between_repeated_turns = off;
 constexpr auto mark_sell_stop_beside_a_buy_limit = off;
 constexpr auto mark_two_buy_limits_at_one_open = off;
 constexpr auto mark_gap_through_two_resting_stops = off;
-// Engine only. TradingView: #1236 2026-12-03.
-constexpr auto mark_any_lot_half_close = "the named half close trades separately";
+constexpr auto mark_any_lot_half_close = off;
 constexpr auto mark_cancel_the_id_after_its_close = off;
 constexpr auto mark_cancel_all_after_a_named_close = off;
 constexpr auto mark_short_limits_written_after_close_all = off;

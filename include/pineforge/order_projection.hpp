@@ -110,6 +110,17 @@ public:
         keep_play(std::move(previous));
     }
 
+    // The previous order is made again with other units and a new number.
+    // What it had played stays, and the new order plays nothing.
+    void make_again(BookPlay previous, BookPlay next) {
+        const double before = previous.units.signed_units + previous.units.roundoff;
+        const double now = next.units.signed_units + next.units.roundoff;
+        keep_play(std::move(previous));
+        book().adjustment += before - now;
+        next.units = {0.0};
+        book().plays.push_back(std::move(next));
+    }
+
     // The book is the holding again after the last call so far.
     void restore(double held, double working, std::uint64_t last_call) {
         book().adjustment = held - working;

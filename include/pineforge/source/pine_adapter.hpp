@@ -2662,6 +2662,12 @@ private:
     bool closes_whole(double units, double held) const noexcept;
     std::size_t lots_at_call() const;
     std::size_t lots_at_call(std::optional<std::size_t> records) const;
+    std::vector<order_action::BookPlay> plays_at_call() const;
+    void play_into_book(std::vector<order_action::BookLot>& book,
+                        const order_action::BookPlay& play) const;
+    bool end_close(native_order::RequestHandle handle);
+    void end_closes_without_lots(const native_order::ExecutionAppliedEvent& fill);
+    void make_closes_again(std::uint64_t last_call);
     double close_units_at_call(double held, std::size_t scope_lots) const;
     bool corrects_market_entry(const SourceId& id) const;
     double position_at_call(double held, WorkingClaim* claim = nullptr) const {
