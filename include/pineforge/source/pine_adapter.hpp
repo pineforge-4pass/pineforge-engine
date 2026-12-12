@@ -327,19 +327,19 @@ struct PlacementSnapshot {
     std::uint64_t close_callsite_token = 0;
     std::uint32_t close_batch_calls = 0;
     SourceId close_first_id{};
-    // The two placement slots hold the opening units by side. Keep all
-    // three rate factors separate from quantity until the price check.
+    // Split the signed price exposure by side. Its magnitude is fixed
+    // at the call, as are the three separate rate factors.
     double send_close = 0.0;
     double short_margin_per_price_unit = 0.0;
-    // Equity available to this opening at the sending close, net of the
-    // lots already held on its side. Zero is a real budget.
+    // Equity at the sending close, net of lots already held on the
+    // order's side. Zero is a real budget.
     double send_close_equity = std::numeric_limits<double>::quiet_NaN();
     bool close_retire_ledger_whole = false;
     double long_margin_per_price_unit = 0.0;
-    void capture_fill_margin(double opening, double point_value, double rate_pct,
+    void capture_fill_margin(double price_units, double point_value, double rate_pct,
                              double available) noexcept {
-        short_margin_per_price_unit = std::max(0.0, -opening);
-        long_margin_per_price_unit = std::max(0.0, opening);
+        short_margin_per_price_unit = std::max(0.0, -price_units);
+        long_margin_per_price_unit = std::max(0.0, price_units);
         paired_flat_market_signal_pointvalue = point_value;
         paired_flat_market_signal_fx = sizing.fx;
         paired_flat_market_signal_margin_pct = rate_pct;

@@ -8810,7 +8810,12 @@ bool PineExecutionAdapter::admit_submit_transaction(
         withdraw_unfunded_replacement(row.source_id);
         return false;
     }
-    row.capture_fill_margin(at_send->open_units(), staged_.syminfo.pointvalue,
+    // Price the transaction net of filled units on the opposite side.
+    // For a buy, min(q, live + q) = q + min(0, live); a sell mirrors it.
+    // The plan's signed result already includes the transaction's roundoff.
+    const double price_units = row.is_long ? std::min(admitted.signed_units, at_send->after())
+                                          : std::max(admitted.signed_units, at_send->after());
+    row.capture_fill_margin(price_units, staged_.syminfo.pointvalue,
                             row.is_long ? config_.margin_long : config_.margin_short,
                             funds.opening_equity(live, admitted));
     if (admitted.signed_units != amount.signed_units || admitted.roundoff != amount.roundoff) {
