@@ -9054,20 +9054,26 @@ double PineExecutionAdapter::position_at_call(double held, const SourceId*) cons
     if (!point) return held;
     const auto birth = capture_order_birth();
     std::vector<std::pair<std::uint64_t, native_order::Transact>> movements;
-    auto take = [&](const PlacementSnapshot& row, const native_order::Request& request,
-                    const native_order::RemainingUnits* remaining = nullptr) {
+    // Whether a row can own a movement, decided from the placement row alone,
+    // so a working row it rules out is never read back from the book.
+    const auto counted = [&](const PlacementSnapshot& row) {
         if (!current_evaluation(row) || row.immediately || row.signal_price_refused
             || std::isfinite(row.exit_levels.limit) || std::isfinite(row.exit_levels.stop)
             || (row.family != PineOrderFamily::Entry && row.family != PineOrderFamily::Order
                 && row.family != PineOrderFamily::Close && row.family != PineOrderFamily::CloseAll))
-            return;
+            return false;
         if (row.birth.cause() != OrderBirthCause::Unattributed) {
             if (row.birth.cause() != birth.cause() || row.birth.bar() != birth.bar()
                 || row.birth.timestamp() != birth.timestamp()
-                || row.birth.evaluation_ordinal() != birth.evaluation_ordinal()) return;
+                || row.birth.evaluation_ordinal() != birth.evaluation_ordinal()) return false;
         } else if (row.placement_script_open_ms != point->decision.script_bar_open_ms) {
-            return;
+            return false;
         }
+        return true;
+    };
+    auto take = [&](const PlacementSnapshot& row, const native_order::Request& request,
+                    const native_order::RemainingUnits* remaining = nullptr) {
+        if (!counted(row)) return;
         if (row.frozen_market_targeted_close) {
             const double units = row.frozen_market_transaction_units;
             movements.emplace_back(row.command_ordinal,
@@ -9100,7 +9106,7 @@ double PineExecutionAdapter::position_at_call(double held, const SourceId*) cons
     const auto& core = detail::run_consumer(require_host()).request_core();
     for (const auto& handle : live_handles_) {
         const auto row = placement_.find(handle.incarnation);
-        if (row == placement_.end()) continue;
+        if (row == placement_.end() || !counted(row->second)) continue;
         if (const auto* live = core.find_live(handle))
             take(row->second, live->request(), std::get_if<native_order::RemainingUnits>(&live->remaining));
     }
