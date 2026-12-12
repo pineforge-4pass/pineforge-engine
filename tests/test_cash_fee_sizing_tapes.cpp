@@ -29,16 +29,14 @@
  *    commission to 1e-9 and its net profit to 1e-7 of |profit| + |commission|
  *    (the tape's rounding of a million-dollar profit). 111 trades.
  * 2. Two tapes at default 100 % with margin 100 / 100 (pcf-*-p100-m100): the
- *    quantity the adapter sizes is TradingView's (the first scenario books
- *    TradingView's trade; the second scenario's quantity is the sum of
- *    TradingView's pieces), and since #1324 the adapter books, field for
- *    field, the first margin call TradingView takes on that long's own entry
- *    bar (fired by the order's cash fee), but not the second call TradingView
- *    takes on that bar (after the fill its margin equity restores a cash entry
- *    fee, NativeMarginEquityBasis::MarkedEquityBeforeOpenCommission). This is a
- *    RECORDED divergence, not a sizing question: the adapter's rows are pinned
- *    exactly, so the tapes fail loudly the day the margin equity changes and
- *    must be re-pinned deliberately.
+ *    adapter books both trade for trade, as section 1, margin calls included.
+ *    On the cash-per-order tape that covers both margin calls TradingView
+ *    takes on a long's own entry bar (the first fired by the order's cash fee,
+ *    the second later on that bar) and the calls that follow on later trades.
+ *    Expectation corrected: the adapter's own rows were pinned here as a
+ *    recorded divergence (it booked only the first call); the engine now books
+ *    every row of the TradingView tape pcf-order-p100-m100, so the tape itself
+ *    is the expectation.
  */
 
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -423,96 +421,30 @@ void test_tapes_book_tradingview_trades() {
     CHECK(booked == total);
 }
 
-// ── 2. margin 100: the sizing agrees, the entry-bar margin call does not ──
+// ── 2. margin 100: every row as TradingView books it, margin calls included ──
 
-struct PinnedRow {
-    const char* entry_id;
-    const char* exit_id;
-    bool is_long;
-    std::int64_t entry_ms;
-    double entry_price;
-    std::int64_t exit_ms;
-    double exit_price;
-    double qty;
-};
-
-// The adapter's rows on each margin-100 tape, pinned (a RECORDED divergence).
-// Re-pinned for #1324 (opening-book margin checks): a market entry opened
-// from flat at the bar's open is checked at its fill on the equity after its
-// own paid ticket. Each re-pinned row and its TradingView side:
-// - Q1 __margin_call__ (new row): TradingView side = the tape's first Q1
-//   trade, its fill-bar margin call; check_margin_tape checks it field for
-//   field.
-// - Q1 __close__ 53.1156 -> 53.1148: TradingView side = the tape's Q1 trades;
-//   Q1's total equals their sum (checked). TradingView takes a second
-//   fill-bar call on Q1 that the adapter does not book: after the fill its
-//   margin equity adds a cash entry fee back
-//   (MarkedEquityBeforeOpenCommission).
-// - R1 51.5748 -> 51.0232, T1 58.1887 -> 57.5529, T2's calls 0.0372, 2.1676,
-//   3.5308 -> 0.0228, 2.2132, 3.3084, T2's close 51.8243 -> 51.3797, U1
-//   54.0841 -> 53.4551: no TradingView side: adapter-only pins, not compared
-//   with the tape, because the margin equity above already parts from
-//   TradingView's (the adapter does not book TradingView's call on R1's fill
-//   bar, and T2's calls differ from TradingView's); they moved only because
-//   Q1's call ticket lowers the equity every later default quantity takes its
-//   percentage of.
-const PinnedRow kOrderMarginRows[] = {
-    {"P1", "__close__", true, 1743588900000LL, 1880.02, 1743596100000LL, 1865.26, 52.6587},
-    {"Q1", "__margin_call__", true, 1743675300000LL, 1811.58, 1743675300000LL, 1811.58, 0.0008},
-    {"Q1", "__close__", true, 1743675300000LL, 1811.58, 1743682500000LL, 1797.78, 53.1148},
-    {"R1", "__close__", false, 1743761700000LL, 1812.69, 1743768900000LL, 1780.11, 51.0232},
-    {"T1", "T2", true, 1744280100000LL, 1601.17, 1744281900000LL, 1590.36, 57.5529},
-    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744281900000LL, 1594.81, 0.0228},
-    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744281900000LL, 1594.01, 2.2132},
-    {"T2", "__margin_call__", false, 1744281900000LL, 1590.36, 1744286400000LL, 1621.14, 3.3084},
-    {"T2", "__close__", false, 1744281900000LL, 1590.36, 1744287300000LL, 1595.90, 51.3797},
-    {"U1", "__close__", true, 1744452900000LL, 1592.65, 1744460100000LL, 1596.00, 53.4551},
-};
-
-void check_margin_tape(const Tape& tape, const PinnedRow* pinned, std::size_t pinned_count) {
+// Expectation corrected (recorded: TradingView tape pcf-order-p100-m100): the
+// adapter's own rows were pinned here, a recorded divergence that booked only
+// the first of the two margin calls TradingView takes on Q1's entry bar. The
+// engine now books both, and the calls on the later trades, row for row with
+// the tape, so the tape is the expectation, as in section 1.
+void check_margin_tape(const Tape& tape) {
     const auto engine = replay(tape);
     const auto tv = read_tape(tape.slug);
     CHECK(tv.size() >= 3);
-    CHECK(engine.size() == pinned_count);
-    if (tv.size() < 3 || engine.empty()) return;
-    // P1: the first scenario sizes on the initial capital; TradingView's trade.
-    CHECK(books_tape_trade(engine[0], tv[0]));
-    // Q1: TradingView fills the quantity the adapter sizes, then margin-calls
-    // a sliver of it at the fill bar's open (the order's own cash fee took the
-    // equity under the 100 % requirement) and calls again later on that bar.
-    // Since #1324 the adapter books the first call and not the second.
-    double tv_q1 = 0.0;
+    CHECK(engine.size() == tv.size());
+    // Q1: TradingView margin-calls a sliver of its fill at the fill bar's open
+    // (the order's own cash fee took the equity under the 100 % requirement).
     int tv_q1_margin_calls = 0;
     for (const auto& t : tv) {
-        if (t.signal != "Q1") continue;
-        tv_q1 += t.qty;
-        if (t.exit_signal == "Margin call" && t.exit_ms == t.entry_ms) ++tv_q1_margin_calls;
+        if (t.signal == "Q1" && t.exit_signal == "Margin call" && t.exit_ms == t.entry_ms)
+            ++tv_q1_margin_calls;
     }
-    // Since #1324 the engine books TradingView's first fill-bar margin call on
-    // Q1 field for field, and Q1's total still equals TradingView's. The
-    // second fill-bar margin call TradingView takes on Q1 is not booked: a
-    // recorded divergence, tracked as an engine issue.
-    double engine_q1 = 0.0;
-    for (const auto& e : engine) {
-        if (e.entry_id == "Q1") engine_q1 += e.qty;
-    }
-    CHECK(same(engine_q1, tv_q1));
-    CHECK(engine.size() > 1 && tv.size() > 1 && books_tape_trade(engine[1], tv[1]));
     CHECK(tv_q1_margin_calls >= 1);
-    // The adapter's Q1 rows since #1324: the call at the fill price, then the close.
-    CHECK(engine.size() > 2 && engine[1].exit_id == "__margin_call__"
-          && engine[2].exit_id == "__close__");
-    // The adapter's rows, pinned: the day its margin equity charges the cash
-    // entry fee they move, and this tape is re-pinned deliberately.
-    for (std::size_t i = 0; i < pinned_count && i < engine.size(); ++i) {
-        const auto& e = engine[i];
-        const auto& p = pinned[i];
-        const bool ok = e.entry_id == p.entry_id && e.exit_id == p.exit_id
-            && e.is_long == p.is_long && e.entry_time == p.entry_ms && e.exit_time == p.exit_ms
-            && same(e.entry_price, p.entry_price) && same(e.exit_price, p.exit_price)
-            && same(e.qty, p.qty);
+    for (std::size_t i = 0; i < engine.size() && i < tv.size(); ++i) {
+        const bool ok = books_tape_trade(engine[i], tv[i]);
         CHECK(ok);
-        if (!ok) print_mismatch(tape.slug, i, e, tv[std::min(i, tv.size() - 1)]);
+        if (!ok) print_mismatch(tape.slug, i, engine[i], tv[i]);
     }
 }
 
@@ -521,7 +453,7 @@ void test_margin_100_cash_fee_tapes() {
                      100.0, Market::Eth, 100000.0, margin_steps()};
     const Tape contract{"pcf-contract-p100-m100", CommissionType::CASH_PER_CONTRACT, 20.0,
                         100.0, 1, 100.0, Market::Eth, 100000.0, margin_steps()};
-    check_margin_tape(order, kOrderMarginRows, sizeof(kOrderMarginRows) / sizeof(kOrderMarginRows[0]));
+    check_margin_tape(order);
     const auto engine = replay(contract);
     const auto tv = read_tape(contract.slug);
     CHECK(tv.size() == 9);
