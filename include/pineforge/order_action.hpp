@@ -53,9 +53,10 @@ private:
 
 inline bool finite(double value) noexcept { return std::isfinite(value); }
 
-// Round the magnitude half up at the tenth significant digit.
+// Round half up to ten significant digits, never coarser than one currency unit.
 inline double money_round(double value) noexcept {
     if (!std::isfinite(value) || value == 0.0) return value;
+    if (std::abs(value) >= 10000000000.0) return std::round(value);
     const double magnitude = std::floor(std::log10(std::abs(value)));
     const double scale = std::pow(10.0, 9.0 - magnitude);
     const double rounded = std::floor(std::abs(value) * scale + 0.5) / scale;

@@ -740,11 +740,8 @@ double source_money_round(double value) noexcept {
     return order_action::money_round(value);
 }
 
-// Round half up to ten significant digits, never coarser than one currency unit.
 double source_money_round_unit_capped(double value) noexcept {
-    if (!std::isfinite(value) || std::abs(value) < 10000000000.0)
-        return source_money_round(value);
-    return std::round(value);
+    return order_action::money_round(value);
 }
 
 // A resting LIMIT entry's level on the tick in the order's own direction: a
