@@ -289,8 +289,15 @@ Match single_turn_past_stop() {
                              {"turn", "", -held, 2, 3, gap, "turn", gap}});
 }
 
-// #1305 2026-12-05: the bracket is placed before both entries.
-// partial: checks only that the sell fills on the closing bar and the guard never fills.
+// The exit is called before both entries and names the id of the second one,
+// so it also covers the long that entry opens. The sell closes the held lot
+// and one unit of the new one. The guard's stop is passed already: it sells
+// both units of the new lot, closes the last one and opens a short.
+// Derived, not measured: the same calls were recorded on TradingView on
+// 2026-12-10 with fills at an open, and orders on close follow the same order
+// of fills in every recording with other calls.
+// expectation corrected: no guard fill -> two units. The old value came from a
+// recording (#1305, 2026-12-05) whose second entry had an id of its own.
 Match bracket_before_entries_at_close() {
     auto c = fixed();
     c.process_orders_on_close = true;
@@ -304,24 +311,10 @@ Match bracket_before_entries_at_close() {
     });
     b.play({flat(), flat(), sweep(above + 1, below), flat()});
     if (!starts(b, 2, held)) return Match::not_compared;
-    bool sell_filled = false;
-    bool guard_filled = false;
-    for (int i = 0; i < b.report_trade_count(); ++i) {
-        const auto t = b.get_report_trade(i);
-        if (t.entry_id == "guard" || t.exit_id == "guard" || signal(t) == "guard")
-            guard_filled = true;
-        if ((!t.open_at_end && t.exit_id == "sell" && t.exit_bar_index == 2)
-            || (t.entry_id == "sell" && t.entry_bar_index == 2)) sell_filled = true;
-    }
-    if (!sell_filled) {
-        std::fprintf(stderr, "NOT COMPARED: expected the sell at the closing print, observed none\n");
-        return Match::not_compared;
-    }
-    if (guard_filled) {
-        std::fprintf(stderr, "expected no guard fill, observed a guard trade\n");
-        return Match::different;
-    }
-    return Match::same;
+    return trades(b, -held, {{"held", "sell", held, 0, 2, mid, "held", mid},
+                             {"held", "sell", held, 2, 2, mid, "held", mid},
+                             {"held", "guard", held, 2, 2, mid, "held", mid},
+                             {"guard", "", -held, 2, -1, na, "guard", mid}});
 }
 
 // #803 2026-11-10: a half-size limit and a stop for the rest use the incoming
