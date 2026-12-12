@@ -231,7 +231,8 @@ void check_gap(const GapRow& row) {
         }
     }
     expect(row.name, "calls on the outgoing position", calls_on_held, 0);
-    // An earlier bracket ends at the turning call too, so it never fills.
+    // The turn's market order fills first at the open, so an earlier
+    // bracket finds no position and never fills.
     expect(row.name, "bracket fills", guard_fills, 0);
     expect(row.name, "reversal closes the outgoing position once", turn_closes, 1);
     expect(row.name, "units opened by the reversal", turn_units, row.opened);
@@ -339,11 +340,11 @@ int main() {
         {"V4a half equity", false, 50, 100, 0, kNaN, kNaN, 102, 5, 5},
         {"V4b half margin", false, 100, 50, 0, kNaN, kNaN, 138, 10, 10},
         // The script places the short's stop and limit, then submits the opposite
-        // entry on the same bar. The entry turns the position long at its call,
-        // which ends the short's stop and limit there, so the turn closes the
-        // whole short at the next open and opens its own size, and the margin
-        // check takes nothing from the short. Derived from that rule; the old
-        // value had no TradingView reading.
+        // entry on the same bar. Both stay working. At the next open the turn's
+        // market order fills first: it closes the whole short and opens its own
+        // size, so the bracket finds no position, and the margin check takes
+        // nothing from the short. Measured on TradingView, long and short, also
+        // with an open that gaps past the stop.
         {"N earlier bracket", false, 100, 100, 0, kNaN, 3, 102, 10, 3, true},
     };
     for (const auto& row : gaps) check_gap(row);
