@@ -459,6 +459,16 @@ bool source_same_point(double booked, double raw, double tick) noexcept {
             && nearest_tick(raw, tick) == booked);
 }
 
+// The price an order is paid at. A print is ticks times the tick size, but
+// a level on the tick is the number the script gave. Rebuilding the level
+// can add one binary step, more than the money the order was sized with.
+double source_paid_price(double price, double stop, double limit, double tick) noexcept {
+    const double print = nearest_tick(price, tick);
+    for (const double level : {stop, limit})
+        if (price_present(level) && source_same_point(print, level, tick)) return level;
+    return print;
+}
+
 // Only raw door callers supply a literal field. Derived prices retain the
 // original arithmetic; no source ownership is inferred from their bits.
 double source_arith_value(const std::optional<double>& value, const char* field) {
@@ -505,7 +515,8 @@ bool opening_quote_fits(const PlacementSnapshot& row, double open, double tick, 
                         std::optional<double> step) {
     const double fill = finite_positive(row.forced_execution_price)
         ? row.forced_execution_price : source_bar_fill_price(open, tick, slippage, row.is_long);
-    return row.price_fits(nearest_tick(fill, tick), step);
+    return row.price_fits(source_paid_price(fill, row.exit_levels.stop,
+                                            row.exit_levels.limit, tick), step);
 }
 
 int price_grid_decimals(double tick) noexcept {
@@ -752,7 +763,8 @@ order_action::TickQuote submission_quote(double close, bool buy, double stop_pri
     const double waiting = direction * (activation > here ? activation
                                                           : std::fmin(here, direction * limit));
     const double ticks = price_present(limit_price) ? 0.0 : direction * slippage;
-    return {mark, order_action::nearest_tick(waiting, tick, ticks).slipped};
+    const double slipped = order_action::nearest_tick(waiting, tick, ticks).slipped;
+    return {mark, source_paid_price(slipped, stop_price, limit_price, tick)};
 }
 
 // The power of ten `grid` is, as its exponent, or nullopt. The nineteen
@@ -19460,7 +19472,8 @@ bool PineExecutionAdapter::unified_fill_admits(const PlacementSnapshot& source,
         && price_present(source.exit_levels.limit)) return true;
 
     // Earlier fills may change settlement, but not this order's budget.
-    const double quote = nearest_tick(order_action::booked_fill_price(view), staged_.syminfo.mintick);
+    const double quote = source_paid_price(order_action::booked_fill_price(view),
+        source.exit_levels.stop, source.exit_levels.limit, staged_.syminfo.mintick);
     return source.price_fits(quote, staged_.quantity_grid);
 }
 
