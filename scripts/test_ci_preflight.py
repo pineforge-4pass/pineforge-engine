@@ -5949,9 +5949,10 @@ class PreflightFailures(unittest.TestCase):
         # 40 names to the timing list and none to the direct labels.
         # expectation corrected: 134 -> 164, because 22 loop and eight direct rows move to Release.
         # expectation corrected: 164/59 -> 168/63, because four report rows join the direct labels.
-        self.assertEqual(inventory, [('168', '105', '63')])
-        self.assertIn('The timing list contains 105 names, and 63 additional names', text)
-        self.assertIn('making 168 distinct pinned slow names.', text)
+        # expectation corrected: 168/63 -> 169/64, because the resident map prefix gains a direct label.
+        self.assertEqual(inventory, [('169', '105', '64')])
+        self.assertIn('The timing list contains 105 names, and 64 additional names', text)
+        self.assertIn('making 169 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):

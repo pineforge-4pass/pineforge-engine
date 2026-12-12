@@ -655,9 +655,9 @@ EXCLUDED_REGISTERED_MIN = {
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    'debug': 835, 'sanitizers': 826, 'native': 931,  # expectation corrected: 832/823/928 -> 835/826/931, because three manifest slices and a cover replace one row.
+    'debug': 837, 'sanitizers': 828, 'native': 933,  # expectation corrected: 835/826/931 -> 837/828/933, because the resident map prefix and cover register in all three.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 168): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 169): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
@@ -666,7 +666,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 854, 'kernel': 316,  # expectation corrected: 851/313 -> 854/316, because the manifest split adds three public rows in both profiles.
+    'release': 856, 'kernel': 318,  # expectation corrected: 854/316 -> 856/318, because the resident map split adds two public rows in both profiles.
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -814,16 +814,15 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-RELEASE_MIN_TESTS = 884
-KERNEL_MIN_TESTS = 317
+RELEASE_MIN_TESTS = 886
+KERNEL_MIN_TESTS = 319
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
     'kernel': (KERNEL_MIN_TESTS, 31),
 }
 
-# The earlier manifest-controls split replaced one public row with four shards (+3
-# registered/run rows in every engine profile, in either fixture world).
-# expectation corrected: 881/572 and 314/283 -> 884/575 and 317/286, because three more public manifest rows run with or without fixtures.
+# expectation corrected: 884/575 and 317/286 -> 886/577 and 319/288, because
+# the public resident map prefix and cover run with or without fixtures.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 
@@ -947,13 +946,13 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 loop + 63 distinct direct LABELS names = 168.
+# Static slow-label policy: 105 loop + 64 distinct direct LABELS names = 169.
 # The direct names span 48 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
 # The 105 include both CI suites and eight command-after slices.
-# Eight report slices replace one direct name (historical +7), already in the 63;
-# report and command-after covers remain unlabelled.
+# expectation corrected: 63/168 -> 64/169, because the resident map prefix
+# joins the direct names. The cover stays outside the slow set.
 # expectation corrected: 43 -> 83 loop names, 94 -> 134 slow and 19 -> 59 ci-script,
 # because 48 verifier slices replace eight. The direct labels do not change.
 # Engine feature rows must never join the ci-script set.
@@ -1071,8 +1070,9 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_p2_a5_string_1m',
     'test_p2_a5_map_1m',
     'test_p2_a5_map_prepared_1m',
-    # tests/lanes.d/map-capacity.cmake:30.
+    # tests/lanes.d/map-capacity.cmake:12-15.
     'test_cr559_map_capacity_resident',
+    'test_cr559_map_capacity_resident_slice_1',
     # tests/lanes.d/live-object-limit-policy.cmake and the matching
     # o1-live-limit-policy fence in tests/CMakeLists.txt.
     'test_o1_live_limit_raised',
@@ -1081,7 +1081,7 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     # expectation corrected: 92 -> 93 pins, because the finite raised-boundary
     # row joined the then-current group of 50 direct names.
     'test_o1_live_limit_raised_boundary',
-    # tests/lanes.d/map-capacity.cmake:25 (its library target is in the
+    # tests/lanes.d/map-capacity.cmake:47 (its library target is in the
     # tests/CMakeLists.txt fence); measured 5615.44 s in the ended pair proof.
     'test_cr559_map_capacity_cli',
     # tests/lanes.d/array-growth-and-semantics.cmake:5.

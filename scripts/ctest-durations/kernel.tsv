@@ -150,7 +150,9 @@ test_cr559_map_capacity_default	130.08
 test_cr559_map_capacity_error_context	0.01
 test_cr559_map_capacity_limit	206.56
 test_cr559_map_capacity_rehash	192.68
-test_cr559_map_capacity_resident	857.74
+test_cr559_map_capacity_resident	694.77
+test_cr559_map_capacity_resident_slice_1	694.77
+test_cr559_map_capacity_resident_slices_cover	0.09
 test_cr559_map_capacity_rollback	136.09
 test_ctest_pytest_basetemp	0.19
 test_curve_window_sizes	0.15
