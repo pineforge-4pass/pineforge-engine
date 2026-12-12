@@ -75,7 +75,8 @@ static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
 // expectation corrected: 90808 -> 90864, because the history-tick execution state of #1223 adds 56 bytes to PineExecutionAdapter.
 // expectation corrected: 90864 -> 90880, because two PyramidEntry fields add 16 bytes.
 // expectation corrected: 90880 -> 90864, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
-static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
+// expectation corrected: 90864 -> 90808, because the order model changes PineExecutionAdapter's members (the separate gains and losses and the owed follow-up units go, the position projection and the per-leg session flag come), measured on the build box (Linux x86_64 GNU Release).
+static_assert(sizeof(Adapter) == 90808, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
@@ -89,7 +90,8 @@ static_assert(sizeof(Adapter) == 90864, "PineExecutionAdapter size changed");
 // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
 // #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
 // expectation corrected: 110336 -> 110320, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
-static_assert(sizeof(Host) == 110320,
+// expectation corrected: 110320 -> 110264, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
+static_assert(sizeof(Host) == 110264,
               "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
@@ -111,8 +113,9 @@ static_assert(sizeof(Host) == 110320,
 // and drawdown (#900).
 // expectation corrected: 19 -> 20, because native_calendar::FixedGridLeads keeps the stamp
 // lead the declared day roll removed (#1530).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 21u,
-              "signed transaction amounts and fill priorities require layout stamp 21");
+// expectation corrected: 21 -> 22, because the order model moves NativeExecutionConsumer's size and its selected epoch by 8 bytes under the engine layout.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 22u,
+              "the order model's consumer layout requires layout stamp 22");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -182,12 +185,14 @@ int main() {
     pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
     // expectation corrected: 90864 -> 90880, because two PyramidEntry fields add 16 bytes.
     // expectation corrected: 90880 -> 90864, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90864);
+    // expectation corrected: 90864 -> 90808, because the order model changes PineExecutionAdapter's members, measured on the build box (Linux x86_64 GNU Release).
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90808);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
     // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
     // #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
     // expectation corrected: 110336 -> 110320, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110320);
+    // expectation corrected: 110320 -> 110264, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110264);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
