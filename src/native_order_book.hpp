@@ -33,7 +33,7 @@ struct DefinitionMatchAr {
 
 // One spilled book row, filed under its priority: where its serialized
 // LiveRequest sits in the blob file. state 0: the row is spilled; 1: it came
-// back (or ended) and the entry is dead weight until the next compaction.
+// back (or ended) and its extent is free until revival or compaction.
 struct BookSlot {
     uint64_t offset = 0;
     uint64_t length = 0;
@@ -70,12 +70,10 @@ uint64_t book_key_value(const std::string& key) {
 // The working book's spilled rows: an ordered table keyed by priority (the
 // repository's DiskIdTable, an AVL tree in a scratch file read by position, no
 // resident nodes) whose values say where each row's serialized LiveRequest
-// sits in an append-only blob file, plus a second table that maps the
-// incarnation of a re-priced row to the priority it stands at. Entries of rows
-// that came back are marked dead and skipped; the tables and the blob file are
-// rebuilt from the live entries once the dead outweigh them, so the files stay
-// within a constant factor of the rows they hold. A small ring keeps copies of
-// the last spilled rows a reader asked for.
+// sits in a blob file, plus a second table that maps the incarnation of a
+// re-priced row to its priority. Returning rows leave dead entries. A spill
+// can reuse its own retired bytes, but walks still pay to skip dead entries
+// until a rebuild. A small ring keeps copies of the last rows read.
 struct WorkingRequestCore::BookSpill {
     static constexpr std::size_t kSide = 8;
     detail::DiskIdTable<BookSlot> rows;
@@ -83,7 +81,7 @@ struct WorkingRequestCore::BookSpill {
     ExtFile blobs;
     std::string directory;
     uint64_t alive = 0;     // rows spilled and not yet back: the book's spilled count
-    uint64_t gone = 0;      // dead entries in rows
+    mutable uint64_t dead_work = 0;  // current dead entries plus skips since rebuild
     uint64_t garbage = 0;   // blob bytes no live entry reads
     // How many times compact rebuilt the tables: a table offset taken before
     // a rebuild names nothing after it (hold_scanned). Storage metadata, like
@@ -645,7 +643,6 @@ struct WorkingRequestCore::BookSpill {
         const uint64_t priority = row.priority();
         const uint64_t incarnation = row.handle().incarnation;
         BookSlot slot;
-        slot.offset = blobs.append(out.data(), out.size());
         slot.length = out.size();
         slot.incarnation = incarnation;
         if (meta.dormant) {
@@ -656,19 +653,32 @@ struct WorkingRequestCore::BookSpill {
                 slot.stamp = r.seq - 1;
             }
         }
-        if (priority != incarnation) {
-            IncarnationSlot link;
-            link.priority = priority;
-            const auto linked = links.insert(book_key(incarnation), link);
-            if (!linked.second) links.set(linked.first, link);
-        }
-        const auto placed = rows.insert(book_key(priority), slot);
-        if (!placed.second) {
-            // The row was spilled before and came back: its entry is revived.
-            const BookSlot old = rows.get(placed.first);
-            rows.set(placed.first, slot);
-            if (old.state != 0) --gone;
-            else garbage += old.length;
+        // Finish the record and its reverse link before publishing the slot.
+        const auto write_slot = [&](uint64_t offset) {
+            slot.offset = offset;
+            blobs.write(offset, out.data(), out.size());
+            if (priority != incarnation) {
+                IncarnationSlot link;
+                link.priority = priority;
+                const auto linked = links.insert(book_key(incarnation), link);
+                if (!linked.second) links.set(linked.first, link);
+            }
+            return slot;
+        };
+        const auto placed = rows.insert_with(book_key(priority), [&] {
+            return write_slot(blobs.size());
+        });
+        if (placed.second) return;
+
+        // Only a retired slot has bytes that no reader can still reach.
+        const BookSlot old = rows.get(placed.first);
+        const bool reuse = old.state != 0 && old.length == slot.length;
+        rows.set(placed.first, write_slot(reuse ? old.offset : blobs.size()));
+        if (old.state != 0) {
+            --dead_work;
+            if (reuse) garbage -= old.length;
+        } else {
+            garbage += old.length;
         }
     }
     LiveRequest read(const WorkingRequestCore& core, const BookSlot& slot) const {
@@ -759,7 +769,7 @@ struct WorkingRequestCore::BookSpill {
     }
     void retired(const BookSlot& slot, uint64_t priority) noexcept {
         garbage += slot.length;
-        ++gone;
+        ++dead_work;
         if (priority == slot.incarnation) return;
         try {
             const auto found = links.find(book_key(slot.incarnation));
@@ -772,7 +782,12 @@ struct WorkingRequestCore::BookSpill {
         }
     }
     uint64_t alive_from(uint64_t at) const {
-        while (at != 0 && rows.get(at).state != 0) at = rows.next_sorted(at);
+        // Reuse can leave a sparse index indefinitely. Count each skip toward
+        // the existing row budget; only a writer may rebuild the table.
+        while (at != 0 && rows.get(at).state != 0) {
+            ++dead_work;
+            at = rows.next_sorted(at);
+        }
         return at;
     }
     uint64_t first_alive() const { return alive_from(rows.first_sorted()); }
@@ -790,7 +805,7 @@ struct WorkingRequestCore::BookSpill {
     }
     const LiveRequest* stash(LiveRequest row) const { return keep(std::move(row)).get(); }
     bool worth_compacting() const {
-        return gone > 2 * alive + 64 || garbage > blobs.size() / 2 + (uint64_t{1} << 20);
+        return dead_work > 2 * alive + 64 || garbage > blobs.size() / 2 + (uint64_t{1} << 20);
     }
     // Rebuilds both tables and the blob file from the entries that still
     // stand. Table offsets taken before are no longer valid.
@@ -820,7 +835,7 @@ struct WorkingRequestCore::BookSpill {
         rows = std::move(fresh_rows);
         links = std::move(fresh_links);
         blobs = std::move(fresh_blobs);
-        gone = 0;
+        dead_work = 0;
         garbage = 0;
         ++generation;
     }
