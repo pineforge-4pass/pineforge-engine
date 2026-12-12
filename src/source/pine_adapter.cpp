@@ -11625,11 +11625,19 @@ bool PineExecutionAdapter::open_lot_of(const SourceId& id) const {
     observe_pending_scan(work);
     const auto& host = require_host();
     if (detail::run_position(host).lot_count == 0) return false;
-    for (const auto& lot : host.native_open_lots(kNaN)) {
+    // Every exit call made in a position asks this, so the names are read in
+    // place: a copied list of lots would cost each call an allocation.
+    bool found = false;
+    auto named = [&](const NativeOpenLotView& lot) {
         ++work.open_lot_iterations;
-        if (lot.entry_label == id) return true;
-    }
-    return false;
+        found = lot.entry_label == id;
+        return !found;
+    };
+    (void)host.visit_native_open_lots(
+        kNaN, &named, [](void* context, const NativeOpenLotView& lot) {
+            return (*static_cast<decltype(named)*>(context))(lot);
+        });
+    return found;
 }
 
 // Whether the pair (exit_id, from_entry) has an exit a call made while its
