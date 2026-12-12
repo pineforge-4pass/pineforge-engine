@@ -14,7 +14,7 @@
 namespace {
 using namespace entry_amount;
 
-enum class Calls { Stops, Turn, Markets, MarketsNewSize, Orders, OrdersNewSize,
+enum class Calls { Stops, Closes, Turn, Markets, MarketsNewSize, Orders, OrdersNewSize,
                    LaterOrders, LaterEntry, LaterNewSize, LaterOtherCall };
 
 struct Want {
@@ -57,6 +57,11 @@ public:
             entry("C", 1, 1, missing, near);
             entry("B", 1, 2, missing, near);
             entry("C", 1, 1, missing, near);
+            break;
+        case Calls::Closes:
+            strategy_close("C", "", missing, missing, false, 11);
+            strategy_close("A", "", 7, missing, false, 12);
+            strategy_close("C", "", missing, missing, false, 11);
             break;
         case Calls::Turn:
             entry("F", -1, 1);
@@ -131,6 +136,8 @@ const Row rows[] = {
     // Recorded on TradingView with scripts that make exactly these calls,
     // starting short. Starting long is the mirror image, derived.
     {"stops", Calls::Stops, 2, {}, {{"C", 0, 1}, {"B", 0, 2}, {"A", 1, 0}}},
+    {"closes of one script line", Calls::Closes, 3, {{"C", 2}, {"B", 9}, {"A", 1}},
+     {{"__close__C", 2, 0}, {"__close__A", 1, 0}}},
     {"market entries of a turn", Calls::Turn, 1, {{"S", 1}}, {{"F", 1, 0}, {"L", 0, -1}}},
     // Recorded on TradingView from one side each; the other side is derived.
     // The second call comes on every later bar until the price is reached.
