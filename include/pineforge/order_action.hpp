@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <variant>
 
@@ -238,6 +239,41 @@ inline long double decimal_amount(double value) noexcept {
     return amount;
 }
 
+// The book and an order can spell the same number of steps differently.
+// Count before comparing them. The caller supplies the declared step.
+inline double held_step_count(double units, double step) noexcept {
+    return std::round(std::abs(units) / step);
+}
+
+// The same binary64 grid test governs submission and the cut at settlement.
+inline bool on_quantity_grid(double q, double step) noexcept {
+    if (!std::isfinite(q) || !std::isfinite(step) || step <= 0.0) return false;
+    const double abs_q = std::abs(q);
+    const double n = held_step_count(abs_q, step);
+    if (!std::isfinite(n) || n < 1.0 || n > 0x1p53) return false;
+    const double g = n * step;
+    if (!std::isfinite(g)) return false;
+    const double err = std::abs(abs_q - g);
+    const double span = std::max(abs_q, std::abs(g));
+    const double ulp = std::nextafter(span, std::numeric_limits<double>::infinity()) - span;
+    const double ulp_bound = 4.0 * ulp;
+    const double half_step = step / 2.0;
+    if (!std::isfinite(err) || !std::isfinite(ulp_bound) || !std::isfinite(half_step))
+        return false;
+    return err <= ulp_bound && err < half_step;
+}
+
+// A request cannot spend a fractional step. A product already on the
+// grid can divide back to just below its original whole count.
+inline double asked_step_count(double units, double step) noexcept {
+    return on_quantity_grid(units, step) ? held_step_count(units, step)
+                                         : std::floor(std::abs(units) / step);
+}
+
+inline double share_step_count(double units, double step) noexcept {
+    return std::max(1.0, asked_step_count(units, step));
+}
+
 // rate must be positive; the run spec rejects zero
 struct MaintenanceTerms {
     double rate, multiple;
@@ -271,16 +307,13 @@ struct MaintenanceTerms {
         if (!(shortfall > 0.0)) return 0.0;
         // No step means there is no cut and the amount stays undivided.
         if (!quantity_step) return std::min(std::abs(held), multiple * (shortfall / (unit_value * rate)));
-        // Only the requirement and the shortfall are rounded. Their
-        // quotient is cut into steps as it is.
+        // Cut the restore to steps before applying the multiple.
         const double restore = shortfall / (unit_value * rate);
         const double step = *quantity_step;
-        const double steps = std::floor(restore / step);
-        // Convert the minimum to whole steps too. A capped sale takes
-        // the actual book, including any residue of a previous split.
+        const double steps = asked_step_count(restore, step);
+        // Both the minimum and the cap are counts, before conversion to units.
         const double count = steps > 0.0 ? multiple * steps : std::max(1.0, std::round(1.0 / step));
-        const double amount = count * step;
-        return std::min(std::abs(held), amount);
+        return std::min(count, held_step_count(held, step)) * step;
     }
 
     // Older callers can supply equity at a different mark. The execution

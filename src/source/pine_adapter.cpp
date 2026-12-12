@@ -882,8 +882,8 @@ std::optional<double> decimal_floor_lot(double units, double grid) noexcept {
 // trades 3124, 1562 + 1562 after a 50% leg; literal 3124.9999995 trades 3124,
 // 3125.0000000000005 trades 3125; tests/fixtures/explicit_qty_floor). Only that
 // snap changes: an on-grid request, a floor below the request and a non-decimal
-// grid keep the grid floor's result. close(), exit(), and explicit strategy.order() quantities floor their
-// executable units with it; source quantities remain verbatim. TradingView tapes cover close; TradingView measured this
+// grid keep the grid floor's result. Explicit strategy.order() quantities floor their
+// executable units with it; source quantities remain verbatim. TradingView measured this
 // boundary on 2026-12-11 (strategy.order opening on both sides and reducing). order() spares a request for exactly the opposite
 // book's held total, on the grid but for binary64 residue: TradingView closes it whole (tests/fixtures/margin_residual w5b-pc-seen-size).
 double explicit_entry_quantity_floor(double units, const std::optional<double>& grid) noexcept {
@@ -896,6 +896,19 @@ double explicit_entry_quantity_floor(double units, const std::optional<double>& 
     if (!(std::floor(units / *grid + 1e-6) > std::floor(units / *grid))) return floored;
     const auto decimal = decimal_floor_lot(units, *grid);
     return decimal && *decimal < units ? *decimal : floored;
+}
+
+// Units take precedence over a percentage. If they cut to no steps, the
+// reservation is unsized: the whole available lot, as for an omitted size.
+void resolve_reduction_units(double& units, double& percent,
+                             const std::optional<double>& grid) noexcept {
+    if (!grid || !finite_non_negative(units)) return;
+    const double steps = order_action::asked_step_count(units, *grid);
+    if (steps == 0.0) {
+        units = percent = kNaN;
+        return;
+    }
+    units = steps * *grid;
 }
 
 double source_money_floor_lot(double units, const std::optional<double>& grid) noexcept {
@@ -10693,6 +10706,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         }
     }
     require_cohort_ticket();
+    resolve_reduction_units(qty, qty_percent, staged_.quantity_grid);
     const bool default_fifo_close = !config_.close_entries_rule_any
         && std::isnan(qty) && std::isnan(qty_percent);
     // On the lower-timeframe path these orders are already working or waiting
@@ -10938,15 +10952,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 return live != 0.0 && entry.snapshot.is_long != (live > 0.0);
             });
         if (!has_opposite) flush_pending_entries();
-    }
-    // Explicit closes use the entry quantity floor before an ANY close is
-    // converted to a percentage or a FIFO close becomes a native request.
-    // With live exposure, a request below one step closes it all; a pending
-    // entry keeps the original quantity.
-    if (finite_positive(qty) && staged_.quantity_grid) {
-        const double floored = explicit_entry_quantity_floor(qty, staged_.quantity_grid);
-        if (floored > 0.0) qty = floored;
-        else if (closable > 0.0) qty = closable;
     }
     // A close takes no more than the id's own lots hold, whatever it asks.
     if (finite_positive(qty) && closable > 0.0) qty = std::min(qty, closable);
@@ -11918,7 +11923,7 @@ void PineExecutionAdapter::rearm_id_bound_exits(const SourceId& entry_id) {
 // (tests/test_k1_closed_origin_margin_revival.cpp).
 //
 // Also left as they were, for want of a capture: the any-entry close rule,
-// calc_on_order_fills, tick-distance or trailing levels, a sub-step quantity.
+// calc_on_order_fills, tick-distance or trailing levels.
 void PineExecutionAdapter::arm_standing_exits_for_opening(
         const PlacementSnapshot& opening, const native_order::ExecutionAppliedEvent& event) {
     if (config_.close_entries_rule_any || config_.calc_on_order_fills || coof_recalc_active_
@@ -12048,10 +12053,6 @@ void PineExecutionAdapter::arm_standing_exits_for_opening(
             && std::isnan(levels.trail_points) && std::isnan(levels.trail_price)
             && std::isnan(levels.trail_offset);
         if (!absolute || definition.withheld || has_order(definition.exit_id)) continue;
-        if (staged_.quantity_grid
-            && !(explicit_entry_quantity_floor(definition.qty, staged_.quantity_grid) > 0.0)) {
-            continue;
-        }
         // The call is for this opening alone (materializing_parent_).
         materializing_parent_ = add;
         try {
@@ -12090,6 +12091,7 @@ void PineExecutionAdapter::exit_with_leg_comments(
         exit_comments = std::make_shared<const PineExitComments>(
             PineExitComments{comment, comment_profit, comment_loss, comment_trailing});
     ExitCommentCall call(trade_scratch_run_, std::move(exit_comments));
+    resolve_reduction_units(qty, qty_percent, staged_.quantity_grid);
     // Units take precedence at the call. A percentage can later be lowered
     // to executable units and still remains a percentage in the mirror.
     const double intent_percent = std::isfinite(qty) ? kNaN
@@ -12280,12 +12282,6 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             || !std::isnan(trail_points) || !std::isnan(trail_price));
     require_cohort_ticket(cohort_candidate ? &from_entry : nullptr);
     reroute_fixed_entries_before_request();
-    // Reserve explicit exit units on the entry grid. Below one step, only the
-    // measured qty_percent 100 (or none) falls back to percentage sizing.
-    if (finite_positive(qty) && staged_.quantity_grid) {
-        const double floored = explicit_entry_quantity_floor(qty, staged_.quantity_grid);
-        if (floored > 0.0 || !(qty_percent < 100.0)) qty = floored > 0.0 ? floored : kNaN;
-    }
     if (only_opening && (from_entry.empty() || !std::isfinite(qty))) return;
     if (!from_entry.empty() && !only_opening) {
         const auto token = named_entry_cancel_tokens_.find(from_entry);

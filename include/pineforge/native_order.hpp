@@ -967,22 +967,7 @@ inline bool point_eligible(const LiveRequest& live,
 /// Intermediates finite, 1<=n<=2^53, abs(abs(q)-g) <= 4*ulp(max(abs(q),abs(g)))
 /// and < s/2. ulp is nextafter toward +inf. Does not rewrite q.
 inline bool quantity_on_grid(double q, double step) noexcept {
-    if (!std::isfinite(q) || !std::isfinite(step) || step <= 0.0) return false;
-    const double abs_q = std::abs(q);
-    const double r = abs_q / step;
-    if (!std::isfinite(r)) return false;
-    const double n = std::round(r);
-    if (!std::isfinite(n) || n < 1.0 || n > 0x1p53) return false;
-    const double g = n * step;
-    if (!std::isfinite(g)) return false;
-    const double err = std::abs(abs_q - g);
-    const double span = std::max(abs_q, std::abs(g));
-    const double ulp = std::nextafter(span, std::numeric_limits<double>::infinity()) - span;
-    const double ulp_bound = 4.0 * ulp;
-    const double half_step = step / 2.0;
-    if (!std::isfinite(err) || !std::isfinite(ulp_bound) || !std::isfinite(half_step))
-        return false;
-    return err <= ulp_bound && err < half_step;
+    return order_action::on_quantity_grid(q, step);
 }
 
 /// Why an acceptance was refused, on a Rejected SubmitResult. These are decided at
