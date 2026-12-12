@@ -11,6 +11,7 @@
 #include "../engine_internal.hpp"
 #include "../engine_value_invalid.hpp"
 #include "../native_execution_consumer.hpp"
+#include "../native_matching.hpp"
 #include <pineforge/compat/pine/trail_ticks.hpp>
 #include "../timezone.hpp"
 #include "pine_host_reads.hpp"
@@ -724,9 +725,8 @@ double source_entry_limit_on_tick(double level, double tick, bool is_long) {
     return directional_tick(level, tick, !is_long);
 }
 
-// Work in the order's direction. A pending activation is the first
-// price to reach. Once reached, the limit bounds the current quote.
-// Missing levels leave the mark alone. Only an uncapped price slips.
+// Quote a fill at activation, or at the close if already active.
+// The limit protects that price even when the stop is still ahead.
 order_action::TickQuote submission_quote(double close, bool buy, double stop_price,
                                          double limit_price, double tick, int slippage,
                                          const char* stop_field = nullptr) {
@@ -734,12 +734,11 @@ order_action::TickQuote submission_quote(double close, bool buy, double stop_pri
     const double stop = directional_tick(stop_price, tick, buy, stop_field);
     const double limit = source_entry_limit_on_tick(limit_price, tick, buy);
     const double direction = 2.0 * buy - 1.0;
-    const double here = direction * mark;
-    const double activation = direction * stop;
-    const double waiting = direction * (activation > here ? activation
-                                                          : std::fmin(here, direction * limit));
-    const double ticks = price_present(limit_price) ? 0.0 : direction * slippage;
-    return {mark, order_action::nearest_tick(waiting, tick, ticks).slipped};
+    const double trigger = direction * stop > direction * mark ? stop : mark;
+    const double fill = price_present(limit_price)
+        ? nearest_tick(native_matching::protect_limit(trigger, limit, buy), tick)
+        : order_action::nearest_tick(trigger, tick, direction * slippage).slipped;
+    return {mark, fill};
 }
 
 // The power of ten `grid` is, as its exponent, or nullopt. The nineteen
