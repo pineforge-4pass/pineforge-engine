@@ -18281,7 +18281,11 @@ std::optional<native_order::Transact> working_stop_amount(
         double cap, const std::optional<double>& grid) {
     if (const auto* left = std::get_if<native_order::RemainingUnits>(&live.remaining))
         return left->slice(left->q, row.is_long);
-    const double units = capped_entry_units(row.projection_remaining_qty,
+    // A deferred request can already own units without publishing a
+    // balance. An explicit balance includes any bound imposed at submit.
+    const double placed = std::isnan(row.projection_remaining_qty)
+        ? row.sizing.frozen_units : row.projection_remaining_qty;
+    const double units = capped_entry_units(placed,
         native_order::OpeningShape::Transact, row.is_long ? held : -held, cap, grid);
     double deduction, remaining;
     bool exhausted;
@@ -26621,7 +26625,9 @@ void PineExecutionAdapter::fill_pooc_close_entries(
             if (!live) continue;
             const auto amount = working_stop_amount(*live, row, book_before,
                                                     risk_.max_position_size, staged_.quantity_grid);
-            if (!amount) continue;
+            if (!amount)
+                throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                              "working entry has no submitted quantity");
             request.intent = live->request().intent;
             if (std::holds_alternative<native_order::Transact>(request.intent)) request.intent = *amount;
             else immediate.projection_remaining_qty = std::abs(amount->signed_units);
@@ -31693,9 +31699,11 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
             if (auto* consumer = owner_->bound_consumer()) {
                 if (const auto* live = as_native_consumer(*consumer).request_core().find_live(handle)) {
                     read_amount(live->request(), std::get_if<native_order::RemainingUnits>(&live->remaining));
-                    if (host_resolved && source_stop_entry(snapshot))
+                    if (host_resolved && source_stop_entry(snapshot)) {
                         submitted = working_stop_amount(*live, snapshot, physical.signed_units,
                             owner_->risk_.max_position_size, owner_->staged_.quantity_grid);
+                        if (!submitted) return -1;
+                    }
                 }
             }
         } else {
