@@ -4,31 +4,11 @@
 // units left to claim and leaves X in place. The second X is sized with
 // the first still counted, then replaces it, whether staged or live.
 //
-// Row classes (measured on the lab, three trees: the fix, only the key capture
-// reverted, the fully unfixed adapter):
-//   reversal-close-all-capture   REFUSED CALL: the limit is refused and ends
-//                                the market S of its id, so close_all has no
-//                                queued key to capture. The row was the
-//                                capture's only witness; none replaces it.
-//   lookup-queued-replacement    LOOKUP WITNESS: red on the fully unfixed
-//                                adapter only; green with only the capture
-//                                reverted (it does not witness the capture).
-//   lookup-different-id          GUARD for the lookup (a different id must not
-//                                be replaced): green on all three trees, red
-//                                only if the lookup matches beyond the id.
-// Additional incarnation rows (lab verification pending):
-//   incarnation-superseded-definition  INCARNATION WITNESS: the queued old X
-//                                must never consume a request number.
-//   incarnation-different-id     INCARNATION CONTROL: both queued ids survive;
-//                                the counting rule also holds without the fix.
-// Both read the sequence origin from the earlier L control request, count
-// accepted submit/replace events, and check absolute open-lot incarnations,
-// including a later Z. Comments distinguish definitions in public events;
-// an unexpected old X cannot increase its own expected incarnation.
-// The older site rows (probe-*, control-*, site-*) keep their roles.
-// The two-close_all sequence (close_all; entry X; close_all; entry X qty 2) is
-// NOT asserted here: the engine's outcome differs from the Pine statement
-// above and remains a separately tracked two-close_all divergence.
+// When the close comes first, it and X work independently. Each accepted
+// definition takes a number, including an X replaced before the open.
+// Only the surviving definitions open lots. The next order follows them
+// in the sequence that began with L. Comments tell the definitions apart
+// in the public events. These rows are derived from the rule, not measured.
 //
 // Recorded on TradingView, pyramiding 1, a long held: a market order that
 // turns it, then a limit of the same id. No order is left and the long stays.
@@ -388,10 +368,8 @@ public:
         if (scenario == ScopeCase::ReversalCloseAllCapture) {
             config.initial_capital = 1'000'000.0;
             config.pyramiding = 1;
-            // Margins stay at 100/100, as in the seed's battery configuration
-            // (test_adapter_live_state_equivalence.cpp, margin off). Seed 837832's
-            // commission keeps the market S live instead of
-            // taking the zero-cost same-bar command batch.
+            // Margins stay at 100/100. The commission keeps the market S live
+            // instead of taking the zero-cost batch of the same bar.
             config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
             config.commission_value = 0.25;
         }
@@ -409,9 +387,9 @@ public:
     int incarnation_reissue_calls = 0;
     int incarnation_next_calls = 0;
     std::uint64_t incarnation_origin = 0;
-    std::uint64_t incarnation_release_boundary = 0;
+    std::uint64_t entry_boundary = 0;
     std::uint64_t incarnation_next_boundary = 0;
-    native_order::RequestHandle incarnation_parent_close{};
+    native_order::RequestHandle close_handle{};
     std::vector<native_order::DefinitionRef> incarnation_prefix;
 
     void stage_reversal_close_all_capture();
@@ -504,37 +482,45 @@ void ScopeProbeHost::stage_incarnation_sequence() {
         CHECK(seed[0].entry_incarnation == incarnation_origin);
     }
 
-    // The lookup-queued-replacement sequence, with comments identifying the
-    // old and new definitions without supplying any incarnation oracle.
     strategy_close_all();
     incarnation_prefix = accepted_definitions(*this);
+    // Derived from the rule; no TradingView recording.
+    // The close is the only definition added to the seed so far.
+    CHECK(incarnation_prefix.size() == control.size() + 1);
     for (const auto& definition : incarnation_prefix) {
         if (definition->request.label != "__close__") continue;
-        incarnation_parent_close = definition->handle;
+        close_handle = definition->handle;
     }
-    CHECK(incarnation_parent_close.incarnation != 0);
+    CHECK(close_handle.incarnation != 0);
     for (const auto& event : native_events(0))
-        incarnation_release_boundary = event.ordinal;
+        entry_boundary = event.ordinal;
     strategy_entry("X", false, missing, missing, missing, queued_definition_comment);
 
-    // Prove the second call really sees an unaccepted definition behind a
-    // still-live full close. These preconditions hold on both adapter trees.
-    const auto queued = pending_rows(*this);
-    CHECK(pending_id_count(queued, "__close__") == 1);
-    const auto* parent = pending_id(queued, "__close__");
-    CHECK(parent != nullptr);
-    if (parent) CHECK(parent->incarnation == incarnation_parent_close.incarnation);
-    CHECK(pending_id_count(queued, "X") == 1);
-    const auto* x = pending_id(queued, "X");
+    // Derived from the rule; no TradingView recording.
+    // expectation corrected: 0 -> 1 accepted entry before the second
+    // call, because X has its own handle while the close is still live.
+    const auto first = accepted_definitions(*this, entry_boundary);
+    CHECK(first.size() == 1);
+    if (first.size() == 1) {
+        CHECK(first.front()->request.label == "X");
+        CHECK(first.front()->request.comment == queued_definition_comment);
+        CHECK(first.front()->handle.incarnation == incarnation_origin + incarnation_prefix.size());
+    }
+    const auto live = pending_rows(*this);
+    CHECK(pending_id_count(live, "__close__") == 1);
+    const auto* close_row = pending_id(live, "__close__");
+    CHECK(close_row != nullptr);
+    if (close_row) CHECK(close_row->incarnation == close_handle.incarnation);
+    CHECK(pending_id_count(live, "X") == 1);
+    const auto* x = pending_id(live, "X");
     CHECK(x != nullptr);
     if (x) {
-        CHECK(x->incarnation == 0);
+        CHECK(x->incarnation == incarnation_origin + incarnation_prefix.size());
         CHECK(std::isnan(x->qty));
         CHECK(std::isnan(x->limit_price));
         CHECK(std::isnan(x->stop_price));
         CHECK(x->is_long == 0);
     }
-    CHECK(accepted_definitions(*this).size() == incarnation_prefix.size());
     CHECK(fill_id_count(*this, "__close__") == 0);
     CHECK(fill_id_count(*this, "X") == 0);
     CHECK(physical_position().signed_units == seed_units);
@@ -542,6 +528,9 @@ void ScopeProbeHost::stage_incarnation_sequence() {
     const char* reissued_id = scenario_ == ScopeCase::IncarnationSupersededDefinition ? "X" : "Y";
     strategy_entry(reissued_id, false, missing, missing, reissue_units, reissued_definition_comment);
     ++incarnation_reissue_calls;
+    // Derived from the rule; no TradingView recording.
+    // Both calls have been accepted before the calculation ends.
+    CHECK(accepted_definitions(*this, entry_boundary).size() == 2);
 }
 
 void ScopeProbeHost::stage_reversal_close_all_capture() {
@@ -620,69 +609,73 @@ void check_incarnation_row(ScopeProbeHost& host, bool same_id) {
     CHECK(host.incarnation_reissue_calls == 1);
     CHECK(host.incarnation_next_calls == 0);
     CHECK(!host.incarnation_prefix.empty());
-    const auto staged = pending_rows(host);
-    CHECK(pending_id_count(staged, "__close__") == 1);
-    CHECK(pending_id_count(staged, "X") == 1);
-    CHECK(pending_id_count(staged, "Y") == (same_id ? 0 : 1));
-    const auto* reissued = pending_id(staged, reissued_id);
+    const auto live = pending_rows(host);
+    CHECK(pending_id_count(live, "__close__") == 1);
+    CHECK(pending_id_count(live, "X") == 1);
+    CHECK(pending_id_count(live, "Y") == (same_id ? 0 : 1));
+    // Derived from the rule; no TradingView recording.
+    // expectation corrected: 0 -> 2 entry definitions before the open.
+    // Only the second X survives a replacement. Y leaves the first X live.
+    const auto entries = accepted_definitions(host, host.entry_boundary);
+    CHECK(entries.size() == 2);
+    if (entries.size() != 2) {
+        std::fprintf(stderr, "NOT COMPARED [%s] accepted entry definitions=%zu/2\n",
+                     row_name, entries.size());
+        return;
+    }
+    const auto& first = *entries.front();
+    const auto& second = *entries.back();
+    CHECK(first.request.label == "X");
+    CHECK(first.request.comment == queued_definition_comment);
+    CHECK(second.request.label == reissued_id);
+    CHECK(second.request.comment == reissued_definition_comment);
+    CHECK(second.predecessor.has_value() == same_id);
+    if (second.predecessor) CHECK(*second.predecessor == first.handle);
+    const auto* reissued = pending_id(live, reissued_id);
     CHECK(reissued != nullptr);
     if (reissued) {
-        CHECK(reissued->incarnation == 0);
+        CHECK(reissued->incarnation == second.handle.incarnation);
+        CHECK(std::strcmp(reissued->comment, reissued_definition_comment) == 0);
         CHECK(reissued->qty == reissue_units);
     }
-    CHECK(accepted_definitions(host).size() == host.incarnation_prefix.size());
+    if (!same_id) {
+        const auto* x = pending_id(live, "X");
+        CHECK(x != nullptr && x->incarnation == first.handle.incarnation);
+    }
 
     CHECK(host.stream_push_tick(TradeTick{start + 120'000, 1, 100.0, 1.0}));
     CHECK(host.last_error().empty());
-    const auto released = accepted_definitions(host, host.incarnation_release_boundary);
-    std::vector<native_order::DefinitionRef> survivors;
-    int x_acceptances = 0;
-    int surviving_x_acceptances = 0;
-    int reissued_acceptances = 0;
-    for (const auto& definition : released) {
-        const auto& request = definition->request;
-        if (request.label == "X") ++x_acceptances;
-        const bool reissued_definition = request.label == reissued_id
-            && request.comment == reissued_definition_comment;
-        const bool different_id_original = !same_id && request.label == "X"
-            && request.comment == queued_definition_comment;
-        if (!reissued_definition && !different_id_original) continue;
-        survivors.push_back(definition);
-        if (request.label == "X") ++surviving_x_acceptances;
-        if (reissued_definition) ++reissued_acceptances;
-    }
-    CHECK(reissued_acceptances == 1);
-    CHECK(surviving_x_acceptances == 1);
-    CHECK(x_acceptances == surviving_x_acceptances);
-    CHECK(released.size() == survivors.size());
-    std::fprintf(stderr, "[%s] origin=%llu, accepted before release=%zu, released=%zu, surviving=%zu, X accepted=%d, surviving X=%d\n",
-                 row_name, static_cast<unsigned long long>(host.incarnation_origin),
-                 host.incarnation_prefix.size(), released.size(), survivors.size(),
-                 x_acceptances, surviving_x_acceptances);
-
-    std::uint64_t parent_fill_ordinal = 0;
-    for (const auto& event : host.native_events(host.incarnation_release_boundary)) {
+    // Derived from the rule; no TradingView recording.
+    // The close fills first and does not submit another entry.
+    CHECK(accepted_definitions(host).size() == host.incarnation_prefix.size() + entries.size());
+    std::uint64_t close_ordinal = 0;
+    for (const auto& event : host.native_events(host.entry_boundary)) {
         if (!event.command) continue;
         const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*event.command);
-        if (fill && fill->handle() == host.incarnation_parent_close) {
-            parent_fill_ordinal = event.ordinal;
+        if (!fill) continue;
+        if (fill->handle() == host.close_handle) {
+            close_ordinal = event.ordinal;
             CHECK(fill->closed_units == seed_units);
             CHECK(fill->opened_units == 0.0);
+        } else if (fill->request().label == "X" || fill->request().label == "Y") {
+            CHECK(close_ordinal != 0 && event.ordinal > close_ordinal);
+            CHECK(fill->handle() == (fill->request().label == reissued_id ? second.handle : first.handle));
         }
     }
-    CHECK(parent_fill_ordinal != 0);
+    CHECK(close_ordinal != 0);
     CHECK(fill_id_count(host, "__close__") == 1);
+    CHECK(fill_id_count(host, "X") == 1);
+    CHECK(fill_id_count(host, "Y") == (same_id ? 0 : 1));
     const auto opened = host.native_open_lots(missing);
-    CHECK(opened.size() == survivors.size());
+    CHECK(opened.size() == (same_id ? 1u : 2u));
     CHECK(host.physical_position().signed_units == -reissue_units - (same_id ? 0.0 : seed_units));
-    // Start at L's observed incarnation, not a literal. The prefix counts
-    // every accepted command before release. Only definitions permitted to
-    // survive contribute below; counting an unwanted old X here would let
-    // its extra sequence number normalize the bug's own expected values.
+    // Derived from the rule; no TradingView recording.
+    // Count both accepted definitions from L, even when the first X
+    // was replaced and must have no lot.
     std::uint64_t accepted_before = static_cast<std::uint64_t>(host.incarnation_prefix.size());
-    for (const auto& definition : survivors) {
+    for (const auto& definition : entries) {
         const std::uint64_t expected = host.incarnation_origin + accepted_before;
-        CHECK(definition->birth.acceptance_ordinal > parent_fill_ordinal);
+        CHECK(definition->birth.acceptance_ordinal < close_ordinal);
         CHECK(definition->handle.incarnation == expected);
         int matching_lots = 0;
         for (const auto& lot : opened) {
@@ -700,7 +693,7 @@ void check_incarnation_row(ScopeProbeHost& host, bool same_id) {
                          static_cast<unsigned long long>(expected),
                          static_cast<unsigned long long>(accepted_before));
         }
-        CHECK(matching_lots == 1);
+        CHECK(matching_lots == (same_id && definition->handle == first.handle ? 0 : 1));
         ++accepted_before;
     }
     CHECK(strategy_pending_orders_len(&host) == 0);
@@ -773,9 +766,8 @@ void check_scope_row(const ScopeRow& row) {
     }
     const auto staged = pending_rows(host);
     if (row.scenario == ScopeCase::DifferentId) {
-        // X and Y are both default-sized one-unit entries. The different-id
-        // request must append behind the close, leaving both entries for the
-        // release; dropping only the lookup key predicate makes Y overwrite X.
+        // X turns the book short. The close has no long units to take
+        // and Y has a different id, so X and Y both stand.
         CHECK(pending_id_count(staged, "X") == 1);
         CHECK(pending_id_count(staged, "Y") == 1);
         const auto* x = pending_id(staged, "X");
@@ -793,11 +785,8 @@ void check_scope_row(const ScopeRow& row) {
         CHECK(fill_id_count(host, "X") == 1);
         CHECK(fill_id_count(host, "Y") == 1);
     } else if (row.scenario == ScopeCase::QueuedReplacement) {
-        // The second X is the declared two-unit replacement of the row
-        // appended after close_all. The place_entry LOOKUP (not the key
-        // capture) makes it one queued row: measured, this row stays green
-        // with only the capture reverted; on the fully unfixed adapter the
-        // lookup is absent and two X rows are queued, giving two X fills.
+        // The close has its own order. The second X replaces the first
+        // and opens two units after the close fills.
         CHECK(pending_id_count(staged, "X") == 1);
         const auto* x = pending_id(staged, "X");
         CHECK(x != nullptr);

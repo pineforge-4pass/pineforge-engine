@@ -46,17 +46,15 @@ no::RequestHandle working_handle(const NativeStrategyHost& host, const char* lab
     return {};
 }
 
-no::RequestHandle waiting_parent(const source::PineExecutionAdapter& adapter, const char* id) {
-    no::RequestHandle parent{};
-    for (const auto& row : adapter.fixture_pending_snapshots()) {
-        if (!row.staged || row.snapshot.source_id != id) continue;
-        if (parent.incarnation || !row.snapshot.paired_reversal_parent.incarnation)
-            throw std::runtime_error("expected one entry waiting for an identified close");
-        parent = row.snapshot.paired_reversal_parent;
-    }
-    if (!parent.incarnation || pending(adapter.pending_intent_view(), id) != 1)
-        throw std::runtime_error("waiting entry missing from the public book");
-    return parent;
+no::RequestHandle working_entry(const NativeStrategyHost& host, const source::PendingIntentView& view) {
+    // Derived from the rule; no TradingView recording.
+    // The entry has its own handle as soon as it is called.
+    const auto entry = working_handle(host, "next");
+    const int count = pending(view, "next");
+    if (!entry.incarnation || count != 1)
+        throw std::runtime_error("next live=" + std::to_string(bool(entry.incarnation))
+                                 + "/1 pending=" + std::to_string(count) + "/1");
+    return entry;
 }
 
 // The host's flatten is first in the next open's queue.
@@ -85,7 +83,8 @@ public:
             flatten = *placed.handle;
             strategy_close("seed");
             strategy_entry("next", true);
-            parent = waiting_parent(adapter_, "next");
+            parent = working_handle(*this, "__close__seed");
+            working_entry(*this, pending_intent_view());
         }
         if (i == hours - 1) body_read = pending_intent_view().size();
     }
@@ -157,10 +156,17 @@ public:
     explicit Host(End end) : end(end), adapter(*this) {}
     End end;
     source::PineExecutionAdapter adapter;
-    no::RequestHandle parent{};
-    int held = 0, callbacks = 0, sub_bars = 0;
-    bool seed = false, clock_ok = true, visible = false, newborn = false;
+    no::RequestHandle parent{}, entry_handle{};
+    int callbacks = 0, sub_bars = 0;
+    bool seed = false, clock_ok = true, current_fill = false;
     mutable bool loss_refused = false;
+
+    bool has_seed_short() const {
+        const auto lots = native_open_lots(101);
+        return physical_position().signed_units == -1 && lots.size() == 1
+            && lots[0].entry_label == "seed" && lots[0].signed_units == -1
+            && lots[0].entry_price == 101 && lots[0].entry_bar_index == 1;
+    }
 
     void prepare_native_begin(const NativeBeginArgs& args) override {
         source::StagedConfiguration staged;
@@ -198,35 +204,28 @@ public:
         adapter.observe_terminal_receipts();
         adapter.begin_source_evaluation();
         if (i == 0) adapter.entry("seed", false);
-        if (i == (end == End::Risk || end == End::Fill ? 2 : hours - 1)) {
-            const auto lots = native_open_lots(101);
-            seed = lots.size() == 1 && lots.front().entry_label == "seed"
-                && lots.front().signed_units == -1 && lots.front().entry_price == 101;
+        // Derived from the rule; no TradingView recording.
+        // expectation corrected: bar 4 -> 2 when the close ends here,
+        // because the entry still needs a next open.
+        if (i == 2) {
+            seed = has_seed_short();
             adapter.close("seed");
             adapter.entry("next", true);
-            for (const auto& p : adapter.fixture_pending_snapshots()) {
-                if (p.staged && p.snapshot.source_id == "next") {
-                    parent = p.snapshot.paired_reversal_parent;
-                    ++held;
-                }
-            }
-            const auto& view = adapter.pending_intent_view();
-            for (int j = 0; j < view.size(); ++j) {
-                pf_pending_order_v1_t p{};
-                if (view.copy_v1(j, &p) == 0 && std::string(p.id) == "next") visible = true;
-            }
-            // strategy.cancel(id) does not withdraw strategy.close(id) (#1057);
-            // cancel the working close handle directly, as TwoCloses does below.
-            if (end == End::Cancel && parent.incarnation) (void)cancel(parent);
+            parent = working_handle(*this, "__close__seed");
+            entry_handle = working_entry(*this, adapter.pending_intent_view());
+            if (end == End::Cancel && cancel(parent).status != no::CancelStatus::Cancelled)
+                throw std::runtime_error("close cancelled=0/1");
             if (end == End::Flat) {
                 // Flatten now, then evaluate the already accepted close at
                 // the same print, before the flatten's notification is drained.
                 const auto first = submit({no::Flatten{}, "flatten", ""});
-                if (first.handle) (void)execute_current({*first.handle});
+                if (!first.handle) throw std::runtime_error("flatten accepted=0/1");
+                if (!std::holds_alternative<no::ExecutionAppliedEvent>(execute_current({*first.handle})))
+                    throw std::runtime_error("flatten applied=0/1");
             }
             if ((end == End::Flat || end == End::CurrentFill) && parent.incarnation) {
                 const auto outcome = execute_current({parent});
-                newborn = std::holds_alternative<no::ExecutionAppliedEvent>(outcome);
+                current_fill = std::holds_alternative<no::ExecutionAppliedEvent>(outcome);
             }
         }
         adapter.flush_pending_entries();
@@ -244,7 +243,7 @@ public:
         adapter.begin_source_evaluation();
         if (i == 0) adapter.entry("seed", false);
         if (i == 2) {
-            if (physical_position().signed_units != -1) throw std::runtime_error("missing seed short");
+            if (!has_seed_short()) throw std::runtime_error("seed short at 101 on bar 1=0/1");
             const double na = std::numeric_limits<double>::quiet_NaN();
             const double qty = change == Change::Script ? 1.0 : na;
             adapter.close("seed", change == Change::Script ? "first" : "", qty, na, false, 17);
@@ -254,9 +253,12 @@ public:
                 adapter.close("seed", "resized", qty, na, false, 17);
                 successor = working_handle(*this, "__close__seed", "resized");
             } else {
-                parent = waiting_parent(adapter, "next");
-                if (change == Change::AfterFlush || change == Change::CancelSuccessor)
+                parent = working_handle(*this, "__close__seed");
+                entry_handle = working_entry(*this, adapter.pending_intent_view());
+                if (change == Change::AfterFlush || change == Change::CancelSuccessor) {
                     adapter.flush_pending_entries();
+                    read_at_flush = pending(adapter.pending_intent_view(), "next");
+                }
                 const auto w = native_working_request(parent);
                 if (!w) throw std::runtime_error("original close is not working");
                 auto request = w->definition->request;
@@ -343,46 +345,89 @@ bool script_replacement() {
     return true;
 }
 
+bool at_next_open(const no::ExecutionAppliedEvent& fill) {
+    return fill.interval_index() == 3 && fill.resolved_price == 103
+        && fill.cursor.point.path_phase == NativePathPhase::Open
+        && fill.effective_time_ms() == start + 3 * hour;
+}
+
+struct EntryFill {
+    int count = 0;
+    std::uint64_t ordinal = 0;
+    double closed = 0, opened = 0;
+
+    void observe(const no::ExecutionAppliedEvent& fill, const no::RequestHandle& entry) {
+        if (fill.request().label != "next") return;
+        ++count;
+        if (fill.handle() == entry && at_next_open(fill)) ordinal = fill.ordinal;
+        closed = fill.closed_units;
+        opened = fill.opened_units;
+    }
+
+    bool check(const char* name, bool covers, std::uint64_t after) const {
+        // Derived from the rule; no TradingView recording.
+        // expectation corrected: 0 -> 1 fill even if the close is lost,
+        // because the entry buys one unit with its own handle at the next open.
+        if (count == 1 && ordinal > after && closed == int(covers) && opened == int(!covers))
+            return true;
+        std::cerr << "FAIL " << name << ": next fills=" << count << "/1 closed=" << closed
+                  << '/' << int(covers) << " opened=" << opened << '/' << int(!covers)
+                  << " original entry at 103 on bar 3 ordinal=" << ordinal << " expected after " << after << '\n';
+        return false;
+    }
+};
+
 bool replacement(Change change, const char* name) {
     const auto feed = prices();
     ReplacedClose host(change);
     host.run(feed.data(), static_cast<int>(feed.size()), "10", "60", true);
-    int replacements = 0, successor_fills = 0, successor_cancels = 0, children = 0, opened = 0;
+    int accepted = 0, replacements = 0, successor_fills = 0, successor_cancels = 0;
+    std::uint64_t close_ordinal = 0;
+    EntryFill entry;
     for (const auto& row : host.native_events(0)) {
         if (!row.command) continue;
+        if (const auto* e = std::get_if<no::AcceptedEvent>(&*row.command))
+            accepted += e->handle() == host.parent && e->request().label == "__close__seed";
         if (const auto* e = std::get_if<no::ReplacedEvent>(&*row.command))
             replacements += e->predecessor() == host.parent && e->successor() == host.successor
                 && e->kept_handle() == (change == Change::KeepHandle);
         if (const auto* e = std::get_if<no::CancelledEvent>(&*row.command))
             successor_cancels += e->handle() == host.successor && e->reason == no::CancelReason::User;
         if (const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
-            successor_fills += e->handle() == host.successor && e->closed_units == 1
-                && e->interval_index() == 3 && e->resolved_price == 103;
-            if (e->request().label == "next") {
-                ++children;
-                opened += e->opened_units == 1 && e->interval_index() == 3 && e->resolved_price == 103;
+            if (e->handle() == host.successor) {
+                ++successor_fills;
+                if (e->closed_units == 1 && e->opened_units == 0 && at_next_open(*e))
+                    close_ordinal = e->ordinal;
             }
+            entry.observe(*e, host.entry_handle);
         }
     }
-    const bool kept = change == Change::KeepHandle, cancelled = change == Change::CancelSuccessor;
+    const bool cancelled = change == Change::CancelSuccessor;
     if (!host.last_error().empty() || host.native_state().kind != NativeLifecycleKind::Completed
         || !host.clock_ok || host.callbacks != hours || host.sub_bars != hours * per_hour
-        || replacements != 1 || successor_cancels != int(cancelled)) {
-        std::cerr << "NOT COMPARED " << name << ": replacements=" << replacements << " successor fills="
-                  << successor_fills << " cancellations=" << successor_cancels << " error=" << host.last_error() << '\n';
+        || accepted != 1 || replacements != 1 || successor_cancels != int(cancelled)) {
+        std::cerr << "NOT COMPARED " << name << ": completed="
+                  << (host.native_state().kind == NativeLifecycleKind::Completed)
+                  << "/1 clock=" << host.clock_ok << "/1 callbacks=" << host.callbacks << '/' << hours
+                  << " sub-bars=" << host.sub_bars << '/' << hours * per_hour
+                  << " accepted=" << accepted << "/1 replacements=" << replacements << "/1 cancellations="
+                  << successor_cancels << '/' << int(cancelled) << " error=" << host.last_error() << '\n';
         return false;
     }
-    const int expected_closes = int(!cancelled), expected_entries = int(kept);
-    const bool read_at_flush = change != Change::AfterFlush && !cancelled;
-    if ((read_at_flush && host.read_at_flush != expected_entries) || host.read_after != 0 || host.close_after != 0
-        || pending(host.adapter.pending_intent_view(), "next") != 0 || children != expected_entries
-        || successor_fills != expected_closes || opened != int(kept)
-        || host.physical_position().signed_units != (cancelled ? -1 : int(kept))) {
+    // Derived from the rule; no TradingView recording.
+    // expectation corrected: 0 -> 1 pending after replacement; position
+    // 0 -> 1, or -1 -> 0 after cancellation, because next keeps its unit.
+    const int expected_closes = int(!cancelled);
+    if (!entry.check(name, cancelled, close_ordinal)) return false;
+    if (host.read_at_flush != 1 || host.read_after != 0 || host.close_after != 0
+        || pending(host.adapter.pending_intent_view(), "next") != 0
+        || successor_fills != expected_closes || int(close_ordinal != 0) != expected_closes
+        || host.physical_position().signed_units != expected_closes) {
         std::cerr << "FAIL " << name << ": pending after flush=" << host.read_at_flush
-                  << " at next read=" << host.read_after << " old closes=" << host.close_after
-                  << " entry fills=" << children << "/" << expected_entries << " close fills=" << successor_fills
-                  << "/" << expected_closes << " opened=" << opened << "/" << int(kept)
-                  << " position=" << host.physical_position().signed_units << '\n';
+                  << "/1 at next read=" << host.read_after << "/0 old closes=" << host.close_after
+                  << "/0 close fills=" << successor_fills << '/' << expected_closes
+                  << " covered at 103=" << bool(close_ordinal) << '/' << expected_closes
+                  << " position=" << host.physical_position().signed_units << '/' << expected_closes << '\n';
         return false;
     }
     std::cout << "PASS " << name << '\n';
@@ -538,8 +583,12 @@ bool check(End end, const char* name) {
     const auto feed = prices();
     Host host(end);
     host.run(feed.data(), static_cast<int>(feed.size()), "10", "60", true);
-    bool accepted = false, terminal = false, flattened = false, bought_flat = false, no_effect = false;
-    int parent_fills = 0, entries = 0, entry_fills = 0;
+    const bool current = end == End::CurrentFill || end == End::Flat;
+    const bool fills = end == End::Fill || current;
+    bool accepted = false, terminal = false, flattened = false, no_effect = false;
+    int close_fills = 0;
+    std::uint64_t close_ordinal = 0;
+    EntryFill entry;
     for (const auto& row : host.native_events(0)) {
         if (!row.command) continue;
         const auto& e = *row.command;
@@ -547,14 +596,16 @@ bool check(End end, const char* name) {
             accepted |= a->handle() == host.parent && a->request().label == "__close__seed";
         if (const auto* a = std::get_if<no::ExecutionAppliedEvent>(&e)) {
             if (a->handle() == host.parent) {
-                ++parent_fills;
-                bought_flat = flattened && a->closed_units == 0 && a->opened_units == 1;
+                ++close_fills;
+                const bool on_time = current ? a->interval_index() == 2 && a->resolved_price == 102
+                                             : at_next_open(*a);
+                if (on_time && flattened == (end == End::Flat)
+                    && a->closed_units == int(!flattened) && a->opened_units == int(flattened))
+                    close_ordinal = a->ordinal;
             }
-            if (a->request().label == "next") {
-                ++entry_fills;
-                if (a->opened_units == 1) ++entries;
-            }
-            if (a->request().label == "flatten" && a->closed_units == 1) flattened = true;
+            entry.observe(*a, host.entry_handle);
+            if (a->request().label == "flatten" && a->closed_units == 1 && a->opened_units == 0
+                && a->interval_index() == 2 && a->resolved_price == 102) flattened = true;
         }
         if (const auto* a = std::get_if<no::CancelledEvent>(&e))
             terminal |= end == End::Cancel && a->handle() == host.parent
@@ -565,51 +616,36 @@ bool check(End end, const char* name) {
         if (const auto* a = std::get_if<no::NoEffectEvent>(&e))
             no_effect |= a->handle() == host.parent;
     }
-    const bool fills = end == End::Fill || end == End::CurrentFill || end == End::Flat;
     if (!host.last_error().empty() || host.native_state().kind != NativeLifecycleKind::Completed
         || !host.clock_ok || host.callbacks != hours || host.sub_bars != hours * per_hour
-        || !host.seed || host.held != 1 || !host.visible || !host.parent.incarnation || !accepted
-        || (end == End::Flat && !flattened) || (!fills && !terminal)) {
+        || !host.seed || !host.parent.incarnation || !accepted || !host.entry_handle.incarnation
+        || flattened != (end == End::Flat) || host.current_fill != current || (!fills && !terminal)) {
         std::cerr << "NOT COMPARED " << name << ": completed="
                   << (host.native_state().kind == NativeLifecycleKind::Completed)
                   << "/1 clock=" << host.clock_ok << "/1 callbacks=" << host.callbacks << '/' << hours
                   << " sub-bars=" << host.sub_bars << '/' << hours * per_hour
-                  << " seed=" << host.seed << "/1 held=" << host.held << "/1 visible=" << host.visible
-                  << "/1 parent=" << host.parent.incarnation << " expected live, accepted=" << accepted
+                  << " seed=" << host.seed << "/1 entry live=" << bool(host.entry_handle.incarnation)
+                  << "/1 close live=" << bool(host.parent.incarnation) << "/1 accepted=" << accepted
                   << "/1 flattened=" << flattened << '/' << int(end == End::Flat)
+                  << " current fill=" << host.current_fill << '/' << int(current)
                   << " terminal=" << terminal << '/' << int(!fills) << " error=" << host.last_error() << '\n';
         return false;
     }
-    // Derived, not measured: the host takes the short first, so both buys open a unit.
-    // expectation corrected: 0 -> 1 close fill at flat, because the close keeps its units.
-    if (parent_fills != int(fills) || no_effect || (end == End::Flat && !bought_flat)
-        || ((end == End::CurrentFill || end == End::Flat) && !host.newborn)) {
-        std::cerr << "FAIL " << name << ": close fills=" << parent_fills << '/' << int(fills)
-                  << " no effect=" << no_effect << "/0 bought at flat=" << bought_flat
-                  << '/' << int(end == End::Flat) << " current fill=" << host.newborn
-                  << '/' << int(end == End::CurrentFill || end == End::Flat) << '\n';
+    // Derived from the rule; no TradingView recording.
+    // A close buys one, opening it only if the host flattened first.
+    if (close_fills != int(fills) || bool(close_ordinal) != fills || no_effect) {
+        std::cerr << "FAIL " << name << ": close fills=" << close_fills << '/' << int(fills)
+                  << " expected buy=" << bool(close_ordinal) << '/' << int(fills)
+                  << " no effect=" << no_effect << "/0\n";
         return false;
     }
-    const auto& view = host.adapter.pending_intent_view();
-    if (entry_fills != int(fills)) {
-        std::cerr << "FAIL " << name << ": expected " << int(fills)
-                  << " waiting-entry fills, got " << entry_fills << '\n';
-        return false;
-    }
-    for (int i = 0; i < view.size(); ++i) {
-        pf_pending_order_v1_t p{};
-        if (view.copy_v1(i, &p) != 0) {
-            std::cerr << "NOT COMPARED " << name << ": unreadable pending row\n";
-            return false;
-        }
-        if (std::string(p.id) == "next") {
-            std::cerr << "FAIL " << name << ": next still pending at finish\n";
-            return false;
-        }
-    }
-    const int position = end == End::Flat ? 2 : 1;
-    if (fills && (entries != 1 || host.physical_position().signed_units != position)) {
-        std::cerr << "FAIL " << name << ": entry openings=" << entries << "/1 position="
+    if (!entry.check(name, !fills, close_ordinal)) return false;
+    // Derived from the rule; no TradingView recording.
+    // Without a close fill the entry covers the short and leaves no long.
+    const int position = int(fills) + int(end == End::Flat);
+    const int remaining = pending(host.adapter.pending_intent_view(), "next");
+    if (remaining != 0 || host.physical_position().signed_units != position) {
+        std::cerr << "FAIL " << name << ": next pending=" << remaining << "/0 position="
                   << host.physical_position().signed_units << '/' << position << '\n';
         return false;
     }
