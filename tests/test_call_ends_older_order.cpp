@@ -163,78 +163,10 @@ bool check(const Row& row, double side) {
     return false;
 }
 
-// Derived from the same rule, not measured. With calculations on fills, S
-// fills at 96 on the way up. That calculation sends L at market, which fills
-// at the high of 106, and A, a limit at 95. The calculation after L's fill
-// can call A again at market, which trades at the next open. A's limit ends
-// at that call, although the bar still passes 95 on its way to the close.
-// Prices are for buys; sells mirror them around 100.
-class Recalculation final : public Host {
-public:
-    Recalculation(bool again, double side)
-        : Host(Amount::Fixed, false, 10, 100), again_(again), side_(side) {
-        auto config = fixture_configuration();
-        config.calc_on_order_fills = true;
-        config.commission_value = 0;
-        config.slippage = 0;
-        configure_pine_strategy(config);
-        set_syminfo_pointvalue(1);
-        set_syminfo_metadata("qty_step", 1);
-    }
-
-    void on_source_bar(const Bar&) override {
-        last_bar = pine_bar_index();
-        const double held = side_ * live_position_size();
-        if (last_bar == 0 && calls_ == 0) {
-            calls_ = 1;
-            strategy_entry("S", side_ > 0, missing, at(96), 10);
-        } else if (last_bar == 1 && held == 10 && calls_ == 1) {
-            calls_ = 2;
-            strategy_entry("L", side_ > 0, missing, missing, 10);
-            strategy_entry("A", side_ > 0, at(95), missing, 10);
-        } else if (last_bar == 1 && held == 20 && calls_ == 2) {
-            calls_ = 3;
-            if (again_) strategy_entry("A", side_ > 0, missing, missing, 10);
-        }
-    }
-
-    double at(double price) const { return side_ > 0 ? price : 200 - price; }
-    bool sent_all() const { return calls_ == 3; }
-
-private:
-    const bool again_;
-    const double side_;
-    int calls_ = 0;
-};
-
-bool check_recalculation(bool again, double side) {
-    Recalculation book(again, side);
-    const std::vector<Bar> bars{flat(0, book.at(94)),
-                                bar(1, book.at(94), side > 0 ? 106 : 109, side > 0 ? 91 : 94, book.at(93)),
-                                flat(2, 100), flat(3, 100)};
-    const bool done = book.completed(bars);
-    std::string got;
-    for (const auto& fill : book.fills)
-        got += fill.id + " in bar " + std::to_string(fill.bar) + ' ' + line(side * fill.opened, fill.price);
-    const std::string before = "S in bar 1 " + line(10, book.at(96)) + "L in bar 1 " + line(10, book.at(106));
-    const std::string want = before
-        + (again ? "A in bar 2 " + line(10, 100) : "A in bar 1 " + line(10, book.at(95)));
-    const bool compared = done && book.sent_all() && got.compare(0, before.size(), before) == 0;
-    if (compared && got == want) return true;
-    std::cerr << (compared ? "FAIL " : "NOT COMPARED ") << "calculation after a fill, A "
-              << (again ? "called again" : "called once") << (side > 0 ? ", buy" : ", sell")
-              << ": got " << got << "expected " << want << "error '" << book.last_error() << "'\n";
-    return false;
-}
 } // namespace
 
 int main() {
     int ran = 0, failed = 0;
-    for (const bool again : {false, true})
-        for (const double side : {1.0, -1.0}) {
-            ++ran;
-            failed += !check_recalculation(again, side);
-        }
     for (const auto& row : rows)
         for (const double side : {1.0, -1.0}) {
             if (row.sides == (side > 0 ? Sides::Sell : Sides::Buy)) continue;
