@@ -751,7 +751,11 @@ Result limit_opening_uses_booked_price(std::string_view row) {
     // TradingView, 2026-12-11: the limit's margin check uses its unslipped fill.
     // Invented bars with the measured shape. The entry fee leaves exactly
     // enough equity at the limit. Adding ten ticks would call a unit.
-    constexpr double tick = 0.01, limit = 13755 * tick, low = 13738 * tick;
+    // The bar's low is the limit itself, so every later point of the bar
+    // ties exactly. A lower low lies one binary step short and has a unit
+    // called there, as TradingView recorded on 2026-12-13; that case is
+    // limit_tie_calls_slipped_unit.
+    constexpr double tick = 0.01, limit = 13755 * tick;
     constexpr double units = 9, fee = 100, capital = units * limit + fee;
     static_assert(units * limit == capital - fee && units * (limit + 10 * tick) > capital - fee);
     auto config = fixed(capital);
@@ -760,7 +764,27 @@ Result limit_opening_uses_booked_price(std::string_view row) {
     config.slippage = 10;
     return compare(row, config, [](Book& b, int i) {
         if (i == 0) { b.at_signal(); b.strategy_entry("bid", true, limit, omitted, units); }
-    }, {level(138), {138, 138, low, limit}}, 0, {}, {"bid", units, 1, limit}, tick);
+    }, {level(138), {138, 138, limit, limit}}, 0, {}, {"bid", units, 1, limit}, tick);
+}
+
+Result limit_tie_calls_slipped_unit(std::string_view row) {
+    // TradingView, 2026-12-13: a book one binary step short at a point after
+    // its limit fill has one whole unit called at that point. A long's unit
+    // is sold at the point's price less the slippage. Recorded with a fee per
+    // order and 2 and 25 ticks of slippage, long and short. Invented bars
+    // with that shape: the book of limit_opening_uses_booked_price, whose
+    // low lies one binary step short of the requirement.
+    constexpr double tick = 0.01, limit = 13755 * tick, low = 13738 * tick;
+    constexpr double units = 9, fee = 100, capital = units * limit + fee;
+    constexpr double called = (13738 - 10) * tick;
+    auto config = fixed(capital);
+    config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    config.commission_value = fee;
+    config.slippage = 10;
+    return compare(row, config, [](Book& b, int i) {
+        if (i == 0) { b.at_signal(); b.strategy_entry("bid", true, limit, omitted, units); }
+    }, {level(138), {138, 138, low, limit}}, 0,
+    {{"bid", "__margin_call__", 1, 1, 1, limit, called, margin_call}}, {"bid", units - 1, 1, limit}, tick);
 }
 
 source::PineStrategyConfig cash_ticket_with_slippage(double capital) {
@@ -1012,6 +1036,7 @@ constexpr Row rows[] = {
     {"reversal_rules_c_limit_fits_only_at_its_fill", limit_fits_only_at_its_fill, off},
     {"reversal_rules_c_market_slippage_exceeds_send_funds", market_slippage_exceeds_send_funds, off},
     {"reversal_rules_c_limit_opening_uses_booked_price", limit_opening_uses_booked_price, off},
+    {"reversal_rules_c_limit_tie_calls_slipped_unit", limit_tie_calls_slipped_unit, off},
     {"reversal_rules_c_stop_limit_above_send_budget", stop_limit_above_send_budget, off},
     {"reversal_rules_c_stop_turn_gaps_over_send_budget", stop_turn_gaps_over_send_budget, off},
     {"reversal_rules_c_stop_turn_keeps_send_close_budget", stop_turn_keeps_send_close_budget, off},
