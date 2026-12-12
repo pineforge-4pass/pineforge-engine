@@ -10542,10 +10542,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             snapshot.frozen_reversal_transaction = std::abs(current) + normalized_qty;
         }
     }
-    // An attempt dropped during sizing or admission never moves the projection.
-    // A turn ends the working orders at the call. Their exits still stand
-    // on the held lots until those lots close or the script withdraws them.
-    if ((special_sell_replacement && current_point) || (!priced && opposite_at_call > 0.0)) {
+    if (special_sell_replacement && current_point) {
         const auto& consumer = detail::run_consumer(require_host());
         const auto covers_held_lot = [&](const PlacementSnapshot& leg) {
             if (current * side >= 0.0) return false;
