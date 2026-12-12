@@ -166,6 +166,13 @@ struct SubmitFunds {
         return (held + std::abs(opening)) * scale * mark;
     }
 
+    // Only the opening is priced at the order's quote. Value lots already
+    // held on its side at the send mark, without rounding their cost.
+    double opening_equity(double live, Transact flow) const noexcept {
+        const double held = flow.signed_units > 0.0 ? std::max(0.0, live) : std::min(0.0, live);
+        return equity - required(0.0, held);
+    }
+
     // A money shortfall reduces the transaction to its signed close.
     Transact admit(const Plan& change, Transact flow, double margin) const noexcept {
         if (margin == 0.0 || equity >= money_round(margin)) return flow;

@@ -9209,7 +9209,7 @@ bool PineExecutionAdapter::admit_submit_transaction(
     row.capture_fill_margin(at_send->open_units(), staged_.syminfo.pointvalue,
                             row.is_long ? config_.margin_long : config_.margin_short);
     const double quote = submission_quote(row, funds, staged_.syminfo.mintick, config_.slippage);
-    if (!row.price_fits(funds.equity, quote)) {
+    if (!row.price_fits(funds.opening_equity(live, admitted), quote)) {
         withdraw_unfunded_replacement(row.source_id);
         return false;
     }
