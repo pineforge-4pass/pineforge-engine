@@ -340,12 +340,11 @@ static void test_market_path_fill_after_limit_fill_same_bar_is_slipped() {
         // High nearer the open than the low: TP touched on the way up,
         // short stop on the way down. Recorded on TradingView, 2026-12-13:
         // when the open is nearer the high, the limit fills first at its
-        // level, then the stop entry fills at its level less 2 ticks.
-        // Two differences from that recording: there the stop still trades
-        // the held unit plus its own size after the limit closed the long,
-        // so the short it opens is two units (this test checks prices and
-        // the trade count only); and the exit here also carries a stop leg
-        // at 99.00 that this bar never reaches.
+        // level, then the stop entry fills at its level less 2 ticks, still
+        // trading the held unit plus its own size after the limit closed
+        // the long, so the short it opens is two units; this test checks
+        // that size too. One difference from that recording: the exit here
+        // also carries a stop leg at 99.00 that this bar never reaches.
         {100.10, 100.60, 99.50, 99.60, 1000, kT0 + 2 * k15m},
         {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 3 * k15m},
         {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 4 * k15m},  // market close @ open
@@ -360,6 +359,7 @@ static void test_market_path_fill_after_limit_fill_same_bar_is_slipped() {
         // same bar — MUST be slipped (99.755 - 0.02 -> floor = 99.73), not
         // routed onto the stale limit path (ceil(99.755) = 99.76).
         CHECK(near(p.get_trade(1).entry_price, 99.73));
+        CHECK(near(p.get_trade(1).qty, 2.0));
         // Market close on bar4 open 99.60: closing a short = buy, slipped
         // 2 ticks up.
         CHECK(near(p.get_trade(1).exit_price, 99.62));
