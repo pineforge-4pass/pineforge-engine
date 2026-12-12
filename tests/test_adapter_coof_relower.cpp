@@ -17,7 +17,8 @@
 //
 // One amendment: kExpectRefill's lots are TradingView's since R5 lane
 // MAG-INTRABAR. A magnified run now walks TradingView's own intrabars -- on
-// this 15-minute chart 2-minute bars, the chart bar's open print first
+// this 15-minute chart 2-minute bars, the chart bar's open print first when
+// its price differs from theirs
 // (tests/fixtures/magnifier_intrabars) -- not the 1-minute feed, so the
 // cascade's waypoints moved (tests/test_native_calc_timing_twin.cpp spells
 // them out); its callback rows are b0cec54's.
@@ -332,9 +333,9 @@ const char kExpectRefill[] =
     "L6\n"
     "  l0 L0@100@900000\n"
     "  l1 L1@100@900000\n"
-    "  l2 L2@100@900000\n"
-    "  l3 L3@99@900000\n"
-    "  l4 L4@101@900000\n"
+    "  l2 L2@99@900000\n"
+    "  l3 L3@101@900000\n"
+    "  l4 L4@100.1@900000\n"
     "  l5 L5@100.1@900000\n"
     "U6 C8\n";
 // recorded on TradingView with owned scripts (2026-12-12): two fills in one stretch get one calculation
@@ -588,12 +589,16 @@ void test_pine_refusals_compose_with_the_kernel_cadence() {
 //    not reproduce TradingView's eligibility. Lane L5 measured this against a
 //    bare native twin (tests/test_native_calc_timing.cpp, CT11); here it is
 //    measured against the adapter itself — the six refilled lots fill on the
-//    fill points of TradingView's magnified path (the chart bar's open print,
-//    then its first 2-minute intrabar's open, open, low and high, then the
-//    next intrabar's open; R5 lane MAG-INTRABAR), NOT at the successive
-//    sub-bar opens the unqualified birth rule would produce. Every fill is
-//    dated at the chart bar's open, as TradingView dates a magnified fill
-//    (R5 lane PAR-ORDERS), so the prices carry the difference.
+//    fill points of TradingView's magnified path (the first 2-minute
+//    intrabar's open twice, its low and its high, then the next intrabar's
+//    open twice), NOT at the successive sub-bar opens the unqualified birth
+//    rule would produce. Every fill is dated at the chart bar's open, as
+//    TradingView dates a magnified fill, so the prices carry the difference.
+//    Recorded on TradingView (2026-12-13): the chart bar's open is a fill
+//    point of its own only when its raw price differs from the open of the
+//    intrabar it falls into. Here both are 100, so the third lot is already
+//    at the first extreme. Low before high on equal extremes is the engine's
+//    own rule; the recording leaves such bars out.
 // ---------------------------------------------------------------------------
 
 void test_the_waypoint_deferral_is_still_load_bearing() {
@@ -605,7 +610,7 @@ void test_the_waypoint_deferral_is_still_load_bearing() {
     CHECK(refill.last_error().empty());
     const auto position = refill.physical_position();
     CHECK(position.lot_count == 6);
-    const std::vector<double> waypoint_prices = {100.0, 100.0, 100.0, 99.0, 101.0, 100.1};
+    const std::vector<double> waypoint_prices = {100.0, 100.0, 99.0, 101.0, 100.1, 100.1};
     const std::vector<double> birth_rule_prices = {100.0, 100.1, 100.2, 100.3, 100.4, 100.5};
     for (std::size_t i = 0; i < position.lot_count && i < waypoint_prices.size(); ++i) {
         const int index = static_cast<int>(i);
