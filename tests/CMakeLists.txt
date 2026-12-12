@@ -8847,10 +8847,23 @@ if(TARGET pineforge_selected_admit_test_identity)
     set_property(TEST test_selected_admit_stages APPEND PROPERTY ENVIRONMENT
         "PINEFORGE_SELECTED_ADMIT_HELPER=$<TARGET_FILE:pineforge_selected_admit_test_identity>"
         "PINEFORGE_SELECTED_ADMIT_EXPECT_GIT_SHA=${PINEFORGE_SELECTED_ADMIT_TEST_GIT_SHA}")
-    add_test(NAME test_selected_admit_manifest
+    add_test(NAME test_selected_admit_manifest_slice_1
         COMMAND ${Python3_EXECUTABLE} -I -B ${PROJECT_SOURCE_DIR}/tests/test_selected_admit_manifest.py
-            --parent-build ${CMAKE_BINARY_DIR} --work-dir ${CMAKE_CURRENT_BINARY_DIR}
-            --expected-stages "[\"source\",\"selected\"]")
+            --parent-build ${CMAKE_BINARY_DIR}
+            --work-dir ${CMAKE_CURRENT_BINARY_DIR}/test_selected_admit_manifest_slice_1
+            --expected-stages "[\"source\",\"selected\"]" --slice 1/3)
+    add_test(NAME test_selected_admit_manifest_slice_2
+        COMMAND ${Python3_EXECUTABLE} -I -B ${PROJECT_SOURCE_DIR}/tests/test_selected_admit_manifest.py
+            --parent-build ${CMAKE_BINARY_DIR}
+            --work-dir ${CMAKE_CURRENT_BINARY_DIR}/test_selected_admit_manifest_slice_2
+            --expected-stages "[\"source\",\"selected\"]" --slice 2/3)
+    add_test(NAME test_selected_admit_manifest_slice_3
+        COMMAND ${Python3_EXECUTABLE} -I -B ${PROJECT_SOURCE_DIR}/tests/test_selected_admit_manifest.py
+            --parent-build ${CMAKE_BINARY_DIR}
+            --work-dir ${CMAKE_CURRENT_BINARY_DIR}/test_selected_admit_manifest_slice_3
+            --expected-stages "[\"source\",\"selected\"]" --slice 3/3)
+    add_test(NAME test_selected_admit_manifest_slices_cover
+        COMMAND ${Python3_EXECUTABLE} -I -B ${PROJECT_SOURCE_DIR}/scripts/test_selected_admit_manifest_split.py)
     add_test(NAME test_selected_admit_imports
         COMMAND ${Python3_EXECUTABLE} -I -B ${PROJECT_SOURCE_DIR}/tests/test_selected_admit_imports.py)
     set_property(TEST test_selected_admit_imports APPEND PROPERTY ENVIRONMENT
@@ -8863,8 +8876,10 @@ if(TARGET pineforge_selected_admit_test_identity)
         "PINEFORGE_SELECTED_ADMIT_EXPECT_GIT_SHA=${PINEFORGE_SELECTED_ADMIT_TEST_GIT_SHA}")
     set_tests_properties(test_selected_admit_stages
         test_selected_admit_imports test_selected_admit_calendar PROPERTIES LABELS "selected_admit_helper")
-    set_tests_properties(test_selected_admit_manifest PROPERTIES
-        LABELS "selected_admit_helper;release-only")
+    set_tests_properties(test_selected_admit_manifest_slice_1
+        test_selected_admit_manifest_slice_2 test_selected_admit_manifest_slice_3
+        test_selected_admit_manifest_slices_cover
+        PROPERTIES LABELS "selected_admit_helper;release-only")
 endif()
 # --- lane selected-admit-helper end ---
 

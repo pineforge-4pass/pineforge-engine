@@ -12,6 +12,27 @@ import tempfile
 import unittest
 
 
+SLICE_COUNT = 3
+
+
+def slice_index(spec):
+    if not re.fullmatch(r"[0-9]+/[0-9]+", spec):
+        raise argparse.ArgumentTypeError(f"slice must use I/{SLICE_COUNT}")
+    index, count = map(int, spec.split("/"))
+    if count != SLICE_COUNT or not 1 <= index <= count:
+        raise argparse.ArgumentTypeError(f"slice must use I/{SLICE_COUNT} with 1 <= I <= {SLICE_COUNT}")
+    return index - 1
+
+
+def install_plan(index):
+    """Return the predecessor to install, weak cases to check and whether to restore."""
+    weak = (("d5242fe", "d5242fe12345"), ("unknown", "abcdef012345"))
+    if index is None:
+        return None, weak, True
+    previous = weak[index - 1][0] if index else None
+    return previous, weak[index:index + 1], index == SLICE_COUNT - 1
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -29,6 +50,9 @@ class ManifestBinding(unittest.TestCase):
     def test_installed_shipped_binding(self):
         source = Path(__file__).resolve().parents[1]
         parent = Path(OPTIONS.parent_build)
+        previous, weak_cases, restore = install_plan(OPTIONS.slice)
+        if OPTIONS.slice is not None:
+            Path(OPTIONS.work_dir).mkdir(exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="selected-admit-install-", dir=OPTIONS.work_dir))
         build = root / "build"
         identity_file = root / "identity.cmake"
@@ -187,6 +211,13 @@ class ManifestBinding(unittest.TestCase):
             finally:
                 os.close(input_fd)
 
+        def install_clean(identity):
+            write_identity(identity, False)
+            configure()
+            build_all()
+            self.run_command(["cmake", "--install", str(build)])
+            return check_install(configure_prefix, identity, False)
+
         configure_decoy = configure_prefix / "bin/pineforge-selected-admit"
         path_decoy = root / "decoy-bin/pineforge-selected-admit"
         configure_decoy.parent.mkdir(parents=True)
@@ -200,42 +231,37 @@ class ManifestBinding(unittest.TestCase):
         os.environ["PATH"] = str(path_decoy.parent) + os.pathsep + old_path
         os.environ.pop("DESTDIR", None)
         try:
-            write_identity(chosen_sha, True)
-            configure()
-            build_all()
-            prefix = root / "prefix"
-            self.run_command(["cmake", "--install", str(build), "--prefix", str(prefix)])
-            check_install(prefix, chosen_sha, True)
-            self.assertEqual(configure_decoy.read_bytes(), decoy_data[0])
-            self.assertEqual(path_decoy.read_bytes(), decoy_data[1])
-            os.environ["DESTDIR"] = str(root / "dest")
-            self.run_command(["cmake", "--install", str(build), "--prefix", "/opt/pf-stage"])
-            os.environ.pop("DESTDIR")
-            self.assertFalse(Path("/opt/pf-stage").exists())
-            check_install(root / "dest/opt/pf-stage", chosen_sha, True)
-            self.assertEqual(configure_decoy.read_bytes(), decoy_data[0])
-            self.assertEqual(path_decoy.read_bytes(), decoy_data[1])
-            # Retain the decoy outside the install location; delete no file.
-            configure_decoy.rename(root / "retained-configure-decoy")
-            self.run_command(["cmake", "--install", str(build)])
-            binary = check_install(configure_prefix, chosen_sha, True)
-            write_identity(chosen_sha, False)
-            configure()
-            build_all()
-            self.run_command(["cmake", "--install", str(build)])
-            binary = check_install(configure_prefix, chosen_sha, False)
-            for weak, expected in (("d5242fe", "d5242fe12345"), ("unknown", "abcdef012345")):
-                write_identity(weak, False)
+            if previous is None:
+                write_identity(chosen_sha, True)
                 configure()
                 build_all()
+                prefix = root / "prefix"
+                self.run_command(["cmake", "--install", str(build), "--prefix", str(prefix)])
+                check_install(prefix, chosen_sha, True)
+                self.assertEqual(configure_decoy.read_bytes(), decoy_data[0])
+                self.assertEqual(path_decoy.read_bytes(), decoy_data[1])
+                os.environ["DESTDIR"] = str(root / "dest")
+                self.run_command(["cmake", "--install", str(build), "--prefix", "/opt/pf-stage"])
+                os.environ.pop("DESTDIR")
+                self.assertFalse(Path("/opt/pf-stage").exists())
+                check_install(root / "dest/opt/pf-stage", chosen_sha, True)
+                self.assertEqual(configure_decoy.read_bytes(), decoy_data[0])
+                self.assertEqual(path_decoy.read_bytes(), decoy_data[1])
+            # Retain the decoy outside the install location; delete no file.
+            configure_decoy.rename(root / "retained-configure-decoy")
+            if previous is None:
                 self.run_command(["cmake", "--install", str(build)])
-                binary = check_install(configure_prefix, weak, False)
+                check_install(configure_prefix, chosen_sha, True)
+                install_clean(chosen_sha)
+            else:
+                # Recreate the installed helper that this slice must replace.
+                install_clean(previous)
+            for weak, expected in weak_cases:
+                binary = install_clean(weak)
                 descriptor_case(binary, expected, 40, "helper:helper_mismatch")
-            write_identity(chosen_sha, False)
-            configure()
-            build_all()
-            self.run_command(["cmake", "--install", str(build)])
-            binary = check_install(configure_prefix, chosen_sha, False)
+            if not restore:
+                return
+            binary = install_clean(chosen_sha)
             wrong = ("0" if chosen_sha[0] != "0" else "1") + chosen_sha[1:12]
             descriptor_case(binary, wrong, 40, "helper:helper_mismatch")
             descriptor_case(binary, chosen_sha[:12], 10, "no_requested_fields")
@@ -313,5 +339,6 @@ if __name__ == "__main__":
     parser.add_argument("--parent-build", required=True)
     parser.add_argument("--work-dir", required=True)
     parser.add_argument("--expected-stages", required=True)
+    parser.add_argument("--slice", type=slice_index, metavar=f"I/{SLICE_COUNT}")
     OPTIONS = parser.parse_args()
     unittest.main(argv=[__file__], failfast=True)

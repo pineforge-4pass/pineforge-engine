@@ -791,7 +791,10 @@ test_selected_admit_calendar	0.23
 test_selected_admit_custody	0.51
 test_selected_admit_descriptor	0.01
 test_selected_admit_imports	0.14
-test_selected_admit_manifest	498.16
+test_selected_admit_manifest_slice_1	276.48
+test_selected_admit_manifest_slice_2	269.01
+test_selected_admit_manifest_slice_3	271.50
+test_selected_admit_manifest_slices_cover	0.09
 test_selected_admit_stages	0.60
 test_selected_capacity_auxiliary_rows	0.00
 test_selected_capacity_bytes	0.00
