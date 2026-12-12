@@ -76,6 +76,36 @@ void check_margin(Probe&p,double price,int expected){
         CHECK(p.margin()->exit_time==2000);
     }
 }
+void check_close_after_margin(const Probe&p,double end_position,double short_qty,double open_price){
+    CHECK(near(p.final_position(),end_position));
+    CHECK(p.margin_count()==1);
+    CHECK(p.trade_count()==2);
+    CHECK(p.report_trade_count()==3);
+    if(p.trade_count()!=2)return;
+    const auto margin=p.get_trade(0);
+    CHECK(margin.is_long&&margin.entry_id=="L");
+    CHECK(near(margin.entry_price,105380.96));
+    CHECK(margin.exit_comment=="Margin call");
+    CHECK(near(margin.qty,1));
+    CHECK(near(margin.exit_price,105496.54));
+    CHECK(margin.exit_time==2000);
+    const auto close=p.get_trade(1);
+    CHECK(close.is_long&&close.entry_id=="L");
+    CHECK(near(close.entry_price,105380.96));
+    CHECK(close.exit_id=="__close__L");
+    CHECK(near(close.qty,9.68387));
+    CHECK(near(close.exit_price,open_price));
+    CHECK(close.exit_time==3000);
+    if(p.report_trade_count()!=3)return;
+    const auto lot=p.get_report_trade(2);
+    CHECK(lot.open_at_end);
+    CHECK(lot.entry_id==close.exit_id);
+    CHECK(!lot.is_long);
+    CHECK(near(lot.qty,short_qty));
+    CHECK(near(lot.entry_price,open_price));
+    CHECK(lot.entry_time==3000);
+    CHECK(near(close.qty+lot.qty,10.68387));
+}
 void test_btc_cash_boundary(){
     for(double offset : {-0.0001,0.0,0.0001,0.001}){
         Probe p(1125876.4774201+offset,0.00001,0.01);
@@ -127,7 +157,12 @@ void test_call_at_the_low_however_opened(){
         Probe converted(2251752.9542404,0.00001,0.01);
         converted.fixed_default();converted.explicit_qty=10.68387;
         if(fx)converted.constant_fx();else converted.double_point_value();
-        run(converted,btc());check_margin(converted,105496.54,1);
+        run(converted,btc());
+        // Here the call comes at the close. TradingView sizes the script's
+        // close at that close before the call, and when the close fills the
+        // called unit opens the other side (recorded 2026-12-12). The amounts
+        // are derived, not measured.
+        check_close_after_margin(converted,-1,1,105496.54);
     }
     Probe cap(1125876.4774201,0.00001,0.01);
     cap.fixed_default();cap.explicit_qty=10.68387;cap.larger_pyramid_cap();
