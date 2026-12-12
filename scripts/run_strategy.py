@@ -3100,6 +3100,10 @@ class Strategy:
         every view re-opens by its real path (own offset), the same on Linux
         and macOS; close() unlinks it.
         """
+        if trade_start_time_ms is not None:
+            trade_start_time_ms = int(trade_start_time_ms)
+            if not -(1 << 63) <= trade_start_time_ms < (1 << 63):
+                raise ValueError("trade_start_time_ms must be a signed 64-bit integer")
         source_feed_sha256 = None
         if preloaded_bars is not None:
             # Preserve the established (bars, n) contract. A future
@@ -3235,7 +3239,7 @@ class Strategy:
                     and hasattr(self.lib, "strategy_set_broker_state_hash_recording")):
                 self.lib.strategy_set_broker_state_hash_recording(state, 1)
             if trade_start_time_ms is not None and hasattr(self.lib, "strategy_set_trade_start_time"):
-                self.lib.strategy_set_trade_start_time(state, int(trade_start_time_ms))
+                self.lib.strategy_set_trade_start_time(state, trade_start_time_ms)
             # Live-runtime tail (ABI v4, spec §3.1): the last bar of this run
             # is a still-forming bar, not the chart's rightmost historical
             # bar. Off unless a horizon is given.

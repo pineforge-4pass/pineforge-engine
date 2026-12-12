@@ -1518,7 +1518,7 @@ adapter answers `margin_check_allowed` with TradingView's scheduling — which
 includes the post-exit re-size: when a priced bracket leg of the script bar
 fills, the slice resting at that bar's adverse extreme was sized on the
 pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:23345-23385`), so the adapter admits
+(`margin_check_allowed` `pine_adapter.cpp:23300-23340`), so the adapter admits
 the kernel's own point for that driver point while (and only while) a slice
 rests —
 `resolve_margin_requirement` with its ten-significant-digit money and
@@ -2403,7 +2403,7 @@ the first two bars):
 Count ≥ 1, no leading zeros, no whitespace. `"D"` is not rewritten to `"1D"`.
 See `native_calendar.hpp` for parse/pairing enumerators.
 
-Supported pairings: equal-literal passthrough; same unit with script count a
+Script pairings: equal-literal passthrough; same unit with script count a
 multiple of input; fixed second/minute durations where script ms is a
 multiple of input ms; fixed → D/W/M; D/nD → W/M and W/nW → M. Script finer
 than input, or indivisible fixed (`"5"` → `"7"`), is refused at setup.
@@ -2447,7 +2447,7 @@ no source layer and no Pine expression.
 
 ```cpp
 NativeTimeframeSubscription hourly;
-hourly.tf = "60";                    // pairs with input_tf like script_tf does
+hourly.tf = "60";                    // requested period (see Validation below)
 hourly.lookahead = false;            // barmerge.lookahead_off (the default)
 hourly.gaps = false;                 // barmerge.gaps_off (the default)
 // hourly.authoritative_bars = …;    // optional exchange bars, see below
@@ -2478,18 +2478,22 @@ thing same-period instances cannot each own is a different
 `authoritative_bars` feed. Calendar feeds match by unit and count: `M` and
 `1M` share prices, while `3M`, `12M` and `3551W` each have their own. Fixed
 feeds match by duration: `60S` and `1` share prices, while `1440` and `D`
-are distinct. Two conflicting feeds for
-the same period are refused
-(`DuplicateSubscriptionTimeframe`), while declaring the same bars twice — or
-leaving one, or both, empty — is accepted.
+are distinct. Conflicting feeds for the same period are refused
+(`DuplicateSubscriptionTimeframe`). Series may repeat the same bars, share
+one feed or, when the pairing permits it, all omit the bars.
 
-**Validation (at `configure_native`).** Each `tf` must parse and must pair
-with `input_tf` exactly as `script_tf` does. Named refusals:
+**Validation (at `configure_native`).** Each `tf` must parse. For input and
+auxiliary series, `subscription_pairings` applies the script pairing rules
+to the source timeframe with one exception. A larger fixed period need not
+be a multiple of a fixed source period if both durations fit in `int`
+seconds and this or another series supplies nonempty, valid
+`authoritative_bars` for the requested duration. `InstrumentFeed` series
+match an installed feed instead. Named refusals:
 
 | `NativeRunSpecError` | Cause |
 | --- | --- |
-| `InvalidSubscriptionTimeframe` | unparseable literal, or a pairing `script_tf` would not accept |
-| `SubscriptionFinerThanInput` | strictly finer than `input_tf` — a lower-timeframe array is a different contract and is not promoted |
+| `InvalidSubscriptionTimeframe` | unparseable literal or unsupported pairing, including a fixed nonmultiple without matching authoritative bars |
+| `SubscriptionFinerThanInput` | a series built from the input and strictly finer than `input_tf` — a lower-timeframe array is a different contract and is not promoted |
 | `DuplicateSubscriptionTimeframe` | two series declaring **different** `authoritative_bars` for the same calendar unit and count, or for fixed periods of equal duration |
 | `UnorderedSubscriptionBars` | `authoritative_bars` not strictly increasing in time |
 | `SubscriptionWithoutTimeframe` | declared together with `timeframe_undetected` |
@@ -2781,8 +2785,8 @@ existed (each folds only where a host opted in). The feed drives nothing by
 itself — no matching point, no calculation, no script bar; it is read only by
 the series that name it.
 
-A series built from the feed pairs with the **feed's** timeframe exactly as
-`script_tf` pairs with `input_tf`, so it may be finer than the input (`"5"`
+A series built from the feed uses the subscription rules above with the
+**feed's** timeframe, so it may be finer than the input (`"5"`
 over a `"15"` input and a `"1"` feed), equal to it, or coarser (`"60"`, `"D"`)
 — and a series of the feed's own timeframe passes every feed bar through.
 `lookahead`, `gaps`, `authoritative_bars`, the series-instance rule, the

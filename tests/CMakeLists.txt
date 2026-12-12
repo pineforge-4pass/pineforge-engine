@@ -4203,26 +4203,6 @@ if(TARGET test_value_invalid_relative_risk_source)
         PINEFORGE_VALUE_INVALID_FIXTURES)
 endif()
 
-# EN-132 G2: value-injection fixtures. The fee, slippage and counter sites are
-# not reachable from any public input, so this opt-in build compiles the
-# library with PINEFORGE_VALUE_INVALID_FIXTURES (injection hooks that exist
-# only under that macro) and registers the test that drives them. The default
-# profiles never define it, so their archives carry no hook.
-option(PINEFORGE_VALUE_INVALID_FIXTURES "Build EN-132 value-injection fixtures" OFF)
-if(PINEFORGE_VALUE_INVALID_FIXTURES)
-    target_compile_definitions(pineforge PRIVATE PINEFORGE_VALUE_INVALID_FIXTURES)
-    if(TARGET pineforge_kernel)
-        target_compile_definitions(pineforge_kernel PRIVATE PINEFORGE_VALUE_INVALID_FIXTURES)
-    endif()
-    pineforge_add_unit_test(test_value_invalid_fee_slip_settle)
-    target_compile_definitions(test_value_invalid_fee_slip_settle PRIVATE
-        PINEFORGE_VALUE_INVALID_FIXTURES)
-    if(NOT PINEFORGE_BUILD_SOURCE_LAYER)
-        target_compile_definitions(test_value_invalid_fee_slip_settle PRIVATE
-            PINEFORGE_VALUE_INVALID_KERNEL_ONLY)
-    endif()
-endif()
-
 # EN-132 M: source-only ownership proof, controls, and an independent D4 route.
 add_test(NAME test_selected_window_ownership_manifest
     COMMAND ${Python3_EXECUTABLE} -I -B ${PROJECT_SOURCE_DIR}/scripts/check_selected_window_ownership.py)

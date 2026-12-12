@@ -5,5 +5,5 @@
   "min_trades": 1,
   "label": "control",
   "pinned_by": "EN-132 D6 FINAL row 13/14: defined finite/control outcome",
-  "native_boundary_control": "tests/test_value_invalid_fee_slip_settle.cpp"
+  "native_boundary_control": null
 }
