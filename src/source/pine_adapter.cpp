@@ -11284,7 +11284,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && !snapshot.pooc_old_exit_cancel_flip && !magnified_stop_size) {
         request.intent = native_order::Transact{-projected};
         snapshot.terms_priced_reverse = false;
-    } else if (!held_entry && std::isfinite(own_at_call)) {
+    } else if (!held_entry && (staged_.quantity_grid
+                   ? native_order::quantity_on_grid(own_at_call, *staged_.quantity_grid)
+                   : std::isfinite(own_at_call))) {
+        // A transaction carries only an amount the core accepts as one, as
+        // for a close target; any other amount keeps its host-sized intent.
         const double own = (snapshot.affordability_close_only || direction_blocked) ? 0.0 : own_at_call;
         if (!(opposite_at_call > 0.0 || own > 0.0)) return;
         request.intent = native_order::Transact::sum(is_long ? opposite_at_call : -opposite_at_call,
