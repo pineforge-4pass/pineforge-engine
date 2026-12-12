@@ -25,6 +25,7 @@ struct Row {
     int percent;
     bool rounded_budget = false;
     Closer closer = Closer::ProtectiveStop;
+    bool close_called_first = false;
 
     int sign() const { return buy ? 1 : -1; }
     // Money rounds to one currency unit at this size, so the rounded case needs
@@ -161,6 +162,7 @@ public:
             strategy_exit("Guard", "Base", na, r.close_price());
         if (last == 2 && r.action != Action::Market) {
             placed = live_position_size();
+            if (r.close_called_first) strategy_close("Base");
             strategy_entry("Flip", r.buy, na, r.stop(), r.action == Action::Explicit ? r.own() : na);
             call = observe(); // The priced reversal is still queued inside this callback.
         }
@@ -170,7 +172,7 @@ public:
             // Flip is already resting. Use the same label and stop price for
             // the raw order as for the protective exit. The limit's bracket
             // also has a stop, two ticks beyond Flip and outside the bar.
-            if (r.closer == Closer::MarketClose) strategy_close("Base");
+            if (r.closer == Closer::MarketClose && !r.close_called_first) strategy_close("Base");
             if (r.closer == Closer::RawStop) strategy_order("Guard", r.buy, held, na, r.close_price());
             if (r.closer == Closer::LimitExit)
                 strategy_exit("Guard", "Base", r.close_price(), r.stop() + 2 * r.sign());
@@ -300,6 +302,27 @@ int check(const Row& r) {
     std::printf("\n");
     return !setup ? 2 : ok ? 0 : 1;
 }
+
+// Recorded on TradingView 2026-12-13: a close called before the reversal in the
+// same calculation has already taken the position out. The reversal then has
+// nothing to close and cannot pay for its own units, so it never trades.
+int check_close_called_first() {
+    const Row r{"close called first", false, Action::AfterExit, 100, false, Closer::MarketClose, true};
+    Probe p(r);
+    const auto bars = prices(r);
+    p.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    const bool setup = p.native_state().kind == NativeLifecycleKind::Completed && p.last_error().empty()
+        && p.last == 6 && !p.read_errors && p.reached && r.declined() && p.placed == held
+        && p.fills.size() >= 2 && p.fills[0].is("Base", 1, r.mark(), 0, held)
+        && p.fills[1].is("__close__Base", 3, r.mark(), held, 0);
+    const bool ok = p.call.count == 0 && p.working.count == 0 && p.fills.size() == 2 && p.end == 0;
+    std::printf("%s %s: call=%d working=%d placed=%g end=%g", !setup ? "NOT COMPARED" : ok ? "PASS" : "FAIL",
+                r.name, p.call.count, p.working.count, p.placed, p.end + 0.0);
+    for (const auto& f : p.fills)
+        std::printf(" %s@%d:%.17g/%g/%g", f.label.c_str(), f.bar, f.price, f.closed, f.opened);
+    std::printf("\n");
+    return !setup ? 2 : ok ? 0 : 1;
+}
 } // namespace
 
 int main() {
@@ -321,5 +344,6 @@ int main() {
                          Row{"after raw stop", false, Action::AfterExit, 100, false, Closer::RawStop},
                          Row{"after limit exit", false, Action::AfterExit, 100, false, Closer::LimitExit}})
         record(check(r));
+    record(check_close_called_first());
     return status;
 }
