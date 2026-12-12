@@ -27,6 +27,7 @@ enum class Mode {
     OppositeSideAfterClose,
     EntriesBeforeCloseAll,
     EntriesAfterCloseAll,
+    SameSideAfterCloseAll,
 };
 
 struct Case {
@@ -37,6 +38,7 @@ struct Case {
     bool cancel_first;
     bool explicit_qty;
     Mode mode;
+    bool on_close = false;
 };
 
 class Host final : public source::PineStrategyHost {
@@ -47,7 +49,7 @@ public:
         cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
         cfg.default_qty_value = 1.0;
         cfg.pyramiding = c.pyramiding;
-        cfg.process_orders_on_close = false;
+        cfg.process_orders_on_close = c.on_close;
         cfg.calc_on_order_fills = false;
         cfg.commission_value = 0.0;
         cfg.slippage = 0;
@@ -77,6 +79,10 @@ public:
                 strategy_close_all();
                 strategy_entry("a1", !c_.is_long, kNaN, kNaN, q);
                 strategy_entry("a2", !c_.is_long, kNaN, kNaN, q);
+            } else if (c_.mode == Mode::SameSideAfterCloseAll) {
+                strategy_close_all();
+                strategy_entry("a1", c_.is_long, kNaN, kNaN, q);
+                strategy_entry("a2", c_.is_long, kNaN, kNaN, q);
             } else {
                 const bool entry_side =
                     c_.mode == Mode::OppositeSideAfterClose ? !c_.is_long : c_.is_long;
@@ -107,7 +113,8 @@ int run_case(const Case& c) {
     const double sign = c.is_long ? 1.0 : -1.0;
     const bool two_lot_base = c.mode == Mode::TwoLotBaseSameSideAfterClose;
     const bool close_all_mode =
-        c.mode == Mode::EntriesBeforeCloseAll || c.mode == Mode::EntriesAfterCloseAll;
+        c.mode == Mode::EntriesBeforeCloseAll || c.mode == Mode::EntriesAfterCloseAll
+        || c.mode == Mode::SameSideAfterCloseAll;
     std::vector<Bar> bars;
     const int n_chart = 6;
     if (c.magnified) {
@@ -127,7 +134,8 @@ int run_case(const Case& c) {
 
     const double expected_before = two_lot_base ? (2.0 * sign) : sign;
     const bool opens_opposite =
-        c.mode == Mode::OppositeSideAfterClose || close_all_mode;
+        c.mode != Mode::SameSideAfterCloseAll
+        && (c.mode == Mode::OppositeSideAfterClose || close_all_mode);
     const bool open_is_long = opens_opposite ? !c.is_long : c.is_long;
     const double open_sign = open_is_long ? 1.0 : -1.0;
     // With a cancel: derived, not measured. On TradingView an entry called after
@@ -167,20 +175,22 @@ int run_case(const Case& c) {
                 && t3.is_long == open_is_long && t3.qty == 1.0
                 && t3.entry_bar_index == 3 && t3.exit_bar_index == 4;
         } else {
+            const int delay = c.on_close ? 0 : 1;
             const Trade t0 = host.get_trade(0);
             // expectation corrected (#1055, TradingView reading)
             const std::string base_exit = c.mode == Mode::EntriesBeforeCloseAll
                 ? "a" : (close_all_mode ? "__close__" : "__close__base");
             ok = ok && t0.entry_id == "base" && t0.exit_id == base_exit
                 && t0.is_long == c.is_long && t0.qty == 1.0
-                && t0.entry_bar_index == 1 && t0.exit_bar_index == 3;
+                && t0.entry_bar_index == delay && t0.exit_bar_index == 2 + delay;
             if (expected_lots >= 1) {
                 const Trade t1 = host.get_trade(1);
                 const std::string first_open =
                     c.mode == Mode::EntriesBeforeCloseAll ? "a" : "a1";
                 ok = ok && t1.entry_id == first_open && t1.exit_id == "__close__"
                     && t1.is_long == open_is_long && t1.qty == 1.0
-                    && t1.entry_bar_index == 3 && t1.exit_bar_index == 4;
+                    && t1.entry_bar_index == 2 + delay
+                    && t1.exit_bar_index == 3 + delay;
             }
             if (expected_lots == 2) {
                 const Trade t2 = host.get_trade(2);
@@ -219,6 +229,14 @@ int main() {
         {"short-pyr2-full-2lot-base-mag-off", false, false, 2, false, false, Mode::TwoLotBaseSameSideAfterClose},
         {"long-pyr2-full-2lot-base-mag-on", true, true, 2, false, false, Mode::TwoLotBaseSameSideAfterClose},
         {"short-pyr2-full-2lot-base-mag-on", false, true, 2, false, false, Mode::TwoLotBaseSameSideAfterClose},
+        // Recorded on TradingView: with orders on the close and one entry
+        // allowed, an entry on the held side called after close_all trades at that
+        // close. That the second one is refused, and the same calls with fills at
+        // the next open, are derived, not measured.
+        {"long-close-all-then-long-on-close", true, false, 0, false, false, Mode::SameSideAfterCloseAll, true},
+        {"short-close-all-then-short-on-close", false, false, 0, false, false, Mode::SameSideAfterCloseAll, true},
+        {"long-close-all-then-long-next-open", true, false, 0, false, false, Mode::SameSideAfterCloseAll},
+        {"short-close-all-then-short-next-open", false, false, 0, false, false, Mode::SameSideAfterCloseAll},
         {"short-close-then-two-long-capped-mag-off", false, false, 1, false, false, Mode::OppositeSideAfterClose},
         {"long-close-then-two-short-capped-mag-off", true, false, 1, false, false, Mode::OppositeSideAfterClose},
         // expectation corrected (#1055, TradingView reading)
