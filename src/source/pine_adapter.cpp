@@ -4378,17 +4378,6 @@ bool PineExecutionAdapter::same_point_pair_scope() const {
         && (state.spec->intrabar.is_none() || inactive_sampler_path);
 }
 
-namespace {
-// At an open, each side's market orders precede its stops. Limits of
-// both sides follow those batches. The queue breaks ties within a rank.
-constexpr std::uint64_t open_rank(const native_order::Trigger& trigger, bool buy) noexcept {
-    // Trigger order: market, limit, stop, stop-limit, trail.
-    constexpr std::uint64_t ranks[][2] = {{0, 2}, {4, 5}, {1, 3}, {4, 5}, {1, 3}};
-    static_assert(std::size(ranks) == std::variant_size_v<native_order::Trigger>);
-    return ranks[trigger.index()][!buy];
-}
-} // namespace
-
 // Entry-family triggers only: every trailing shape the source language can
 // ask for is built in exit(), on the kernel's own Trail / TrailTicks
 // spelling, so this helper never carried a live trail case.
@@ -5610,6 +5599,12 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
             snapshot.is_long ? native_order::Side::Long : native_order::Side::Short};
     }
     const NativePhysicalPosition physical = detail::run_position(host);
+    // Give every submission its point ranks. The matcher compares them
+    // only after it has found the first reachable point.
+    const auto* movement = std::get_if<native_order::Transact>(&request.intent);
+    const bool buys = movement ? movement->signed_units > 0.0
+                               : (opening ? snapshot.is_long : physical.signed_units < 0.0);
+    request.fill_priority = native_order::fill_point_priority(request.trigger, buys);
     if (risk_.max_position_size > 0.0 && snapshot.family == PineOrderFamily::Entry
         && (source_stop_entry(snapshot) || finite_positive(snapshot.requested_qty))) {
         const double held_signed = physical.signed_units;
@@ -9921,7 +9916,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             stop_price, staged_.syminfo.mintick, is_long, false, value_field::entry_stop_price);
     }
     request.trigger = trigger_for(native_limit, native_stop);
-    request.fill_priority.open = open_rank(request.trigger, is_long);
     double coof_market_fill = kNaN;
     double coof_market_target = kNaN;
     if (coof_recalc_active_ && !coof_first_open_ && !coof_market_next_open
@@ -11320,7 +11314,6 @@ void PineExecutionAdapter::flush_pending_closes() {
                   native_order::HostSizedKind::Close, std::nullopt}}
             : native_order::OrderIntent{native_order::Reduce{native_order::ExplicitUnits{target}}};
         request.label = "__close__" + site.id;
-        request.fill_priority.open = open_rank(request.trigger, physical.signed_units < 0.0);
         request.comment = site.comment;
         request.owner = native_order::Independent{};
         if (prefix) request.owner = std::move(*prefix);
@@ -11691,7 +11684,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
             held < 0.0 ? native_order::Side::Long : native_order::Side::Short};
         request.label = "__pine_close_all";
-        request.fill_priority.open = open_rank(request.trigger, held < 0.0);
         request.comment = comment;
         // Under process_orders_on_close TradingView checks the book at the
         // close after the script, and executes a call there ahead of the
@@ -12072,7 +12064,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         && finite_positive(frozen_qty)) {
         native_order::Request request;
         request.label = "__close__" + id;
-        request.fill_priority.open = open_rank(request.trigger, current < 0.0);
         request.comment = comment;
         PlacementSnapshot snapshot;
         snapshot.family = PineOrderFamily::Close;
@@ -12150,7 +12141,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // The generic request label is the legacy close transaction signal while
     // PlacementSnapshot keeps the public source id for cohorts/readback.
     request.label = "__close__" + id;
-    request.fill_priority.open = open_rank(request.trigger, current < 0.0);
     request.comment = comment;
     double coof_close_fill = kNaN;
     double coof_close_target = kNaN;
@@ -12403,7 +12393,6 @@ void PineExecutionAdapter::close_all() {
     request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
         held < 0.0 ? native_order::Side::Long : native_order::Side::Short};
     request.label = "__close__";
-    request.fill_priority.open = open_rank(request.trigger, held < 0.0);
     PlacementSnapshot snapshot;
     snapshot.family = PineOrderFamily::CloseAll;
     snapshot.source_id = request.label;
@@ -14649,7 +14638,6 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 : native_order::OrderIntent{native_order::Reduce{
                     native_order::ExplicitUnits{qty}}};
             request.label = exit_id; request.comment = signal; request.trigger = trigger;
-            request.fill_priority.open = open_rank(request.trigger, !parent_long);
             request.destination = leg_destination;
             if (refill_limit && std::holds_alternative<native_order::BindCohort>(owner)) {
                 const auto cohort = cohorts_by_id_.find_resident(from_entry);
@@ -17256,7 +17244,6 @@ void PineExecutionAdapter::anchor_relative_exits() {
                 leg.request.comment = exit_leg_comment(notes, shape.family, value.exit_id,
                     value.comment, !std::isnan(value.trail_points) || !std::isnan(value.trail_price));
                 leg.request.trigger = std::move(shape.trigger);
-                leg.request.fill_priority.open = open_rank(leg.request.trigger, !parent_long);
                 // The leg exit() submits in the parent's fill callback is
                 // born after the fill print and closes the book; so does this
                 // child (AfterArmPrint, Book).
@@ -17977,7 +17964,6 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
             stop_price, staged_.syminfo.mintick, is_long, false, value_field::order_stop_price);
     }
     request.trigger = trigger_for(native_limit, native_stop);
-    request.fill_priority.open = open_rank(request.trigger, is_long);
     if (coof_recalc_active_ && coof_first_open_) {
         const auto point = detail::callback_point(require_host());
         if (point && finite_positive(limit_price)
@@ -23913,7 +23899,6 @@ void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
                 ? bar.low : bar.high;
             request.trigger = native_order::Stop{source_trigger_threshold(
                 deferred_level, staged_.syminfo.mintick, exit_is_buy, false)};
-            request.fill_priority.open = open_rank(request.trigger, exit_is_buy);
             request.owner = owner_for_close(leg.from_entry, true);
             const std::string group_name = leg.oca_name.empty()
                 ? leg.source_id + "\x1f" + leg.from_entry : leg.oca_name;
@@ -23941,7 +23926,6 @@ void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
                     directional_tick(trail_activation,
                                      staged_.syminfo.mintick,
                                      exit_is_buy)};
-                request.fill_priority.open = open_rank(request.trigger, exit_is_buy);
                 request.owner = owner_for_close(leg.from_entry, true);
                 const std::string group_name = leg.oca_name.empty()
                     ? leg.source_id + "\x1f" + leg.from_entry : leg.oca_name;
@@ -24123,7 +24107,6 @@ void PineExecutionAdapter::reaccept_gapped_bracket_behind_same_id_add(
             // owner's gapped limit fills limit-or-better at the open print.
             leg.forced_execution_price = source_bar_fill_tick(bar.open, tick);
         }
-        request.fill_priority.open = open_rank(request.trigger, exit_is_buy);
         const bool child = named_tick_child(leg);
         if (child && config_.close_entries_rule_any) {
             request.owner = native_order::BindOpening{
@@ -25134,7 +25117,6 @@ void PineExecutionAdapter::rearm_throttled_reopens() {
         request.label = snapshot.source_id;
         request.comment = snapshot.comment;
         request.trigger = native_order::Stop{snapshot.exit_levels.stop};
-        request.fill_priority.open = open_rank(request.trigger, snapshot.is_long);
         request.group = group_for(snapshot.oca_name, snapshot.oca_type);
         const bool same_dir = physical.signed_units != 0.0
             && ((physical.signed_units > 0.0) == snapshot.is_long);
@@ -25798,7 +25780,6 @@ void PineExecutionAdapter::submit_per_entry_child(const PerEntryExit& exit,
         request.label = exit.exit_id;
         request.comment = exit_leg_comment(notes, family, exit.exit_id, exit.comment(), false);
         request.trigger = trigger;
-        request.fill_priority.open = open_rank(request.trigger, exit_is_buy);
         if (lot_close_order(config_) == native_order::CloseOrder::OwnFirst) {
             request.owner = native_order::BindOpening{
                 {detail::exit_scratch(*this).run, child.origin}, exit.cycle};
@@ -28131,7 +28112,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                         row.exit_levels.limit, staged_.syminfo.mintick,
                         exit_is_buy, true)};
                 }
-                request.fill_priority.open = open_rank(request.trigger, exit_is_buy);
                 const bool explicit_origin = std::isfinite(row.requested_qty)
                     && row.bracket_origin.incarnation != 0;
                 const std::string origin_suffix = explicit_origin
@@ -28767,7 +28747,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 request.trigger = native_order::Stop{source_trigger_threshold(
                     snapshot.exit_levels.stop, staged_.syminfo.mintick,
                     exit_is_buy, false)};
-                request.fill_priority.open = open_rank(request.trigger, exit_is_buy);
             }
             snapshot.family = PineOrderFamily::ExitStop;
             snapshot.restored_after_margin = true;
