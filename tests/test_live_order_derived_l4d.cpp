@@ -30,7 +30,7 @@ Bar flat_bar(double p, int64_t ts) { return Bar{p, p, p, p, 1.0, ts}; }
 const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 // Derived, not measured: the partition tells callers how the order quantity was determined.
-constexpr int kExplicit = 0, kFrozenPlacement = 1, kDefaultStopPlacement = 2, kAtFill = 3;
+constexpr int kExplicit = 0, kFrozenPlacement = 1;
 
 // ---------------------------------------------------------------------------
 // A. Explicit-qty MARKET entry + offset bracket (the brief's case).
@@ -149,9 +149,10 @@ void test_default_stop_placement() {
     // A gap-through open above the level dispatches the same placement qty.
     CHECK(s.probe_fill_qty(0, 105.0, &qty, &close_only, &partition) == 0);
     CHECK(near(qty, 99.0) && partition == kFrozenPlacement);
-    // Derived, not measured: the fallback for a zero quote reports no units.
     CHECK(s.probe_fill_qty(0, 0.0, &qty, &close_only, &partition) == 0);
-    CHECK(near(qty, 0.0) && partition == kAtFill);
+    // Derived from the rule; the old value had no TradingView reading.
+    // A zero quote cannot resize the working stop.
+    CHECK(near(qty, 99.0) && partition == kFrozenPlacement && close_only == 0);
     CHECK(s.pending_order_level_resolved(0) == 1);
     double stop = 0, limit = 0, trail = 0;
     CHECK(s.pending_order_effective_levels(0, &stop, &limit, &trail) == 0);
@@ -209,10 +210,13 @@ void test_default_market_partitions() {
     {
         FixedMarketProbe s; s.set_syminfo_mintick(0.01); s.run(bars.data(), 1);
         CHECK(s.pending_order_count() == 1);
-        CHECK(std::isnan(s.pending_order_at(0).frozen_default_qty));
+        // Derived from the rule; the old value had no TradingView reading.
+        // The fixed default is known when the order is placed.
+        CHECK(near(s.pending_order_at(0).frozen_default_qty, 3.0));
         double qty = 0; int close_only = -1, partition = -1;
         CHECK(s.probe_fill_qty(0, 100.0, &qty, &close_only, &partition) == 0);
-        CHECK(near(qty, 3.0) && partition == kAtFill && close_only == 0);
+        // Derived from the rule; the old value had no TradingView reading.
+        CHECK(near(qty, 3.0) && partition == kFrozenPlacement && close_only == 0);
     }
     {
         RawOrderProbe s; s.set_syminfo_mintick(0.01); s.run(bars.data(), 1);
@@ -258,7 +262,9 @@ void test_prior_cycle_close_only() {
         CHECK(stop.reverses_same_bar_market_from_flat == 0);
         double qty = 0; int close_only = -1, partition = -1;
         CHECK(s.probe_fill_qty(idx, 95.0, &qty, &close_only, &partition) == 0);
-        CHECK(near(qty, 1.0) && partition == kExplicit && close_only == 1);
+        // Derived from the rule; the old value had no TradingView reading.
+        // The later long takes the entire sell, leaving no opening units.
+        CHECK(near(qty, 0.0) && partition == kExplicit && close_only == 1);
     }
     // Same book, no opposite live position: not close-only.
     PriorCycleProbe f; f.set_syminfo_mintick(0.01); f.run(bars.data(), 1);
@@ -385,9 +391,7 @@ void test_sbmt_kernels() {
             CHECK(near(qty, 1.0) && partition == kFrozenPlacement && close_only == 0);
         }
     }
-    {   // From FLAT: Long first (tx = own 1, nothing opposite pending yet) sizes
-        // at the fill; Short second (tx = own 1 + Long's pending open leg 1 = 2
-        // > own) dispatches the frozen transaction.
+    {   // Both calls fix their size. The second includes the first one's unit.
         SbmtProbe s(SbmtProbe::Shape::FlatPair, 1.0); s.set_syminfo_mintick(0.01);
         s.run(bars.data(), 1);
         CHECK(s.position_cycle_seq() == 0);
@@ -398,7 +402,8 @@ void test_sbmt_kernels() {
             CHECK(near(s.pending_order_at(i).pine_frozen_market_instruction.transaction()->transaction_units, 1.0));
             CHECK(near(s.pending_order_at(j).pine_frozen_market_instruction.transaction()->transaction_units, 2.0));
             CHECK(s.probe_fill_qty(i, 100.0, &qty, &close_only, &partition) == 0);
-            CHECK(near(qty, 1.0) && partition == kAtFill && close_only == 0);
+            // Derived from the rule; the old value had no TradingView reading.
+            CHECK(near(qty, 1.0) && partition == kFrozenPlacement && close_only == 0);
             CHECK(s.probe_fill_qty(j, 100.0, &qty, &close_only, &partition) == 0);
             CHECK(near(qty, 2.0) && partition == kFrozenPlacement && close_only == 0);
         }

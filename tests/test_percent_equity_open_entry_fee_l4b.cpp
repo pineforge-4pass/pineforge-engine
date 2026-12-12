@@ -186,7 +186,9 @@ void test_ki56_clean_room_tv_quantities() {
     FeeHost holding(FeeHost::Mode::KiHolding);
     const Bar holding_tape[] = {bar(1900.21, 2000), bar(1896.99, 62000)};
     holding.run(holding_tape, 2);
-    CHECK(near(std::abs(holding.position()), 2.3498, 1e-9));
+    // Derived, not measured: the probe's buy limit far below the close is
+    // sized at its own level and refused by the cost test at the close.
+    CHECK(std::isnan(holding.position()));
 
     FeeHost margin(FeeHost::Mode::KiMargin);
     const Bar margin_tape[] = {bar(1900.21, 2000), {1900.21, 1904.46, 1900.21, 1900.21, 1.0, 62000}};

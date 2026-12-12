@@ -146,7 +146,10 @@ void signal_close_margin_projection() {
     CHECK(route.pending_order_count() == 1);
     pf_pending_order_v1_t row{};
     CHECK(strategy_pending_order_get(&route, 0, &row, sizeof(row)) == 0);
-    CHECK(row.rounded_signal_cost_close_only == 1U);
+    // Derived from the rule; the old value had no TradingView reading.
+    // The cost check keeps only the close and sets the affordability mark.
+    CHECK(row.affordability_close_only == 1U);
+    CHECK(row.rounded_signal_cost_close_only == 0U);
     CHECK(row.signal_close_mc_bar == 1);
     CHECK(row.signal_close_mc_entry_incarnation != 0U);
     CHECK(row.signal_close_mc_fill_seq != 0U);
