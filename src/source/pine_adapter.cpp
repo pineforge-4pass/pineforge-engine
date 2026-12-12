@@ -284,30 +284,6 @@ bool source_stop_limit_order(const PlacementSnapshot& snapshot) noexcept {
         && !finite_positive(snapshot.forced_execution_price);
 }
 
-double next_source_path_waypoint(const Bar& bar, NativePathPhase phase,
-                                 double current, bool high_first,
-                                 double tick = 0.0, int slippage = 0) noexcept {
-    const double tol = (slippage > 0 && tick > 0.0) ? (slippage + 0.5) * tick : 1e-6;
-    const auto at = [tol](double left, double right) {
-        return std::abs(left - right) <= tol;
-    };
-    switch (phase) {
-    case NativePathPhase::Open:
-        return high_first ? bar.high : bar.low;
-    case NativePathPhase::High:
-        if (!at(current, bar.high) && current < bar.high - tol) return bar.high;
-        return high_first ? bar.low : kNaN;
-    case NativePathPhase::Low:
-        if (!at(current, bar.low) && current > bar.low + tol) return bar.low;
-        return high_first ? kNaN : bar.high;
-    case NativePathPhase::Close:
-        return kNaN;
-    case NativePathPhase::None:
-        return kNaN;
-    }
-    return kNaN;
-}
-
 std::uint64_t fnv_append(std::uint64_t value, const void* bytes, std::size_t size) noexcept {
     const auto* p = static_cast<const unsigned char*>(bytes);
     for (std::size_t i = 0; i < size; ++i) {
@@ -19717,35 +19693,6 @@ void PineExecutionAdapter::record_close_call_after_script(
         close_call_after_script_units_ = 0.0;
     }
     close_call_after_script_units_ += called;
-}
-
-bool PineExecutionAdapter::schedule_priced_opening_margin(
-        const Bar& bar, const NativeDecisionContext& context, double fill) {
-    const auto position = detail::run_position(require_host());
-    if (position.signed_units == 0.0 || !source_margin_call_enabled_) return false;
-    const bool buy = position.signed_units < 0.0;
-    const double mark = next_source_path_waypoint(
-        bar, context.coordinate.path_phase, fill, source_path_uses_high_first(bar));
-    if (!finite_positive(mark)) return false;
-    const double units = source_margin_units(
-        source_margin_money(mark, context.sub_bar_open_ms), false);
-    if (!(units > 0.0)) return false;
-    native_order::Request request;
-    request.intent = native_order::Reduce{native_order::ExplicitUnits{units}};
-    request.label = kMarginCallLabel;
-    request.comment = "Margin call";
-    request.trigger = (buy ? mark > fill : mark < fill)
-        ? native_order::Trigger{native_order::Stop{mark}}
-        : native_order::Trigger{native_order::Limit{mark, true}};
-    PlacementSnapshot snapshot;
-    snapshot.family = PineOrderFamily::Margin;
-    snapshot.source_id = request.label;
-    snapshot.requested_qty = units;
-    snapshot.forced_execution_price = source_margin_fill_price(mark, buy);
-    snapshot.waypoint_margin_call = true;
-    snapshot.sizing = sizing_snapshot();
-    return submit_or_replace(std::move(request), std::move(snapshot), false,
-                             "__margin_priced_opening__").has_value();
 }
 
 bool PineExecutionAdapter::schedule_margin_call_path(
