@@ -2700,11 +2700,16 @@ private:
                          native_order::Request&) const;
     template<class Take>
     void each_projected_order(const Take&) const;
-    double working_position(double held) const;
+    struct WorkingClaim {
+        using Key = std::pair<PineOrderFamily, std::string_view>;
+        Key key;
+        double units = 0.0;
+    };
+    double working_position(double held, WorkingClaim* claim = nullptr) const;
     std::size_t lots_at_call(double closed) const;
     bool corrects_market_entry(const SourceId& id) const;
-    double position_at_call(double held) const {
-        return projection_.position(working_position(held));
+    double position_at_call(double held, WorkingClaim* claim = nullptr) const {
+        return projection_.position(working_position(held, claim));
     }
     void submit_entry_with_policy(native_order::Request request, PlacementSnapshot snapshot,
                                  const SourceId& id, const EntrySubmissionContext& context);

@@ -8664,20 +8664,29 @@ void PineExecutionAdapter::each_projected_order(const Take& take) const {
     pending(delayed_market_orders_);
 }
 
-double PineExecutionAdapter::working_position(double held) const {
+double PineExecutionAdapter::working_position(double held, WorkingClaim* claim) const {
     const auto* point = detail::callback_point(require_host());
     if (!point) return held;
     std::vector<std::pair<std::uint64_t, native_order::Transact>> movements;
+    const auto record = [&](std::uint64_t ordinal, const native_order::Transact& move,
+                            WorkingClaim::Key key) {
+        movements.emplace_back(ordinal, move);
+        // The position adjustment offsets calls before a reset. Their
+        // orders still stand, but their claims no longer count.
+        if (claim && claim->key == key && claim_active(ordinal))
+            claim->units += std::abs(move.signed_units + move.roundoff);
+    };
     each_projected_order([&](const PlacementSnapshot& row, const native_order::Request& request,
                              const native_order::RemainingUnits* remaining) {
         if (auto move = working_movement(row, request, held, remaining))
-            movements.emplace_back(row.command_ordinal, *move);
+            record(row.command_ordinal, *move, {row.family, row.source_id});
     });
     if (close_batch_bar_ == point->decision.coordinate.interval_index)
         for (const auto& site : close_batch_callsites_)
             if (site.second.active)
-                movements.emplace_back(site.second.queue_sequence,
-                    native_order::Transact{-std::copysign(site.second.target, held)});
+                record(site.second.queue_sequence,
+                    native_order::Transact{-std::copysign(site.second.target, held)},
+                    {PineOrderFamily::Close, site.second.id});
     std::stable_sort(movements.begin(), movements.end(),
         [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& move : movements)
@@ -12503,7 +12512,8 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     };
     // A reissue covering the projected remainder is a full exit. Read the
     // same position as a close, before reserving either leg.
-    const double projected = position_at_call(physical.signed_units);
+    WorkingClaim closes{{PineOrderFamily::Close, from_entry}};
+    const double projected = position_at_call(physical.signed_units, &closes);
     const double live_exit_units = projected_close_units(
         std::abs(physical.signed_units), physical.signed_units > 0.0, projected);
     double reissue_percent = std::isnan(qty_percent)
@@ -13118,7 +13128,11 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         ? std::min(std::abs(physical.signed_units), cohort_exposure_for(from_entry))
         : std::abs(physical.signed_units);
     const double claim = awaits_named_lot ? 0.0 : book_basis + pending_parent_units;
-    const double live_reservation_basis = projected_close_units(claim, parent_long, projected);
+    // A named close takes its own entry's units first. The projected
+    // position already includes that movement, so cap the two remainders
+    // against each other. Keep the original claim for admission below.
+    const double remaining_claim = std::max(0.0, claim - closes.units);
+    const double live_reservation_basis = projected_close_units(remaining_claim, parent_long, projected);
     const double percentage_basis = (ancestry_sized_target
         ? book_basis + pending_parent_units : live_reservation_basis) + completed_entry_units;
 
