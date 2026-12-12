@@ -252,7 +252,10 @@ using OrderIntent = std::variant<Flatten, Reduce, Transact, ReverseTo, HostSized
 
 /// Match at the next eligible matching point, with no level to reach. A market
 /// request accepted on bar N cannot fill on that bar's already delivered opening.
-struct Market {};
+struct Market {
+    // Optional ordering within a point rank. Zero leaves ties to the queue.
+    std::uint64_t call_ordinal = 0;
+};
 /// `fill_through` makes the limit a touch trigger (market-if-touched): the
 /// level still gates when the request becomes executable, but its fill is not
 /// bounded by the level, so slippage may carry it past the level.

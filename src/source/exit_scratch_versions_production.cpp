@@ -388,6 +388,9 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
     } else if constexpr (std::is_same_v<V, native_order::Transact>) {
         a(v.signed_units);
         if (a.has_request_amount) a(v.roundoff);
+    } else if constexpr (std::is_same_v<V, native_order::Market>) {
+        // The call number is a later request field: present with the amount bit.
+        if (a.has_request_amount) a(v.call_ordinal);
     } else if constexpr (std::is_same_v<V, native_order::ReverseTo>) {
         a(v.signed_units);
     } else if constexpr (std::is_same_v<V, native_order::Reduce>) {
@@ -712,7 +715,9 @@ template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
 }
 std::uint64_t optional_field_flags(const native_order::Request& v) noexcept {
     const auto* amount = std::get_if<native_order::Transact>(&v.intent);
-    const auto amount_flag = (v.fill_priority.open || v.fill_priority.path || (amount && amount->roundoff != 0.0))
+    const auto* market = std::get_if<native_order::Market>(&v.trigger);
+    const auto amount_flag = (v.fill_priority.open || v.fill_priority.path || (amount && amount->roundoff != 0.0)
+                              || (market && market->call_ordinal != 0))
         ? request_amount_flag : 0;
     return amount_flag | (v.destination ? destination_flag : 0);
 }

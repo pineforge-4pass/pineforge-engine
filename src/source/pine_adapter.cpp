@@ -5867,6 +5867,8 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
     }
     snapshot.placement_open_epoch = broker_open_epoch_;
     if (snapshot.command_ordinal == 0) snapshot.command_ordinal = ++command_ordinal_;
+    if (auto* market = std::get_if<native_order::Market>(&request.trigger))
+        market->call_ordinal = snapshot.command_ordinal;
     if (snapshot.command_sequence == 0) {
         if (source_command_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
             throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
@@ -10589,7 +10591,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 if (queued != pending_entries_.end())
                     pending_write(pending_entries_).erase(queued);
                 snapshot.paired_reversal_parent = {};
-                snapshot.command_ordinal = replaced_ordinal;
                 const auto accepted = submit_or_replace(
                     std::move(request), std::move(snapshot), true, id);
                 if (!accepted) return;
@@ -11100,7 +11101,7 @@ void PineExecutionAdapter::submit_entry_with_policy(
 
 bool PineExecutionAdapter::enqueue_pooc_fifo_close(
         const SourceId& id, const std::string& comment,
-        std::uint64_t token, std::uint64_t) {
+        std::uint64_t token, std::uint64_t command_ordinal) {
     const auto point = detail::callback_point(require_host());
     const int bar = point ? point->decision.coordinate.interval_index : -1;
     if (close_batch_bar_ != bar) {
@@ -11153,6 +11154,8 @@ bool PineExecutionAdapter::enqueue_pooc_fifo_close(
     if (token != 0) close_batch_admitted_total_ += target - replaced_target;
 
     auto& site = close_batch_callsites_[token];
+    // A replacement carries the place of its last effective call.
+    site.queue_sequence = command_ordinal;
     if (!site.active) {
         site.active = true;
         site.token = token;
@@ -11161,7 +11164,7 @@ bool PineExecutionAdapter::enqueue_pooc_fifo_close(
         site.id = id;
         site.comment = comment;
         site.target = target;
-        site.queue_sequence = ++close_batch_queue_sequence_;
+        ++close_batch_queue_sequence_;
         return true;
     }
     // A later call of the site re-sizes the site's one order for its own id
@@ -11331,6 +11334,7 @@ void PineExecutionAdapter::flush_pending_closes() {
         snapshot.is_long = false;
         snapshot.sizing = sizing_snapshot();
         snapshot.close_callsite_token = site.token;
+        snapshot.command_ordinal = site.queue_sequence;
         snapshot.close_batch_calls = static_cast<std::uint32_t>(site.calls);
         snapshot.close_first_id = site.first_id;
         snapshot.pooc_old_exit_cancel_flip = site.old_exit_cancelled;
@@ -12103,10 +12107,9 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         pending_same_bar_close_qty_ += frozen_qty;
         return;
     }
-    // P-DA4: immediate closes keep their command-time cohort. Only an
-    // ambiguous FIFO boundary uses HostSized to re-read the physical roster
-    // at fill time; the Pine mirror can hide a <= kQtyEpsilon native fragment.
-    // Preserve literal Reduce requests for every non-ambiguous FIFO close.
+    // A count on the whole book is a signed movement, even if an earlier
+    // fill consumes the lot that supplied it. A scoped reduction stays
+    // bound to its lots. Keep ambiguous FIFO boundaries host sized.
     const auto* close_pine_view = pine_view_of(host_);
     std::vector<double> preceding_fifo_closes;
     if (default_fifo_close && !immediately && close_pine_view
@@ -12135,9 +12138,14 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const bool host_sized = !immediately
         && (fractional_fifo_book || deferred || (std::isnan(frozen_qty) && !default_fifo_close));
     native_order::Request request;
+    request.owner = default_fifo_close
+        ? native_order::Owner{native_order::Independent{}}
+        : owner_for_close(id, host_sized && !default_full_any);
+    const bool counted = !host_sized && std::holds_alternative<native_order::Independent>(request.owner);
     request.intent = host_sized
         ? native_order::OrderIntent{native_order::HostSized{native_order::HostSizedKind::Close, std::nullopt}}
-        : native_order::OrderIntent{native_order::Reduce{native_order::ExplicitUnits{frozen_qty}}};
+        : counted ? native_order::OrderIntent{native_order::Transact{current < 0.0 ? frozen_qty : -frozen_qty}}
+                  : native_order::OrderIntent{native_order::Reduce{native_order::ExplicitUnits{frozen_qty}}};
     // The generic request label is the legacy close transaction signal while
     // PlacementSnapshot keeps the public source id for cohorts/readback.
     request.label = "__close__" + id;
@@ -12189,15 +12197,12 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
 #endif
         check_slippage_fill_price(coof_close_fill, std::isfinite(next_waypoint));
     }
-    // ab9714be pine_strategy_commands.cpp:2222-2278 and :2522-2590:
-    // the default close-entries rule freezes the id's logical quantity, then
-    // drains the physical book in FIFO order.  It is deliberately not bound
-    // to that id's opening cohort (the ANY rule below is).
-    request.owner = default_fifo_close
-        ? native_order::Owner{native_order::Independent{}}
-        : owner_for_close(id, host_sized && !default_full_any);
     PlacementSnapshot snapshot;
     snapshot.family = PineOrderFamily::Close; snapshot.source_id = id;
+    snapshot.frozen_market_instruction = counted;
+    snapshot.frozen_market_targeted_close = counted;
+    snapshot.frozen_market_target_was_long = counted && current > 0.0;
+    snapshot.frozen_market_transaction_units = counted ? frozen_qty : kNaN;
     snapshot.from_entry = default_fifo_close ? SourceId{} : id;
     const bool exact_full_dynamic_close = host_sized && !limited_reissue && std::isnan(qty)
         && requested_percent >= 100.0;
@@ -12395,6 +12400,7 @@ void PineExecutionAdapter::close_all() {
     request.label = "__close__";
     PlacementSnapshot snapshot;
     snapshot.family = PineOrderFamily::CloseAll;
+    snapshot.command_ordinal = ++command_ordinal_;
     snapshot.source_id = request.label;
     snapshot.projection_remaining_qty = close_units;
     snapshot.sizing = sizing_snapshot();
@@ -18058,6 +18064,7 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
                                          "Pine source command sequence exhausted");
     }
     snapshot.command_sequence = ++source_command_sequence_;
+    snapshot.command_ordinal = ++command_ordinal_;
     snapshot.sizing = sizing_snapshot();
     const auto sending_funds = capture_order_funds(snapshot);
     if (default_sized && finite_positive(snapshot.sizing.price)) {

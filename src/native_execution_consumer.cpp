@@ -902,6 +902,8 @@ void hash_request(OpeningMembershipFold<StateFold>& f, const native_order::Reque
         f.s("fill priority");
         f.u(request.fill_priority.open);
         f.u(request.fill_priority.path);
+        const auto* market = std::get_if<native_order::Market>(&request.trigger);
+        if (market && market->call_ordinal) f.u(market->call_ordinal);
     }
     hash_trigger(f, request.trigger);
     hash_capacity(f, request.capacity);
@@ -8107,6 +8109,8 @@ void NativeExecutionConsumer::match_path(
                     // peers. A stop-limit competes at its limit even while
                     // the reach calculation is testing its stop.
                     const auto& trigger = live->request().trigger;
+                    const auto* market = std::get_if<native_order::Market>(&trigger);
+                    row.call_ordinal = market ? market->call_ordinal : 0;
                     const double level = row.trigger_level.value_or(row.price);
                     const auto* coupled = std::get_if<native_order::StopLimit>(&trigger);
                     const double limit = (buy ? 1.0 : -1.0) * (coupled ? coupled->limit : level);

@@ -1125,6 +1125,7 @@ private:
         uint64_t priority = 0;
         uint64_t point_priority = 0;
         double level_priority = 0.0;
+        uint64_t call_ordinal = 0;
         double t = 0.0;
         double price = 0.0;
         MatchKind kind = MatchKind::Fill;
@@ -1167,8 +1168,10 @@ private:
     public:
         // Geometry selects the batch. Rank orders only that batch.
         static bool precedes(const MatchCandidate& row, const MatchCandidate& other) noexcept {
-            return std::tie(row.t, row.point_priority, row.level_priority, row.priority, row.kind)
-                 < std::tie(other.t, other.point_priority, other.level_priority, other.priority, other.kind);
+            return std::tie(row.t, row.point_priority, row.level_priority,
+                            row.call_ordinal, row.priority, row.kind)
+                 < std::tie(other.t, other.point_priority, other.level_priority,
+                            other.call_ordinal, other.priority, other.kind);
         }
         void clear() noexcept {
             rows_.clear();
