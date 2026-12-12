@@ -467,12 +467,17 @@ source::PineStrategyHost::PineStrategyHost(compat::pine::CapAttachment cap)
       is_last_tick_(scheduler_.language().is_last_tick_) {
     // ab9714be LegacyCompatibilityConsumer::refuse was a no-op on this handle.
     host_mutation_guard_inert_ = true;
-    NativeExecutionConsumer::bound(*this).set_host_cleanup(
-        this, [](void* owner) noexcept {
+    static constexpr NativeExecutionConsumer::HostInput input{
+        [](void* owner) noexcept {
             static_cast<PineStrategyHost*>(owner)->scheduler_.release_batch_input();
-        }, [](void* owner) noexcept {
-            static_cast<PineStrategyHost*>(owner)->adapter_.release_run_results();
-        });
+        },
+        [](void* owner, int slot, const Bar* bars, int n, const std::string& tf) {
+            return static_cast<PineStrategyHost*>(owner)->set_aux_security_feed_at(slot, bars, n, tf);
+        },
+    };
+    NativeExecutionConsumer::bound(*this).set_host_cleanup(this, input, [](void* owner) noexcept {
+        static_cast<PineStrategyHost*>(owner)->adapter_.release_run_results();
+    });
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // A fresh host folds its empty feed as one cleared at a run's end does.
     refresh_aux_security_digest();
@@ -3118,7 +3123,7 @@ void capture_security_timeframe_warnings(
             const auto pine = pine_states.find(state.sec_id);
             if (pine != pine_states.end()
                 && (pine->second.lower_tf_array_requested || pine->second.lower_tf_requested
-                    || pine->second.no_loaded_bars || pine->second.finer_feed_served)) {
+                    || pine->second.no_loaded_bars || pine->second.aux_feed_slot != 0)) {
                 continue;
             }
             const auto requested = native_calendar::parse_timeframe(state.tf);

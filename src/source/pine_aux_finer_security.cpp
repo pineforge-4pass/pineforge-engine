@@ -1,21 +1,14 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 /*
- * pine_aux_finer_security.cpp -- which request.security sites the second,
- * finer auxiliary feed serves, and how they are fed.
- *
- * The feed itself (bars, checks, one slice per chart bar, digest) is the
- * kernel's AuxFinerFeed. This file is the Pine side: a plain request.security
- * site whose timeframe is finer than the first auxiliary feed's has no loaded
- * bar there and reads na (PineSecurityEvalState::no_loaded_bars). With the
- * second feed installed, such a site is served from it instead when its
- * timeframe is a whole multiple of that feed's. Every other site keeps the
- * first feed and the path it had.
+ * Plain request.security sites can read a finer auxiliary feed. Pick the
+ * input once per site, before the scheduler builds its aggregator.
  */
 
 #include "../engine_internal.hpp"
 #include <pineforge/aux_finer_feed.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -28,64 +21,60 @@ using namespace source;
 bool source::PineStrategyHost::set_aux_security_finer_feed(const Bar* bars, int n,
                                                            const std::string& input_tf) {
     guard_native_mutation("set_aux_security_finer_feed");
-    if (n == 0) {
-        aux_security_finer_feed_.reset();
-        return true;
-    }
-    auto feed = std::make_shared<AuxFinerFeed>();
-    const AuxFinerFeed::Refusal refusal = feed->install(bars, n, input_tf);
-    if (refusal != AuxFinerFeed::Refusal::none) {
-        note_run_failure(*this, AuxFinerFeed::text(refusal),
-                         RunFailureCode::security_feed_refused,
-                         {{"reason", AuxFinerFeed::reason(refusal)}});
+    // The original setter also allows staging slot one before slot zero.
+    return install_aux_security_feed(1, bars, n, input_tf);
+}
+
+bool source::PineStrategyHost::set_aux_security_feed_at(
+        int slot, const Bar* bars, int n, const std::string& input_tf) {
+    guard_native_mutation("set_aux_security_feed_at");
+    if (slot < 1 || (n != 0 && !aux_security_feed_enabled())) {
+        note_run_failure(*this, "auxiliary feed requires a positive slot and the preceding feed",
+                         RunFailureCode::security_feed_refused, {{"reason", "aux_feed_shape"}});
         return false;
     }
-    aux_security_finer_feed_ = std::move(feed);
+    return install_aux_security_feed(static_cast<std::size_t>(slot), bars, n, input_tf);
+}
+
+bool source::PineStrategyHost::install_aux_security_feed(
+        std::size_t slot, const Bar* bars, int n, const std::string& input_tf) {
+    if (n == 0) {
+        if (slot == 1) aux_security_finer_feeds_.reset();
+        else if (aux_security_finer_feeds_) aux_security_finer_feeds_->clear_from(slot);
+        return true;
+    }
+    auto feeds = aux_security_finer_feeds_;
+    if (!feeds) feeds = std::make_shared<AuxFinerFeeds>();
+    const auto failure = feeds->install(slot, bars, n, input_tf);
+    if (failure.refusal != AuxFinerFeed::Refusal::none) {
+        note_run_failure(*this, failure.text(),
+                         RunFailureCode::security_feed_refused,
+                         {{"reason", AuxFinerFeed::reason(failure.refusal)}});
+        return false;
+    }
+    aux_security_finer_feeds_ = std::move(feeds);
     clear_run_failure(*this);
     return true;
 }
 
-bool source::PineStrategyHost::aux_security_finer_feed_enabled() const noexcept {
-    return aux_security_finer_feed_ && aux_security_finer_feed_->enabled();
-}
-
-// The feed's own digest (bars, timeframe, ranges), for the state hash.
-std::uint64_t source::PineStrategyHost::aux_security_finer_feed_digest() const noexcept {
-    return aux_security_finer_feed_ ? aux_security_finer_feed_->digest() : 0;
-}
-
-// Called for a plain request.security site whose timeframe is finer than the
-// run's evaluator input (validate_security_timeframes). True, and the site is
-// marked, when the second feed serves it: the first auxiliary feed is the
-// evaluator input, and the requested timeframe is a whole multiple of the
-// second feed's. A lookahead_on site is left as it was: TradingView merges
-// the calling bar's FIRST requested bar there, which needs the first-bucket
-// deferral of feed_aux_security_for_chart_bar. So are a Heikin-Ashi site and
-// a site whose timeframe is selected per bar.
+// Lookahead needs the first bucket's deferral on the original chart slice.
+// Arrays, transformed bars and per-bar selection keep that path as well.
 bool source::PineStrategyHost::route_site_to_aux_security_finer_feed(
-        PineSecurityEvalState& pine, int requested_seconds) const {
-    if (!aux_security_finer_feed_enabled() || !aux_security_feed_enabled()) return false;
+        PineSecurityEvalState& pine, int requested_seconds, int first_seconds) const {
+    if (!aux_security_finer_feeds_ || !aux_security_feed_enabled()) return false;
     if (pine.lower_tf_array_requested || pine.lookahead_on || pine.heikinashi
         || pine.series_selected_timeframe) {
         return false;
     }
-    const int finer_seconds = aux_security_finer_feed_->seconds();
-    if (requested_seconds <= 0 || finer_seconds <= 0
-        || requested_seconds % finer_seconds != 0) {
-        return false;
-    }
-    pine.finer_feed_served = true;
-    return true;
+    pine.aux_feed_slot = aux_security_finer_feeds_->route(requested_seconds, first_seconds);
+    return pine.aux_feed_slot != 0;
 }
 
-// The evaluator input timeframe of one site: the second feed's for a site it
-// serves, the run's for every other.
 const std::string& source::PineStrategyHost::security_site_input_tf(
         int sec_id, const std::string& run_input_tf) const {
     const auto site = pine_security_states_.find(sec_id);
-    if (site != pine_security_states_.end() && site->second.finer_feed_served
-        && aux_security_finer_feed_enabled()) {
-        return aux_security_finer_feed_->timeframe();
+    if (site != pine_security_states_.end() && site->second.aux_feed_slot != 0) {
+        return aux_security_finer_feeds_->at(site->second.aux_feed_slot).timeframe();
     }
     return run_input_tf;
 }
@@ -93,20 +82,20 @@ const std::string& source::PineStrategyHost::security_site_input_tf(
 void source::PineStrategyHost::prepare_aux_security_feed_ranges(
         const Bar* chart_bars, int n_chart, const std::string& chart_tf) {
     prepare_aux_security_chart_ranges(chart_bars, n_chart, chart_tf);
-    if (!aux_security_finer_feed_) return;
-    const AuxFinerFeed::Refusal refusal = aux_security_finer_feed_->prepare_ranges(
+    if (!aux_security_finer_feeds_) return;
+    const auto failure = aux_security_finer_feeds_->prepare_ranges(
         chart_bars, n_chart, chart_tf, aux_security_input_tf_);
-    if (refusal == AuxFinerFeed::Refusal::none) return;
-    // A bar that maps to no chart bar is an invariant of the two feeds, as it
+    if (failure.refusal == AuxFinerFeed::Refusal::none) return;
+    // A bar that maps to no chart bar is an invariant of a finer feed, as it
     // is for the first one (prepare_aux_security_chart_ranges); every other
     // refusal is the feed's.
-    if (refusal == AuxFinerFeed::Refusal::unmapped) {
+    if (failure.refusal == AuxFinerFeed::Refusal::unmapped) {
         throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
-                                        AuxFinerFeed::text(refusal));
+                                        failure.text());
     }
     throw coded<std::runtime_error>(
         RunFailureCode::security_feed_refused,
-        {{"reason", AuxFinerFeed::reason(refusal)}}, AuxFinerFeed::text(refusal));
+        {{"reason", AuxFinerFeed::reason(failure.refusal)}}, failure.text());
 }
 
 void source::PineStrategyHost::feed_aux_security_feeds_for_chart_bar(int chart_index) {
@@ -114,17 +103,10 @@ void source::PineStrategyHost::feed_aux_security_feeds_for_chart_bar(int chart_i
     feed_aux_security_finer_for_chart_bar(chart_index);
 }
 
-// The sites the second feed serves take the calling chart bar's slice of it,
-// bar by bar, as a finer-than-chart lookahead_off site takes the first feed's
-// slice: each completed requested bar is published, and the last bar of the
-// slice closes the calling bar (calling_close_completes_partial).
+// Each site takes only its feed's slice. The final input of that slice
+// closes the calling bar even when another feed has a later last input.
 void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_index) {
-    if (!aux_security_finer_feed_enabled() || chart_index < 0) return;
-    std::size_t begin = 0;
-    std::size_t end = 0;
-    if (!aux_security_finer_feed_->slice(static_cast<std::size_t>(chart_index), begin, end)) {
-        return;
-    }
+    if (!aux_security_finer_feeds_ || chart_index < 0) return;
     struct Restore {
         PineStrategyHost& host;
         std::int64_t next_input_ms;
@@ -132,25 +114,34 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
         ~Restore() {
             host.security_next_input_ms_ = next_input_ms;
             host.security_calling_close_ms_ = calling_close_ms;
-            host.aux_security_finer_feeding_ = false;
+            host.aux_security_feeding_slot_ = 0;
         }
     } restore{*this, security_next_input_ms_, security_calling_close_ms_};
-    aux_security_finer_feeding_ = true;
-    security_calling_close_ms_ = aux_security_calling_close_ms();
-    const std::vector<Bar>& bars = aux_security_finer_feed_->bars();
-    for (std::size_t i = begin; i < end; ++i) {
-        security_next_input_ms_ = i + 1 < bars.size() ? bars[i + 1].timestamp : 0;
-        for (auto& state : security_eval_states_) {
-            const auto site = pine_security_states_.find(state.sec_id);
-            if (site == pine_security_states_.end() || !site->second.finer_feed_served) continue;
-            pine_feed_security_eval_state(state, bars[i], i + 1 == end);
+    for (std::size_t slot = 1; slot <= aux_security_finer_feeds_->size(); ++slot) {
+        const auto& feed = aux_security_finer_feeds_->at(slot);
+        std::size_t begin, end;
+        if (!feed.slice(static_cast<std::size_t>(chart_index), begin, end)) continue;
+        if (std::none_of(pine_security_states_.begin(), pine_security_states_.end(),
+                         [slot](const auto& site) { return site.second.aux_feed_slot == slot; }))
+            continue;
+        aux_security_feeding_slot_ = slot;
+        security_calling_close_ms_ = aux_security_calling_close_ms();
+        const auto& bars = feed.bars();
+        for (std::size_t i = begin; i < end; ++i) {
+            security_next_input_ms_ = i + 1 < bars.size() ? bars[i + 1].timestamp : 0;
+            for (auto& state : security_eval_states_) {
+                const auto site = pine_security_states_.find(state.sec_id);
+                if (site == pine_security_states_.end() || site->second.aux_feed_slot != slot)
+                    continue;
+                pine_feed_security_eval_state(state, bars[i], i + 1 == end);
+            }
         }
     }
 }
 
 void source::PineStrategyHost::release_aux_security_feed_ranges() {
     release_aux_security_chart_ranges();
-    if (aux_security_finer_feed_) aux_security_finer_feed_->clear_ranges();
+    if (aux_security_finer_feeds_) aux_security_finer_feeds_->clear_ranges();
 }
 
 #endif  // PINEFORGE_HAS_AUX_SECURITY_FEED_V1

@@ -1786,7 +1786,7 @@ PF_API int strategy_set_account_currency_fx_series(
  *  Every auxiliary bar must map to exactly one native chart bar and every
  *  native chart bar must have at least one auxiliary bar, otherwise the run
  *  fails closed via #strategy_get_last_error. Arrays are copied. Pass
- *  @p n == 0 to clear the auxiliary feed.
+ *  @p n == 0 to clear the auxiliary feed and all finer feeds.
  *
  *  @return 0 on success, -1 for a null strategy or invalid input. */
 PF_API int strategy_set_aux_security_feed(pf_strategy_t s,
@@ -2390,13 +2390,32 @@ PF_API int pf_ta_lookback_limit_set_checked(const int64_t* maximum,
  *  first auxiliary feed's timeframe or does not divide it, or when a bar
  *  inside the chart's span maps to no chart bar. The feed is read only in a
  *  run that also carries the first auxiliary feed. Arrays are copied. Pass
- *  @p n == 0 to clear the feed.
+ *  @p n == 0 to clear this feed and all finer feeds.
  *
  *  @return 0 on success, -1 for a null strategy or invalid input. */
 PF_API int strategy_set_aux_security_finer_feed(pf_strategy_t s,
                                                 const pf_bar_t* bars,
                                                 int n,
                                                 const char* input_tf);
+
+/** Feature probe for #strategy_set_aux_security_feed_at. */
+#define PINEFORGE_HAS_AUX_SECURITY_FEED_AT_V1 1
+/** Copy a finer auxiliary feed into @p slot (1 or greater). Slot 0 is
+ *  #strategy_set_aux_security_feed; slot 1 is the feed also set by
+ *  #strategy_set_aux_security_finer_feed. Set the preceding slot first.
+ *  Pass @p n == 0 to clear this slot and every finer slot.
+ *
+ *  Each feed must be strictly finer than its predecessor and divide its
+ *  period evenly. The next run checks these relationships and maps the
+ *  bars to the chart. Plain lower timeframe requests read the coarsest
+ *  file that divides their period. Lookahead, Heikin-Ashi, arrays and
+ *  timeframes selected per bar keep the first feed.
+ *
+ *  @return 0 on success, -1 for a null or unsupported handle, a missing
+ *  predecessor or invalid input. See #strategy_get_last_error_code. */
+PF_API int strategy_set_aux_security_feed_at(pf_strategy_t s, int slot,
+                                             const pf_bar_t* bars, int n,
+                                             const char* input_tf);
 
 #ifdef __cplusplus
 } /* extern "C" */

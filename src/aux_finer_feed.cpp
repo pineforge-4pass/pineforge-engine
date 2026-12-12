@@ -1,5 +1,5 @@
 /*
- * aux_finer_feed.cpp -- a second, finer auxiliary bar feed for one run.
+ * aux_finer_feed.cpp -- auxiliary feeds finer than the first one.
  * See include/pineforge/aux_finer_feed.hpp for the contract.
  */
 
@@ -9,6 +9,7 @@
 #include <pineforge/timeframe.hpp>
 
 #include <limits>
+#include <utility>
 
 namespace pineforge {
 
@@ -171,6 +172,62 @@ void AuxFinerFeed::refresh_digest() noexcept {
     f.u(chart_end_.size());
     for (const auto value : chart_end_) f.u(value);
     digest_ = f.h;
+}
+
+AuxFinerFeeds::Failure AuxFinerFeeds::install(
+        std::size_t slot, const Bar* bars, int n, const std::string& timeframe) {
+    if (!slot || slot > feeds_.size() + 1) return {0, Refusal::shape};
+    AuxFinerFeed next;
+    const auto refusal = next.install(bars, n, timeframe);
+    if (refusal != Refusal::none) return {slot, refusal};
+    if (slot > feeds_.size()) feeds_.push_back(std::move(next));
+    else feeds_[slot - 1] = std::move(next);
+    return {0, Refusal::none};
+}
+
+void AuxFinerFeeds::clear_from(std::size_t slot) {
+    if (slot && slot <= feeds_.size()) feeds_.resize(slot - 1);
+}
+
+std::size_t AuxFinerFeeds::route(int requested_seconds, int first_seconds) const noexcept {
+    if (requested_seconds <= 0 || first_seconds <= 0
+        || requested_seconds % first_seconds == 0
+        || (feeds_.size() == 1 && requested_seconds >= first_seconds)) return 0;
+    for (std::size_t i = 0; i < feeds_.size(); ++i) {
+        if (requested_seconds % feeds_[i].seconds() == 0) return i + 1;
+    }
+    return 0;
+}
+
+std::string AuxFinerFeeds::Failure::text() const {
+    if (refusal == Refusal::none) return {};
+    if (slot == 0) return "auxiliary feed requires a positive slot and the preceding feed";
+    if (slot == 1) return AuxFinerFeed::text(refusal);
+    const auto name = "auxiliary feed at slot " + std::to_string(slot);
+    switch (refusal) {
+        case Refusal::shape: return name + " requires bars, a positive count, and input_tf";
+        case Refusal::timeframe: return name + " requires a fixed positive input_tf";
+        case Refusal::order: return name + " timestamps must be strictly increasing";
+        case Refusal::not_finer: return name + " must be strictly finer than the preceding feed";
+        case Refusal::not_divisor: return name + " must evenly divide the preceding feed's period";
+        case Refusal::unmapped: return name + " has a bar that does not map to a chart bar";
+        default: return AuxFinerFeed::text(refusal);
+    }
+}
+
+AuxFinerFeeds::Failure AuxFinerFeeds::prepare_ranges(
+        const Bar* chart, int count, const std::string& chart_tf,
+        const std::string& first_tf) {
+    for (std::size_t i = 0; i < feeds_.size(); ++i) {
+        const auto& previous = i == 0 ? first_tf : feeds_[i - 1].timeframe();
+        const auto refusal = feeds_[i].prepare_ranges(chart, count, chart_tf, previous);
+        if (refusal != Refusal::none) return {i + 1, refusal};
+    }
+    return {0, Refusal::none};
+}
+
+void AuxFinerFeeds::clear_ranges() noexcept {
+    for (auto& feed : feeds_) feed.clear_ranges();
 }
 
 }  // namespace pineforge

@@ -432,7 +432,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         pine.publish_gate_tf_seconds = 0;
         pine.calling_close_completes_partial = false;
         pine.no_loaded_bars = false;
-        pine.finer_feed_served = false;
+        pine.aux_feed_slot = 0;
         pine.calling_open_latches_first = false;
         pine.first_bucket_published = false;
         pine.request_selection_enabled = false;
@@ -475,13 +475,12 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             continue;
         }
 
-        // A plain site that the second auxiliary feed serves
-        // (pine_aux_finer_security.cpp) is not held to the run's input below.
+        // A plain site served by a finer feed uses its own evaluator input.
         bool finer_feed_serves = false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-        finer_feed_serves = !is_calendar_month && requested_seconds < input_seconds
-            && intrabar_bars_supplied
-            && route_site_to_aux_security_finer_feed(pine, requested_seconds);
+        finer_feed_serves = !is_calendar_month && intrabar_bars_supplied
+            && (script_seconds == -1 || requested_seconds < script_seconds)
+            && route_site_to_aux_security_finer_feed(pine, requested_seconds, input_seconds);
 #endif
         if (!is_calendar_month && requested_seconds < input_seconds && !finer_feed_serves) {
             // Finer than input — only valid for security_lower_tf with
@@ -1007,8 +1006,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // site is never evaluated, so it and its TA read na throughout.
     if (pine.no_loaded_bars) return;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // A site the second auxiliary feed serves takes that feed's bars only.
-    if (pine.finer_feed_served && !aux_security_finer_feeding_) return;
+    if (pine.aux_feed_slot != aux_security_feeding_slot_) return;
 #endif
     // On the pump's runtime block when it has one (the per-pump state cache).
     internal::AmbientEmaSeedingScope _na_warmup_scope(
@@ -1676,12 +1674,12 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (!pine.lookahead_on && width > 0 && own_bucket_seconds > 0
         && own_bucket_seconds < kSecPerDay && state.aggregator.has_pending_partial()) {
         const int64_t own_open = state.aggregator.bucket_open_ms(input_bar.timestamp);
-        // A site the second, finer feed serves is fed bars narrower than
+        // A site served by a finer feed receives bars narrower than
         // `width` (the first feed's timeframe), so only the caller's close
         // tells where its bucket ends.
         bool finer_input = false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-        finer_input = pine.finer_feed_served;
+        finer_input = pine.aux_feed_slot != 0;
 #endif
         // The evaluator's opens include its own late starts. Only the grid
         // close can clip its last cell without opening another one (#1466).

@@ -1,5 +1,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/source/pine_native_host.hpp>
+#include <pineforge/aux_finer_feed.hpp>
 
 #include "../broker_state_hash_internal.hpp"
 #include "../native_execution_consumer.hpp"
@@ -1361,11 +1362,13 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.u(aux_security_bars_.size()); f.s(aux_security_input_tf_);
     f.u(aux_security_chart_begin_.size()); f.u(aux_security_chart_end_.size());
     f.u(aux_security_digest_);
-    // The second feed, only when installed: a run without it keeps its hash.
-    if (aux_security_finer_feed_) {
+    // Slot one keeps its original position and bytes. Its digest already
+    // includes the timeframe.
+    if (aux_security_finer_feeds_) {
         f.s("aux-finer-feed/v1");
-        f.u(aux_security_finer_feed_digest());
-        f.b(aux_security_finer_feeding_);
+        f.u(aux_security_finer_feeds_->at(1).digest());
+        f.b(aux_security_feeding_slot_ != 0);
+        if (aux_security_feeding_slot_ > 1) f.u(aux_security_feeding_slot_);
     }
 #endif
     // Folded only when explicitly set so runs that never set the option keep
@@ -1398,7 +1401,8 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(pine.calling_close_completes_partial);
             // Folded only when set: every other site keeps the digest it had.
             if (pine.no_loaded_bars) f.b(pine.no_loaded_bars);
-            if (pine.finer_feed_served) f.s("security-finer-feed/v1");
+            if (pine.aux_feed_slot) f.s("security-finer-feed/v1");
+            if (pine.aux_feed_slot > 1) f.u(pine.aux_feed_slot);
             if (pine.chart_tf_resolved) f.s("security-chart-timeframe/v1");
             f.b(pine.heikinashi);
             f.d(pine.ha_prev_open);
@@ -1526,6 +1530,17 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     if (const source::detail::PineIntentState* const intents = detail::selected_intents(*this))
         hash_selected_intents(f, *intents);
     adapter_.hash_state(f); scheduler_.hash_state(f);
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    // An unused file contributes only its own term to the previous hash.
+    if (aux_security_finer_feeds_) {
+        for (std::size_t slot = 2; slot <= aux_security_finer_feeds_->size(); ++slot) {
+            const auto& feed = aux_security_finer_feeds_->at(slot);
+            f.u(slot);
+            f.s(feed.timeframe());
+            f.u(feed.digest());
+        }
+    }
+#endif
 }
 
 namespace {
