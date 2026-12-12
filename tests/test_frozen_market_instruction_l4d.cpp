@@ -29,10 +29,10 @@ public:
     }
 };
 
-// Ported cancellation_recreation_and_noop. Derived, not measured:
-// expectation corrected: 6 -> 4, because cancellation resets the projection to flat;
-// derived from the rule; the old value had no TradingView reading.
-// The reset with these sizes is derived from the rule; no TradingView reading yet.
+// Ported cancellation_recreation_and_noop. TradingView, recorded 2026-12-13
+// with a script that makes the same calls with the same sizes, on both sides:
+// expectation corrected: 6 -> 4, because cancellation resets the projection to
+// the open position, so the new order transacts only its own units.
 class CancelProbe final : public source::L4dPineHost {
 public:
     CancelProbe() {

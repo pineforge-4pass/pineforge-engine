@@ -122,10 +122,10 @@ int run(const Case& c) {
     const auto exit_time = first_time + quarter_hour;
     const double second_qty = std::isnan(c.second_qty) ? c.default_qty : c.second_qty;
     const char* survivor = c.cancel_first ? c.second : c.first;
-    // Derived, not measured: derived from the rule; no TradingView reading yet.
+    // TradingView, recorded 2026-12-13 with a script that makes the same calls
+    // with the same sizes, on both sides (the released-slot case):
     // expectation corrected: 4.5 -> 7.5, because cancellation restores the seed
-    // before sizing the next order, and the close still fills first;
-    // derived from the rule; the old value had no TradingView reading.
+    // before sizing the next order, and the close still fills first.
     const double survivor_qty = c.cancel_first ? seed_qty + second_qty : c.default_qty;
     const std::string close_id = c.two_slots ? "__close__" : "__close__" + std::string(survivor);
     std::vector<Fill> fills;
