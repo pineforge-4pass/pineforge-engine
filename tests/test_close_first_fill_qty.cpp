@@ -209,10 +209,9 @@ int check_closes_only(bool held_long, bool named_first) {
     host.run(bars.data(), bar_count, "15", "15", false);
     check.label("engine error", host.last_error(), "");
     check.number("closed trades", host.closed_trade_count(), 1);
-    // expectation corrected: 4 -> 3 for the named close first, because
-    // its pending units leave nothing for the full close to submit.
-    check.number("order number of the next entry", static_cast<double>(host.next_order),
-                 named_first ? 3 : 4);
+    // Recorded on TradingView: whole close before named close leaves nothing to close.
+    // expectation corrected: 4 -> 3, because only the first close places an order in either order.
+    check.number("order number of the next entry", static_cast<double>(host.next_order), 3);
     std::printf("%s %s\n", check.failures ? "FAIL" : "PASS", check.row.c_str());
     return check.failures;
 }
