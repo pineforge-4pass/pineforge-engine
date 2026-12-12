@@ -1748,103 +1748,101 @@ void test_intraday_loss_block_expires_across_years() {
     }
 }
 
-template <bool IsLong, int Sign>
-void check_nonfinite_loss_day() {
+// Derived, not measured: the amounts make the open lot's fee overflow the
+// daily net after a finite loss, and no TradingView reading covers this case.
+void check_nonfinite_loss_day(bool is_long) {
+    constexpr double unit = std::numeric_limits<double>::max() / 16.0;
+    struct Case {
+        const char* result;
+        int close_hour, attempt_hour;
+        int limit, attempt_limit;
+        int bar_count;
+        bool expect_open;
+    };
+    const Case cases[] = {
+        // The finite loss and the fall to -inf reach the two-day limit.
+        {"-inf", 49, 50, 2, 2, 8, false},
+        // Carry the lot another day: -inf minus -inf is a third loss.
+        {"NaN", 72, 73, 3, 3, 8, false},
+        // Recovery to finite net gives +inf. Stop before the last close:
+        // the tighter limit admits the entry only if the streak reset.
+        {"+inf", 49, 72, 3, 1, 7, true},
+    };
     class Strategy final : public RiskHost {
     public:
-        Strategy() {
-            initial_capital_ = 1000.0;
-            commission_value_ = 0.0;
-            process_orders_on_close_ = true;
-            set_syminfo_session("24x7");
-            set_syminfo_timezone("UTC");
-            set_margin_call_enabled(false);
-            set_pine_risk_max_cons_loss_days(2);
-            fixture_retain_all_events();
-        }
+        Strategy(bool is_long, int attempt_limit)
+            : is_long_(is_long), attempt_limit_(attempt_limit) {}
 
-        void on_source_bar(const Bar& current) override {
+        void on_source_bar(const Bar&) override {
             const int index = pine_bar_index();
-            if (index == 0) strategy_entry("first", IsLong, kNaN, kNaN, 1.0);
+            if (index == 0) strategy_entry("first", is_long_, kNaN, kNaN, 1.0);
             if (index == 1) strategy_close("first");
-            if (index == 2) observe_nonfinite_result(current);
-            if (index == 3) strategy_entry("third", IsLong, kNaN, kNaN, 1.0);
+            if (index == 2) {
+                if (!compare_risk_trade_count(*this, 1)) return;
+                strategy_entry("third", is_long_, kNaN, kNaN, 1.0);
+            }
+            if (index == 3 || index == 4)
+                CHECK(net_profit() == -std::numeric_limits<double>::infinity());
             if (index == 4) strategy_close("third");
-            if (index == 5) strategy_entry("fourth", IsLong, kNaN, kNaN, 1.0);
-            if (index == 6) strategy_close("fourth");
+            if (index == 5) {
+                CHECK(std::isfinite(net_profit()));
+                set_pine_risk_max_cons_loss_days(attempt_limit_);
+                strategy_entry("fourth", is_long_, kNaN, kNaN, 1.0);
+            }
+            if (index == 6) after_attempt = position();
+            if (index == 7) strategy_close("fourth");
         }
+        double after_attempt = kNaN;
 
     private:
-        void observe_nonfinite_result(const Bar& current) {
-            const int count = trade_count();
-            CHECK(count == 1);
-            if (count != 1) {
-                std::printf("NOT COMPARED: expected one settled loss, got %d trades\n", count);
-                return;
-            }
-            for (const auto& record : native_events(0)) {
-                if (!record.command) continue;
-                const auto* applied = std::get_if<native_order::ExecutionAppliedEvent>(
-                    &*record.command);
-                if (!applied || applied->closed_trade_count != 1) continue;
-
-                // Present a non-finite result only to the daily observer.
-                // Restore the finite row before the next script calculation.
-                auto observation = *applied;
-                observation.ordinal = applied->ordinal + 1;
-                observation.closed_units = 0.0;
-                observation.terminal = false;
-                NativeDecisionContext context{};
-                context.script_bar_open_ms = current.timestamp;
-                context.sub_bar_open_ms = current.timestamp;
-                context.coordinate.interval_index = pine_bar_index();
-                context.coordinate.path_phase = NativePathPhase::Close;
-
-                const Trade original = trades_.back();
-                Trade trade = original;
-                trade.pnl = Sign == 0 ? kNaN : Sign * std::numeric_limits<double>::infinity();
-                trades_.replace(applied->first_trade_index, trade);
-                adapter_.on_applied(observation, context);
-                trades_.replace(applied->first_trade_index, original);
-                return;
-            }
-            CHECK(false);
-            std::printf("NOT COMPARED: expected 1 observed close, got 0\n");
-        }
+        bool is_long_;
+        int attempt_limit_;
     };
 
-    std::printf("non-finite loss day: %s, %s\n", IsLong ? "long" : "short",
-                Sign < 0 ? "-inf" : (Sign > 0 ? "+inf" : "NaN"));
-    const double adverse = IsLong ? 90.0 : 110.0;
-    const Bar bars[] = {
-        flat_risk_bar(0, 100.0),
-        flat_risk_bar(1, adverse),
-        flat_risk_bar(24, 100.0),
-        flat_risk_bar(48, 100.0),
-        flat_risk_bar(49, adverse),
-        flat_risk_bar(72, 100.0),
-        flat_risk_bar(73, adverse),
-    };
-    Strategy s;
-    s.run(bars, 7, "60", "60");
+    // Each later round trip earns eleven units before twelve units of fees,
+    // so even a third close fits in the kernel's total losses.
+    const double entry = is_long ? 1.0 : 12.0;
+    const double exit = is_long ? 12.0 : 1.0;
+    source::PineStrategyConfig cfg{};
+    cfg.process_orders_on_close = true;
+    cfg.initial_capital = 14.0 * unit;
+    cfg.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    cfg.commission_value = 6.0 * unit;
+    cfg.margin_long = cfg.margin_short = 0.0;
+    for (const auto& row : cases) {
+        std::printf("non-finite loss day: %s, %s\n", is_long ? "long" : "short", row.result);
+        const Bar bars[] = {
+            flat_risk_bar(0, entry), flat_risk_bar(1, entry),
+            flat_risk_bar(24, entry), flat_risk_bar(48, entry),
+            flat_risk_bar(row.close_hour, exit), flat_risk_bar(row.attempt_hour, entry),
+            flat_risk_bar(row.attempt_hour + 1, exit), flat_risk_bar(row.attempt_hour + 2, exit),
+        };
+        Strategy s(is_long, row.attempt_limit);
+        s.configure_pine_strategy(cfg);
+        s.set_syminfo_string("tickerid", "AAA:XXX");
+        s.set_syminfo_pointvalue(unit);
+        s.set_syminfo_session("24x7");
+        s.set_syminfo_timezone("UTC");
+        s.set_margin_call_enabled(false);
+        s.set_pine_risk_max_cons_loss_days(row.limit);
+        s.run(bars, row.bar_count, "60", "60");
 
-    if (!compare_risk_trade_count(s, 2)) return;
-    CHECK(s.row(0).entry_id == "first");
-    CHECK(s.row(0).is_long == IsLong);
-    CHECK(near(s.row(0).pnl, -10.0));
-    CHECK(s.row(1).entry_id == "third");
-    CHECK(s.row(1).is_long == IsLong);
-    CHECK(near(s.row(1).pnl, -10.0));
-    CHECK(near(s.position(), 0.0));
+        if (!compare_risk_trade_count(s, 2)) continue;
+        CHECK(s.row(0).entry_id == "first");
+        CHECK(s.row(0).is_long == is_long);
+        CHECK(near(s.row(0).pnl / unit, -12.0));
+        CHECK(s.row(1).entry_id == "third");
+        CHECK(s.row(1).is_long == is_long);
+        CHECK(near(s.row(1).pnl / unit, -1.0));
+        const double expected = row.expect_open ? (is_long ? 1.0 : -1.0) : 0.0;
+        CHECK(near(s.after_attempt, expected));
+        CHECK(near(s.position(), expected));
+    }
 }
 
-void test_nonfinite_result_preserves_loss_streak() {
-    check_nonfinite_loss_day<true, -1>();
-    check_nonfinite_loss_day<false, -1>();
-    check_nonfinite_loss_day<true, 0>();
-    check_nonfinite_loss_day<false, 0>();
-    check_nonfinite_loss_day<true, 1>();
-    check_nonfinite_loss_day<false, 1>();
+void test_nonfinite_day_results() {
+    check_nonfinite_loss_day(true);
+    check_nonfinite_loss_day(false);
 }
 
 void test_loss_streak_resets_in_empty_regular_sessions() {
@@ -2005,7 +2003,7 @@ int main() {
     test_losing_day_ending_in_a_win_blocks_later_entries();
     test_intraday_loss_first_breached_extreme();
     test_intraday_loss_block_expires_across_years();
-    test_nonfinite_result_preserves_loss_streak();
+    test_nonfinite_day_results();
     test_loss_streak_resets_in_empty_regular_sessions();
     test_intraday_loss_block_in_timed_session_with_next_open_orders();
     test_intraday_loss_short_high_rounds_down();

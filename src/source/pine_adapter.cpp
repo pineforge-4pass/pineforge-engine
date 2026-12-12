@@ -22419,9 +22419,8 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         const auto* pine = pine_view_of(&require_host());
         const double net = pine ? pine->net_profit() : require_host().raw_net_profit_sum();
         const double day_result = net - day_ledger_.day_open_net;
-        if (day_ledger_.current_day != std::numeric_limits<std::int64_t>::min()
-            && std::isfinite(day_result)) {
-            if (day_result < 0.0) {
+        if (day_ledger_.current_day != std::numeric_limits<std::int64_t>::min()) {
+            if (!(day_result >= 0.0)) {
                 if (day_ledger_.consecutive_loss_days
                     == std::numeric_limits<int>::max()) {
                     throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
