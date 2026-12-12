@@ -202,33 +202,35 @@ struct MaintenanceTerms {
     double rate, multiple;
 
     double slice(double held, double mark, double point_value, double fx, double equity) const noexcept {
-        return slice(held, mark, point_value, fx, equity, mark, mark);
+        return slice(held, mark, point_value, fx, equity, std::nullopt);
     }
 
     double slice(double held, double mark, double point_value, double fx,
-                 double equity, double equity_mark, double call_price,
-                 std::optional<double> quantity_step = 1.0) const noexcept {
+                 double equity, std::optional<double> quantity_step) const noexcept {
         const double unit_value = mark * point_value * fx;
-        const double call_value = call_price * point_value * fx;
-        if (!finite(unit_value) || !(unit_value > 0.0) || !finite(call_value)
-            || !(call_value > 0.0) || !finite(held) || !finite(equity))
+        if (!finite(unit_value) || !(unit_value > 0.0) || !finite(held) || !finite(equity))
             return 0.0;
-        // Only the requirement is rounded to ten significant digits.
-        // Compare both amounts in the account's precision at each price.
-        const auto deficit = [&](double price, double value) {
-            const double marked = static_cast<double>(decimal_amount(equity)
-                + (decimal_amount(price) - decimal_amount(equity_mark))
-                    * decimal_amount(held) * decimal_amount(point_value) * decimal_amount(fx));
-            return money_round(std::abs(held) * value * rate) - marked;
-        };
-        if (!(deficit(mark, unit_value) > 0.0)) return 0.0;
-        const double call_deficit = deficit(call_price, call_value);
-        const double restore = std::max(0.0, call_deficit / (call_value * rate));
-        // Without a grid the entire restore is one undivided amount.
+        // Use the contract value at the check, before execution costs,
+        // both for the requirement and for the margin each unit releases.
+        const double shortfall = money_round(std::abs(held) * unit_value * rate) - equity;
+        if (!(shortfall > 0.0)) return 0.0;
+        const double restore = shortfall / (unit_value * rate);
+        // Without a declared grid the restore is one undivided amount.
         const double step = quantity_step.value_or(restore + (restore == 0.0));
         const double units = std::floor(restore / step) * step;
         // A restore below one step calls one unit, without the multiplier.
         return std::min(std::abs(held), multiple * units + (units == 0.0));
+    }
+
+    // Older callers can supply equity at a different mark. The execution
+    // price cannot change a quantity already fixed by the check.
+    double slice(double held, double mark, double point_value, double fx,
+                 double equity, double equity_mark, double /*call_price*/,
+                 std::optional<double> quantity_step = 1.0) const noexcept {
+        const double marked = static_cast<double>(decimal_amount(equity)
+            + (decimal_amount(mark) - decimal_amount(equity_mark))
+                * decimal_amount(held) * decimal_amount(point_value) * decimal_amount(fx));
+        return slice(held, mark, point_value, fx, marked, quantity_step);
     }
 };
 
