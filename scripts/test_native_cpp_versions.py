@@ -412,7 +412,8 @@ class NativeVersions(unittest.TestCase):
                     'const auto* synthesized = nullptr;')
         self.reject(FILES[10],
                     'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
-                    '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);',
+                    '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution\n'
+                    '                    || fill_stretches(host_state_));',
                     'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
                     '        && spec && spec->exact_waypoint_execution;')
 

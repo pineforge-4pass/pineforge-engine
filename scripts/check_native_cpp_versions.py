@@ -1200,7 +1200,8 @@ def check_texts(files):
                   'bool path_uses_high_first(',
                   'path_uses_high_first(sub, spec->path_order)',
                   'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
-                  '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);',
+                  '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution\n'
+                  '                    || fill_stretches(host_state_));',
                   'input_callback_context_', 'hash_input_context',
                   'tick_callback_context_', 'hash_tick_context',
                   'invoke_tick_callback(engine, tick_bar, tick_context)',
