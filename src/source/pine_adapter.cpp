@@ -8948,7 +8948,7 @@ bool PineExecutionAdapter::admit_submit_transaction(
         engine_command_value_invalid_or_count("margin.required", EngineValueStage::margin,
                                              EngineValueReason::nonfinite);
     }
-    const auto admitted = funds.admit(*plan, amount, required);
+    const auto admitted = funds.admit(*plan, amount, required, staged_.quantity_grid);
     // Split the accepted transaction before a prior fill or a deferred
     // submission can move the physical book. Do not change settlement q.
     const auto at_send = order_action::plan(live, admitted);

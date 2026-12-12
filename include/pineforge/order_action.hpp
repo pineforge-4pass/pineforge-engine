@@ -187,15 +187,14 @@ struct SubmitFunds {
     }
 
     // A money shortfall reduces the transaction to its signed close.
-    Transact admit(const Plan& change, Transact flow, double margin) const noexcept {
-        if (margin == 0.0 || equity >= money_round(margin)) return flow;
-        return {std::copysign(change.close_units(), flow.signed_units)};
-    }
+    Transact admit(const Plan& change, Transact flow, double margin,
+                   std::optional<double> grid = std::nullopt) const noexcept;
 
-    Transact admit(double held, Transact flow) const noexcept {
+    Transact admit(double held, Transact flow,
+                   std::optional<double> grid = std::nullopt) const noexcept {
         const auto change = plan(held, flow);
         if (!change) return {0.0};
-        return admit(*change, flow, required(held, change->open_units()));
+        return admit(*change, flow, required(held, change->open_units()), grid);
     }
 };
 
@@ -261,5 +260,12 @@ struct MaintenanceTerms {
         return slice(held, mark, point_value, fx, marked, quantity_step);
     }
 };
+
+inline Transact SubmitFunds::admit(const Plan& change, Transact flow, double margin,
+                                   std::optional<double> grid) const noexcept {
+    if (margin == 0.0 || MaintenanceTerms::comparable_equity(equity, grid) >= money_round(margin))
+        return flow;
+    return {std::copysign(change.close_units(), flow.signed_units)};
+}
 
 } // namespace pineforge::order_action
