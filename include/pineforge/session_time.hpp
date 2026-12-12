@@ -73,8 +73,8 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // window's open, the last cut at its close (time("240", "1800-1700") on
 // OANDA:XAUUSD opens at 18:00 ET, time(timeframe.period, "0930-1600") on
 // BINANCE:BTCUSDT 60 at 09:30), na outside every window.
-// With sym_tz="UTC" and an empty / "24x7" sym_session these are
-// bit-identical to the five-argument forms above.
+// For D/W/M with an explicit `tz` and no `session`, the five-argument forms
+// use `tz`; these use the symbol clock, so even a 24x7 UTC symbol can differ.
 //
 // Feature macro: generated code tests this to decide whether the trailing
 // (sym_tz, sym_session) pair exists (`PF_PINE_TIME_SESSION_DAY_ARGS(tz, s)`
