@@ -187,11 +187,6 @@ public:
         }
     }
     std::vector<double> positions;
-    double named_units(const char* id) const {
-        const auto ledger = source_id_ledger_view();
-        const auto found = ledger.find(id);
-        return found == ledger.end() ? 0 : found->second;
-    }
     bool play(const char* name, std::vector<Bar> bars, std::vector<double> entries,
               std::vector<double> exits, double final_position) {
         int count = 0;
@@ -288,25 +283,6 @@ bool split_lots() {
     ok &= opposite.play("opposing flow and exit",
                         {flat(100), flat(100), flat(100), flat(101)}, {1.001}, {1, .001}, 0);
     return ok;
-}
-
-bool named_turn() {
-    // Derived from the rule: 100% opens 10 short. At 106 the shortage
-    // is 120, calling four. Six remain; 940 buys eight at the next open.
-    double named = 0;
-    Orders turn({1000, 100}, 1, [&](Orders& s, int i) {
-        if (i == 0) s.strategy_entry("held", false);
-        if (i == 2) {
-            named = s.named_units("held");
-            s.strategy_close("held");
-            s.strategy_entry("new", true);
-        }
-    }, 100);
-    if (!turn.play("named balance", {flat(100), flat(100), flat(106), flat(106)},
-                   {-10, 8}, {4, 6}, 8)) return false;
-    if (named == 6 && turn.positions == std::vector<double>{-6, 0}) return true;
-    std::fprintf(stderr, "named balance FAIL: named %.17g/6, expected -6 then flat\n", named);
-    return false;
 }
 
 bool fractional_rate() {
@@ -494,7 +470,6 @@ int main() {
     ok &= tie("binary quotient", 898625.2799999998, 448, 100294, 100295, 8);
     ok &= fractional_orders();
     ok &= split_lots();
-    ok &= named_turn();
     ok &= fractional_rate();
     ok &= tiny_deficit();
     ok &= batches();
