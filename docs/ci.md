@@ -286,14 +286,14 @@ The declared exclusion and summary accounting apply equally to `debug` and
 full registry minus those names, and only selection is partitioned.
 The registry hash still covers every registered name. Both profiles retain
 null default execution floors. Their default runs now enter strict exclusion
-accounting: at least 906 registered rows for `debug`, 897 for `sanitizers`,
+accounting: at least 823 registered rows for `debug`, 814 for `sanitizers`,
 a nonempty exclusion that leaves selected rows, and exact accounting of that
 selection. The floors include the original 28 split rows and three scratch
 attribution rows. The verifier now uses 48 slices, adding 40 more registrations
 without changing the number of unittest cases. An explicit
 valid `--exclude-label X` still wins on unsharded and 1/1 paths. For `N > 1`,
-only the profile's declared Debug-build-type `slow` exclusion is accepted;
-Release, kernel and native multi-shard exclusions remain refused.
+the permitted exclusions are the Debug-build-type `slow` selection and
+the explicit Release `ci-script` selection described below.
 
 **Skip accounting, corrected 2026-10-24:** default and explicit exclusions
 use the same rule on plain, 1/1 and multi-shard runs. Without the overlay,
@@ -346,8 +346,10 @@ identifies the lab's union receipt; the engine summary retains `pineforge-ci-ver
 
 With `N > 1`, the unsharded selection is the complete `ctest -N` registry
 minus `ctestExcludedNames`. `--exclude-label slow` is accepted for `debug`
-and `sanitizers`, matching their default; other explicit multi-shard label
-exclusions and profiles outside the seven listed above are refused.
+and `sanitizers`, matching their default. A public Release run paired with
+successful full preflight on the same tree can use `--exclude-label ci-script`.
+Keep the default selection for standalone runs, fast preflight, deferred
+classes or missing results. The caller must establish the pairing.
 The verifier sorts the selected unique names and assigns each name to zero-based
 shard `int.from_bytes(sha256(name.encode('utf-8')).digest(), 'big') % N`.
 The emitted shard index is one-based. The partition needs no duration file
@@ -364,9 +366,9 @@ fail the multi-shard accounting. Excluded runs use the strict skip policy
 above, including when `minTests` is null. The unsupported-WebSocket allowance
 remains confined to full runs without the overlay.
 
-Every shard reports the same **undivided** `minTests`: Release 955 with the
-overlay or 646 without it (309 pinned placeholders), kernel 366 with the
-overlay or 335 without it (31 pinned placeholders). Debug, sanitizers and native
+Every shard reports the same **undivided** `minTests`: Release 872 with the
+overlay or 563 without it (309 pinned placeholders), kernel 314 with the
+overlay or 283 without it (31 pinned placeholders). Debug, sanitizers and native
 default to JSON null; live-only floors stay 21 (20 without transport.cpp). An explicit
 floor can raise minimums; a multi-shard run refuses a lower profile floor.
 Registry capacity is checked locally against that global floor, subtracting
@@ -503,7 +505,7 @@ For `N > 1`, global floors and local accounting are separate obligations:
   registry's runnable capacity. Without the overlay, capacity is the full
   registered count minus the registered pinned private-fixture names;
   with the overlay it is the full registered count. The
-  floor itself remains fixed at 646/335 absent or 955/366 present for
+  floor itself remains fixed at 563/283 absent or 872/314 present for
   Release/kernel, or the explicit `--min-tests` value. It is never divided by
   the shard count or lowered by an observed skip.
 * Each shard requires `ran + permitted skips = its own selected count`, with
@@ -720,7 +722,7 @@ profiles reject a skip for every required probe, even a pinned row and without
 `PINEFORGE_PRIVATE_FIXTURES`; other pinned-placeholder skips keep their policy.
 Replacing one row with eight probes plus the cover adds eight rows: the live
 run floor grows from 13 to 21, or 12 to 20 without transport, in both fixture
-worlds. The native PR registration floor is 1002: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows - 3 rows of a removed check.
+worlds. The native PR registration floor is 919: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows - 3 rows of a removed check - 83 repeated registrations.
 Release, debug and sanitizers build no runner; kernel omits this source-layer registration.
 
 `runner_e2e_test_names()` expands the equivalence driver into all eight rows.
@@ -788,8 +790,8 @@ observed skips:
 
 | profile | floor, overlay present | floor, overlay absent | registered floor basis (present / absent) |
 |---|---|---|---|
-| `release` | 955 | 646 | 955 / 955 |
-| `kernel` | 366 | 335 | 366 / 366 |
+| `release` | 872 | 563 | 872 / 872 |
+| `kernel` | 314 | 283 | 314 / 314 |
 
 With the variable set and non-empty (the private-fixture overlay is present in
 the tree) the floor is the full population and EVERY row of it must run: a row
@@ -828,8 +830,8 @@ The PR registration floors are the keys of `EXCLUDED_REGISTERED_MIN` in
 `scripts/ci_verify.py`, one for each profile whose pull-request leg excludes
 the label; their values are in
 [PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where).
-The full-run release and kernel floors are the table's own numbers above (646
-and 335 rows absent, 955 and 366 with the overlay present). A pull request's
+The full-run release and kernel floors are the table's own numbers above (563
+and 283 rows absent, 872 and 314 with the overlay present). A pull request's
 release and kernel legs exclude the label and are held to the registration
 floor instead; the full runs on push and dispatch exclude no label and are
 held to these run floors.
@@ -839,8 +841,8 @@ Four ownership manifest control shards are registered; their cases are balanced 
 `test_selected_window_ownership_manifest_controls_shard_4of4` using checker
 launch counts derived from helpers and literal loop lengths. Largest-first
 placement uses stable ids and lightest-shard tie breaks, without test deadlines.
-The four rows still add three public registered/run rows above pinned floors in
-every profile and fixture world; private-fixture and receipt counts stay the same.
+The four rows include the independent schema reconstruction. Release runs
+all four; Debug and sanitizers exclude them with the other slow rows.
 Preflight runs all cases; see [the controls commands](../tests/ownership/README.md#manifest-checker-controls)
 for parallel CTest and individual shard invocations.
 
@@ -1240,8 +1242,8 @@ anchor or stale sentence fails preflight. There is no advisory mode and no
 python3 scripts/ci_preflight.py        # doc-anchors and doc-lint among its stages
 ```
 
-Their own self-tests are binding as well and register as CTest rows
-(`test_doc_anchors`, `test_doc_lint`).
+Their self-tests run in the binding preflight stages `doc-anchors-tests`
+and `doc-lint-tests`.
 
 The kernel-residual gate's ruled counts have floors beside the CTest floors
 (`ADR_RULED_IDENTIFIERS_MIN`, `ADR_RULED_TEXTS_MIN` in `scripts/ci_verify.py`), so
@@ -1488,10 +1490,9 @@ runs the SLOW classes. Push to `main` and `workflow_dispatch` run every class.
 it checks the row wiring, prerequisite skips, driver failures and run-directory isolation.
 The 48 `test_ci_verify_slice_*` CTest rows deal sorted test IDs round-robin.
 `test_ci_verify_slices_cover` checks the collected IDs and their multiplicities.
-The `ci-script` label covers these 48 rows, eight preflight slices, both
-collection covers and the fetch-lock test (59 rows). The 48 verifier slices stay
-in the `slow` population:
-pull-request legs exclude them by label and full Release runs execute them.
+The `ci-script` label covers only these 48 rows and the eight preflight
+slices (56 rows). Both collection covers and the fetch-lock test still
+run when Release omits the two module bodies after full preflight.
 
 **2026-10-24 supersedes the Debug/sanitizer implication above:**
 the verifier slices stay excluded from their push and dispatch CTest runs too.
@@ -1504,18 +1505,19 @@ that profile's `EXCLUDED_REGISTERED_MIN` key and its overlay-aware run floor,
 the selection must remove some rows and leave some, and, with the overlay
 absent, the rows that ran plus the pinned skips must equal the selection with
 no other skip (the `--exclude-label` branch of `enforce_test_floor` in
-`scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 906 for `debug`, 897
-for `sanitizers` and 1002 for `native`, and 925 for `release` and 365
-for `kernel`: +31 public rows in each (the original 28 split rows + 3 scratch cases), plus 8 equivalence
-rows in `native` and 2 exit rows outside `kernel`, less 3 rows of a removed check in each. The original `release` key was the registered
+`scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 823 for `debug`, 814
+for `sanitizers` and 919 for `native`, and 842 for `release` and 313
+for `kernel`. Removing 24 repeated scripts and 59 redundant dispatches
+lowers each source build by 83 registrations. Only 28 of those dispatches
+were in kernel, so its reduction is 52. The original `release` key was the registered
 count in the sampled public pull-request runs (957) less the 62 rows by which the Debug key
 sits below the Debug registry in the same runs (938 less 876); that also equals its own
 registry at the vintage of the other keys. The same offset would give 309 for `kernel`,
 17 rows below the kernel registry at that vintage (326), so the original `kernel` key took
 337: 34 below the 371 registered in every sampled pull-request and push run. The lab job's
 `ctest -N` confirms both or moves them. The
-run floors in the table above (955 and 366 with the overlay present, 646 and
-335 absent) are not read on an excluded run; push, dispatch and every other
+run floors in the table above (872 and 314 with the overlay present, 563 and
+283 absent) are not read on an excluded run; push, dispatch and every other
 full run still enforce them.
 
 **2026-10-24 supersedes the exclusion skip wording above:** the sole named

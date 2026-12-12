@@ -652,7 +652,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    'debug': 906, 'sanitizers': 897, 'native': 1002,  # expectation corrected: 909/900/1005 -> 906/897/1002, because the documentation revert check's three rows are removed.
+    'debug': 823, 'sanitizers': 814, 'native': 919,  # expectation corrected: 906/897/1002 -> 823/814/919, because 24 scripts and 59 dispatches leave.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
     # (selected + 29 then; the current slow pin covers 164): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
@@ -663,7 +663,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 925, 'kernel': 365,  # expectation corrected: 928/368 -> 925/365, because the documentation revert check's three rows are removed.
+    'release': 842, 'kernel': 313,  # expectation corrected: 925/365 -> 842/313, because 24 scripts and 59/28 dispatches leave.
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -807,12 +807,12 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # means editing these literals and the `pinned` counts in the table.
 # Original +28 floor increment: verifier 8 + preflight 8 + command-after 8 + report 4; 910 + 28 = 938, 337 + 28 = 365.
 # Scratch attribution: aggregate stays one row; nine individual cases become twelve (+3).
-# Both fixture worlds gain three public Linux rows; pinned populations stay fixed.
+# expectation corrected: 955/366 -> 872/314, because 24 scripts and 59/28 repeated dispatches leave both fixture worlds.
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-RELEASE_MIN_TESTS = 955
-KERNEL_MIN_TESTS = 366
+RELEASE_MIN_TESTS = 872
+KERNEL_MIN_TESTS = 314
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
     'kernel': (KERNEL_MIN_TESTS, 31),
@@ -820,7 +820,7 @@ PRIVATE_FIXTURE_PROFILE_FLOORS = {
 
 # The earlier manifest-controls split replaced one public row with four shards (+3
 # registered/run rows in every engine profile, in either fixture world).
-# The absent minimums are 955 - 309 = 646 and 366 - 31 = 335.
+# The absent minimums are 872 - 309 = 563 and 314 - 31 = 283.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 
@@ -936,15 +936,12 @@ def permitted_exclusion_skips(pinned: frozenset[str], host_platform: str) -> fro
         if may_skip(host_platform))
 
 
-# Only these architecture-independent orchestration self-tests may carry the
-# arm workflow's exclusion label: 48 verifier + 8 preflight + 2 covers + 1 fetch lock = 59.
+# The existing explicit exclusion is for a companion full preflight.
+# expectation corrected: 59 -> 56, because both covers and the fetch lock must still run.
 CI_SCRIPT_LABEL = 'ci-script'
 PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
-    'test_ci_verify_slices_cover',
-    'test_ci_verify_fetch_lock',
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
-    'test_ci_preflight_slices_cover',
 ))
 
 # Static slow-label policy: 105 loop + 59 distinct direct LABELS names = 164.
@@ -1134,7 +1131,7 @@ SOURCE_GUARD_SCRIPTS = (
     # the newest release tag, so every checkout that runs them fetches history.
     ('source-guard-run-failure-codes', ['scripts/check_run_failure_codes.py']),
     ('source-guard-run-failure-diff', ['scripts/gen_run_failure_catalog_diff.py', '--check']),
-    ('source-guard-selected-window-ownership', ['scripts/check_selected_window_ownership.py']),
+    ('source-guard-selected-window-ownership', ['-I', '-B', 'scripts/check_selected_window_ownership.py']),
 )
 NATIVE_INCLUDE_INDEPENDENCE_PROFILES = frozenset(('release', 'native', 'kernel'))
 # The kernel-only archive must name no TradingView vocabulary outside ADR-0001's
@@ -2239,7 +2236,8 @@ def ctest_supports_junit(runner: Runner) -> bool:
 
 def source_guard_commands(source: Path) -> list[tuple[str, list[str]]]:
     python = sys.executable
-    return [(name, [python, str(source / rel[0]), *rel[1:]]) for name, rel in SOURCE_GUARD_SCRIPTS]
+    return [(name, [python, *(str(source / arg) if arg.startswith('scripts/') else arg
+                             for arg in args)]) for name, args in SOURCE_GUARD_SCRIPTS]
 
 
 def native_include_independence_command(cfg: VerifyConfig, prefix: Path) -> list[str]:
