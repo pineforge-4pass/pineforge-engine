@@ -591,9 +591,8 @@ struct Request {
     Owner owner = Independent{};
     Group group = NoGroup{};
     TriggerAnchor anchor = Absolute{};
-    // Opaque adapter supplied ordering numbers. Zero preserves the ordinary
-    // request sequence; nonzero values are compared only at the requested
-    // fill point, before the sequence tie-break.
+    // Zero preserves queue order. A host can supply a priority for each
+    // point or take the common side and price ordering below.
     struct FillPointPriority {
         std::uint64_t open = 0;
         std::uint64_t path = 0;
@@ -601,6 +600,21 @@ struct Request {
     /// When present, the trigger first participates at this point of the walk.
     std::optional<PathPoint> destination{};
 };
+
+/// Lower priorities run first. Columns are buys and sells; rows follow
+/// Trigger. A stop-limit competes at its limit, including on its arm print.
+inline Request::FillPointPriority fill_point_priority(const Trigger& trigger, bool buy) noexcept {
+    constexpr std::uint64_t priority[][2] = {
+        {1, 3}, // market
+        {5, 6}, // limit
+        {2, 4}, // stop
+        {5, 6}, // stop-limit
+        {2, 4}, // trailing stop
+    };
+    static_assert(std::size(priority) == std::variant_size_v<Trigger>);
+    const auto rank = priority[trigger.index()][!buy];
+    return {rank, rank};
+}
 
 /// Complete request schema, including owner text and every opening handle.
 /// intent/trigger/capacity/owner/group/anchor have an unsigned variant `tag`;

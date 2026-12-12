@@ -25,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include "report_scratch.hpp"
@@ -1120,10 +1121,10 @@ private:
     };
     struct MatchCandidate {
         native_order::RequestHandle handle;
-        // The opaque fill-point priority is compared first; the request's
-        // queue sequence remains the final tie-break.
+        // The queue sequence breaks ties within a rank and price.
         uint64_t priority = 0;
         uint64_t point_priority = 0;
+        double level_priority = 0.0;
         double t = 0.0;
         double price = 0.0;
         MatchKind kind = MatchKind::Fill;
@@ -1164,16 +1165,10 @@ private:
     // rest into that heap.
     class MatchRows {
     public:
-        // The order match_path picks its winner in: the earliest cursor, then
-        // the order's priority there, its place in the queue, then the kind.
+        // Geometry selects the batch. Rank orders only that batch.
         static bool precedes(const MatchCandidate& row, const MatchCandidate& other) noexcept {
-            return row.t < other.t
-                || (row.t == other.t && row.point_priority < other.point_priority)
-                || (row.t == other.t && row.point_priority == other.point_priority
-                    && (row.priority < other.priority
-                        || (row.priority == other.priority
-                            && static_cast<std::uint8_t>(row.kind)
-                                   < static_cast<std::uint8_t>(other.kind))));
+            return std::tie(row.t, row.point_priority, row.level_priority, row.priority, row.kind)
+                 < std::tie(other.t, other.point_priority, other.level_priority, other.priority, other.kind);
         }
         void clear() noexcept {
             rows_.clear();
@@ -2217,13 +2212,12 @@ private:
     // V19-B: the newest driver point and account observation the run
     // produced, retained or not -- the stream's high water, which
     // event_high_water() answers under every retention -- and the instants
-    // of the last two walked driver points, the only driver facts a decision reads
-    // (fx_roll_margin_check's previous point). The high waters are readback
-    // state and fold nowhere; the two instants fold with the margin state
-    // they serve.
+    // of the last two walked points for FX rolls and the price before a gap
+    // for the next batch. The high waters are readback state only.
     struct DriverMark {
         uint64_t ordinal = 0;
         int64_t effective_time_ms = 0;
+        double price = 0.0;
     };
     uint64_t last_driver_ordinal_ = 0;
     uint64_t last_account_ordinal_ = 0;

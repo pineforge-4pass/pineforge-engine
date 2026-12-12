@@ -2584,6 +2584,10 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
         for (const auto& live : requests_.live()) {
             hash_definition(f, live.definition);
             if (f.read_failure) break;
+            // A ranked order can use the last walked print at the next gap.
+            if ((live.request().fill_priority.open || live.request().fill_priority.path)
+                && driver_mark_count_)
+                f.d(driver_marks_[1].price);
             if (penetration_policy && penetration_policy->for_activated_stop
                 && std::holds_alternative<native_order::StopLimit>(live.request().trigger)
                 && penetration_policy->for_activated_stop(
@@ -3903,7 +3907,8 @@ void NativeExecutionConsumer::record_driver(const NativeDriverPoint& point) {
     // this path point), so it cannot become the path's FX predecessor.
     if (point.coordinate.provenance != NativePriceProvenance::CurrentExecution) {
         driver_marks_[0] = driver_marks_[1];
-        driver_marks_[1] = DriverMark{point.coordinate.ordinal, point.coordinate.effective_time_ms};
+        driver_marks_[1] = DriverMark{point.coordinate.ordinal, point.coordinate.effective_time_ms,
+                                      point.raw_price};
         if (driver_mark_count_ < 2) ++driver_mark_count_;
     }
     last_driver_ordinal_ = point.coordinate.ordinal;
@@ -7480,6 +7485,7 @@ void NativeExecutionConsumer::match_path(
     }
     const auto driver_class = classify_driver(point, continuous);
     const auto grid = grid_threshold(*spec);
+    const double previous_print = driver_mark_count_ > 1 ? driver_marks_[0].price : from_price;
     const auto& limit_penetration_policy = requests_.instance_->limit_penetration;
     const uint64_t P = point.coordinate.ordinal;
     const bool exact_endpoint = continuous && point.matching && spec->exact_waypoint_execution;
@@ -7827,7 +7833,7 @@ void NativeExecutionConsumer::match_path(
     // So after such a refresh only the winner is rescanned, and the next
     // winner comes from the rows already built. Their priorities are
     // distinct (the book holds each request once) and every row's t is
-    // finite, so (t, priority) orders them totally and a heap on the
+    // finite, so the cursor, point rank and queue order them totally and a heap on the
     // scan's own comparison yields exactly the row the full rescan would
     // pick. Any other outcome -- a fill, a trigger, a mutation, a skip, a
     // moved cursor -- scans the whole book again. Rows are kept from four
@@ -8031,6 +8037,8 @@ void NativeExecutionConsumer::match_path(
             }
             if (needs_evaluation(*live, facts)) {
                 erase_provenance_for(handle);
+                // Refresh the binding before taking a ranked turn.
+                row.point_priority = 0;
                 row.t = start.t;
                 row.price = start.price;
                 row.kind = Kind::Evaluate;
@@ -8094,6 +8102,19 @@ void NativeExecutionConsumer::match_path(
                     ? requests_.working_is_buy(*live, candidate_eval.cohort_side)
                     : request_is_buy(engine, *live);
                 if (!row.trigger_level) row.trigger_level = level_for(*live, row.kind, buy);
+                if (row.point_priority != 0) {
+                    // Farther stops and less aggressive limits lead their
+                    // peers. A stop-limit competes at its limit even while
+                    // the reach calculation is testing its stop.
+                    const auto& trigger = live->request().trigger;
+                    const double level = row.trigger_level.value_or(row.price);
+                    const auto* coupled = std::get_if<native_order::StopLimit>(&trigger);
+                    const double limit = (buy ? 1.0 : -1.0) * (coupled ? coupled->limit : level);
+                    const double distance = -std::abs(level - previous_print);
+                    const double levels[] = {0.0, limit, distance, limit, distance};
+                    static_assert(std::size(levels) == std::variant_size_v<native_order::Trigger>);
+                    row.level_priority = levels[trigger.index()];
+                }
                 if (!row.at_level) {
                     if (const auto* retained = retained_origin(
                             *live, row.kind, buy, row.trigger_level, row.t)) {
