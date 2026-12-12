@@ -26,11 +26,13 @@ class HistoryCacheSlicesCover(unittest.TestCase):
         block, = re.findall(
             rf'elseif\(test_name STREQUAL "{PREFIX}"\)(.*?)\s+elseif\(', cmake, re.S)
         rows = re.findall(r'add_test\(\s*NAME\s+(\w+)\s+COMMAND\s+([^)]+)\)', block)
-        names = [f'{PREFIX}_slice_{i}' for i in range(1, 6)]
+        # expectation corrected: 5 -> 9, because bypass now has four WMA ranges.
+        names = [f'{PREFIX}_slice_{i}' for i in range(1, 10)]
         cover = f'{PREFIX}_slices_cover'
+        expected = names + [cover]
         self.assertCountEqual(re.findall(rf'add_test\(\s*NAME\s+({PREFIX}\w*)\b',
-                                         cmake + '\n' + fragment), names + [cover])
-        self.assertCountEqual([name for name, _ in rows], names + [cover])
+                                         cmake + '\n' + fragment), expected)
+        self.assertCountEqual([name for name, _ in rows], expected)
         commands = {name: command.split() for name, command in rows}
         self.assertEqual(commands[cover], [
             '${Python3_EXECUTABLE}', '${PROJECT_SOURCE_DIR}/scripts/test_ta_history_cache_split.py'])
@@ -38,7 +40,10 @@ class HistoryCacheSlicesCover(unittest.TestCase):
             self.assertEqual(len(commands[name]), 2, name)
             self.assertEqual(commands[name][0], '${test_name}', name)
         groups = [commands[name][1] for name in names]
-        self.assertEqual(groups[0], 'history')
+        self.assertEqual(groups[:5], ['history', 'sequence_1_chunk', 'sequence_2_chunks',
+                                      'sequence_bypass', 'sequence_64_chunks'])
+        self.assertEqual(groups[5:], [f'sequence_bypass_weighted_{i}' for i in range(1, 5)])
+        self.assertEqual(len(set(groups + ['sequence'])), len(names) + 1)
 
         # Join the actual command arguments to their guards, then to the
         # capacities in the executable's bit comparisons.
@@ -60,23 +65,56 @@ class HistoryCacheSlicesCover(unittest.TestCase):
         self.assertEqual(re.findall(r'(\w+)\(capacity\);', history), calls[3:])
 
         self.assertIn('const bool all_sequences = argc == 1 || group == "sequence";', main)
-        selectors = re.findall(r'const bool (\w+) = all_sequences \|\| group == "(\w+)";', main)
-        self.assertEqual([group for _, group in selectors], groups[1:])
-        self.assertEqual(len(set(groups + ['sequence'])), 6)
-        guards = [guard for guard, _ in selectors]
+        selectors = re.findall(r'const bool (\w+) = (all_sequences \|\| )?group == "(\w+)";', main)
+        self.assertEqual([group for _, _, group in selectors], groups[1:5])
+        self.assertEqual([bool(whole) for _, whole, _ in selectors], [True, True, False, True])
+        guards = [guard for guard, _, _ in selectors]
         self.assertEqual(len(set(guards)), 4)
-        self.assertIn('if (!' + ' && !'.join(guards) + ') return 2;', main)
+        self.assertIn('if (!' + ' && !'.join(guards)
+                      + ' && range == weighted_groups.end()) return 2;', main)
         self.assertEqual(main.count('const auto large = ta_tape({});'), 1)
         comparisons = re.findall(
             r'if \((\w+)\) (?:\{ ([^{}]*?))?'
-            r'require\(ta_tape\(\{(\d+)\}\)\.values == large\.values, "[^"]+"\);', main)
-        self.assertEqual([guard for guard, _, _ in comparisons], guards)
-        self.assertEqual([int(pages) for _, _, pages in comparisons], [1, 2, 0, 64])
-        self.assertEqual(main.count('ta_tape('), 5)
-        length = 'require(large.values.size() == 15 * fixed_calls + 8 * series_calls + 6 * 32,'
+            r'require\(ta_tape\(\{(\d+)\}(, false)?\)\.(values|rest) == large\.\5, "[^"]+"\);',
+            main)
+        self.assertEqual([(guard, int(pages), omit, field)
+                          for guard, _, pages, omit, field in comparisons], [
+            (guards[0], 1, '', 'values'), (guards[1], 2, '', 'values'),
+            ('all_sequences', 0, '', 'values'), (guards[2], 0, ', false', 'rest'),
+            (guards[3], 64, '', 'values')])
+        # expectation corrected: 5 -> 6, because whole bypass and rest have separate calls.
+        self.assertEqual(main.count('ta_tape('), 6)
         self.assertEqual(main.count('require(large.values.size()'), 1)
-        self.assertIn(length, comparisons[0][1])
-        print('History-cache cover: history once, length once, comparisons 1, 2, 0, 64 once each',
+        for length in ('large.values.size() == 15 * fixed_calls + 8 * series_calls + 6 * 32',
+                       'large.weighted.size() == 3 * fixed_calls',
+                       'large.weighted.size() + large.rest.size() == large.values.size()'):
+            check = f'require({length},'
+            self.assertEqual(main.count(check), 1)
+            self.assertIn(check, comparisons[0][1])
+
+        # The position of the registered group is its index into the same
+        # adjacent bounds used for the run and the default bit comparison.
+        flat = ' '.join(code.split())
+        bounds, = re.findall(r'weighted_bounds = \{([^}]+)\};', flat)
+        self.assertEqual([int(n) for n in bounds.split(',')], [0, 2336, 2595, 2854, 3113])
+        self.assertIn('static_assert(weighted_bounds.front() == 0);', flat)
+        self.assertIn('static_assert(weighted_bounds.back() == fixed_calls);', flat)
+        labels, = re.findall(r'weighted_groups = \{([^}]+)\};', main)
+        self.assertEqual(re.findall(r'"(\w+)"', labels), groups[5:])
+        self.assertIn('const auto range = std::find(weighted_groups.begin(), '
+                      'weighted_groups.end(), group);', main)
+        self.assertEqual(main.count('bypass_weighted('), 1)
+        self.assertIn(
+            'if (range != weighted_groups.end()) { '
+            'const auto index = static_cast<std::size_t>(range - weighted_groups.begin()); '
+            'const auto first = weighted_bounds[index]; '
+            'const auto last = weighted_bounds[index + 1]; '
+            'const auto actual = bypass_weighted(first, last); '
+            'require(large.weighted.size() >= 3 * last && '
+            'std::equal(actual.begin(), actual.end(), large.weighted.begin() + 3 * first, '
+            'large.weighted.begin() + 3 * last),', main)
+        print('History-cache cover: 9 slices, history once, lengths once, '
+              'comparisons 1, 2, 0 (rest), 64 and 4 WMA ranges once each',
               flush=True)
 
 

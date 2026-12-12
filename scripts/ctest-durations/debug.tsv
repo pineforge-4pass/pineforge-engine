@@ -1881,6 +1881,10 @@ test_ta_history_cache_slice_2	322.536
 test_ta_history_cache_slice_3	322.536
 test_ta_history_cache_slice_4	322.536
 test_ta_history_cache_slice_5	322.536
+test_ta_history_cache_slice_6	241.902
+test_ta_history_cache_slice_7	241.902
+test_ta_history_cache_slice_8	241.902
+test_ta_history_cache_slice_9	241.902
 test_ta_history_cache_slices_cover	0.07
 test_ta_indicators_extras	0.01
 test_ta_kc_basis	0.11
