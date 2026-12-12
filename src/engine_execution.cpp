@@ -286,7 +286,9 @@ CloseSplit tolerant_close_split(const PyramidEntry& lot, double requested,
 // order, but the survivor and any flow across zero come from counts.
 // Only an order on the step grid is counted; rounding noise within the grid
 // test still counts as on it. An order really off the grid (a whole off-grid
-// lot, or a size the terms admit off the grid) takes the exact walk.
+// lot, or a size the terms admit off the grid) takes the exact walk. So does
+// the rest of a walk from the first lot off the grid: no amount off the grid
+// is rounded to a step, so that lot keeps its exact value.
 class LotRemainder {
 public:
     static double step(const IExecutionConsumer* consumer) {
@@ -312,6 +314,11 @@ public:
             return next_close_split(lot, closes, flatten, requested, closed, remaining);
         }
         if (left_ <= 0.0) return {execution::Status::Applied, 0.0, lot.qty};
+        if (!order_action::on_quantity_grid(lot.qty, step_)) {
+            step_ = 0.0;
+            remaining = requested - closed;
+            return take(lot, closes, flatten, requested, tolerance, closed, remaining);
+        }
         const double count = order_action::held_step_count(lot.qty, step_);
         left_ -= count;
         if (left_ > 0.0) {
@@ -337,11 +344,20 @@ public:
         }
     }
 
+    // An opening follows a walk that closed every lot, so the walk counted
+    // when the order and every lot are on the grid.
+    template <class Lots>
+    static bool counts(double requested, double step, const Lots& lots) {
+        if (!(counted_step(requested, step) > 0.0)) return false;
+        for (const auto& lot : lots)
+            if (!order_action::on_quantity_grid(lot.qty, step)) return false;
+        return true;
+    }
+
     // A step count already includes the entire order. Only continuous
     // units need the low part of the original addition.
-    static double opening(const order_action::Transact& flow, double remaining,
-                          double requested, double step) {
-        return counted_step(requested, step) > 0.0 ? remaining : flow.opening_magnitude(remaining);
+    static double opening(const order_action::Transact& flow, double remaining, bool counted) {
+        return counted ? remaining : flow.opening_magnitude(remaining);
     }
 
 private:
@@ -489,7 +505,9 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
     }
     // A Ready stage of this shape closes the lot or opens: it has an effect.
     opening = !transact ? 0.0 : opposite
-        ? LotRemainder::opening(*transact, remaining, allocation_requested, step) : requested;
+        ? LotRemainder::opening(*transact, remaining,
+                                LotRemainder::counts(allocation_requested, step, lots))
+        : requested;
     return finish(engine, fill, quote_fx);
 }
 
@@ -972,7 +990,9 @@ void BacktestEngine::stage_native_settlement(
     }
     stage.opening = !transact ? 0.0 : !stage.opposite ? stage.requested
         : stage.survivors.empty() ? LotRemainder::opening(*transact, remaining,
-            stage.allocation_requested, LotRemainder::step(execution_consumer_slot_.ptr.get()))
+            LotRemainder::counts(stage.allocation_requested,
+                                 LotRemainder::step(execution_consumer_slot_.ptr.get()),
+                                 pyramid_entries_))
         : remaining;
     if (stage.opening > 0.0 && stage.opposite && !stage.survivors.empty()) {
         fail(Status::UnrepresentableQuantity);

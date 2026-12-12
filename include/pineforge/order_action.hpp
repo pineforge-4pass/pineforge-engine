@@ -315,6 +315,9 @@ struct MaintenanceTerms {
         const double steps = std::floor(restore / step);
         // Both the minimum and the cap are counts, before conversion to units.
         const double count = steps > 0.0 ? multiple * steps : std::max(1.0, std::round(1.0 / step));
+        // A book off the grid is not rounded: a capped sale takes the actual
+        // book, including any residue of a previous split.
+        if (!on_quantity_grid(held, step)) return std::min(count * step, std::abs(held));
         return std::min(count, held_step_count(held, step)) * step;
     }
 
