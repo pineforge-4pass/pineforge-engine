@@ -16533,8 +16533,7 @@ bool PineExecutionAdapter::armed_relative_legs_adoptable(
 namespace {
 // resting_limit_tick_reach's scope (exit_limit_trigger): an on-grid limit
 // under calc_on_order_fills rests at its tick-built threshold only here.
-bool resting_limit_tick_reach(const NativeStrategyHost* host, double threshold,
-                              bool exit_is_buy) noexcept {
+bool resting_limit_tick_reach(const NativeStrategyHost* host, bool exit_is_buy) noexcept {
     if (!host || !detail::pine_callback_lifecycle_rule(
                      detail::PineCallbackLifecycleRule::RestingLimitTickReach)) {
         return false;
@@ -16549,21 +16548,10 @@ bool resting_limit_tick_reach(const NativeStrategyHost* host, double threshold,
     if (held == 0.0 || (held < 0.0) != exit_is_buy) return false;
     // Pinned on the chart path, as the in-flight reach is (exit()); a
     // magnifier's intrabars keep the raw level.
+    // A limit placed where the path already reaches it needs no exception:
+    // the next stretch starts at that point and tests its start.
     const auto native = detail::run_state(*host);
-    if (native.spec && !native.spec->intrabar.is_none()) return false;
-    // A limit the point it is placed at already reaches is decided there by
-    // the raw level, as before. For a point that stands on the raw level the
-    // matcher books the level at that point, while a threshold the point has
-    // passed would wait for the next one. A point that is a fill booked at the
-    // print of a half-tick-short open is not on the raw path, which then never
-    // reaches the level; TradingView fills such a limit at once
-    // (callback_lifecycle repeated-rounded, its trades 18-19, recorded).
-    const auto* point = detail::callback_point(*host);
-    if (point && finite_positive(point->price)
-        && (exit_is_buy ? point->price <= threshold : point->price >= threshold)) {
-        return false;
-    }
-    return true;
+    return !native.spec || native.spec->intrabar.is_none();
 }
 } // namespace
 
@@ -16582,7 +16570,7 @@ double PineExecutionAdapter::exit_limit_trigger(double limit_price, double tick,
     if (!finite_positive(tick)) return limit_price;
     const double threshold = source_trigger_threshold(limit_price, tick, exit_is_buy, true);
     if (config_.calc_on_order_fills && nearest_tick(limit_price, tick) == limit_price
-        && !resting_limit_tick_reach(host_, threshold, exit_is_buy)) {
+        && !resting_limit_tick_reach(host_, exit_is_buy)) {
         return limit_price;
     }
     return threshold;
