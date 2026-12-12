@@ -110,7 +110,7 @@ void test_explicit_bracket() {
 }
 
 // ---------------------------------------------------------------------------
-// Measured on TradingView (2026-12-12): a resting percentage stop keeps its size across a gap.
+// Measured on TradingView (2026-12-10): a resting percentage stop keeps its size across a gap.
 // Derived, not measured: 10000 divided by the stop level of 101 gives 99 whole units.
 class DefaultStopProbe final : public pineforge::source::PineStrategyHost {
 public:
@@ -215,7 +215,7 @@ void test_default_market_partitions() {
 }
 
 // ---------------------------------------------------------------------------
-// Derived, not measured: a sell stop placed from flat closes a later long of the same size.
+// Derived, not measured: a sell stop placed from flat closes a later long of the same size and opens nothing. Its mirror, a buy stop against a short, was measured on TradingView (2026-12-12).
 class PriorCycleProbe final : public pineforge::source::PineStrategyHost {
 public:
     void on_source_bar(const Bar&) override {
@@ -492,9 +492,11 @@ void test_limit_route_slippage() {
     CHECK(s.probe_fill_qty(is, 100.0, &qs, &close_only, &ps) == 0);
     CHECK(s.probe_fill_qty(il, 100.0, &ql, &close_only, &pl) == 0);
     // Derived, not measured: a quote below the trigger cannot resize the cash buy fixed at the stop level.
-    CHECK(ps == kFrozenPlacement && pl == kAtFill);
+    CHECK(ps == kFrozenPlacement);
     CHECK(near(qs, 1000.0 / 101.0, 1e-9));
-    CHECK(near(ql, 1000.0 / 100.0, 1e-9));
+    // Derived, not measured: a quote above a resting buy limit leaves its cash quantity fixed at the limit.
+    CHECK(pl == kFrozenPlacement);
+    CHECK(near(ql, 1000.0 / 99.0, 1e-9));
     CHECK(qs < ql);
 }
 }  // namespace

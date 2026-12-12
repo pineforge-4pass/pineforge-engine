@@ -353,17 +353,9 @@ int main() {
     // 500. A size taken on the limit would be floor(10010 / 20.50) = 488, one
     // taken at the fill floor(10010 / 19.50) = 513.
     run(check("M1", market_gap_shape(20.50), percent, 100.0, {true, 1, 19.50, 500.0}));
-    // M1s, the short mirror of M1. No TradingView side: the short side keeps
-    // the existing sizing. A sell limit of 19.50 is under the bar-0 close
-    // 20.00, so it is marketable at its call. Its size over the limit,
-    // floor(10010 / 19.50) = 513, would cost 513 x 20.00 = 10260 at that
-    // close, more than the equity 10010, yet the call is kept: a short call
-    // is not checked. It fills at the bar-1 open 20.50 with the size taken at
-    // the fill, floor(10010 / 20.50) = 488, which costs 10004 and fits.
-    run(check("M1s", market_gap_up_shape(19.50), percent, 100.0, {true, 1, 20.50, 488.0}));
-    // No TradingView side for the affordable sell mirror.
-    // expectation corrected: 463 -> 475, because floor(9509.50 / 20)
-    // contracts are fixed at the close and fit at the open.
+    // Measured on TradingView (2026-12-12): a marketable limit uses the call's close on either side. If the next open costs more than the available equity, the order is rejected.
+    run(check("M1s", market_gap_up_shape(19.50), percent, 100.0, {false, 0, 0.0, 0.0}));
+    // Measured on TradingView (2026-12-12): a marketable sell limit keeps the size set at the call's close when it fits at the next open.
     run(check("M2s", market_gap_up_shape(19.50), percent, 95.0, {true, 1, 20.50, 475.0}));
 
     // A1, rules 2 and 3: measured on TradingView with owned scripts
@@ -514,9 +506,9 @@ int main() {
     // fill floor((2443.75 - 25) / 9.50) = 254 (equity 9775).
     run(check_stacked("P5", {true, 400.0, 25.0}, 25.0,
                       {{true, 1, 10.00, 5, 9.60, 400.0}, {true, 3, 9.50, 5, 9.60, 259.0}}));
-    // No TradingView side for the resting sell mirror.
-    // expectation corrected: 485 -> 476, because the call fixes the
-    // opening at floor(5000 / 10.50), before the held long gains value.
+    // Measured on TradingView (2026-12-12): a resting percent sell limit that
+    // reverses a long keeps the size of its call, the percent of the equity at
+    // the call over the limit, floor(5000 / 10.50) = 476.
     run(check_stacked("P2s", {true, 400.0, 0.0, false}, 50.0,
                       {{true, 1, 10.00, 3, 10.50, 400.0}, {false, 3, 10.50, 5, 10.40, 476.0}}));
     return status;

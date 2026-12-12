@@ -1,4 +1,4 @@
-// Derived, not measured: a pending sell closes the long first. Only units left from the original sale can open a short.
+// Measured on TradingView (recording date not kept): the old sell stop closed the long without opening a short, and the entry was rearmed.
 
 #include <cmath>
 #include <cstdio>
@@ -171,7 +171,8 @@ static void test_same_cycle_reverse_still_opens() {
 //   bar2: L2 fills -> live LONG 2
 //   bar3: S triggers; live 2 == frozen tx 2 -> close both longs, stay FLAT
 //
-// Derived, not measured: a two-unit sale against two long units leaves nothing to open short.
+// Pre-fix the ordinary same-cycle reversal path closes both longs and opens a
+// fresh SHORT 1.  This is the campaign's seven-row M2 residual in minimal form.
 // ──────────────────────────────────────────────────────────────────
 static void test_same_cycle_frozen_transaction_exactly_flattens_long() {
     std::printf("test_same_cycle_frozen_transaction_exactly_flattens_long\n");

@@ -218,7 +218,7 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
 
 int main() {
     // 800 cash = 4% of 20,000. One contract costs twice the price; floor to quarters.
-    // Measured on TradingView (2026-12-12): a gap through a resting buy stop leaves its size fixed at the stop level.
+    // Measured on TradingView (2026-12-10 and 2026-12-12): a gap through a resting buy stop leaves its size fixed at the stop level.
     // Both limit budgets use 90, even when the fill gaps to 80.
     // A percent limit is sized at placement on its limit,
     // 800 / (90 * 2) = 4.444 floored to 4.25:

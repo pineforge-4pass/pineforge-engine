@@ -2,6 +2,19 @@
 // Track the same order across intervening closes, replacements and additions.
 // The quantity comparison includes the fee reserve and lot step. The price
 // budget for admission is a separate calculation, tested at a decimal tie.
+/*
+ * The local quotients H4 left beside the kernel's conversion are ruled in
+ * docs/design/native-feature-parity.md (SZ10a): the typed quantity's own
+ * conversion now goes through the kernel (test_adapter_typed_entry_admission),
+ * and the four "affordable price" quotients -- sig10( sig10(E) / notional per
+ * price ) at the placement money band, the paired-reversal whole drop, the
+ * terms-time default money candidate and the carried money scope -- stay the
+ * source's: they are not a units conversion but TradingView's ten-significant-
+ * digit whole-drop PRICE (445 famr3 tapes, test_tv_money_band_l4b; 202 famr
+ * tapes, test_tv_money_precision_l4b). Section 2 measures why no kernel query
+ * can stand in for them: on a seven-digit decimal tie the kernel's conversion
+ * and plain binary64 both refuse the lot the source's rule admits.
+ */
 
 #include <algorithm>
 #include <cmath>
@@ -161,7 +174,14 @@ public:
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
 };
 
-// Derived, not measured: rounding equity to 9999 admits 10000 lots at 0.9999 even though the raw quotient falls short.
+// The whole-drop band's arithmetic against the kernel's conversion on one
+// decimal tie of the famr3 F7 shape (seven-digit money): a 10 000-lot order at
+// tick(close) = 0.9999 with a sizing equity of 9 998.99999996. The source's
+// rule rounds the money to ten significant digits first: sig10(E) = 9 999,
+// P = sig10(9 999 / 10 000) = 0.9999, which is not below the price -- the
+// order stands. The kernel's conversion of the same money at the same price
+// buys 9 999.99999996 lots, fewer than 10 000, and so does plain binary64
+// (E / Q = 0.999899999996 < 0.9999): neither can answer the source's decision.
 void the_money_band_price_is_not_the_kernel_conversion() {
     NativeRunSpec spec;
     spec.identity.session_key = "b-adapter-sz10";
@@ -303,7 +323,7 @@ void test_same_bar_predecessor(bool market_first) {
     CHECK(near(before, 1.0) && closed > 0.0 && near(closed, before));
     CHECK(after <= 0.0);
     CHECK(stop.close_only == (after == 0.0 ? 1 : 0));
-    // Derived, not measured: the stop reports only the units left to open.
+    // was engine-only; per #1374 the stop reports only the units left to open.
     CHECK(near(stop.qty, -after));
 }
 
@@ -1269,7 +1289,7 @@ void pending_reports_match_later_applied_events() {
     };
     for (const auto& row : rows)
         for (bool buy : {true, false}) compare_pending_fill(row, buy);
-    // Derived, not measured: both cash budgets convert at the resting limit.
+    // was engine-only; per F208 (#1302) the cash budget uses the resting limit.
     for (bool buy : {true, false}) {
         const double limit = buy ? 95.0 : 105.0;
         compare_pending_fill({"cash-frozen", C::CashOrder, 10, 0, N::None,
@@ -1488,7 +1508,7 @@ int main() {
     the_money_band_price_is_not_the_kernel_conversion();
     std::printf("-- a priced entry after a same-bar opposite market reverses; without one it closes only\n");
     test_same_bar_predecessor(true);
-    // Derived, not measured: without an earlier market buy, the sell stop closes only the later long.
+    // Derived, not measured: a sell stop placed from flat closes a later long of the same size and opens nothing. Its mirror, a buy stop against a short, was measured on TradingView (2026-12-12).
     test_same_bar_predecessor(false);
     std::printf("-- a short seed's final Short reports what its fill reopens\n");
     test_short_seed_replay(QtyType::FIXED);

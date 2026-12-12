@@ -53,7 +53,7 @@ bool check(Amount a, Schedule s) {
         || seed->opened != 1 || seed->price != (sell ? 80 : 100)
         || (!sell && (!protect || protect->bar != 1 || protect->price != 96 || protect->closed != 1)))
         return report("NOT COMPARED", label, a);
-    // Measured on TradingView (2026-12-12): a resting buy keeps its stop size through an opening gap.
+    // Measured on TradingView (2026-12-10 and 2026-12-12): a resting buy keeps its stop size through an opening gap.
     // Derived, not measured: the sell was already marketable, so it keeps the signal close as its sizing price.
     const double price = 120.0;
     const double money = a == Amount::Cash ? 825.0 : 20'000.0 * 0.0425;
