@@ -5447,26 +5447,6 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
         : opening ? snapshot.is_long
         : parent != placements.end() ? !parent->second.is_long : physical.signed_units < 0.0;
     request.fill_priority = native_order::fill_point_priority(request.trigger, buys);
-    if (risk_.max_position_size > 0.0 && snapshot.family == PineOrderFamily::Entry
-        && (source_stop_entry(snapshot) || finite_positive(snapshot.requested_qty))) {
-        bool needs_live_cap = false;
-        if (const auto* transact = std::get_if<native_order::Transact>(&request.intent)) {
-            // Any other transaction was cut to its room at the call, against
-            // the projected book. The lots held now are not that book.
-            if (source_stop_entry(snapshot)) {
-                // The cap can trim this order at the fill. Give it units,
-                // not the money operand or a target for the new position.
-                snapshot.projection_remaining_qty = std::abs(transact->signed_units);
-                needs_live_cap = true;
-            }
-        } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&request.intent)) {
-            needs_live_cap = std::abs(reverse->signed_units) > risk_.max_position_size;
-        }
-        if (needs_live_cap) {
-            request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
-                snapshot.is_long ? native_order::Side::Long : native_order::Side::Short};
-        }
-    }
     snapshot.projection_position_side = physical.signed_units > 0.0
         ? static_cast<std::int32_t>(PositionSide::LONG)
         : (physical.signed_units < 0.0 ? static_cast<std::int32_t>(PositionSide::SHORT)
@@ -9839,8 +9819,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const bool held_entry = (default_stop_freeze && opposite_at_call == 0.0)
         || default_magnified_stop
         || ((!pure_stop_entry || default_stop_freeze) && (full_close_cancel
-        || sampled_recalculation()
-        || (priced && risk_.max_position_size > 0.0 && finite_positive(normalized_qty))));
+        || sampled_recalculation()));
     // Admission has already fixed the signed close against the book at
     // the call. A later fill changes its split, never its quantity.
     if (snapshot.affordability_close_only || (own_at_call == 0.0 && opposite_at_call > 0.0
@@ -17989,8 +17968,8 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         result.units = explicit_entry_quantity_floor(std::abs(source.requested_qty), staged_.quantity_grid);
         return result;
     }
-    // A stop whose transaction needs a fill-time cap still trades the
-    // amount placed. resolve_terms can reduce its opening part from here.
+    // A stop that the closing print turned into a market order still
+    // trades the amount read there.
     if (source_stop_entry(source) && std::isfinite(source.projection_remaining_qty)) {
         result.units = source.projection_remaining_qty;
         return result;
@@ -18611,12 +18590,6 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
             if (risk_.halted) return NativePrecommitVerdict::Refuse;
             if (risk_.max_cons_loss_days > 0
                 && day_ledger_.consecutive_loss_days >= risk_.max_cons_loss_days) {
-                return NativePrecommitVerdict::Refuse;
-            }
-            // pine_risk.cpp:115 compares the live source position, not the
-            // candidate's resulting quantity. Equality blocks a further add.
-            if (risk_.max_position_size > 0.0 && view.account.would_open
-                && std::abs(physical.signed_units) >= risk_.max_position_size) {
                 return NativePrecommitVerdict::Refuse;
             }
         }
