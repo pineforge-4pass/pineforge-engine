@@ -13360,7 +13360,7 @@ bool PineExecutionAdapter::single_contract_entry(
         || std::isfinite(entry.forced_execution_price)
         || !entry.oca_name.empty() || entry.oca_type != 0
         || entry.close_first_entry || entry.projection_after_close
-        || entry.command_ordinal != command_ordinal_ || closing != pooc_open_basis_)
+        || closing != pooc_open_basis_)
         return false;
     const bool default_units = !std::isfinite(entry.requested_qty)
         && (config_.default_qty_type == static_cast<int>(QtyType::FIXED)
@@ -31012,7 +31012,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }();
             // For a long at full margin with a non-unit point value and no sibling book, the added
             // contract check belongs to the entry behind a separate close; such a long opened from
-            // flat keeps the earlier gate. Other entries are unchanged.
+            // flat is also checked when orders follow it. Other entries are unchanged.
             const bool opening_check_due = !zero_fee_true_flat_default && !called_at_next_open
                 && !priced_opening_waypoint && !slipped_long_called_at_next_open
                 && !sibling_fill_follows && !add_fill_follows && !pooc_add_book
