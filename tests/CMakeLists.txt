@@ -3698,15 +3698,58 @@ function(pineforge_add_unit_test test_name)
         add_test(NAME test_native_command_after_slices_cover
             COMMAND ${Python3_EXECUTABLE}
                 ${PROJECT_SOURCE_DIR}/scripts/test_native_command_after_split.py)
+    elseif(test_name STREQUAL "test_ta_history_cache")
+        add_test(NAME test_ta_history_cache_slice_1 COMMAND ${test_name} history)
+        add_test(NAME test_ta_history_cache_slice_2 COMMAND ${test_name} sequence)
+    elseif(test_name STREQUAL "test_multi_day_periods_bounded")
+        add_test(NAME test_multi_day_periods_bounded_slice_1 COMMAND ${test_name} table)
+        add_test(NAME test_multi_day_periods_bounded_slice_2 COMMAND ${test_name} partition)
+        add_test(NAME test_multi_day_periods_bounded_slice_3 COMMAND ${test_name} date_order)
+        add_test(NAME test_multi_day_periods_bounded_slice_4
+            COMMAND ${test_name} f16_f17_long_unordered_feed_memory)
+        set_tests_properties(
+            test_multi_day_periods_bounded_slice_1
+            test_multi_day_periods_bounded_slice_2
+            test_multi_day_periods_bounded_slice_3
+            test_multi_day_periods_bounded_slice_4
+            PROPERTIES COST 700)
+    elseif(test_name STREQUAL "test_retirement_work_scaling")
+        add_test(NAME test_retirement_work_scaling_slice_1 COMMAND ${test_name} retired_brackets)
+        add_test(NAME test_retirement_work_scaling_slice_2 COMMAND ${test_name} missing_front)
+        add_test(NAME test_retirement_work_scaling_slice_3 COMMAND ${test_name} churn)
+    elseif(test_name STREQUAL "test_native_dormant_book_switch")
+        add_test(NAME test_native_dormant_book_switch_slice_1 COMMAND ${test_name} unprepared)
+        add_test(NAME test_native_dormant_book_switch_slice_2 COMMAND ${test_name} prepared)
+    elseif(test_name STREQUAL "test_selected_metrics_l17b")
+        # Keep the documented CTest name for the frozen-read witnesses.
+        add_test(NAME test_selected_metrics_l17b COMMAND ${test_name} reads)
+        add_test(NAME test_selected_metrics_l17b_slice_2 COMMAND ${test_name} capture)
+        add_test(NAME test_selected_metrics_l17b_slice_3 COMMAND ${test_name} trades)
+    elseif(test_name STREQUAL "test_projected_pending_scaling")
+        add_test(NAME test_projected_pending_scaling_slice_1 COMMAND ${test_name} observers)
+        add_test(NAME test_projected_pending_scaling_slice_2 COMMAND ${test_name} scaling)
+    elseif(test_name STREQUAL "test_cache_policy_v1")
+        add_test(NAME test_cache_policy_v1_slice_1 COMMAND ${test_name} policy)
+        add_test(NAME test_cache_policy_v1_slice_2 COMMAND ${test_name} setup)
+        add_test(NAME test_cache_policy_v1_slice_3 COMMAND ${test_name} output)
+    elseif(test_name STREQUAL "test_native_dormant_book_cost")
+        add_test(NAME test_native_dormant_book_cost_slice_1 COMMAND ${test_name} batch)
+        add_test(NAME test_native_dormant_book_cost_slice_2 COMMAND ${test_name} stream)
+    elseif(test_name STREQUAL "test_parent_terminal_scratch")
+        add_test(NAME test_parent_terminal_scratch_slice_1 COMMAND ${test_name} scratch)
+        add_test(NAME test_parent_terminal_scratch_slice_2 COMMAND ${test_name} limits)
+    elseif(test_name STREQUAL "test_runtime_context")
+        add_test(NAME test_runtime_context_slice_1 COMMAND ${test_name} service)
+        add_test(NAME test_runtime_context_slice_2 COMMAND ${test_name} calendar)
+        add_test(NAME test_runtime_context_slice_3 COMMAND ${test_name} storage)
+    elseif(test_name STREQUAL "test_exit_group_reorder_scaling")
+        add_test(NAME test_exit_group_reorder_scaling_slice_1 COMMAND ${test_name} scaling)
+        add_test(NAME test_exit_group_reorder_scaling_slice_2 COMMAND ${test_name} publication)
     elseif(NOT test_name STREQUAL "test_l4g_runtime_budget"
             AND NOT test_name STREQUAL "test_l8a_adapter_policy_delta"
             AND NOT test_name STREQUAL "test_feed_projection_security"
             AND NOT test_name STREQUAL "test_open_report_rows_flat")
         add_test(NAME ${test_name} COMMAND ${test_name})
-    endif()
-    if(test_name STREQUAL "test_multi_day_periods_bounded")
-        # Give the longest row priority over the command-after slices.
-        set_tests_properties(${test_name} PROPERTIES COST 700)
     endif()
 endfunction()
 
@@ -4033,8 +4076,9 @@ foreach(test_name ${TEST_SOURCES})
     pineforge_add_unit_test(${test_name})
 endforeach()
 
-if(TEST test_retirement_work_scaling)
-    set_property(TEST test_retirement_work_scaling APPEND PROPERTY LABELS no-sanitizers)
+if(TEST test_retirement_work_scaling_slice_1)
+    set_property(TEST test_retirement_work_scaling_slice_1 test_retirement_work_scaling_slice_2
+        test_retirement_work_scaling_slice_3 APPEND PROPERTY LABELS no-sanitizers)
 endif()
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)

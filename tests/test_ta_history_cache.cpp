@@ -16,6 +16,7 @@ namespace pineforge::source::detail {}
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace pineforge;
@@ -451,19 +452,25 @@ static void semantic_caps(WindowCacheCapacity capacity) {
     }
 }
 
-int main() {
-    cold_pages();
-    moved_cache_owners();
-    scope_latching();
-    for (WindowCacheCapacity capacity : {WindowCacheCapacity{0}, WindowCacheCapacity{1},
-                                         WindowCacheCapacity{2},
-                                         WindowCacheCapacity{64}, WindowCacheCapacity{}}) {
-        series_boundaries(capacity);
-        typed_series(capacity);
-        held_history(capacity);
-        semantic_caps(capacity);
-        extrema_rescans(capacity);
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    if (argc > 2 || (argc == 2 && group != "history" && group != "sequence")) return 2;
+    if (argc == 1 || group == "history") {
+        cold_pages();
+        moved_cache_owners();
+        scope_latching();
+        for (WindowCacheCapacity capacity : {WindowCacheCapacity{0}, WindowCacheCapacity{1},
+                                             WindowCacheCapacity{2},
+                                             WindowCacheCapacity{64}, WindowCacheCapacity{}}) {
+            series_boundaries(capacity);
+            typed_series(capacity);
+            held_history(capacity);
+            semantic_caps(capacity);
+            extrema_rescans(capacity);
+        }
     }
+    if (group == "history") return 0;
+    // The four comparisons share one default sequence.
     const auto large = ta_tape({});
     // The fixed-window cadence intersects at 150 modulo 7*29; the final
     // series-length call is outside its ordinary modulo-17 cadence.
@@ -476,5 +483,6 @@ int main() {
     require(ta_tape({2}).values == large.values, "two-chunk TA tape equals default bit for bit");
     require(ta_tape({0}).values == large.values, "bypass TA tape equals default bit for bit");
     require(ta_tape({64}).values == large.values, "64-chunk TA tape equals default bit for bit");
-    std::puts("TA history cache: all values, offsets, caps, and checkpoints verified");
+    if (argc == 1)
+        std::puts("TA history cache: all values, offsets, caps, and checkpoints verified");
 }

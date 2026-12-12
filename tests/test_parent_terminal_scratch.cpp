@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -1051,8 +1052,15 @@ void invalid_cause(bool direct) {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    if (argc > 2 || (argc == 2 && group != "scratch" && group != "limits")) return 2;
+    // Only the journal limit cases do not share ScratchFixture's resident baseline.
     for (const bool direct : {true, false}) {
+        if (group == "limits") {
+            exercise_limits(direct);
+            continue;
+        }
         exercise(64, Shape::Wide, direct);
         exercise(512, Shape::Wide, direct);
         exercise(512, Shape::Deep, direct);
@@ -1079,7 +1087,7 @@ int main() {
         for (const auto population : {8190u, 8191u, 16382u, 65536u})
             exercise_beyond_cap(population, direct);
         exercise_reload(direct);
-        exercise_limits(direct);
+        if (argc == 1) exercise_limits(direct);
         invalid_cause(direct);
     }
     std::printf("%s X08 parent-terminal scratch (%d failures)\n",

@@ -68,6 +68,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1454,36 +1455,37 @@ void test_f16_f17_host_path() {
 
 int main(int argc, char** argv) {
     std::printf("[l19k] N-day request.security partition, generated and bounded\n");
-    if (argc == 1) {
-        test_equals_the_stored_table();
-        test_no_partition_where_the_table_was_empty();
-        test_installs_replace_each_other();
-        test_state_does_not_grow_with_days();
-        test_generation_ignores_the_chart_partition();
-        test_host_installs_the_generated_partition();
-        test_f16_f17_monotone_control();
-        test_f16_f17_chart_decreasing_dates();
-        test_f16_f17_aux_decreasing_dates();
-        test_f16_f17_regression_far_from_start();
-        test_f16_f17_two_regressions();
-        test_f16_f17_long_unordered_feed_memory();
-        test_f16_f17_host_path();
-    } else if (argc == 2) {
-        // The supervisor can run each witness/control as a separate lab job.
-        const std::string name = argv[1];
-        if (name == "f16_f17_chart_decreasing_dates") test_f16_f17_chart_decreasing_dates();
-        else if (name == "f16_f17_aux_decreasing_dates") test_f16_f17_aux_decreasing_dates();
-        else if (name == "f16_f17_monotone_control") test_f16_f17_monotone_control();
-        else if (name == "f16_f17_regression_far_from_start") test_f16_f17_regression_far_from_start();
-        else if (name == "f16_f17_two_regressions") test_f16_f17_two_regressions();
-        else if (name == "f16_f17_long_unordered_feed_memory") test_f16_f17_long_unordered_feed_memory();
-        else if (name == "f16_f17_host_path") test_f16_f17_host_path();
-        else die("unknown case; use f16_f17_{chart_decreasing_dates,aux_decreasing_dates,"
-                 "monotone_control,regression_far_from_start,two_regressions,"
-                 "long_unordered_feed_memory,host_path}");
-    } else {
-        die("expected zero arguments or one F16/F17 case name");
+    // Keep the original order and the individual F16/F17 witness names.
+    struct Case {
+        std::string_view group;
+        void (*run)();
+        std::string_view witness = {};
+    };
+    constexpr Case cases[] = {
+        {"table", test_equals_the_stored_table},
+        {"partition", test_no_partition_where_the_table_was_empty},
+        {"partition", test_installs_replace_each_other},
+        {"partition", test_state_does_not_grow_with_days},
+        {"partition", test_generation_ignores_the_chart_partition},
+        {"partition", test_host_installs_the_generated_partition},
+        {"date_order", test_f16_f17_monotone_control, "f16_f17_monotone_control"},
+        {"date_order", test_f16_f17_chart_decreasing_dates, "f16_f17_chart_decreasing_dates"},
+        {"date_order", test_f16_f17_aux_decreasing_dates, "f16_f17_aux_decreasing_dates"},
+        {"date_order", test_f16_f17_regression_far_from_start, "f16_f17_regression_far_from_start"},
+        {"date_order", test_f16_f17_two_regressions, "f16_f17_two_regressions"},
+        {"f16_f17_long_unordered_feed_memory", test_f16_f17_long_unordered_feed_memory},
+        {"date_order", test_f16_f17_host_path, "f16_f17_host_path"},
+    };
+    if (argc > 2) die("expected zero arguments or one group or F16/F17 case name");
+    const std::string_view name = argc == 2 ? argv[1] : "";
+    bool selected = false;
+    for (const auto& item : cases) {
+        if (argc == 2 && name != item.group && (item.witness.empty() || name != item.witness))
+            continue;
+        item.run();
+        selected = true;
     }
+    if (!selected) die("unknown group or F16/F17 case name");
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }
