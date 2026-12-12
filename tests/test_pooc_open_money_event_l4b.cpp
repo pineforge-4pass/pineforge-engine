@@ -63,12 +63,9 @@ public:
     }
     void on_source_bar(const Bar& bar) override {
         if (literal_shortfall_ && bar_index_ == 0) {
-            // The base fixture starts after high-level entry admission: it
-            // fabricates an already-open terminal-POOC lot and invokes the
-            // opening checkpoint directly.  Drive that same boundary through
-            // RAW strategy.order, whose fill is deliberately outside the
-            // high-level market-admission gate, so the native Applied event
-            // (rather than a retired owner write) creates the real deficit.
+            // A RAW strategy.order for more than the account holds. On
+            // TradingView it takes the same money test as strategy.entry
+            // (recorded 2026-12-13), so it is never sent.
             strategy_order("Owned", true, qty, na, na, "ENTRY");
         }
         if (bar_index_ == 0 && position_side_ == PositionSide::FLAT
@@ -97,10 +94,8 @@ public:
     const TradeLedger& rows() const { return trades_; }
     double remaining() const { return position_qty_; }
     void literal_shortfall_at_entry() {
-        // Drive the base fixture's post-admission deficit through a public RAW
-        // command rather than re-running the distinct high-level POOC
-        // admission policy. The opening-money checkpoint determines the
-        // eventual margin receipt.
+        // The order costs 0.001 more than the account at its booked price
+        // (the close plus the slippage).
         initial_capital_ = qty * 1.13595 - 0.001;
         literal_shortfall_ = true;
         const Bar tape[] = {
@@ -195,18 +190,29 @@ void compatibility_scopes() {
             }
             CHECK(p.last_error().empty());
             double total = 0;
+            int calls = 0;
             for (const auto& row : p.rows()) {
                 total += row.qty;
-                // An existing opening-budget event may still fire at entry C;
-                // under a commission it waits for the next open instead (lane
-                // W5-ENG-MARGIN-V6, C2: TradingView calls a commissioned
-                // process_orders_on_close opening there, never at its close
-                // fill -- tests/fixtures/margin_v6 w5-c2-pooc-flat-explicit-*).
-                // None of these unproven classes acquires the new next-O money
-                // event.
-                if (row.exit_comment == "Margin call")
-                    CHECK(row.exit_time == (guard == Guard::Fee && !coof ? 2000 : 1000));
+                if (row.exit_comment != "Margin call") continue;
+                ++calls;
+                // TradingView, recorded 2026-12-13 with orders on the close
+                // and slippage 2 ticks: a far exit stop that waits, an entry
+                // by strategy.order, a cap of 100 filled orders, pyramiding 2
+                // and a 1e-12 percent commission each move nothing. The
+                // one-unit call comes at the next open, less the slippage,
+                // with and without calculation on fills, and never on the
+                // entry's own bar. A conversion rate of exactly 1 was not
+                // recorded with orders on the close, so that scope keeps its
+                // old value until it is.
+                if (guard == Guard::Fx) {
+                    CHECK(row.exit_time == 1000);
+                    continue;
+                }
+                CHECK(row.exit_time == 2000);
+                CHECK(row.qty == 1.0);
+                CHECK(near(row.exit_price, 1.13590));
             }
+            if (guard != Guard::Fx) CHECK(calls == 1);
             CHECK(near(total, qty));
             CHECK(near(p.remaining(), 0));
         }
@@ -220,20 +226,30 @@ void opening_only_and_real_deficit() {
         later[1].low = 1.13592;
         Probe p(coof, false);
         p.run(later.data(), static_cast<int>(later.size()));
-        CHECK(p.rows().size() == 1); // exclusion guard, not a new TV later-path claim
-        if (p.rows().size() == 1) {
-            CHECK(p.rows()[0].exit_comment == "SURVIVOR");
-            CHECK(near(p.rows()[0].exit_price, 1.13733));
-            CHECK(near(p.rows()[0].qty, qty));
+        // TradingView, recorded 2026-12-13: the call that waits from the
+        // entry's close is dropped at this open, because what would be left
+        // does not fit there. The open lies nearer the low, so the low comes
+        // next; it is short again and sends one unit, less the slippage. The
+        // script's close then fills at the next point of the path, the high,
+        // with calculation on fills, and at the bar's close without it.
+        CHECK(p.rows().size() == 2);
+        if (p.rows().size() == 2) {
+            CHECK(p.rows()[0].exit_comment == "Margin call");
+            CHECK(p.rows()[0].exit_time == 2000);
+            CHECK(p.rows()[0].qty == 1.0);
+            CHECK(near(p.rows()[0].exit_price, 1.13590));
+            CHECK(p.rows()[1].exit_comment == "SURVIVOR");
+            CHECK(near(p.rows()[1].exit_price, coof ? 1.13752 : 1.13733));
+            CHECK(near(p.rows()[1].qty, qty - 1.0));
         }
+        // TradingView, recorded 2026-12-13: strategy.order takes the same
+        // money test as strategy.entry, strictly and without a tolerance. An
+        // order that costs 0.001 more than the account is not sent, so nothing
+        // fills and no call follows.
         Probe shortfall(coof, false);
         shortfall.literal_shortfall_at_entry();
-        CHECK(shortfall.rows().size() == 1);
-        if (shortfall.rows().size() == 1) {
-            CHECK(shortfall.rows()[0].exit_comment == "Margin call");
-            CHECK(shortfall.rows()[0].exit_time == 1000);
-            CHECK(shortfall.rows()[0].qty == 1);
-        }
+        CHECK(shortfall.rows().empty());
+        CHECK(near(shortfall.remaining(), 0));
     }
     Probe default_funded(true, true, 2, Guard::None, false, true);
     default_funded.run(bars.data(), static_cast<int>(bars.size()));
