@@ -9555,8 +9555,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
     }
     const bool opens_after_flatten = preceding_close_all.incarnation != 0;
-    const bool sequenced_close_entry = market_after_close || pure_stop_entry
-        || (!priced && (!staged_.quantity_grid || *staged_.quantity_grid < 1.0));
+    const bool sequenced_close_entry = market_after_close || pure_stop_entry;
     // A POOC close batch flushed ahead of a same-bar opposite market
     // strategy.order (#1131) must not pull this later entry ahead of that
     // order via paired_reversal_parent.
