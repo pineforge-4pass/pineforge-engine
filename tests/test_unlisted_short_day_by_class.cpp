@@ -16,12 +16,13 @@ struct DailyReads final : source::PineStrategyHost {
         double added;
     };
     std::vector<Read> reads;
+    const char* period = "D";
     double prepared = 0;
     double added = 0;
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, "D", input_tf_, false, false);
+        register_security_eval(0, period, input_tf_, false, false);
     }
     void evaluate_security(int site, const Bar& bar, bool complete) override {
         if (complete) (site == 0 ? prepared : added) = bar.close;
@@ -29,7 +30,7 @@ struct DailyReads final : source::PineStrategyHost {
     void on_source_bar(const Bar& bar) override {
         // The second request joins after feed preparation, before the short day.
         // It takes the same minute slices without a native daily replacement.
-        if (reads.empty()) register_security_eval(1, "D", input_tf_, false, false);
+        if (reads.empty()) register_security_eval(1, period, input_tf_, false, false);
         reads.push_back({bar.timestamp, prepared, added});
     }
 };
@@ -60,8 +61,10 @@ struct SessionFeed {
 };
 
 bool check(const SessionFeed& feed, const char* type, const SessionDates& dates,
-           const char* tf, const std::vector<Bar>& chart, std::int64_t expected) {
+           const char* tf, const std::vector<Bar>& chart, std::int64_t expected,
+           const char* period) {
     DailyReads host;
+    host.period = period;
     host.set_syminfo_string("tickerid", "paper:spindle");
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("0800-0900:23456");
@@ -94,8 +97,8 @@ bool check(const SessionFeed& feed, const char* type, const SessionDates& dates,
         if (!added && read.added == short_close) added = read.stamp;
     }
     if (prepared == expected && added == expected) return true;
-    std::fprintf(stderr, "FAIL %s %s %zu dates: expected first %g at %lld, got prepared %lld and added %lld\n",
-                 type, tf, dates.size(), short_close, (long long)expected, (long long)prepared, (long long)added);
+    std::fprintf(stderr, "FAIL %s %s period %s %zu dates: expected first %g at %lld, got prepared %lld and added %lld\n",
+                 type, tf, period, dates.size(), short_close, (long long)expected, (long long)prepared, (long long)added);
     return false;
 }
 }  // namespace
@@ -106,9 +109,9 @@ int main() {
     const auto last_bar = feed.dates[1].second - 15 * minute;
     const auto next_open = feed.days[2].timestamp;
     const auto both = [&](const char* type, const SessionDates& dates,
-                          std::int64_t intraday, std::int64_t daily) {
-        bool ok = check(feed, type, dates, "15", feed.quarters, intraday);
-        ok &= check(feed, type, dates, "D", feed.days, daily);
+                          std::int64_t intraday, std::int64_t daily, const char* period = "D") {
+        bool ok = check(feed, type, dates, "15", feed.quarters, intraday, period);
+        ok &= check(feed, type, dates, "D", feed.days, daily, period);
         return ok;
     };
     // recorded: on a quote stream a day the feed ends early completes on the next session's first bar; a daily chart bar keeps its nominal close and completes it
@@ -119,5 +122,8 @@ int main() {
     ok &= both("cfd", feed.dates, last_bar, short_day);
     // recorded: a listed early close completes the day at that close
     ok &= both("stock", feed.dates, last_bar, short_day);
+    // Derived, not measured: 1440 minutes are the same whole day
+    ok &= both("cfd", {}, next_open, short_day, "1440");
+    ok &= both("stock", {}, last_bar, short_day, "1440");
     return ok ? 0 : 1;
 }
