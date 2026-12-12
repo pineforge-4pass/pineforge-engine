@@ -355,7 +355,6 @@ void test_overcap_market_entry_keeps_frozen_reservation() {
 
 void test_only_high_level_same_direction_market_qualifies() {
     for (QueuedEntryShape shape : {
-            QueuedEntryShape::OppositeMarket,
             QueuedEntryShape::RawMarket,
             QueuedEntryShape::PricedEntry,
             QueuedEntryShape::CoofRecalcMarket}) {
@@ -368,6 +367,20 @@ void test_only_high_level_same_direction_market_qualifies() {
         CHECK(near(probe.exit_qty(), 1.0),
               "non-qualifying queued entry preserves live reservation");
     }
+}
+
+// A market entry that turns the long to short leaves an exit called after it
+// no units: the exit gets no order and never trades, and the turn alone
+// closes the long at that close. Recorded on TradingView, 2026-12-13.
+void test_exit_after_turn_gets_no_order() {
+    CaseConfig config;
+    config.entry_shapes = {QueuedEntryShape::OppositeMarket};
+    ReservationProbe probe(config);
+    probe.run(bars, static_cast<int>(sizeof(bars) / sizeof(bars[0])));
+    CHECK(probe.last_error().empty(), "turn case run succeeds");
+    CHECK(!probe.captured(), "an exit after the turn gets no order");
+    CHECK(probe.trade_count() == 1, "only the turn closes the long");
+    CHECK(near(probe.position_size(), -1.0), "the turn's short stays open");
 }
 
 void test_opposite_before_qualifying_add_vetoes_deferred_reservation() {
@@ -592,6 +605,7 @@ int main() {
     test_non_pooc_keeps_frozen_reservation();
     test_overcap_market_entry_keeps_frozen_reservation();
     test_only_high_level_same_direction_market_qualifies();
+    test_exit_after_turn_gets_no_order();
     test_opposite_before_qualifying_add_vetoes_deferred_reservation();
     test_priced_or_raw_coexistence_vetoes_deferred_reservation();
     test_nonqualifying_order_after_exit_vetoes_deferred_reservation();
