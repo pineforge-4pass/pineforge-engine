@@ -12577,7 +12577,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             return;
         }
         native_order::Request request;
-        request.intent = native_order::Transact{-std::copysign(close_units, held)};
+        request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
+            held < 0.0 ? native_order::Side::Long : native_order::Side::Short};
         request.label = "__pine_close_all";
         request.comment = comment;
         // Under process_orders_on_close TradingView checks the book at the
@@ -13611,7 +13612,8 @@ void PineExecutionAdapter::close_all() {
         }
     }
     native_order::Request request;
-    request.intent = native_order::Transact{-std::copysign(close_units, held)};
+    request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
+        held < 0.0 ? native_order::Side::Long : native_order::Side::Short};
     request.label = "__close__";
     PlacementSnapshot snapshot;
     snapshot.family = PineOrderFamily::CloseAll;
@@ -20557,6 +20559,18 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         } else {
             result.units = declined_stop_from_flat(source, facts.position.signed_units, trigger)
                 ? source.frozen_reversal_transaction : 0.0;
+        }
+        return result;
+    }
+    // A path liquidation belongs before the script's whole close. A call
+    // at the closing print instead leaves a fixed transaction, handled above.
+    if (source.family == PineOrderFamily::CloseAll
+        && std::holds_alternative<native_order::HostSized>(facts.definition->request.intent)) {
+        result.units = source.projection_remaining_qty;
+        if (last_margin_call_script_bar_ == last_broker_open_ms_
+            && last_margin_call_position_cycle_ == current_position_cycle_) {
+            result.units = std::min(source.projection_remaining_qty, facts.opposite_book_units);
+            if (*result.units > 0.0) result.shape = native_order::OpeningShape::CloseOpposite;
         }
         return result;
     }

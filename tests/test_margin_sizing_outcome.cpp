@@ -113,6 +113,8 @@ bool check(Case scenario, const char* name) {
 } // namespace
 
 int main() {
-    bool ok = check(Case::RefusedTurn, "close after refused turn");
+    bool ok = check(Case::Liquidation, "close after liquidation");
+    ok &= check(Case::Add, "close keeps its call size");
+    ok &= check(Case::RefusedTurn, "close after refused turn");
     return ok ? 0 : 1;
 }
