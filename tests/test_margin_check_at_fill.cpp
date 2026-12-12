@@ -316,7 +316,11 @@ bool fractional_rate() {
 bool tiny_deficit() {
     // Derived from the rule: six half-ulp gains added to 65536 are lost
     // individually. Their combined loss adds three ulps to gross loss.
-    // A running net gives zero instead of a 4.3656e-11 shortfall.
+    // The pair costs 100000 and the equity is 4.3656e-11 below that, so it is
+    // refused at its call. With a running net the equity would be 100000 and
+    // the pair would open. Derived, not measured: TradingView's recordings show
+    // the rule at other amounts. The cost, rounded to ten digits, may not exceed
+    // the equity, which is not rounded.
     constexpr double tick = 0x1p-37;
     Orders account({100000, 100, 0, 0, 1, tick, 1, true}, 1, [](Orders& s, int i) {
         if (i < 18 && i % 2 == 0) s.strategy_entry("gain", true, market, market, i < 4 ? 2 : 1);
@@ -331,10 +335,7 @@ bool tiny_deficit() {
     bars.insert(bars.end(), {flat(1 + 6 * tick), flat(1), flat(50000), flat(50000)});
     std::vector<double> entries(9, 1);
     entries[0] = entries[1] = 2;
-    auto exits = entries;
-    exits.push_back(1);
-    entries.push_back(2);
-    return account.play("positive residual", bars, entries, exits, 1);
+    return account.play("positive residual", bars, entries, entries, 0);
 }
 
 struct Batch {
