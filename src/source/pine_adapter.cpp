@@ -12581,11 +12581,9 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     // margin_open_rules exit-before-entry/). With an entry order working the
     // exit binds, and the first fill takes it. As a void named exit's, the
     // call's request still waits in the book, so every later request keeps
-    // its incarnation; the first opening fill, a market entry's, withdraws
-    // it (settle_void_global_exits). Not under calc_on_order_fills, nor
-    // where a stop or limit entry fills first: no tape covers either.
+    // its incarnation (settle_void_global_exits). The pending definition
+    // needs the call's verdict even when there is no placement to settle.
     const bool void_global_issue = from_entry.empty()
-        && !config_.calc_on_order_fills
         && detail::run_position(require_host()).signed_units == 0.0
         && !entry_order_working(nullptr);
     // An order for one new opening is an order of a held entry.
@@ -12786,12 +12784,11 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         return parent != placement_.end() && parent->second.family == PineOrderFamily::Entry
             && (from_entry.empty() || parent->second.source_id == from_entry);
     }();
-    double entry_price = require_host().position_avg_price();
+    const double entry_price = require_host().position_avg_price();
     const double tick = staged_.syminfo.mintick;
     bool parent_long = physical.signed_units > 0.0;
     bool known_parent_level = physical.signed_units != 0.0;
     bool level_from_staged_parent = false;
-    bool waiting_market_entry = false;
     // ab9714be src/source/pine_fills.cpp:4560-4564 (pending_order_level_resolved)
     // and 7208-7229: an exit's relative operands resolve against the LIVE
     // position once its from_entry filled this cycle (W23b); an empty from_entry
@@ -12827,8 +12824,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         if (from_entry.empty() && physical.signed_units != 0.0) {
             return;
         }
-        // A pending same-bar parent is the level basis only while its cohort
-        // has no live exposure.  With a lot of that id still open the exit
+        // With a lot of that id still open the exit
         // resolves against the LIVE position: ab9714be
         // materialize_relative_exit_prices_for_live_position (pine_fills.cpp:
         // 7208-7230) binds relative operands to position_entry_price_ of the
@@ -12837,11 +12833,14 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             && ((physical.signed_units > 0.0) == parent.is_long)) {
             return;
         }
-        if (source_market_entry(parent)) waiting_market_entry = true;
+        // A working parent supplies a side, never a fill price. Keep the
+        // staged level's precedence, but price distances only at the fill.
         parent_long = parent.is_long;
-        known_parent_level = finite_positive(parent.exit_levels.limit);
-        const auto staged_point = detail::callback_point(require_host()); level_from_staged_parent = known_parent_level && (!staged_point || parent.projection_created_bar < 0 || parent.projection_created_bar == projection_bar_index(staged_point->decision));
-        if (known_parent_level) entry_price = parent.exit_levels.limit;
+        known_parent_level = false;
+        const auto staged_point = detail::callback_point(require_host());
+        level_from_staged_parent = finite_positive(parent.exit_levels.limit)
+            && (!staged_point || parent.projection_created_bar < 0
+                || parent.projection_created_bar == projection_bar_index(staged_point->decision));
     };
     for (const auto& parent : pending_same_bar_commands_)
         observe_staged_parent(parent.snapshot);
@@ -12893,14 +12892,15 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             break;
         }
     }
+    // The same operands compete whether the basis is known now or supplied
+    // by the opening. A price alone cannot resolve a competing distance.
+    const auto uses_distance = [&](double ticks, double price) {
+        return finite_positive(ticks) && !materializing_relative_
+            && ((!prearm_rearm && !level_from_staged_parent) || !finite_positive(price));
+    };
     if (known_parent_level && finite_positive(entry_price) && finite_positive(tick)) {
-        const bool long_side = physical.signed_units != 0.0 ? physical.signed_units > 0.0 : parent_long;
-        // Keep the nearer of the tick distance and the price level for an exit
-        // resolved against an open position or a market entry's prearm re-arm;
-        // a staged-level or same-side re-arm keeps the price when both are given.
-        const bool nearer_open_position = !prearm_rearm && !level_from_staged_parent;
-        if (!materializing_relative_ && finite_positive(profit_ticks)
-            && (nearer_open_position || !finite_positive(limit_price))) {
+        const bool long_side = physical.signed_units > 0.0;
+        if (uses_distance(profit_ticks, limit_price)) {
             const double tick_limit = entry_price + (long_side ? 1.0 : -1.0) * profit_ticks * tick;
             if (!std::isfinite(tick_limit)) {
                 engine_command_value_invalid_or_count("relative_price.level",
@@ -12910,8 +12910,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 ? nearer_exit_level(tick_limit, limit_price, long_side, false)
                 : tick_limit;
         }
-        if (!materializing_relative_ && finite_positive(loss_ticks)
-            && (nearer_open_position || !finite_positive(stop_price))) {
+        if (uses_distance(loss_ticks, stop_price)) {
             const double tick_stop = entry_price - (long_side ? 1.0 : -1.0) * loss_ticks * tick;
             if (!std::isfinite(tick_stop)) {
                 engine_command_value_invalid_or_count("relative_price.level",
@@ -12952,23 +12951,12 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     }
     const bool unresolved_trail = has_trail_request
         && !finite_positive(trail_price) && std::isfinite(source_trail_points);
-    const bool unresolved_ticks =
-        (!finite_positive(limit_price) && finite_positive(profit_ticks))
-        || (!finite_positive(stop_price) && finite_positive(loss_ticks));
+    const bool unresolved_ticks = !known_parent_level
+        && (uses_distance(profit_ticks, limit_price) || uses_distance(loss_ticks, stop_price));
     const bool unresolved_relative = unresolved_trail || unresolved_ticks;
     const bool waiting_price = !known_parent_level && !has_trail_request && !materializing_relative_
         && (std::isfinite(limit_price) || std::isfinite(stop_price));
-    // A delayed market entry has no level to supply, but the price issued
-    // beside it must still be available to its fill.
-    if (waiting_price && !waiting_market_entry && !delayed_market_orders_.empty()) {
-        waiting_market_entry = std::any_of(delayed_market_orders_.begin(),
-            delayed_market_orders_.end(), [&](const DelayedMarketOrder& delayed) {
-                const auto& parent = delayed.snapshot;
-                return source_market_entry(parent)
-                    && (from_entry.empty() || parent.source_id == from_entry);
-            });
-    }
-    const bool mixed_market_exit = waiting_market_entry && waiting_price && unresolved_ticks;
+    const bool mixed_exit = waiting_price && unresolved_ticks;
     // A void call leaves no relative leg for the entry's fill to resolve.
     if (unresolved_relative && !void_issue) {
         PendingRelativeExit pending;
@@ -12987,7 +12975,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         pending.loss_ticks = loss_ticks;
         pending.void_global = void_global_issue;
         pending.placement_evaluation = placement_evaluation ? placement_evaluation : history_evaluation_;
-        if (mixed_market_exit) {
+        if (mixed_exit) {
             pending.has_priced_limit = std::isfinite(limit_price);
             pending.has_priced_stop = std::isfinite(stop_price);
         }
@@ -13024,15 +13012,14 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             *existing = std::move(pending);
         }
         save_comments(trade_scratch_run_, notes_key, exit_comments);
-    } else if (waiting_market_entry && waiting_price && !unresolved_relative
+    } else if (waiting_price && !unresolved_relative
                && !only_opening && !void_issue && !pending_relative_exits_.empty()) {
-        // A later priced call replaces the waiting mixed bracket too. Keep its
+        // A later priced call replaces the waiting definition too. Keep its
         // place in the reservation queue, but do not replay its old ticks.
         const auto old = std::find_if(
             pending_relative_exits_.begin(), pending_relative_exits_.end(),
             [&](const PendingRelativeExit& value) {
-                return value.exit_id == exit_id && value.from_entry == from_entry
-                    && (value.has_priced_limit || value.has_priced_stop);
+                return value.exit_id == exit_id && value.from_entry == from_entry;
             });
         if (old != pending_relative_exits_.end()) {
             if (old->reservation_sequence != 0) {
@@ -13053,7 +13040,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
         // A negative stop or buy limit can rest at the native zero threshold.
         // A negative sell limit has no executable order while flat; keep its
         // sibling's tick definition until the opening supplies the basis.
-        const bool rests_below_zero = mixed_market_exit
+        const bool rests_below_zero = mixed_exit
             && (stop_price < 0.0 || (!parent_long && limit_price < 0.0));
         if (!rests_below_zero && !finite_non_negative(limit_price)
             && !finite_non_negative(stop_price)) {
@@ -13680,7 +13667,8 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             snapshot.requested_qty_percent = intent_percent;
             snapshot.reservation_deferred_to_pending_entry = awaits_named_lot;
             snapshot.void_issue = void_issue;
-            snapshot.void_global_issue = void_global_issue;
+            // Only the placement's settlement is limited to ordinary calls.
+            snapshot.void_global_issue = void_global_issue && !config_.calc_on_order_fills;
             snapshot.pending_bound_exit = pending_bound_exit;
             snapshot.is_long = false;
             snapshot.command_sequence = command_sequence;
@@ -15819,22 +15807,16 @@ PineExecutionAdapter::materialize_relative_exits(
     }
     std::vector<PendingRelativeExit> pending;
     std::vector<PendingRelativeExit> global_pending;
-    // An unnamed relative exit binds to the first market opening after its call,
-    // unless the call was void (made flat with no entry order working): the flag is
-    // kept on the definition because the shadow rows of the calling execution are
-    // gone when the entry fills. Not under calc_on_order_fills: no tape covers it.
-    const bool market_opening = !config_.calc_on_order_fills
-        && !finite_positive(opening.exit_levels.limit) && !finite_positive(opening.exit_levels.stop);
+    // The call determined whether an entry was working. Its fill supplies
+    // the price. Keep named children together for adoption below.
     for (auto it = pending_relative_exits_.begin(); it != pending_relative_exits_.end();) {
-        if (it->from_entry == opening.source_id) {
-            pending.push_back(std::move(*it));
-            it = pending_relative_exits_.erase(it);
-        } else if (market_opening && it->from_entry.empty() && !it->void_global) {
-            global_pending.push_back(std::move(*it));
-            it = pending_relative_exits_.erase(it);
-        } else {
+        if (it->void_global || (!it->from_entry.empty() && it->from_entry != opening.source_id)) {
             ++it;
+            continue;
         }
+        auto& definitions = it->from_entry.empty() ? global_pending : pending;
+        definitions.push_back(std::move(*it));
+        it = pending_relative_exits_.erase(it);
     }
     // Decided once for the whole parent: either every armed child is the
     // request this fill point submits, or all of them leave first and the
@@ -15893,11 +15875,11 @@ PineExecutionAdapter::materialize_relative_exits(
         // The fill prices the tick distances. Submit the caller's price
         // beside them as one bracket. Where both operands name the same leg,
         // keep the level reached first from the entry.
-        if (market_fill && value.has_priced_limit) {
+        if (value.has_priced_limit) {
             const double price = standing_exit_price(value, PineOrderFamily::ExitLimit);
             limit = nearer_exit_level(limit, price, opening.is_long, false);
         }
-        if (market_fill && value.has_priced_stop) {
+        if (value.has_priced_stop) {
             const double price = standing_exit_price(value, PineOrderFamily::ExitStop);
             stop = nearer_exit_level(stop, price, opening.is_long, true);
         }
@@ -15912,10 +15894,8 @@ PineExecutionAdapter::materialize_relative_exits(
             exit_with_reservation_sequence(
                 value.exit_id, value.from_entry, limit, stop, value.trail_points, offset,
                 value.trail_price, value.qty_percent, value.comment, resolved_qty, value.oca_name,
-                value.from_entry.empty() && !(market_fill && value.has_priced_limit)
-                    ? value.profit_ticks : kNaN,
-                value.from_entry.empty() && !(market_fill && value.has_priced_stop)
-                    ? value.loss_ticks : kNaN,
+                value.from_entry.empty() && !value.has_priced_limit ? value.profit_ticks : kNaN,
+                value.from_entry.empty() && !value.has_priced_stop ? value.loss_ticks : kNaN,
                 value.reservation_sequence, value.requested_qty_percent, false, value.placement_evaluation);
         } catch (...) {
             materializing_relative_ = false;
