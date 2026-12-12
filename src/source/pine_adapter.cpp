@@ -18109,10 +18109,7 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
     }
     request.group = group_for(oca_name, oca_type);
     if (oca_type == 1) {
-        // A Pine RAW cancel group fires only when the source request itself
-        // completely fills. The generic request has no source requested-size
-        // operand once an opposite close is bounded to live exposure, so the
-        // adapter applies that source receipt from on_applied instead.
+        // The applied event cancels the other members of this group.
         request.group = native_order::NoGroup{};
     }
     if (default_sized && oca_type == 2) {
@@ -19468,16 +19465,7 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         return result;
     }
     if (source.family == PineOrderFamily::Order && std::isfinite(source.requested_qty)) {
-        const double executable_qty = source.oca_type == 1
-            ? explicit_entry_quantity_floor(std::abs(source.requested_qty), staged_.quantity_grid)
-            : source.requested_qty;
-        result.units = std::max(0.0, executable_qty);
-        const bool opposite = facts.position.signed_units != 0.0
-            && ((facts.position.signed_units > 0.0) != source.is_long);
-        if (opposite) {
-            result.units = std::min(*result.units, facts.opposite_book_units);
-            result.shape = native_order::OpeningShape::CloseOpposite;
-        }
+        result.units = explicit_entry_quantity_floor(std::abs(source.requested_qty), staged_.quantity_grid);
         return result;
     }
     // A stop whose transaction needs a fill-time cap still trades the
@@ -19701,12 +19689,6 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         }
     }
     if (source.family == PineOrderFamily::Order) {
-        const bool opposite = facts.position.signed_units != 0.0
-            && ((facts.position.signed_units > 0.0) != source.is_long);
-        if (opposite) {
-            result.units = std::min(*result.units, facts.opposite_book_units);
-            result.shape = native_order::OpeningShape::CloseOpposite;
-        }
         return result;
     }
     // A stop sent to open from flat carries only its own units. A later
@@ -29180,9 +29162,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     }
     if (placement_snapshot && placement_snapshot->family == PineOrderFamily::Order
         && placement_snapshot->oca_type == 1 && !placement_snapshot->oca_name.empty()) {
-        const bool fully_filled = !std::isfinite(placement_snapshot->requested_qty)
-            || event.filled_working >= explicit_entry_quantity_floor(std::abs(placement_snapshot->requested_qty), staged_.quantity_grid);
-        if (fully_filled) {
+        const auto cancel_siblings = [&] {
             detail::ExitScratchRows<native_order::RequestHandle> siblings(*this);
             for (const auto& handle : live_handles_) {
                 if (handle == event.handle()) continue;
@@ -29199,7 +29179,8 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 const auto result = require_host().cancel(sibling);
                 if (result.status == native_order::CancelStatus::Cancelled) retire(sibling);
             }
-        }
+        };
+        cancel_siblings();
     }
     // The over-fill lot a frozen strategy.close(id) or close_all() opened as it
     // crossed a carried short to a long (book_owed_close_follow_up) is a lot of
