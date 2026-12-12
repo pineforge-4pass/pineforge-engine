@@ -30960,8 +30960,10 @@ void visit_bound_openings(const native_order::BindOpenings& owner, const Visit& 
 
 } // namespace
 
-// Market closes already ahead in the book, and earlier fill-recalculation
-// closes whose next open comes before the target can trade.
+// The market closes that fill before the target. At an open every market order
+// fills before a limit or a stop, whichever call came first. Between two market
+// orders the call order decides. A close that waits for the next open comes
+// first only if the target can't trade before that.
 double PendingIntentView::position_before_order(const PlacementSnapshot& target,
         const native_order::RequestHandle& handle, double signed_position) const {
     // An immediate close can leave a fragment until on_native_applied settles it.
@@ -30982,28 +30984,29 @@ double PendingIntentView::position_before_order(const PlacementSnapshot& target,
         && target.placement_script_open_ms == owner_->coof_script_bar_.timestamp
         && std::isfinite(target.exit_levels.limit) && !std::isfinite(target.exit_levels.stop)
         && std::any_of(tail.begin(), tail.end(), staged_close);
-    if (!working && !staged) return signed_position;
+    const auto& queue = owner_->pending_same_bar_commands_;
+    const bool queued = std::any_of(queue.begin(), queue.end(), [](const auto& command) {
+        return command.snapshot.frozen_market_targeted_close;
+    });
+    if (!working && !staged && !queued) return signed_position;
     auto* consumer = owner_->bound_consumer();
     if (!consumer || handle.incarnation == 0) return signed_position;
     const auto& core = as_native_consumer(*consumer).request_core();
     const auto* order = core.find_live(handle);
     if (!order) return signed_position;
-    // At the same open the already working limit keeps priority over a
-    // newly submitted close. Its native threshold includes tick rounding.
-    // A market close comes first on an open that is not known yet.
+    const bool priced = !std::holds_alternative<native_order::Market>(order->request().trigger);
+    // The limit's native threshold includes tick rounding.
     const auto limit_waits = [&] {
         const auto* limit = std::get_if<native_order::Limit>(&order->request().trigger);
         if (!limit) return false;
-        const auto next = owner_->input_scheduler_
-            ? owner_->input_scheduler_->next_source_bar(target.projection_created_bar) : std::optional<Bar>{};
         const auto& bar = owner_->coof_script_bar_;
         const double extreme = owner_->source_path_uses_high_first(bar) ? bar.low : bar.high;
         const auto missed = [&](double price) { return target.is_long ? price > limit->price : price < limit->price; };
-        return missed(target.is_long ? std::min(extreme, bar.close) : std::max(extreme, bar.close))
-            && (!next || missed(next->open));
+        return missed(target.is_long ? std::min(extreme, bar.close) : std::max(extreme, bar.close));
     };
     const bool include_staged = staged && limit_waits();
-    if (!working && !include_staged) return signed_position;
+    const bool include_queued = queued && priced;
+    if (!working && !include_staged && !include_queued) return signed_position;
     const auto book = core.live();
     const auto prior_close = [&](const native_order::LiveRequest& live) -> const PlacementSnapshot* {
         const auto& request = live.request();
@@ -31013,9 +31016,9 @@ double PendingIntentView::position_before_order(const PlacementSnapshot& target,
         if (it == owner_->placement_.end()) return nullptr;
         const auto& close = it->second;
         if ((close.family != PineOrderFamily::Close && close.family != PineOrderFamily::CloseAll)
-            || close.immediately || close.crosses_zero
-            || close.placement_script_open_ms != target.placement_script_open_ms
-            || close.command_sequence >= target.command_sequence) return nullptr;
+            || close.immediately || close.crosses_zero) return nullptr;
+        if (!priced && (close.placement_script_open_ms != target.placement_script_open_ms
+                        || close.command_sequence >= target.command_sequence)) return nullptr;
         return &close;
     };
     const auto close_units = [&](const PlacementSnapshot& close, double available) {
@@ -31039,7 +31042,7 @@ double PendingIntentView::position_before_order(const PlacementSnapshot& target,
         const auto* staged_row = advance_staged();
         if (working) {
             for (const auto& live : book) {
-                if (live.handle() == handle) break;
+                if (!priced && live.handle() == handle) break;
                 if (const auto* close = prior_close(live)) {
                     while (staged_row && staged_row->command_ordinal < close->command_ordinal) {
                         if (!visit(*staged_row)) return;
@@ -31049,7 +31052,11 @@ double PendingIntentView::position_before_order(const PlacementSnapshot& target,
                 }
             }
         }
-        while (staged_row && visit(*staged_row)) staged_row = advance_staged();
+        for (; staged_row; staged_row = advance_staged())
+            if (!visit(*staged_row)) return;
+        if (!include_queued) return;
+        for (const auto& command : queue)
+            if (command.snapshot.frozen_market_targeted_close && !visit(command.snapshot)) return;
     };
     double remaining = std::abs(signed_position);
     // Consecutive closes of a name consume its remaining lots. Keep one
