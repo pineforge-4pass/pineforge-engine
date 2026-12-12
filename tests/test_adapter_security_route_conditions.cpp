@@ -449,29 +449,31 @@ void test_confirmed_daily_publication() {
     }
 }
 
-// Derived from the rule (a request site's route and its requested daily values
-// do not depend on the symbol type; a requested bucket that opens before the
-// chart's first bar is never emitted, for every type). The rule follows
-// TradingView's captures on forex, stock and futures charts, which show no
-// dependence on the symbol type (no values copied); every type here runs on
-// the same bars and session.
+// On 15-minute charts with lookahead off, TradingView shows the first
+// requested daily bucket at its last bar when bar 0 is at the daily open
+// (forex, futures and crypto). When bar 0 is inside the bucket, TradingView
+// never shows that bucket (forex and futures).
 void test_symbol_type_daily_site() {
-    const auto check = [](const char* row, const std::vector<Bar>& bars, std::size_t absent) {
+    const auto check = [](const char* row, const std::vector<Bar>& bars, std::size_t absent,
+                          std::initializer_list<const char*> measured,
+                          std::initializer_list<const char*> route_only) {
         const char* saved = scenario;
         std::string name;
-        bool control_route = false;
-        std::vector<double> control;
-        const auto types = {"stock", "futures", "crypto", "forex", "cfd"};
-        for (auto type = types.begin(); type != types.end(); ++type) {
-            name = std::string(row) + " " + *type;
+        const auto run = [&](GeneratedShape& pine, const char* type) {
+            name = std::string(row) + " " + type;
             scenario = name.c_str();
             Shape shape;
-            shape.type = *type;
-            GeneratedShape pine;
+            shape.type = type;
             pine.site = Site{"D"};
             prime(pine, shape);
             run_pine(pine, bars, shape);
-            if (type == types.begin()) {
+        };
+        bool control_route = false;
+        std::vector<double> control;
+        for (auto type = measured.begin(); type != measured.end(); ++type) {
+            GeneratedShape pine;
+            run(pine, *type);
+            if (type == measured.begin()) {
                 control_route = pine.kernel_routed();
                 control = pine.visible;
             }
@@ -488,11 +490,18 @@ void test_symbol_type_daily_site() {
             for (std::size_t i = 0; i < absent; ++i)
                 CHECK(std::isnan(pine.visible[i]));
         }
+        for (const char* type : route_only) {
+            GeneratedShape pine;
+            run(pine, type);
+            CHECK(pine.kernel_routed() == control_route);
+        }
         scenario = saved;
     };
-    check("R1 D from 00:00Z", grid_bars(480), 0);
+    check("R1 D from 00:00Z", grid_bars(480), 0,
+          {"forex", "futures", "crypto"}, {"stock", "cfd"});
     // The first full day ends after the remaining 72 quarters plus 96 more.
-    check("R2 D from 06:00Z", grid_bars(480, 24), (96 - 24) + 96 - 1);
+    check("R2 D from 06:00Z", grid_bars(480, 24), (96 - 24) + 96 - 1,
+          {"forex", "futures"}, {"crypto", "stock", "cfd"});
 }
 
 }  // namespace
