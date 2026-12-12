@@ -837,7 +837,9 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     CHECK(replace.queued == 2);
     CHECK(replace.both_clean);
     CHECK(replace.trades_after_fills == 1);
-    // Measured on TradingView (2026-12-02): the buy opens first.
+    // "Measured on TradingView (2026-12-02)", here and below: recorded with a script
+    // that makes the same calls with the same sizes, on both sides, over a whole
+    // chart. The buy opens first.
     CHECK(replace.get_trade(0).is_long);
     // Measured on TradingView (2026-12-02): the replacement sells the long.
     CHECK(replace.get_trade(0).entry_id == "REP-L");
