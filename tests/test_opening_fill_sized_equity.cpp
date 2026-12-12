@@ -43,8 +43,8 @@
  *     is refused. The short is 400 under margin, so 12 units are called at
  *     the open and the remaining 988 close on bar 4.
  * P5: the short explicitly requests 990 so the turn can default to a fixed
- *     1009 units with T2's prices and equity. At 100.20 the turn can close
- *     the short but cannot fund the long. One row closes 990 with no margin call.
+ *     1009 units with T2's prices and equity. At 100.20 the turn costs more
+ *     than that equity, so it fills nothing. The short is held and closes on bar 4.
  *
  * TradingView: measured on flat short openings (two readings) and a market turn (one reading);
  * flat long openings keep the previous allowance, not measured.
@@ -156,45 +156,31 @@ std::vector<Bar> flat_bars(double gap_open) {
     return bars;
 }
 
-void check_long_close(const Trade& trade, double fill, double held) {
-    CHECK(trade.is_long && trade.entry_id == "Entry" && trade.qty == held);
-    CHECK(trade.entry_time == at(1) && near(trade.entry_price, fill));
-    CHECK(trade.exit_time == at(4) && near(trade.exit_price, kClose));
-    CHECK(trade.exit_comment != "Margin call");
-}
-
 void flat_opening_over_sized_equity() {
     for (bool is_long : {true, false}) {
-        // F1 long expectation corrected: 0 units, 0 rows -> 989 units, 2 rows, because
-        // the 39.50 excess is under one lot at 101.05. All 990 fill and one is called.
+        // Recorded on TradingView 2026-12-12. The open of 101.05 exceeds
+        // the price limit of 100000 / 990. The whole order is refused,
+        // with no one-unit allowance.
+        // Long expectation corrected: 989 units, 2 rows -> 0 units, 0 rows,
+        // because 990 x 101.05 exceeds 100000.
         FlatOpening book(is_long);
         book.feed(flat_bars(101.05));
-        const double held = is_long ? 989.0 : 0.0;
-        CHECK(book.position_at(1) == held);
-        CHECK(book.position_at(2) == held);
-        CHECK(book.trade_count() == (is_long ? 2 : 0));
-        if (!is_long || book.trade_count() != 2) continue;
-        const Trade called = book.get_trade(0);
-        CHECK(called.is_long && called.entry_id == "Entry" && called.qty == 1.0);
-        CHECK(called.entry_time == at(1) && near(called.entry_price, 101.05));
-        CHECK(called.exit_time == at(1) && near(called.exit_price, 101.05));
-        CHECK(called.exit_comment == "Margin call");
-        check_long_close(book.get_trade(1), 101.05, held);
+        CHECK(book.position_at(1) == 0.0);
+        CHECK(book.position_at(2) == 0.0);
+        CHECK(book.trade_count() == 0);
     }
 }
 
 void flat_opening_over_sized_equity_at_point_value() {
     for (bool is_long : {true, false}) {
-        // F2 long expectation corrected: 0 units, 0 rows -> 19 units, 1 row, because
-        // the 700 excess fits the 5300 allowance. The fill check at this point value
-        // does not call a flat long sized at 99 percent.
+        // Recorded on TradingView (2026-12-12) at a point value of 50.
+        // Long expectation corrected: 19 units, 1 row -> 0 units, 0 rows,
+        // because 19 x 106 x 50 exceeds 100000. The whole opening is refused.
         FlatOpening book(is_long, 50.0);
         book.feed(flat_bars(106.0));
-        const double held = is_long ? 19.0 : 0.0;
-        CHECK(book.position_at(1) == held);
-        CHECK(book.position_at(2) == held);
-        CHECK(book.trade_count() == (is_long ? 1 : 0));
-        if (is_long && book.trade_count() == 1) check_long_close(book.get_trade(0), 106.0, held);
+        CHECK(book.position_at(1) == 0.0);
+        CHECK(book.position_at(2) == 0.0);
+        CHECK(book.trade_count() == 0);
     }
 }
 
@@ -336,16 +322,20 @@ void turn_fixed_over_sized_equity() {
     Turn book({QtyType::FIXED, 1009.0}, 990.0);
     book.feed(turn_bars(100.2));
     CHECK(book.position_at(1) == -990.0);
-    CHECK(book.position_at(2) == 0.0);
-    CHECK(book.position_at(3) == 0.0);
+    // Derived, not measured: the fixed 1009 units cost more at the open than
+    // the equity at the calling close, so the turn fills nothing and the short
+    // is held. The same shape with an explicit size was measured on
+    // TradingView (2026-12-12).
+    CHECK(book.position_at(2) == -990.0);
+    CHECK(book.position_at(3) == -990.0);
     CHECK(book.trade_count() == 1);
     if (book.trade_count() != 1) return;
-    const Trade closed_short = book.get_trade(0);
-    CHECK(!closed_short.is_long && closed_short.entry_id == "Short");
-    CHECK(closed_short.qty == 990.0 && near(closed_short.entry_price, kClose));
-    CHECK(closed_short.entry_time == at(1) && closed_short.exit_time == at(2));
-    CHECK(near(closed_short.exit_price, 100.2) && closed_short.exit_id == "Long");
-    CHECK(closed_short.exit_comment != "Margin call");
+    const Trade t = book.get_trade(0);
+    CHECK(!t.is_long && t.entry_id == "Short" && t.qty == 990.0);
+    CHECK(near(t.entry_price, kClose) && t.entry_time == at(1));
+    CHECK(near(t.exit_price, 100.2));
+    CHECK(t.exit_time == at(4) && t.exit_id != "Long");
+    CHECK(t.exit_comment != "Margin call");
 }
 
 }  // namespace

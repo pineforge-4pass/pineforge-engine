@@ -195,31 +195,27 @@ void cap_stream_phase() {
 
 class DirectionGateProbe final : public source::PineNativeHost {
 public:
-    enum class Change { SetBeforeFill, ClearBeforeFill };
-
-    explicit DirectionGateProbe(Change change) : change_(change) {
+    // allowed: 1 = long only, -1 = short only, set once for the whole run.
+    DirectionGateProbe(int allowed, bool held) : allowed_(allowed), held_(held) {
         source::PineStrategyConfig config;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 1.0;
         config.pyramiding = 2;
         configure_pine_strategy(config);
+        set_pine_risk_direction(allowed);
     }
 
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0)
-            strategy_entry("L", true, kNaN, kNaN, 1.0);
-        if (pine_bar_index() == 1) {
-            if (change_ == Change::ClearBeforeFill) set_pine_risk_direction(1);
-            strategy_entry("S", false, 150.0, kNaN, 1.0);
-        }
-        if (pine_bar_index() == 2) {
-            set_pine_risk_direction(
-                change_ == Change::SetBeforeFill ? 1 : 0);
-        }
+        const bool is_long = allowed_ > 0;
+        if (pine_bar_index() == 0 && held_)
+            strategy_entry("H", is_long, kNaN, kNaN, 1.0);
+        if (pine_bar_index() == 1)
+            strategy_entry("O", !is_long, is_long ? 150.0 : 50.0, kNaN, 1.0);
     }
 
 private:
-    Change change_;
+    int allowed_;
+    bool held_;
 };
 
 void direction_gate() {
@@ -227,15 +223,21 @@ void direction_gate() {
         flat(1'000), flat(2'000), flat(3'000),
         flat(4'000, 200), flat(5'000, 200), flat(6'000, 200),
     };
-    DirectionGateProbe set(DirectionGateProbe::Change::SetBeforeFill);
-    run_rich(set, spike);
-    CHECK(near(set.live_position_size(), 0.0));
-    CHECK(set.trade_count() == 1);
-
-    DirectionGateProbe cleared(DirectionGateProbe::Change::ClearBeforeFill);
-    run_rich(cleared, spike);
-    CHECK(near(cleared.live_position_size(), -1.0));
-    CHECK(cleared.trade_count() == 1);
+    const std::vector<Bar> dip = {
+        flat(1'000), flat(2'000), flat(3'000),
+        flat(4'000, 40), flat(5'000, 40), flat(6'000, 40),
+    };
+    // Recorded on TradingView 2026-12-12: with only the held side allowed
+    // from the first bar, an opposite limit of one unit closes the held lot
+    // and opens nothing; from flat it does nothing. The same on both sides.
+    for (const int allowed : {1, -1}) {
+        for (const bool held : {true, false}) {
+            DirectionGateProbe probe(allowed, held);
+            run_rich(probe, allowed > 0 ? spike : dip);
+            CHECK(near(probe.live_position_size(), 0.0));
+            CHECK(probe.trade_count() == (held ? 1 : 0));
+        }
+    }
 }
 
 class ExplicitPercentSizing final : public source::PineNativeHost {
@@ -397,15 +399,28 @@ void affordability_surplus() {
         CHECK(near(host.get_trade(2).entry_price, 1.08228, 1e-9));
     }
 
-    // pine_fills.cpp:6408 excludes POOC from the one-unit surplus branch.
-    // The same tape therefore closes the carried long without creating the
-    // third, one-unit short row.
+    // With orders on close, the call trades first at that close and the
+    // script's turn after it. The turn was sized on the units held before
+    // the call, so it is one unit too large and opens one unit short.
+    // expectation corrected: 2 trades -> 3. Derived, not measured:
+    // TradingView shows this order and these sizes at a close, on other
+    // bars. The old value had no TradingView reading.
     AffordabilitySurplusProbe pooc(true);
     pooc.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(pooc.last_error().empty());
-    CHECK(pooc.trade_count() == 2);
-    for (int index = 0; index < pooc.trade_count(); ++index)
-        CHECK(pooc.get_trade(index).is_long);
+    CHECK(pooc.trade_count() == 3);
+    if (pooc.trade_count() == 3) {
+        CHECK(pooc.get_trade(0).is_long);
+        CHECK(near(pooc.get_trade(0).qty, 1.0, 1e-9));
+        CHECK(near(pooc.get_trade(0).exit_price, 1.08228, 1e-9));
+        CHECK(pooc.get_trade(0).exit_comment == "Margin call");
+        CHECK(pooc.get_trade(1).is_long);
+        CHECK(near(pooc.get_trade(1).qty, 925'119.73, 1e-6));
+        CHECK(near(pooc.get_trade(1).exit_price, 1.08228, 1e-9));
+        CHECK(!pooc.get_trade(2).is_long);
+        CHECK(near(pooc.get_trade(2).qty, 1.0, 1e-9));
+        CHECK(near(pooc.get_trade(2).entry_price, 1.08228, 1e-9));
+    }
 }
 
 class CapResidualProbe final : public source::PineNativeHost {

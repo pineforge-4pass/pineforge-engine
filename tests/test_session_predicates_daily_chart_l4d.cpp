@@ -308,6 +308,8 @@ void test_xauusd_1d_stream_realtime_bar() {
     std::printf("test_xauusd_1d_stream_realtime_bar\n");
     SessionProbeEngine eng;
     eng.set_syminfo_session(kXauSession);
+    // This feed starts its day at the 17:00 break, before the first trade.
+    eng.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     eng.set_syminfo_timezone(kNyTz);
     const auto warmup = daily_bars(kMon_1700_ET, 4);  // Mon..Thu
     const bool began = eng.stream_begin(warmup.data(), (int)warmup.size(), "D", "D");

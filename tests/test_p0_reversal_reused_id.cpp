@@ -105,20 +105,13 @@ public:
             {i, signed_position_size(), live_position_size(), closed_trade_count()});
         if (i == 0) strategy_entry("L", true);
         if (i == 2) {
-            // S is already live when T is placed, so the pending opposite
-            // opening keeps T out of the deferred same-side-add queue.
-            // close_all reparents BOTH entries. Its Applied callback runs
-            // S then T before sampling the live sign: +32 -> 0 -> -32 -> +32.
-            // Kernel cycles 2 and 3 are invisible to the adapter's sign
-            // counter, which stays at 1 through all three notifications.
+            // Both entries include the opposite side projected at the call.
             strategy_entry("S", false);
             strategy_entry("T", true);
             strategy_close_all();
         }
         if (i == 4) strategy_entry("B", false);
-        // B really holds a short before its long reversal. At that reversal
-        // the kernel cycle is 5, the adapter cycle is 3, and B's historical
-        // short membership admits the old cycle-guard purge of its new lot.
+        // The long reuses the short's id for both percentage exits.
         if (i == 6) strategy_entry("B", true);
         if (i == 8)
             strategy_exit("B50", "B", bar.close + 0.25, kNaN,
@@ -241,23 +234,19 @@ void verify_reused_id_after_batched_flips(
         const ReusedIdAfterBatchedFlipsHost& host, Checks& checks) {
     checks.require(host.last_error().empty(), "run error: " + host.last_error());
 
-    // Public economic oracle, using the same absolute percentage targets as
-    // the four fixtures above: close L's +32, open S's -32, reverse to T's
-    // +32 at the same open. Reverse T to B's -32, then reuse B for +32.
-    // B50 closes 50% * 32 = 16; the distinct B25 closes 25% * 32 = 8,
-    // leaving +8. With B's credit erased, B50 can still use physical 32,
-    // but B25 falls back to 25% of the residual 16 = 4.
+    // Measured on TradingView (2026-12-12): the buy adds to the long, the sell takes the oldest units first and the whole close sells the rest.
     const std::array<ExpectedFill, 6> expected{{
+        {32.0, true, "S", 3},
+        {32.0, true, "S", 3},
         {32.0, true, "__close__", 3},
-        {32.0, false, nullptr, 3},
-        {32.0, true, nullptr, 5},
         {32.0, false, nullptr, 7},
         {16.0, true, "B50", 9},
         {8.0, true, "B25", 11}}};
-    const std::array<const char*, 6> entry_ids{{"L", "S", "T", "B", "B", "B"}};
+    // Measured on TradingView (2026-12-12): the added long supplies both same-open trades.
+    const std::array<const char*, 6> entry_ids{{"L", "T", "T", "B", "B", "B"}};
     const std::array<int, 6> entry_bars{{1, 3, 3, 5, 7, 7}};
     checks.require(host.closed_trade_count() == expected.size(),
-                   "one close_all row, three reversal rows and two percentage rows");
+                   "three trades at the shared open, one reversal and two percentage exits");
     for (std::size_t i = 0; i < expected.size() && i < host.closed_trade_count(); ++i) {
         const Trade trade = host.get_trade(static_cast<int>(i));
         const auto& want = expected[i];
@@ -286,8 +275,9 @@ void verify_reused_id_after_batched_flips(
     };
     position(0, 0.0, 0);
     position(2, 32.0, 0);
-    position(3, 32.0, 2);
-    position(4, 32.0, 2);
+    // Measured on TradingView (2026-12-12): the three trades leave no position for the next entry to close.
+    position(3, 0.0, 3);
+    position(4, 0.0, 3);
     position(6, -32.0, 3);
     position(8, 32.0, 4);
     position(10, 16.0, 5);

@@ -29,11 +29,6 @@ struct PlacementTag {
     friend type access(PlacementTag);
 };
 template struct PrivateAccess<PlacementTag, &ps::PineExecutionAdapter::placement_>;
-struct CycleTag {
-    using type = std::int64_t ps::PineExecutionAdapter::*;
-    friend type access(CycleTag);
-};
-template struct PrivateAccess<CycleTag, &ps::PineExecutionAdapter::current_position_cycle_>;
 
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
@@ -183,7 +178,7 @@ private:
         observation.average = position_avg_price();
         observation.equity_api = current_equity();
         observation.exposure = adapter_.source_unclosed_qty_for("S");
-        observation.cycle = adapter_.*access(CycleTag{});
+        observation.cycle = position_cycle_seq();
         observation.trades = trade_count();
         observation.pending = pending_order_count();
         for (const auto& working : native_working_requests())
@@ -204,7 +199,7 @@ private:
             row.target = snapshot.legs.target().incarnation;
             row.origin = snapshot.bracket_origin.incarnation;
             row.predecessor = snapshot.projection_predecessor;
-            row.cycle = snapshot.placement_cycle;
+            row.cycle = snapshot.placement_cycle();
             row.script_ms = snapshot.placement_script_open_ms;
             row.qty = snapshot.requested_qty;
             row.percent = snapshot.qty_percent;

@@ -436,7 +436,20 @@ RemainingProjection project_remaining(const Remaining& remaining) {
     if (std::holds_alternative<NoTarget>(remaining)) {
         return RemainingProjectionNoTarget{};
     }
+    if (const auto* units = std::get_if<RemainingUnits>(&remaining)) {
+        return RemainingProjectionUnits{units->q, units->roundoff};
+    }
     return RemainingProjectionUnits{working_units(remaining)};
+}
+
+// Group reductions and partial executions both consume the front of the
+// working quantity. Its rounding remainder belongs to the unspent tail.
+RemainingUnits remaining_tail(const Remaining& before, double after, double deducted = 0.0) noexcept {
+    const auto* units = std::get_if<RemainingUnits>(&before);
+    if (!units || after == 0.0 || units->roundoff == 0.0) return {after};
+    const auto difference = Transact::sum(units->q, -deducted);
+    const auto tail = Transact::sum(after, units->roundoff + difference.roundoff);
+    return {tail.signed_units, tail.roundoff};
 }
 
 bool checked_add_positive(double a, double b, double* out) noexcept {
@@ -455,11 +468,11 @@ bool checked_add_positive(double a, double b, double* out) noexcept {
 // Added back, closed + |opened| can round one ulp either side of the units, so
 // such a fill is charged exactly the plan's units. Every other fill keeps the
 // checked sum, which is exact when one part is zero.
-bool transact_filled_units(double plan_units, double closed, double opened,
+bool transact_filled_units(Transact action, double closed, double opened,
                            double* out) noexcept {
-    const double units = std::abs(plan_units);
-    if (closed > 0.0 && opened != 0.0 && closed < units
-        && std::abs(opened) == units - closed) {
+    const double units = std::abs(action.signed_units);
+    if (closed > 0.0 && opened != 0.0 && closed <= units
+        && std::abs(opened) == action.opening_magnitude(units - closed)) {
         *out = units;
         return true;
     }
@@ -764,6 +777,24 @@ std::optional<CoreFailure> observe_openings_checked(const TargetObservation& obs
     });
 }
 
+// A working close ends with the last lot of its bound scope. A request
+// waiting for its parent or a roster read at match has no fixed scope yet.
+// Preserve errors reading a selection instead of counting it as empty.
+std::variant<bool, CoreFailure> bound_scope_empty(const Authority& authority,
+                                                 const TargetObservation& observation) {
+    if (const auto* book = std::get_if<BookClose>(&authority))
+        return !book_close_alive(observation, *book);
+    if (const auto* opening = std::get_if<OpeningClose>(&authority))
+        return !opening_close_alive(observation, *opening);
+    if (const auto* openings = std::get_if<OpeningsClose>(&authority)) {
+        std::size_t live_count = 0;
+        if (const auto error = observe_openings_checked(observation, *openings, &live_count))
+            return *error;
+        return live_count == 0;
+    }
+    return false;
+}
+
 bool current_shape(const LiveRequest& live) noexcept {
     const auto& request = live.request();
     if (!std::holds_alternative<Market>(request.trigger)
@@ -872,7 +903,12 @@ bool same_p_continuation(const LiveRequest& live, const MatchCursor& cursor) noe
 // stays as it was, and this adds one to them.
 bool open_grant_birth_ok(const LiveRequest& live, const MatchCursor& cursor,
                          bool open_activation_grant) noexcept {
-    return open_activation_grant
+    // An explicit destination can be the very open at which a fill
+    // created this request. The walk already checks the sub-bar.
+    const auto& target = live.request().destination;
+    const bool at_open = target && target->interval_index == cursor.point.interval_index
+        && target->slot == 0 && cursor.point.path_phase == NativePathPhase::Open;
+    return (open_activation_grant || at_open)
         && (cursor.point.path_phase == NativePathPhase::Open
             || (live.definition != nullptr
                 && live.definition->origin == RequestOrigin::KernelLiquidation
@@ -1430,6 +1466,12 @@ struct IsVector<std::vector<Item, Allocator>> : std::true_type {};
 
 template <class Ar, class T> void archive_value(Ar& ar, T& item);
 
+// The journal has always stored a word for this now empty marker.
+template <class Ar> void archive_value(Ar& ar, Market&) {
+    uint64_t reserved = 0;
+    ar(reserved);
+}
+
 template <class Ar> void archive_io(Ar& ar, BindOpenings& item);
 template <class Ar> void archive_io(Ar& ar, OpeningsClose& item);
 template <class Ar> void archive_io(Ar& ar, SelectedExposure& item);
@@ -1755,8 +1797,38 @@ template <class Ar> void archive_io(Ar& ar, SelectedExposure& item) {
     ar(item.cycle); ar(item.incarnations);
 }
 template <class Ar> void archive_io(Ar& ar, Request& item) {
-    ar(item.intent); ar(item.label); ar(item.comment); ar(item.trigger);
-    ar(item.capacity); ar(item.owner); ar(item.group); ar(item.anchor);
+    ar(item.intent); ar(item.label); ar(item.comment);
+    // Only numbered requests prefix the ordinary trigger with a call.
+    constexpr uint32_t numbered = std::variant_size_v<Trigger>;
+    if constexpr (Ar::saving) {
+        if (item.call_ordinal) { ar(numbered); ar(item.call_ordinal); }
+        ar(item.trigger);
+    } else {
+        uint32_t index = 0;
+        ar(index);
+        item.call_ordinal = 0;
+        if (index == numbered) { ar(item.call_ordinal); ar(index); }
+        archive_variant_load<0>(ar, item.trigger, index);
+    }
+    ar(item.capacity); ar(item.owner); ar(item.group);
+    // With the bit clear, the two priorities still follow the anchor directly.
+    constexpr uint32_t destination_bit = uint32_t{1} << 31;
+    uint32_t tag = 0;
+    if constexpr (Ar::saving) {
+        tag = static_cast<uint32_t>(item.anchor.index());
+        if (item.destination) tag |= destination_bit;
+        ar(tag);
+        std::visit([&](auto& anchor) { ar(anchor); }, item.anchor);
+        if (item.destination) ar(*item.destination);
+    } else {
+        ar(tag);
+        archive_variant_load<0>(ar, item.anchor, tag & ~destination_bit);
+        if (tag & destination_bit) {
+            item.destination = PathPoint{};
+            ar(*item.destination);
+        } else item.destination.reset();
+    }
+    ar(item.fill_priority.open); ar(item.fill_priority.path);
 }
 template <class Ar> void archive_io(Ar& ar, RequestDefinition& item) {
     ar(item.handle); ar(item.request); ar(item.birth); ar(item.predecessor);
@@ -4450,7 +4522,8 @@ LiveRequest WorkingRequestCore::make_live(DefinitionRef definition, const Comman
     }
     if (std::holds_alternative<Independent>(request.owner)) {
         if (const auto* transact = as_transact(request.intent)) {
-            live.remaining = RemainingUnits{std::abs(transact->signed_units)};
+            live.remaining = RemainingUnits{std::abs(transact->signed_units),
+                transact->signed_units < 0.0 ? -transact->roundoff : transact->roundoff};
             live.authority = BookTransaction{};
         } else if (const auto* reverse_to = as_reverse_to(request.intent)) {
             live.remaining = RemainingUnits{std::abs(reverse_to->signed_units)};
@@ -4483,7 +4556,8 @@ LiveRequest WorkingRequestCore::make_live(DefinitionRef definition, const Comman
     if (const auto* wait = std::get_if<WaitForApplied>(&request.owner)) {
         live.authority = Wait{wait->parent};
         if (const auto* transact = as_transact(request.intent)) {
-            live.remaining = RemainingUnits{std::abs(transact->signed_units)};
+            live.remaining = RemainingUnits{std::abs(transact->signed_units),
+                transact->signed_units < 0.0 ? -transact->roundoff : transact->roundoff};
         } else if (const auto* reduce = as_reduce(request.intent)) {
             if (is_owner_opened(*reduce)) live.remaining = RemainingUnbound{};
             else if (fraction_size(*reduce)) live.remaining = RemainingDeferred{};
@@ -5560,13 +5634,6 @@ bool WorkingRequestCore::refresh_allowance(
         for (const auto& opening : ObservationRows{observation})
             has_live_member = has_live_member || opening.has_live_matching_lot;
         if (!has_live_member) return false;
-    } else if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        if (!book_close_alive(observation, *close)) return false;
-    } else if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        if (!opening_close_alive(observation, *close)) return false;
-    } else if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (observe_openings_checked(observation, *close, &live_count) || live_count == 0) return false;
     } else if (std::holds_alternative<UnboundBookClose>(live.authority)) {
         // An unbound close binds here only when it carried a binding the
         // book still has (ReplaceOptions::keep_binding) and the caller hands
@@ -5575,6 +5642,9 @@ bool WorkingRequestCore::refresh_allowance(
         // the evaluation, which binds it with a CloseBoundEvent or ends it.
         if (!next_timeline_ordinal || !live.definition->kept_binding) return false;
         return refresh_kept_binding(live, context, observation, *next_timeline_ordinal);
+    } else {
+        const auto scope = bound_scope_empty(live.authority, observation);
+        if (std::holds_alternative<CoreFailure>(scope) || std::get<bool>(scope)) return false;
     }
     if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
         return false;
@@ -5749,46 +5819,18 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         return finish_mutation(std::move(plan));
     }
 
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        if (!book_close_alive(observation, *close)) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(
-                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            return finish_mutation(std::move(plan));
-        }
-    }
-    if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        if (!opening_close_alive(observation, *close)) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(
-                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            return finish_mutation(std::move(plan));
-        }
-    }
-
-    if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *close, &live_count)) {
-            return PreparationError{*error, EventId{identity_, 0}, target};
-        }
-        if (live_count == 0) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(
-                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            return finish_mutation(std::move(plan));
-        }
+    const auto scope = bound_scope_empty(live.authority, observation);
+    if (const auto* error = std::get_if<CoreFailure>(&scope))
+        return PreparationError{*error, EventId{identity_, 0}, target};
+    if (std::get<bool>(scope)) {
+        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+        MutationPlan plan = begin_plan();
+        plan.events.emplace_back(make_cancelled(
+                ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
+                context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
+        plan.live_change = kLiveErase;
+        plan.live_index = live_index;
+        return finish_mutation(std::move(plan));
     }
 
     if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
@@ -5882,30 +5924,15 @@ Preparation<Installed> WorkingRequestCore::apply_evaluation(
         return Installed{finish_direct(first)};
     }
 
-    const bool book_gone = std::holds_alternative<BookClose>(live.authority)
-        && !book_close_alive(observation, std::get<BookClose>(live.authority));
-    const bool opening_gone = std::holds_alternative<OpeningClose>(live.authority)
-        && !opening_close_alive(observation, std::get<OpeningClose>(live.authority));
-    if (book_gone || opening_gone) {
+    const auto scope = bound_scope_empty(live.authority, observation);
+    if (const auto* error = std::get_if<CoreFailure>(&scope))
+        return PreparationError{*error, EventId{identity_, 0}, target};
+    if (std::get<bool>(scope)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         begin_direct();
         return end_direct(live_index, make_cancelled(
                 ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
                 context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-    }
-
-    if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *close, &live_count)) {
-            return PreparationError{*error, EventId{identity_, 0}, target};
-        }
-        if (live_count == 0) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            begin_direct();
-            return end_direct(live_index, make_cancelled(
-                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-        }
     }
 
     if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
@@ -6764,6 +6791,11 @@ Preparation<Installed> WorkingRequestCore::apply_terms(
     return Installed{finish_direct(first)};
 }
 
+ExecutionScope WorkingRequestCore::cohort_fill_scope(SelectedExposure&& covered) const {
+    if (instance_->close_order == CloseOrder::OldestFirst) return execution::Book{};
+    return std::move(covered);
+}
+
 Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
         const RequestHandle& target,
         const ExecutionProposal& proposal,
@@ -7015,6 +7047,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
             || proposal.inspected_opened_units != 0.0) {
             return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
         }
+        canonical_scope = cohort_fill_scope(std::move(*scope));
     } else if (std::holds_alternative<BookTransaction>(live.authority)
                || std::holds_alternative<ArmedTransaction>(live.authority)
                || std::holds_alternative<BookClose>(live.authority)) {
@@ -7062,7 +7095,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
 
     double filled = proposal.inspected_closed_units;
     if (plan_transact) {
-        if (!transact_filled_units(plan_transact->signed_units,
+        if (!transact_filled_units(*plan_transact,
                                    proposal.inspected_closed_units,
                                    proposal.inspected_opened_units, &filled)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
@@ -7104,7 +7137,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
                 units_exhausted = true;
                 after = 0.0;
             }
-            remaining_after = RemainingProjectionUnits{after};
+            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled));
         }
     }
 
@@ -7169,7 +7202,8 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
     impl->can_retain = !flatten && !units_exhausted;
     if (impl->can_retain) {
         LiveRequest kept = live;
-        kept.remaining = RemainingUnits{std::get<RemainingProjectionUnits>(remaining_after).q};
+        const auto projection = std::get<RemainingProjectionUnits>(remaining_after);
+        kept.remaining = RemainingUnits{projection.q, projection.roundoff};
         kept.allowance = allowance_after;
         impl->retain_live = std::move(kept);
     }
@@ -7483,6 +7517,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
             || proposal.inspected_opened_units != 0.0) {
             return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
         }
+        canonical_scope = cohort_fill_scope(std::move(*scope));
     } else if (std::holds_alternative<BookTransaction>(live.authority)
                || std::holds_alternative<ArmedTransaction>(live.authority)
                || std::holds_alternative<BookClose>(live.authority)) {
@@ -7530,7 +7565,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
 
     double filled = proposal.inspected_closed_units;
     if (plan_transact) {
-        if (!transact_filled_units(plan_transact->signed_units,
+        if (!transact_filled_units(*plan_transact,
                                    proposal.inspected_closed_units,
                                    proposal.inspected_opened_units, &filled)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
@@ -7572,7 +7607,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
                 units_exhausted = true;
                 after = 0.0;
             }
-            remaining_after = RemainingProjectionUnits{after};
+            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled));
         }
     }
 
@@ -7715,8 +7750,8 @@ InstallResult WorkingRequestCore::apply_execution(
     const std::size_t first = history_end();
     append_direct(std::move(event), false);
     if (retain) {
-        live.remaining =
-                RemainingUnits{std::get<RemainingProjectionUnits>(values->remaining_after).q};
+        const auto& tail = std::get<RemainingProjectionUnits>(values->remaining_after);
+        live.remaining = RemainingUnits{tail.q, tail.roundoff};
         live.allowance = std::move(values->allowance_after);
     } else {
         erase_live(values->live_index);
@@ -7868,8 +7903,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     reduced.effect = GroupEffect::Reduce;
     reduced.requested_delta = payload->filled_working;
     reduced.actual_deduction = absorbed ? 0.0 : deduct;
-    reduced.before = RemainingUnits{before_q};
-    reduced.after = RemainingProjectionUnits{after_q};
+    reduced.before = remaining_tail(live.remaining, before_q);
+    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction);
+    reduced.after = project_remaining(tail);
     plan.events.emplace_back(std::move(reduced));
     plan.receipt_outcome = ordinal;
     if (exhausted) {
@@ -7879,7 +7915,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
             throw std::invalid_argument("native timeline ordinal reused or regressed");
         }
         LiveRequest snapshot = live;
-        snapshot.remaining = RemainingUnits{before_q};
+        snapshot.remaining = remaining_tail(live.remaining, before_q);
         plan.events.emplace_back(make_cancelled(
                 cancel_ord, snapshot, CancelReason::Group, applied,
                 payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
@@ -7887,7 +7923,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
         plan.live_index = live_index;
     } else if (!absorbed) {
         LiveRequest updated = live;
-        updated.remaining = RemainingUnits{after_q};
+        updated.remaining = tail;
         plan.live_change = kLiveUpdate;
         plan.live_index = live_index;
         plan.live_row = std::move(updated);
@@ -8033,8 +8069,9 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     reduced.effect = GroupEffect::Reduce;
     reduced.requested_delta = filled_working;
     reduced.actual_deduction = absorbed ? 0.0 : deduct;
-    reduced.before = RemainingUnits{before_q};
-    reduced.after = RemainingProjectionUnits{after_q};
+    reduced.before = remaining_tail(live.remaining, before_q);
+    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction);
+    reduced.after = project_remaining(tail);
     if (exhausted) {
         uint64_t cancel_ord = ordinal + 1;
         if (cancel_ord == 0 || cancel_ord == std::numeric_limits<uint64_t>::max()
@@ -8042,7 +8079,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
             throw std::invalid_argument("native timeline ordinal reused or regressed");
         }
         LiveRequest snapshot = live;
-        snapshot.remaining = RemainingUnits{before_q};
+        snapshot.remaining = remaining_tail(live.remaining, before_q);
         CancelledEvent cancelled = make_cancelled(
                 cancel_ord, snapshot, CancelReason::Group, applied,
                 payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index);
@@ -8057,7 +8094,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     seal_direct(1, false, true, false);
     const std::size_t first = history_end();
     append_direct(std::move(reduced), false);
-    if (!absorbed) live.remaining = RemainingUnits{after_q};
+    if (!absorbed) live.remaining = tail;
     receipt(ordinal);
     return Installed{finish_direct(first)};
 }
@@ -8492,21 +8529,10 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_bound_expiry(
         return NoChange{NoChangeReason::NotWorking};
     }
     const LiveRequest& live = live_[live_index];
-    bool gone = false;
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        gone = !book_close_alive(observation, *close);
-    } else if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        gone = !opening_close_alive(observation, *close);
-    } else if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *close, &live_count)) {
-            return PreparationError{*error, physical_cause, child};
-        }
-        gone = live_count == 0;
-    } else {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    if (!gone) return NoChange{NoChangeReason::NoTransition};
+    const auto scope = bound_scope_empty(live.authority, observation);
+    if (const auto* error = std::get_if<CoreFailure>(&scope))
+        return PreparationError{*error, physical_cause, child};
+    if (!std::get<bool>(scope)) return NoChange{NoChangeReason::NoTransition};
     int64_t decision_time_ms = 0;
     int decision_bar_index = -1;
     if (const CommandEvent* cause_event = event_at(physical_cause)) {
@@ -8579,21 +8605,10 @@ Preparation<Installed> WorkingRequestCore::apply_bound_expiry(
         return NoChange{NoChangeReason::NotWorking};
     }
     const LiveRequest& live = live_[live_index];
-    bool gone = false;
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        gone = !book_close_alive(observation, *close);
-    } else if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        gone = !opening_close_alive(observation, *close);
-    } else if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *close, &live_count)) {
-            return PreparationError{*error, physical_cause, child};
-        }
-        gone = live_count == 0;
-    } else {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    if (!gone) return NoChange{NoChangeReason::NoTransition};
+    const auto scope = bound_scope_empty(live.authority, observation);
+    if (const auto* error = std::get_if<CoreFailure>(&scope))
+        return PreparationError{*error, physical_cause, child};
+    if (!std::get<bool>(scope)) return NoChange{NoChangeReason::NoTransition};
     int64_t decision_time_ms = 0;
     int decision_bar_index = -1;
     if (const CommandEvent* cause_event = event_at(physical_cause)) {
@@ -9284,7 +9299,8 @@ detail::ScratchStatus NativeStrategyHost::visit_native_open_lots(
         double adverse = lot.max_drawdown;
         if (std::isfinite(mark)) {
             const double move = (is_long ? (mark - lot.price) : (lot.price - mark)) * lot.qty;
-            row.unrealized_pnl = move * point_value * fx - row.entry_commission;
+            row.unrealized_pnl = lot_profit(lot.price, mark, lot.qty, is_long, fx)
+                - row.entry_commission;
             favorable = std::max(favorable, move);
             adverse = std::max(adverse, -move);
         }

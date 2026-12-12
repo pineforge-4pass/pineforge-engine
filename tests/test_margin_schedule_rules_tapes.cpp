@@ -34,9 +34,7 @@
  * exit price in ticks, entry and exit time, and the row count.
  *
  * kKnownDivergences names the tapes the engine does not reproduce yet; each
- * must still differ. Every switch of MarginScheduleSwitches ships on, which
- * this test checks; turned off alone, a switch pinned here costs at least one
- * tape. And every tape is replayed forward too -- stream_begin() over its
+ * must still differ. Every tape is replayed forward too -- stream_begin() over its
  * first bar, stream_push_bar() for every later one -- whose closed trades
  * must be the backtest's, every field bit for bit.
  *
@@ -92,7 +90,6 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr std::size_t kTapes = 39;
 constexpr std::size_t kTvRows = 670;
 
-using pineforge::source::detail::MarginScheduleSwitches;
 
 // Tapes the engine does not reproduce yet: path and a one-line reason. A
 // listed tape that starts matching fails the test until it is removed.
@@ -376,29 +373,6 @@ std::string first_difference(const std::vector<Row>& tv, const Outcome& engine) 
     return {};
 }
 
-MarginScheduleSwitches all_on() {
-    static_assert(sizeof(MarginScheduleSwitches) == 10 * sizeof(bool),
-                  "MarginScheduleSwitches changed: name its new field here and in the ablation table");
-    MarginScheduleSwitches on;
-    on.short_call_gate = true;
-    on.short_path_points = true;
-    on.lagged_short_follow_up = true;
-    on.pending_veto_first = true;
-    on.frozen_reversal_close = true;
-    on.add_signal_close = true;
-    on.whole_share_lagged_follow_up = true;
-    on.long_call_gain_loss = true;
-    on.close_call_follow_up_at_open = true;
-    on.close_follow_up_after_script = true;
-    return on;
-}
-
-struct Ablation {
-    const char* name;
-    bool MarginScheduleSwitches::*flag;
-    bool load_bearing = true;
-};
-
 }  // namespace
 
 int main() {
@@ -412,10 +386,6 @@ int main() {
             if (!line.empty()) paths.push_back(line);
     }
     CHECK(paths.size() == kTapes);
-    auto& switches = pineforge::source::detail::margin_schedule_switches();
-    const MarginScheduleSwitches shipped = switches;
-    const MarginScheduleSwitches on = all_on();
-    CHECK(std::memcmp(&shipped, &on, sizeof(MarginScheduleSwitches)) == 0);
 
     std::map<std::string, std::string> known(kKnownDivergences.begin(), kKnownDivergences.end());
     CHECK(known.size() == kKnownDivergences.size());
@@ -435,14 +405,6 @@ int main() {
         CHECK(!reason.empty());
         CHECK(tv.count(path) == 1);
     }
-
-    const auto matching = [&]() {
-        std::set<std::string> matched;
-        for (const Spec& spec : specs)
-            if (first_difference(tv[spec.path], replay(spec, feeds.at(spec.bars))).empty())
-                matched.insert(spec.path);
-        return matched;
-    };
 
     std::size_t matched = 0;
     std::size_t forward_checked = 0;
@@ -481,21 +443,15 @@ int main() {
                 forward_checked, specs.size());
 
     // Mechanism cases: engine rows, not TradingView's, on synthetic or patched
-    // bars, for the branches no tape reaches. Each names the rows with every
-    // switch on and with the switches it separates turned off.
+    // bars, for the branches no tape reaches.
     {
-        using M = MarginScheduleSwitches;
-        struct Expect {
-            bool M::*off;  // nullptr: every switch on
-            std::vector<std::tuple<std::int64_t, double, double>> rows;  // exit ms, price, qty
-        };
         struct Mechanism {
             const char* name;
             std::string spec;
             std::vector<Bar> bars;  // inline bars, or empty: the spec's bars file
             std::int64_t patch_ms;  // a bar of the bars file whose low is replaced, or 0
             double patch_low;
-            std::vector<Expect> expect;
+            std::vector<std::tuple<std::int64_t, double, double>> rows;  // exit ms, price, qty
         };
         const std::int64_t t0 = 1744934400000;  // 2025-04-18 00:00 UTC
         const std::int64_t q = 900000;          // one 15-minute bar
@@ -522,89 +478,37 @@ int main() {
               {1.10019, 1.10019, 1.10019, 1.10019, 100, t0 + 3 * q},
               {1.10019, 1.10019, 1.10019, 1.10019, 100, t0 + 4 * q}},
              0, 0.0,
-             {{nullptr, {{t0 + q, 1.10029, 0.04}, {t0 + 2 * q, 1.10029, 0.08},
-                         {t0 + 3 * q, 1.10029, 274.88}}},
-              {&M::short_path_points, {{t0 + 2 * q, 1.10029, 0.04}, {t0 + 2 * q, 1.10029, 0.08},
-                                       {t0 + 3 * q, 1.10029, 274.88}}},
-              {&M::lagged_short_follow_up, {{t0 + q, 1.10029, 0.04}, {t0 + 3 * q, 1.10029, 274.96}}},
-              {&M::short_call_gate, {{t0 + q, 1.1003, 0.04}, {t0 + q, 1.10029, 0.08},
-                                     {t0 + 3 * q, 1.10029, 274.88}}}}},
+             {{t0 + q, 1.10029, 0.04}, {t0 + 2 * q, 1.10029, 0.08}, {t0 + 3 * q, 1.10029, 274.88}}},
             // veto/pending-call-before-stop with its 19:45 bar made high-first
             // (low 11.30): the stop is touched on the open's segment to the
             // high, and the pending veto still checks the high first.
             {"veto-open-to-first-extreme", veto_spec, {}, v45, 11.30,
-             {{nullptr, {{v30, 11.42, 1}, {v45, 11.53, 32}, {v45, 11.53, 483}}},
-              {&M::pending_veto_first, {{v30, 11.42, 1}, {v45, 11.51, 515}}}}},
+             {{v30, 11.42, 1}, {v45, 11.53, 32}, {v45, 11.53, 483}}},
             // The same with a long stop entry resting at 12.50: another order
             // the path could reach, so the pending veto stands down.
             {"veto-fenced-by-resting-entry",
              veto_spec + "ev 1774035000000 stopentry L long 10@12.5 notflat\n", {}, 0, 0.0,
-             {{nullptr, {{v30, 11.42, 1}, {v45, 11.51, 515}}},
-              {&M::pending_veto_first, {{v30, 11.42, 1}, {v45, 11.51, 515}}}}},
+             {{v30, 11.42, 1}, {v45, 11.51, 515}}},
         };
-        auto& schedule_switches = pineforge::source::detail::margin_schedule_switches();
         for (const Mechanism& m : mechanisms) {
             std::istringstream text(m.spec);
             Spec spec = parse_spec(m.name, text);
             std::vector<Bar> bars = m.bars.empty() ? load_bars(spec.bars) : m.bars;
             for (Bar& bar : bars)
                 if (bar.timestamp == m.patch_ms) bar.low = m.patch_low;
-            for (const Expect& expect : m.expect) {
-                schedule_switches = on;
-                if (expect.off) schedule_switches.*(expect.off) = false;
-                const Outcome got = replay(spec, bars);
-                bool same = got.error.empty() && got.rows.size() == expect.rows.size();
-                for (std::size_t i = 0; same && i < got.rows.size(); ++i) {
-                    const Row& r = got.rows[i];
-                    same = r.exit_ms == std::get<0>(expect.rows[i])
-                        && r.exit_ticks == std::llround(std::get<1>(expect.rows[i]) / spec.tick)
-                        && r.qty_lots == std::llround(std::get<2>(expect.rows[i]) / spec.step);
-                }
-                std::printf("%s %s%s\n", same ? "MECH-MATCH" : "MECH-DIFF", m.name,
-                            expect.off ? " (one switch off)" : "");
-                CHECK(same);
+            const Outcome got = replay(spec, bars);
+            bool same = got.error.empty() && got.rows.size() == m.rows.size();
+            for (std::size_t i = 0; same && i < got.rows.size(); ++i) {
+                const Row& r = got.rows[i];
+                same = r.exit_ms == std::get<0>(m.rows[i])
+                    && r.exit_ticks == std::llround(std::get<1>(m.rows[i]) / spec.tick)
+                    && r.qty_lots == std::llround(std::get<2>(m.rows[i]) / spec.step);
             }
+            std::printf("%s %s\n", same ? "MECH-MATCH" : "MECH-DIFF", m.name);
+            CHECK(same);
         }
-        schedule_switches = shipped;
     }
 
-    // Each switch off alone: one pinned here costs at least one tape that
-    // matches with every switch on; one pinned in another fixture
-    // (load_bearing false: short_call_gate, short_path_points and
-    // lagged_short_follow_up by margin_call_rules' short-cutoff-gate tapes
-    // as well, close_call_follow_up_at_open by its literal-21,
-    // close_follow_up_after_script by margin_open_rules' lots/ tapes) must
-    // not gain one.
-    const std::set<std::string> all_matched = matching();
-    using M = MarginScheduleSwitches;
-    const std::vector<Ablation> ablations = {
-        {"short_call_gate", &M::short_call_gate},
-        {"short_path_points", &M::short_path_points},
-        {"lagged_short_follow_up", &M::lagged_short_follow_up},
-        {"pending_veto_first", &M::pending_veto_first},
-        {"frozen_reversal_close", &M::frozen_reversal_close},
-        {"add_signal_close", &M::add_signal_close},
-        {"whole_share_lagged_follow_up", &M::whole_share_lagged_follow_up},
-        {"long_call_gain_loss", &M::long_call_gain_loss},
-        {"close_call_follow_up_at_open", &M::close_call_follow_up_at_open, false},
-        {"close_follow_up_after_script", &M::close_follow_up_after_script, false},
-    };
-    CHECK(ablations.size() == sizeof(MarginScheduleSwitches) / sizeof(bool));
-    for (const Ablation& ablation : ablations) {
-        switches = on;
-        switches.*(ablation.flag) = false;
-        const std::set<std::string> off = matching();
-        std::size_t lost = 0;
-        for (const std::string& path : all_matched) lost += off.count(path) == 0;
-        for (const std::string& path : off)
-            if (!all_matched.count(path))
-                std::printf("  ablation %s off gains %s\n", ablation.name, path.c_str());
-        std::printf("ablation %s off: %zu/%zu tapes match (%zu lost)\n", ablation.name, off.size(),
-                    specs.size(), lost);
-        if (ablation.load_bearing) CHECK(lost > 0);
-        else CHECK(off.size() <= all_matched.size());
-    }
-    switches = shipped;
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;
 }

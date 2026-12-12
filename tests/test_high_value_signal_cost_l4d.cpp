@@ -98,13 +98,15 @@ void test_reversal_signal_cost_boundary() {
     literal.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(near(literal.observed, 0.0));
     CHECK(literal.rows().size() == 1);
-    // A prearmed priced bracket is outside the newly pinned simple market
-    // transaction. Its existing admission remains unchanged.
+    // Measured on TradingView (2026-12-12): a turn whose opening part is over the
+    // equity at the call closes the held lot and opens nothing, with a resting
+    // exit beside it or without one. The recorded turns were further over than
+    // this one, which is over only at the tenth digit.
     Reversal bracket(0.0);
     bracket.resting_bracket = true;
     bracket.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(near(bracket.observed, 9.36259));
-    CHECK(bracket.rows().size() == 2);
+    CHECK(near(bracket.observed, 0.0));
+    CHECK(bracket.rows().size() == 1);
 }
 
 enum class Context { ORDINARY, FEE, FX, MULTIPLIER, INTEGER_LOTS, CLOSE_FILL, RESTING_ENTRY };

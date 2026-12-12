@@ -185,8 +185,15 @@ public:
         write(at + sizeof(Links), &value, sizeof value);
     }
     std::pair<Offset, bool> insert(const std::string& key, const Value& value) {
+        return insert_with(key, [&]() -> const Value& { return value; });
+    }
+    // Build the value only on a miss, before publishing the new node. The
+    // builder must not mutate this table while the search position is held.
+    template<class MakeValue>
+    std::pair<Offset, bool> insert_with(const std::string& key, MakeValue&& make_value) {
         const auto position = search(key);
         if (position.found != 0) return {position.found, false};
+        const Value& value = make_value();
         const auto parent = position.parent;
         require_new_key(key.size());
         constexpr std::size_t header = sizeof(Links) + sizeof(Value);

@@ -12,6 +12,7 @@
 #include <pineforge/run_failure.hpp>
 
 namespace pineforge {
+namespace native_calendar { inline namespace native_calendar_v2 { class Timeframe; } }
 inline constexpr int64_t kSecPerDay = 86400;
 inline constexpr int64_t kMsPerDay  = 86400000;
 // TradingView measured 2026-11-28: timeframe.in_seconds("1M") = 2628003, "2M" = 5256006, "12M" = 31536036.
@@ -159,8 +160,8 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf,
 // the Sunday session and a month opens on the session whose close date is
 // the 1st. Equity / 24x7 sessions close on their open date, so their weeks
 // stay Monday-partitioned and months calendar-partitioned exactly as before.
-// W/M opens are nominal (the Monday / 1st session-day); they do not consult
-// a holiday calendar.
+// Weeks and months group trading days. A served daily feed supplies the dates
+// it covers, then the symbol calendar supplies listed dates, then the session.
 /// Ordinal of the session day containing `ms` (days since epoch on the session clock: in a named zone
 /// its local date by the UTC date's noon offset, at +12:00 and east too). UTC + no session: ms / kMsPerDay.
 int64_t session_day_index(int64_t ms, const std::string& tz,
@@ -238,8 +239,8 @@ int64_t session_period_close_ms(int64_t ms, const std::string& tz,
 
 /// Exclusive close (Unix ms) of the LAST TRADED session-day of the D/W/M
 /// bar that contains `ms`: DAY is session_period_close_ms; WEEK / MONTH
-/// step back from the period's last session-day over weekend TRADING dates
-/// (Saturday / Sunday never hold a session on exchange-calendar symbols),
+/// step back from the period's last day over dates excluded by its weekday
+/// mask (weekends when a session has no explicit mask),
 /// so an equity week ends Friday 16:00 ET, a month whose last calendar day
 /// is a weekend ends on its last Friday, and the forex week ends Friday
 /// 17:00 ET (the Friday-open session is Saturday's trading date). Exchange
@@ -355,6 +356,16 @@ bool build_native_day_partition(NativeDayPartition& out,
 int64_t calendar_trade_instant(const std::vector<std::pair<int64_t, int64_t>>& days,
                                int64_t stamp, int64_t fallback);
 
+// A dated roster lists whole trading days, including scheduled days with no prints.
+using SessionDates = std::vector<std::pair<int64_t, int64_t>>;
+struct SessionPeriod {
+    int64_t open, close;
+};
+int64_t session_close_date(int64_t close, const std::string& tz);
+const SessionDates::value_type* dated_session(const SessionDates& dates, int64_t ms);
+std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
+    const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session);
+
 /// Index of the native period holding `ms` under `p`: -1 before the first
 /// stamp and at / after the last stamp's nominal session-day close.
 int native_day_partition_index(const NativeDayPartition& p, int64_t ms);
@@ -416,49 +427,34 @@ public:
     AggregatedBar feed(const Bar& input_bar);
 
     /// feed() with the NEXT input bar's timestamp known (0 = unknown, the
-    /// form above). A historical run holds its whole feed, and on a declared
-    /// exchange session TradingView finalizes a D/W/M bar on the period's
-    /// actual last chart bar whatever the nominal calendar says that bar is:
-    /// the 12:45 ET bar of a 13:00 half-day (NYSE:F Fri 2025-11-28), the
-    /// Thursday 15:45 bar before a holiday Friday, the 15:45 CT bar closing
-    /// an overnight CME session-day (lab tv wm-security-buckets tapes,
-    /// 2026-09-05). CALENDAR mode therefore also completes the running
-    /// bucket when the next input bar opens a new period. A fixed intraday
-    /// bucket can also close early on the last input of a session-day, and at
-    /// a session break if it ends at or before the reopen or its known
-    /// successor is at or beyond its end; otherwise it can still take input
-    /// after the break. PASSTHROUGH ignores the successor. 0 is unknown on
-    /// either side of the Unix epoch. The exchange early-close rule
-    /// applies where TradingView's session template knows the early close
-    /// -- exchange calendars; set_early_close_completes(false) switches a
-    /// symbol whose template does not (OANDA's cfd / forex streams) back to
-    /// the nominal close and the lazy completion on the next period's first
-    /// bar.
+    /// form above). A historical run holds its whole feed. CALENDAR mode
+    /// completes a D/W/M bucket on the input whose chart bar's close reaches
+    /// the period's close as the session template knows it, and a bucket no
+    /// input reached completes on the next period's first input. Without a
+    /// dated session, the next input can identify the last chart bar of
+    /// a listed session, even when it ends early. A continuous quote
+    /// stream keeps its nominal close (see set_early_close_completes).
+    /// A fixed intraday bucket can also close early on the last input of a
+    /// session-day, and at a session break if it ends at or before the
+    /// reopen or its known successor is at or beyond its end; otherwise it
+    /// can still take input after the break. PASSTHROUGH ignores the
+    /// successor. 0 is unknown on either side of the Unix epoch.
     AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms);
 
     /// feed(bar, next_input_ms) with the CALLING chart bar's nominal close
-    /// known (0 = unknown, the forms above): TradingView's time_close of
-    /// the chart bar this input bar belongs to -- the input bar's own end
-    /// on a single-feed run, the native D/W/M chart bar's session close on
-    /// the split-feed path, where a finer auxiliary slice advances
-    /// request.security. A fixed bucket can close on its last input when
-    /// this close reaches the bucket end and the successor leaves the bucket.
-    /// For the OTC rule (set_early_close_completes(false)), TradingView
-    /// surfaces a D/W/M value on the chart bar whose time_close reaches the period's
-    /// nominal close, and the daily bar of an early-close day keeps its
-    /// nominal time_close -- on the OANDA:XAUUSD 1D chart a Friday
-    /// daily bar whose feed ends early still closes at 17:00 ET, so
-    /// request.security(tickerid, "W", x) advances on it (synthetic cW 2500.00, the
-    /// early close) exactly as on every regular Friday, and "D" is the
-    /// chart bar itself there and on an early-closing Monday;
-    /// on the 15m chart the last intraday bar's own time_close falls short
-    /// and the value waits for the next session's first bar (lab tv
-    /// daily-chart probes beside their intraday controls).
-    /// So on an OTC stream a bucket the next input bar leaves completes on
-    /// this input bar iff calling_close_ms reaches the period's nominal
-    /// close (session_period_last_traded_close_ms); with 0 it waits, as
-    /// before. Exchange kinds (early_close_completes) ignore the hint: the
-    /// actual last bar completes the period either way.
+    /// known (0 = unknown, the forms above): the close of the chart bar this
+    /// input bar belongs to -- the input bar's own end on a single-feed run,
+    /// the calendar chart bar's session close on the split-feed path, where
+    /// a finer auxiliary slice advances the request. A fixed bucket can close
+    /// on its last input when this close reaches the bucket end and the
+    /// successor leaves the bucket. On a quote stream a D/W/M bucket
+    /// left open by the last input can still complete if the calling
+    /// chart bar reaches the period's close. Otherwise it waits for the
+    /// next period's first input. A daily chart bar keeps its nominal close
+    /// on a day whose prints stop early, so it completes that day, the week
+    /// ending that day and the month's last day, while the 15-minute bar
+    /// that ends the same prints falls short and waits (lazy-close rows on
+    /// a daily chart beside their 15-minute controls: measured).
     /// With a native partition, `confirmation` can require the scheduled close
     /// there too: the calling close, else a daily input's session close, else the bar's end.
     AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms,
@@ -475,6 +471,9 @@ public:
                        const std::string& target_tf,
                        const NativeCloseConfirmation& confirmation = {});
 
+    // A dated interval supplies both the bucket label and its last scheduled close.
+    AggregatedBar feed(const Bar& bar, const SessionPeriod& period, int64_t horizon);
+
     bool supports_fixed_completion() const;
     void observe_fixed(FixedPeriodClock&, const Bar&) const;
     // The caller supplies an accepted, session-clipped completion horizon.
@@ -488,6 +487,9 @@ public:
     std::optional<AggregatedBar> next_fixed_completion(
         FixedPeriodClock&, int64_t horizon_ms,
         int64_t input_ms = 0, int64_t next_input_ms = 0) const;
+    std::optional<AggregatedBar> next_fixed_completion(
+        FixedPeriodClock&, int64_t horizon_ms, int64_t input_ms, int64_t next_input_ms,
+        const SessionDates* dates) const;
 
     /// Current in-progress bar.
     Bar current() const;
@@ -643,32 +645,26 @@ public:
             || !native_late_opens_.empty();
     }
 
-    /// Whether a session ending BEFORE its nominal close completes the
-    /// running D/W/M bucket on that session's actual last input bar
-    /// (feed(bar, next_input_ms) seeing the next input bar open a new
-    /// period) -- true, the default -- or the bucket waits for the period's
-    /// nominal close (the 16:45 bar reaching 17:00, the last traded
-    /// session-day's close) and, when no input bar reaches it, completes
-    /// lazily on the next period's first bar (false) -- unless the CALLING
-    /// chart bar's nominal close reaches the period's (feed(bar,
-    /// next_input_ms, calling_close_ms): the 1D chart's early-close daily
-    /// bar, whose time_close stays 17:00 ET). TradingView finalizes
-    /// on the actual last bar only where its session template carries the
-    /// early close: exchange calendars (stock / futures / index -- NYSE:F's
-    /// 13:00 half-days, CME's 12:00 CT early closes). OTC quote streams have
-    /// no holiday template: on OANDA:XAUUSD 15m (cfd, 1800-1700 ET) the Fri
-    /// 2025-07-04 session ends at the 12:45 ET bar, yet
-    /// request.security(tickerid, "D", x) lookahead_off surfaces that day on
-    /// Sun 07-06 18:00 -- the next session's first bar -- never on the 12:45
-    /// bar; so does the Mon 2026-02-16 day ending 14:15 (on Mon 18:00) and
-    /// the week holding the 07-04 close (lab tv oanda-{jul,julw,feb,febw}
-    /// pin, ledger log-20260905t034240z-30be11fe, 2026-09-05). The engine
-    /// sets it from syminfo.type (BacktestEngine::
-    /// session_template_knows_early_close: false for forex / cfd / crypto).
-    /// Native stamps still decide which inputs belong to the period.
-    /// A confirmed request can also require the scheduled close at that
-    /// boundary by supplying confirmation to feed(). Projected series and
-    /// counted trading days keep using the last input before the next stamp.
+    /// The D/W/M completion rule (TradingView weekly readings W2 and W3,
+    /// the 15-minute weekly reading with early-close days and the
+    /// lazy-close rows; measured): a period completes on the input whose
+    /// chart bar's close reaches the period's close as the session template
+    /// knows it, and a period no input reached completes on the next
+    /// period's first input. The template's close is the close of the
+    /// period's last scheduled session. With a dated roster that is the
+    /// last listed session's dated close: an early close the roster carries
+    /// is that day's close; a day the roster omits is closed, so when the
+    /// calendar closes Friday, Thursday completes the week; a listed day
+    /// without a print still belongs to the period, so when Friday was
+    /// scheduled but had no bar, the next week's first input completes it.
+    /// Without a roster, a listed session's last input can establish
+    /// the close when the next input belongs to a later period. A
+    /// continuous quote stream instead keeps the nominal close. Neither
+    /// a gap inside the period nor the end of the feed establishes a
+    /// short day. Native stamps establish which inputs belong together;
+    /// they do not supply a dated close. Fixed intraday buckets use
+    /// their own session-final rule in feed_ratio_mode and
+    /// next_fixed_completion.
     void set_early_close_completes(bool on) { early_close_completes_ = on; }
     bool early_close_completes() const { return early_close_completes_; }
 
@@ -681,8 +677,7 @@ public:
         };
     }
     bool requires_native_period_close(const NativeCloseConfirmation& c) const {
-        return c.confirm && !early_close_completes()
-            && (!native_stamps_.empty() || native_source_ != nullptr);
+        return c.confirm && (!native_stamps_.empty() || native_source_ != nullptr);
     }
 
     /// CALENDAR: whether `prev_ms` and `curr_ms` lie in different periods
@@ -804,6 +799,40 @@ int64_t session_day_stamp_open_ms(int64_t ms, const std::string& tz, const std::
 /// the next session-day's, bounds the chart's last trading day. Empty on every other session.
 std::vector<int64_t> two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
                                                 const Bar* bars, int n);
+
+// The dates supplied for the symbol being evaluated. A nested evaluation
+// borrows its own calendar and returns the previous one when it finishes.
+using TradingSessions = std::vector<std::pair<int64_t, int64_t>>;
+int session_trading_date_shift_days(const std::string& session);
+int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index);
+class TradingCalendarScope {
+public:
+    TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
+                         const std::string& tz, const std::string& session);
+    ~TradingCalendarScope();
+    TradingCalendarScope(const TradingCalendarScope&) = delete;
+    TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
+    const NativeDayPartition* daily_feed() const { return daily_; }
+    int64_t trading_day_ms(int64_t ms) const;
+private:
+    friend struct TradingPeriod;
+    const TradingCalendarScope* previous_;
+    const NativeDayPartition* daily_;
+    const TradingSessions* days_;
+    const std::string &tz_, &session_;
+};
+
+struct TradingPeriod {
+    int64_t first_date;  // First trading-date month or week boundary, in epoch days.
+    int64_t open;
+    std::optional<int64_t> last_close, next_open;
+    static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
+                                           const std::string& session,
+                                           CalendarPeriod unit, int count = 1);
+    static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
+                                           const std::string& session, CalendarPeriod unit,
+                                           int count, const TradingSessions* dates);
+};
 } // namespace internal
 
 } // namespace pineforge

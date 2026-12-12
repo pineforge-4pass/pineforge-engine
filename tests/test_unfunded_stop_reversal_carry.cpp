@@ -124,14 +124,16 @@ public:
             if (observe_pending_copy_v1(i, &order) != 0) { ++read_errors; continue; }
             if (std::strcmp(order.id, "Flip") != 0) continue;
             ++p.count;
-            if (static_cast<bool>(order.is_long) != r.buy || !std::isnan(order.limit_price)
-                || (r.action == Action::Market ? !std::isnan(order.stop_price) : order.stop_price != r.stop())) {
+            if (static_cast<bool>(order.is_long) != r.buy
+                || (r.action != Action::Market && order.stop_price != r.stop())) {
                 ++read_errors;
             }
             p.id = order.incarnation;
             p.side = order.created_position_side;
             p.carry = order.tv_carry_qty;
-            p.own = r.action == Action::Explicit ? order.qty
+            // An explicit unit request keeps the requested units in its intent;
+            // its qty reports the working balance.
+            p.own = r.action == Action::Explicit ? order.quantity_intent_units
                 : r.action == Action::Market ? order.frozen_default_qty : order.default_stop_placement_qty;
             p.close_only = order.affordability_close_only;
             p.equity = order.sizing_equity;
@@ -181,6 +183,8 @@ public:
                                  const NativeDecisionContext&) override {
         fills.push_back({e.request().label, e.interval_index(), e.handle().incarnation,
                          e.resolved_price, e.closed_units, e.opened_units});
+        if (e.request().label == "Flip" && r.action == Action::Market
+            && !std::holds_alternative<native_order::Market>(e.request().trigger)) ++read_errors;
         if (e.request().label == r.close_label()) {
             const auto& trigger = e.request().trigger;
             if ((r.closer == Closer::MarketClose && !std::holds_alternative<native_order::Market>(trigger))
@@ -222,13 +226,28 @@ int check(const Row& r) {
     const bool guarded = guard_first
         ? p.fills.size() >= 2 && p.fills[1].is(r.close_label(), 4, r.close_price(), held, 0)
             && p.guard_book == 0 && (market || same_working_order(p.at_exit))
-        : std::isnan(p.guard_book);
-    // In a red run, a missing fill alone does not prove the stop fired.
-    // Its terms receipt identifies the actual order, bar, price and units.
+        : [&] {
+            for (const auto& fill : p.fills)
+                if (fill.label == r.close_label()) return false;
+            return true;
+        }();
+    // A fixed stop need not ask for units at the fill. Its own activation
+    // identifies the order and bar even when the stop does not trade.
+    bool accepted_stop = false, activated = false;
     double terms = na;
     if (complete && !market && p.working.id != 0) {
         for (const auto& event : p.native_events(0)) {
             if (!event.command) continue;
+            if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command)) {
+                if (accepted->handle().incarnation == p.working.id
+                    && std::holds_alternative<native_order::Stop>(accepted->request().trigger))
+                    accepted_stop = true;
+            }
+            if (const auto* a = std::get_if<native_order::ActivatedEvent>(&*event.command)) {
+                if (a->definition->handle.incarnation == p.working.id
+                    && a->cursor.point.interval_index == 4
+                    && a->kind == native_order::ActivationKind::Stop) activated = true;
+            }
             const auto* t = std::get_if<native_order::TermsResolvedEvent>(&*event.command);
             if (t && t->handle().incarnation == p.working.id && t->cursor.point.interval_index == 4
                 && t->input.terms.resolved_price == r.stop() && t->input.terms.units)
@@ -238,7 +257,7 @@ int check(const Row& r) {
     const bool other_closer = r.closer != Closer::ProtectiveStop;
     const bool setup = complete && seeded && submitted && guarded && !p.read_errors
         && (!other_closer || r.declined())
-        && (market || p.reached) && (market || cancel || std::isfinite(terms))
+        && (market || (accepted_stop && p.reached && (cancel || activated)))
         && (!cancel || (p.cancel_book == 0 && same_working_order(p.before_cancel)));
 
     const std::size_t prefix = guard_first ? 2 : 1;
@@ -251,9 +270,9 @@ int check(const Row& r) {
                         guard_first ? 0 : held, expected)
             && (market || flip->id == p.working.id);
     const bool ok = settled && p.end == expected;
-    std::printf("%s %s: placed=%g call=%g working=%g flat_carry=%g own=%g close_only=%d "
+    std::printf("%s %s: accepted_stop=%d activated=%d placed=%g call=%g working=%g flat_carry=%g own=%g close_only=%d "
                 "equity=%.17g mark=%.17g terms=%g cancel=%d->%d fills=%zu end=%g expected=%g",
-                !setup ? "NOT COMPARED" : ok ? "PASS" : "FAIL", r.name, p.placed,
+                !setup ? "NOT COMPARED" : ok ? "PASS" : "FAIL", r.name, accepted_stop, activated, p.placed,
                 p.call.carry, p.working.carry, p.at_exit.carry, p.call.own, p.call.close_only,
                 p.call.equity, p.call.mark, terms, p.before_cancel.count, p.after_cancel.count,
                 p.fills.size(), p.end + 0.0, expected);
@@ -279,17 +298,17 @@ int main() {
         {"explicit sell", false, Action::Explicit, 100}, {"cancelled sell", false, Action::Cancel, 100},
         {"market sell", false, Action::Market, 50}
     };
-    for (const Row& r : controls)
-        if (const int rc = check(r)) return rc;
+    // Report every row. A row that is not compared outranks a failed one.
     int status = 0;
+    const auto record = [&status](int rc) {
+        if (rc == 2 || (rc != 0 && status == 0)) status = rc;
+    };
+    for (const Row& r : controls) record(check(r));
     for (const Row& r : {Row{"declined sell", false, Action::AfterExit, 100},
                          Row{"declined buy", true, Action::AfterExit, 100, true},
                          Row{"after market close", false, Action::AfterExit, 100, false, Closer::MarketClose},
                          Row{"after raw stop", false, Action::AfterExit, 100, false, Closer::RawStop},
-                         Row{"after limit exit", false, Action::AfterExit, 100, false, Closer::LimitExit}}) {
-        const int rc = check(r);
-        if (rc == 2) return rc;
-        if (rc) status = rc;
-    }
+                         Row{"after limit exit", false, Action::AfterExit, 100, false, Closer::LimitExit}})
+        record(check(r));
     return status;
 }

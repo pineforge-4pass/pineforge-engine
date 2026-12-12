@@ -227,10 +227,12 @@ void check_integer(const char* row) {
 
 template <class T>
 void check_floating_conversion(const char* row) {
-    const T values[] = {static_cast<T>(std::numeric_limits<double>::quiet_NaN()),
-                        T{}, std::numeric_limits<T>::infinity()};
-    for (const auto value : values)
-        check_value(row, value, std::isnan(static_cast<double>(value)));
+    check_value(row, std::numeric_limits<T>::quiet_NaN(), true);
+    check_value(row, T{}, false);
+    const T inf = std::numeric_limits<T>::infinity();
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    check_value(row, inf, true);
+    check_value(row, -inf, true);
 }
 
 template <class T>
@@ -290,7 +292,7 @@ void check_scalars() {
     for (const auto number : numbers)
         check_value("numeric_view_conversion", NumericView{number}, std::isnan(number));
     // The non-const conversion is called on a NON-const lvalue (a const object
-    // could not convert at all): the answer is the old isnan(double) one.
+    // could not convert at all): it uses the same double missingness check.
     for (const auto number : numbers) {
         MutableView view{number};
         check("mutable_view_conversion", pineforge::is_na(view) == std::isnan(number));

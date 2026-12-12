@@ -9,11 +9,6 @@
 // so on), so the test binds one tape's entry points by prefix. The headers the
 // generated files include are included here first; their #pragma once makes
 // the includes inside the namespaces no-ops.
-//
-// The module also exports the switch of the rule the tapes pin
-// (ExitBindingRuleSwitches::global_exit_binds_held_position) of its own
-// library copy, so the test can clear it. Test code only: nothing here is part
-// of the library.
 
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -45,17 +40,5 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
-
-extern "C" {
-
-// Sets ExitBindingRuleSwitches::global_exit_binds_held_position; returns its new
-// state.
-int cross_side_exit_tapes_set_rule(int on) {
-    auto& switches = pineforge::source::detail::exit_binding_rule_switches();
-    switches.global_exit_binds_held_position = on != 0;
-    return switches.global_exit_binds_held_position ? 1 : 0;
-}
-
-}  // extern "C"
 
 #include "cross_side_exit_tapes.inc"

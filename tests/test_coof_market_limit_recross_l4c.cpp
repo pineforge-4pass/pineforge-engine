@@ -137,11 +137,25 @@ void check_panel(bool eur, bool high = false, bool fresh = false) {
     }
 }
 
-// These are scope guards checked against both the unchanged parent runtime
-// and this candidate, not claims that the related unpinned TV shapes are fixed.
+// These guards exercise the remaining path after the reentry, separately
+// from the recorded panels above.
 void check_guards() {
-    for (Guard g : {Guard::RawParent, Guard::PricedParent, Guard::CompetingOrder,
-                    Guard::DirectPartial, Guard::ReachableStop, Guard::LimitBelowLow}) {
+    // Derived from the rule, not measured; the old values had no TradingView reading.
+    // As recorded on TradingView with owned scripts, the calculation
+    // at the low sends orders that can trade from there to the close.
+    // The stop and the lower limit are already through at the low.
+    // The other limit is crossed on the rise. After a partial close
+    // the remaining lot's reissued bracket first trades at the next open.
+    struct Row { Guard guard; int exit_bar; double exit_price; };
+    const Row rows[] = {
+        {Guard::RawParent,      3, 12.02},
+        {Guard::PricedParent,   3, 12.02},
+        {Guard::CompetingOrder, 3, 12.02},
+        {Guard::DirectPartial,  4, 12.04},
+        {Guard::ReachableStop,  3, 11.97},
+        {Guard::LimitBelowLow,  3, 11.97},
+    };
+    for (const auto& [g, exit_bar, exit_price] : rows) {
         RecrossProbe p(false, false, false, g);
         const auto b = bars(false);
         p.run(b.data(), b.size());
@@ -154,12 +168,15 @@ void check_guards() {
         CHECK(last.entry_bar_index == 3);
         CHECK(near(last.entry_price, 12.04));
         CHECK(near(last.qty, partial ? 831 : 832));
-        CHECK(last.exit_bar_index == (g == Guard::ReachableStop ? 3 : 4));
-        CHECK(near(last.exit_price, g == Guard::ReachableStop ? 11.97 : 12.04));
+        CHECK(last.exit_bar_index == exit_bar);
+        CHECK(near(last.exit_price, exit_price));
         if (partial) {
             CHECK(near(p.get_trade(2).qty, 1));
             CHECK(p.get_trade(2).exit_bar_index == 3);
-            CHECK(near(p.get_trade(2).exit_price, 12.04));
+            // Derived from the rule, not measured; the old value had no TradingView reading.
+            // As recorded on TradingView with owned scripts, the market
+            // close trades at the low where the calculation sent it.
+            CHECK(near(p.get_trade(2).exit_price, 11.97));
         }
     }
 }

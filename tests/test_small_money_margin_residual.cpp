@@ -60,15 +60,20 @@ public:
             // Initialize equivalent closed ledgers before any opening order.
             // The synthetic prior PnL isolates numerical representation from
             // the broker decisions that produced it.
-            net_profit_sum_ = realized_;
-            if (unbounded_)
-                net_profit_roundoff_bound_ = std::numeric_limits<double>::infinity();
+            seed_untracked_profit(realized_);
+            if (unbounded_) net_profit_roundoff_bound_ = std::numeric_limits<double>::infinity();
             const double na = std::numeric_limits<double>::quiet_NaN();
             strategy_entry("L", true, na, na, quantity_);
         }
         if (bar_index_ == 1) strategy_close("L", "survivor");
     }
     const TradeLedger& closed() const { return trades_; }
+protected:
+    void seed_untracked_profit(double value) {
+        // Supply both sides of the book but no addition history.
+        set_closed_profit_sums(internal::ProfitSums::from_result(value));
+        net_profit_roundoff_value_ = 0.0;
+    }
 private:
     double realized_;
     double quantity_;
@@ -101,7 +106,7 @@ void check_capital(double capital, bool expects_call, bool enabled = true,
 }
 
 // Exercise the actual realized-PnL writer with three exact binary64 trade
-// profits. The small middle term is lost by the existing naive accumulator;
+// profits. The small middle term is lost when added to the first gain;
 // its uncertainty must still protect a later exact-money tie. The live
 // position is initialized after those trades to isolate the margin checkpoint
 // from entry admission, which is a different broker contract.
@@ -210,7 +215,7 @@ public:
     void on_source_bar(const Bar&) override {
         const double na = std::numeric_limits<double>::quiet_NaN();
         if (bar_index_ == 0) {
-            if (injected_) net_profit_sum_ = 100.0;
+            if (injected_) seed_untracked_profit(100.0);
             strategy_entry("H", true, na, na, 1.0);
         }
         if (bar_index_ == 1) strategy_close("H", "ordinary history");

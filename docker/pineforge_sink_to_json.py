@@ -209,6 +209,7 @@ class _Sink:
         self.verified = False
         self.constants = ()
         self.groups = {key: _TradeCounts() for key in ("all", "longs", "shorts")}
+        self.gains = self.losses = 0.0
         self.cum = self.peak = self.max_dd = self.best = self.worst = 0.0
 
     def _unchanged(self):
@@ -274,12 +275,15 @@ class _Sink:
                 self.worst = min(self.worst, pnl) if group.n else pnl
                 self.groups["longs" if row.values[1] == "long" else "shorts"].fold(pnl)
                 group.fold(pnl)
-                # Same sequential double folds and signed-zero tie rules as
-                # run_json._sink_summary and native report net_profit.
+                if pnl > 0.0:
+                    self.gains += pnl
+                else:
+                    self.losses += pnl
+                # Drawdown follows the cumulative path in run_json._sink_summary.
                 self.cum += pnl
                 self.peak = max(self.peak, self.cum)
                 self.max_dd = min(self.max_dd, self.cum - self.peak)
-                if not all(math.isfinite(v) for v in (self.cum, self.max_dd)):
+                if not all(math.isfinite(v) for v in (self.cum, self.max_dd, self.gains, self.losses)):
                     raise _Failure(3, "sink cannot supply a finite canonical summary")
             elif row.tag == "K":
                 self.constants = row.values
@@ -287,9 +291,10 @@ class _Sink:
 
     def summary(self):
         group = self.groups["all"]
+        net = self.gains + self.losses
         return dict(total_trades=self.counts["T"], wins=group.wins, losses=group.losses,
                     win_rate_pct=round(group.wins / group.n * 100.0 if group.n else 0.0, 4),
-                    net_pnl=self.cum, avg_trade=self.cum / group.n if group.n else 0.0,
+                    net_pnl=net, avg_trade=net / group.n if group.n else 0.0,
                     best_trade=self.best, worst_trade=self.worst, max_drawdown=self.max_dd)
 
     def slots(self):

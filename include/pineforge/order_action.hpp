@@ -1,13 +1,42 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <optional>
+
+namespace pineforge {
+inline namespace engine_script_run_v20 {
+class NativeExecutionConsumer;
+
+// Subscribe to completed stretches of the confirmed OHLC path. The
+// applied hook still receives every execution at its own cursor.
+void collect_fill_stretches(NativeExecutionConsumer&);
+}
+}
 
 namespace pineforge::order_action {
 
 struct Reduce { double units; };
-struct Transact { double signed_units; };
+
+// One signed amount. Keep the rounding error of an addition so that closing
+// a large position cannot erase the smaller quantity that should open.
+struct Transact {
+    double signed_units;
+    double roundoff = 0.0;
+
+    static Transact sum(double left, double right) noexcept {
+        const double total = left + right;
+        const double right_high = total - left;
+        return {total, (left - (total - right_high)) + (right - right_high)};
+    }
+
+    // The FIFO walk has already charged the close, including any lot-grid
+    // adjustment. Only a crossing of the book can open the remaining flow.
+    double opening_magnitude(double remaining) const noexcept {
+        return std::max(0.0, remaining + (signed_units < 0.0 ? -roundoff : roundoff));
+    }
+};
 
 // A pure quantity transition. The plan has no identity, queue lifetime,
 // accounting, policy or validity promise; callers apply it synchronously to
@@ -34,6 +63,16 @@ private:
 
 inline bool finite(double value) noexcept { return std::isfinite(value); }
 
+// Round half up to ten significant digits, never coarser than one currency unit.
+inline double money_round(double value) noexcept {
+    if (!std::isfinite(value) || value == 0.0) return value;
+    if (std::abs(value) >= 10000000000.0) return std::round(value);
+    const double magnitude = std::floor(std::log10(std::abs(value)));
+    const double scale = std::pow(10.0, 9.0 - magnitude);
+    const double rounded = std::floor(std::abs(value) * scale + 0.5) / scale;
+    return value < 0.0 ? -rounded : rounded;
+}
+
 inline std::optional<Plan> plan(double signed_position, Reduce request) noexcept {
     if (!finite(signed_position) || !finite(request.units) || request.units < 0.0)
         return std::nullopt;
@@ -55,10 +94,8 @@ inline std::optional<Plan> plan(double signed_position, Reduce request) noexcept
 inline std::optional<Plan> plan(double signed_position, Transact request) noexcept {
     if (!finite(signed_position) || !finite(request.signed_units))
         return std::nullopt;
-    // Compute the resulting position once, before decomposition. This is the
-    // authoritative native arithmetic operation; close/open are its audit
-    // decomposition and never substitute a second position calculation.
-    const double after = signed_position + request.signed_units;
+    const double total = signed_position + request.signed_units;
+    const double after = request.roundoff == 0.0 ? total : total + request.roundoff;
     if (!finite(after)) return std::nullopt;
     if (request.signed_units != 0.0 && after == signed_position)
         return std::nullopt; // nonzero request was absorbed by binary64
@@ -68,11 +105,156 @@ inline std::optional<Plan> plan(double signed_position, Transact request) noexce
     if (signed_position != 0.0 && request.signed_units != 0.0
         && ((signed_position > 0.0) != (request.signed_units > 0.0))) {
         close = std::min(std::abs(signed_position), std::abs(request.signed_units));
-        const double remainder = std::abs(request.signed_units) - close;
-        open = request.signed_units > 0.0 ? remainder : -remainder;
+        const double remaining = close < std::abs(signed_position) ? 0.0
+            : request.opening_magnitude(std::abs(request.signed_units) - close);
+        open = request.signed_units < 0.0 ? -remaining : remaining;
     }
     if (!finite(close) || close < 0.0 || !finite(open)) return std::nullopt;
     return Plan(signed_position, after, close, open);
+}
+
+// Admission and maintenance read the price selected for settlement. A fill
+// observation already includes any price improvement or market slippage.
+template<class Fill>
+inline double booked_fill_price(const Fill& fill) noexcept {
+    return fill.resolved_price;
+}
+
+// Build both prices from one half-up tick index. Adding a floating-point
+// price offset to the mark can put the quote on the wrong side of a tie.
+struct TickQuote {
+    double mark, slipped;
+};
+
+inline TickQuote nearest_tick(double value, double tick, double signed_slippage) noexcept {
+    if (!finite(value) || !finite(tick) || !(tick > 0.0)) return {value, value};
+    const double ticks = std::floor(value / tick + 0.5);
+    return {ticks * tick, (ticks + signed_slippage) * tick};
+}
+
+// Units include the contract value and currency conversion. Divide out
+// the margin rate before rounding the amount available to buy them.
+inline double price_budget(double equity, double units, double rate = 1.0) noexcept {
+    return money_round(money_round(equity / rate) / units);
+}
+
+inline bool price_fits(double equity, double units, double rate, double price) noexcept {
+    if (!(rate > 0.0) || !finite(units) || !(units > 0.0)
+        || !finite(price) || !(price > 0.0)) return true;
+    return !(price_budget(equity, units, rate) < price);
+}
+
+template<class Money>
+inline bool opening_fits(double units, double price, double point_value, double fx,
+                         double rate, double send_close_equity, Money money) noexcept {
+    return !(rate > 0.0) || money(std::abs(units) * price * point_value * fx * rate)
+        <= money(send_close_equity);
+}
+
+inline bool opening_fits(double units, double price, double point_value, double fx,
+                         double rate, double send_close_equity) noexcept {
+    return opening_fits(units, price, point_value, fx, rate, send_close_equity,
+                        [](double amount) { return amount; });
+}
+
+// The projection splits the transaction. The margin covers the opening part and the units already held on its side.
+struct SubmitFunds {
+    double mark, long_scale, short_scale, equity, slipped;
+
+    SubmitFunds(TickQuote quote, double point_value, double fx,
+                double long_rate, double short_rate, double funds) noexcept
+        : mark(quote.mark), long_scale(point_value * fx * long_rate),
+          short_scale(point_value * fx * short_rate), equity(funds), slipped(quote.slipped) {}
+
+    SubmitFunds(double price, double point_value, double fx,
+                double long_rate, double short_rate, double funds) noexcept
+        : SubmitFunds({price, price}, point_value, fx, long_rate, short_rate, funds) {}
+
+    double required(double live, double opening) const noexcept {
+        if (opening == 0.0) return 0.0;
+        const double held = std::max(0.0, opening > 0.0 ? live : -live);
+        const double scale = opening > 0.0 ? long_scale : short_scale;
+        return (held + std::abs(opening)) * scale * mark;
+    }
+
+    // Only the opening is priced at the order's quote. Value lots already
+    // held on its side at the send mark, without rounding their cost.
+    double opening_equity(double live, Transact flow) const noexcept {
+        const double held = flow.signed_units > 0.0 ? std::max(0.0, live) : std::min(0.0, live);
+        return equity - required(0.0, held);
+    }
+
+    // A money shortfall reduces the transaction to its signed close.
+    Transact admit(const Plan& change, Transact flow, double margin,
+                   std::optional<double> grid = std::nullopt) const noexcept;
+
+    Transact admit(double held, Transact flow,
+                   std::optional<double> grid = std::nullopt) const noexcept {
+        const auto change = plan(held, flow);
+        if (!change) return {0.0};
+        return admit(*change, flow, required(held, change->open_units()), grid);
+    }
+};
+
+// Widen the shortest decimal that identifies each booked input, rather
+// than carrying its binary representation error into a change of mark.
+inline long double decimal_amount(double value) noexcept {
+    char digits[32];
+    const auto end = std::to_chars(digits, digits + sizeof digits, value,
+                                   std::chars_format::general).ptr;
+    long double amount = value;
+    (void)std::from_chars(digits, end, amount);
+    return amount;
+}
+
+// rate must be positive; the run spec rejects zero
+struct MaintenanceTerms {
+    double rate, multiple;
+
+    static double comparable_equity(double equity, std::optional<double> grid) noexcept {
+        return grid ? equity : money_round(equity);
+    }
+
+    double slice(double held, double mark, double point_value, double fx, double equity) const noexcept {
+        return slice(held, mark, point_value, fx, equity, 1.0);
+    }
+
+    double slice(double held, double mark, double point_value, double fx,
+                 double equity, std::optional<double> quantity_step) const noexcept {
+        const double unit_value = mark * point_value * fx;
+        if (!finite(unit_value) || !(unit_value > 0.0) || !finite(held) || !finite(equity))
+            return 0.0;
+        // Use the contract value at the check, before execution costs,
+        // both for the requirement and for the margin each unit releases.
+        const double need = money_round(std::abs(held) * mark * point_value * fx * rate);
+        const double shortfall = money_round(need - equity);
+        if (!(shortfall > 0.0)) return 0.0;
+        const double restore = shortfall / (unit_value * rate);
+        // Without a declared grid the restore is one undivided amount.
+        const double step = quantity_step.value_or(restore + (restore == 0.0));
+        const double steps = std::floor(restore / step);
+        // Convert the minimum to whole steps too. A capped sale takes
+        // the actual book, including any residue of a previous split.
+        const double count = steps > 0.0 ? multiple * steps : std::max(1.0, std::round(1.0 / step));
+        const double amount = count * step;
+        return std::min(std::abs(held), amount);
+    }
+
+    // Older callers can supply equity at a different mark. The execution
+    // price cannot change a quantity already fixed by the check.
+    double slice(double held, double mark, double point_value, double fx,
+                 double equity, double equity_mark, double /*call_price*/,
+                 std::optional<double> quantity_step = 1.0) const noexcept {
+        const double marked = equity + (mark - equity_mark) * held * point_value * fx;
+        return slice(held, mark, point_value, fx, marked, quantity_step);
+    }
+};
+
+inline Transact SubmitFunds::admit(const Plan& change, Transact flow, double margin,
+                                   std::optional<double> grid) const noexcept {
+    if (margin == 0.0 || MaintenanceTerms::comparable_equity(equity, grid) >= money_round(margin))
+        return flow;
+    return {std::copysign(change.close_units(), flow.signed_units)};
 }
 
 } // namespace pineforge::order_action

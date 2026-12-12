@@ -185,7 +185,7 @@ public:
     double short_entry_price = kNaN;
 };
 
-void check_fill_born_stop(double low, bool reaches_raw_stop) {
+void check_fill_born_stop(double low) {
     std::printf("fill-born stop: low %.17g\n", low);
     const std::vector<Bar> bars = {
         minute_bar(0, 69.00, 69.10, 68.90, 69.00),
@@ -205,12 +205,12 @@ void check_fill_born_stop(double low, bool reaches_raw_stop) {
     std::printf("  forced W2 entry on bar %d at %.17g; S entry on bar %d at %.17g\n",
                 host.forcing_entry_bar, host.forcing_entry_price,
                 host.short_entry_bar, host.short_entry_price);
-    if (reaches_raw_stop) {
-        CHECK(host.short_entry_bar == 3);
-        CHECK(close_to(host.short_entry_price, 68.44));
-    } else {
-        CHECK(host.short_entry_bar == -1);
-    }
+    // Recorded on TradingView (2026-12-13), long and short: a stop sent by
+    // the calculation after a fill fills on the later bar whose extreme
+    // rounds onto it, at its own price, though the raw extreme stays half a
+    // tick away.
+    CHECK(host.short_entry_bar == 3);
+    CHECK(close_to(host.short_entry_price, 68.44));
 }
 
 struct Row {
@@ -294,8 +294,8 @@ int run_rows() {
                true, false, 68.41, short_feed(68.63, 68.415), false, kNaN, kNaN});
     check_row({"5. no-recalculation control: row 1 with calc_on_order_fills off",
                false, false, 68.44, short_feed(68.63, 68.445), true, 68.44, 68.67});
-    check_fill_born_stop(68.445, false);
-    check_fill_born_stop(68.43, true);
+    check_fill_born_stop(68.445);
+    check_fill_born_stop(68.43);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

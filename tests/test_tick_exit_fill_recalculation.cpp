@@ -18,8 +18,9 @@ constexpr double na = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t hour = 3600000;
 constexpr std::int64_t first_hour = 410000 * hour;
 constexpr int bar_count = 11;
+constexpr int edit_index = 6;
 
-std::vector<Bar> hourly_bars() {
+std::vector<Bar> hourly_bars(bool touch_old_level = false) {
     std::vector<Bar> bars;
     const auto add = [&](double open, double high, double low, double close) {
         bars.push_back({open, high, low, close, 10.0,
@@ -31,7 +32,8 @@ std::vector<Bar> hourly_bars() {
     add(1050, 1080, 850, 1000);
     add(1050, 1080, 750, 1000);
     add(1050, 1080, 550, 1000);    // 5: 1100 - 500 reaches 600.
-    add(1050, 1080, 550, 1000);    // 6: edit keeps the old level through this close.
+    // 6: only the replay with low and close 450 reaches 500 before the edit.
+    add(1050, 1080, touch_old_level ? 450 : 550, touch_old_level ? 450 : 1000);
     add(550, 580, 350, 500);       // 7: reaches 500 or edited 400.
     add(800, 820, 780, 800);       // 8: signal the optional third opening.
     add(1300, 1320, 1280, 1300);   // 9: third opening.
@@ -76,14 +78,14 @@ public:
             }
             return 0;
         };
-        const bool edit_now = edit_ && i == 6;
+        const bool edit_now = edit_ && i == edit_index;
         const auto before = edit_now ? upper_leg() : 0;
-        const double lower_ticks = edit_ && i >= 6 ? 60000 : 50000;
+        const double lower_ticks = edit_ && i >= edit_index ? 60000 : 50000;
         strategy_exit("X", "E", na, na, na, na, na, 100, "", na, "",
                       buy_ ? 50000 : lower_ticks, buy_ ? lower_ticks : 50000);
         if (edit_now) kept_upper = before != 0 && before == upper_leg();
     }
-    std::array<int, 11> calls{};
+    std::array<int, bar_count> calls{};
     bool kept_upper = false;
 private:
     bool buy_, calc_on_fills_, edit_, third_, refill_;
@@ -94,17 +96,24 @@ private:
 // The first signal fills two units at bar 1 open 1000. The second signal fills
 // one unit at bar 2 open 1100. A 50000-tick distance is 500: bar 5 low 550
 // reaches the newer bracket at 1100 - 500 = 600, closing one FIFO unit from
-// bar 1. Bar 7 low 350 reaches the older bracket at 1000 - 500 = 500.
-// After the edit at bar 6, the previous definition remains active for bar 6;
-// later the 60000-tick distance is 600, so the edited older level is 1000 - 600
-// = 400. The optional third signal fills at bar 9 open 1300 and bar 10 low
+// bar 1. Without an edit, bar 7 low 350 reaches the older bracket at 500.
+// With a low and close of 450, bar 6 crosses 500 before the first edit
+// and misses 400. One fill closes a unit from each lot. The script runs
+// once for the fill and once at the close, already flat both times.
+// With low 550 the only call on bar 6 is at the close. The older bracket
+// survives and fills at 1000 - 600 = 400 on bar 7.
+// The optional third signal fills at bar 9 open 1300 and bar 10 low
 // 650 reaches its edited 1300 - 600 = 700 level. Every open stays above its
 // active lower level and every high stays below the upper level, so there is
 // no gap or double touch. The refill adds one unit at bar 1, giving two
 // opening slices at the same price with quantities 2 and 1.
+double lower_distance(int bar, bool edit) {
+    return (edit && bar > edit_index ? 60000 : 50000) * 0.01;
+}
+
 int first_lower(const std::vector<Bar>& bars, int entry, int last, bool edit) {
     for (int i = entry; i <= last; ++i) {
-        const double d = (edit && i > 6 ? 60000 : 50000) * 0.01;
+        const double d = lower_distance(i, edit);
         const auto& bar = bars.at(i);
         const double basis = bars.at(entry).open;
         if (bar.open <= basis - d || bar.high >= basis + 500.0)
@@ -115,7 +124,7 @@ int first_lower(const std::vector<Bar>& bars, int entry, int last, bool edit) {
 }
 
 bool check(const std::vector<Bar>& bars, bool buy, bool recalc, bool edit, bool third,
-           bool refill = false) {
+           bool refill = false, bool touches_on_edit = false) {
     const int last = static_cast<int>(bars.size()) - 1;
     Host host(buy, recalc, edit, third, refill);
     host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
@@ -138,15 +147,24 @@ bool check(const std::vector<Bar>& bars, bool buy, bool recalc, bool edit, bool 
               << host.report_trade_count() << "; expected " << slices.size() << '\n';
     bool ok = counts;
     if (!counts) return false;
-    const bool edit_state = !edit || host.kept_upper;
-    std::cerr << (edit_state ? "  " : "  NOT COMPARED: ")
-              << "edited upper handle kept " << host.kept_upper
-              << ", expected " << (!edit || host.kept_upper) << '\n';
-    ok &= edit_state;
+    const int older_touch = edit ? first_lower(bars, 1, last, edit) : -1;
+    const int fired = first_lower(bars, refill ? 1 : 2, last, edit);
+    // derived from the rule; the old value had no TradingView reading
+    if (touches_on_edit && (fired != 5 || older_touch != edit_index)) {
+        std::cerr << "  NOT COMPARED: newer and older touches on " << fired << '/'
+                  << older_touch << ", expected 5/" << edit_index << '\n';
+        return false;
+    }
+    // The upper handle can survive an edit only while the bracket is live.
+    if (edit && !touches_on_edit) {
+        std::cerr << (host.kept_upper ? "  " : "  NOT COMPARED: ")
+                  << "edited upper handle kept " << host.kept_upper << ", expected 1\n";
+        ok &= host.kept_upper;
+    }
     for (int i = 0; i < static_cast<int>(slices.size()); ++i) {
         const auto [entry, origin] = slices[i];
         const int touch = first_lower(bars, origin, last, edit);
-        const double d = (edit && touch > 6 ? 60000 : 50000) * 0.01;
+        const double d = lower_distance(touch, edit);
         if (i >= host.trade_count()) {
             std::cerr << "  NOT COMPARED: missing trade " << i << '\n';
             ok = false;
@@ -168,7 +186,6 @@ bool check(const std::vector<Bar>& bars, bool buy, bool recalc, bool edit, bool 
                   << bars[origin].open - d << " size " << qty << '\n';
         ok &= match;
     }
-    const int fired = first_lower(bars, refill ? 1 : 2, last, edit);
     if (refill) {
         const bool callbacks = host.calls[1] >= 3 && host.calls[fired] > 1;
         std::cerr << (callbacks ? "  " : "  NOT COMPARED: ")
@@ -199,11 +216,33 @@ bool check(const std::vector<Bar>& bars, bool buy, bool recalc, bool edit, bool 
                   << callbacks << '\n';
         ok &= callbacks;
     }
-    std::printf("%s %s %s %s entries=%d closed=%d/%zu calls-on-first-exit=%d %s\n",
+    const int want_edit_calls = touches_on_edit ? 2 : 1;
+    // derived from the rule; the old value had no TradingView reading
+    if (edit) ok &= host.calls[edit_index] == want_edit_calls;
+    std::printf("%s %s %s %s bars=%zu/%d entries=%d closed=%d/%zu "
+                "reports=%d/%zu calls-on-first-exit=%d",
                 ok ? "PASS" : "FAIL", recalc ? "recalculate" : "default",
-                buy ? "long" : "short", edit ? "edited" : refill ? "open-refill" : "standing",
-                third ? 3 : 2,
-                host.trade_count(), slices.size(), host.calls[fired], host.last_error().c_str());
+                buy ? "long" : "short", touches_on_edit ? "old-level-on-edit"
+                    : edit ? "edited" : refill ? "open-refill" : "standing",
+                bars.size(), bar_count, third ? 3 : 2, host.trade_count(), slices.size(),
+                host.report_trade_count(), slices.size(), host.calls[fired]);
+    if (edit) {
+        std::printf(" edit-bar=%d calls-on-edit-bar=%d/%d",
+                    edit_index, host.calls[edit_index], want_edit_calls);
+        if (!touches_on_edit) std::printf(" upper-handle-kept=%d/1", host.kept_upper);
+        for (std::size_t i = 0; i < slices.size(); ++i) {
+            const int origin = slices[i].bracket;
+            if (origin != 1 && origin != 2) continue;
+            const int touch = origin == 1 ? older_touch : fired;
+            const double level = bars[origin].open - lower_distance(touch, edit);
+            const auto t = host.get_trade(static_cast<int>(i));
+            std::printf(" exit-%zu=%d@%.2f/%d@%.2f time=%lld/%lld", i,
+                        t.exit_bar_index, t.exit_price, touch, level,
+                        static_cast<long long>(t.exit_time),
+                        static_cast<long long>(bars[touch].timestamp));
+        }
+    }
+    std::printf(" %s\n", host.last_error().c_str());
     return ok;
 }
 
@@ -214,26 +253,97 @@ bool edit_control(const std::vector<Bar>& bars) {
     changed[7].low = 450;
     Host control(true, true, true, true, false);
     control.run(changed.data(), static_cast<int>(changed.size()), "60", "60");
-    const bool different = baseline.trade_count() == 4 && control.trade_count() == 2
-        && baseline.trade_count() != control.trade_count();
-    std::cerr << (different ? "  " : "  NOT COMPARED: ")
+    const bool clean = baseline.last_error().empty() && control.last_error().empty();
+    const bool match = clean && baseline.trade_count() == 4 && control.trade_count() == 2;
+    std::cerr << (match ? "  " : "  NOT COMPARED: ")
               << "edit control baseline closed " << baseline.trade_count()
               << ", changed closed " << control.trade_count()
-              << "; expected 4 and 2\n";
-    return different;
+              << "; expected 4 and 2, errors '" << baseline.last_error() << "' and '"
+              << control.last_error() << "', expected both empty\n";
+    return match;
+}
+
+// #1483 follow-up: an exit edited after an add fills at the open uses the new loss
+// distance for the rest of that bar, even if the price crosses the old stop first.
+// measured on TradingView with owned scripts (2026-12-10); the bars are invented.
+bool edit_after_open_fill(const char* name, Bar edit_bar, int expected_exit) {
+    class EditBook final : public source::PineStrategyHost {
+    public:
+        EditBook() {
+            attach_pine_execution_adapter();
+            source::PineStrategyConfig config;
+            config.calc_on_order_fills = true;
+            config.pyramiding = 2;
+            configure_pine_strategy(config);
+            set_syminfo_mintick(1);
+        }
+        void on_source_bar(const Bar&) override {
+            const int i = pine_bar_index();
+            if (i == 0) strategy_entry("A1", true, na, na, 1);
+            if (i == 1 && !armed && signed_position_size() == 1) {
+                armed = true;
+                strategy_exit("X1", "A1", na, na, na, na, na, 100, "", na, "", na, 6);
+            }
+            if (i == 2) strategy_entry("A2", true, na, na, 1);
+            if (i == 3 && !edited && signed_position_size() == 2) {
+                edited = true;
+                const auto point = current_execution_point();
+                if (point && point->quote_kind == NativeCurrentQuoteKind::ExecutionAnchor)
+                    edit_price = point->price;
+                strategy_exit("X1", "A1", na, na, na, na, na, 100, "", na, "", na, 11);
+            }
+        }
+        bool armed = false, edited = false;
+        double edit_price = na;
+    } host;
+    const Bar bars[] = {
+        {80, 80, 80, 80, 10, first_hour}, {80, 81, 79, 80, 10, first_hour + hour},
+        {81, 82, 80, 81, 10, first_hour + 2 * hour}, edit_bar,
+        {78, 80, 68, 78, 10, first_hour + 4 * hour}
+    };
+    host.run(bars, 5, "60", "60");
+    if (!host.last_error().empty() || !host.armed || !host.edited || host.edit_price != edit_bar.open
+        || host.trade_count() != 1 || host.report_trade_count() != 2) {
+        std::cerr << name << " NOT COMPARED: error '" << host.last_error() << "' expected ''; armed/edited "
+                  << host.armed << '/' << host.edited << " expected 1/1; edit at " << host.edit_price
+                  << " expected " << edit_bar.open << "; closed/reported " << host.trade_count() << '/'
+                  << host.report_trade_count() << " expected 1/2\n";
+        return false;
+    }
+    const Trade first = host.get_trade(0);
+    const Trade add = host.get_report_trade(1);
+    const bool match = first.entry_id == "A1" && first.entry_bar_index == 1 && first.entry_price == 80
+        && first.exit_id == "X1" && first.qty == 1 && first.exit_bar_index == expected_exit
+        && first.exit_price == 69 && add.open_at_end && add.entry_id == "A2"
+        && add.entry_bar_index == 3 && add.entry_price == edit_bar.open && add.qty == 1;
+    std::cerr << (match ? "PASS " : "FAIL ") << name << ": " << first.entry_id << '/' << first.exit_id
+              << " on " << first.exit_bar_index << '@' << first.exit_price << "; expected A1/X1 on "
+              << expected_exit << "@69; remaining " << add.entry_id << ", expected A2\n";
+    return match;
 }
 } // namespace
 
 int main() {
     const auto bars = hourly_bars();
-    if (bars.size() != bar_count) throw std::runtime_error("wrong hourly bar count");
+    const auto through_close = hourly_bars(true);
+    if (bars.size() != bar_count || through_close.size() != bar_count) {
+        std::cerr << "  NOT COMPARED: bars " << bars.size() << '/' << through_close.size()
+                  << ", expected " << bar_count << " of each\n";
+        return 1;
+    }
     bool ok = true;
     for (bool buy : {true, false}) {
         ok &= check(bars, buy, true, false, false);
         ok &= check(bars, buy, true, true, true);
+        // derived from the rule; the old value had no TradingView reading
+        ok &= check(through_close, buy, true, true, true, false, true);
         ok &= check(bars, buy, true, false, false, true);
     }
     ok &= check(bars, true, false, false, false);
     ok &= edit_control(bars);
+    constexpr auto edit_time = first_hour + 3 * hour;
+    ok &= edit_after_open_fill("only old stop reached", {83, 84, 72, 79, 10, edit_time}, 4);
+    ok &= edit_after_open_fill("both stops reached high first", {83, 84, 68, 79, 10, edit_time}, 3);
+    ok &= edit_after_open_fill("both stops reached low first", {78, 92, 68, 81, 10, edit_time}, 3);
     return ok ? 0 : 1;
 }

@@ -1,0 +1,8 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_issue_1387_weekly_completion_by_calendar)
+    pineforge_add_unit_test(test_issue_1387_weekly_completion_by_calendar)
+    list(APPEND TEST_SOURCES test_issue_1519_weekly_and_240_bucket_starts)
+    pineforge_add_unit_test(test_issue_1519_weekly_and_240_bucket_starts)
+    list(APPEND TEST_SOURCES test_issue_1396_night_leg_trading_day_and_flags)
+    pineforge_add_unit_test(test_issue_1396_night_leg_trading_day_and_flags)
+endif()

@@ -63,7 +63,7 @@ void reversal_without_history_ticks() {
                                 {120, 130, 100, 125, 10, minute_ms},
                                 {140, 155, 130, 145, 10, 2 * minute_ms}};
     Client client(false);
-    // With one execution at each close, the reversal fills at the following open.
+    // Not measured on TradingView: with history ticks off, the reversal fills at the next open.
     client.place = [](Client& c, std::size_t execution) {
         if (execution == 1) c.enter("long");
         if (execution == 2) c.enter("turn", false);
@@ -84,7 +84,7 @@ void reentry_without_history_ticks() {
                                 {130, 140, 120, 125, 10, 2 * minute_ms},
                                 {150, 160, 140, 155, 10, 3 * minute_ms}};
     Client client(false);
-    // With one execution at each close, the close and re-entry fill on successive opens.
+    // Not measured on TradingView: with history ticks off, the close and re-entry fill on successive opens.
     client.place = [](Client& c, std::size_t execution) {
         if (execution == 1 || execution == 3) c.enter("reentry");
         if (execution == 2) c.strategy_close("reentry");
@@ -107,7 +107,7 @@ void limit_without_history_ticks() {
     Client client(false, 4);
     client.set_syminfo_session("24x7");
     client.set_syminfo_timezone("UTC");
-    // The first limit is placed at the close and cannot use that bar's earlier low.
+    // Not measured on TradingView: a limit placed at the close cannot use that bar's earlier low.
     client.place = [](Client& c, std::size_t execution) {
         if (execution == 1) c.strategy_entry("limit_open", true, 99, na<double>(), 1);
         if (execution == 2) c.strategy_entry("limit_high", true, 98, na<double>(), 1);
@@ -157,8 +157,8 @@ void check_session_fill(const Client& client, std::size_t order, std::size_t bar
 void session_four_fills() {
     Client client(true, 16);
     walk_session(client);
-    // Each bar fills at the open, nearer extreme, far extreme and next open.
-    // After the break, a flat bar still fills at both extremes.
+    // Fills at the open, nearer extreme, far extreme and next open were measured on TradingView
+    // with owned scripts (2026-12-01) on 15-minute bars. The flat bar after the break is invented.
     const std::vector<double> quotes{100, 110, 80, 105, 120, 110, 145, 125,
                                      140, 140, 140, 140, 160, 170, 145, 165};
     CHECK(client.quotes == quotes);
@@ -181,7 +181,7 @@ void session_four_fills() {
 void session_without_history_ticks() {
     Client client(false, 16);
     walk_session(client);
-    // With one execution at each close, all orders fill at the next traded open.
+    // Not measured on TradingView: with history ticks off, orders wait for the next traded open across the break.
     const std::vector<double> closes{105, 125, 140, 165};
     CHECK(client.quotes == closes);
     CHECK(client.fills.size() == 3);

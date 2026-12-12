@@ -173,6 +173,9 @@ class ReadingRulesTests(unittest.TestCase):
             ("one minute", [dict(history_bar(1, "10s", "10s", 6, 24), actual_input_clock="5s")]),
             ("quarter hours", [history_bar(15, "1m", "2m", 7, 29),
                                history_bar(15, "1m", "2m", 8, 33, minute=15)]),
+            # measured on TradingView with owned scripts
+            ("quarter hour with merged close", [history_bar(15, "1m", "2m", 7, 28)]),
+            ("quarter hour with merged open", [history_bar(15, "1m", "2m", 8, 32)]),
         ):
             with self.subTest(grid=grid):
                 result = grade_history(bars)
@@ -207,7 +210,9 @@ class ReadingRulesTests(unittest.TestCase):
 
     def test_history_without_reference_rejects_unmeasured_grids(self):
         for grid in ((2, "10s", "10s", 6, 24), (1, "10s", "5s", 6, 24),
-                     (15, "2m", "2m", 7, 29), (15, "1m", "2m", 7, 28)):
+                     (15, "2m", "2m", 7, 29),
+                     # derived from the rule; the old value had no TradingView reading
+                     (15, "1m", "2m", 7, 27)):
             with self.subTest(grid=grid):
                 result = grade_history([history_bar(*grid)])
                 self.assertEqual(result.label, "NOT COMPARED")

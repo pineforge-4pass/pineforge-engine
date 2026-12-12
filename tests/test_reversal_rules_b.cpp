@@ -84,14 +84,15 @@ public:
 
     // The plain bracket comment differs from its loss comment. When the
     // latter is absent the general comment supplies the signal instead.
-    void sell_stops(bool loss_comment) {
+    void sell_stops(bool loss_comment, bool turn_first = false) {
+        if (turn_first) strategy_entry("turn", false, na, below);
         if (loss_comment) {
             strategy_exit_with_leg_comments("guard", "held", above, below,
                 na, na, na, 100, "bracket", na, "", na, na, std::nullopt, "loss");
         } else {
             strategy_exit("guard", "held", above, below, na, na, na, 100, "bracket");
         }
-        strategy_entry("turn", false, na, below);
+        if (!turn_first) strategy_entry("turn", false, na, below);
     }
 
     std::vector<double> position;
@@ -176,8 +177,8 @@ Match trades(const Book& b, double end, std::initializer_list<Lot> lots) {
     return Match::different;
 }
 
-// #1495 2026-12-08: two stops reached at one point. The fixed-size,
-// unmagnified case books the exit first. The separating condition is unknown.
+// Recorded on TradingView 2026-12-12: stops at one level fill in call order. The
+// funded turn closes held and opens one short, then guard opens another. Both lots remain open.
 Match exit_before_funded_stop() {
     Book b(fixed(0), [](Book& s, int i) {
         if (i == 0) s.enter("held", true);
@@ -188,9 +189,10 @@ Match exit_before_funded_stop() {
     });
     b.play({flat(), flat(), sweep(mid + 1, below - 1), flat()});
     if (!starts(b, 1, held)) return Match::not_compared;
-    const double sale = held + held;
-    return trades(b, -sale, {{"held", "guard", held, 1, 2, below},
-                             {"turn", nullptr, -sale, 2, -1, na, nullptr, below}});
+    // expectation corrected: turn -2 -> turn -1 and guard -1, because turn closes held first.
+    return trades(b, -2 * held, {{"held", "turn", held, 1, 2, below},
+                                 {"turn", "", -held, 2, -1, na, nullptr, below},
+                                 {"guard", "", -held, 2, -1, na, "guard", below}});
 }
 
 Config close_only_stop() { return percent(150, mid * 16, 1); }
@@ -198,8 +200,10 @@ void stop_bars(Book& b) {
     b.play({flat(), flat(), flat(), sweep(mid + 1, below - 1), flat()});
 }
 
-// #1523 2026-12-09: the reading has the turn close the long and the exit open
-// a short. The engine closes the long with the guard's loss comment and stays flat.
+// Recorded on TradingView 2026-12-12: the exit is called first. Its stop closes the
+// long with the loss comment, then the turn's units open a short
+// at the same price.
+// expectation corrected: flat -> -1, because the turn's units fill after the exit.
 Match closing_stop_before_exit() {
     Book b(close_only_stop(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true, held);
@@ -207,7 +211,21 @@ Match closing_stop_before_exit() {
     });
     stop_bars(b);
     if (!starts(b, 2, held)) return Match::not_compared;
-    return trades(b, 0, {{"held", "guard", held, 1, 3, below, "held", mid, "loss"}});
+    return trades(b, -held, {{"held", "guard", held, 1, 3, below, "held", mid, "loss"},
+                             {"turn", "", -held, 3, -1, na, "turn", below}});
+}
+
+// #1523, recorded on TradingView 2026-12-09 and 2026-12-12: the turn is called first.
+// Only its closing unit fits. Guard then opens a short with the loss comment.
+Match closing_stop_before_exit_turn_called_first() {
+    Book b(close_only_stop(), [](Book& s, int i) {
+        if (i == 0) s.enter("held", true, held);
+        if (i == 1) s.sell_stops(true, /*turn_first=*/true);
+    });
+    stop_bars(b);
+    if (!starts(b, 2, held)) return Match::not_compared;
+    return trades(b, -held, {{"held", "turn", held, 1, 3, below, "held", mid},
+                             {"guard", "", -held, 3, -1, na, "loss", below}});
 }
 
 // #1225 2026-12-10: the short's stop is called after the two market entries.
@@ -232,7 +250,7 @@ Match exit_buys_between_entries() {
 }
 
 // #1225 2026-12-10: the reading leaves a guard short after the entries.
-// The engine sells the guard between them; the return buy takes both short lots.
+// Derived, not measured: the return buy adds twice the held units before either sale.
 Match exit_opens_short_after_entries() {
     constexpr double share = 10, capital = mid * 160;
     constexpr double units = capital * share / 100 / mid;
@@ -249,12 +267,12 @@ Match exit_opens_short_after_entries() {
     if (!starts(b, 2, units)) return Match::not_compared;
     const double gap = below - 1;
     return trades(b, 0, {{"held", "sell", units, 1, 3, gap, "held", mid},
-                         {"sell", "held", -units, 3, 3, gap, "sell", gap},
-                         {"guard", "held", -units, 3, 3, gap, "guard", gap}});
+                         // Derived, not measured: the sale takes one old and one new unit.
+                         {"held", "sell", units, 3, 3, gap, "held", gap},
+                         // Derived, not measured: the stop sells the remaining new unit.
+                         {"held", "guard", units, 3, 3, gap, "held", gap}});
 }
 
-// #1434 2026-12-07: only the turn trades in the reading. At the gapped open
-// the engine fills the held lot's stop before the market sell opens its short.
 Match single_turn_past_stop() {
     Book b(fixed(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true, held);
@@ -266,7 +284,8 @@ Match single_turn_past_stop() {
     b.play({flat(), flat(), flat(below - 1), flat(below - 1)});
     if (!starts(b, 1, held)) return Match::not_compared;
     const double gap = below - 1;
-    return trades(b, -held, {{"held", "guard", held, 1, 2, gap, "held", mid},
+    // Measured on TradingView (2026-12-07): the market sell reverses the long at the open and the stop never fills.
+    return trades(b, -held, {{"held", "turn", held, 1, 2, gap, "held", mid},
                              {"turn", "", -held, 2, 3, gap, "turn", gap}});
 }
 
@@ -394,7 +413,6 @@ Match dropped_turn_keeps_bracket() {
 }
 
 // #1150 2026-12-10: the reading names the turn as the held lot's exit.
-// The engine books the whole close first and opens the short at that print.
 Match turn_names_held_lots_exit() {
     Book b(fixed(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true);
@@ -405,12 +423,14 @@ Match turn_names_held_lots_exit() {
     });
     b.play({flat(), flat(), flat(), flat()});
     if (!starts(b, 1, held)) return Match::not_compared;
-    return trades(b, -held, {{"held", "__close__", held, 1, 2, mid, "held", mid},
+    return trades(b, -held, {{"held", "turn", held, 1, 2, mid, "held", mid},
                              {"turn", "", -held, 2, 3, mid, "turn", mid}});
 }
 
-// #1523 2026-12-09: the reading puts the common bracket comment on a new
-// short lot. The engine puts it on the long's exit and leaves no short.
+// Recorded on TradingView 2026-12-12: the exit is called first. Its stop closes the
+// long with the common bracket comment, then the turn's units
+// open a short at the same price.
+// expectation corrected: flat -> -1, because the turn's units fill after the exit.
 Match exit_comment_names_new_lot() {
     Book b(close_only_stop(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true, held);
@@ -418,7 +438,21 @@ Match exit_comment_names_new_lot() {
     });
     stop_bars(b);
     if (!starts(b, 2, held)) return Match::not_compared;
-    return trades(b, 0, {{"held", "guard", held, 1, 3, below, "held", mid, "bracket"}});
+    return trades(b, -held, {{"held", "guard", held, 1, 3, below, "held", mid, "bracket"},
+                             {"turn", "", -held, 3, -1, na, "turn", below}});
+}
+
+// #1523, recorded on TradingView 2026-12-09 and 2026-12-12: the turn is called first.
+// Turn closes held, then guard opens a short with the common bracket comment.
+Match exit_comment_names_new_lot_turn_called_first() {
+    Book b(close_only_stop(), [](Book& s, int i) {
+        if (i == 0) s.enter("held", true, held);
+        if (i == 1) s.sell_stops(false, /*turn_first=*/true);
+    });
+    stop_bars(b);
+    if (!starts(b, 2, held)) return Match::not_compared;
+    return trades(b, -held, {{"held", "turn", held, 1, 3, below, "held", mid},
+                             {"guard", "", -held, 3, -1, na, "bracket", below}});
 }
 
 // #694 2026-11-01: same entry id, distinct entry prices, tick exits called on
@@ -441,22 +475,20 @@ Match older_lot_takes_first_stop() {
 
 // A mark names the reading beside a table of the engine's own fills.
 constexpr const char* mark_exit_before_funded_stop = nullptr;
-// Engine only. TradingView: #1523 2026-12-09.
-constexpr const char* mark_closing_stop_before_exit = "open: two stops reached at one point";
+constexpr const char* mark_closing_stop_before_exit = nullptr;
+constexpr const char* mark_closing_stop_before_exit_turn_called_first = nullptr;
 constexpr const char* mark_exit_buys_between_entries = nullptr;
 // Engine only. TradingView: #1225 2026-12-10.
 constexpr const char* mark_exit_opens_short_after_entries = "each order fills as one signed transaction";
-// Engine only. TradingView: #1434 2026-12-07.
-constexpr const char* mark_single_turn_past_stop = "an exit ends when its trade's lots are gone";
+constexpr const char* mark_single_turn_past_stop = nullptr;
 constexpr const char* mark_bracket_before_entries_at_close = nullptr;
 constexpr const char* mark_bracket_uses_new_size = nullptr;
 constexpr const char* mark_reused_name_ends_old_bracket = nullptr;
 constexpr const char* mark_resting_entry_keeps_exit = nullptr;
 constexpr const char* mark_dropped_turn_keeps_bracket = nullptr;
-// Engine only. TradingView: #1150 2026-12-10.
-constexpr const char* mark_turn_names_held_lots_exit = "each order fills as one signed transaction";
-// Engine only. TradingView: #1523 2026-12-09.
-constexpr const char* mark_exit_comment_names_new_lot = "each order fills as one signed transaction";
+constexpr const char* mark_turn_names_held_lots_exit = nullptr;
+constexpr const char* mark_exit_comment_names_new_lot = nullptr;
+constexpr const char* mark_exit_comment_names_new_lot_turn_called_first = nullptr;
 constexpr const char* mark_older_lot_takes_first_stop = nullptr;
 
 struct Row {
@@ -468,6 +500,8 @@ struct Row {
 constexpr Row rows[] = {
     {"reversal_rules_b_exit_before_funded_stop", exit_before_funded_stop, mark_exit_before_funded_stop},
     {"reversal_rules_b_closing_stop_before_exit", closing_stop_before_exit, mark_closing_stop_before_exit},
+    {"reversal_rules_b_closing_stop_before_exit_turn_called_first",
+     closing_stop_before_exit_turn_called_first, mark_closing_stop_before_exit_turn_called_first},
     {"reversal_rules_b_exit_buys_between_entries", exit_buys_between_entries, mark_exit_buys_between_entries},
     {"reversal_rules_b_exit_opens_short_after_entries", exit_opens_short_after_entries, mark_exit_opens_short_after_entries},
     {"reversal_rules_b_single_turn_past_stop", single_turn_past_stop, mark_single_turn_past_stop},
@@ -478,6 +512,8 @@ constexpr Row rows[] = {
     {"reversal_rules_b_dropped_turn_keeps_bracket", dropped_turn_keeps_bracket, mark_dropped_turn_keeps_bracket},
     {"reversal_rules_b_turn_names_held_lots_exit", turn_names_held_lots_exit, mark_turn_names_held_lots_exit},
     {"reversal_rules_b_exit_comment_names_new_lot", exit_comment_names_new_lot, mark_exit_comment_names_new_lot},
+    {"reversal_rules_b_exit_comment_names_new_lot_turn_called_first",
+     exit_comment_names_new_lot_turn_called_first, mark_exit_comment_names_new_lot_turn_called_first},
     {"reversal_rules_b_older_lot_takes_first_stop", older_lot_takes_first_stop, mark_older_lot_takes_first_stop},
 };
 } // namespace

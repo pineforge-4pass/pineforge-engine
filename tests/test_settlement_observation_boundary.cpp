@@ -119,7 +119,9 @@ struct Book final : pineforge::source::PineStrategyHost {
         if (kind == 1) loss_trades_count_ = maximum - remaining;
         if (kind == 2) eventrades_count_ = maximum - remaining;
     }
-    void net(double value) { net_profit_sum_ = value; }
+    void net(double value) {
+        set_closed_profit_sums(internal::ProfitSums::from_result(value));
+    }
     double net() const { return net_profit_sum_; }
     double marked(double price) const { return marked_equity(price); }
     double gross_profit() const { return gross_profit_sum_; }

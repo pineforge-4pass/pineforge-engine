@@ -91,6 +91,41 @@ struct StreamOrderAction {
 // (private to libruntime); only the underlying-type pin is needed here.
 namespace internal {
 enum class DualEntryStopPathWinner : int;
+
+// A reciprocal grid can spell the same tick as either k / scale or k * tick.
+// The reciprocal test determines the grid, never how close a price may be.
+inline double decimal_tick_price(double count, double tick) noexcept {
+    const double inverse = 1.0 / tick;
+    const double scale = std::floor(inverse + 0.5);
+    if (scale > 0.0 && std::abs(inverse - scale) <= 1e-6 * scale)
+        return count / scale;
+    return count * tick;
+}
+
+inline double accounting_price(double price, double tick) noexcept {
+    if (!std::isfinite(price) || !std::isfinite(tick) || !(tick > 0.0)) return price;
+    const double count = std::floor(price / tick + 0.5);
+    const double product = count * tick;
+    if (price == product || price == decimal_tick_price(count, tick)) return product;
+    return price;
+}
+
+// A preview takes a copy. Both it and the book visit rows in ledger order.
+struct ProfitSums {
+    double gains = 0.0;
+    double losses = 0.0;
+
+    static ProfitSums from_result(double pnl) noexcept {
+        ProfitSums sums;
+        sums.add(pnl);
+        return sums;
+    }
+    void add(double pnl) noexcept { (pnl > 0.0 ? gains : losses) += pnl; }
+    double net() const noexcept { return gains + losses; }
+    bool finite() const noexcept {
+        return std::isfinite(gains) && std::isfinite(losses) && std::isfinite(net());
+    }
+};
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -417,11 +452,16 @@ public:
     void clear() noexcept;
     void begin(double mark_price, std::int64_t mark_time_ms, int interval_index,
                double account_fx, bool was_long, std::size_t count);
-    // The exact left fold append_open_position_report_rows returned.
+    // The net of the terminal rows, separate from booked profit.
     void set_pnl(double pnl) noexcept { pnl_ = pnl; }
     bool empty() const noexcept { return size() == 0; }
     std::size_t size() const noexcept { return present_ ? count_ : synthetic_.size(); }
-    double pnl() const noexcept { return pnl_; }
+    double pnl() const noexcept {
+        if (synthetic_.empty()) return pnl_;
+        internal::ProfitSums sums;
+        for (const auto& trade : synthetic_) sums.add(trade.pnl);
+        return sums.net();
+    }
     // One detached row, built exactly as the range-end append builds it.
     Trade row(std::size_t index) const;
     // Legacy borrowed-pointer materialization, for the C string accessors and
@@ -431,8 +471,8 @@ public:
     // Reference-oracle seeding only: a synthetic report row with no live lot.
     // Production writers pin a terminal mark instead; the two never coexist
     // because begin() replaces the generation.
-    void push_back(const Trade& row) { synthetic_.push_back(row); pnl_ += row.pnl; }
-    void push_back(Trade&& row) { pnl_ += row.pnl; synthetic_.push_back(std::move(row)); }
+    void push_back(const Trade& row) { synthetic_.push_back(row); }
+    void push_back(Trade&& row) { synthetic_.push_back(std::move(row)); }
     class const_iterator {
     public:
         using iterator_category = std::forward_iterator_tag;
@@ -841,10 +881,10 @@ protected:
     broker::PositionCloseObligation position_close_obligation_;
 
     // --- Cached trade metrics (updated incrementally by record_close_trade) ---
+    // Derived from the signed gross totals on every booking and amendment.
+    // Keep the cache and the margin guard's provenance in their layout slots.
     double net_profit_sum_ = 0.0;
-    // Conservative absolute roundoff accumulated by additions to the cached
-    // net-profit sum. This is numerical provenance only: reported PnL and
-    // equity continue to use the unchanged sum above. Infinity means a
+    // Bound on roundoff in additions to the two totals. Infinity means a
     // narrower margin comparison cannot be justified from this history.
     double net_profit_roundoff_bound_ = 0.0;
     // The net value whose additions this bound tracked. Direct/synthetic or
@@ -1159,6 +1199,9 @@ protected:
         return syminfo_.tick_table.empty() ? syminfo_mintick_
                                            : syminfo_.tick_table.tick_at(price);
     }
+    double accounting_price(double price) const {
+        return internal::accounting_price(price, price_tick_at(price));
+    }
     double round_to_mintick(double price) const {
         const double tick = price_tick_at(price);
         if (std::isnan(price) || tick <= 0.0) return price;
@@ -1209,13 +1252,7 @@ protected:
     double tick_grid_price(double price) const {
         const double tick = price_tick_at(price);
         if (std::isnan(price) || tick <= 0.0) return price;
-        const double k = std::floor(price / tick + 0.5);
-        const double inv = 1.0 / tick;
-        const double inv_int = std::floor(inv + 0.5);
-        if (inv_int > 0.0 && std::abs(inv - inv_int) <= 1e-6 * inv_int) {
-            return k / inv_int;
-        }
-        return k * tick;
+        return internal::decimal_tick_price(std::floor(price / tick + 0.5), tick);
     }
     // A level on the instrument's PRICE GRID: multiples of 1 / pricescale,
     // pricescale = 10^(the tick's decimals). A level within
@@ -1375,10 +1412,20 @@ protected:
     // What a script-visible position accessor reads around a close is decided
     // by NativeCloseExecution, not by a freeze in this class.
     // --- Strategy variable accessors ---
+    internal::ProfitSums closed_profit_sums() const noexcept {
+        return {gross_profit_sum_, gross_loss_sum_};
+    }
+    void set_closed_profit_sums(internal::ProfitSums sums) noexcept {
+        gross_profit_sum_ = sums.gains;
+        gross_loss_sum_ = sums.losses;
+        net_profit_sum_ = sums.net();
+        net_profit_roundoff_value_ = net_profit_sum_;
+    }
+    void add_closed_profit(double pnl);
     double net_profit() const { return net_profit_sum_; }
     double gross_profit() const { return gross_profit_sum_; }
     double gross_loss() const { return gross_loss_sum_; }
-    double current_equity() const { return initial_capital_ + net_profit_sum_; }
+    double current_equity() const { return initial_capital_ + net_profit(); }
 
     double max_runup_percent() const {
         return (initial_capital_ > 0.0) ? (max_runup_ / initial_capital_) * 100.0 : 0.0;
@@ -1391,7 +1438,7 @@ protected:
     }
     double avg_trade() const {
         int n = (int)trades_.size();
-        return (n > 0) ? (net_profit_sum_ / (double)n) : 0.0;
+        return (n > 0) ? (net_profit() / (double)n) : 0.0;
     }
     double avg_trade_percent() const {
         // Includes sealed rows and excludes report-only range-end marks.
@@ -1440,14 +1487,11 @@ protected:
     // open_profit at an explicit account-currency rate `fx`.
     double open_profit_at(double current_price, double fx) const {
         if (position_side_ == PositionSide::FLAT) return 0.0;
-        double diff = (position_side_ == PositionSide::LONG)
-            ? (current_price - position_entry_price_)
-            : (position_entry_price_ - current_price);
-        // Account-currency, matching build_close_trade_with_costs /
-        // open_trade_profit —
-        // callers combine this with initial_capital_ + net_profit_sum_ (both
-        // account-currency) to get total equity. fx=1.0 is a no-op.
-        return diff * position_qty_ * syminfo_.pointvalue * fx;
+        double open = 0.0;
+        for (const auto& lot : pyramid_entries_)
+            open += lot_profit(lot.price, current_price, lot.qty,
+                               position_side_ == PositionSide::LONG, fx);
+        return open;
     }
 
     int count_wintrades() const { return win_trades_count_; }
@@ -1632,11 +1676,8 @@ protected:
     // read TradingView's trade-date daily bars (timeframe.hpp). Empty on a
     // run without the feed or on a calendar chart: every rule nominal.
     NativeDayPartition chart_day_partition_;
-    // Trading days {open, close} of an exchange calendar a front end hands
-    // over, sorted and disjoint. When given, a "D" feed's final stamp (no
-    // next stamp) takes its trade instant from the listed day that holds it
-    // (calendar_trade_instant), in the request partition and in the chart's.
-    // Empty: every rule as before.
+    // Scheduled trading days {open, exclusive close}, sorted and disjoint.
+    // They date requests and distinguish a closed day from a missing print.
     std::vector<std::pair<int64_t, int64_t>> daily_stamp_calendar_;
 
     // --- Runtime trace state ---
@@ -1736,6 +1777,10 @@ protected:
     // contributing bars, independently of the primary input's timeframe.
     void feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
                                   const std::string& feed_tf, bool confirmed = false);
+    AggregatedBar aggregate_request_input(TimeframeAggregator& aggregator,
+        const Bar& bar, const std::string& input, const std::string& target,
+        int64_t next, int64_t caller_close, bool confirmed, const SessionDates& dates,
+        const std::string& timezone, const std::string& session);
     bool native_fixed_security_clock(const SecurityEvalState&) const;
     std::optional<AggregatedBar> next_native_fixed_security_bar(
         SecurityEvalState&, int64_t horizon_ms, int64_t input_ms = 0, int64_t next_input_ms = 0);
@@ -1806,7 +1851,7 @@ protected:
         if (ru > max_runup_) max_runup_ = ru;
     }
     void update_equity_extremes() {
-        fold_report_equity_extreme(initial_capital_ + net_profit_sum_ + open_profit(current_bar_.close));
+        fold_report_equity_extreme(current_equity() + open_profit(current_bar_.close));
 
         // --- Update max_contracts_held_* running peaks ---
         double abs_qty = std::abs(position_qty_);
@@ -1843,7 +1888,7 @@ protected:
         pf_equity_point_t p;
         p.time_ms = script_bar_ts;
         p.open_profit = open_profit(current_bar_.close);
-        p.equity = initial_capital_ + net_profit_sum_ + p.open_profit;
+        p.equity = current_equity() + p.open_profit;
         if (summary) {
             if (!equity_curve_.empty()) {
                 const auto& held = equity_curve_.back();
@@ -2135,10 +2180,10 @@ protected:
     // mark, restore the 1.0 fallback and return false.
     bool install_account_currency_fx_scalar(double rate) noexcept;
 
-    // Native HTF feed routing (engine_aux_security.cpp): per-state label maps
-    // built after the evaluators' aggregators exist for this run, and the
-    // substitution a completed bucket applies. Returns whether `bar` was
-    // replaced by its native sibling.
+    // Without a dated calendar, a listed feed supplies the trading sessions.
+    bool feed_defines_sessions(const SessionDates& dates) const noexcept;
+    // Build native label maps after the run's aggregators exist. A completed
+    // bucket reports whether its native sibling replaced the aggregate.
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
     void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);
@@ -2534,27 +2579,12 @@ public:
         guard_native_mutation("set_syminfo_type");
         if (!t.empty()) syminfo_.type = t;
     }
-    /// Whether TradingView's session template for this symbol carries the
-    /// exchange's early closes and holidays, so a D/W/M request.security
-    /// bucket completes on a shortened session's actual last chart bar
-    /// (TimeframeAggregator::set_early_close_completes): exchange-listed
-    /// kinds (stock, futures, index, fund, dr, ...) yes -- NYSE:F's 12:45 ET
-    /// half-day bar and CME's 11:45 CT early-close bar are pinned; the OTC
-    /// quote streams -- forex, cfd, crypto -- no: their period ends at the
-    /// nominal close and a session ending early completes lazily on the
-    /// next period's first bar (OANDA:XAUUSD 15m, lab tv oanda pin, ledger
-    /// log-20260905t034240z-30be11fe). syminfo.type comes from the harness
-    /// (strategy_set_syminfo_type <- PINEFORGE_VERIFY_SYMTYPE); the
-    /// constructor default "crypto" keeps an untyped run on the lazy rule.
-    bool session_template_knows_early_close() const;
     // Generic string-field injection for the remaining OHLCV-less syminfo
     // members (ticker / tickerid / currency / basecurrency / description /
     // volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
-    // "session_legs" takes "leg" when the comma-separated ranges of the
-    // session are separate sessions and "day" (the default) when they make one
-    // trading day; any other value is refused. It goes on to the virtual
-    // set_syminfo_metadata as 1 or 0, for a source layer to keep.
+    // A range with its own grid has its own first/last bars. "session_legs"
+    // can also mark other ranges separately. Risk counters use each range.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
@@ -3110,6 +3140,14 @@ public:
     const ScratchIoPolicy& scratch_io_policy_config() const;
     const ScratchIoPolicy& scratch_io_policy_for_run() const;
 
+    // Gross result of a lot at an explicit mark and rate. Hosts replacing
+    // a previous mark in a budget use the same arithmetic as settlement.
+    double lot_profit(double entry, double mark, double units, bool is_long, double fx) const {
+        const double start = accounting_price(entry);
+        const double end = accounting_price(mark);
+        return (is_long ? end - start : start - end) * units * syminfo_.pointvalue * fx;
+    }
+
     // The additive C ABI delegates here; receipt queries never bind a consumer.
     int set_report_sink_v1(const pf_report_sink_v1* sink);
     int set_report_sink_fd_v1(const pf_report_sink_fd_v1* sink);
@@ -3117,7 +3155,7 @@ public:
     int report_sink_summary_v1(pf_report_sink_summary_v1* out) const noexcept;
     int report_sink_diagnostics_v1(pf_report_sink_diagnostics_v1* out) const noexcept;
     int set_report_replay_v1(const char* path, const char* run_id);
-    double raw_net_profit_sum() const noexcept { return net_profit_sum_; }
+    double raw_net_profit_sum() const noexcept { return net_profit(); }
     double report_pointvalue() const noexcept;
     // Codegen opts in only for modules that do not read closedtrades.*.
     // L6B1 still retains every row; L8c consumes this policy at sealing.
@@ -3205,9 +3243,10 @@ protected:
     void fold_trade_percent_prefix(const Trade& trade);
     // The streaming owner clears this prefix with the run's closed rows.
     void reset_trade_percent_prefix();
-    // A sink hook receives only range-end rows. Re-summing an edited tail
-    // starts with this closed-row left fold, never a separately summed tail.
-    double report_closed_net_profit() const;
+    // A sink hook receives only range-end rows. An edited tail continues
+    // both signed totals of the closed rows in report order.
+    internal::ProfitSums report_closed_profit_sums() const;
+    double report_closed_net_profit() const { return report_closed_profit_sums().net(); }
 
     // Set by every change of native_security_feeds_ (an install, a
     // replacement or a removal, through set_native_security_feed or the
@@ -3265,8 +3304,6 @@ public:
     // an evaluator never invalidates the registry a native pump is visiting.
     RuntimeContextService& runtime_contexts() noexcept { return runtime_contexts_; }
     const RuntimeContextService& runtime_contexts() const noexcept { return runtime_contexts_; }
-    bool runtime_context_early_close_completes() const;
-
 private:
     static std::optional<std::int64_t> default_output_series_limit() noexcept;
     // Recorder admission only, outside execution state and its hashes, like

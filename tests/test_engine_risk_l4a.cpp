@@ -1168,15 +1168,11 @@ void check_session_leg_losses(RiskBoundaryStrat& s, bool is_long) {
     CHECK(s.row(1).exit_time == kT0_UTC + 25 * kHour_ms + 45 * 60'000);
 }
 
-// The tape counted per trading day: N1 and D1 make one losing day, so N2 fills.
-void check_session_leg_tape_counts_the_trading_day(RiskBoundaryStrat& s, bool is_long) {
+// expectation corrected: 3 trades -> 2, because each losing leg counts separately.
+void check_session_leg_halt(RiskBoundaryStrat& s, bool is_long) {
     CHECK(s.last_error().empty());
-    const int count = s.trade_count();
-    CHECK(count == 3);
-    if (count != 3) return;
-    CHECK(near(s.position_after_attempt, is_long ? 1.0 : -1.0));
-    check_session_leg_losses(s, is_long);
-    CHECK(s.row(2).entry_id == "N2");
+    CHECK(near(s.position_after_attempt, 0.0));
+    if (has_two_boundary_trades(s)) check_session_leg_losses(s, is_long);
     CHECK(near(s.position(), 0.0));
 }
 
@@ -1191,38 +1187,36 @@ void test_pine_max_cons_loss_days_counts_each_session_leg() {
         CHECK(s.set_syminfo_string("session_legs", "leg"));
         run_session_leg_tape(s, is_long);
 
-        CHECK(s.last_error().empty());
-        CHECK(near(s.position_after_attempt, 0.0));
-        if (has_two_boundary_trades(s)) check_session_leg_losses(s, is_long);
-        CHECK(near(s.position(), 0.0));
+        check_session_leg_halt(s, is_long);
     }
 }
 
-// The trading day, as before, when the ranges are not separate sessions: "session_legs" unset.
-void test_pine_max_cons_loss_days_counts_the_trading_day_without_session_legs() {
-    std::printf("test_pine_max_cons_loss_days_counts_the_trading_day_without_session_legs\n");
+// #1382 (_inputs/e1382/issue-1382.md:67): without changing settings, TradingView
+// halted after the losing night and day legs of the same trading day, long and short.
+void test_pine_max_cons_loss_days_counts_legs_without_metadata() {
+    std::printf("test_pine_max_cons_loss_days_counts_legs_without_metadata\n");
     for (bool is_long : {true, false}) {
         RiskBoundaryStrat s(is_long, "1500-0500,0845-1345", "Asia/Taipei", true, 0.0, "Asia/Taipei");
         run_session_leg_tape(s, is_long);
-        check_session_leg_tape_counts_the_trading_day(s, is_long);
+        check_session_leg_halt(s, is_long);
     }
 }
 
-// "session_legs" = "day" (here after "leg") keeps the trading day; an unknown value, "legs", is ignored
-// (refused) and keeps it too.
-void test_pine_max_cons_loss_days_session_legs_day_or_unknown_value_keeps_the_trading_day() {
-    std::printf("test_pine_max_cons_loss_days_session_legs_day_or_unknown_value_keeps_the_trading_day\n");
+// #1382 (_inputs/e1382/issue-1382.md:67): each losing leg counted toward the halt.
+// The engine's day and unknown metadata cases must keep that measured risk count.
+void test_pine_max_cons_loss_days_counts_legs_with_day_or_unknown_metadata() {
+    std::printf("test_pine_max_cons_loss_days_counts_legs_with_day_or_unknown_metadata\n");
     for (bool is_long : {true, false}) {
         RiskBoundaryStrat day(is_long, "1500-0500,0845-1345", "Asia/Taipei", true, 0.0, "Asia/Taipei");
         CHECK(day.set_syminfo_string("session_legs", "leg"));
         CHECK(day.set_syminfo_string("session_legs", "day"));
         run_session_leg_tape(day, is_long);
-        check_session_leg_tape_counts_the_trading_day(day, is_long);
+        check_session_leg_halt(day, is_long);
 
         RiskBoundaryStrat unknown(is_long, "1500-0500,0845-1345", "Asia/Taipei", true, 0.0, "Asia/Taipei");
         CHECK(!unknown.set_syminfo_string("session_legs", "legs"));
         run_session_leg_tape(unknown, is_long);
-        check_session_leg_tape_counts_the_trading_day(unknown, is_long);
+        check_session_leg_halt(unknown, is_long);
     }
 }
 
@@ -1997,8 +1991,8 @@ int main() {
     test_intraday_loss_capped_entry_follows_timed_session();
     test_pine_max_cons_loss_days_counts_adjacent_timed_sessions();
     test_pine_max_cons_loss_days_counts_each_session_leg();
-    test_pine_max_cons_loss_days_counts_the_trading_day_without_session_legs();
-    test_pine_max_cons_loss_days_session_legs_day_or_unknown_value_keeps_the_trading_day();
+    test_pine_max_cons_loss_days_counts_legs_without_metadata();
+    test_pine_max_cons_loss_days_counts_legs_with_day_or_unknown_metadata();
     test_intraday_loss_capped_entry_follows_utc_day_for_continuous_session();
     test_continuous_risk_day_rolls_at_new_york_midnight();
     test_intraday_loss_capped_entry_on_close_follows_timed_session();

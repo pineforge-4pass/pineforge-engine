@@ -48,12 +48,11 @@ void increment_digits(std::string& digits) {
 }
 
 // `value` times 10^decimal_shift with between min_fraction and max_fraction
-// fraction digits, grouped by thousands when asked. NaN, the two
-// infinities and a value that rounds to zero have their own spellings.
+// fraction digits, grouped by thousands when asked. A missing value prints
+// as NaN; a value that rounds to zero has no sign.
 std::string decimal_text(double value, int min_fraction, int max_fraction,
                          bool grouping, int decimal_shift = 0) {
-    if (std::isnan(value)) return "NaN";
-    if (std::isinf(value)) return value < 0 ? "-Infinity" : "Infinity";
+    if (is_na(value)) return "NaN";
     max_fraction = std::max(0, max_fraction);
     min_fraction = std::max(0, std::min(min_fraction, max_fraction));
 
@@ -146,7 +145,7 @@ std::string pattern_text(double value, const std::string& pattern);
 // A `{i,number,<style>}` placeholder's style: none (three grouped decimals),
 // integer, percent, currency, or a decimal pattern.
 std::string number_style_text(double value, const std::string& style) {
-    if (!std::isfinite(value)) return decimal_text(value, 0, 0, false);
+    if (is_na(value)) return decimal_text(value, 0, 0, false);
     const std::string fmt = trim_blanks(style);
     if (fmt.empty()) return decimal_text(value, 0, 3, true);
     if (fmt == "integer") return decimal_text(value, 0, 0, true);
@@ -189,11 +188,7 @@ NumberText script_decimal_text(double value, int min_fraction, int max_fraction,
                                bool grouping, int decimal_shift = 0,
                                int significant_digits = std::numeric_limits<int>::max()) {
     NumberText result;
-    if (std::isnan(value)) { result.append("NaN"); return result; }
-    if (std::isinf(value)) {
-        result.append(value < 0 ? "-Infinity" : "Infinity");
-        return result;
-    }
+    if (is_na(value)) { result.append("NaN"); return result; }
     max_fraction = std::clamp(max_fraction, 0, static_cast<int>(NumberText::fraction_digits));
     min_fraction = std::max(0, std::min(min_fraction, max_fraction));
     std::array<char, std::numeric_limits<double>::max_digits10 + 8> spelling{};
@@ -327,7 +322,7 @@ NumberText render_number_pattern(double value, std::uint64_t required, std::uint
 // one, a ',' before the point groups by thousands, and a '%' anywhere scales
 // by 100 and appends the sign.
 std::string pattern_text(double value, const std::string& pattern) {
-    if (!std::isfinite(value)) return decimal_text(value, 0, 0, false);
+    if (is_na(value)) return decimal_text(value, 0, 0, false);
     const std::string fmt = trim_blanks(pattern);
     const size_t dot = fmt.find('.');
     const std::string integer = fmt.substr(0, dot);
@@ -345,7 +340,7 @@ std::string pattern_text(double value, const std::string& pattern) {
 }
 
 NumberText script_pattern_text(double value, const ScriptString& pattern) {
-    if (!std::isfinite(value)) return script_decimal_text(value, 0, 0, false);
+    if (is_na(value)) return script_decimal_text(value, 0, 0, false);
     const auto fmt = trim_blanks(pattern);
     std::uint64_t required = 0, optional = 0;
     bool fraction = false, grouping = false, percent = false;
@@ -365,7 +360,7 @@ NumberText script_pattern_text(double value, const ScriptString& pattern) {
 }
 
 NumberText number_style_text(double value, const ScriptString& style) {
-    if (!std::isfinite(value)) return script_decimal_text(value, 0, 0, false);
+    if (is_na(value)) return script_decimal_text(value, 0, 0, false);
     const auto fmt = trim_blanks(style);
     if (fmt.empty()) return script_decimal_text(value, 0, 3, true);
     if (fmt == "integer") return script_decimal_text(value, 0, 0, true);
@@ -497,7 +492,7 @@ ScriptString script_str_format(const ScriptString& fmt, const std::vector<Script
 }
 ScriptString str_tostring(detail::o1::Store& store, double value,
                           const ScriptString& mode, double mintick) {
-    if (!std::isfinite(value) || mode.empty()) {
+    if (is_na(value) || mode.empty()) {
         const auto rendered = script_decimal_text(value, 0, 10, false);
         return ScriptString(store, rendered.view());
     }
@@ -813,13 +808,7 @@ std::vector<std::string> str_split(const std::string& source,
 std::string str_tostring(double value,
                               const std::string& format_mode,
                               double mintick) {
-    if (std::isnan(value)) {
-        return "NaN";
-    }
-    if (std::isinf(value)) {
-        return value < 0 ? "-Infinity" : "Infinity";
-    }
-
+    if (is_na(value) || format_mode.empty()) return decimal_text(value, 0, 10, false);
     if (format_mode == "mintick" && mintick > 0.0) {
         // Determine decimal places from mintick
         int decimals = 0;
@@ -850,10 +839,8 @@ std::string str_tostring(double value,
         return decimal_text(value, 0, decimal_shift ? 2 : 0, false, decimal_shift) + unit;
     }
 
-    // Default: up to ten fraction digits. A mintick request without a
-    // positive tick renders as the default too; any other mode is a decimal
-    // pattern.
-    if (format_mode.empty() || format_mode == "mintick") {
+    // A mintick request without a positive tick also uses the default.
+    if (format_mode == "mintick") {
         return decimal_text(value, 0, 10, false);
     }
     return pattern_text(value, format_mode);

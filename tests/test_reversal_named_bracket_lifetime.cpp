@@ -114,7 +114,7 @@ public:
                      && lots[1].signed_units == -side * 5, "missing both lots before reversal");
             }
             if (route == Route::EndedStop) {
-                // Cancelling the limit will end the stop inside the purge.
+                // Cancelling the limit ends the stop in the same call.
                 auto request = native_working_request(old_stop_handle)->definition->request;
                 request.owner = no::WaitForApplied{old_limit_handle, no::NativeArmVisibility::Working,
                     no::NativeArmFirstMatch::AtArmPrint, no::NativeArmScope::Book};
@@ -124,7 +124,10 @@ public:
                 need(result.status == no::ReplaceStatus::Replaced && result.successor == old_stop_handle,
                      "could not make the original stop wait for its limit");
             }
+            const auto& orders = NativeExecutionConsumer::bound(*this).request_core();
+            before_call = orders.last_ordinal();
             strategy_entry(next_id, side > 0, na, na, 3);
+            after_call = orders.last_ordinal();
         }
         if (i == flip && reissues())
             strategy_exit("Guard", next_id, 100 + side * 14, 100 - side * 20);
@@ -241,16 +244,20 @@ private:
         for (const auto& row : native_events(0)) {
             if (!row.command) continue;
             if (const auto* e = std::get_if<no::CancelledEvent>(&*row.command)) {
+                const bool at_call = before_call < e->ordinal && e->ordinal <= after_call
+                    && e->ordinal < reversal_ordinal;
                 if (e->handle() == old_limit_handle) {
                     ++limit;
-                    c.equal("limit cancelled at reversal", e->ordinal > reversal_ordinal
+                    // derived from the rule; the old value had no TradingView reading
+                    c.equal("limit cancelled at the entry call", at_call
                             && e->reason == no::CancelReason::User, true);
                     limit_end = e->ordinal;
                 }
                 if (e->handle() == old_stop_handle) {
                     ++stop;
                     const auto* wait = std::get_if<no::Wait>(&e->prior_authority);
-                    c.equal("stop ended at reversal", e->ordinal > reversal_ordinal && (route == Route::EndedStop
+                    // derived from the rule; the old value had no TradingView reading
+                    c.equal("stop ended at the entry call", at_call && (route == Route::EndedStop
                             ? wait && wait->parent == old_limit_handle && e->reason == no::CancelReason::OwnerGone
                                 && limit_end && e->cause && e->cause->ordinal == limit_end
                             : e->reason == no::CancelReason::User), true);
@@ -307,7 +314,7 @@ private:
     bool saw_reversal = false;
     bool replacement_filled = false;
     no::RequestHandle resting_entry{}, filled_opener{}, old_stop_handle{}, old_limit_handle{};
-    std::uint64_t reversal_ordinal = 0;
+    std::uint64_t before_call = 0, after_call = 0, reversal_ordinal = 0;
     Book at_reversal;
     std::array<double, bars> positions{};
     std::array<Book, bars> books{};

@@ -637,7 +637,7 @@ int main() {
                 {"bs-short", "bs-long", false, 1.0},
             },
         },
-        // BOUNDARY (not read; kept as today): (a) process_orders_on_close off.
+        // (a) process_orders_on_close off.
         {
             "boundary_a_pooc_off",
             "ba",
@@ -651,12 +651,13 @@ int main() {
             1U,
             {
                 {"ba-base", "ba-turn", false, 1.0},
-                {"ba-reopen", "ba-turn", false, 1.0},
+                // Measured on TradingView (2026-12-02): the turn buys first and the reopen sells one long.
+                {"ba-turn", "ba-reopen", true, 1.0},
                 {"ba-turn", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/false,
         },
-        // BOUNDARY (not read; kept as today): (b) bar magnifier on.
+        // (b) bar magnifier on.
         {
             "boundary_b_magnifier_on",
             "bb",
@@ -670,13 +671,14 @@ int main() {
             1U,
             {
                 {"bb-base", "bb-turn", false, 1.0},
-                {"bb-reopen", "bb-turn", false, 1.0},
+                // Derived, not measured: buying three covers one and opens two; the reopen sells one.
+                {"bb-turn", "bb-reopen", true, 1.0},
                 {"bb-turn", "__close__", true, 1.0},
             },
             /*process_orders_on_close=*/true,
             /*bar_magnifier=*/true,
         },
-        // BOUNDARY (not read; kept as today): (c) pyramiding 2.
+        // (c) pyramiding 2.
         {
             "boundary_c_pyramiding_2",
             "bc",
@@ -690,7 +692,8 @@ int main() {
             1U,
             {
                 {"bc-base", "bc-turn", false, 1.0},
-                {"bc-reopen", "bc-turn", false, 1.0},
+                // Measured on TradingView (2026-12-02): the turn buys first and the reopen sells one long.
+                {"bc-turn", "bc-reopen", true, 1.0},
                 {"bc-turn", "__close__", true, 1.0},
             },
         },

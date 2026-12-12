@@ -24,6 +24,8 @@
  *   - the open lot's entry signal is the close's comment;
  *   - a later strategy.close of the long entry's id leaves the lot open.
  *
+ * Not measured on TradingView: these rows guard the close's quantity and the lot
+ * it opens when a margin call and three untouched brackets share the closing bar.
  * The bars and the money are invented. Equity 1512, point value 1, tick 1,
  * quantity step 1, no commission. The short of 13 is sent at bar 0's close of
  * 100 and fills two ticks lower, at 98. Bar 3 opens at 101 nearer its low of

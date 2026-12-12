@@ -149,7 +149,7 @@ struct Script {
     bool two_lots = false;
     bool invalid_terms = false;
     bool invalid_excursion = false;
-    bool precommit = false;
+    bool preview = false;
     double quantity = 1.0;
     int calculations = 0;
     int commands = 0;
@@ -204,10 +204,6 @@ int excursion(void* user, const pf_native_lot_excursion_v1*, double* up, double*
     return PF_NATIVE_ANSWER_PROVIDED;
 }
 
-int precommit(void*, const pf_native_precommit_view_v1*, std::uint32_t*) {
-    return PF_NATIVE_ANSWER_DEFAULT;
-}
-
 struct Outcome {
     int rc = 0;
     int status = 0;
@@ -236,8 +232,7 @@ Outcome run(Script& script, const pf_native_run_spec_v1& configuration,
     callbacks.user = &script;
     callbacks.on_bar = on_bar;
     callbacks.on_execution_terms = terms;
-    if (script.precommit) callbacks.on_precommit = precommit;
-    if (script.invalid_excursion) callbacks.on_lot_excursion = excursion;
+    if (script.invalid_excursion || script.preview) callbacks.on_lot_excursion = excursion;
     script.host = strategy_native_host_create_v1(&callbacks);
     Outcome out;
     CHECK(script.host != nullptr);
@@ -309,7 +304,7 @@ void fee_injected_rows() {
         injection.value = test.value;
         injection.skip_hits = test.skip;
         Script script;
-        script.precommit = test.skip > 0;
+        script.preview = test.skip > 0;
         auto configuration = spec();
         configuration.fee_kind = PF_NATIVE_FEE_CASH_PER_EXECUTION;
         configuration.fee_value = 1.0;
@@ -393,7 +388,7 @@ void counter_rows() {
         counter_site = test.site;
         Script script;
         script.two_lots = test.two_lots;
-        script.precommit = std::strstr(test.site, "project") != nullptr;
+        script.preview = std::strstr(test.site, "project") != nullptr;
         const auto out = run(script, spec(), bars());
         CHECK(counter_hits > 0);
         CHECK(out.rc != PF_NATIVE_OK);

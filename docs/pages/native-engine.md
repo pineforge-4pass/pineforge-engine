@@ -34,25 +34,17 @@ default that is the established behaviour. The surface is **not** close-only.
 
 **The answering hooks** — each is consulted, and each has a default that is
 the kernel's own answer: `resolve_execution_terms` (`native_host.hpp:967`),
-`validate_execution_precommit` (`native_host.hpp:980`),
+the C++ settlement validator,
 `resolve_margin_requirement` (`native_host.hpp:996`), `margin_check_allowed`
 (`native_host.hpp:1008`), `resolve_margin_call_units` (`native_host.hpp:1015`),
 `resolve_anchored_level` (`native_host.hpp:1032`), `owns_lot_excursions` /
 `closed_lot_excursion` (`native_host.hpp:1050`) and the hash seam
 `hash_host_extension`. Each is documented beside the feature it shapes.
 
-**Declaring a hook the host does not have.** Two of those defaults still cost
-the kernel work at every bar or fill. A host whose `on_native_bar_open` does
-nothing says so with `declare_native_bar_open_hook(false)`
-(`native_host.hpp:1067`), and one that keeps the default
-`validate_execution_precommit` with `declare_native_precommit_hook(false)`
-(`native_host.hpp:1075`). The kernel then makes no bar-open call, and neither
-consults the precommit hook nor builds the settlement preview it would have been
-shown, unless the host owns lot excursions, which that preview's closing rows
-consult. It keeps every effect of its own that the skipped call's boundary has,
-so a declaring host's run is its empty-hook run, value for value. A declaration
-stands, across runs, until the host makes another. A C host's callback table
-declares both (*Driving the kernel from C*).
+**Bar-open callbacks.** A C++ host whose `on_native_bar_open` does nothing
+can call `declare_native_bar_open_hook(false)`. The kernel keeps the opening
+point and its effects but skips the callback. A C host leaves `on_bar_open`
+unset for the same behavior. C fills always use the kernel's admission.
 
 **Where to go from here.** *Lifecycle and run identity* → *NativeRunSpec*
 (price grid, feed policies, the intrabar path, validation) → *Native requests*
@@ -649,13 +641,13 @@ a host reacts to its own execution and may submit again. A request born there,
 mid-bar on a continuous segment, is eligible on the **remaining path suffix** of
 that segment — the birth is admitted at the current cursor and the geometric
 search then sees only the unconsumed suffix (`born_on_remaining_path`,
-`native_execution_consumer.cpp:7311-7315`). Requests accepted before the
+`native_execution_consumer.cpp:7330-7334`). Requests accepted before the
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9055`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9076`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8979`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9068`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1056,7 +1048,7 @@ cannot receive a fresh partial bracket merely because the caller changes
 its percentage or cancels its members. Unfilled withdrawals remain
 replaceable. The
 family keeps consumed facts separately from members
-(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1330`), refuses
+(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1328`), refuses
 to archive a fact-only family, and drops its facts at the opening's lifetime
 boundary. This policy uses native opening/fill provenance; native hosts
 continue to choose their own bracket policy.
@@ -1230,9 +1222,9 @@ mutating the run spec mid-run.
 **Opening admission.** With a model set, `initial_long` / `initial_short`
 replace the single scalar for that run: an opening is refused with
 `MatchRejectReason::InitialMargin` when
-`resulting_abs_notional × initial_<side> > marked_equity − ticket`. A host
-that answers `AdmitWithHostMargin` from `validate_execution_precommit` still
-takes that one check over, exactly as before. The comparison's FX-bearing
+`resulting_abs_notional × initial_<side> > marked_equity − ticket`. A C++
+settlement validator can take that check over with `AdmitWithHostMargin`.
+The comparison's FX-bearing
 terms — the notional, the marked equity and a percent-fee ticket — convert at
 the rate of the gate's own point, as every check point below does: the
 candidate gate's matching cursor, and for the placement gate the acceptance
@@ -1518,7 +1510,7 @@ adapter answers `margin_check_allowed` with TradingView's scheduling — which
 includes the post-exit re-size: when a priced bracket leg of the script bar
 fills, the slice resting at that bar's adverse extreme was sized on the
 pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:23345-23385`), so the adapter admits
+(`margin_check_allowed` `pine_adapter.cpp:23517-23557`), so the adapter admits
 the kernel's own point for that driver point while (and only while) a slice
 rests —
 `resolve_margin_requirement` with its ten-significant-digit money and
@@ -2032,11 +2024,10 @@ to: `cohort_open()` answers a `native_order::CohortHandle`, `cohort_add`
 `cohort_remove` (`native_host.hpp:1321`) takes it back off, and a request with
 `owner = native_order::BindCohort{cohort}` closes what the roster holds at
 the match. The C spellings are `strategy_native_cohort_open_v1` / `_add_v1` /
-`_remove_v1`; in C the pairing is fixed — a `BindCohort` owner is reachable
-only with `PF_NATIVE_INTENT_HOST_SIZED`, whose units the `on_close_units`
-hook answers. `tests/test_native_adapter_lowering_l1.cpp` pins enrollment and
-the cohort close from a bare host, and the cohort scenario of
-`tests/test_native_c_api.c` does the same from C.
+`_remove_v1`. C can maintain a roster, but cannot submit a close whose size
+is resolved by the host at the match. Use `PF_NATIVE_OWNER_BIND_OPENING` or
+`PF_NATIVE_OWNER_BIND_OPENINGS` to name the live lots at submission. The C
+example in `tests/test_native_c_api.c` reads the cycle from the open lot.
 
 ### What a run keeps of its events {#native_engine_event_retention}
 
@@ -2069,11 +2060,11 @@ The kernel never drops an event its own live state still reads. A queued
 applied notification (and the margin receipt it carries) pins the window at
 its execution, a live deferred group-adjustment chain pins it at its head,
 and the rest of what the journal used to answer is state now: a request's
-replace-chain root is `RequestDefinition::root` (`native_order.hpp:834`) and
+replace-chain root is `RequestDefinition::root` (`native_order.hpp:850`) and
 the order core's chain index, which is all a cohort command reads about a
 request that is no longer working; a trail's arm ordinal
 (`NativeTrailState::activation_ordinal`) is its tracking state's
-(`TrailTrack` `native_order.hpp:733`); the FX-roll margin check reads the
+(`TrailTrack` `native_order.hpp:749`); the FX-roll margin check reads the
 last two driver points' instants; and a group-effect receipt whose outcome
 event was dropped stands on its own record. A host that wants the whole run
 after it has ended asks for `Full` (or `Commands`); the Pine adapter declares
@@ -2128,13 +2119,13 @@ drawdown/run-up walk, and metrics computed over a real series.
 The per-bar **broker-state hash** is a row of that same report, so
 `KernelRecorded` records it too. It stays behind the recording switch it
 always had — `set_broker_state_hash_recording(true)`
-(`engine.hpp:2810`; C: `strategy_set_broker_state_hash_recording`), off by
+(`engine.hpp:2796`; C: `strategy_set_broker_state_hash_recording`), off by
 default, set while no run is active — because each row is a full
 `broker_state_hash()` over the lots and the closed rows (since v19 a row costs
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:10030`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:10051`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2261,7 +2252,7 @@ under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
 `closed_trade_close_cause(i)` (`engine.hpp:2408`) is the C++ read and
-`strategy_closed_trade_close_cause` (`pineforge.h:1620`) the C one, with the
+`strategy_closed_trade_close_cause` (`pineforge.h:1622`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
 INTRADAY_FILL_CAP, `6` RANGE_END. A row closed at the end of the run
@@ -2947,7 +2938,8 @@ are the consumer's delivery rules, applied around it.
 TradingView's `request.security` semantics are **not** in the kernel. The
 `barmerge.lookahead_on` merge latch, `barmerge.gaps_on` and the
 calling-bar publication gates, `ticker.heikinashi` substitution, the KI-55
-range-start cut with its OTC-daily pins, the historical lookahead projection,
+range-start cut, omission of a requested bucket that opens before the first
+chart bar, the historical lookahead projection,
 `request.security_lower_tf` emulation, the deferred auxiliary chart slice and
 the `validate_security_timeframes` diagnostics are state and code of the Pine
 source host (`source::PineStrategyHost`, `src/source/pine_security_eval.cpp`):
@@ -3214,11 +3206,10 @@ a `pf_strategy_t` from `strategy_native_host_create_v1` unchanged — and
 `strategy_native_submit_v1` (`native_c_api.h:2757`) obeys the one legality
 rule its C++ spelling does.
 
-Rebuild strategy libraries against this engine's ABI 7. A module with the
+Rebuild strategy libraries against this engine's ABI 8. A module with the
 matching ABI but without the native contract is legacy and cannot take
-`--native-config`; a module stamped 6 or older is refused by the ABI check first.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+`--native-config`; a module stamped 7 or older is refused by the ABI check first.
+<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
 
 ## Errors
 
@@ -3406,9 +3397,9 @@ The two const host hooks are present at the current host epoch,
 candidate facts and returns a resolved price plus units for an unresolved
 request: required for `HostSized`, optional for `Sized` and `ScopeFraction`,
 whose units the kernel resolves first (see *Sizing without a host override*). Its default is the identity price with no units. A
-`NativePrecommitView` is then available to
-`validate_execution_precommit` after the ordinary execution is prepared and
-before any physical effect; returning `Refuse` records a nonfinancial
+`NativePrecommitView` is then available to the C++ settlement validator
+after the ordinary execution is prepared and before any physical effect;
+returning `Refuse` records a nonfinancial
 `HostPrecommit` rejection. The validator runs once only for an Applied-ready
 physical attempt and never during `inspect_current_execution`.
 
@@ -3700,10 +3691,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:836`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:917`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:840`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:930`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:740`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:744`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
@@ -3785,11 +3776,6 @@ class NativeSelectedExample final : public pineforge::NativeStrategyHost {
             return {facts.default_resolved_price, 2.0, no::OpeningShape::Transact};
         }
         return {facts.default_resolved_price, std::nullopt, no::OpeningShape::Transact};
-    }
-
-    pineforge::NativePrecommitVerdict validate_execution_precommit(
-            const pineforge::NativePrecommitView&) const override {
-        return pineforge::NativePrecommitVerdict::Proceed;
     }
 
     void on_native_bar(const pineforge::Bar&,
@@ -4163,11 +4149,9 @@ published length, so a caller compiled against an earlier layout keeps working
 and gets the defaults. Where an anchored leg is armed is answered through
 `pf_native_callbacks_v1::on_anchored_level`, the C route of
 `resolve_anchored_level`, or left to the kernel's level.
-`PF_NATIVE_INTENT_HOST_SIZED` is refused with `PF_NATIVE_E_UNSUPPORTED` but for
-the two closes the kernel spells no other way — a cohort close
-(`PF_NATIVE_OWNER_BIND_COHORT`) and a `WAIT_FOR_APPLIED` child that carries
-the arm tail — whose units `on_close_units` answers: `HostSized` is otherwise
-the adapter's sizing seam, and a C host sizes with `Sized`.
+A C host supplies an opening amount with `PF_NATIVE_INTENT_SIZED`. A closing
+child uses `PF_NATIVE_INTENT_REDUCE` or `PF_NATIVE_INTENT_FLATTEN`; its arm
+scope selects the owner's lot or the book.
 
 **The run specification.** `strategy_configure_native_v1` still takes the v1
 spec. The fields added after it — report policy and the open-position row,
@@ -4334,17 +4318,17 @@ by-name refusal above with the reason in `strategy_get_last_error`.
 `tests/test_native_c_api.c` runs the batch, the stream and each refusal from
 pure C.
 
-**The callback table.** `pf_native_callbacks_v1` has **four published
-lengths** and the runtime accepts each: the layout this header first shipped
-(`PF_NATIVE_CALLBACKS_V1_BASE_SIZE`, again the offset of the first appended
-field rather than a literal), that plus seven hooks — the six below and
-`on_close_units` (`PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE`), that plus the policy-hook tail
-(`PF_NATIVE_CALLBACKS_V1_POLICY_SIZE`), and the current one, whose trailing
-`reserved1` marker (required zero, checked at host creation) says the host reads the
-lot-excursion facts' `entry_commission` tail. A host compiled against an
-earlier layout keeps working and simply has none of the later hooks
-installed, which is exactly the kernel's own default for each. The policy-hook
-layout already receives the decision's session tail; the later marker affects
+**The callback table.** Build against ABI 8 and set `struct_size` to
+`sizeof(pf_native_callbacks_v1)` to use all callbacks. The ABI 8 header also
+defines three shorter lengths: the base (`PF_NATIVE_CALLBACKS_V1_BASE_SIZE`),
+the hook table (`PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE`), and the policy table
+(`PF_NATIVE_CALLBACKS_V1_POLICY_SIZE`). The close-quantity slot in the hook
+table and the settlement-admission slot in the policy table are reserved
+and ignored since ABI 8. All published offsets and table sizes are preserved.
+The full table ends in `reserved1`, which must be zero. Its presence says
+the host reads the lot-excursion facts' `entry_commission`. A shorter table omits its later
+hooks and gets the kernel defaults. Rebuild modules compiled before ABI 8.
+The policy-hook layout already receives the decision's session tail; the later marker affects
 only the lot-excursion facts tail.
 
 Two of the six are ordinary observation callbacks. `on_recalculate` is
@@ -4370,25 +4354,9 @@ unwinding through them, which is the one thing this boundary must never do. A
 host that must abort does it from an observation callback, where the
 established "non-zero ends the run `Failed`" rule is untouched.
 
-A fifth answering hook, `on_close_units`, is the **units half** of
-`resolve_execution_terms`; the price and shape half is `on_execution_terms`. It is
-consulted for `PF_NATIVE_INTENT_HOST_SIZED` candidates and nothing else, and
-it is what makes `PF_NATIVE_OWNER_BIND_COHORT` reachable: the kernel pairs
-that owner with exactly one intent, a host-sized close, whose quantity comes
-from the terms pass. `pf_native_close_view_v1` carries `scope_exposure_units`
-— for a cohort close, the live units of the roster's own openings — plus the
-price the kernel would settle at and the cursor; the price and opening-shape
-halves of the terms answer stay the kernel's.
-
-So a C cohort close is: `strategy_native_cohort_open_v1`, one
-`strategy_native_cohort_add_v1` per opening (and `_remove_v1` to take one back
-off), then a `PF_NATIVE_INTENT_HOST_SIZED` request with
-`owner = PF_NATIVE_OWNER_BIND_COHORT` and `cohort` set, with `on_close_units`
-answering how much of the roster's exposure to take. HOST_SIZED under any
-other owner, but a `WAIT_FOR_APPLIED` child carrying the arm tail (above),
-stays `PF_NATIVE_E_UNSUPPORTED`: every other host-sized shape
-needs the parts of the terms answer that are not exposed, so it is refused at
-submit rather than accepted and then left unresolvable at the candidate.
+`on_execution_terms` can supply the settlement price, opening shape and
+grid policy. The order supplies the quantity, and the kernel checks the
+opening margin. These checks run without a C verdict callback.
 
 Installing `on_lot_excursion` at all is `owns_lot_excursions() == true`: the
 consumer then stops sampling excursion at matched trigger
@@ -4446,7 +4414,7 @@ fails when this table cites a row once too few or too many.
 | C++ capability absent from the 1.0 C surface | reason, and the C route | checker row |
 |---|---|---|
 | `prepare_native_begin` | Offered once per begin with that begin's arguments (`NativeBeginArgs`: the bars, the timeframe literals, the magnifier settings, the stream facts, and the rich overload's inputs, symbol and opaque overrides). A C host supplies each of them itself: it declares its run with `strategy_configure_native_ext_v1` and begins in `on_run_begin`. | COVERAGE `[--] prepare_native_begin` |
-| `inspect_current_execution` | Scheduled for 1.1.0. The preview (`NativeCurrentExecutionPreview`) carries the refusal, the settlement readiness, the account projection, the closed rows' P&L and the terms outcome, and moves nothing. C has no non-mutating call: `strategy_native_execute_current_v1` applies the command, so it is not a preview. The facts are representable (`pf_native_precommit_view_v1` flattens them for `on_precommit`); the call is what is missing. | COVERAGE `[--] inspect_current_execution` |
+| `inspect_current_execution` | The C++ preview carries the refusal, settlement readiness, account projection, closed rows' P&L and terms outcome. C has no such read; `strategy_native_execute_current_v1` applies the command. | COVERAGE `[--] inspect_current_execution` |
 | `submit_market`, `replace_market` | C++ conveniences that refuse a non-market trigger, capacity, owner, group, anchor or late-sized intent instead of dropping it. C has no market-only guard: the same request is `strategy_native_submit_v1` / `_replace_v1` with `PF_NATIVE_TRIGGER_MARKET` and a zero-filled struct. | COVERAGE `[--] submit_market`, `[--] replace_market` |
 | `native_closed_rows_amended` | A C++ host that writes the kernel's closed rows names the first one it changed here. C has no write access to the rows, so it has nothing to name. | COVERAGE `[--] native_closed_rows_amended` |
 | `native_aggregates_input_bars()` | Whether the configured run's script bars are buckets the kernel gathers from its input bars (`native_calendar::pairing_aggregates` of the pairing it resolved), since the adapter state consolidation. Its one reader is the Pine host, which re-dates a closed row onto the aggregated script bar TradingView reports; a C host reads the rows the kernel books as they are, and names both timeframes in its own spec. | COVERAGE `[--] native_aggregates_input_bars` |
@@ -4458,32 +4426,26 @@ fails when this table cites a row once too few or too many.
 | the working request's whole definition (`NativeWorkingRequest::definition`) | `pf_native_working_v1` reads back the request's tags, levels, relation tail, origin, label and comment. It leaves out a reduce's size kind, claim and basis, the `Sized` block (side, basis, time, price, grid policy, fee reserve), `Limit::fill_through`, a host-sized request's kind and side, every `BindOpenings` handle past the first, the predecessor, root, priority and kept binding, and the trail's seed. The seed is a submission value (`pf_native_request_v1::trail_best_seed`); the live ride is `strategy_native_trail_state_v1`. | `C_V1_EXCLUSIONS["working_definition"]` |
 | `NativeDecisionContext::closes_session_day_open_ended` | The C decision carries the other three session-day facts (`in_session`, `opens_session_day`, `closes_session_day`). The fourth differs from `closes_session_day` only on a batch's final bar, for a host recomputing a batch whose last input is still forming; a C host's live edge is a `strategy_stream_*` stream, and the decision's session tail gives the calendar facts for a host that applies its own rule. | `C_V1_EXCLUSIONS["open_ended_session_day"]` |
 | the rest of the callback contexts | The decision has no input interval, no source price time, no driver statistics and no quote origin ordinal (`NativeCurrentPointView::quote_origin_ordinal`). `on_input` gets the bar, its index and whether it completes a script interval, without the input or script interval; `on_tick` gets no sequence. | `C_V1_EXCLUSIONS["callback_contexts"]` |
-| host-sized openings, and host-sized closes outside two shapes (`HostSized{Open}`, `HostSized{Close}` under `Independent`, `BindOpening` or `BindOpenings`) | The C surface accepts `PF_NATIVE_INTENT_HOST_SIZED` as a cohort close or a Book-scoped `WAIT_FOR_APPLIED` child only, and refuses every other use as `PF_NATIVE_E_UNSUPPORTED`. A C host sizes an opening with `Sized`. | `C_V1_EXCLUSIONS["host_sized_opening"]`; the refusal is asserted in `tests/test_native_c_api.c` |
-| the units answer of `resolve_execution_terms` | A C++ hook may replace the kernel's units for an unresolved `Sized` or `ScopeFraction` candidate. `on_execution_terms` answers the price, the opening shape and the grid policy only, and `on_close_units` is consulted for a host-sized candidate and nothing else. | `C_V1_EXCLUSIONS["terms_units"]` |
+| Host-sized openings and closes | A C host sizes an opening with `Sized` and closes exposure with `Reduce` or `Flatten`. | `C_V1_EXCLUSIONS["host_sized_opening"]` |
+| the units answer of `resolve_execution_terms` | A C++ hook may replace units for an unresolved candidate. The C terms hook answers only the price, opening shape and grid policy. | `C_V1_EXCLUSIONS["terms_units"]` |
 | `ClosedLotExcursionFacts::account_fx` | The rate a closing row's P&L and excursion columns take, so an excursion owner answering in the row's currency converts at it. `pf_native_lot_excursion_v1` has no rate, so a C owner in an FX-converted run cannot. | `C_V1_EXCLUSIONS["excursion_fx"]` |
 | folding any bytes into the broker-state hash (`hash_host_extension`'s `BrokerStateHashSink`) | A C++ override folds what it likes and may replace the default. `on_hash_extension` answers one 64-bit digest, which the kernel folds after its own bytes under a tag, so a C host's extended hash never equals a C++ host's own fold of the same state. | `C_V1_EXCLUSIONS["hash_sink"]` |
 | `declare_opened_lot_entry_bar_mask` outside `on_applied` | The C++ seam has no phase rule; the C spelling is legal inside `on_applied` alone and `PF_NATIVE_E_STATE` everywhere else. | `C_V1_EXCLUSIONS["entry_bar_mask_phase"]`; the refusals before and after a run are asserted in `tests/test_native_c_api.c` |
 | `NativeRunSpec::timeframe_undetected` | No C spec carries it and the base spec requires both timeframe literals, so a C run always names its timeframes. | `C_V1_EXCLUSIONS["timeframe_undetected"]` |
 | instrument feeds (`NativeRunSpec::instrument_feeds`, `NativeSeriesSource::InstrumentFeed`) | No lane. A C run spec installs no instrument feed and a C subscription row carries no instrument key, so a C host cannot read another instrument's bars through the kernel: `pf_native_series_source_e` leaves `InstrumentFeed` unnamed, and `pf_native_spec_error_e` / `pf_native_spec_field_e` name its refusals only so the translation stays exhaustive. `strategy_set_symbol_feed` and its three siblings in `pineforge.h` are the Pine source host's door (a bare host answers them `-1`), not a C host's. | `C_V1_EXCLUSIONS["instrument_feeds"]` |
 | run statistics through the inherited accessors (`net_profit()`, `open_profit()`, `open_trades_capital_held()`, `max_runup_percent()`, `max_drawdown_percent()`, `active_account_currency_fx()`, `max_contracts_held_all()` and its long / short siblings, `eventrades()`) | Live, C reads `strategy_initial_capital`, `strategy_current_equity`, `strategy_position_size`, `strategy_native_marked_equity_v1` and the raw realized accumulator through `strategy_net_profit_sum`. The remaining statistics come from a filled report's `pf_metrics_t`, whose drawdown and run-up are walked from the recorded curve; C has no maximum contracts held and no capital held. | `C_V1_EXCLUSIONS["inherited_statistics"]` |
-| the hook views' definitions (`NativeExecutionTermsFacts`, `NativePrecommitView`) and the cursors | The C++ views carry the request's definition, its allowance or scope, and the settlement readiness; the C views carry the intent and trigger tags. A C cursor carries the ordinal, the effective time, `t`, the interval index, the provenance and the phase, never the coordinate's interval instants or source price time, and event rows and the decision drop `t`. | `C_V1_EXCLUSIONS["hook_views"]` |
+| the request definition and cursor in `NativeExecutionTermsFacts` | The C terms view carries the intent and trigger tags. Its cursor carries the ordinal, effective time, `t`, interval index, provenance and phase. | `C_V1_EXCLUSIONS["hook_views"]` |
 | the command events' payloads | `pf_native_event_v1` flattens the event kinds into one tagged record with each kind's documented fields. It drops the definitions and the rejected or attempted requests, the command surface, the authority before and after, the remaining, allowance and pending projections, the cause and receipt ids, the attempted terms and the terms' resolved input, the requested delta, prior adjustment ids and `ReplacedEvent::kept_handle()`. | `C_V1_EXCLUSIONS["event_payloads"]` |
 | the command results (`SubmitResult`, `ReplaceResult`, `CancelResult`, `NativeCurrentExecutionResult`) | C returns the handle or the refusal, or a status, without the event ordinal; `strategy_native_execute_current_v1` returns the outcome's code, not the event. The event history (`strategy_native_events_v1`) is the route. | `C_V1_EXCLUSIONS["command_results"]` |
 | `native_state()`'s staged spec and failure context (`NativeStateView::spec`, `NativeFailure::context`) | `pf_native_state_v1` carries the lifecycle, the failure's code, operation, discriminator and ordinal, and the phase facts, but not the spec or the failure's cause ordinal, recipient and cursor. | `C_V1_EXCLUSIONS["state_view"]` |
-| two minor ones: `trace(name, value)`, and re-declaring the optional hooks after creation | A C++ host writes report trace rows; C can turn tracing on (`strategy_set_trace_enabled`) and read the rows a report carries, not write one. A C++ declaration of `on_bar_open` or `on_precommit` stands until the host makes another; a C table fixes both once, at `strategy_native_host_create_v1`, which moves no value. | `C_V1_EXCLUSIONS["host_minor"]` |
+| `trace(name, value)` and re-declaring the bar-open hook | A C++ host can write report trace rows. C can enable tracing and read the report's rows. A C table fixes its bar-open callback at host creation. | `C_V1_EXCLUSIONS["host_minor"]` |
 | the C++ library around the host | Spec and curve validation and digests (`validate_native_run_spec`, `normalize_native_run_spec`, the subscription and auxiliary-feed validators, `native_run_spec_digest` and the other digests, `validate_native_fx_curve`, `native_fx_curve_digest`); the input preflight (`preflight_native_inputs`, `native_bar_structurally_valid`); the calendar utilities of `native_calendar.hpp` (the civil-date pair `native_civil_date` / `native_civil_days` and `pairing_aggregates` among them, since the adapter state consolidation); the request helpers (`quantity_on_grid`, `market_request`); the module export macro of `native_module.hpp`; the run identity a `RequestHandle` carries. A C host validates by configuring (`strategy_configure_native_ext_result_v1` leaves the handle unconfigured on a refusal) and has no digest. The kernel's own machinery (`WorkingRequestCore`, `INativeDriverSink`) is no host surface in either language. | `C_V1_EXCLUSIONS["library_facilities"]` |
 | `native_toolkit.hpp` | Header-only C++ over the host's own commands: `submit_bracket` and its receipt, and the `OrderBook<Key>` id book. A C host writes the same commands itself: each bracket leg is a `strategy_native_submit_v1` with `PF_NATIVE_OWNER_WAIT_FOR_APPLIED` and a `PF_NATIVE_GROUP_MEMBER` group, answering its own refusal, and an id book is its own key-to-handle map over `_submit_v1` / `_replace_v1` / `_cancel_v1`. | `C_V1_EXCLUSIONS["toolkit"]` |
 
-Every policy hook has a C callback since the C policy-hook integration:
-`validate_execution_precommit` is `on_precommit`, `resolve_anchored_level`
-`on_anchored_level`, the price and shape half of `resolve_execution_terms`
-`on_execution_terms`, `declare_auxiliary_feed`
-`strategy_native_declare_auxiliary_feed_v1` and `native_sized_units`
-`strategy_native_sized_units_v1`. A callback carries the facts and answers its
-C struct declares; what it leaves out is in the table above. A table that leaves `on_bar_open` or
-`on_precommit` out declares that hook absent when the host is created
-(`declare_native_bar_open_hook` / `declare_native_precommit_hook`, the
-optional-hook and quiet-point changes), which moves no value.
+C hosts can set an anchored level with `on_anchored_level`, set price terms
+with `on_execution_terms`, declare a feed with
+`strategy_native_declare_auxiliary_feed_v1`, and query order sizing through
+`strategy_native_sized_units_v1`. The kernel owns settlement admission.
 
 **The same strategy through both surfaces (the kernel/adapter differential study).**
 `tests/test_native_acid_composite.cpp` drives one Pine-free strategy through
@@ -4570,8 +4532,7 @@ These are contract, not pending work.
   stays refused, for the conversion-clock reason stated there.
 - **The precommit verdict is not previewed.**
   `inspect_current_execution` reports typed terms outcomes — facts about the
-  proposed terms — and never the host's own `validate_execution_precommit`
-  verdict, which runs once, on the physical attempt.
+  proposed terms. The C++ settlement validator runs on the physical attempt.
 - **A series finer than the input needs a declared feed.** Without
   `NativeRunSpec::auxiliary_feed` a subscription finer than `input_tf` is
   refused at configure rather than emulated. Another symbol is addressable

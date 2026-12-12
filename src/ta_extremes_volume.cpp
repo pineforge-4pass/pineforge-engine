@@ -891,7 +891,7 @@ double Mode::compute(double src) {
 }
 
 // --- Range ---
-double Range::Calls::sample(double src, bool advance) {
+double Range::sample(double src, bool advance) {
     const double h = highest_.sample(src, length_, length_, advance, true).value;
     const double l = lowest_.sample(src, length_, length_, advance, false).value;
     if (is_na(h) || is_na(l)) return na<double>();
@@ -899,12 +899,7 @@ double Range::Calls::sample(double src, bool advance) {
 }
 
 double Range::compute(double src) {
-    if (auto* calls = state_.calls()) return calls->sample(src, true);
-    auto& bars = state_.bars();
-    const double h = bars.highest.compute(src);
-    const double l = bars.lowest.compute(src);
-    if (is_na(h) || is_na(l)) return na<double>();
-    return h - l;
+    return sample(src, true);
 }
 
 // --- PivotHigh ---
@@ -1100,12 +1095,7 @@ double Mode::recompute(double src) {
 
 // --- Range ---
 double Range::recompute(double src) {
-    if (auto* calls = state_.calls()) return calls->sample(src, false);
-    auto& bars = state_.bars();
-    const double h = bars.highest.recompute(src);
-    const double l = bars.lowest.recompute(src);
-    if (is_na(h) || is_na(l)) return na<double>();
-    return h - l;
+    return sample(src, false);
 }
 
 } // namespace ta

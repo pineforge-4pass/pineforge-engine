@@ -96,14 +96,19 @@ bool run(const Row& row, bool held_long) {
     if (row.check_position) {
         switch (row.sequence) {
         case Sequence::ReopenThenTurn:
+            // A one-unit reopen followed by a turn opens three units on the other side:
+            // measured on TradingView with owned scripts (2026-11-30), #1289.
             ok = ok && script.reopen_fills == 1 && script.turn_fills == 1
                 && script.reopen_event < script.turn_event && script.reopen_units == dir
                 && script.turn_closed == 1.0 && script.turn_opened == -dir * 3.0
                 && script.after == -dir * 3.0;
             break;
         case Sequence::DirectTurn:
+            // expectation corrected: 1 -> 2, because cancelling protection
+            // restores the holding before the turn, and the close fills first;
+            // derived from the rule; the old value had no TradingView reading.
             ok = ok && script.reopen_fills == 0 && script.turn_fills == 1
-                && script.turn_closed == 0.0 && script.after == -dir;
+                && script.turn_closed == 0.0 && script.after == -dir * 2.0;
             break;
         case Sequence::CloseOnly:
             ok = ok && script.reopen_fills == 0 && script.turn_fills == 0 && script.after == 0.0;

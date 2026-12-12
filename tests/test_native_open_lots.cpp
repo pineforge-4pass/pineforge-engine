@@ -134,15 +134,8 @@ void observe(LotHost& h) {
         CHECK(row.favorable_excursion >= 0.0 && row.adverse_excursion >= 0.0);
     }
     CHECK(bits_eq(units, position.signed_units));
-    // Marked equity is the realized balance plus the rows' fee-net P&L, in
-    // the kernel's own summation order.
-    if (!rows.empty()) {
-        double equity = h.balance();
-        for (const auto& row : rows) equity += row.unrealized_pnl;
-        CHECK(bits_eq(equity, h.marked[idx]));
-    } else {
-        CHECK(bits_eq(h.balance(), h.marked[idx]));
-    }
+    // Sum the open rows in book order before adding the balance.
+    CHECK(bits_eq(h.balance() + pnl, h.marked[idx]));
 
     // A NaN mark keeps every booking fact and folds nothing: the three
     // marked fields are NaN and the excursion is the sampled one alone,
@@ -475,9 +468,9 @@ void liquidation_seen_through_lots(NativeLiquidationSizing sizing, const char* k
     const double realized = closed * (80.0 - 100.0);
     near(h.balance(), 1000.0 + realized);
     {
-        double equity = h.balance();
-        for (const auto& lot : after) equity += lot.unrealized_pnl;
-        CHECK(bits_eq(equity, h.marked.at(1)));
+        double open = 0.0;
+        for (const auto& lot : after) open += lot.unrealized_pnl;
+        CHECK(bits_eq(h.balance() + open, h.marked.at(1)));
     }
     if (surviving == 0.0) {
         CHECK(after.empty());

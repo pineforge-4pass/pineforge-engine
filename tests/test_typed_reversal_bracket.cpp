@@ -1,10 +1,9 @@
-// Read the old stop *before* the market reversal matches. After a successful
-// reversal its owner is gone, so an absent stop or a later missed fill says
-// nothing about whether the opening funding check suspended it.
-#include <pineforge/exit_leg_lifecycle.hpp>
+// Compare the working stop before the entry call and at the next open.
+// A refusal at that open leaves the original lot without its old stop.
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -41,7 +40,7 @@ double equity_at(double price) {
 }
 
 // The new side is an opening, after closing the seed. No fees or slippage.
-// Derive it from the input money and the fill quote, never a host sizing read.
+// Convert the input money at the sending close; the fill quote only prices margin.
 double contracts(const Scenario& s, double price) {
     if (!s.type) return 0;
     const double money = *s.type == QtyType::PERCENT_OF_EQUITY
@@ -51,7 +50,7 @@ double contracts(const Scenario& s, double price) {
 }
 
 double required(const Scenario& s, double price) {
-    return contracts(s, price) * price * point_value * fx * s.margin_pct / 100;
+    return contracts(s, signal) * price * point_value * fx * s.margin_pct / 100;
 }
 
 std::array<Bar, last_bar + 1> feed(double open) {
@@ -209,8 +208,7 @@ const pf_pending_order_v1_t& attached_stop(const Book& b, Event parent) {
     return *x;
 }
 
-// Return true only for an otherwise completely identified funded reversal
-// whose still-working X bears a suspension caused by this exact open.
+// Return whether the old stop survived a funded entry call.
 bool compare(const Scenario& s) {
     const auto bars = feed(s.open);
     Host h(s);
@@ -235,25 +233,22 @@ bool compare(const Scenario& s) {
     need(!tape.fills.empty() && fill_is(tape.fills.front(), "L", entry_bar, Phase::Open, entry_price, seed, 0)
          && tape.fills.front().ordinal < prior.point.ordinal, "seed fill ID/bar/phase/price/size");
     const auto parent = tape.fills.front().handle().incarnation;
-    const auto& before = attached_stop(prior, parent);
-    const auto& x = attached_stop(open, parent);
-    need(!before.legs_suspension_present && before.incarnation == x.incarnation
-         && !prior.order("R"), "same X was armed before the reversal signal");
-    const bool suspended = x.legs_suspension_present != 0;
-    if (suspended) {
-        const auto leg = static_cast<unsigned>(exit_legs::Leg::Stop);
-        const bool includes_stop = (x.legs_suspension_legs_count > 0 && x.legs_suspension_legs_item0 == leg)
-            || (x.legs_suspension_legs_count > 1 && x.legs_suspension_legs_item1 == leg)
-            || (x.legs_suspension_legs_count > 2 && x.legs_suspension_legs_item2 == leg);
-        need(includes_stop && x.legs_suspension_cause_event == o && x.legs_suspension_cause_bar == decision_bar
-             && x.legs_suspension_cause_phase == static_cast<unsigned>(exit_legs::Phase::Observation)
-             && x.legs_suspension_cause_domain == static_cast<unsigned>(exit_legs::Domain::FillRecalc)
-             && !x.legs_suspension_hold_present && !x.legs_suspension_replacement_present
-             && x.legs_suspension_window_present, "X suspension must be this open's observation, not a hold or replacement");
-    }
+    const auto& x = attached_stop(prior, parent);
+    need(!x.legs_suspension_present && !prior.order("R"), "X was armed before the entry call");
+    need(open.lots.size() == 1 && open.lots[0].entry_label == "L"
+         && open.lots[0].entry_incarnation == parent && open.lots[0].cycle == x.legs_target_owner
+         && open.exposure == seed, "original lot and seed exposure before matching");
+    const bool working = std::any_of(open.working.begin(), open.working.end(),
+        [&](const auto& w) { return w.definition->handle.incarnation == x.incarnation; });
+    const bool survived = open.order("X") || working;
+    const auto ended_at_call = [&](const no::CancelledEvent& end) {
+        return end.request().label == "X" && end.handle().incarnation == x.incarnation
+            && end.reason == no::CancelReason::User && prior.point.ordinal < end.ordinal
+            && end.ordinal < o && !after.order("X");
+    };
 
     const auto* r = open.order("R");
-    const double units = contracts(s, s.open);
+    const double units = contracts(s, signal);
     const double cost = required(s, s.open);
     const bool funded = cost <= equity_at(signal);
     if (s.type) {
@@ -261,15 +256,22 @@ bool compare(const Scenario& s) {
              "placement must fit; signal and marked equity must agree on open funding");
         need(r && r->incarnation && r->is_long == 0 && r->created_bar == signal_bar
              && r->created_position_side == static_cast<int>(PositionSide::LONG)
-             && r->qty_type == static_cast<int>(*s.type) && r->qty == s.amount
+             && r->qty_type == static_cast<int>(*s.type)
+             // A unit request reports its working balance as qty; its intent keeps the request.
+             && (*s.type == QtyType::FIXED
+                     ? r->quantity_intent_kind == 2U && r->quantity_intent_units == s.amount
+                     : r->qty == s.amount)
              && std::holds_alternative<no::Market>(open.live_request(*r).trigger), "working opposite market R with specified amount and type");
     } else {
         need(!r, "unexpected R in bracket-only control");
+        const auto& armed = attached_stop(open, parent);
+        need(armed.incarnation == x.incarnation && !armed.legs_suspension_present,
+             "same stop armed at the open without an entry call");
     }
     std::cout << "OBS " << s.name << " bar=" << decision_bar << "/Open price=" << open.quote << " L=" << open.exposure
               << " X#" << x.incarnation << " R#" << (r ? r->incarnation : 0)
               << " equity=" << open.equity << " units=" << units << " required=" << cost
-              << " suspended=" << suspended << " open-event=" << o << " cause=" << x.legs_suspension_cause_event
+              << " stop-at-open=" << survived << " open-event=" << o
               << " fills=" << tape.fills.size() << " refusals=" << tape.refusals.size()
               << " cancels=" << tape.ends.size() << " close-position=" << after.exposure << '\n';
     for (const auto& f : tape.fills)
@@ -287,25 +289,24 @@ bool compare(const Scenario& s) {
 
     need(!after.order("R") && h.physical_position().signed_units == after.exposure, "terminal R and final physical exposure");
     if (!r) {
-        need(!suspended && tape.fills.size() == 2 && tape.refusals.empty() && tape.ends.empty()
+        need(tape.fills.size() == 2 && tape.refusals.empty() && tape.ends.empty()
              && fill_is(tape.fills[1], "X", decision_bar, Phase::Low, stop, 0, seed)
              && tape.fills[1].handle().incarnation == x.incarnation && tape.fills[1].ordinal > lo
              && after.exposure == 0 && !after.order("X"), "bracket-only control: X must actually fill on the low");
     } else if (!funded) {
-        need(tape.fills.size() == 1 && tape.refusals.size() == 2 && tape.ends.empty(), "decline control: two refusals, no closing fill");
+        // derived from the rule; the old value had no TradingView reading
+        need(tape.fills.size() == 1 && tape.refusals.size() == 1 && tape.ends.size() == 1,
+             "decline control: one refusal, one cancellation, no closing fill");
         const auto& rev = tape.refusals[0];
-        const auto& leg = tape.refusals[1];
         need(rev.request().label == "R" && rev.handle().incarnation == r->incarnation
              && rev.cursor.point.interval_index == decision_bar && rev.cursor.point.path_phase == Phase::Open
              && rev.reason == no::MatchRejectReason::HostPrecommit && o < rev.ordinal && rev.ordinal < hi
-             && rev.attempted_terms && rev.attempted_terms->shape == no::OpeningShape::ReverseTo
-             && rev.attempted_terms->units == units && rev.attempted_terms->resolved_price == s.open,
-             "decline control: R really refused at open for the independently sized reverse-to");
-        need(suspended && leg.request().label == "X" && leg.handle().incarnation == x.incarnation
-             && leg.cursor.point.interval_index == decision_bar && leg.cursor.point.path_phase == Phase::Low
-             && leg.reason == no::MatchRejectReason::HostPrecommit && lo < leg.ordinal && leg.ordinal < after.point.ordinal
-             && after.exposure == seed && after.lots.size() == 1 && after.lots[0].entry_incarnation == parent,
-             "decline control: suspended X refused on the low; original L remains");
+             && std::get<no::Transact>(rev.request().intent).signed_units == -(seed + units),
+             "decline control: the open cannot fund the transaction placed at the sending close");
+        // derived from the rule; the old value had no TradingView reading
+        need(!survived && ended_at_call(tape.ends.front()), "decline control: X ended before the open");
+        need(after.exposure == seed && after.lots.size() == 1 && after.lots[0].entry_incarnation == parent,
+             "decline control: original L remains");
     } else {
         need(tape.fills.size() == 2 && tape.refusals.empty() && tape.ends.size() == 1, "funded control: seed, reversal, bracket cancellation");
         const auto& rev = tape.fills[1];
@@ -314,11 +315,10 @@ bool compare(const Scenario& s) {
              && rev.handle().incarnation == r->incarnation && o < rev.ordinal && rev.ordinal < hi
              && after.exposure == -units && after.lots.size() == 1 && after.lots[0].entry_label == "R"
              && after.lots[0].entry_incarnation == r->incarnation, "funded R must actually close L and open the sized short");
-        need(end.request().label == "X" && end.handle().incarnation == x.incarnation
-             && (end.reason == no::CancelReason::OwnerGone || end.reason == no::CancelReason::User)
-             && rev.ordinal < end.ordinal && end.ordinal < hi && !after.order("X"),
-             "old X must end after the reversal, before the trigger excursion");
-        return suspended;
+        // derived from the rule; the old value had no TradingView reading
+        need(ended_at_call(end), "funded control: X ended before the open");
+        // derived from the rule; the old value had no TradingView reading
+        return survived;
     }
     return false;
 }
@@ -344,7 +344,7 @@ int main() {
     const auto run = [&](const Scenario& s, bool control) {
         try {
             if (compare(s)) {
-                need(!control, "funded control suspended; the funding check is not isolated");
+                need(!control, "funded control kept the old stop at the open");
                 premature.emplace_back(s.name);
             }
         } catch (const std::exception& e) {
@@ -356,10 +356,10 @@ int main() {
     for (const auto& s : candidates) run(s, false);
     if (!comparable) return 2;
     if (!premature.empty()) {
-        std::cerr << "FAIL a funded reversal suspended its bracket: working X suspended at bar 4/Open before funded R filled:";
+        std::cerr << "FAIL old stop still present at the open before a funded reversal:";
         for (const auto& name : premature) std::cerr << ' ' << name;
         std::cerr << '\n';
         return 1;
     }
-    std::cout << "PASS funded reversals left X armed until settlement; decline and touch controls passed\n";
+    std::cout << "PASS entry calls ended the old stop before the open; decline and touch controls passed\n";
 }

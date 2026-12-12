@@ -153,6 +153,9 @@ private:
     pf_pending_order_v1_t mirror_{};
 };
 
+// The open has only one calculation. The add it sends fills from the
+// open on the way to the low, so the exit is born at the low. A later
+// calculation at that same open can no longer occur on this route.
 void native_route_later_same_open() {
     LaterSameOpenRoute route;
     const Bar bars[] = {
@@ -168,12 +171,16 @@ void native_route_later_same_open() {
     CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::FillEvaluation));
     CHECK(row.pine_birth_reach
           == static_cast<std::int32_t>(compat::pine::HistoricalBirthReach::ExtremeWaypoints));
-    CHECK(row.pine_exit_activation_present == 1U);
-    CHECK(row.pine_exit_activation_limit_continuation_present == 1U);
+    // Derived from the rule, not measured; the old values had no TradingView reading.
+    // As recorded on TradingView with owned scripts, the add gets its
+    // calculation at the first extreme, so no opening hold is needed.
+    CHECK(row.pine_exit_activation_present == 0U);
+    CHECK(row.pine_exit_activation_limit_continuation_present == 0U);
+    // Without a continuation the mirror clears its cause to zero.
     CHECK(row.pine_exit_activation_limit_continuation_cause
           == static_cast<std::int32_t>(compat::pine::LimitContinuationCause::LaterSameOpen));
-    CHECK(row.pine_exit_activation_entry_bar_at_birth == 1);
-    CHECK(row.leg_activation_limit_first_bar == 1);
+    CHECK(row.pine_exit_activation_entry_bar_at_birth == 0);
+    CHECK(row.leg_activation_limit_first_bar == 0);
 }
 } // namespace
 

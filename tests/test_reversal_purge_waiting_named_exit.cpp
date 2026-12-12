@@ -45,11 +45,13 @@ public:
             const auto* wait = leg ? std::get_if<no::Wait>(&leg->authority) : nullptr;
             need(wait && wait->parent == park && projected("Guard") == 1
                  && book().find_live(park), "waiting leg did not reach the reversal");
+            before_call = book().last_ordinal();
             strategy_entry("X", sign > 0, absent, absent, 30);
+            after_call = book().last_ordinal();
             if (route == Route::ParentBefore) {
                 const auto ended = cancel(park);
                 need(ended.status == no::CancelStatus::Cancelled && !book().find_live(guard),
-                     "explicit parent cancel did not end the waiting leg before the reversal");
+                     "expected a cancelled parent and an ended waiting leg");
                 parent_before = ended.event_ordinal;
             }
         }
@@ -84,16 +86,18 @@ public:
         for (const auto& row : native_events(0)) {
             if (!row.command) continue;
             if (const auto* end = std::get_if<no::CancelledEvent>(&*row.command)) {
-                const bool at_reversal = end->ordinal > reversal && end->ordinal <= last_at_reversal;
-                const bool in_time = cancelled_before
-                    ? end->ordinal >= parent_before && end->ordinal < reversal : at_reversal;
-                if (in_time && end->handle() == park && end->reason == no::CancelReason::User
-                    && (!cancelled_before || end->ordinal == parent_before))
+                // derived from the rule; the old value had no TradingView reading
+                const bool at_call = before_call < end->ordinal && end->ordinal <= after_call;
+                // derived from the rule; the old value had no TradingView reading
+                const bool parent_in_time = parent_before
+                    ? end->ordinal == parent_before && after_call < parent_before && parent_before < reversal
+                    : at_call;
+                if (parent_in_time && end->handle() == park && end->reason == no::CancelReason::User)
                     park_cancel = end->ordinal;
                 if (end->handle() != guard) continue;
                 ++ends;
                 const auto* wait = std::get_if<no::Wait>(&end->prior_authority);
-                if (!in_time || !wait || wait->parent != park) continue;
+                if (!at_call || !wait || wait->parent != park) continue;
                 if (end->reason == no::CancelReason::User) ++user;
                 if (end->reason == no::CancelReason::OwnerGone && park_cancel && end->cause
                     && end->cause->run == park.run && end->cause->ordinal == park_cancel
@@ -117,9 +121,14 @@ public:
                 }
             }
         }
-        checks.equal("User cancel at reversal", user, parent_ends_leg ? 0 : 1);
+        // A separate parent cancel follows the entry call, so it cannot end the leg again.
+        const bool ended_with_parent = parent_ends_leg && !cancelled_before;
+        // derived from the rule; the old value had no TradingView reading
+        checks.equal("User cancel at reversal", user, int(!ended_with_parent));
+        // derived from the rule; the old value had no TradingView reading
         checks.equal("parent cancelled at the expected point", park_cancel != 0, parent_ends_leg);
-        checks.equal("OwnerGone caused by parent cancel", dependent, parent_ends_leg ? 1 : 0);
+        // derived from the rule; the old value had no TradingView reading
+        checks.equal("OwnerGone caused by parent cancel", dependent, int(ended_with_parent));
         checks.equal("all terminal cancels of original leg", ends, 1);
         checks.equal("redundant cancels", misses, 0);
         checks.equal("original handle live at reversal", handle_after, false);
@@ -149,7 +158,6 @@ private:
              && get_trade(static_cast<int>(fill.first_trade_index)).entry_id == "X"
              && physical_position().signed_units == sign * 30, "expected the same-id reversal");
         reversal = fill.ordinal;
-        last_at_reversal = book().last_ordinal();
         handle_after = book().find_live(guard) != nullptr;
         park_after = book().find_live(park) != nullptr;
         live_after = live_count("Guard");
@@ -162,8 +170,9 @@ private:
     int callbacks = 0, reversals = 0, live_after = -1, projected_after = -1;
     int final_live = -1, final_projected = -1;
     bool handle_after = false, park_after = false;
+    std::uint64_t before_call = 0, after_call = 0;
     double final_position = absent;
-    std::uint64_t reversal = 0, last_at_reversal = 0, parent_before = 0;
+    std::uint64_t reversal = 0, parent_before = 0;
 };
 
 // P previously held a long. Its new short limit and bracket are pending

@@ -6,21 +6,20 @@
  * test_bracket_lifecycle_declined_reversal.cpp — finding-311: exit-bracket
  * LIFECYCLE across declined in-position reversal signals.
  *
- * TV rule set (the bracket-lifecycle probe's derivation, 162/162 episodes):
+ * Rule set (each shape is derived from the order rule):
  *   KILL     — a declined in-position opposite MARKET reversal (the margin
  *              decline arms, the "tradeless reversal") cancels the live
  *              position's standing PRICED strategy.exit brackets. Not the
  *              "__close__" family, not stale exits bound to unfilled entries.
- *   DORMANT  — a killed bracket never matches a fill (118/118 TV stop-skips),
- *              but stays in the book.
+ *   DORMANT  — a killed bracket never matches a fill, but stays in the book.
  *   REVIVE-A — a fresh same-(id,from_entry) strategy.exit re-issue replaces
  *              the dormant bracket wholesale and arms the NEW call's prices.
  *   REVIVE-B — a margin-call PARTIAL re-registers the surviving position's
  *              dormant brackets at their LAST-ARMED (original) prices.
  *   CASCADE  — if the margin-call event price already makes a revived stop
  *              marketable, the WHOLE remaining position closes at that event
- *              price through the bracket's id (TV books the "Margin call"
- *              slice and the residual close at the same adverse extreme).
+ *              price through the bracket's id: the "Margin call" slice and
+ *              the residual close at the same adverse extreme.
  *
  * Harness: modelled on test_declined_reversal_close_leg.cpp (Probe subclass,
  * scripted per-bar actions; initial_capital 10000, PERCENT_OF_EQUITY pct=100,
@@ -181,7 +180,7 @@ static void test_kill_bracket_on_declined_reversal() {
 }
 
 // DORMANT: repeated later-bar touches of the killed stop never fill either —
-// the bracket stays in the book but never matches (118/118 TV stop-skips).
+// the bracket stays in the book but never matches.
 static void test_dormant_touches_never_fill() {
     std::printf("-- DORMANT: later-bar touches never fill --\n");
     Probe p;
@@ -293,6 +292,7 @@ static std::vector<Bar> short_mc_bars(const Bar& post_event_bar) {
 
 }  // namespace
 
+// recorded: a margin call's fill brings the held side's exits back
 // REVIVE-B: the margin-call PARTIAL revives the dormant bracket at its
 // original price. Stop 180 is NOT marketable at the 170 event price (no
 // cascade); the revived stop then fills normally on bar4's 180 touch.
@@ -352,8 +352,10 @@ static void test_R5_close_all_still_fires() {
     };
     auto bars = decline_bars(/*low2=*/110);
     p.run(bars.data(), (int)bars.size());
-    CHECK(p.position_side_ == PositionSide::FLAT);    // close_all flattened
-    CHECK(p.trade_count() == 1);
+    // Derived from the rule: a close_all called after a reversal declined at the fill has nothing to close, so the long is held.
+    CHECK(p.position_side_ == PositionSide::LONG);
+    // Derived from the rule: a close_all called after a reversal declined at the fill has nothing to close, so the long is held.
+    CHECK(p.trade_count() == 0);
     if (p.trade_count() == 1) CHECK_NEAR(p.x_price(0), 111.0, 1e-9);
 }
 

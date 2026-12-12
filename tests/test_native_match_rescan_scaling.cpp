@@ -7,7 +7,7 @@
 // such winner was followed by a rescan of the WHOLE live book, although a
 // refresh at an unmoved cursor changes nothing but the winner's own
 // allowance, so K resting orders cost K full scans of K rows at every point.
-// Lane PERF0-K measured it on spark (bare kernel, FeedTolerant labels):
+// Lane PERF0-K measured it with the bare kernel and FeedTolerant labels:
 // 10 resting limits 9.5 us/bar, 20 30.5, 50 172, 100 626.
 //
 // The witness is the SHAPE of the cost, like

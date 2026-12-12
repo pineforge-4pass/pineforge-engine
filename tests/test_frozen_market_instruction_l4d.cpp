@@ -136,7 +136,9 @@ int main() {
     const IntentRow* fresh = row_named(cancel.recreated, "B");
     CHECK(fresh != nullptr);
     CHECK(fresh && fresh->frozen_market_own_units == 4.0);
-    CHECK(fresh && fresh->frozen_market_transaction_units == 6.0);
+    // expectation corrected: 6 -> 4, because cancellation resets the projection to flat;
+    // derived from the rule; the old value had no TradingView reading.
+    CHECK(fresh && fresh->frozen_market_transaction_units == 4.0);
     const auto* fresh_row = find(cancel.recreated_rows, "B");
     CHECK(fresh_row && fresh_row->recreated_after_named_cancelled_entry_incarnation == 0);
     CHECK(cancel.cancelled.empty());
