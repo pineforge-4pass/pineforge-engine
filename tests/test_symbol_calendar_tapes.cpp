@@ -30,7 +30,9 @@
 //    number is no day; a count that is no number >= 0 removes the calendar.
 // 5. The calendar's slots are an intraday chart's bars and a 1D chart's days:
 //    a W or M chart's bars are no calendar day, so it reads its own history,
-//    with the calendar installed as without it.
+//    with the calendar installed as without it. Its period boundaries are the
+//    calendar's listed ones: an M chart's time_close is its month's last
+//    listed close.
 //
 // Source-bound (includes pineforge/source): release profile only.
 
@@ -477,6 +479,7 @@ void test_weekly_and_monthly_charts() {
     const Sessions calendar = read_calendar("xc-cal-xau15");
     for (const char* tf : {"W", "M"}) {
         std::vector<Bar> bars;
+        std::vector<std::int64_t> last_close;   // each period's last listed close
         long long period = -1;
         for (const auto& day : calendar) {
             // The period of the day's trading date: its close's New York date.
@@ -489,10 +492,12 @@ void test_weekly_and_monthly_charts() {
                 key = std::stoll(spell(day.second - 5 * 3600000LL).substr(0, 2));
             }
             if (key != period) {
+                if (bars.size() >= 40) break;
                 period = key;
                 bars.push_back(flat_bar(day.first));
+                last_close.push_back(day.second);
             }
-            if (bars.size() >= 40) break;
+            last_close.back() = day.second;
         }
         CalendarHost plain(Probe::TimeChart, "1800-1700", "America/New_York");
         CalendarHost with(Probe::TimeChart, "1800-1700", "America/New_York");
@@ -502,7 +507,21 @@ void test_weekly_and_monthly_charts() {
         CHECK(plain.last_error().empty());
         CHECK(with.last_error().empty());
         CHECK(plain.seen.size() == bars.size());
-        CHECK(with.seen == plain.seen);
+        if (tf[0] == 'W') CHECK(with.seen == plain.seen);
+        // derived, not measured: a monthly chart's period boundaries follow the installed calendar
+        std::size_t n = 0;
+        for (const auto& [ts, cells] : plain.seen) {
+            const std::size_t i = n++;
+            const auto other = with.seen.find(ts);
+            if (tf[0] != 'M') continue;
+            CHECK(other != with.seen.end() && other->second.size() == cells.size());
+            if (other == with.seen.end() || other->second.size() != cells.size()) continue;
+            CHECK(other->second[7] == spell(last_close[i]));   // the month's last listed close
+            for (std::size_t c = 0; c < cells.size(); ++c) {   // the rest reads the bars, past either end aside
+                const bool past_end = c == 5 ? i == 0 : c != 0 && i + 5 >= bars.size();
+                if (c != 7 && !past_end) CHECK(other->second[c] == cells[c]);
+            }
+        }
         int differ = 0;
         for (const auto& [ts, cells] : plain.seen) {
             const auto other = with.seen.find(ts);
