@@ -182,39 +182,227 @@ static void check_reversal(Cell cell, bool new_is_long, bool post_open) {
     CHECK(near(probe.live_qty(), 0.0));
 }
 
-class PartialFlatBracket final : public pineforge::source::PineStrategyHost {
+// An exit for a part of its entry, called with the entry from flat. The price
+// has passed one of its levels when the entry opens: the exit fills at that
+// open. The rest stays open without an exit, because this exit has traded on
+// the lot, although its level stays passed on the next bar.
+struct PartialAtOpen {
+    const char* name;
+    bool buy;
+    double units;
+    double percent;
+    double qty;           // NaN: the percentage decides
+    double limit, stop;   // the open is 100
+    double second;        // units of a second entry called after the first
+    double part;          // what the exit takes
+};
+
+class PartialBracketAtOpen final : public pineforge::source::PineStrategyHost {
 public:
-    explicit PartialFlatBracket(double exit_qty) : exit_qty_(exit_qty) {
+    explicit PartialBracketAtOpen(const PartialAtOpen& row) : row_(row) {
         initial_capital_ = 100'000.0;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 1.0;
-        pyramiding_ = 1;
+        commission_value_ = 0.0;
+        slippage_ = 0;
+        pyramiding_ = 3;
     }
 
     void on_source_bar(const Bar&) override {
         if (bar_index_ != 0) return;
-        strategy_entry("E", true, kNaN, kNaN, 1.0);
-        strategy_exit("X", "E", 120.0, 105.0,
-                      kNaN, kNaN, kNaN, 100.0, "partial", exit_qty_);
+        strategy_entry("E", row_.buy, kNaN, kNaN, row_.units);
+        if (row_.second > 0.0) strategy_entry("C", row_.buy, kNaN, kNaN, row_.second);
+        strategy_exit("X", "E", row_.limit, row_.stop,
+                      kNaN, kNaN, kNaN, row_.percent, "partial", row_.qty);
     }
 
     double live_qty() const { return position_qty_; }
 
 private:
-    double exit_qty_;
+    const PartialAtOpen& row_;
 };
 
-static void check_partial_qty_does_not_scratch_parent_open(double exit_qty) {
-    PartialFlatBracket probe(exit_qty);
+static void check_partial_exit_fills_at_parent_open(const PartialAtOpen& row) {
+    PartialBracketAtOpen probe(row);
+    const int before = tests_failed;
     std::vector<Bar> bars = {
         bar(1'000, 100.0, 101.0, 99.0, 100.0),
         bar(2'000, 100.0, 102.0, 98.0, 100.0),
+        bar(3'000, 100.0, 102.0, 98.0, 100.0),
     };
     probe.run(bars.data(), static_cast<int>(bars.size()));
 
     CHECK(probe.last_error().empty());
-    CHECK(probe.trade_count() == 0);
-    CHECK(near(probe.live_qty(), 1.0));
+    CHECK(probe.trade_count() == 1);
+    CHECK(near(probe.live_qty(), row.units + row.second - row.part));
+    if (probe.trade_count() == 1) {
+        const Trade& t = probe.get_trade(0);
+        CHECK(t.is_long == row.buy);
+        CHECK(t.entry_bar_index == 1);
+        CHECK(t.exit_bar_index == 1);
+        CHECK(near(t.entry_price, 100.0));
+        CHECK(near(t.exit_price, 100.0));
+        CHECK(near(t.qty, row.part));
+        CHECK(t.exit_id == "X");
+    }
+    std::printf("%s %s\n", tests_failed == before ? "PASS" : "FAIL", row.name);
+}
+
+// A turn of two units with two exits for one unit each, all called in one
+// calculation. The next open is past a level of both exits. The turn and both
+// exits fill at that open, and the end is flat.
+struct TurnWithTwoExits {
+    const char* name;
+    bool buy;             // the side of the new trade
+    bool close_first;     // strategy.close of the old trade before the entry
+    double first_limit, second_limit, stop;   // the open is 100
+};
+
+class TurnAtOpen final : public pineforge::source::PineStrategyHost {
+public:
+    explicit TurnAtOpen(const TurnWithTwoExits& row) : row_(row) {
+        initial_capital_ = 100'000.0;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1.0;
+        commission_value_ = 0.0;
+        slippage_ = 0;
+        pyramiding_ = 1;
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) strategy_entry("OLD", !row_.buy, kNaN, kNaN, 3.0);
+        if (bar_index_ != 1) return;
+        if (row_.close_first) strategy_close("OLD");
+        strategy_entry("E", row_.buy, kNaN, kNaN, 2.0);
+        strategy_exit("X1", "E", row_.first_limit, row_.stop,
+                      kNaN, kNaN, kNaN, 100.0, "first", 1.0);
+        strategy_exit("X2", "E", row_.second_limit, row_.stop,
+                      kNaN, kNaN, kNaN, 100.0, "second", 1.0);
+    }
+
+    double live_qty() const { return position_qty_; }
+
+private:
+    const TurnWithTwoExits& row_;
+};
+
+static void check_turn_fills_both_exits_at_open(const TurnWithTwoExits& row) {
+    TurnAtOpen probe(row);
+    const int before = tests_failed;
+    std::vector<Bar> bars = {
+        bar(1'000, 100.0, 101.0, 99.0, 100.0),
+        bar(2'000, 100.0, 101.0, 99.0, 100.0),
+        bar(3'000, 100.0, 102.0, 98.0, 100.0),
+        bar(4'000, 100.0, 102.0, 98.0, 100.0),
+    };
+    probe.run(bars.data(), static_cast<int>(bars.size()));
+
+    CHECK(probe.last_error().empty());
+    CHECK(near(probe.live_qty(), 0.0));
+    CHECK(probe.trade_count() == 3);
+    if (probe.trade_count() == 3) {
+        const Trade& old = probe.get_trade(0);
+        CHECK(old.is_long != row.buy);
+        CHECK(old.exit_bar_index == 2);
+        CHECK(near(old.qty, 3.0));
+        for (int i = 1; i < 3; ++i) {
+            const Trade& t = probe.get_trade(i);
+            CHECK(t.is_long == row.buy);
+            CHECK(t.entry_bar_index == 2);
+            CHECK(t.exit_bar_index == 2);
+            CHECK(near(t.entry_price, 100.0));
+            CHECK(near(t.exit_price, 100.0));
+            CHECK(near(t.qty, 1.0));
+            CHECK(t.exit_id == (i == 1 ? "X1" : "X2"));
+        }
+    }
+    std::printf("%s %s\n", tests_failed == before ? "PASS" : "FAIL", row.name);
+}
+
+// Two turns recorded on TradingView, 2026-12-13, every call as in the
+// recording. The exit of the new trade has its stop already passed at the open
+// where the trade opens, and fills at that open. The level of "far" is never
+// reached.
+class RecordedTurn final : public pineforge::source::PineStrategyHost {
+public:
+    explicit RecordedTurn(bool to_long) : to_long_(to_long) {
+        initial_capital_ = 100'000.0;
+        default_qty_type_ = QtyType::FIXED;
+        default_qty_value_ = 1.0;
+        commission_value_ = 0.0;
+        slippage_ = 0;
+        pyramiding_ = to_long ? 2 : 3;
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (to_long_) {
+            if (bar_index_ == 0) strategy_entry("B", false, kNaN, kNaN, 1.0);
+            if (bar_index_ == 1) {
+                strategy_entry("D", true, /*limit=*/90.0, kNaN, 1.0);
+                strategy_exit("Y", "A", /*limit=*/110.0, kNaN,
+                              kNaN, kNaN, kNaN, 100.0, "", 1.0);
+            }
+            if (bar_index_ == 2) {
+                strategy_entry("A", true, kNaN, kNaN, 3.0);
+                strategy_exit("X", "C", /*limit=*/103.0, kNaN);
+                strategy_entry("D", true, kNaN, /*stop=*/110.0, 3.0);
+                strategy_exit("X", "A", kNaN, /*stop=*/105.0);
+            }
+            return;
+        }
+        if (bar_index_ == 0) {
+            strategy_entry("E", true, kNaN, kNaN, 5.0);
+            strategy_entry("C", true, kNaN, kNaN, 4.0);
+        }
+        if (bar_index_ == 2) {
+            strategy_exit("Y", "A", /*limit=*/103.0, /*stop=*/110.0,
+                          kNaN, kNaN, kNaN, 100.0, "", 3.0);
+            strategy_entry("A", false, /*limit=*/96.0, kNaN, 3.0);
+            strategy_close_all();
+            strategy_cancel("Q");
+            strategy_entry("A", false, kNaN, kNaN, 2.0);
+            strategy_exit("X", "A", /*limit=*/90.0, /*stop=*/96.0,
+                          kNaN, kNaN, kNaN, 100.0, "", 1.0);
+        }
+    }
+
+    double live_qty() const { return position_qty_; }
+    bool is_long() const { return position_side_ == PositionSide::LONG; }
+
+private:
+    bool to_long_;
+};
+
+static void check_recorded_turn(bool to_long) {
+    RecordedTurn probe(to_long);
+    const int before = tests_failed;
+    std::vector<Bar> bars = {
+        bar(1'000, 100.0, 101.0, 99.0, 100.0),
+        bar(2'000, 100.0, 101.0, 99.0, 100.0),
+        bar(3'000, 100.0, 101.0, 99.0, 100.0),
+        bar(4'000, 100.0, 101.0, 99.0, 100.0),
+    };
+    probe.run(bars.data(), static_cast<int>(bars.size()));
+
+    const int held = to_long ? 1 : 2;   // trades open before the turn
+    CHECK(probe.last_error().empty());
+    CHECK(near(std::fabs(probe.live_qty()), to_long ? 0.0 : 1.0));
+    if (!to_long) CHECK(!probe.is_long());
+    CHECK(probe.trade_count() == held + 1);
+    if (probe.trade_count() == held + 1) {
+        for (int i = 0; i < held; ++i) {
+            CHECK(probe.get_trade(i).is_long != to_long);
+            CHECK(probe.get_trade(i).exit_bar_index == 3);
+        }
+        const Trade& t = probe.get_trade(held);
+        CHECK(t.entry_id == "A" && t.exit_id == "X");
+        CHECK(t.is_long == to_long);
+        CHECK(t.entry_bar_index == 3 && t.exit_bar_index == 3);
+        CHECK(near(t.entry_price, 100.0) && near(t.exit_price, 100.0));
+        CHECK(near(t.qty, to_long ? 3.0 : 1.0));
+    }
+    std::printf("%s recorded turn to %s\n", tests_failed == before ? "PASS" : "FAIL",
+                to_long ? "long" : "short");
 }
 
 // ── LIMIT-leg cells (finding 278 seed (b), the stale-exit probe) ──
@@ -446,41 +634,6 @@ static void check_ongoing_position_reissue_keeps_entry() {
     CHECK(near(probe.live_qty(), 0.0));
 }
 
-class PartialFlatLimitBracket final : public pineforge::source::PineStrategyHost {
-public:
-    explicit PartialFlatLimitBracket(double exit_qty) : exit_qty_(exit_qty) {
-        initial_capital_ = 100'000.0;
-        default_qty_type_ = QtyType::FIXED;
-        default_qty_value_ = 1.0;
-        pyramiding_ = 1;
-    }
-
-    void on_source_bar(const Bar&) override {
-        if (bar_index_ != 0) return;
-        strategy_entry("E", true, kNaN, kNaN, 1.0);
-        strategy_exit("X", "E", /*limit=*/95.0, /*stop=*/90.0,
-                      kNaN, kNaN, kNaN, 100.0, "partial limit", exit_qty_);
-    }
-
-    double live_qty() const { return position_qty_; }
-
-private:
-    double exit_qty_;
-};
-
-static void check_partial_limit_does_not_scratch_parent_open() {
-    PartialFlatLimitBracket probe(0.5);
-    std::vector<Bar> bars = {
-        bar(1'000, 100.0, 101.0, 99.0, 100.0),
-        bar(2'000, 100.0, 102.0, 98.0, 100.0),
-    };
-    probe.run(bars.data(), static_cast<int>(bars.size()));
-
-    CHECK(probe.last_error().empty());
-    CHECK(probe.trade_count() == 0);
-    CHECK(near(probe.live_qty(), 1.0));
-}
-
 class MultipleFlatParents final : public pineforge::source::PineStrategyHost {
 public:
     MultipleFlatParents() {
@@ -501,6 +654,10 @@ public:
     double live_qty() const { return position_qty_; }
 };
 
+// Two entries of different ids open at one print that is already past the
+// stop of an exit from one of them. Both entries fill, then the exit fills at
+// that same open, and the other unit stays. Recorded on TradingView,
+// 2026-12-13: both sides, either order of the entries, an exit from either.
 static void check_multiple_market_parents_do_not_share_scratch() {
     MultipleFlatParents probe;
     std::vector<Bar> bars = {
@@ -510,8 +667,15 @@ static void check_multiple_market_parents_do_not_share_scratch() {
     probe.run(bars.data(), static_cast<int>(bars.size()));
 
     CHECK(probe.last_error().empty());
-    CHECK(probe.trade_count() == 0);
-    CHECK(near(probe.live_qty(), 2.0));
+    CHECK(near(probe.live_qty(), 1.0));
+    CHECK(probe.trade_count() == 1);
+    if (probe.trade_count() != 1) return;
+    const Trade& t = probe.get_trade(0);
+    CHECK(t.entry_bar_index == 1);
+    CHECK(t.exit_bar_index == 1);
+    CHECK(near(t.exit_price, 100.0));
+    CHECK(near(t.qty, 1.0));
+    CHECK(t.exit_id == "X");
 }
 
 struct FillBarBracket {
@@ -575,10 +739,36 @@ int main() {
     check_reversal(Cell::ReversalShortGap, false, false);
     check_reversal(Cell::ReversalLongPostOpen, true, true);
     check_reversal(Cell::ReversalShortPostOpen, false, true);
-    check_partial_qty_does_not_scratch_parent_open(0.5);
-    // kFullQtyEps is wider than the engine's actual flattening threshold. A
-    // near-full literal that would leave live dust must remain off this path.
-    check_partial_qty_does_not_scratch_parent_open(0.9999999995);
+    const PartialAtOpen partial[] = {
+        // Recorded on TradingView, 2026-12-13.
+        {"half at a passed limit, long", true, 2, 50, kNaN, 97, 50, 0, 1},
+        // Recorded on TradingView, 2026-12-13.
+        {"half at a passed limit, short", false, 2, 50, kNaN, 103, 150, 0, 1},
+        // Recorded on TradingView, 2026-12-13.
+        {"half at a passed stop beside a second entry, long", true, 2, 50, kNaN, 150, 103, 1, 1},
+        // Derived, not measured: recorded with longs.
+        {"half at a passed stop beside a second entry, short", false, 2, 50, kNaN, 50, 97, 1, 1},
+        // Derived, not measured: recorded with a percentage and a second entry.
+        {"a number of units at a passed stop", true, 1, 100, 0.5, 120, 105, 0, 0.5},
+        // Derived, not measured: recorded with a percentage.
+        {"a number of units at a passed limit", true, 1, 100, 0.5, 95, 90, 0, 0.5},
+        // Derived, not measured: a number just below the lot is a part too.
+        {"nearly the whole lot at a passed stop", true, 1, 100, 0.9999999995, 120, 105, 0, 0.9999999995},
+    };
+    for (const auto& row : partial) check_partial_exit_fills_at_parent_open(row);
+    const TurnWithTwoExits turns[] = {
+        // Derived, not measured: the two recorded turns below have one exit for
+        // the new trade, not two.
+        {"turn to long, one stop passed for both exits", true, false, 120, 130, 105},
+        {"turn to short, one stop passed for both exits", false, false, 80, 70, 95},
+        {"close and turn to long, one stop passed for both exits", true, true, 120, 130, 105},
+        {"close and turn to short, one stop passed for both exits", false, true, 80, 70, 95},
+        {"turn to long, both limits passed", true, false, 97, 96, 50},
+        {"turn to short, both limits passed", false, false, 103, 104, 150},
+    };
+    for (const auto& row : turns) check_turn_fills_both_exits_at_open(row);
+    check_recorded_turn(true);
+    check_recorded_turn(false);
     check_multiple_market_parents_do_not_share_scratch();
 
     // LIMIT-leg cells (finding 278 seed (b), the stale-exit probe).
@@ -591,7 +781,6 @@ int main() {
     check_reversal_limit(LimitCell::ReversalShortLimitPostOpen, false, true);
     check_reversal_dual_marketable_scratches_at_open();
     check_ongoing_position_reissue_keeps_entry();
-    check_partial_limit_does_not_scratch_parent_open();
 
     const FillBarBracket rows[] = {
         // measured on TradingView with owned scripts (2026-12-05)

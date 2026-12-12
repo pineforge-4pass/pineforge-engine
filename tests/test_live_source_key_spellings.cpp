@@ -1,6 +1,6 @@
 // Exercise replacement spellings through public runs and trades.
-// Keep the dynamic delayed-parent run through the opening after its release:
-// ending on the parent's fill bar never admits the parked spelling.
+// Run the delayed-parent cases past the parent's fill bar, so an exit that
+// waited for a later bar would show.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstdint>
@@ -84,19 +84,15 @@ void delayed_parent(bool explicit_qty) {
     // Bar 1: market entries fill at open=100. A long sell stop tests <=105,
     // already true at 100 (indeed high=102<105); the limit needs >=120,
     // impossible with high=102. Quantity is one E unit in either variant.
-    // Dynamic: on_applied parks the prearmed leg beside sibling F.
-    // Bar 2's opening release selects explicit brackets only; the dynamic
-    // leg instead reaches release_delayed_orders from flush_pending_entries
-    // at bar 2's close. That admission cannot replay bar 2's opening.
-    // Bar 3: its first eligible open is 100<=105, so it sells at 100.
-    // Explicit: submit_leg stages the new origin's leg until E applies.
-    // materialize_pending_bracket_legs admits it on bar 1, stamping that
-    // admission bar; it is not the already-live, signal-bar leg parked by
-    // on_applied's partial-prearmed scan. The remaining path begins at 100,
-    // so the marketable stop sells at 100 on bar 1 itself. Bars 2/3 do nothing.
-    // Thus entry bar=1; exit bar=3 dynamic / 1 explicit, never a shared 2.
+    // Both variants: follows from a rule recorded on TradingView, 2026-12-13:
+    // an exit works from the point where its entry filled, and a level
+    // already passed there fills at that same point, at that point's price.
+    // A half exit at a passed stop beside a second entry is recorded the
+    // same way; here the exit takes all of E, beside F or not.
+    // The remaining path begins at 100, so the stop sells at 100 on bar 1.
+    // Bars 2/3 do nothing. Entry bar=1, exit bar=1 in both variants.
     // Both outcomes: (100-100)*1=0 PnL, with 2-1=1 unit still open.
-    const int expected_exit_bar = explicit_qty ? 1 : 3;
+    const int expected_exit_bar = 1;
     CHECK_EQ(probe.trade_count(), 1);
     CHECK_EQ(probe.live_qty(), 1.0);
     if (probe.trade_count() != 1) return;
@@ -126,7 +122,7 @@ private:
 void delayed_parent_cancellation(bool cancel) {
     DelayedParentCancellation probe(cancel);
     auto bars = flat_bars();
-    for (const int i : {2, 3}) {
+    for (const int i : {1, 2, 3}) {
         bars[i].open = bars[i].close = 110.0;
         bars[i].high = 112.0;
         bars[i].low = 108.0;
@@ -135,17 +131,16 @@ void delayed_parent_cancellation(bool cancel) {
     bars.push_back({100, 102, 98, 100, 1, 1700000340000LL});
     probe.run(bars.data(), static_cast<int>(bars.size()));
     CHECK_EQ(probe.last_error(), std::string{});
-    // Same admission/birth rules as delayed_parent; cancellation semantics:
-    // docs/pages/native-engine.md, "Acceptance is not a fill" (Cancelled
-    // retires the live incarnation). Hand oracle, layout estimate from source,
-    // not measured: E/F open one unit each at 100 on bar 1. X is parked, then
-    // admitted at bar 2's close under X<US>E<US>ExitStop. On bars 2/3,
-    // low=108>105 and high=112<120, so neither leg can fill. At bar 3's close
-    // cancel X/E through its original public spelling, or leave it as a
-    // control. Bar 4 gaps to 100: the uncancelled stop sells E at min(100,105)
-    // =100; cancellation must prevent that fill. close_all signalled at bar
-    // 4 closes F, and E if still open, at bar 5's open=100, label "__close__".
-    // Two one-unit trades each earn (100-100)*1=0, then flat. A missed cancel
+    // Cancellation semantics: docs/pages/native-engine.md, "Acceptance is not
+    // a fill" (Cancelled retires the live incarnation). Derived, not measured:
+    // bars 1-3 trade at 110, so E/F open one unit each at 110 on bar 1 and the
+    // stop at 105 is not passed at the fill. On bars 1-3, low=108>105 and
+    // high=112<120, so neither leg can fill. At bar 3's close cancel X/E
+    // through its original public spelling, or leave it as a control. Bar 4
+    // gaps to 100: the uncancelled stop sells E at min(100,105)=100;
+    // cancellation must prevent that fill. close_all signalled at bar 4 closes
+    // F, and E if still open, at bar 5's open=100, label "__close__". Two
+    // one-unit trades each lose (100-110)*1=-10, then flat. A missed cancel
     // changes E's exit id and bar even though all prices and PnL agree.
     CHECK_EQ(probe.trade_count(), 2);
     CHECK_EQ(probe.live_qty(), 0.0);
@@ -157,10 +152,10 @@ void delayed_parent_cancellation(bool cancel) {
         CHECK_EQ(trade.exit_id, cleanup ? "__close__" : "X");
         CHECK_EQ(trade.entry_bar_index, 1);
         CHECK_EQ(trade.exit_bar_index, cleanup ? 5 : 4);
-        CHECK_EQ(trade.entry_price, 100.0);
+        CHECK_EQ(trade.entry_price, 110.0);
         CHECK_EQ(trade.exit_price, 100.0);
         CHECK_EQ(trade.qty, 1.0);
-        CHECK_EQ(trade.pnl, 0.0);
+        CHECK_EQ(trade.pnl, -10.0);
     }
 }
 
