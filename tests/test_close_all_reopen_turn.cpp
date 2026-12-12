@@ -18,7 +18,7 @@ struct Row {
     Sequence sequence;
     double qty;
     int pyramiding;
-    bool check_position;
+    bool second_lot;  // a plain order adds a second lot before the calls
 };
 
 class Script final : public source::PineStrategyHost {
@@ -43,6 +43,8 @@ public:
         case 1:
             strategy_exit("protect", "held", held_long_ ? 120.0 : 80.0,
                           held_long_ ? 80.0 : 120.0);
+            if (row_.second_lot)
+                strategy_order("extra", held_long_, row_.qty);
             break;
         case 2:
             before = live_position_size();
@@ -92,35 +94,48 @@ bool run(const Row& row, bool held_long) {
     Script script(row, held_long);
     script.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
     const double dir = held_long ? 1.0 : -1.0;
-    bool ok = script.last_error().empty() && script.before == dir * row.qty;
-    if (row.check_position) {
-        switch (row.sequence) {
-        case Sequence::ReopenThenTurn:
-            // A one-unit reopen followed by a turn opens three units on the other side:
-            // measured on TradingView with owned scripts (2026-11-30), #1289.
-            ok = ok && script.reopen_fills == 1 && script.turn_fills == 1
-                && script.reopen_event < script.turn_event && script.reopen_units == dir
-                && script.turn_closed == 1.0 && script.turn_opened == -dir * 3.0
-                && script.after == -dir * 3.0;
-            break;
-        case Sequence::DirectTurn:
-            // Derived, not measured: derived from the rule; no TradingView reading yet.
-            // expectation corrected: 1 -> 2, because cancelling protection
-            // restores the holding before the turn, and the close fills first;
-            // derived from the rule; the old value had no TradingView reading.
+    const double held = row.second_lot ? 2.0 * row.qty : row.qty;
+    // Cancelling the exit brings everything held back into the projected
+    // position, so the turn leaves its own units plus the units held at its
+    // call. Recorded on TradingView for both sides, 2026-11-30 (two lots
+    // held) and 2026-12-05 (one lot held, of one and of two units).
+    const double left = -dir * (held + row.qty);
+    bool ok = script.last_error().empty() && script.before == dir * held;
+    switch (row.sequence) {
+    case Sequence::ReopenThenTurn:
+        if (row.pyramiding < 2) {
+            // The projected position is at the cap, so the reopen is refused
+            // at its call: no fill in any of the recordings.
             ok = ok && script.reopen_fills == 0 && script.turn_fills == 1
-                && script.turn_closed == 0.0 && script.after == -dir * 2.0;
-            break;
-        case Sequence::CloseOnly:
-            ok = ok && script.reopen_fills == 0 && script.turn_fills == 0 && script.after == 0.0;
-            break;
+                && script.turn_closed == 0.0 && script.turn_opened == left;
+        } else if (held_long) {
+            // A cap of two accepts the reopen, and the buys fill before the
+            // sells: the reopen, the close, then the turn.
+            ok = ok && script.reopen_fills == 1 && script.turn_fills == 1
+                && script.reopen_event < script.turn_event && script.reopen_units == row.qty
+                && script.turn_closed == row.qty && script.turn_opened == left;
+        } else {
+            // From a short the close and the turn are the buys. The reopen
+            // sells last and takes its units out of the turn's lot.
+            ok = ok && script.reopen_fills == 1 && script.turn_fills == 1
+                && script.turn_event < script.reopen_event && script.reopen_units == 0.0
+                && script.turn_closed == 0.0 && script.turn_opened == left + row.qty;
         }
+        ok = ok && script.after == left;
+        break;
+    case Sequence::DirectTurn:
+        ok = ok && script.reopen_fills == 0 && script.turn_fills == 1
+            && script.turn_closed == 0.0 && script.after == left;
+        break;
+    case Sequence::CloseOnly:
+        ok = ok && script.reopen_fills == 0 && script.turn_fills == 0 && script.after == 0.0;
+        break;
     }
-    if (!ok || !row.check_position) {
-        std::printf("%s %s %s: before=%g after=%g reopen=%d closed=%g opened=%g error=%s\n",
-                    !ok ? "FAIL" : "OBSERVED", row.name, held_long ? "sell" : "buy",
-                    script.before, script.after, script.reopen_fills, script.turn_closed,
-                    script.turn_opened, script.last_error().c_str());
+    if (!ok) {
+        std::printf("FAIL %s %s: before=%g after=%g reopen=%d closed=%g opened=%g error=%s\n",
+                    row.name, held_long ? "sell" : "buy", script.before, script.after,
+                    script.reopen_fills, script.turn_closed, script.turn_opened,
+                    script.last_error().c_str());
     }
     return ok;
 }
@@ -128,12 +143,12 @@ bool run(const Row& row, bool held_long) {
 
 int main() {
     const Row rows[] = {
-        {"reopen-then-turn", Sequence::ReopenThenTurn, 1.0, 1, true},
-        {"direct-turn", Sequence::DirectTurn, 1.0, 1, true},
-        {"close-only", Sequence::CloseOnly, 1.0, 1, true},
-        // TradingView has not been measured with a larger lot or a higher cap.
+        {"reopen-then-turn", Sequence::ReopenThenTurn, 1.0, 1, false},
+        {"direct-turn", Sequence::DirectTurn, 1.0, 1, false},
+        {"close-only", Sequence::CloseOnly, 1.0, 1, false},
         {"two-unit-lot", Sequence::ReopenThenTurn, 2.0, 1, false},
         {"higher-cap", Sequence::ReopenThenTurn, 1.0, 2, false},
+        {"two-lots-held", Sequence::ReopenThenTurn, 1.0, 0, true},
     };
     bool ok = true;
     for (const auto& row : rows) {
