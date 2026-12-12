@@ -1532,9 +1532,8 @@ bool compare_risk_trade_count(const RiskHost& s, int expected) {
 
 // ── 7e. The limit cuts the new side of an entry at its call ──────────────
 // TradingView never cuts the units that close, and cuts the new side to the
-// limit: measured for the turn of a held position (2026-12-10). An entry is
-// sized against the orders called before it, and buys fill before sells.
-// The rows put both together. They are derived, not measured.
+// limit. An entry is sized against the orders called before it, and buys
+// fill before sells. Measured with owned scripts (2026-12-13).
 void test_position_limit_cuts_a_pair_at_the_call() {
     class PairHost final : public RiskHost {
     public:
@@ -1633,6 +1632,75 @@ void test_position_limit_cuts_a_waiting_stop_at_the_call() {
             CHECK(near(s.row(i).qty, 1.0));
         }
         CHECK(near(s.position(), -sign));
+    }
+}
+
+// The limit is asked once, at the call. Nothing asks it again at the fill,
+// even when the position then ends beyond it, and a waiting order takes no
+// room from a later call. Measured with owned scripts (2026-12-13).
+void test_position_limit_is_not_asked_at_the_fill() {
+    struct Step { int bar; const char* id; double units, limit = kNaN, stop = kNaN; };
+    struct Case {
+        const char* name;
+        double limit;
+        std::vector<Step> steps;  // an id of nullptr closes everything
+        std::vector<double> closed;
+        double end;
+    };
+    // Written for a long first position. The other side mirrors it at 100.
+    const Case cases[] = {
+        {"entry beside a close of everything", 3.0,
+            {{0, "A", 3.0}, {1, nullptr, 0.0}, {1, "B", 2.0}}, {3.0}, 2.0},
+        {"waiting limit order of the other side", 2.0,
+            {{0, "A", 1.0}, {1, "S", -4.0, 105.0}, {1, "B", 1.0}}, {1.0, 1.0}, -1.0},
+        {"waiting limit order after its position has gone", 2.0,
+            {{0, "A", 1.0}, {1, "S", -4.0, 105.0}, {2, nullptr, 0.0}}, {1.0}, -3.0},
+        {"waiting stop and a later entry", 2.0,
+            {{0, "W", 2.0, kNaN, 105.0}, {1, "B", 2.0}}, {}, 4.0},
+    };
+    class StepHost final : public RiskHost {
+    public:
+        StepHost(const Case& row, double side) : row_(row), side_(side) {
+            source::PineStrategyConfig config{};
+            config.initial_capital = 1000000.0;
+            config.default_qty_type = static_cast<int>(QtyType::FIXED);
+            config.default_qty_value = 1.0;
+            config.pyramiding = 2;
+            config.commission_value = 0.0;
+            config.slippage = 0;
+            configure_pine_strategy(config);
+        }
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_position_size(row_.limit);
+            for (const auto& step : row_.steps) {
+                if (step.bar != bar_index_) continue;
+                if (!step.id) {
+                    strategy_close_all();
+                    continue;
+                }
+                const double units = side_ * step.units;
+                strategy_entry(step.id, units > 0.0, price(step.limit), price(step.stop),
+                               std::abs(units));
+            }
+        }
+        double price(double level) const { return 100.0 + side_ * (level - 100.0); }
+    private:
+        const Case& row_;
+        double side_;
+    };
+    for (const auto& row : cases) for (double side : {1.0, -1.0}) {
+        std::printf("position limit at the fill: %s, %s\n", row.name, side > 0.0 ? "long" : "short");
+        StepHost s(row, side);
+        const double last = s.price(110.0);
+        const Bar bars[] = {
+            flat_risk_bar(0, 100.0), flat_risk_bar(1, 100.0), flat_risk_bar(2, 100.0),
+            bar(kT0_UTC + 3 * kHour_ms, 100.0, side > 0.0 ? last : 100.0, side > 0.0 ? 100.0 : last, last),
+        };
+        s.run(bars, 4, "60", "60");
+        if (!compare_risk_trade_count(s, static_cast<int>(row.closed.size()))) continue;
+        for (std::size_t i = 0; i < row.closed.size(); ++i)
+            CHECK(near(s.row(static_cast<int>(i)).qty, row.closed[i]));
+        CHECK(near(s.position(), side * row.end));
     }
 }
 
@@ -2107,6 +2175,7 @@ int main() {
     test_pine_max_position_size_nonbinding_same_bar_pair();
     test_position_limit_cuts_a_pair_at_the_call();
     test_position_limit_cuts_a_waiting_stop_at_the_call();
+    test_position_limit_is_not_asked_at_the_fill();
     test_position_cap_at_fill();
     test_losing_day_ending_in_a_win_blocks_later_entries();
     test_intraday_loss_first_breached_extreme();
