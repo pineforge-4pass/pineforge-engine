@@ -21793,12 +21793,8 @@ void PineExecutionAdapter::apply_open_margin_schedule(const Bar& bar, const Bar&
     }
 }
 
-void PineExecutionAdapter::on_tick(
-        const Bar& tick, const NativeTickContext& context) {
-    // A realtime print is a current generic decision point. The source
-    // policy owns the financial threshold; the native request core still
-    // owns request acceptance, settlement, receipts and any later matching.
-    if (!position_has_margin_terms()) (void)submit_margin_call_slice(tick.close, context.decision);
+void PineExecutionAdapter::on_tick(const Bar&, const NativeTickContext&) {
+    // The driver checks position maintenance after matching the print.
 }
 
 void PineExecutionAdapter::fill_pooc_close_entries(
