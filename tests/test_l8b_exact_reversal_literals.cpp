@@ -101,16 +101,16 @@ void exact_reversal_state_is_observed() {
     F8Route f8;
     f8.run(basic, 4);
     CHECK(f8.last_error().empty());
-    if (bits(std::abs(f8.physical_position().signed_units))
-        != UINT64_C(0x3fb99999999999a0)) {
+    // "first" closes the held unit and opens its own 1.1; "second" never
+    // reaches its stop. Derived from the recorded entry rule, not measured.
+    if (bits(std::abs(f8.physical_position().signed_units)) != bits(1.1)) {
         std::fprintf(stderr, "F8 diagnostic: position=%.17g bits=%016llx trades=%d\n",
                      f8.physical_position().signed_units,
                      static_cast<unsigned long long>(bits(
                          std::abs(f8.physical_position().signed_units))),
                      f8.trade_count());
     }
-    CHECK(bits(std::abs(f8.physical_position().signed_units))
-          == UINT64_C(0x3fb99999999999a0));
+    CHECK(bits(std::abs(f8.physical_position().signed_units)) == bits(1.1));
 
     const Bar percent_bars[] = {
         {100, 100, 100, 100, 1, 1'000},
