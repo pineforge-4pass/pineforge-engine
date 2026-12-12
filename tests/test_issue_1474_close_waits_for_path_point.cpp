@@ -48,7 +48,9 @@ private:
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0 && !current_partial_bar()) {
             strategy_entry("unit", true, missing, missing, 1.0);
-        } else if (bar_index_ == 1 && current_partial_bar()) {
+        } else if (bar_index_ == 1) {
+            // On a chart path the second close fills on the last leg, so the
+            // closing calculation sends the next entry.
             if (physical_position().signed_units == 0.0) {
                 strategy_entry("unit", true, missing, missing, 1.0);
             } else if (closed_trade_count() < 2) {
@@ -85,11 +87,18 @@ bool check(const char* name, bool flat, bool lower, bool use_order) {
                      "got %zu and '%s'\n", name, got.size(), script.last_error().c_str());
         return false;
     }
+    const Phase first = flat ? Phase::Low : Phase::High;
+    const Phase second = flat ? Phase::High : Phase::Low;
+    const double first_price = flat ? fill_bar.low : fill_bar.high;
+    const double second_price = flat ? fill_bar.high : fill_bar.low;
+    // A lower path calculates at the fill itself. A chart path calculates at
+    // the end of the leg, so the order fills at the start of the next one, at
+    // the same price. Derived from that rule, not measured.
     const Fill expected[] = {
         {'E', 1, 0, Phase::Open, 0.0, fill_bar.open},
-        {'C', 1, 0, Phase::Open, 0.0, fill_bar.open},
-        {'E', 1, 0, flat ? Phase::Low : Phase::High, 1.0, flat ? fill_bar.low : fill_bar.high},
-        {'C', 1, 0, flat ? Phase::High : Phase::Low, 1.0, flat ? fill_bar.high : fill_bar.low},
+        {'C', 1, 0, lower ? Phase::Open : first, 0.0, fill_bar.open},
+        {'E', 1, 0, lower ? first : second, lower ? 1.0 : 0.0, first_price},
+        {'C', 1, 0, lower ? second : Phase::Close, lower ? 1.0 : 0.0, second_price},
         {'E', lower ? 1 : 2, lower ? 1 : 0, Phase::Open, 0.0, 81.0},
     };
     bool ok = true;

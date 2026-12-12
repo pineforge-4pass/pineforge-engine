@@ -288,7 +288,7 @@ bool edit_after_open_fill(const char* name, Bar edit_bar, int expected_exit) {
             if (i == 3 && !edited && signed_position_size() == 2) {
                 edited = true;
                 const auto point = current_execution_point();
-                if (point && point->quote_kind == NativeCurrentQuoteKind::ExecutionAnchor)
+                if (point && point->decision.coordinate.path_phase == NativePathPhase::Open)
                     edit_price = point->price;
                 strategy_exit("X1", "A1", na, na, na, na, na, 100, "", na, "", na, 11);
             }
