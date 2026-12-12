@@ -15078,14 +15078,6 @@ void PineExecutionAdapter::materialize_pending_bracket_legs(
         ? nullptr : &parent_it->second;
     const bool retained_parent = parent && parent->opening
         && parent->retained_parent_topology;
-    if (parent && parent->opening && parent->oca_type == 1
-        && !parent->oca_name.empty()) {
-        pending_write(pending_bracket_legs_).erase(std::remove_if(
-            pending_bracket_legs_.begin(), pending_bracket_legs_.end(),
-            [&](const PendingBracketLeg& leg) {
-                return leg.snapshot.oca_name == parent->oca_name;
-            }), pending_bracket_legs_.end());
-    }
     std::uint64_t retained_family = 0;
     bool materialize_retained = false;
     if (retained_parent && parent->recreated_after_named_cancelled_entry_incarnation != 0
