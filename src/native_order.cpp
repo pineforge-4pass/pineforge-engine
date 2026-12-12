@@ -777,6 +777,24 @@ std::optional<CoreFailure> observe_openings_checked(const TargetObservation& obs
     });
 }
 
+// A working close ends with the last lot of its bound scope. A request
+// waiting for its parent or a roster read at match has no fixed scope yet.
+// Preserve errors reading a selection instead of counting it as empty.
+std::variant<bool, CoreFailure> bound_scope_empty(const Authority& authority,
+                                                 const TargetObservation& observation) {
+    if (const auto* book = std::get_if<BookClose>(&authority))
+        return !book_close_alive(observation, *book);
+    if (const auto* opening = std::get_if<OpeningClose>(&authority))
+        return !opening_close_alive(observation, *opening);
+    if (const auto* openings = std::get_if<OpeningsClose>(&authority)) {
+        std::size_t live_count = 0;
+        if (const auto error = observe_openings_checked(observation, *openings, &live_count))
+            return *error;
+        return live_count == 0;
+    }
+    return false;
+}
+
 bool current_shape(const LiveRequest& live) noexcept {
     const auto& request = live.request();
     if (!std::holds_alternative<Market>(request.trigger)
@@ -5593,13 +5611,6 @@ bool WorkingRequestCore::refresh_allowance(
         for (const auto& opening : ObservationRows{observation})
             has_live_member = has_live_member || opening.has_live_matching_lot;
         if (!has_live_member) return false;
-    } else if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        if (!book_close_alive(observation, *close)) return false;
-    } else if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        if (!opening_close_alive(observation, *close)) return false;
-    } else if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (observe_openings_checked(observation, *close, &live_count) || live_count == 0) return false;
     } else if (std::holds_alternative<UnboundBookClose>(live.authority)) {
         // An unbound close binds here only when it carried a binding the
         // book still has (ReplaceOptions::keep_binding) and the caller hands
@@ -5608,6 +5619,9 @@ bool WorkingRequestCore::refresh_allowance(
         // the evaluation, which binds it with a CloseBoundEvent or ends it.
         if (!next_timeline_ordinal || !live.definition->kept_binding) return false;
         return refresh_kept_binding(live, context, observation, *next_timeline_ordinal);
+    } else {
+        const auto scope = bound_scope_empty(live.authority, observation);
+        if (std::holds_alternative<CoreFailure>(scope) || std::get<bool>(scope)) return false;
     }
     if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
         return false;
@@ -5782,46 +5796,18 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         return finish_mutation(std::move(plan));
     }
 
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        if (!book_close_alive(observation, *close)) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(
-                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            return finish_mutation(std::move(plan));
-        }
-    }
-    if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        if (!opening_close_alive(observation, *close)) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(
-                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            return finish_mutation(std::move(plan));
-        }
-    }
-
-    if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *close, &live_count)) {
-            return PreparationError{*error, EventId{identity_, 0}, target};
-        }
-        if (live_count == 0) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            MutationPlan plan = begin_plan();
-            plan.events.emplace_back(make_cancelled(
-                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            return finish_mutation(std::move(plan));
-        }
+    const auto scope = bound_scope_empty(live.authority, observation);
+    if (const auto* error = std::get_if<CoreFailure>(&scope))
+        return PreparationError{*error, EventId{identity_, 0}, target};
+    if (std::get<bool>(scope)) {
+        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+        MutationPlan plan = begin_plan();
+        plan.events.emplace_back(make_cancelled(
+                ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
+                context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
+        plan.live_change = kLiveErase;
+        plan.live_index = live_index;
+        return finish_mutation(std::move(plan));
     }
 
     if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
@@ -5915,30 +5901,15 @@ Preparation<Installed> WorkingRequestCore::apply_evaluation(
         return Installed{finish_direct(first)};
     }
 
-    const bool book_gone = std::holds_alternative<BookClose>(live.authority)
-        && !book_close_alive(observation, std::get<BookClose>(live.authority));
-    const bool opening_gone = std::holds_alternative<OpeningClose>(live.authority)
-        && !opening_close_alive(observation, std::get<OpeningClose>(live.authority));
-    if (book_gone || opening_gone) {
+    const auto scope = bound_scope_empty(live.authority, observation);
+    if (const auto* error = std::get_if<CoreFailure>(&scope))
+        return PreparationError{*error, EventId{identity_, 0}, target};
+    if (std::get<bool>(scope)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         begin_direct();
         return end_direct(live_index, make_cancelled(
                 ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
                 context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-    }
-
-    if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *close, &live_count)) {
-            return PreparationError{*error, EventId{identity_, 0}, target};
-        }
-        if (live_count == 0) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            begin_direct();
-            return end_direct(live_index, make_cancelled(
-                    ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                    context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-        }
     }
 
     if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
@@ -8535,21 +8506,10 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_bound_expiry(
         return NoChange{NoChangeReason::NotWorking};
     }
     const LiveRequest& live = live_[live_index];
-    bool gone = false;
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        gone = !book_close_alive(observation, *close);
-    } else if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        gone = !opening_close_alive(observation, *close);
-    } else if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *close, &live_count)) {
-            return PreparationError{*error, physical_cause, child};
-        }
-        gone = live_count == 0;
-    } else {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    if (!gone) return NoChange{NoChangeReason::NoTransition};
+    const auto scope = bound_scope_empty(live.authority, observation);
+    if (const auto* error = std::get_if<CoreFailure>(&scope))
+        return PreparationError{*error, physical_cause, child};
+    if (!std::get<bool>(scope)) return NoChange{NoChangeReason::NoTransition};
     int64_t decision_time_ms = 0;
     int decision_bar_index = -1;
     if (const CommandEvent* cause_event = event_at(physical_cause)) {
@@ -8622,21 +8582,10 @@ Preparation<Installed> WorkingRequestCore::apply_bound_expiry(
         return NoChange{NoChangeReason::NotWorking};
     }
     const LiveRequest& live = live_[live_index];
-    bool gone = false;
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        gone = !book_close_alive(observation, *close);
-    } else if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        gone = !opening_close_alive(observation, *close);
-    } else if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *close, &live_count)) {
-            return PreparationError{*error, physical_cause, child};
-        }
-        gone = live_count == 0;
-    } else {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    if (!gone) return NoChange{NoChangeReason::NoTransition};
+    const auto scope = bound_scope_empty(live.authority, observation);
+    if (const auto* error = std::get_if<CoreFailure>(&scope))
+        return PreparationError{*error, physical_cause, child};
+    if (!std::get<bool>(scope)) return NoChange{NoChangeReason::NoTransition};
     int64_t decision_time_ms = 0;
     int decision_bar_index = -1;
     if (const CommandEvent* cause_event = event_at(physical_cause)) {
