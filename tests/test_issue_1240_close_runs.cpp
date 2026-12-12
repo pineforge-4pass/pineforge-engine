@@ -66,6 +66,7 @@ protected:
     double price(double level) const { return buy_ ? level : 200 - level; }
 };
 
+// The rules named below were recorded on TradingView. These prices and bars are the test's own.
 void run_close_path(CoofBase& strategy) {
     const Bar bars[] = {
         {100, 102, 99, 100, 1000,   900'000},
@@ -109,48 +110,45 @@ public:
                 strategy_order("Last", buy_, 1, price(104), price(110));
         } else if (bar_index_ == 1) {
             ++runs;
-            if (!adapter_.fixture_coof_recalc_active()) strategy_order("Close run", buy_, 1);
+            // What a script can read: the position or the closed trades differ from its last calculation.
+            const bool sees_fill = signed_size() != seen_size_ || trade_count() != seen_trades_;
+            seen_size_ = signed_size();
+            seen_trades_ = trade_count();
+            if (!sees_fill) strategy_order("Close run", buy_, 1);
             else if (sequence_ == FillSequence::ReenterOnReturn) {
                 if (runs == 1) strategy_exit("At extreme", "Open", price(112), kNaN);
                 if (runs == 2) strategy_entry("Return", buy_, price(106));
             } else if (sequence_ == FillSequence::ExitOnReturn && runs == 1) {
                 strategy_exit("Return", "At extreme", kNaN, price(106));
-            } else if (sequence_ == FillSequence::ImmediateExitAtClose) {
-                if (last_fill_was_at_close_)
-                    strategy_close("", "Immediate exit", kNaN, kNaN, /*immediately=*/true);
-                else if (immediate_exit_at_close)
-                    ++immediate_exit_runs;
+            } else if (sequence_ == FillSequence::ImmediateExitAtClose && seen_size_ == (buy_ ? 2 : -2)) {
+                strategy_close("", "Immediate exit", kNaN, kNaN, /*immediately=*/true);
             }
         }
     }
 
     int runs = 0;
+    // A calculation of its own, with no new fill to see, sent its order.
     bool close_order_filled = false;
-    bool immediate_exit_at_close = false;
-    int immediate_exit_runs = 0;
     std::vector<PathFill> fills;
+    // Price of each fill of the immediate close on the same bar.
+    std::vector<double> immediate_exits;
 
 private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext& context) override {
         if (context.coordinate.interval_index == 1) {
-            fills.emplace_back(context.coordinate.path_phase, event.resolved_price);
-            last_fill_was_at_close_ = event.request().label == "AtClose";
-            if (last_fill_was_at_close_ && event.cursor.t == 1.0)
-                close_point_ = context.coordinate.ordinal;
-            if (event.request().comment == "Immediate exit") {
-                immediate_exit_at_close = close_point_ != 0 && context.coordinate.ordinal == close_point_
-                    && event.cursor.point.provenance == NativePriceProvenance::CurrentExecution
-                    && event.cursor.t == 0.0;
-            }
+            if (event.request().comment == "Immediate exit")
+                immediate_exits.push_back(event.resolved_price);
+            else
+                fills.emplace_back(context.coordinate.path_phase, event.resolved_price);
         }
         if (context.coordinate.interval_index == 2 && event.request().label == "Close run")
             close_order_filled = true;
     }
 
     FillSequence sequence_;
-    bool last_fill_was_at_close_ = false;
-    std::uint64_t close_point_ = 0;
+    double seen_size_ = 0;
+    int seen_trades_ = 0;
 };
 
 void check_path_fills(CloseRunOrders& strategy, const std::vector<PathFill>& fills) {
@@ -177,9 +175,11 @@ void test_third_fill_on_return_supplies_close_run() {
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::OneReturn);
     check_path_fills(strategy, {{Phase::Open, 100}, {Phase::High, 108}, {Phase::Close, 106}});
-    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
-    CHECK(strategy.runs == 4);
-    CHECK(strategy.close_order_filled);
+    // Recorded on TradingView 2026-12-13, long and short: a market order fills at the open, a stop on the
+    // way to an extreme, then a carried stop-limit on the way to the close. The script calculates after
+    // the open, where the stop's stretch ends and at the close. The stop-limit adds no calculation.
+    CHECK(strategy.runs == 3);
+    CHECK(!strategy.close_order_filled);
 }
 
 void test_fourth_fill_on_return_supplies_close_run() {
@@ -187,20 +187,21 @@ void test_fourth_fill_on_return_supplies_close_run() {
     CloseRunOrders strategy(FillSequence::TwoReturns);
     check_path_fills(strategy, {{Phase::Open, 100}, {Phase::High, 108},
                                 {Phase::Close, 106}, {Phase::Close, 104}});
-    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
-    CHECK(strategy.runs == 5);
-    CHECK(strategy.close_order_filled);
+    // Recorded with the same orders: a second stop-limit on the way to the close adds none either.
+    CHECK(strategy.runs == 3);
+    CHECK(!strategy.close_order_filled);
 }
 
 void test_immediate_exit_at_close_fill_supplies_close_run() {
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::ImmediateExitAtClose);
-    check_path_fills(strategy, {{Phase::Open, 100}, {Phase::Close, 100}, {Phase::Close, 100}});
-    CHECK(strategy.immediate_exit_at_close);
-    CHECK(strategy.immediate_exit_runs == 1);
-    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
-    CHECK(strategy.runs == 4);
-    CHECK(strategy.close_order_filled);
+    check_path_fills(strategy, {{Phase::Open, 100}, {Phase::Close, 100}});
+    // Recorded on TradingView 2026-12-13, long and short: a carried order that fills exactly at the close
+    // has no calculation of its own, the bar's closing calculation sees it. An immediate close sent there
+    // fills at that close, and no calculation follows it on the bar.
+    CHECK(strategy.immediate_exits == std::vector<double>{100});
+    CHECK(strategy.runs == 2);
+    CHECK(!strategy.close_order_filled);
 }
 
 class CloseRunBracket final : public CoofBase {
@@ -247,17 +248,19 @@ private:
 void test_carried_bracket_keeps_last_fill_count() {
     CloseRunBracket strategy;
     run_close_path(strategy);
-    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
-    CHECK(strategy.runs == 3);
+    // Recorded on TradingView 2026-12-13, long and short: one calculation after the fill at the open and
+    // the closing one, none for a carried order that fills on the way to the close. The recorded script
+    // wrote the same kind of count into its exit comments.
+    CHECK(strategy.runs == 2);
     CHECK(strategy.prior_slots == 2);
-    CHECK(strategy.prior_runs == 3);
+    CHECK(strategy.prior_runs == 2);
     CHECK(strategy.trade_count() == 1);
     if (strategy.trade_count() == 1) {
         const auto& trade = strategy.get_trade(0);
         CHECK(trade.entry_id == "Long" && trade.entry_bar_index == 1);
         CHECK(trade.exit_id == "Exit" && trade.exit_bar_index == 2);
         CHECK(trade.exit_price == 120);
-        CHECK(trade.exit_comment == "3");
+        CHECK(trade.exit_comment == "2");
     }
 }
 
@@ -311,55 +314,50 @@ void test_short_stop_exit_on_return_supplies_close_run() {
     CHECK(!strategy.close_order_filled);
 }
 
-void test_short_prior_bar_stop_limit_keeps_close_run() {
-    // Both short captures matched the long close runs; neither measured this add.
+void test_short_prior_bar_stop_limit_supplies_close_run() {
+    // The recording the long case names covers both sides.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::OneReturn, false);
     check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Low, 92}, {Phase::Close, 94}});
-    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
-    CHECK(strategy.runs == 4);
-    CHECK(strategy.close_order_filled);
+    CHECK(strategy.runs == 3);
+    CHECK(!strategy.close_order_filled);
 }
 
-void test_short_prior_bar_stop_limits_keep_close_run() {
-    // Both short captures matched the long close runs; neither measured these adds.
+void test_short_prior_bar_stop_limits_supply_close_run() {
+    // The recording the long case names covers both sides.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::TwoReturns, false);
     check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Low, 92},
                                       {Phase::Close, 94}, {Phase::Close, 96}});
-    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
-    CHECK(strategy.runs == 5);
-    CHECK(strategy.close_order_filled);
+    CHECK(strategy.runs == 3);
+    CHECK(!strategy.close_order_filled);
 }
 
 void test_short_carried_bracket_keeps_last_fill_count() {
-    // Both short captures matched the long close runs; neither measured the carried add.
+    // The recording the long case names covers both sides.
     CloseRunBracket strategy(false);
     run_short_close_path(strategy);
-    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
-    CHECK(strategy.runs == 3);
+    CHECK(strategy.runs == 2);
     CHECK(strategy.prior_slots == 2);
-    CHECK(strategy.prior_runs == 3);
+    CHECK(strategy.prior_runs == 2);
     CHECK(strategy.trade_count() == 1);
     if (strategy.trade_count() == 1) {
         const auto& trade = strategy.get_trade(0);
         CHECK(trade.entry_id == "Short" && trade.entry_bar_index == 1);
         CHECK(trade.exit_id == "Exit" && trade.exit_bar_index == 2);
         CHECK(trade.exit_price == 80);
-        CHECK(trade.exit_comment == "3");
+        CHECK(trade.exit_comment == "2");
     }
 }
 
 void test_short_immediate_exit_at_close_fill() {
-    // Both short captures matched the long close runs; neither measured this direct exit.
+    // The recording the long case names covers both sides.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::ImmediateExitAtClose, false);
-    check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Close, 100}, {Phase::Close, 100}});
-    CHECK(strategy.immediate_exit_at_close);
-    CHECK(strategy.immediate_exit_runs == 1);
-    // prior-bar stop-limit add: unmeasured, keeps the close run as on base
-    CHECK(strategy.runs == 4);
-    CHECK(strategy.close_order_filled);
+    check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Close, 100}});
+    CHECK(strategy.immediate_exits == std::vector<double>{100});
+    CHECK(strategy.runs == 2);
+    CHECK(!strategy.close_order_filled);
 }
 
 }  // namespace
@@ -376,8 +374,8 @@ int main() {
     test_short_last_fill_at_second_extreme_keeps_close_run();
     test_short_limit_entry_on_return_supplies_close_run();
     test_short_stop_exit_on_return_supplies_close_run();
-    test_short_prior_bar_stop_limit_keeps_close_run();
-    test_short_prior_bar_stop_limits_keep_close_run();
+    test_short_prior_bar_stop_limit_supplies_close_run();
+    test_short_prior_bar_stop_limits_supply_close_run();
     test_short_carried_bracket_keeps_last_fill_count();
     test_short_immediate_exit_at_close_fill();
 
