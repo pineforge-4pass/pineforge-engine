@@ -249,7 +249,25 @@ void scope_controls() {
     if (!raw_close.rows().empty()) CHECK(raw_close.rows()[0].exit_time==4000);
     Config coof;
     coof.coof=true;
-    Probe recalc(coof);run(recalc,btc());CHECK(recalc.rows().empty());
+    // Recorded on TradingView (2026-12-13) with a fee, at margin 50 and 100;
+    // derived for this shortage without one. The script calculates after the
+    // fill at the open, then the margin call trades at that open, then the
+    // close with the units it had at its call. The unit the call took opens a
+    // long, which the next calculation closes.
+    Probe recalc(coof);run(recalc,btc());
+    const auto& after_fill=recalc.rows();
+    CHECK(after_fill.size()==3);
+    if (after_fill.size()==3) {
+        CHECK(after_fill[0].exit_comment=="Margin call");
+        CHECK(near(after_fill[0].qty,1) && !after_fill[0].is_long);
+        CHECK(after_fill[1].exit_comment!="Margin call");
+        CHECK(near(after_fill[1].qty,7.31589) && !after_fill[1].is_long);
+        CHECK(near(after_fill[2].qty,1) && after_fill[2].is_long);
+        for (const auto& row : after_fill) {
+            CHECK(row.entry_time==4000 && row.exit_time==4000);
+            CHECK(near(row.entry_price,109533.96));
+        }
+    }
     Config mag;
     mag.magnifier=true;
     opening_trim(mag,btc(),109533.96,8.31589);
