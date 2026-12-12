@@ -9276,7 +9276,8 @@ detail::ScratchStatus NativeStrategyHost::visit_native_open_lots(
         double adverse = lot.max_drawdown;
         if (std::isfinite(mark)) {
             const double move = (is_long ? (mark - lot.price) : (lot.price - mark)) * lot.qty;
-            row.unrealized_pnl = move * point_value * fx - row.entry_commission;
+            row.unrealized_pnl = lot_profit(lot.price, mark, lot.qty, is_long, fx)
+                - row.entry_commission;
             favorable = std::max(favorable, move);
             adverse = std::max(adverse, -move);
         }

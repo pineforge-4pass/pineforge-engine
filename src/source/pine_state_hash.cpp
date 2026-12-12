@@ -904,34 +904,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(last_margin_call_entry_incarnation_); f.i(last_margin_call_position_cycle_);
     f.b(last_margin_call_at_script_close_);
     f.d(last_margin_call_closed_units_); f.d(last_margin_call_remaining_units_);
-    // The G + L money mirror (gain_loss_money), over every closed trade
-    // whenever this hash is taken (the stored sums plus the trades booked
-    // since their last fold), so the digest never depends on when they were
-    // folded. Its sum is the engine's netprofit, already in the engine's
-    // state, wherever the two agree bit for bit; the sums are folded where
-    // they part, so a run they never part on keeps its digest.
-    if (const auto* pine = pine_view_of(host_)) {
-        // A new run's ledger shorter than the stored fold starts over,
-        // as fold_source_money does.
-        const std::uint64_t count = pine->closed_trade_count();
-        const bool restart = count < source_money_folded_;
-        if (count < trade_prefix.base)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                           "hashed source-money rewind precedes the sealed prefix");
-        double gains = restart ? trade_prefix.source_gains : source_gains_;
-        double losses = restart ? trade_prefix.source_losses : source_losses_;
-        for (std::uint64_t index = restart ? trade_prefix.base : source_money_folded_;
-             index < count; ++index) {
-            const double profit = pine->closed_trade(index).pnl;
-            if (profit > 0.0) gains += profit;
-            else losses += profit;
-        }
-        const double mirrored = gains + losses;
-        const double engine_net = pine->net_profit_sum_;
-        if (count != 0 && std::memcmp(&mirrored, &engine_net, sizeof(double)) != 0) {
-            f.d(gains); f.d(losses); f.u(count);
-        }
-    }
     f.i(signal_close_mc_event_bar_);
     f.i(signal_close_mc_position_cycle_); f.u(signal_close_mc_entry_incarnation_);
     f.u(signal_close_mc_fill_seq_); f.d(signal_close_mc_before_qty_);
@@ -976,7 +948,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.i(day_ledger_.current_day); f.i(std::numeric_limits<std::int64_t>::min());
     f.i(day_ledger_.consecutive_loss_days);
     f.i(day_ledger_.current_day); f.d(day_ledger_.intraday_start_equity);
-    f.d(day_ledger_.intraday_realized); f.u(day_ledger_.observed_applied_ordinal);
+    f.d(day_ledger_.day_open_net);
     // Decision state only under an intraday loss rule (lane W8A-SIGSTATE-1
     // R4); folded only then, so every run without one keeps its digest.
     if (risk_.max_intraday_loss > 0.0) f.i(day_ledger_.intraday_start_script_bar);

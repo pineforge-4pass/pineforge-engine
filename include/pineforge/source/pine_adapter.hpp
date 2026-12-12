@@ -1576,8 +1576,7 @@ struct SourceDayLedger {
     // The script bar whose open captured intraday_start_equity: fills at that
     // open point precede the day.
     std::int64_t intraday_start_script_bar = std::numeric_limits<std::int64_t>::min();
-    double intraday_realized = 0.0;  // Open entry fees at the start of the leg plus its closed trades' net P&L.
-    std::uint64_t observed_applied_ordinal = 0;
+    double day_open_net = 0.0;  // Closed profit less the entry fees already paid at day open.
 };
 
 struct PineRiskState {
@@ -2434,12 +2433,6 @@ private:
                                           bool through_close_point = true);
     bool long_tick_margin_scope() const;
     void observe_long_tick_margin_bar(const Bar&);
-    void fold_source_money();
-    void fold_source_money_through(const PineStrategyHost& pine, std::uint64_t count);
-    bool gain_loss_regime() const;
-    bool gain_loss_run_regime() const;
-    double gain_loss_signal_equity(double mark) const;
-    double gain_loss_mirror_equity(double mark) const;
     std::optional<double> pooc_fee_units(const PineSizingSnapshot&) const;
     double tv_pooc_fee_grossed_unit(double price) const;
     bool unified_admission_scope(const PlacementSnapshot&, bool market_or_stop,
@@ -2547,7 +2540,6 @@ private:
     std::optional<native_order::OpeningShape> opposite_opening_shape(
         const PlacementSnapshot&, std::uint64_t target_incarnation, double signed_units,
         bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
-    double gain_loss_closed_equity() const;
     bool declined_reversal_at_open(const Bar&) const;
     bool reversal_precedes_other_orders(native_order::RequestHandle, const PlacementSnapshot&) const;
     bool plain_reversal_admitted_at_open(native_order::RequestHandle, const Bar&,
@@ -3205,11 +3197,6 @@ private:
     bool last_margin_call_at_script_close_ = false;
     double last_margin_call_closed_units_ = 0.0;
     double last_margin_call_remaining_units_ = 0.0;
-    // TradingView's realized money (gain_loss_money): every closed trade's
-    // profit, in booking order, summed into gains and into losses apart.
-    double source_gains_ = 0.0;
-    double source_losses_ = 0.0;
-    std::uint64_t source_money_folded_ = 0;
     std::int64_t risk_coof_direct_script_bar_ = std::numeric_limits<std::int64_t>::min();
     std::uint64_t cap_latest_fill_ = 0;
     bool source_margin_call_enabled_ = true;
@@ -3468,7 +3455,6 @@ private:
     };
     StagedScopeFacts staged_scopes_{};
     bool lot_grid_pinned_ = false;          // pinned_lot_grid()
-    bool gain_loss_configured_ = false;     // gain_loss_regime()'s configuration
     bool slipped_long_configured_ = false;  // slipped_long_margin_scope()'s
     bool unified_configured_ = false;       // unified_admission_scope()'s
     bool ledger_records_configured_ = false;  // the pyramiding records'

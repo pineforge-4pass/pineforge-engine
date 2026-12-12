@@ -432,14 +432,7 @@ double nearest_tick(double value, double tick) noexcept {
 // the grid is never crossed by a ULP.
 double source_decimal_tick(double value, double tick) noexcept {
     if (!std::isfinite(value) || !finite_positive(tick)) return value;
-    const double k = std::floor(value / tick + 0.5);
-    const double inverse = 1.0 / tick;
-    const double integral_inverse = std::floor(inverse + 0.5);
-    if (integral_inverse > 0.0
-        && std::abs(inverse - integral_inverse) <= 1e-6 * integral_inverse) {
-        return k / integral_inverse;
-    }
-    return k * tick;
+    return internal::decimal_tick_price(std::floor(value / tick + 0.5), tick);
 }
 
 double source_bar_fill_tick(double value, double tick) noexcept {
@@ -513,8 +506,7 @@ struct MarketReversalBudget {
 
     bool funds(double opened, double pointvalue, double fx, double margin_pct) const noexcept {
         const double required = opened * price * pointvalue * fx * margin_pct / 100.0;
-        const double guard = std::max(1e-9, std::abs(equity) * 1e-12);
-        return std::isfinite(required) && std::isfinite(equity) && required <= equity + guard;
+        return std::isfinite(required) && std::isfinite(equity) && required <= equity;
     }
 };
 
@@ -523,7 +515,8 @@ std::optional<MarketReversalBudget> market_reversal_placement_budget(
     const double equity = source.projection_affordability_equity;
     const double signal = source.projection_affordability_signal_price;
     if (!finite_positive(equity) || !finite_positive(signal)) return std::nullopt;
-    return MarketReversalBudget{std::max(signal, nearest_tick(raw_fill, tick)), equity};
+    return MarketReversalBudget{std::max(internal::accounting_price(signal, tick),
+                                         nearest_tick(raw_fill, tick)), equity};
 }
 
 int price_grid_decimals(double tick) noexcept {
@@ -2542,20 +2535,19 @@ void PineExecutionAdapter::suspend_coof_declined_reversal_at_open(
                     : pine->project_native_reversal_v1(
                         execution::ReverseTo{reversal.is_long ? opened : -opened}, ticket);
                 if (account.status != execution::Status::Applied) continue;
-                budget = MarketReversalBudget{fill, account.marked_equity};
+                budget = MarketReversalBudget{internal::accounting_price(fill, tick), account.marked_equity};
             }
             if (budget->funds(opened, staged_.syminfo.pointvalue, fx, margin)) continue;
         } else {
             const double units = finite_positive(reversal.sizing.frozen_units)
                 ? reversal.sizing.frozen_units : reversal.requested_qty;
             const double fx = active_staged_fx(context.sub_bar_open_ms);
-            const double required = units * bar.open * staged_.syminfo.pointvalue
-                * fx * margin / 100.0;
+            const double required = units * internal::accounting_price(bar.open, staged_.syminfo.mintick)
+                * staged_.syminfo.pointvalue * fx * margin / 100.0;
             const double equity = std::isfinite(reversal.sizing.equity)
                 ? reversal.sizing.equity : require_host().native_marked_equity(bar.open);
-            const double guard = std::max(1e-9, std::abs(equity) * 1e-12);
             if (!finite_positive(units) || !std::isfinite(required) || !std::isfinite(equity)
-                || required <= equity + guard) continue;
+                || required <= equity) continue;
         }
         const auto domain = config_.calc_on_order_fills ? exit_legs::Domain::FillRecalc
                                                         : exit_legs::Domain::Ordinary;
@@ -3164,9 +3156,6 @@ void PineExecutionAdapter::reset_for_run() {
     last_margin_call_at_script_close_ = false;
     last_margin_call_closed_units_ = 0.0;
     last_margin_call_remaining_units_ = 0.0;
-    source_gains_ = 0.0;
-    source_losses_ = 0.0;
-    source_money_folded_ = 0;
     risk_coof_direct_script_bar_ = std::numeric_limits<std::int64_t>::min();
     cap_latest_fill_ = 0;
     day_ledger_ = {};
@@ -3277,7 +3266,6 @@ void warn_penetration_not_applied_on_path(int n_ticks, PenetrationIgnoredPath pa
 PineExecutionAdapter::refresh_configuration_scopes(const PineStrategyConfig& config) noexcept {
     const bool commission_free = config.commission_value == 0.0;
     const bool one_lot_cap = config.pyramiding >= 0 && config.pyramiding <= 1;
-    gain_loss_configured_ = commission_free && staged_scopes_.unit_money && lot_grid_pinned_;
     slipped_long_configured_ = config.margin_long == 100.0 && commission_free
         && config.slippage > 0 && staged_scopes_.unit_grid && one_lot_cap
         && staged_scopes_.unit_money;
@@ -5459,13 +5447,12 @@ bool PineExecutionAdapter::qualify_short_seed_plan(const ShortSeedPlan& plan) co
     const double notional = staged_.syminfo.pointvalue * fx;
     const double marked = percent_commission_live_equity(open);
     const double projected_long = entry_qty + std::min(plan.seed_qty, entry_qty);
-    const double projected_free = marked - projected_long * open * notional;
+    const double projected_free = marked - projected_long * internal::accounting_price(open, tick) * notional;
     const double projected_required = (projected_long + final_qty) * admit * notional;
-    const double epsilon = std::max(1e-9, std::abs(marked) * 1e-12);
     const bool projected_final_short_admission_is_safe = finite_positive(admit)
         && finite_positive(entry_qty) && finite_positive(final_qty) && finite_positive(notional)
         && std::isfinite(projected_free) && std::isfinite(projected_required)
-        && projected_required <= projected_free + epsilon;
+        && projected_required <= projected_free;
     bool percent_rechecks_safe = true;
     if (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && config_.default_qty_value <= 100.0) {
@@ -6539,25 +6526,6 @@ double PineExecutionAdapter::percent_commission_live_equity(double mark) const n
 double PineExecutionAdapter::percent_commission_live_equity(
         double mark, std::optional<double> fx) const noexcept {
     if (!host_) return std::numeric_limits<double>::quiet_NaN();
-    // ab9714be pine_fills.cpp:1411-1426: entry-bar affordability marks open positions
-    // from closed equity (initial capital + realized net profit) minus the open
-    // entries' percentage commission, plus the lot's open PnL.
-    if (auto* pine = pine_view_of(host_)) {
-        if (config_.commission_type == static_cast<int>(CommissionType::PERCENT)
-            && config_.commission_value > 0.0
-            && pine->position_side_ != PositionSide::FLAT) {
-            double paid_open_commission = 0.0;
-            for (const auto& pe : pine->pyramid_entries_) {
-                if (pe.qty <= internal::kQtyEpsilon) continue;
-                const double fee = pine->open_entry_commission(pe);
-                if (!std::isfinite(fee)) return std::numeric_limits<double>::quiet_NaN();
-                paid_open_commission += fee;
-            }
-            const double open = fx ? pine->open_profit_at(mark, *fx)
-                                  : pine->BacktestEngine::open_profit(mark);
-            return (pine->closed_trade_equity() + open) - paid_open_commission;
-        }
-    }
     const double marked = strategy_equity_at(mark, fx);
     if (!std::isfinite(marked)) return marked;
     // `marked_equity()` accounts for every open entry fee.  The legacy money
@@ -6585,21 +6553,15 @@ double PineExecutionAdapter::strategy_equity_at(
     return fx && pine ? pine->marked_equity_at(mark, *fx) : host_->native_marked_equity(mark);
 }
 
-// Funds for an opening: retain Pine's gain/loss ledger where it supplies
-// equity; otherwise use the marked account with every paid ticket charged.
+// The marked account already includes every paid ticket.
 double PineExecutionAdapter::opening_funds_at(double mark, std::optional<double> fx) const {
     if (!finite_positive(mark) || (fx && !finite_positive(*fx))) return kNaN;
-    const double mirrored = gain_loss_signal_equity(mark);
-    return std::isfinite(mirrored) ? mirrored : strategy_equity_at(mark, fx);
+    return strategy_equity_at(mark, fx);
 }
 
 void PineExecutionAdapter::mark_sizing_equity(
         PineSizingSnapshot& sizing, double mark, std::optional<double> fx) const noexcept {
     sizing.equity = percent_commission_live_equity(mark, fx);
-    if (!fx) {
-        const double mirrored = gain_loss_signal_equity(mark);
-        if (std::isfinite(mirrored)) sizing.equity = mirrored;
-    }
     // Every mark records it: a fill may size under a cash fee set after the call.
     sizing.strategy_equity = strategy_equity_at(mark, fx);
 }
@@ -9239,7 +9201,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     require_cohort_ticket(&id);
     native_order::Request request;
     // Both infinities and na use the declared quantity.
-    fold_source_money();
     const bool default_sized = !std::isfinite(qty);
     const bool priced = !std::isnan(limit_price) || !std::isnan(stop_price);
     const bool explicit_fixed = !default_sized
@@ -20621,7 +20582,8 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
     const double fraction = margin_pct / 100.0;
     if (finite_positive(source.sizing.frozen_units) && !source.sizing.at_fill) {
         const double frozen_required = std::abs(source.sizing.frozen_units)
-            * source.sizing.price * staged_.syminfo.pointvalue * source.sizing.fx * fraction;
+            * internal::accounting_price(source.sizing.price, staged_.syminfo.mintick)
+            * staged_.syminfo.pointvalue * source.sizing.fx * fraction;
         // The remaining families need a finite frozen margin and equity.
         if (!std::isfinite(frozen_required) || !std::isfinite(source.sizing.equity)) {
             return NativePrecommitVerdict::Refuse;
@@ -20649,18 +20611,8 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
                     view.definition->request.trigger);
             const double fill_equity = (variable_batch || all_in_reversal)
                 ? source.sizing.equity : view.account.marked_equity;
-            const double float_guard = std::max(
-                1e-9, std::abs(source.sizing.equity) * 1e-12);
-            const bool same_side_add = physical.signed_units != 0.0
-                && (physical.signed_units > 0.0) == source.is_long;
-            double admission_guard = float_guard;
-            if (!reversal && !same_side_add && staged_.quantity_grid) {
-                admission_guard = std::max(admission_guard,
-                    *staged_.quantity_grid * view.resolved_price
-                        * staged_.syminfo.pointvalue * active_fx * fraction);
-            }
             if (!std::isfinite(fill_required) || !std::isfinite(fill_equity)
-                || (fill_required > fill_equity + admission_guard
+                || (fill_required > fill_equity
                     && !close_then_open_margin_checkpoint)) {
                 return NativePrecommitVerdict::Refuse;
             }
@@ -20965,11 +20917,8 @@ PineExecutionAdapter::SourceMarginMoney PineExecutionAdapter::source_margin_mone
             }
         }
     }
-    // ab9714be pine_fills.cpp:1411-1423: fee-adjusted live equity -- on
-    // TradingView's own money (gain_loss_money) where the mirror holds.
+    // Apply the margin fee convention to the kernel's marked account.
     money.equity = percent_commission_live_equity(mark_price);
-    if (const double mirrored = gain_loss_signal_equity(mark_price); std::isfinite(mirrored))
-        money.equity = mirrored;
     // Per-contract margin charges open entry fees here. A long charged per order
     // uses paid equity for its opening-bar recheck when the sale releases more
     // margin than its fee. The recorded second call where the sale releases
@@ -21281,141 +21230,6 @@ bool PineExecutionAdapter::submit_margin_call_units(
     return true;
 }
 
-// TradingView's realized money (switch gain_loss_money): the profit of every
-// closed trade, margin calls included, in booking order, summed into gains
-// and into losses apart; strategy.netprofit is G + L, not one running sum.
-// A synthetic NYSE:F ledger reaches 9999.999999999998 where the running
-// sum reaches 10000 and is dropped close-only at that cost (tests/fixtures/
-// margin_ledger_rules). Folded as trades book; the state hash carries both.
-// Most asks find nothing booked since the last fold: they stop at the count,
-// inline in the per-bar callers.
-[[gnu::always_inline]] inline void PineExecutionAdapter::fold_source_money() {
-    const auto* pine = pine_view_of(host_);
-    if (!pine) return;
-    const std::uint64_t count = pine->closed_trade_count();
-    if (count == source_money_folded_) return;
-    fold_source_money_through(*pine, count);
-}
-
-// The fold itself, over the trades booked since the last one (`count`
-// trades in all).
-[[gnu::noinline]]
-void PineExecutionAdapter::fold_source_money_through(const PineStrategyHost& pine,
-                                                     std::uint64_t count) {
-    if (count < source_money_folded_) {
-        const auto& prefix = detail::run_consumer(pine).closed_trade_prefix();
-        if (count < prefix.base)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                           "source-money rewind precedes the sealed prefix");
-        source_gains_ = prefix.source_gains;
-        source_losses_ = prefix.source_losses;
-        source_money_folded_ = prefix.base;
-    }
-    for (; source_money_folded_ < count; ++source_money_folded_) {
-        const double profit = pine.closed_trade(source_money_folded_).pnl;
-        if (profit > 0.0) source_gains_ += profit;
-        else source_losses_ += profit;
-    }
-}
-
-// The G + L mirror's regime: the one predicate that scopes it. The regime
-// the margin_ledger_rules and margin_call_rules tapes pin is the switch on;
-// no fee at all (none configured, none in the run's fee model, none recorded
-// at an opening); point value 1; no FX series; a power-of-ten lot step
-// (every tape's); and at most one open lot (the ledger tapes hold one).
-// The configuration (no commission, point value 1, no FX series, a
-// power-of-ten lot step) is gain_loss_configured_, formed once per
-// configuration; every condition here is a plain read, so their order only
-// decides how soon a run outside the regime answers.
-[[gnu::always_inline]] inline bool PineExecutionAdapter::gain_loss_regime() const {
-    return gain_loss_configured_ && gain_loss_run_regime();
-}
-
-// The run's part of the regime: the fee model, the recorded fees, the book.
-[[gnu::noinline]]
-bool PineExecutionAdapter::gain_loss_run_regime() const {
-    const auto* pine = pine_view_of(host_);
-    if (pine == nullptr || host_ == nullptr) return false;
-    const auto* spec = detail::run_spec(*host_);
-    if (spec == nullptr || spec->fee_value != 0.0) return false;
-    for (const auto& fact : open_entry_fees_) {
-        if (fact.nonpercent_fee != 0.0) return false;
-    }
-    return pine->pyramid_entries_.size() <= 1;
-}
-
-// The signal's equity on TradingView's own money, inside gain_loss_regime().
-// There sizing reads it through sig10(E) and the margin money floors sig10
-// of its deficit to the lot step, so it parts from the engine's own equity
-// only at the ten-digit ties the tapes pin. Elsewhere it is NaN and the
-// engine's own equity stands: a commission written into a live configuration
-// (the open entry's fee the mirror never charges), recorded cash fees, a
-// pyramided book or a continuous or non-decimal lot moved the publication
-// witness's fuzz runs off the engine's equity
-// (tests/test_publication_witness.cpp).
-double PineExecutionAdapter::gain_loss_signal_equity(double mark) const {
-    return gain_loss_regime() ? gain_loss_mirror_equity(mark) : kNaN;
-}
-
-// The closed part of that money, initial + (G + L), for a commission-free
-// long's one-unit call after a trade history (switch long_call_gain_loss):
-// Synthetic G + L money of 49.99999999999999 is 7.1e-15 under a 2 x 25.00
-// cost and calls, where the running sum need not (lab tv tapes
-// tests/fixtures/margin_schedule_rules money/: histories whose sequential
-// sum, initial + sequential net and G + L sums can straddle the cost of 400
-// synthetic NYSE:F shares at 25.00). NaN outside gain_loss_regime() -- a fee-bearing
-// book keeps the engine's closed-trade equity, which no tape decides yet.
-double PineExecutionAdapter::gain_loss_closed_equity() const {
-    if (!gain_loss_regime()) return kNaN;
-    const auto* pine = pine_view_of(host_);
-    if (!pine) return kNaN;
-    double gains = source_gains_;
-    double losses = source_losses_;
-    const std::uint64_t count = pine->closed_trade_count();
-    if (count < source_money_folded_) return kNaN;
-    for (std::uint64_t index = source_money_folded_; index < count; ++index) {
-        const double profit = pine->closed_trade(index).pnl;
-        if (profit > 0.0) gains += profit;
-        else losses += profit;
-    }
-    const double equity = pine->initial_capital_ + (gains + losses);
-    return std::isfinite(equity) ? equity : kNaN;
-}
-
-// The mirror's equity itself: (initial + (G + L)) plus the open profit
-// side x (c' - AP) x Q, AP the lots' (price x Q) / Q; NaN where it cannot be
-// formed. Its callers scope it with gain_loss_regime().
-// Out of line: inlined into its one caller, it widened that per-bar
-// function's fetch footprint (CMakeLists.txt, -falign-functions).
-[[gnu::noinline]]
-double PineExecutionAdapter::gain_loss_mirror_equity(double mark) const {
-    const auto* pine = pine_view_of(host_);
-    if (!pine || !finite_positive(mark)) return kNaN;
-    double gains = source_gains_;
-    double losses = source_losses_;
-    const std::uint64_t count = pine->closed_trade_count();
-    if (count < source_money_folded_) return kNaN;
-    for (std::uint64_t index = source_money_folded_; index < count; ++index) {
-        const double profit = pine->closed_trade(index).pnl;
-        if (profit > 0.0) gains += profit;
-        else losses += profit;
-    }
-    double open = 0.0;
-    if (pine->position_side_ != PositionSide::FLAT) {
-        double weighted = 0.0;
-        double units = 0.0;
-        for (const auto& lot : pine->pyramid_entries_) {
-            weighted += lot.price * lot.qty;
-            units += lot.qty;
-        }
-        if (!finite_positive(units) || !std::isfinite(weighted)) return kNaN;
-        const double side = pine->position_side_ == PositionSide::LONG ? 1.0 : -1.0;
-        open = side * (mark - weighted / units) * units;
-    }
-    const double equity = (pine->initial_capital_ + (gains + losses)) + open;
-    return std::isfinite(equity) ? equity : kNaN;
-}
-
 // Select entries that retain their placed size and the close-first verdict.
 bool PineExecutionAdapter::unified_admission_scope(
         const PlacementSnapshot& source, bool market_or_stop, double signed_units,
@@ -21510,9 +21324,9 @@ bool PineExecutionAdapter::unified_fill_admits(const PlacementSnapshot& source,
     const auto& consumer = detail::run_consumer(host);
     const auto* anchor = consumer.current_point();
     const auto point = anchor ? anchor->decision.coordinate.ordinal : view.cursor.point.ordinal;
-    double equity = source.fill_budget();
+    internal::ProfitSums adjustments;
+    double tickets = 0.0;
     const double mark = nearest_tick(source.send_close, staged_.syminfo.mintick);
-    const double value = staged_.syminfo.pointvalue;
     const auto batch = [](const PlacementSnapshot& row, std::uint64_t incarnation) {
         // One queue per side and activation at the point. A price
         // bound gives the order its own place, separate from every peer.
@@ -21540,15 +21354,15 @@ bool PineExecutionAdapter::unified_fill_admits(const PlacementSnapshot& source,
             // and charge this earlier order's whole ticket once.
             for (std::size_t i = 0; i < fill->closed_trade_count; ++i) {
                 const auto lot = host.closed_trade(fill->first_trade_index + i);
-                const double marked = (lot.is_long ? 1.0 : -1.0) * (mark - lot.entry_price)
-                    * lot.qty * value * source.sizing.fx;
-                equity += (lot.pnl + lot.commission) - marked;
+                const double marked = host.lot_profit(lot.entry_price, mark, lot.qty,
+                                                      lot.is_long, source.sizing.fx);
+                adjustments.add((lot.pnl + lot.commission) - marked);
             }
-            equity -= fill->current_ticket;
+            tickets += fill->current_ticket;
             return false;
         });
     const double quote = nearest_tick(order_action::booked_fill_price(view), staged_.syminfo.mintick);
-    return source.price_fits(equity, quote);
+    return source.price_fits(source.fill_budget() + adjustments.net() - tickets, quote);
 }
 
 // Margin rule 3's scope, as pinned: one commission-free long lot that a
@@ -21607,13 +21421,7 @@ bool PineExecutionAdapter::slipped_long_book_scope() const {
 // plus the open profit, four times its lot-floored quotient is called, and a
 // shortfall under one unit's worth calls one unit (tests/fixtures/
 // margin_call_rules: a synthetic F long of 2 at 25.00 with 49.999999999 cash
-// is 1e-9 short at a 24.98 open and sells 1 at 24.96). The cash is the
-// closed-trade equity -- the running net profit, not the G + L money -- so
-// after a trade history a ten-digit tie can fall on either side of the cost:
-// on a population NYSE:F 15-minute strategy TradingView's G + L money,
-// illustrated by 49.99999999999999, is 7.1e-15 under 2 x 25.00 and calls, where a
-// running sum need not (reconstructed from the trade set, not replayed). The
-// money basis of the long call after a history is unpinned.
+// is 1e-9 short at a 24.98 open and sells 1 at 24.96).
 // Out of line and cold: a narrow scope's body, kept off the per-bar
 // path, which is front-end bound (CMakeLists.txt, -falign-functions).
 [[gnu::noinline, gnu::cold]]
@@ -21624,9 +21432,7 @@ double PineExecutionAdapter::slipped_long_margin_units(double quote) const {
     const double step = *staged_.quantity_grid;
     if (!pine || !finite_positive(quote) || !(held > 0.0)) return 0.0;
     const double required = source_money_round_unit_capped(held * quote);
-    const double gain_loss = gain_loss_closed_equity();
-    const double marked = (std::isfinite(gain_loss) ? gain_loss : pine->closed_trade_equity())
-        + held * (quote - pine->position_entry_price_);
+    const double marked = pine->native_marked_equity(quote);
     const double deficit = required - marked;
     if (!(deficit > 0.0) || !std::isfinite(deficit)) return 0.0;
     // Only the one-unit call is pinned for a long: a shortfall whose
@@ -21649,10 +21455,8 @@ bool PineExecutionAdapter::slipped_long_unit_shortfall(double quote) const {
     const auto* pine = pine_view_of(&require_host());
     const double held = detail::run_position(require_host()).signed_units;
     if (!pine || !finite_positive(quote) || !(held > 0.0)) return false;
-    const double gain_loss = gain_loss_closed_equity();
     const double deficit = source_money_round_unit_capped(held * quote)
-        - ((std::isfinite(gain_loss) ? gain_loss : pine->closed_trade_equity())
-           + held * (quote - pine->position_entry_price_));
+        - pine->native_marked_equity(quote);
     return deficit > 0.0 && deficit / quote < 1.0
         && std::floor(source_money_round_unit_capped(deficit) / quote / *staged_.quantity_grid) == 0.0;
 }
@@ -21908,10 +21712,8 @@ bool PineExecutionAdapter::submit_tv_money_long_margin_call(
             const double tick = staged_.syminfo.mintick;
             const double price = std::floor(path[index] / tick + 0.5) * tick;
             if (!finite_positive(price)) continue;
-            const double gain_loss = gain_loss_closed_equity();
-            const double free_cash = (std::isfinite(gain_loss) ? gain_loss
-                                                             : pine->closed_trade_equity())
-                - quantity * pine->position_entry_price_;
+            const double free_cash = pine->closed_trade_equity()
+                - quantity * pine->accounting_price(pine->position_entry_price_);
             const double residual = source_money_round_unit_capped(quantity * price) - quantity * price;
             if (!(free_cash < residual) || free_cash < 0.0) continue;
             const double units = std::min(1.0, quantity);
@@ -23018,9 +22820,8 @@ bool PineExecutionAdapter::declined_reversal_at_open(const Bar& bar) const {
         const double required = units * fill * staged_.syminfo.pointvalue
             * active_staged_fx(bar.timestamp) * margin / 100.0;
         const double equity = candidate.sizing.equity;
-        const double epsilon = std::max(1e-9, std::abs(equity) * 1e-12);
         if (finite_positive(units) && std::isfinite(required)
-            && std::isfinite(equity) && required > equity + epsilon) {
+            && std::isfinite(equity) && required > equity) {
             return true;
         }
     }
@@ -23116,9 +22917,8 @@ void PineExecutionAdapter::defer_declined_reversal_exits_at_adverse(
         const double required = units * fill * staged_.syminfo.pointvalue
             * active_staged_fx(bar.timestamp) * margin / 100.0;
         const double equity = candidate.sizing.equity;
-        const double epsilon = std::max(1e-9, std::abs(equity) * 1e-12);
         if (finite_positive(units) && std::isfinite(required)
-            && std::isfinite(equity) && required > equity + epsilon) {
+            && std::isfinite(equity) && required > equity) {
             declined_reversal = &candidate;
             break;
         }
@@ -24008,26 +23808,26 @@ void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
            ;
         double affordable_price = kNaN;
         if (money_scope) {
-            const double rounded_cost = source_money_round(
-                notional_per_price * entry.sizing.price);
+            const double price = internal::accounting_price(entry.sizing.price, staged_.syminfo.mintick);
+            const double rounded_cost = source_money_round(notional_per_price * price);
             affordable_price = order_action::price_budget(entry.sizing.equity, notional_per_price,
                                                          margin / 100.0);
-            if (entry.sizing.equity + 1e-9 < rounded_cost
+            if (entry.sizing.equity < rounded_cost
                 || (std::isfinite(affordable_price)
-                    && affordable_price < entry.sizing.price)) {
+                    && affordable_price < price)) {
                 continue;
             }
         }
         opposite_market = true;
-        const double fill = source_bar_fill_tick(bar.open, staged_.syminfo.mintick)
+        const double booked = source_bar_fill_tick(bar.open, staged_.syminfo.mintick)
             + (entry.is_long ? 1.0 : -1.0)
                 * config_.slippage * staged_.syminfo.mintick;
+        const double fill = internal::accounting_price(booked, staged_.syminfo.mintick);
         const double required = notional_per_price * fill * margin / 100.0;
-        const double guard = std::max(1e-9, std::abs(entry.sizing.equity) * 1e-12);
         const bool price_band_admitted = money_scope
             && std::isfinite(affordable_price) && affordable_price >= fill;
         if (std::isfinite(required)
-            && required > entry.sizing.equity + guard
+            && required > entry.sizing.equity
             && !price_band_admitted) {
             gap_decline = true;
             break;
@@ -24039,7 +23839,8 @@ void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
         ? config_.margin_long : config_.margin_short;
     const double open_fill = source_bar_fill_tick(bar.open, staged_.syminfo.mintick);
     const double open_fx = active_staged_fx(bar.timestamp);
-    const double held_required = std::abs(physical.signed_units) * open_fill
+    const double held_required = std::abs(physical.signed_units)
+        * internal::accounting_price(open_fill, staged_.syminfo.mintick)
         * staged_.syminfo.pointvalue * open_fx * held_margin / 100.0;
     const double held_equity = require_host().native_marked_equity(open_fill);
     const bool opening_margin_slice = source_margin_call_enabled_
@@ -24852,15 +24653,11 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     pooc_open_basis_ = std::abs(detail::run_position(require_host()).signed_units);
     const auto day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
     if (day_ledger_.current_day != day) {
-        // #1449: a day's result is the change of the strategy's net profit, which is charged an
-        // entry's commission when the entry fills (PineStrategyHost::net_profit). intraday_realized
-        // holds the entry fees the open lots had paid when the day began plus the net P&L of the
-        // trades the day closed; the fees the open lots have paid now come off it. So an entry's
-        // fee falls on the day it fills, and the day its trade closes books the rest of the trade.
-        // With no fee paid this is the closed trades' sum, as before.
+        // The change in net charges an entry fee on the day it was paid.
+        // Read final rows through the account, including amended exits.
         const auto* pine = pine_view_of(&require_host());
-        const double entry_fees_paid = pine ? pine->open_entry_fees_paid() : 0.0;
-        const double day_result = day_ledger_.intraday_realized - entry_fees_paid;
+        const double net = pine ? pine->net_profit() : require_host().raw_net_profit_sum();
+        const double day_result = net - day_ledger_.day_open_net;
         if (day_ledger_.current_day != std::numeric_limits<std::int64_t>::min()
             && std::isfinite(day_result)) {
             if (day_result < 0.0) {
@@ -24881,7 +24678,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         day_ledger_.current_day = day;
         day_ledger_.intraday_start_equity = require_host().native_marked_equity(bar.open);
         day_ledger_.intraday_start_script_bar = context.script_bar_open_ms;
-        day_ledger_.intraday_realized = entry_fees_paid;
+        day_ledger_.day_open_net = net;
     }
     if (risk_.intraday_reentry_pending && context.in_session && context.sub_index == 0
         && day_ledger_.current_day != risk_.intraday_block_day) {
@@ -26823,7 +26620,6 @@ void PineExecutionAdapter::on_bar_close_policy(
     using detail::QuietHook;
     using detail::skip_quiet;
     const bool bound = host_ != nullptr;
-    if (bound) fold_source_money();
     // The close-first fact lives for the script calculation that recorded
     // it: every entry() that reads it has run by now.
     close_first_script_bar_ = std::numeric_limits<std::int64_t>::min();
@@ -27343,7 +27139,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     const bool sole_reversing_fill = event.closed_units > 0.0 && event.opened_units != 0.0
         && live_handles_.size() == 1 && live_handles_.front() == event.handle();
     retired_row_scratch_.roster_pass_due = true;
-    fold_source_money();
     // Nested reissues see new rows now, before the live maps' ordinary debit.
     if constexpr (PINEFORGE_POSITION_TAIL_DIAGNOSTICS::enabled) {
         if (position_tail_summary_) {
@@ -27794,15 +27589,15 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     if (event.closed_trade_count > 0 && risk_.max_intraday_loss > 0.0
         && !intraday_loss_orders_blocked() && !day_open_fill && !settles_prior_intraday_loss
         && std::isfinite(day_ledger_.intraday_start_equity)) {
-        double closed_pnl = 0.0;
+        internal::ProfitSums closed;
         const auto& host = require_host();
         for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
             const auto index = event.first_trade_index + i;
             if (index < static_cast<std::size_t>(host.trade_count()))
-                closed_pnl += host.get_trade(static_cast<int>(index)).pnl;
+                closed.add(host.get_trade(static_cast<int>(index)).pnl);
         }
         const double after = host.native_marked_equity(event.resolved_price);
-        const double before = after - closed_pnl;
+        const double before = after - closed.net();
         const double loss = day_ledger_.intraday_start_equity - before;
         const double threshold = risk_.max_intraday_loss_percent
             ? day_ledger_.intraday_start_equity * risk_.max_intraday_loss / 100.0
@@ -29129,17 +28924,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             filled->second.filled_exit = true, invalidate_retirement();
         retire(event.handle());
     }
-    if (event.ordinal != day_ledger_.observed_applied_ordinal) {
-        day_ledger_.observed_applied_ordinal = event.ordinal;
-        if (event.closed_trade_count > 0) {
-            const auto& host = require_host();
-            for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
-                const auto index = event.first_trade_index + i;
-                if (index >= static_cast<std::size_t>(host.trade_count())) continue;
-                day_ledger_.intraday_realized += host.get_trade(static_cast<int>(index)).pnl;
-            }
-        }
-    }
     // A fill that reduces the side it leaves open books its units against
     // the close ledger (a reversal or a flat has just cleared it).
     if (event.closed_units > 0.0 && !flipped_position
@@ -29400,11 +29184,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             // The legacy stop and opening-order checks also use this marked deficit.
             const auto fill_shortfall = [&] {
                 const auto money = source_margin_money(event.resolved_price, context.sub_bar_open_ms);
-                // Implementation tolerance for floating-point rounding of the unrounded requirement
-                // and equity. It is not a measured value; a deficit above it is a real shortfall.
-                const double roundoff = 8.0 * std::numeric_limits<double>::epsilon()
-                    * std::max(money.exact_required, std::abs(money.equity));
-                return money.valid && money.exact_required - money.equity > roundoff;
+                return money.valid && money.exact_required > money.equity;
             };
             const auto reversal_shortfall = [&] {
                 if (!sole_reversing_fill
@@ -31703,7 +31483,8 @@ bool PineExecutionAdapter::fill_pooc_close_pair(
     // TradingView's admission of that transaction is unmeasured here: one
     // over the equity at the close keeps the legacy route.
     const double equity = require_host().native_marked_equity(close_tick);
-    const double required = (legs[1].row.requested_qty + pending) * close_tick
+    const double required = (legs[1].row.requested_qty + pending)
+        * internal::accounting_price(close_tick, staged_.syminfo.mintick)
         * staged_.syminfo.pointvalue * active_staged_fx(context.sub_bar_open_ms);
     if (!std::isfinite(required) || !std::isfinite(equity) || required > equity) return false;
     bool filled = false;

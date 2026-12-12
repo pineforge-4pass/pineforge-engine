@@ -4410,7 +4410,7 @@ std::optional<double> NativeExecutionConsumer::liquidation_level(
             return std::nullopt;
         }
         units += lot.qty;
-        cost += lot.price * lot.qty;
+        cost += engine.accounting_price(lot.price) * lot.qty;
         commissions += engine.open_entry_commission(lot);
     }
     if (!(units > 0.0) || !std::isfinite(commissions)) return std::nullopt;
@@ -4423,8 +4423,7 @@ std::optional<double> NativeExecutionConsumer::liquidation_level(
     const auto* margin = margin_model();
     const bool realized_only = margin
         && margin->level_base == NativeLiquidationLevelBase::RealizedOnly;
-    const double base = engine.initial_capital_ + engine.net_profit_sum_
-        - (realized_only ? 0.0 : commissions);
+    const double base = engine.current_equity() - (realized_only ? 0.0 : commissions);
     const double level = (base - direction * cost * point_value * fx)
         / (units * point_value * fx * slope);
     if (!std::isfinite(level)) return std::nullopt;
@@ -4570,7 +4569,7 @@ std::optional<double> NativeExecutionConsumer::margin_call_units(
         || !std::isfinite(fx) || !(fx > 0.0)) {
         return std::nullopt;
     }
-    const double unit_margin = mark * point_value * fx * *fraction;
+    const double unit_margin = engine.accounting_price(mark) * point_value * fx * *fraction;
     double equity = margin_equity(engine, mark, fx);
     double required = held * unit_margin;
     if (!std::isfinite(unit_margin) || !std::isfinite(equity) || !std::isfinite(required)) {
@@ -5136,7 +5135,7 @@ std::optional<std::size_t> NativeExecutionConsumer::record_margin_call(
         : margin_equity(engine, applied.resolved_price, fx);
     const auto fraction = maintenance_fraction(position_before < 0.0);
     event.required = fraction
-        ? std::abs(position_after) * applied.resolved_price * engine.syminfo_.pointvalue
+        ? std::abs(position_after) * engine.accounting_price(applied.resolved_price) * engine.syminfo_.pointvalue
               * fx * *fraction
         : 0.0;
     if (const auto level = liquidation_level(engine, fx)) event.liquidation_price = *level;
@@ -5214,7 +5213,7 @@ void NativeExecutionConsumer::risk_roll_day(const BacktestEngine& engine, std::i
     // extends it, a finite zero or gain resets it, and a nonfinite result
     // leaves it as it was.
     if (risk_.has_day) {
-        const double realized = engine.net_profit_sum_ - risk_.day_open_realized;
+        const double realized = engine.net_profit() - risk_.day_open_realized;
         if (std::isfinite(realized) && realized < 0.0) {
             if (risk_.consecutive_loss_days < std::numeric_limits<std::uint32_t>::max()) {
                 ++risk_.consecutive_loss_days;
@@ -5226,10 +5225,10 @@ void NativeExecutionConsumer::risk_roll_day(const BacktestEngine& engine, std::i
     risk_.day_ordinal = day;
     risk_.has_day = true;
     risk_.fills_today = 0;
-    risk_.day_open_realized = engine.net_profit_sum_;
+    risk_.day_open_realized = engine.net_profit();
     const double equity = engine.marked_equity_at(mark, fx);
     risk_.day_open_equity = std::isfinite(equity)
-        ? equity : engine.initial_capital_ + engine.net_profit_sum_;
+        ? equity : engine.current_equity();
 }
 
 void NativeExecutionConsumer::risk_note_fill(const BacktestEngine& engine,
@@ -7358,7 +7357,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         observation.ordinal = applied_id.ordinal;
         observation.effective_time_ms = ctx.effective_time_ms;
         observation.marked_equity = engine.marked_equity_at(resolved_price, execution_fx);
-        observation.realized_balance = engine.initial_capital_ + engine.net_profit_sum_;
+        observation.realized_balance = engine.current_equity();
         for (const auto& lot : engine.pyramid_entries_) observation.signed_units += lot.qty;
         if (engine.position_side_ == PositionSide::SHORT) observation.signed_units = -observation.signed_units;
         // The account row is a readback (native_events) kept under Full and
@@ -10398,7 +10397,7 @@ double NativeExecutionConsumer::append_open_position_report_rows(
     // O1 R12: begin builds and validates each row in lot order, retaining any
     // host-owned excursion answer before publishing the terminal generation.
     // Report construction rebuilds from those facts without replaying a host
-    // callback. The builder, context and net-PnL left fold stay the same.
+    // callback. The terminal generation keeps its own net of the two sums.
     // A second mark (without an intervening clear) replaces the generation,
     // exactly as clear+append did at both call sites.
     engine.range_end_trades_.begin(mark_price, mark_time_ms, interval_index,
@@ -14060,7 +14059,8 @@ std::vector<NativeOpenLot> NativeExecutionConsumer::open_lots(
         double adverse = lot.max_drawdown;
         if (std::isfinite(mark)) {
             const double move = (is_long ? (mark - lot.price) : (lot.price - mark)) * lot.qty;
-            row.unrealized_pnl = move * point_value * fx - row.entry_commission;
+            row.unrealized_pnl = engine.lot_profit(lot.price, mark, lot.qty, is_long, fx)
+                - row.entry_commission;
             favorable = std::max(favorable, move);
             adverse = std::max(adverse, -move);
         }
@@ -14254,7 +14254,14 @@ uint64_t NativeStrategyHost::native_order_fill_digest() const {
 }
 
 void NativeStrategyHost::native_closed_rows_amended(std::size_t first_row) {
-    as_native_consumer(execution_consumer()).closed_rows_amended(first_row);
+    auto& consumer = as_native_consumer(execution_consumer());
+    consumer.closed_rows_amended(first_row);
+    // Recover the exact sums before the changed rows. Subtracting the old
+    // suffix would not undo rounding. A retired prefix has its own seed.
+    const auto& prefix = consumer.closed_trade_prefix();
+    internal::ProfitSums sums{prefix.source_gains, prefix.source_losses};
+    for (std::size_t i = prefix.base; i < trades_.size(); ++i) sums.add(trades_.pnl_at(i));
+    set_closed_profit_sums(sums);
 }
 
 // The host excursion and bracket-cause integration: the latch record_script_report_point takes at every
@@ -15548,8 +15555,7 @@ void NativeExecutionConsumer::write_streamed_trade(
 }
 
 void NativeExecutionConsumer::seal_closed_rows(
-        BacktestEngine& engine, std::size_t global_end, std::uint64_t exit_phase_digest,
-        double source_gains, double source_losses) {
+        BacktestEngine& engine, std::size_t global_end, std::uint64_t exit_phase_digest) {
     const std::size_t base = closed_trade_prefix_.base;
     if (!streams_closed_rows(engine) || !closed_trade_report_
         || engine.trades_.base() != base || global_end < base
@@ -15573,6 +15579,7 @@ void NativeExecutionConsumer::seal_closed_rows(
     // old base. Exact rows remain readable; the sink gets no valid trailer.
     for (std::size_t index = base; index < global_end; ++index)
         write_streamed_trade(engine, index, internal::report_trade_row(engine.trades_[index]));
+    internal::ProfitSums sums{closed_trade_prefix_.source_gains, closed_trade_prefix_.source_losses};
     for (std::size_t index = base; index < global_end; ++index) {
         const Trade& row = engine.trades_[index];
         const auto record = internal::report_trade_row(row);
@@ -15582,7 +15589,7 @@ void NativeExecutionConsumer::seal_closed_rows(
         closed_trade_report_->summary.fold(record);
         closed_trade_report_->first_entry_time =
             std::min(closed_trade_report_->first_entry_time, row.entry_time);
-        closed_trade_prefix_.pnl += row.pnl;
+        sums.add(row.pnl);
         engine.fold_trade_percent_prefix(row);
     }
     engine.trades_.seal(global_end);
@@ -15596,8 +15603,9 @@ void NativeExecutionConsumer::seal_closed_rows(
     closed_trade_prefix_.base = global_end;
     closed_trade_prefix_.rows_digest = rows_digest;
     closed_trade_prefix_.exit_phase_digest = exit_phase_digest;
-    closed_trade_prefix_.source_gains = source_gains;
-    closed_trade_prefix_.source_losses = source_losses;
+    closed_trade_prefix_.source_gains = sums.gains;
+    closed_trade_prefix_.source_losses = sums.losses;
+    closed_trade_prefix_.pnl = sums.net();
 }
 
 void NativeExecutionConsumer::finish_streamed_trade_metrics(

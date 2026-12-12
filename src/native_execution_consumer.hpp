@@ -553,8 +553,8 @@ public:
     void closed_rows_amended(std::size_t first) { rewind_closed_rows(first); }
     // L8c: these are storage-boundary seeds of folds already represented by
     // the logical closed-row sequence, not additional decision/hash inputs.
-    // The source host supplies the phase/money seeds because it owns those
-    // folds; the consumer owns the digest, report folds and sink writer.
+    // The host supplies the phase digest. The kernel retains the two
+    // signed sums at the boundary for amendments of the unsealed tail.
     struct ClosedTradePrefix {
         std::size_t base = 0;
         std::uint64_t rows_digest = 1469598103934665603ULL;
@@ -581,8 +581,12 @@ public:
     // The caller has proved all five seal conditions and exit-phase finality.
     // L18 spills every reachable row BEFORE this call retires its storage.
     void seal_closed_rows(BacktestEngine& engine, std::size_t global_end,
-                          std::uint64_t exit_phase_digest,
-                          double source_gains, double source_losses);
+                          std::uint64_t exit_phase_digest);
+    // Older callers supplied the money seed. It now comes from the rows.
+    void seal_closed_rows(BacktestEngine& engine, std::size_t global_end,
+                          std::uint64_t exit_phase_digest, double, double) {
+        seal_closed_rows(engine, global_end, exit_phase_digest);
+    }
     // Complete report folds from the sealed prefix, resident rows and the
     // presented open-lot view. The engine owns the no-copy report path.
     void finish_streamed_trade_metrics(const BacktestEngine& engine, ReportC* out,

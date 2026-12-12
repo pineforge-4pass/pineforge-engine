@@ -428,6 +428,44 @@ void check_history() {
     expect("D3", "recorded closes", book.rows().size(), std::size(readings));
     expect("D3", "printed readings", book.printed, 52);
 }
+
+// Measured on TradingView (2026-12-12), our own script.
+class TwoLots final : public Book {
+public:
+    TwoLots() : Book(1000, 0, 2) { set_syminfo_mintick(0.25); }
+
+    void on_source_bar(const Bar& bar) override {
+        const auto index = seen++;
+        if (index == 0) strategy_entry("first", true, absent, absent, 3);
+        if (index == 1) strategy_entry("second", true, absent, absent, 2);
+        if (index == 2) {
+            lots = native_open_lots(bar.close);
+            marked = native_marked_equity(bar.close);
+            open = open_profit(bar.close);
+        }
+    }
+
+    std::vector<NativeOpenLot> lots;
+    double marked = absent, open = absent;
+};
+
+void check_open_lots() {
+    TwoLots book;
+    const Bar second{101.75, 102.00, 101.75, 102.00, 1, 0};
+    if (!book.play("open lots", {level(100.25), level(100.25), second, level(102)})) return;
+    if (book.lots.size() != 2) {
+        ++failures;
+        std::fprintf(stderr, "open lots NOT COMPARED: %zu lots expected 2\n", book.lots.size());
+        return;
+    }
+    // Rounding the average entry to the tick would give 6.25.
+    constexpr double first = 3 * (102.00 - 100.25);
+    constexpr double last = 2 * (102.00 - 101.75);
+    expect("open lots", "first profit", book.lots[0].unrealized_pnl, first);
+    expect("open lots", "second profit", book.lots[1].unrealized_pnl, last);
+    expect("open lots", "open profit", book.open, first + last);
+    expect("open lots", "marked equity", book.marked, 1000 + (first + last));
+}
 } // namespace
 
 int main() {
@@ -435,5 +473,6 @@ int main() {
     check_commission();
     check_split();
     check_history();
+    check_open_lots();
     return failures != 0;
 }

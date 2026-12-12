@@ -152,7 +152,7 @@ public:
                 // Model an independent intervening round trip that realizes a
                 // gain and returns broker state to flat before this STOP's
                 // next-open adjudication.
-                net_profit_sum_ = 1000.0;
+                set_closed_profit_sums({1000.0, 0.0});
                 break;
             case PostPlacementMutation::COMMISSION:
                 commission_value_ = 0.1;

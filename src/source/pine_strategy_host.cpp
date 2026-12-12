@@ -3541,8 +3541,7 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
                 && last.open_profit != 0.0))) {
         last.open_profit = 0.0;
         if (!range_end_trades_.empty()) {
-            double range_end_pnl = 0.0;
-            for (const auto& row : range_end_trades_) range_end_pnl += row.pnl;
+            const double range_end_pnl = range_end_trades_.pnl();
             last.equity = initial_capital_ + net_profit_sum_ + range_end_pnl;
             amend_report_replay_point(last.time_ms, report::EquityBasis::range_end, range_end_pnl);
         }
@@ -3572,8 +3571,10 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
         row.pnl_pct = mark.pnl_pct;
         row.commission = mark.commission;
     }
-    out->net_profit = out->total_trades == out->trades_len ? 0.0 : report_closed_net_profit();
-    for (int index = 0; index < out->trades_len; ++index) out->net_profit += out->trades[index].pnl;
+    auto sums = out->total_trades == out->trades_len
+        ? internal::ProfitSums{} : report_closed_profit_sums();
+    for (int index = 0; index < out->trades_len; ++index) sums.add(out->trades[index].pnl);
+    out->net_profit = sums.net();
     last.time_ms = report_quote_time_ms_;
     last.equity = initial_capital_ + out->net_profit;
     amend_report_replay_point(last.time_ms, report::EquityBasis::terminal_quote, out->net_profit);
@@ -3872,23 +3873,13 @@ void source::PineStrategyHost::order_global_exit_children(
         if (!internal::closed_row_all_finite(row))
             throw std::logic_error("non-finite amended trade row");
     });
-    // strategy.wintrades / losstrades / eventrades and the gross sums count
-    // rows: count the children's instead of the kernel's. net_profit_sum_ (the
-    // equity) stays the kernel's whole-lot sum: the slices' PnLs can differ
-    // from it by at most half a unit in the tenth significant digit of each
-    // slice's gross and fee, which no tape has shown in strategy.netprofit or
-    // in an equity-sized quantity.
+    // Only integer counts are reversible. The kernel refolds the money
+    // from the final rows when notified of the amendment below.
     const auto tally = [this](double pnl, int sign) {
-        if (pnl > 0.0) { gross_profit_sum_ += sign * pnl; win_trades_count_ += sign; }
-        else if (pnl < 0.0) { gross_loss_sum_ += sign * pnl; loss_trades_count_ += sign; }
+        if (pnl > 0.0) { win_trades_count_ += sign; }
+        else if (pnl < 0.0) { loss_trades_count_ += sign; }
         else { eventrades_count_ += sign; }
     };
-    for (std::size_t index = first; index < first + count; ++index) tally(trades_[index].pnl, -1);
-    scratch_walk(scratch, scratch_row, [&](::pineforge::detail::ScratchHandle handle, const TradeScratchKey&) {
-        Trade row{};
-        scratch_trade_scalars(scratch_read_trade(scratch, handle), row);
-        tally(row.pnl, 1);
-    });
     if (replay) {
         if (replay_rows->size() != row_count)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -3900,12 +3891,14 @@ void source::PineStrategyHost::order_global_exit_children(
             replay->replace(first + i, annotation);
         }
     }
+    for (std::size_t index = first; index < first + count; ++index) tally(trades_.pnl_at(index), -1);
     adapter_.invalidate_exit_group(first, trades_.size() - first); trades_.resize(first);
     scratch_walk(scratch, scratch_row, [&](::pineforge::detail::ScratchHandle handle, const TradeScratchKey&) {
         const auto header = scratch_read_trade(scratch, handle);
         Trade row{};
         scratch_trade_scalars(header, row);
         scratch_trade_text(scratch, handle, header, row);
+        tally(row.pnl, 1);
         trades_.push_back(std::move(row));
     });
     const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
@@ -4338,28 +4331,22 @@ void source::PineStrategyHost::scheduler_publish_source_bar(
         const bool can_swap = adapter_.short_seed_.final_short.incarnation != 0
             && adapter_.config_.default_qty_type != static_cast<int>(QtyType::FIXED);
         const std::size_t next = consumer.closed_rows_sealable(trades_,
-            adapter_.exit_phase_final_, adapter_.source_money_folded_, bar.timestamp,
+            adapter_.exit_phase_final_, trades_.size(), bar.timestamp,
             can_swap ? std::optional<std::uint64_t>(adapter_.short_seed_.materialize_long.incarnation)
                      : std::nullopt);
         if (next - base > adapter_.trade_exit_phase_.size())
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                            "source trade seal exceeds resident exit phases");
         for (std::size_t index = base; index < next; ++index) {
-            const Trade& row = trades_[index];
             prefix.exit_phase_digest = PineExecutionAdapter::fold_exit_phase(
                 prefix.exit_phase_digest, adapter_.trade_exit_phase_[index - base]);
-            if (row.pnl > 0.0) prefix.source_gains += row.pnl;
-            else prefix.source_losses += row.pnl;
-            // L18's position-tail spill consumes this row here, before the
-            // seal below retires storage, including older-time barriers.
         }
         if (next > base) {
             // L18: spill the position tail of the whole prefix, in forward row
             // order, before the seal retires its storage; a throw seals nothing.
             adapter_.preserve_position_tail_before_seal(
                 next, consumer.report_scratch_directory(*this));
-            consumer.seal_closed_rows(*this, next, prefix.exit_phase_digest,
-                                      prefix.source_gains, prefix.source_losses);
+            consumer.seal_closed_rows(*this, next, prefix.exit_phase_digest);
             for (std::size_t offset = 0; offset < next - base; ++offset)
                 consumer.fold_sealed_exit_phase(adapter_.trade_exit_phase_[offset]);
             adapter_.trade_exit_phase_.erase(adapter_.trade_exit_phase_.begin(),

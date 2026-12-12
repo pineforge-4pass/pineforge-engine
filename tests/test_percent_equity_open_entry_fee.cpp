@@ -107,7 +107,7 @@ public:
 private:
     void seed_short() {
         trades_.clear();
-        net_profit_sum_ = 0.0;
+        set_closed_profit_sums({});
         position_side_ = PositionSide::SHORT;
         position_qty_ = 10.0;
         position_entry_price_ = 100.0;
@@ -249,7 +249,7 @@ private:
 
     void seed_position(PositionSide side, double price, double qty) {
         trades_.clear();
-        net_profit_sum_ = 0.0;
+        set_closed_profit_sums({});
         position_side_ = side;
         position_qty_ = qty;
         position_entry_price_ = price;

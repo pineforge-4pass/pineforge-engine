@@ -182,16 +182,17 @@ struct Host final : SourceHost {
     double point_value() const { return syminfo_.pointvalue; }
     bool fees() const { return commission_value_ != 0.0; }
     void recut(const no::ExecutionAppliedEvent& event) { (this->*access(RecutTag{}))(event); }
-    void tally(double pnl, int sign) {
-        if (pnl > 0.0) { gross_profit_sum_ += sign * pnl; win_trades_count_ += sign; }
-        else if (pnl < 0.0) { gross_loss_sum_ += sign * pnl; loss_trades_count_ += sign; }
-        else eventrades_count_ += sign;
-    }
     void initialize_tallies() {
+        // Independent reference: an amendment replaces rows, so start the
+        // count and each signed sum at the beginning of the final list.
+        gross_profit_sum_ = gross_loss_sum_ = 0.0;
+        win_trades_count_ = loss_trades_count_ = eventrades_count_ = 0;
         for (const auto& row : trades_) {
-            tally(row.pnl, 1);
-            net_profit_sum_ += row.pnl;
+            if (row.pnl > 0.0) { gross_profit_sum_ += row.pnl; ++win_trades_count_; }
+            else if (row.pnl < 0.0) { gross_loss_sum_ += row.pnl; ++loss_trades_count_; }
+            else ++eventrades_count_;
         }
+        net_profit_sum_ = gross_profit_sum_ + gross_loss_sum_;
     }
     std::array<double, 3> money() const {
         return {net_profit_sum_, gross_profit_sum_, gross_loss_sum_};
@@ -358,11 +359,9 @@ void reference_recut(Host& host, std::size_t population, bool any) {
             sources.push_back(first + slice.lot);
         }
     }
-    for (std::size_t index = first; index < first + population; ++index)
-        host.tally(host.rows()[index].pnl, -1);
-    for (const auto& row : rows) host.tally(row.pnl, 1);
     host.rows().resize(first);
     for (auto& row : rows) host.rows().push_back(std::move(row));
+    host.initialize_tallies();
     host.adapter().permute_exit_phases(first, sources);
 }
 

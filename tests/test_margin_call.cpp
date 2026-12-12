@@ -1805,9 +1805,9 @@ public:
         position_entry_count_ = 1;
         position_open_bar_ = 0;
         trail_best_price_ = entry;
-        net_profit_sum_ =
+        set_closed_profit_sums(pineforge::internal::ProfitSums::from_result(
             (qty - raw_q_min) * adverse - initial_capital_
-            + (adverse - entry) * qty;
+            + (adverse - entry) * qty));
         pyramid_entries_.push_back(
             {entry, position_entry_time_, qty, "S", 0});
         pyramid_entries_.back().entry_incarnation = 1;
@@ -1888,7 +1888,7 @@ public:
         position_qty_ = qty;
         position_entry_count_ = 1;
         position_open_bar_ = 0;
-        net_profit_sum_ = 0.495;  // entry fee 0.5 => q_min = 0.00005
+        set_closed_profit_sums({0.495, 0.0});  // entry fee 0.5 => q_min = 0.00005
         pyramid_entries_.push_back(
             {entry, position_entry_time_, qty, "S", 0});
         pyramid_entries_.back().entry_incarnation = 1;
@@ -2087,7 +2087,7 @@ public:
         // E(high)=(0.625-0.00005)*80.02=50.008499.
         // net=50.008499-10000+(80.02-80)*0.625+0.625*80*0.0005
         // =-9949.954001, including the surviving opening fee.
-        net_profit_sum_ = -9949.954001;
+        set_closed_profit_sums({0.0, -9949.954001});
         pyramid_entries_.push_back(
             {entry, position_entry_time_, qty, "Short", 0});
         pyramid_entries_.back().entry_incarnation = 1;
@@ -2171,10 +2171,10 @@ public:
         constexpr double adverse = 105.0;
         constexpr double raw_q_min = 0.00005;
         const double open_fee = surviving_open_percent_commission_account();
-        net_profit_sum_ =
+        set_closed_profit_sums(pineforge::internal::ProfitSums::from_result(
             (position_qty_ - raw_q_min) * adverse - initial_capital_
             + open_fee
-            + (adverse - position_entry_price_) * position_qty_;
+            + (adverse - position_entry_price_) * position_qty_));
         current_bar_ = mk_bar(
             3000, 100.0, adverse, 99.0, 100.0, 1.0);
         bar_index_ = 2;
@@ -2799,7 +2799,7 @@ public:
         position_entry_count_ = 1;
         position_open_bar_ = -1;
         trail_best_price_ = position_entry_price_;
-        net_profit_sum_ = 2046.70;
+        set_closed_profit_sums({2046.70, 0.0});
         pyramid_entries_.clear();
         id_unclosed_qty_.clear();
         pyramid_entries_.push_back(
@@ -2924,7 +2924,7 @@ public:
         trail_best_price_ = entry;
         // required margin 1000.0 vs equity 999.995 => raw q_min = 0.00005,
         // exactly half of one 0.0001 lot, so floor_step(q_min) == 0.
-        net_profit_sum_ = -0.005;
+        set_closed_profit_sums({0.0, -0.005});
         pyramid_entries_.push_back(
             {entry, position_entry_time_, qty, "L", 0});
         pyramid_entries_.back().entry_incarnation = 1;
@@ -2964,11 +2964,11 @@ public:
         position_entry_count_ = 1;
         position_open_bar_ = 0;
         trail_best_price_ = entry;
-        // Solve net_profit_sum_ so that equity(adverse) == (qty - raw_q_min) *
+        // Solve the net so that equity(adverse) == (qty - raw_q_min) *
         // adverse, i.e. the engine's q_min is exactly raw_q_min.
-        net_profit_sum_ =
+        set_closed_profit_sums(pineforge::internal::ProfitSums::from_result(
             (qty - raw_q_min) * kAdverse - initial_capital_
-            + (kAdverse - entry) * qty;
+            + (kAdverse - entry) * qty));
         pyramid_entries_.push_back(
             {entry, position_entry_time_, qty, "S", 0});
         pyramid_entries_.back().entry_incarnation = 1;
