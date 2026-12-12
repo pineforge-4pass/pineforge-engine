@@ -19093,55 +19093,6 @@ std::optional<std::int64_t> PineExecutionAdapter::flat_sibling_placement(
     return placed;
 }
 
-// Whether `source`, a MARKET entry placed while the book was flat, meets at
-// the point `interval_index`/`phase` a book of its own side that only its own
-// bar's earlier flat market entries opened, there.
-bool PineExecutionAdapter::flat_sibling_book(const PlacementSnapshot& source,
-                                             std::int32_t interval_index,
-                                             NativePathPhase phase) const {
-    if (source.family != PineOrderFamily::Entry || !source.opening || !market_entry_row(source)
-        || source.projection_position_side != static_cast<std::int32_t>(PositionSide::FLAT)) {
-        return false;
-    }
-    const auto position = detail::run_position(require_host());
-    if (position.signed_units == 0.0 || (position.signed_units > 0.0) != source.is_long
-        || position_open_bar_index_ != interval_index || position_open_phase_ != phase) {
-        return false;
-    }
-    const auto placed = flat_sibling_placement(1);
-    return placed && *placed == source.placement_script_open_ms;
-}
-
-// Whether another entry of `filled`'s bar, placed while flat on its side,
-// still waits to fill at the same point `filled` just filled at: TradingView
-// checks the margin of such a book once they have all filled (lane
-// W5B-ENG-MARGIN-RESIDUAL, the opening checkpoint in on_applied).
-bool PineExecutionAdapter::flat_sibling_fill_follows(
-        const PlacementSnapshot& filled, const native_order::RequestHandle& filled_handle) const {
-    if (filled.family != PineOrderFamily::Entry || !filled.opening || !market_entry_row(filled)
-        || filled.projection_position_side != static_cast<std::int32_t>(PositionSide::FLAT)) {
-        return false;
-    }
-    const auto position = detail::run_position(require_host());
-    if (config_.pyramiding > 0
-        && position.lot_count >= static_cast<std::size_t>(config_.pyramiding)) {
-        return false;
-    }
-    return std::any_of(live_handles_.begin(), live_handles_.end(),
-        [&](const native_order::RequestHandle& handle) {
-            if (handle == filled_handle) return false;
-            const auto found = placement_.find(handle.incarnation);
-            if (found == placement_.end()) return false;
-            const auto& row = found->second;
-            return row.family == PineOrderFamily::Entry && row.opening
-                && row.is_long == filled.is_long
-                && row.projection_position_side
-                    == static_cast<std::int32_t>(PositionSide::FLAT)
-                && row.placement_script_open_ms == filled.placement_script_open_ms
-                && market_entry_row(row);
-        });
-}
-
 // Whether another add of `filled`'s bar -- a MARKET entry placed, as `filled`
 // was, while the book held their side -- still waits to fill at the point
 // `filled` just filled at: TradingView margins the grown book once they have

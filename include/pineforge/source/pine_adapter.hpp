@@ -2420,10 +2420,6 @@ private:
     bool schedule_tv_money_long_margin_before_trail(
         const Bar&, const NativeDecisionContext&);
     std::optional<std::int64_t> flat_sibling_placement(std::size_t min_lots) const;
-    bool flat_sibling_book(const PlacementSnapshot&, std::int32_t interval_index,
-                           NativePathPhase phase) const;
-    bool flat_sibling_fill_follows(const PlacementSnapshot&,
-                                   const native_order::RequestHandle&) const;
     bool add_sibling_fill_follows(const PlacementSnapshot&,
                                   const native_order::RequestHandle&) const;
     std::size_t add_sibling_lots(std::int64_t placed) const;
