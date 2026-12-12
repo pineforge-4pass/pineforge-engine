@@ -46,7 +46,7 @@ public:
         configure_pine_strategy(config);
         set_syminfo_mintick(.25);
         set_syminfo_pointvalue(1);
-        set_syminfo_metadata("qty_step", step);
+        if (step > 0) set_syminfo_metadata("qty_step", step);
     }
 
     void on_source_bar(const Bar&) override {
@@ -271,6 +271,26 @@ bool close_and_next(const char* name, int side, double next, int cap, bool at_cl
         {"next", 4 + wait, phase, 0, next},
     }, .001);
 }
+
+// Without a declared step there are no steps to count. A close that leaves
+// a small part of the position is still not a whole close: the entry behind
+// it takes the rest out and opens its own units. Derived, not measured.
+bool rest_without_step(const char* name, int side) {
+    Book book(0, {}, [=](Book& b, int bar) {
+        if (bar == 0) b.strategy_entry("held", side > 0, omitted, omitted, 2);
+        if (bar == 1) b.strategy_entry("rest", side > 0, omitted, omitted, .0001);
+        if (bar == 4) {
+            b.strategy_close("held");
+            b.strategy_entry("next", side < 0, omitted, omitted, 1);
+        }
+    });
+    return book.check(name, std::vector<Bar>(7, flat(100)), side * 2.0001, -side, {{"next", -1.0 * side}}, {
+        {"held", 1, Phase::Open, 0, 2.0 * side},
+        {"rest", 2, Phase::Open, 0, .0001 * side},
+        {"__close__held", 5, Phase::Open, 2, 0},
+        {"next", 5, Phase::Open, .0001, -1.0 * side},
+    }, 1e-9);
+}
 } // namespace
 
 int main() {
@@ -289,6 +309,8 @@ int main() {
     ok &= close_and_next("short again", -1, -1, 1, false);
     ok &= close_and_next("short again at the close", -1, -1, 1, true);
     ok &= close_and_next("turn from short at the close", -1, 8391379.83, 1, true);
+    ok &= rest_without_step("long without a step", 1);
+    ok &= rest_without_step("short without a step", -1);
     ok &= separated_lots();
     ok &= call_at_close();
     return ok ? 0 : 1;
