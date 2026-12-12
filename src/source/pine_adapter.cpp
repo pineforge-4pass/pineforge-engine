@@ -10474,6 +10474,8 @@ double PineExecutionAdapter::close_units_at_call(double held, std::size_t scope_
 
 void PineExecutionAdapter::close(const SourceId& id, const std::string& comment, double qty,
                                  double qty_percent, bool immediately, std::uint64_t callsite_token) {
+    // Cut the request to whole steps once, before sharing it among lots.
+    resolve_reduction_units(qty, staged_.quantity_grid);
     close(id, comment, qty, qty_percent, immediately, callsite_token, nullptr);
 }
 
@@ -10485,7 +10487,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const auto* close_point = detail::callback_point(require_host());
     if (close_point && cap_placement_denied(close_point->decision)) return;
     require_cohort_ticket();
-    resolve_reduction_units(qty, staged_.quantity_grid);
     const bool default_full_any = config_.close_entries_rule_any
         && std::isnan(qty) && std::isnan(qty_percent) && !immediately;
     const auto physical = detail::run_position(require_host());
@@ -10831,17 +10832,16 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // A close takes no more than the id's own lots hold, whatever it asks.
     if (finite_positive(qty) && closable > 0.0) qty = std::min(qty, closable);
     double requested_percent = std::isnan(qty_percent) ? 100.0 : qty_percent;
-    double effective_qty = qty;
+    double pending_qty = qty;
     const double current = physical.signed_units;
     if (config_.close_entries_rule_any && !immediately && std::isfinite(qty)) {
+        // The pending order reports its share of the lot. That share
+        // cannot recover the exact units the call asked for.
+        qty = std::abs(qty);
         requested_percent = own_units > 1e-10
-            ? std::clamp(std::abs(qty) / own_units * 100.0, 0.0, 100.0)
+            ? std::clamp(qty / own_units * 100.0, 0.0, 100.0)
             : 100.0;
-        // ab9714be:pine_strategy_commands.cpp:2522-2590.  An ANY close keeps
-        // the already-resolved claim as a percentage-bound deferred order;
-        // its public pending qty remains NaN and the live cohort is resolved
-        // at the eventual candidate.
-        effective_qty = kNaN;
+        pending_qty = kNaN;
     }
     if (immediately && current != 0.0) {
         pending_write(pending_entries_).erase(std::remove_if(pending_entries_.begin(), pending_entries_.end(),
@@ -10855,7 +10855,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const bool frozen_same_bar_close = same_bar_market_tx_scope() && !immediately
         && current != 0.0;
     const bool deferred_percentage = config_.close_entries_rule_any
-        && std::isnan(effective_qty) && std::isfinite(requested_percent)
+        && std::isnan(pending_qty) && std::isfinite(requested_percent)
         && !immediately;
     const bool pooc_close_basis = config_.process_orders_on_close;
     // The line owns the FIFO order. The id selects the units for this call.
@@ -10874,22 +10874,22 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const double source_basis = ledger_sized && !pooc_close_basis
         ? std::min(ledger_units, std::abs(current)) : own_units;
     const double close_basis = source_basis > 0.0 ? source_basis : std::abs(current);
-    double claim = effective_qty;
-    if (std::isnan(effective_qty) && (!deferred || std::isfinite(projected_limit))) {
+    double claim = qty;
+    if (std::isnan(qty) && (!deferred || std::isfinite(projected_limit))) {
         claim = quantize_close_units(close_basis, requested_percent);
         if (claim == 0.0 && !deferred_percentage && !immediately) return;
-        if (!deferred && (pooc_close_basis_count_ == 0 || bar_key != pooc_close_basis_last_bar_)) {
-            BrokerStateHashSink fold;
-            fold.h = pooc_close_basis_digest_;
-            fold.i(bar_key);
-            fold.d(close_basis);
-            pooc_close_basis_digest_ = fold.h;
-            pooc_close_basis_last_bar_ = bar_key;
-            ++pooc_close_basis_count_;
-        }
     }
-    // Take the percentage of the id's units first. Earlier calls only
-    // reduce what is available to satisfy the resulting claim.
+    if (std::isnan(pending_qty) && !deferred
+        && (pooc_close_basis_count_ == 0 || bar_key != pooc_close_basis_last_bar_)) {
+        BrokerStateHashSink fold;
+        fold.h = pooc_close_basis_digest_;
+        fold.i(bar_key);
+        fold.d(close_basis);
+        pooc_close_basis_digest_ = fold.h;
+        pooc_close_basis_last_bar_ = bar_key;
+        ++pooc_close_basis_count_;
+    }
+    // Earlier calls only reduce what is available to satisfy the claim.
     const double frozen_qty = std::min(claim, projected_limit);
     const std::uint64_t command_ordinal = ++command_ordinal_;
     record_close_first(whole_close && projected_limit >= closable && scope.lots != 0);
@@ -10909,7 +10909,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const bool closes_full_position = (!one_lot || one_lot->whole_id) && close_basis > 0.0
         && ((std::isfinite(frozen_qty) && frozen_qty >= close_basis - 1e-10)
             || (projected_limit >= close_basis
-                && std::isnan(effective_qty) && requested_percent >= 100.0 - 1e-9));
+                && std::isnan(pending_qty) && requested_percent >= 100.0 - 1e-9));
     bool reversal_pair = false;
     if (closes_full_position && current != 0.0) {
         const auto opposite_entry = [&](const PlacementSnapshot& candidate) {
@@ -11132,7 +11132,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // rejected only at the next opening.  Its close must be a child of that
     // candidate: if the re-entry is refused, the legacy close is suppressed
     // rather than flattening the carried seed on its own.
-    const bool all_in_percent = !one_lot && std::isnan(effective_qty)
+    const bool all_in_percent = !one_lot && std::isnan(pending_qty)
         && requested_percent >= 100.0 - 1e-9
         && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && config_.default_qty_value >= 100.0;

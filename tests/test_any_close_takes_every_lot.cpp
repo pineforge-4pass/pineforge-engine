@@ -8,7 +8,9 @@
 #include "entry_amount_fixture.hpp"
 
 #include <cstddef>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -125,9 +127,10 @@ const Row rows[] = {
 };
 
 std::string text(const std::vector<double>& units) {
-    std::string line;
-    for (const double value : units) line += (line.empty() ? "" : " ") + std::to_string(value);
-    return line;
+    std::ostringstream line;
+    line << std::setprecision(17);
+    for (std::size_t i = 0; i < units.size(); ++i) line << (i ? " " : "") << units[i];
+    return line.str();
 }
 
 bool check(const Row& row, double side, bool at_close) {
@@ -144,7 +147,7 @@ bool check(const Row& row, double side, bool at_close) {
     const auto got = book.by_close(at_close ? 0 : 1);
     const bool compared = done && book.before == side * held;
     if (compared && got == want && book.after == side * row.after) return true;
-    std::cerr << (compared ? "FAIL " : "NOT COMPARED ") << row.name
+    std::cerr << std::setprecision(17) << (compared ? "FAIL " : "NOT COMPARED ") << row.name
               << (side > 0 ? ", long" : ", short") << (at_close ? ", on the close" : ", next open")
               << ": held " << book.before << '/' << side * held << ", closed of each lot "
               << text(got) << " / " << text(want) << ", left " << book.after << '/'
