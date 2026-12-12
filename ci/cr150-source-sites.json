@@ -33226,7 +33226,7 @@
    "symbol": "next",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #3",
+    "namespace #2",
     "bool java_string_hash ( std :: string_view text , std :: uint32_t & hash ) noexcept #1",
     ") #1",
     "+ + k ) #1"
@@ -33240,7 +33240,7 @@
    "symbol": "remaining",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #3",
+    "namespace #2",
     "bool source_fifo_close_needs_resolution ( double units , const std :: vector < PyramidEntry > & lots , const std :: vector < double > & preceding_closes ) #1"
    ],
    "cls": "decl",
@@ -33252,7 +33252,7 @@
    "symbol": "remaining",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #3",
+    "namespace #2",
     "bool source_fifo_close_needs_resolution ( double units , const std :: vector < PyramidEntry > & lots , const std :: vector < double > & preceding_closes ) #1"
    ],
    "cls": "grow",
@@ -33264,7 +33264,7 @@
    "symbol": "remaining",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #3",
+    "namespace #2",
     "bool source_fifo_close_needs_resolution ( double units , const std :: vector < PyramidEntry > & lots , const std :: vector < double > & preceding_closes ) #1"
    ],
    "cls": "grow",
@@ -33276,7 +33276,7 @@
    "symbol": "lots",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #3",
+    "namespace #2",
     "std :: optional < double > decimal_floor_lot ( double units , double grid ) noexcept #1"
    ],
    "cls": "assign",
@@ -33451,7 +33451,7 @@
    "symbol": "rows",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "PineExitCommentDefinition saved_comments ( const detail :: CommandScratchRun * run , CommentLookup key ) #1"
    ],
    "cls": "assign",
@@ -33463,7 +33463,7 @@
    "symbol": "rows",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "void save_comments ( const CommentSlot & slot , CommentLookup key , const PineExitCommentDefinition & notes ) #1"
    ],
    "cls": "assign",
@@ -33475,7 +33475,7 @@
    "symbol": "rows",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "void save_comments ( const CommentSlot & slot , CommentLookup key , const PineExitCommentDefinition & notes ) #1",
     "else if ( notes ) #1"
    ],
@@ -33488,7 +33488,7 @@
    "symbol": "slot",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "class ExitCommentCall #1",
     "public : ExitCommentCall ( CommentSlot & slot , PineExitCommentDefinition notes ) #1"
    ],
@@ -33501,7 +33501,7 @@
    "symbol": "next",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "template < class Submit > auto submit_with_comments ( CommentSlot slot , const PineExitCommentDefinition & notes , Submit submit ) #1"
    ],
    "cls": "assign",
@@ -33513,7 +33513,7 @@
    "symbol": "next",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "template < class Submit > auto submit_with_comments ( CommentSlot slot , const PineExitCommentDefinition & notes , Submit submit ) #1",
     "struct Restore #1",
     "~ Restore ( ) #1"
@@ -33527,7 +33527,7 @@
    "symbol": "next",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "PineExitCommentDefinition submission_comments ( const CommentSlot & slot , const PlacementSnapshot & row ) #1",
     "if ( slot ) #1"
    ],
@@ -33540,7 +33540,7 @@
    "symbol": "rows",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "template < class Relative , class PerEntry , class Bound , class Commands , class . . . Queues > void reclaim_exit_comments ( ExitCommentBook & book , const PlacementTable & placements , const Relative & relative , const PerEntry & per_entry , const Bound & bound , const std :: vector < PlacementSnapshot > & reopens , const Commands & commands , const Queues & . . . queues ) #1"
    ],
    "cls": "assign",
@@ -33552,7 +33552,7 @@
    "symbol": "owners",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "template < class Relative , class PerEntry , class Bound , class Commands , class . . . Queues > void reclaim_exit_comments ( ExitCommentBook & book , const PlacementTable & placements , const Relative & relative , const PerEntry & per_entry , const Bound & bound , const std :: vector < PlacementSnapshot > & reopens , const Commands & commands , const Queues & . . . queues ) #1"
    ],
    "cls": "assign",
@@ -33564,7 +33564,7 @@
    "symbol": "kept_comment_rows",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "template < class Relative , class PerEntry , class Bound , class Commands , class . . . Queues > void reclaim_exit_comments ( ExitCommentBook & book , const PlacementTable & placements , const Relative & relative , const PerEntry & per_entry , const Bound & bound , const std :: vector < PlacementSnapshot > & reopens , const Commands & commands , const Queues & . . . queues ) #1",
     "const auto keep = [ & ] ( CommentLookup key ) #1"
    ],
@@ -33577,7 +33577,7 @@
    "symbol": "queued",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #6",
+    "namespace #5",
     "template < class Relative , class PerEntry , class Bound , class Commands , class . . . Queues > void reclaim_exit_comments ( ExitCommentBook & book , const PlacementTable & placements , const Relative & relative , const PerEntry & per_entry , const Bound & bound , const std :: vector < PlacementSnapshot > & reopens , const Commands & commands , const Queues & . . . queues ) #1"
    ],
    "cls": "assign",
@@ -33749,7 +33749,7 @@
    "symbol": "cohort_sides",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -33761,7 +33761,7 @@
    "symbol": "unbound",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -33773,7 +33773,7 @@
    "symbol": "legs_by_origin",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -33785,7 +33785,7 @@
    "symbol": "immediate_closes_by_bar",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -33797,7 +33797,7 @@
    "symbol": "legs",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "const std :: vector < std :: uint64_t > * legs_of ( PineOrderFamily family , std :: uint64_t origin ) const noexcept #1"
    ],
@@ -33810,7 +33810,7 @@
    "symbol": "legs_by_origin",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "void fold ( std :: uint64_t incarnation , const PlacementSnapshot & row , const std :: vector < native_order :: RequestHandle > & live ) #1",
     "if ( exit_leg ( row . family ) ) #1",
@@ -33825,7 +33825,7 @@
    "symbol": "unbound",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "void fold ( std :: uint64_t incarnation , const PlacementSnapshot & row , const std :: vector < native_order :: RequestHandle > & live ) #1",
     "if ( exit_leg ( row . family ) ) #1",
@@ -33840,7 +33840,7 @@
    "symbol": "immediate_closes_by_bar",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "void fold ( std :: uint64_t incarnation , const PlacementSnapshot & row , const std :: vector < native_order :: RequestHandle > & live ) #1",
     "else if ( row . family = = PineOrderFamily :: Close && row . immediately ) #1"
@@ -33854,7 +33854,7 @@
    "symbol": "immediate_closes_by_bar",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1",
     "void fold ( std :: uint64_t incarnation , const PlacementSnapshot & row , const std :: vector < native_order :: RequestHandle > & live ) #1",
     "else if ( row . family = = PineOrderFamily :: Close && row . immediately ) #1"
@@ -33868,7 +33868,7 @@
    "symbol": "fresh",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "AdapterLookupIndex * adapter_lookup_index ( IExecutionConsumer * consumer , const void * owner , std :: uint64_t run , bool create = true ) noexcept #1",
     "try #1"
    ],
@@ -33881,7 +33881,7 @@
    "symbol": "fresh",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #8",
+    "namespace #7",
     "[ [ gnu :: noinline ] ] AdapterLookupIndex * adopt_lookup_index ( NativeExecutionConsumer & native , const void * owner , std :: uint64_t run ) noexcept #1",
     "try #1"
    ],
@@ -41260,7 +41260,7 @@
    "symbol": "key",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #15",
+    "namespace #14",
     "[ [ gnu :: noinline ] ] std :: int64_t civil_chart_day_key ( AdapterLookupIndex * index , std :: int64_t secs ) noexcept #1"
    ],
    "cls": "assign",

@@ -101,14 +101,6 @@ extern "C" std::uint64_t pineforge_cr277_diagnostic_hits(int site) noexcept {
         ? cr277_pending_close_pushes[site].load(std::memory_order_relaxed) : 0;
 }
 #endif
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-namespace {
-thread_local double (*adapter_execution_value_fixture)(const char*, double) = nullptr;
-}
-void fixture_adapter_execution_values(double (*fixture)(const char*, double)) noexcept {
-    adapter_execution_value_fixture = fixture;
-}
-#endif
 bool PineExecutionAdapter::modeled_input() const {
     if (input_scheduler_ && input_scheduler_->input_is_observed_ticks()) {
         return false;
@@ -166,12 +158,6 @@ void check_slippage_fill_price(double value, bool has_basis) {
                                               EngineValueReason::numeric_overflow);
     }
 }
-
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-double fixture_adapter_execution_value(const char* site, double value) {
-    return adapter_execution_value_fixture ? adapter_execution_value_fixture(site, value) : value;
-}
-#endif
 
 bool same_double_bits(double left, double right) noexcept {
     std::uint64_t left_bits = 0;
@@ -4341,9 +4327,6 @@ std::optional<double> PineExecutionAdapter::pooc_fee_units(
     const double money = default_percent_of_equity() / 100.0 * sizing.equity;
     const double cash = source_money_round(money);
     double unit = source_money_round(tv_pooc_fee_grossed_unit(sizing.price));
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    unit = fixture_adapter_execution_value("fee.adapter.grossed_unit", unit);
-#endif
     if (!std::isfinite(unit))
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                               EngineValueReason::numeric_overflow);
@@ -4386,9 +4369,6 @@ bool PineExecutionAdapter::core_sizes_default_opening(bool is_long) const {
     PineSizingSnapshot sizing = sizing_snapshot();
     if (!finite_positive(sizing.mark)) return false;
     sizing.price = default_market_sizing_price(sizing.mark, is_long);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    sizing.price = fixture_adapter_execution_value("slippage.default.core", sizing.price);
-#endif
     check_slippage_fill_price(sizing.price, std::isfinite(sizing.mark));
     mark_sizing_equity(sizing, sizing.mark);
     return finite_positive(default_sizing_units(sizing))
@@ -6677,9 +6657,6 @@ void PineExecutionAdapter::record_opening_fee(
         const double total = opened + std::abs(event.closed_units);
         fee = total > 0.0 ? config_.commission_value * opened / total : 0.0;
     }
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    fee = fixture_adapter_execution_value("fee.adapter.opening", fee);
-#endif
     if (!std::isfinite(fee)) {
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                               EngineValueReason::numeric_overflow);
@@ -9666,9 +9643,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             units = kNaN;
             if (finite_positive(sizing.mark)) {
                 sizing.price = default_market_sizing_price(sizing.mark, is_long);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-                sizing.price = fixture_adapter_execution_value("slippage.default.signal", sizing.price);
-#endif
                 check_slippage_fill_price(sizing.price, std::isfinite(sizing.mark));
                 mark_sizing_equity(sizing, sizing.mark);
                 units = default_sizing_units(sizing);
@@ -10102,10 +10076,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // ab9714be pine_strategy_commands.cpp:325-328: pure stop placement sizing price includes directional slippage ticks
         const double slip = (is_long ? 1.0 : -1.0) * config_.slippage * staged_.syminfo.mintick;
         default_stop_sizing_price = (marketable ? signal : stop_price) + slip;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        default_stop_sizing_price = fixture_adapter_execution_value(
-            "slippage.default.stop", default_stop_sizing_price);
-#endif
         check_slippage_fill_price(default_stop_sizing_price,
                                   std::isfinite(marketable ? signal : stop_price));
     }
@@ -10237,9 +10207,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             next_extreme, staged_.syminfo.mintick)
             + (is_long ? 1.0 : -1.0) * config_.slippage
                 * staged_.syminfo.mintick;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        coof_market_fill = fixture_adapter_execution_value("slippage.recalc.entry", coof_market_fill);
-#endif
         check_slippage_fill_price(coof_market_fill, std::isfinite(next_extreme));
         if (finite_positive(coof_market_fill) && finite_positive(current_quote)
             && !source_same_point(current_quote, coof_market_fill, staged_.syminfo.mintick)) {
@@ -10271,9 +10238,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         coof_market_fill = nearest_tick(next_extreme, staged_.syminfo.mintick)
             + (is_long ? 1.0 : -1.0) * config_.slippage
                 * staged_.syminfo.mintick;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        coof_market_fill = fixture_adapter_execution_value("slippage.recalc.entry_tick", coof_market_fill);
-#endif
         check_slippage_fill_price(coof_market_fill, std::isfinite(next_extreme));
     }
     if (pure_stop_entry && explicit_fixed && current != 0.0
@@ -10683,9 +10647,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         // up. The rounding reads no direction: a short market order is sized
         // the same way, as before.
         snapshot.sizing.price = default_market_sizing_price(snapshot.sizing.mark, is_long);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        snapshot.sizing.price = fixture_adapter_execution_value("slippage.default.snapshot", snapshot.sizing.price);
-#endif
         check_slippage_fill_price(snapshot.sizing.price, std::isfinite(snapshot.sizing.mark));
         mark_sizing_equity(snapshot.sizing, snapshot.sizing.mark);
     }
@@ -13146,9 +13107,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             next_waypoint, staged_.syminfo.mintick)
             + (buy ? 1.0 : -1.0) * config_.slippage
                 * staged_.syminfo.mintick;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        coof_close_fill = fixture_adapter_execution_value("slippage.recalc.close", coof_close_fill);
-#endif
         check_slippage_fill_price(coof_close_fill, std::isfinite(next_waypoint));
         const bool extreme_target = next_waypoint_index == 1 || next_waypoint_index == 2;
         const bool valid_prices = finite_positive(coof_close_fill) && finite_positive(current_quote);
@@ -19238,9 +19196,6 @@ void PineExecutionAdapter::order(const SourceId& id, bool is_long, double qty, d
                 next_waypoint, staged_.syminfo.mintick)
                 + (is_long ? 1.0 : -1.0) * config_.slippage
                     * staged_.syminfo.mintick;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-            coof_market_fill = fixture_adapter_execution_value("slippage.recalc.order", coof_market_fill);
-#endif
             check_slippage_fill_price(coof_market_fill, std::isfinite(next_waypoint));
             if (finite_positive(next_waypoint) && finite_positive(current_quote)
                 && !source_same_point(current_quote, next_waypoint, staged_.syminfo.mintick)) {
