@@ -119,6 +119,9 @@ Lifecycle lifecycle(const StopHost& host) {
                 assert(result.executed == 0);
                 result.executed = event.ordinal;
                 result.timestamp = applied->effective_time_ms();
+                // A quantity fixed at the call is complete, so its fill
+                // resolves no terms and carries the price itself.
+                if (result.terms == 0) result.price = applied->resolved_price;
             }
         } else if (const auto* rejected = std::get_if<orders::MatchRejectedEvent>(&*event.command)) {
             if (rejected->handle().incarnation == result.incarnation) {
@@ -163,8 +166,17 @@ void matrix() {
                         ++rows;
                         continue;
                     }
+                    std::printf("percent %.0f pyramiding %d %s crossing %d: activated %d, terms %d, "
+                                "filled %d, refused %d, price %.2f (batch %.2f), tick %+lld ms\n",
+                                percent, pyramid, long_side ? "long" : "short", static_cast<int>(crossing),
+                                observed.activated != 0, observed.terms != 0, observed.executed != 0,
+                                observed.rejected != 0, observed.price, historical.price,
+                                static_cast<long long>(observed.timestamp - data.activation_time));
+                    std::fflush(stdout);
                     assert(observed.incarnation != 0);
-                    assert(observed.activated != 0 && observed.terms > observed.activated);
+                    assert(observed.activated != 0);
+                    // Only a size left open at the call is resolved at the fill.
+                    assert(percent == 0.0 || observed.terms > observed.activated);
                     const double level = long_side ? 101.0 : 99.0;
                     const double print = crossing == Crossing::Touch ? level
                         : (long_side ? 101.5 : 98.5);
@@ -178,7 +190,8 @@ void matrix() {
                         assert(stream.physical_position().signed_units == 0.0);
                         assert(stream.native_working_requests().empty());
                     } else {
-                        assert(observed.rejected == 0 && observed.executed > observed.terms);
+                        assert(observed.rejected == 0
+                               && observed.executed > std::max(observed.activated, observed.terms));
                         assert(observed.timestamp == data.activation_time);
                         assert(stream.physical_position().signed_units != 0.0);
                     }
