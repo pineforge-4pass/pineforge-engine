@@ -252,6 +252,7 @@ static void test_reissue_over_pending_entry_arms_a_pair_per_instance() {
         CHECK(near(eng.size(i), 1.0));
         CHECK(near(eng.exit_price(i), 95.0));
     }
+    // Recorded on TradingView (the paired-bracket probe): T1 then T2 close the carried lot before T1 then T2 close the add.
     if (eng.trade_count() == 4) {
         CHECK(eng.exit_id(0) == std::string("T1"));
         CHECK(near(eng.entry_price(0), 100.0));   // carried lot
@@ -263,6 +264,53 @@ static void test_reissue_over_pending_entry_arms_a_pair_per_instance() {
         CHECK(near(eng.entry_price(3), 110.0));   // added lot
     }
     CHECK(near(eng.position_size(), 0.0));        // pre-fix: 2.0 survived
+}
+
+namespace {
+
+class WaitingExitProbe final : public BracketProbe {
+public:
+    WaitingExitProbe() {
+        // Keep each stop on its own lot so FIFO cannot hide which filled first.
+        close_entries_rule_any_ = true;
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) strategy_entry("A", true, kNaN, kNaN, 2.0);
+        if (bar_index_ == 1) {
+            strategy_entry("B", true, 96.0, kNaN, 1.0);
+            strategy_exit("XB", "B", kNaN, 90.0, kNaN, kNaN, kNaN, 100.0, "", 1.0);
+        }
+        if (bar_index_ == 2)
+            strategy_exit("XA", "A", kNaN, 90.0, kNaN, kNaN, kNaN, 100.0, "", 2.0);
+    }
+};
+
+}  // namespace
+
+static void test_waiting_exit_takes_age_at_entry_fill() {
+    WaitingExitProbe eng;
+    const std::vector<Bar> bars{
+        mk(100, 101, 99, 100, 1000),
+        mk(100, 101, 99, 100, 2000),  // A opens; B and XB are placed.
+        mk(100, 101, 98, 100, 3000),  // XA starts working while B waits.
+        mk(100, 101, 95,  97, 4000),  // B fills and XB starts working.
+        mk( 97,  98, 89,  91, 5000),  // Both stops are reached.
+    };
+    eng.run(bars.data(), static_cast<int>(bars.size()));
+    CHECK_SETUP(eng.last_error().empty());
+
+    // Derived, not measured: XA works before XB because XB waits for B to fill.
+    CHECK(eng.trade_count() == 2);
+    if (eng.trade_count() != 2) return;
+    const auto first = eng.get_trade(0);
+    const auto second = eng.get_trade(1);
+    CHECK(first.entry_id == "A" && first.exit_id == "XA");
+    CHECK(first.entry_bar_index == 1 && first.exit_bar_index == 4);
+    CHECK(near(first.qty, 2.0) && near(first.entry_price, 100.0) && near(first.exit_price, 90.0));
+    CHECK(second.entry_id == "B" && second.exit_id == "XB");
+    CHECK(second.entry_bar_index == 3 && second.exit_bar_index == 4);
+    CHECK(near(second.qty, 1.0) && near(second.entry_price, 96.0) && near(second.exit_price, 90.0));
 }
 
 // ---- (ii) a consumed leg arms ONE leg; the limit closes exactly 1 unit -----
@@ -910,7 +958,7 @@ int main(int argc, char** argv) {
                     && row != "withdrawn-unfilled" && row != "percent-on-add"
                     && row != "percent-after-fill" && row != "unequal-percent-after-fill"
                     && row != "spent-tp-fill-order" && row != "zero-percent-share"
-                    && row != "pending-add-shares")) {
+                    && row != "pending-add-shares" && row != "waiting-exit-age")) {
         std::printf("unknown reservation row\n");
         return 2;
     }
@@ -919,6 +967,8 @@ int main(int argc, char** argv) {
         test_consumed_leg_and_capped_entry();
         test_rerun_reproduces_the_leg_census();
     }
+    if (row.empty() || row == "waiting-exit-age")
+        test_waiting_exit_takes_age_at_entry_fill();
     if (row.empty() || row == "percentage-retention")
         test_percentage_facts_survive_family_withdrawal();
     if (row.empty() || row == "retention-cycle")
