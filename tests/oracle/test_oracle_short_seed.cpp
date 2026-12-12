@@ -755,8 +755,12 @@ void run_gate_control(GateControl control) {
     // side, so close(Short) queues nothing when the projection is long.
     // Each count is derived from the rule; the old value had no
     // TradingView reading.
+    // Derived, not measured: a waiting stop does not move the projected
+    // position, so the held short keeps the one entry slot. PricedEntry
+    // expects the stop and the close: 3 -> 2.
     const std::size_t expected_queued =
-        (control == GateControl::ProcessOnClose || control == GateControl::CalcOnFills)
+        (control == GateControl::ProcessOnClose || control == GateControl::CalcOnFills
+         || control == GateControl::PricedEntry)
             ? 2U : 3U;
     // round 8 family S: the general same-bar market-transaction model
     // (PendingOrder::sbmt_member) does not need the kernel's exact-object
