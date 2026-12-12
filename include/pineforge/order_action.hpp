@@ -310,7 +310,9 @@ struct MaintenanceTerms {
         // Cut the restore to steps before applying the multiple.
         const double restore = shortfall / (unit_value * rate);
         const double step = *quantity_step;
-        const double steps = asked_step_count(restore, step);
+        // The quotient is cut into steps as it is, with no allowance for
+        // the last bit: a shortage just below a whole step is that step less.
+        const double steps = std::floor(restore / step);
         // Both the minimum and the cap are counts, before conversion to units.
         const double count = steps > 0.0 ? multiple * steps : std::max(1.0, std::round(1.0 / step));
         return std::min(count, held_step_count(held, step)) * step;
