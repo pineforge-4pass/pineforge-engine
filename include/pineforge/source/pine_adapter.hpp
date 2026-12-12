@@ -2685,6 +2685,12 @@ private:
     std::optional<native_order::Transact> working_movement(
         const PlacementSnapshot&, const native_order::Request&, double held,
         const native_order::RemainingUnits* = nullptr) const;
+    std::optional<native_order::Transact> working_movement(
+        const PlacementSnapshot&, native_order::RequestHandle, double held) const;
+    template<class Previous>
+    order_action::PositionProjection projection_after_replacement(
+        const PlacementSnapshot*, const Previous&,
+        const PlacementSnapshot&, const native_order::Request&) const;
     void project_replacement(const PlacementSnapshot&, const native_order::Request&,
                              const PlacementSnapshot&, const native_order::Request&);
     double working_position(double held) const;
@@ -2924,7 +2930,7 @@ private:
                                   double live, native_order::Transact amount);
     void withdraw_unfunded_replacement(const SourceId&,
         std::optional<order_action::PriceFields> failed_price = std::nullopt);
-    void withdraw_live_predecessor(const SourceId&);
+    void withdraw_live_predecessor(const PlacementSnapshot&, const native_order::Request&);
     void credit_close_ledger(const SourceId&, double units);
     void book_close_ledger(const SourceId&, double units);
 

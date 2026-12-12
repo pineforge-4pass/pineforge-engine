@@ -6056,22 +6056,11 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
             reissue.keep_binding = detail::carry_reissue_bindings();
             // Read the same remaining amount as working_position before
             // replace retires the handle. A rejected replace moves nothing.
-            std::optional<native_order::Transact> previous;
-            const auto* point = detail::callback_point(host);
-            if (point && predecessor_snapshot && contributes_to_position(
-                    *predecessor_snapshot, capture_order_birth(), point->decision.script_bar_open_ms)) {
-                const auto& core = detail::run_consumer(host).request_core();
-                if (const auto* live = core.find_live(*existing_handle))
-                    previous = working_movement(*predecessor_snapshot, live->request(),
-                        physical.signed_units, std::get_if<native_order::RemainingUnits>(&live->remaining));
-            }
+            const auto projected = projection_after_replacement(
+                predecessor_snapshot, *existing_handle, snapshot, request);
             const auto result = host.replace(*existing_handle, request, reissue);
             if (result.status == native_order::ReplaceStatus::Replaced && result.successor) {
-                if (previous && contributes_to_position(
-                        snapshot, capture_order_birth(), point->decision.script_bar_open_ms)) {
-                    if (const auto next = working_movement(snapshot, request, physical.signed_units))
-                        projection_.replace(*previous, *next);
-                }
+                projection_ = projected;
                 // ab9714be pine_strategy_host.cpp:239-241 + 270-275: the flatten
                 // unbinds every exit's leg activation and the fresh open rebinds
                 // only RETAINED activations, so a same-id exit that replaces a
@@ -8822,19 +8811,48 @@ std::optional<native_order::Transact> PineExecutionAdapter::working_movement(
     return native_order::Transact{held > 0.0 ? -units : units};
 }
 
+std::optional<native_order::Transact> PineExecutionAdapter::working_movement(
+        const PlacementSnapshot& row, native_order::RequestHandle handle, double held) const {
+    const auto& core = detail::run_consumer(require_host()).request_core();
+    const auto* live = core.find_live(handle);
+    if (!live) return std::nullopt;
+    return working_movement(row, live->request(), held,
+        std::get_if<native_order::RemainingUnits>(&live->remaining));
+}
+
+// The replacement key has already matched. Resolve the previous amount
+// from its live handle or queued request only if both calls count now.
+template<class Previous>
+order_action::PositionProjection PineExecutionAdapter::projection_after_replacement(
+        const PlacementSnapshot* prior, const Previous& previous,
+        const PlacementSnapshot& row, const native_order::Request& request) const {
+    const auto* point = detail::callback_point(require_host());
+    if (!point || !prior) return projection_;
+    const auto birth = capture_order_birth();
+    const auto open = point->decision.script_bar_open_ms;
+    if (!contributes_to_position(*prior, birth, open) || !contributes_to_position(row, birth, open))
+        return projection_;
+    const double held = detail::run_position(require_host()).signed_units;
+    const auto old_amount = working_movement(*prior, previous, held);
+    if (!old_amount) return projection_;
+
+    auto projected = projection_;
+    if (prior->family == row.family) {
+        // Only the same function corrects its earlier market call.
+        if (const auto next = working_movement(row, request, held))
+            projected.replace(*old_amount, *next);
+    } else {
+        // The working book will include the new signed amount in full.
+        // Keep the old call's projected balance as its working slot empties.
+        projected.cancel(projection_.position(old_amount->signed_units) + old_amount->roundoff, 0.0);
+    }
+    return projected;
+}
+
 void PineExecutionAdapter::project_replacement(
         const PlacementSnapshot& prior, const native_order::Request& previous,
         const PlacementSnapshot& row, const native_order::Request& request) {
-    const auto* point = detail::callback_point(require_host());
-    if (!point) return;
-    const auto birth = capture_order_birth();
-    const auto open = point->decision.script_bar_open_ms;
-    if (!contributes_to_position(prior, birth, open) || !contributes_to_position(row, birth, open))
-        return;
-    const double held = detail::run_position(require_host()).signed_units;
-    const auto old_amount = working_movement(prior, previous, held);
-    const auto new_amount = working_movement(row, request, held);
-    if (old_amount && new_amount) projection_.replace(*old_amount, *new_amount);
+    projection_ = projection_after_replacement(&prior, previous, row, request);
 }
 
 double PineExecutionAdapter::working_position(double held) const {
@@ -8971,12 +8989,19 @@ bool PineExecutionAdapter::admit_submit_transaction(
     return true;
 }
 
-void PineExecutionAdapter::withdraw_live_predecessor(const SourceId& id) {
-    const auto prior = live_by_source_key_.find(checked_live_key(id));
+void PineExecutionAdapter::withdraw_live_predecessor(
+        const PlacementSnapshot& row, const native_order::Request& request) {
+    const auto prior = live_by_source_key_.find(checked_live_key(row.source_id));
     if (prior != live_by_source_key_.end()) {
         const native_order::RequestHandle handle = prior->second;
-        if (require_host().cancel(handle).status == native_order::CancelStatus::Cancelled)
+        const auto& rows = std::as_const(placement_);
+        const auto found = rows.find(handle.incarnation);
+        const auto projected = projection_after_replacement(
+            found == rows.end() ? nullptr : &found->second, handle, row, request);
+        if (require_host().cancel(handle).status == native_order::CancelStatus::Cancelled) {
+            projection_ = projected;
             retire(handle);
+        }
     }
 }
 
@@ -10525,7 +10550,7 @@ void PineExecutionAdapter::submit_entry_with_policy(
     // Sizing has already counted the predecessor. Once the new order
     // waits here, the old one must leave the book before the next call.
     const auto stage_entry = [&] {
-        withdraw_live_predecessor(id);
+        withdraw_live_predecessor(snapshot, request);
         auto queued = std::find_if(pending_entries_.begin(), pending_entries_.end(),
             [&](const PendingEntry& value) { return value.replacement_key == id; });
         PendingEntry pending{std::move(request), std::move(snapshot), id, context.follows_pooc_flatten};
