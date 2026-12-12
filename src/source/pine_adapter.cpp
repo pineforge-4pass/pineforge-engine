@@ -21248,6 +21248,47 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
         result.shape = native_order::OpeningShape::Transact;
         return result;
     }
+    // Measured on TradingView with an owned script (2026-12-10), bar magnifier
+    // on, process_orders_on_close and calc_on_order_fills off, default
+    // percent-of-equity sizing: an entry placed while an opposite position was
+    // open is an order for that position plus its own units. When another
+    // entry placed on the same bar against the same position turned it inside
+    // this bar, after the bar's open, this stop entry still opens its own
+    // units plus that position. A turn at the bar's open leaves it its own
+    // units, as before. The turning entry's fill consumed this row's carry
+    // (on_applied), so the size is read from the turning entry's placement.
+    const bool own_side_at_fill = facts.position.signed_units != 0.0
+        && ((facts.position.signed_units > 0.0) == source.is_long);
+    if (bar_magnifier_ && !config_.process_orders_on_close && !config_.calc_on_order_fills
+        && source.family == PineOrderFamily::Entry && source.opening
+        && !std::isfinite(source.requested_qty)
+        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        && finite_positive(source.exit_levels.stop)
+        && !finite_positive(source.exit_levels.limit)
+        && own_side_at_fill
+        && source.projection_position_side
+            != static_cast<std::int32_t>(PositionSide::FLAT)
+        && ((source.projection_position_side
+                == static_cast<std::int32_t>(PositionSide::LONG)) != source.is_long)
+        && source.placement_cycle + 1 == current_position_cycle_
+        && position_open_bar_index_ == facts.cursor.point.interval_index
+        && position_open_phase_ != NativePathPhase::Open
+        && result.units && finite_positive(*result.units)) {
+        const auto lots = require_host().native_open_lots(kNaN);
+        if (!lots.empty()) {
+            const auto turn = placement_.find(lots.front().entry_incarnation);
+            if (turn != placement_.end() && turn->second.family == PineOrderFamily::Entry
+                && turn->second.is_long == source.is_long
+                && turn->second.placement_cycle == source.placement_cycle
+                && turn->second.projection_position_side == source.projection_position_side
+                && turn->second.placement_script_open_ms == source.placement_script_open_ms
+                && finite_positive(turn->second.projection_tv_carry_qty)) {
+                result.units = *result.units + turn->second.projection_tv_carry_qty;
+                result.shape = native_order::OpeningShape::Transact;
+                return result;
+            }
+        }
+    }
     // With process_orders_on_close and calc_on_order_fills both off, a
     // same-bar close(held id); cancel(that lot's exit); opposite market entry
     // transacts its own units plus the position held before that close.
