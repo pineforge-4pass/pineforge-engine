@@ -184,8 +184,8 @@ bool call_at_close() {
     });
 }
 
-// Derived from v7x :171. Both held lots supply the count. FIFO takes
-// the second share from the older intervening lot.
+// Derived, not measured: both held lots set the close size, but FIFO
+// takes the second share from the older intervening lot.
 bool separated_lots() {
     Book book(.001, {}, [](Book& b, int bar) {
         if (bar == 0) b.strategy_entry("held", true, omitted, omitted, 1.001);
@@ -207,7 +207,8 @@ bool separated_lots() {
 }
 
 // Even the sum of the held lot and one more step can be off grid.
-// Derived from v7x :163 and :78. The new lot must get exactly its step.
+// Derived, not measured: the turn closes the remainder and opens
+// exactly the one step requested for the new lot.
 bool turn(int side) {
     Book book(.001, {}, [=](Book& b, int bar) {
         if (bar == 0) b.strategy_entry("held", side > 0, omitted, omitted, 1.001);

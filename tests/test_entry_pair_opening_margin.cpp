@@ -57,6 +57,7 @@ bool check(Amount a, bool buy) {
     const bool done = p.completed({flat(0, 100), flat(1, 100), flat(2, 100)});
     const auto* opening = p.only_fill("opening");
     const auto* peer = p.only_fill("unit");
+    // Require both handles and one fill per order before comparing their order and size.
     if (!done || !p.opening || !p.peer || !opening || !peer || p.fills.size() != 2) {
         const std::string reason = std::string(label)
             + ": completed " + std::to_string(done) + "/1, requests "

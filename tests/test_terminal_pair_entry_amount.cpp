@@ -51,9 +51,8 @@ bool check(Amount a, bool sell_first) {
     const bool units = a == Amount::Fixed || a == Amount::UntypedUnits;
     bool ok = report(!measured ? "NOT COMPARED" : (p.qualified == units ? "PASS" : "FAIL"),
                      sell_first ? "sell qualification" : "buy qualification", a);
-    // The second call transacts the projected opposite book plus its own
-    // unit. In a fixed sell-then-buy pair the buy fills first
-    // with its own unit plus the pending sell (six), then sells five.
+    // Derived, not measured: the second order includes the first order's
+    // size plus one, so one unit remains even if the buy of six fills first.
     const double contracts = a == Amount::Cash || units ? 5 : 5.25;
     const std::array<const Fill*, 2> observed{p.only_fill("budget"), p.only_fill("unit")};
     const auto matches = [&](const std::array<const Fill*, 2>& rows) {
@@ -109,6 +108,8 @@ bool check_mixed(Amount a, bool buy, Book book) {
             if (const auto* rejected = std::get_if<no::MatchRejectedEvent>(&*event.command))
                 ok &= rejected->request().label != "five";
         }
+        // Derived, not measured: the cap blocks the extra five, so the turn
+        // closes the budget order's units and opens one on the other side.
         ok &= budget->ordinal < unit->ordinal
             && budget->closed == 0 && unit->closed == std::abs(signed_qty)
             && unit->opened == (buy ? -1 : 1) && p.live_position_size() == unit->opened;

@@ -27,6 +27,8 @@ struct Row {
     }
     bool split() const { return calls == Calls::Sum; }
     bool check_drop() const {
+        // Reusing the ID also leaves no old units for a second close,
+        // so check that the journal gains no command.
         return magnified && (calls == Calls::Between || calls == Calls::Before
                              || calls == Calls::Sum || calls == Calls::Reopen);
     }
@@ -208,6 +210,8 @@ int check(Row row) {
         equal(n + "open at end", t.open_at_end, false);
     }
     // expectation corrected: 0 -> 1 for Reopen, because the new long stays open.
+    // Derived, not measured: the first close takes the only short,
+    // so the second cannot close the new long just because it shares the ID.
     equal("final position", host.live_position_size(), row.calls == Calls::Reopen ? 1.0 : 0.0);
     if (row.check_drop()) {
         // The dropped statement leaves the preceding orders alone at the call,
@@ -216,6 +220,7 @@ int check(Row row) {
         equal("rows before second close", host.before_rows, preceding);
         equal("rows after second close", host.after_rows, preceding);
         equal("events during second close", host.events_during_close, 0U);
+        // Reopen sends no finish order, so there is no ordinal to check.
         if (row.calls != Calls::Reopen)
             equal("finish ordinal", host.finish_ordinal, row.calls == Calls::Sum ? 5U : 4U);
     }

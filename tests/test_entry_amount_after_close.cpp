@@ -31,11 +31,12 @@ bool check(Amount a, bool all) {
     const char* label = all ? "close_all" : "empty close";
     const auto* seed = p.only_fill("seed");
     const auto* close = p.only_fill(all ? "__close__" : "__pine_close_all");
+    // Check the seed and the original order handle before comparing fills.
     if (!done || !p.original || !seed || seed->bar != 1
         || seed->opened != 1 || seed->price != 80)
         return report("NOT COMPARED", label, a);
-    // At the sending close, 825 / 240 floors to 3.25; 4.25% of 20,080
-    // buys 3.5. The turn owns the close and leaves nothing for close_all.
+    // Derived, not measured: at 240 per contract, 825 buys 3.25 in quarter
+    // steps and 4.25% of 20,080 buys 3.5. The turn itself closes the seed.
     const double contracts = a == Amount::Cash ? 3.25 : 3.5;
     const auto* next = p.only_fill("next");
     const bool ok = p.fills.size() == 2 && !close && !p.parent && next && next->incarnation == p.original

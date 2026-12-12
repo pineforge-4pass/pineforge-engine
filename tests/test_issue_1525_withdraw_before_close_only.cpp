@@ -11,7 +11,7 @@
 // close-only order. The older expectation was inferred from an order that
 // *passed* the submit check and failed at its fill. Those are different cases.
 // expectation corrected: no fill -> close at the stop, because no opening
-// units survived the submit check. Derived from K6 :86 (CORE 12-11).
+// units survived the submit check.
 namespace {
 using namespace pineforge;
 
@@ -89,7 +89,8 @@ int expect(const char* what, double actual, double expected) {
 }
 } // namespace
 
-// derived from K6 :86 (CORE 12-11): the stop still closes at its own level.
+// Derived, not measured: the stop closes the short at its own level
+// before the script can cancel it at the end of the bar.
 int main() {
     Host host;
     host.run(kBars, kBarCount, "15", "15");

@@ -294,6 +294,8 @@ int run_rows() {
     check_row({"5. no-recalculation control: row 1 with calc_on_order_fills off",
                false, false, 68.44, short_feed(68.63, 68.445), true, 68.44, 68.67});
     check_fill_born_stop(68.445);
+    // Derived, not measured: the lower low crosses the stop outright,
+    // so the sell still fills at the stop on bar 3.
     check_fill_born_stop(68.43);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

@@ -10893,8 +10893,8 @@ void PineExecutionAdapter::flush_pending_closes() {
         // ab9714be pine_strategy_commands.cpp:694-696: strategy_close returns immediately when position is flat (<= kQtyEpsilon)
         if (std::abs(physical.signed_units) <= internal::kQtyEpsilon) continue;
         const double available = std::abs(physical.signed_units);
-        // v7x :171-173. The call fixes the FIFO count. Covering the book
-        // now does not give the order any lots added before its fill.
+        // The call fixes the FIFO count. Even a full close here cannot
+        // increase its count to include lots added before it fills.
         const double target = site.target;
         const bool closes_full = target >= available - internal::kQtyEpsilon;
         if (closes_full) {

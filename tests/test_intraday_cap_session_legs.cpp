@@ -130,11 +130,13 @@ bool one_night_still_halts() {
 
 // expectation corrected: cap close at 10:15 -> bracket at 17:45, because
 // the morning range has its own fill count without any metadata.
-// #1382 (_inputs/e1382/issue-1382.md:60): TradingView renewed the order count
+// #1382: TradingView reset the order count
 // at each leg, so the night fills cannot force the morning short to close.
 bool default_counts_each_leg() {
     Script s(carried_exit_steps(), false);
     s.replay();
+    // Derived, not measured: the short stays below the new leg's six-fill
+    // limit, so the bracket closes it at 17:45.
     return expect_last(s, "default leg", 4, at(10, 0), at(17, 45), false);
 }
 } // namespace

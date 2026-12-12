@@ -17,15 +17,17 @@ struct Row {
     double qty;
 };
 
+// Measured on TradingView: with a one-unit step, both 1.5 and 1.9 round
+// down to one unit for entries and partial closes in either direction.
 constexpr Row rows[] = {
-    {"entry_long_15",   false, true,  1.5}, // O.29, CORE 12-11, o29 capture
-    {"entry_long_19",   false, true,  1.9}, // O.29, CORE 12-11, o29 capture
-    {"entry_short_15",  false, false, 1.5}, // O.29, CORE 12-11, o29 capture
-    {"entry_short_19",  false, false, 1.9}, // O.29, CORE 12-11, o29 capture
-    {"close_long_15",   true,  true,  1.5}, // O.29, CORE 12-11, o29 capture
-    {"close_long_19",   true,  true,  1.9}, // O.29, CORE 12-11, o29 capture
-    {"close_short_15",  true,  false, 1.5}, // O.29, CORE 12-11, o29 capture
-    {"close_short_19",  true,  false, 1.9}, // O.29, CORE 12-11, o29 capture
+    {"entry_long_15",   false, true,  1.5},
+    {"entry_long_19",   false, true,  1.9},
+    {"entry_short_15",  false, false, 1.5},
+    {"entry_short_19",  false, false, 1.9},
+    {"close_long_15",   true,  true,  1.5},
+    {"close_long_19",   true,  true,  1.9},
+    {"close_short_15",  true,  false, 1.5},
+    {"close_short_19",  true,  false, 1.9},
 };
 
 class Book final : public source::PineStrategyHost {
@@ -109,7 +111,7 @@ int main(int argc, char** argv) {
     if (argc == 2) for (const auto& row : rows) {
         if (std::string_view(argv[1]) == row.name) return Book(row).check();
     }
-    std::fprintf(stderr, "NOT COMPARED: expected one O.29 row name, got %d arguments: %s\n",
+    std::fprintf(stderr, "NOT COMPARED: expected one row name, got %d arguments: %s\n",
                  argc - 1, argc > 1 ? argv[1] : "(missing)");
     return 2;
 }

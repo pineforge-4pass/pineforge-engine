@@ -29,8 +29,8 @@
 // every other live order is an exit leg that does not trail and whose limit
 // the print does not reach, and the turn is admitted on the untouched book
 // (plain_reversal_admitted_at_open). This book meets that, so the test is
-// expected to pass on the base: a pin. What sent the reported run down the
-// other branch is open (see the lane report).
+// expected to pass on the base. It is still unclear why the reported run
+// cut the short before the turn.
 //
 // Target, apart from the closest rows in the tree: the bracketed turn of
 // test_margin_call_bracketed_turn_at_open (row B1) turns a short opened from

@@ -365,6 +365,8 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             CHECK(reverse.position() == 0);
             CHECK(reverse.latched());
             if (reverse.trade_count() == 2) {
+                // Derived, not measured: REVERSE takes the last slot and
+                // closes FIRST before the risk close flattens the new side.
                 CHECK(reverse.get_trade(0).exit_id == "REVERSE");
                 CHECK(reverse.get_trade(0).exit_price == (is_long ? 112 : 88));
                 check_risk_row(reverse.get_trade(1), "REVERSE", is_long ? 112 : 88,

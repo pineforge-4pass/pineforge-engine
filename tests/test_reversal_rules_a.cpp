@@ -248,8 +248,9 @@ Result half_close_then_turn(bool any) {
         s.strategy_close("second", "partial", missing, 50);
         s.entry("turn", true, turn);
     });
-    // was engine-only; per #1236 (FIFO) the turn opens its full three.
-    // Both tables spend nine units; ANY keeps the engine's named half close.
+    // Derived, not measured: closing two of eight shorts leaves six,
+    // so the turn buys nine to close those six and open three long.
+    // ANY takes the two from the named lot; FIFO takes them from the first.
     if (any)
         return compare(b, bars(), -2 * lot, 2, turn,
                        {{"second", -half, "Close entry(s) order second", 2, 3, level, level, "partial"},
@@ -356,8 +357,8 @@ Result close_then_sell_then_buy() {
                                        {"buy", 1, "sell", 2, 2}, {"buy", 1, "", 2}});
 }
 
-// was engine-only; per #1150 the turn owns the closing fill.
-// The later whole-position close has no projected long left to close.
+// Derived, not measured: the turn takes the only long unit, so
+// close_all has nothing left to close and the new short stays open.
 Result close_all_after_one_turn() {
     Book b(settings(), [](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", true);

@@ -117,8 +117,9 @@ private:
     double before = na;
 };
 
-// K6 :86. At the send close only 3 of the sell's 26 units close. Its
-// 23 opening units cost 460; the account has 431. At 18 they would fit.
+// Derived, not measured: only 3 of the 26 units can close the long.
+// The other 23 cost 460 at submission, more than the 431 available.
+// At 18 they would fit.
 // Base: the signed request keeps all 26. Expected: 3 close at the stop.
 bool stop_keeps_only_close() {
     const Row row{"stop_submit_closing_units", 431, 0, [](Book& b, int i) {
@@ -131,8 +132,9 @@ bool stop_keeps_only_close() {
         b.expect("final position", b.positions.back(), 0);
 }
 
-// K6 :86 and K2 :58. An unfunded replacement from flat removes the
-// older working order as well. Base: a second stop-limit still rests.
+// Derived, not measured: the replacement cancels the old stop, but
+// 30 units at 20 cost more than 431, so no order remains.
+// Base: a second stop-limit still rests.
 bool stop_limit_replacement() {
     const Row row{"stop_limit_unfunded_replacement", 431, 0, [](Book& b, int i) {
         if (i == 0 || i == 1) b.strategy_order("rest", true, i == 0 ? 2 : 30, 19, 24);
@@ -148,8 +150,9 @@ bool stop_limit_replacement() {
         b.expect_fills({}) && b.expect("final position", b.positions.back(), 0);
 }
 
-// K6 :86. The kept closing part still has *both* levels. Activation
-// alone cannot close the holding. Base: all 26 remain executable.
+// Derived, not measured: the closing part keeps both levels, so the
+// stop at 18 activates the sale but it must wait for the limit at 22.
+// Base: all 26 remain executable.
 bool stop_limit_keeps_both_levels() {
     const Row row{"stop_limit_closing_units_wait_for_limit", 431, 0, [](Book& b, int i) {
         if (i == 0) b.strategy_entry("held", true, na, na, 3);
@@ -161,10 +164,10 @@ bool stop_limit_keeps_both_levels() {
         b.expect("final position", b.positions.back(), 0);
 }
 
-// K6 :86-:88. Send equity is 375 + 4*(30-20) = 415. Only the
-// 20 opening units are charged: 400 fits at submit, 415 fits exactly
-// at the fill. Neither the full transaction nor the seed capital fits.
-// Control for an admitted order; use the fill, before any K7 slice.
+// Derived, not measured: the short's gain raises equity to
+// 375 + 4*(30-20) = 415. Only the 20 opening units need margin.
+// They cost 400 at submission and exactly 415 at the fill.
+// Check the fill before any margin call reduces the new position.
 bool opening_units_fit() {
     const Row row{"stop_opening_units_fit", 375, 0, [](Book& b, int i) {
         if (i == 0) b.strategy_entry("held", false, na, na, 4);
@@ -182,8 +185,8 @@ bool opening_units_fit() {
     return b.expect("buy fills", buys, 1);
 }
 
-// K6 :87. The exit has no opening part. At the gap its eight units at
-// 27 would exceed the send budget of 161. The full reduction still fills.
+// Derived, not measured: the exit opens nothing, so all eight units
+// close even though their value at 27 exceeds the original budget of 161.
 bool closing_only_exit() {
     const Row row{"exit_has_no_opening_margin", 161, 0, [](Book& b, int i) {
         if (i == 0) b.strategy_entry("held", true, na, na, 8);
@@ -194,9 +197,9 @@ bool closing_only_exit() {
         b.expect("flat", b.positions.back(), 0);
 }
 
-// K3 :69, P4 :136. Three already-resting buy stops, no market order
-// in the gap batch. All three share a level; the last stop was written
-// on a different bar. Equal levels keep submit order.
+// Derived, not measured: the gap crosses all three stops at the same
+// level, so they fill in submission order even across different bars.
+// No market order competes with them.
 bool gap_stop_queue() {
     const Row row{"three_resting_stops_at_gap", 1000, 0, [](Book& b, int i) {
         if (i == 0) {
@@ -210,8 +213,8 @@ bool gap_stop_queue() {
                                        {"third", 2, 25, 0, 3}});
 }
 
-// K2 :58, K6 :88. With the same key and q, this is a new send on the
-// later bar. The held short gains 8, so its replacement can buy at 24.
+// Derived, not measured: resubmitting the same order uses the short's
+// gain of 8, so 475 + 8 now covers the 20 opening units at 24.
 bool resubmitted_stop_uses_new_funds() {
     const Row row{"resent_stop_uses_replacement_equity", 475, 0, [](Book& b, int i) {
         if (i == 0) b.strategy_entry("held", false, na, na, 2);

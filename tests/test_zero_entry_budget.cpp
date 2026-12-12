@@ -53,6 +53,8 @@ bool check(Amount a, Route r, const char* label) {
         : sell ? std::vector<Bar>{flat(0, 120), flat(1, 80), flat(2, 80)}
         : std::vector<Bar>{flat(0, 80), flat(1, 80), flat(2, 80), flat(3, 80)});
     const auto* seed = p.only_fill("seed");
+    // Derived, not measured: the opposite market entry closes the seed
+    // even with a zero budget, leaving nothing for the later close.
     const auto* close = p.only_fill(buy ? "protect" : "budget");
     if (!done || p.calls != 1 || !seed || seed->bar != (counted ? 0 : 1)
         || seed->price != (buy ? 100 : 80) || seed->opened != 1 || seed->closed != 0
@@ -71,7 +73,6 @@ bool check(Amount a, Route r, const char* label) {
         }
     }
     if (seed_orders != 1) return report("NOT COMPARED", label, a);
-    // Zero buys no new contracts. An opposite market call still closes the one held.
     const int expected_orders = sell || buy ? 0 : 1;
     const bool no_trade = p.fills.size() == (sell ? 1U : 2U)
         && p.live_position_size() == (sell ? 1 : 0);

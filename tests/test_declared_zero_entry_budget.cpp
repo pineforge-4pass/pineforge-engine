@@ -127,6 +127,7 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     Probe p(a, s.route, b);
     const bool done = p.completed(tape(s.route));
     std::vector<std::uint64_t> handles;
+    // Count cancellations of the prior budget order separately from the witness.
     int witness_accepts = 0, witness_cancels = 0, prior_cancels = 0, replacements = 0;
     std::uint64_t replaced = 0, no_effect = 0;
     for (const auto& e : p.native_events(0)) {
@@ -202,6 +203,8 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
         ok &= handles.size() == 2 && handles.front() == p.at_call.incarnation
             && handles.front() != handles.back();
     if (funded || turn_closes) {
+        // Derived, not measured: a turn sent first closes the seed itself,
+        // even if its budget buys no new units, so no separate close fills.
         ok &= fill && !handles.empty() && fill->incarnation == handles.back()
             && fill->bar == s.fill_bar && fill->price == s.price
             && fill->opened == position && fill->closed == (sell || turn_closes ? 1 : 0)

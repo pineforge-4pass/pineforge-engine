@@ -423,6 +423,8 @@ Match turn_names_held_lots_exit() {
     });
     b.play({flat(), flat(), flat(), flat()});
     if (!starts(b, 1, held)) return Match::not_compared;
+    // Derived, not measured: the turn sells two units to close one long
+    // and open one short, leaving no long for the later close_all.
     return trades(b, -held, {{"held", "turn", held, 1, 2, mid, "held", mid},
                              {"turn", "", -held, 2, 3, mid, "turn", mid}});
 }

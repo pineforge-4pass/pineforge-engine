@@ -107,11 +107,11 @@ public:
         const bool keep = position_after_stop() * c.held > 0;
         bool ok = true;
         if (c.buy || c.preopen_call) {
-            // v7x :116-:118 and :229: the order model's margin call settles at the print with the lots left there.
+            // Derived, not measured: the stop closes up to 80 units at the open.
+            // The remaining position needs no margin cut, so only the stop closes a trade.
             if (closed_trade_count() != 1)
                 throw std::runtime_error("expected 1 closed trade, got " + std::to_string(closed_trade_count()));
             const auto trade = closed_trade(0);
-            // v7x :116-:118 and :229: the order model's margin call settles at the print with the lots left there.
             ok = live_position_size() == position_after_stop()
                  && trade.exit_price == (c.buy ? 104.25 : 96) && trade.qty == (keep ? c.requested : 80);
             (ok ? std::cout : std::cerr) << (ok ? "PASS " : "FAIL ") << c.name

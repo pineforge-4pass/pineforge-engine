@@ -70,6 +70,8 @@ bool check(Route r, const char* label) {
     const auto* seed = p.only_fill("seed");
     const auto* close = p.only_fill(r == Route::CloseAll ? "__close__" : "__pine_close_all");
     const auto* market = p.only_fill("market");
+    // Derived, not measured: the original market order closes the seed
+    // and opens five shorts, so its fill cancels the sibling directly.
     if (!done || p.held != 1 || !p.original.incarnation || !p.sibling.incarnation
         || !seed || seed->bar != (counted ? 0 : 1) || seed->opened != 1
         || close || !market || market->incarnation != p.original.incarnation

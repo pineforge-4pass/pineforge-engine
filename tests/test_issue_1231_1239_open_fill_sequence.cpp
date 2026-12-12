@@ -64,6 +64,8 @@ public:
             return false;
         }
         const auto& fill = fills[at];
+        // At t = 0 the engine records the start of the phase, whose
+        // raw price can differ from the price booked for the trade.
         if (at + 1 == position && fill.side == side && fill.phase == phase && fill.t == 0.0
             && fill.print == print && fill.price == price)
             return true;
@@ -86,6 +88,8 @@ int main() {
                                    {52, 55, 51.75, 53, 41, 480000}};
     OpenSequence script;
     script.run(bars, 3, "1", "1", false);
+    // The sale starts the open phase. The buy starts the move toward
+    // the low, so both phases start at the opening price.
     const bool s1 = script.check("s1", 1, "sell", bars[2].open, Phase::Open, bars[2].open);
     const bool s2 = script.check("s2", 2, "buy", bars[2].open, Phase::Low, bars[2].open);
     // derived from the rule, not measured; the old value cites no TradingView reading

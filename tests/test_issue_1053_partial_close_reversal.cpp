@@ -411,6 +411,8 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {second, "__close__", c.lot_is_long, lot_qty},
         };
     case Shape::FlattenedAndReopenedNewCycle:
+        // Derived, not measured: at the next open the buy fills first,
+        // whether it reopens the long or reverses the short.
         if (c.lot_is_long) {
             return {
                 {first, "__close__" + first, c.lot_is_long, lot_qty},

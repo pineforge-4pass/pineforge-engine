@@ -152,6 +152,8 @@ int measure(const Row& row, bool witness = false) {
         || add.price != add_price || add.opened != row.add || add.closed != 0
         || p.before_trigger != book)
         return invalid("same-side add did not establish the specified book");
+    // Check the stop's timing and price here. The fill can be valid
+    // even if the original sell cannot close the entire larger position.
     if (rev.id != "Reverse" || !rev.stop || rev.bar != 4 || rev.phase != Phase::Low
         || rev.price != stop_price)
         return invalid("stop did not fill at its price on the downward leg");
@@ -164,6 +166,8 @@ int measure(const Row& row, bool witness = false) {
     // opening at the sending close even when the stop is cheaper.
     const double required = own * seed_price * point_value * fx * margin_percent / 100;
     const double sell = held + (required <= capital ? own : 0.0);
+    // Derived, not measured: the later buy enlarges the long but not
+    // the sell, so only units left after closing the long open short.
     const double expected_closed = std::min(book, sell);
     const double expected_open = -(sell - expected_closed);
     const double expected_end = book - sell;

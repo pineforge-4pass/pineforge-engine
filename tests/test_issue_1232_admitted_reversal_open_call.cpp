@@ -176,6 +176,8 @@ void rounding_only_at_fill() {
     book.feed(signal, signal, open, 0.25);
     CHECK(book.signal_position == -seed);
     CHECK(book.trade_count() == 1);
+    // Derived, not measured: at 3.3 per contract the long fits exactly,
+    // so the turn sent on bar 2 closes all ten shorts at bar 3's open.
     book.expect_trade(0, false, seed, 1, signal, 3, open, "Long");
     CHECK(book.position() == qty);
 }
@@ -193,6 +195,8 @@ void declined_reversal() {
     book.feed(kSignal, kSignal, kDeclinedOpen, kTick);
     CHECK(book.signal_position == -qty);
     CHECK(book.trade_count() == 1);
+    // Derived, not measured: the refused turn leaves the short under
+    // margin by less than one contract, so one is cut at bar 3's open.
     book.expect_trade(0, false, kContractStep, 1, kSignal, 3, kDeclinedOpen, "__margin_call__");
     CHECK(book.position() == -(qty - kContractStep));
 }

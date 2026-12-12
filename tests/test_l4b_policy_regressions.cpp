@@ -253,7 +253,8 @@ void percent_close_keeps_the_filled_cohort_at_the_call() {
     DeferredPercentClose host;
     run(host, {bar(1'000), bar(2'000), bar(3'000), bar(4'000), bar(5'000)});
     CHECK(host.trade_count() == 1);
-    // Half of the two filled units is one. The two-unit add fills later.
+    // Derived, not measured: the close targets half of the two units
+    // held at the call, so the pending buy leaves 2 + 2 - 1 = 3.
     if (host.trade_count() == 1) CHECK(near(host.get_trade(0).qty, 1.0));
     CHECK(near(host.live_position_size(), 3.0));
 }

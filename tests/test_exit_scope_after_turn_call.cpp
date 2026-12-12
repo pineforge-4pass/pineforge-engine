@@ -189,22 +189,17 @@ void check_refusal(const char* name, double stop, double high, double later_high
 
 int main() {
     // Measured on TradingView (engine main matched the recording): the stop survives a partial margin call and a withdrawn turn.
-    // v7x :35, :85, :116, :126; src/native_order.cpp:8585-8588.
     check("withdrawn after a partial liquidation", 550.0, true, 0.0);
     // Measured on TradingView (engine main matched the recording): withdrawing the turn leaves the held side's stop working.
-    // v7x :35, :78, :85, :139; src/native_order.cpp:8585-8588.
     check("withdrawn with ample funds", 100000.0, true, -4.0);
     // Derived, not measured: the turn closes the short at the open before the stop level is reached.
-    // v7x :85-86, :207, :227-228.
     check("filled at the next open", 100000.0, false, 1.0);
 
-    // Measured shape, synthetic values: v7x :214, :227; src/source/pine_adapter.cpp:2380-2391.
+    // The following three checks use synthetic values for the behavior measured on TradingView.
     // Measured on TradingView (engine main matched the recording): a refused turn leaves the stop dormant.
     check_refusal("touch after refusal", 130, 131, 131, -1);
-    // Measured shape, synthetic values: v7x :116, :227; src/source/pine_adapter.cpp:2956-2965.
     // Measured on TradingView (engine main matched the recording): a margin call revives the stop before its level is reached.
     check_refusal("touch after revival", 142, 138, 143, 5);
-    // Measured shape, synthetic values: v7x :116, :227; src/source/pine_adapter.cpp:2977-3012.
     // Measured on TradingView (engine main matched the recording): a stop already crossed closes the rest at the call's price.
     check_refusal("past the stop at revival", 130, 138, 143, 4);
     return failures == 0 ? 0 : 1;

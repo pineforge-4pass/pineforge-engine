@@ -1639,6 +1639,8 @@ void check_run_features(const Run& run) {
         const double r1 = 1.5 - 1.1;                      // 0.3999999999999999
         // expectation corrected: 0.30000000000000004 -> 0.3, because
         // the survivor is the difference of whole steps on this grid.
+        // Derived, not measured: taking four of seven tenths leaves 0.3,
+        // so the next 0.5 close takes that lot and the entire 0.2 lot.
         const double keep7 = 0.3;
         if (p1 && p1->ev.closed_trade_count == 2) {
             const Trade& a = h.get_report_trade(static_cast<int>(p1->ev.first_trade_index));

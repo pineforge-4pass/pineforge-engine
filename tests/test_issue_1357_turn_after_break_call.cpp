@@ -18,8 +18,8 @@
 // the open (plain_reversal_at_open), nothing else rests beside it
 // (reversal_precedes_other_orders) and the turn is admitted on the untouched
 // book (plain_reversal_admitted_at_open). This book meets all three, so the
-// test is expected to pass on the base: a pin of that order. What sent the
-// reported run down the other branch is open (see the lane report).
+// test is expected to pass on the base. It is still unclear why the
+// reported run cut the short before the turn.
 //
 // Target, apart from the closest rows in the tree: the plain turn of
 // test_margin_call_bracketed_turn_at_open (row B2) leaves its short under

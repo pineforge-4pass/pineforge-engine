@@ -1171,6 +1171,8 @@ void check_session_leg_losses(RiskBoundaryStrat& s, bool is_long) {
 // expectation corrected: 3 trades -> 2, because each losing leg counts separately.
 void check_session_leg_halt(RiskBoundaryStrat& s, bool is_long) {
     CHECK(s.last_error().empty());
+    // Derived, not measured: the night and day losses reach the limit
+    // of two, so the next entry is blocked and the position stays flat.
     CHECK(near(s.position_after_attempt, 0.0));
     if (has_two_boundary_trades(s)) check_session_leg_losses(s, is_long);
     CHECK(near(s.position(), 0.0));
@@ -1191,7 +1193,7 @@ void test_pine_max_cons_loss_days_counts_each_session_leg() {
     }
 }
 
-// #1382 (_inputs/e1382/issue-1382.md:67): without changing settings, TradingView
+// #1382: With the default settings, TradingView
 // halted after the losing night and day legs of the same trading day, long and short.
 void test_pine_max_cons_loss_days_counts_legs_without_metadata() {
     std::printf("test_pine_max_cons_loss_days_counts_legs_without_metadata\n");
@@ -1202,7 +1204,7 @@ void test_pine_max_cons_loss_days_counts_legs_without_metadata() {
     }
 }
 
-// #1382 (_inputs/e1382/issue-1382.md:67): each losing leg counted toward the halt.
+// #1382: Each losing leg counted toward the halt.
 // The engine's day and unknown metadata cases must keep that measured risk count.
 void test_pine_max_cons_loss_days_counts_legs_with_day_or_unknown_metadata() {
     std::printf("test_pine_max_cons_loss_days_counts_legs_with_day_or_unknown_metadata\n");

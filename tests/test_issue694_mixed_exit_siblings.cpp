@@ -399,6 +399,8 @@ void check_crossover_exit(const std::vector<Bar>& bars, bool priced_target) {
     changed[22].high = 1100.0;
     changed[22].close = 1100.0;
     const Result control = run(changed);
+    // Derived, not measured: the last bar stays at the entry price,
+    // so neither target is reached and the one reported trade stays open.
     const bool control_pass = control.error.empty() && control.reports == 1 && control.closed == 0;
     std::printf("ROW %s CONTROL reports=%d expected=1 closed=%d expected=0 error=\"%s\"\n",
                 row, control.reports, control.closed,

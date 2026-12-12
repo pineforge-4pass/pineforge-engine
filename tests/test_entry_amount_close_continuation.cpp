@@ -29,10 +29,11 @@ bool check(Amount a) {
     const auto* seed = p.only_fill("seed");
     const auto* close = p.only_fill("__pine_close_all");
     const auto* next = p.only_fill("opposite");
+    // The seed fill and original entry handle establish the starting position and order.
     const bool measured = done && p.held == 1 && p.original && seed && seed->bar == 0
         && seed->opened == 1;
-    // At 80, with point value 2, 825 cash buys 5 contracts and 4.25% of
-    // 20,000 buys 5.25. The opposite entry itself closes the held unit.
+    // Derived, not measured: the turn closes the seed in the second fill
+    // and opens 5 or 5.25 contracts from 825 or 850 at 160 per contract.
     const double contracts = a == Amount::Cash ? 5 : 5.25;
     const std::array<const Fill*, 2> observed{seed, next};
     const auto matches = [&](const std::array<const Fill*, 2>& rows) {

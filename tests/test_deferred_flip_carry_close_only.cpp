@@ -386,6 +386,8 @@ static void test_double_flip_same_side_is_not_same_position_cycle() {
     p.run(bars, 6);
 
     // expectation corrected: -1 -> 0, because the two-unit sell exactly closes the new lot.
+    // Derived, not measured: the stop keeps the two-unit size set
+    // against the first long, so both units go to closing the new long.
     CHECK(near(p.pos_size(), 0.0));
     CHECK(p.trade_count() == 3);
 }
@@ -462,6 +464,8 @@ static void test_same_cycle_live_greater_than_frozen_unchanged() {
     p.run(bars, 5);
 
     // expectation corrected: -1 -> +1 and 3 -> 2 trades, because only two units sell.
+    // Derived, not measured: the stop was sized to reverse one unit,
+    // so it closes two of the three lots and leaves one long.
     CHECK(near(p.pos_size(), 1.0));
     CHECK(p.trade_count() == 2);
 }
@@ -501,6 +505,8 @@ static void test_default_fixed_exact_size_unchanged() {
     p.run(bars, 5);
 
     // expectation corrected: -1 -> 0, because the two-unit sell closes both live longs.
+    // Derived, not measured: the original long and the default short
+    // set the sell size to 1 + 1 before the second long fills.
     CHECK(near(p.pos_size(), 0.0));
     CHECK(p.trade_count() == 2);
 }

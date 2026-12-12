@@ -376,6 +376,8 @@ void test_oca_cancel_floored_opposite_bound() {
         CHECK(bits(probe.sibling_at_placement) == bits(1.0));
         // expectation corrected: flat -> the signed remainder, because the
         // whole raw order trades and only the held part closes the seed.
+        // Derived, not measured: 2.625 rounds down to 2.5 in quarter steps,
+        // so the primary order closes one unit and opens 1.5 on bar 1.
         const double remainder = executable - opposite_units;
         const double position = is_long ? remainder : -remainder;
         CHECK(bits(probe.position_after_primary) == bits(position));

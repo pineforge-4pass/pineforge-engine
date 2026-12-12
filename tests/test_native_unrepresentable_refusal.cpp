@@ -735,8 +735,10 @@ void grid_cases() {
     CHECK(!no::quantity_on_grid(left_a, 0.1));
     CHECK(!no::quantity_on_grid(left_b, 0.1));
     CHECK(!no::quantity_on_grid(left_c, 0.1));
-    // Reduce{ScopeFraction{1}} of a book seeded off its grid
-    // resolves to the book's own held total and closes it whole.
+    // Seed the fractional lot directly because subtracting whole steps
+    // now leaves a whole number of steps. The close follows the seed.
+    // Derived, not measured: a 100% close takes every lot at its actual
+    // size, even when that size falls between steps of 0.1.
     {
         const auto o = run_case({"grid-fraction-no-fill",
             {{Step::Transact, 0.1}, {Step::Seed, left_a, 0},
@@ -756,16 +758,16 @@ void grid_cases() {
         filled(o, 3, left_c + 0.2, 0.0, left_c + 0.2, {});
         CHECK(o.steps.size() == 4 && o.steps[3].rows == std::vector<double>({left_c, 0.2}));
     }
-    // A fraction below one is still floored onto the grid.
+    // Derived, not measured: 75% of 0.1875 is 0.140625, which rounds
+    // down to one step of 0.1 and leaves 0.0875.
     {
         const auto o = run_case({"grid-fraction-part",
             {{Step::Transact, 0.2}, {Step::Seed, left_b, 0},
              {Step::Fraction, 0.75}}, 0.1});
         filled(o, 2, 0.1, 0.0, 0.1, {left_b - 0.1});
     }
-    // A Reduce whose units are a FIFO boundary of its scope -- the head lot's
-    // own size, a prefix, the whole book -- is admitted on the grid and closes
-    // whole lots.
+    // Derived, not measured: a reduction can close a whole lot or a
+    // sequence of whole lots in FIFO order without rounding their sum.
     {
         const auto o = run_case({"grid-own-lot",
             {{Step::Transact, 0.1}, {Step::Seed, left_a, 0},
@@ -790,7 +792,8 @@ void grid_cases() {
         filled(o, 4, prefix, 0.0, prefix, {0.3});
         CHECK(o.steps.size() == 5 && o.steps[4].rows == std::vector<double>({left_c, 0.2}));
     }
-    // A bound scope's own boundary: its opening's lot.
+    // Derived, not measured: binding the close to the second lot lets
+    // it take all 0.125 units without splitting the first lot of 0.5.
     {
         const double big = 0.125;
         CHECK(!no::quantity_on_grid(big, 0.1));
@@ -841,7 +844,8 @@ void grid_cases() {
         CHECK(o.steps.size() == 4
               && o.steps[3].submit == static_cast<int>(no::RequestRejectReason::OffGrid));
     }
-    // AUDIT4 F5b/c/d: after the whole-scope close nothing is left to trip on.
+    // Derived, not measured: the full close takes both 0.125 and 0.2,
+    // so each following order starts with an empty book.
     const std::vector<Step> dust_book = {
         {Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0}, {Step::Fraction, 1.0}};
     {
@@ -874,6 +878,8 @@ void grid_cases() {
         if (o.steps.size() == 4) {
             CHECK(o.steps[3].terminal == 1);
             // expectation corrected: 0.3 - (39.1 - 39) -> 0.2, two steps remain.
+            // Derived, not measured: the sale takes 391 of 393 tenths,
+            // leaving exactly two tenths for the final close.
             CHECK(o.steps[3].filled == std::vector<double>({0.2}));
             CHECK(o.steps[3].book.empty());
         }
@@ -1026,7 +1032,8 @@ no::Request script_request(no::OrderIntent intent) {
     return r;
 }
 
-// {0.5, A'} by bar 4.
+// Open the second lot on the grid, then set its size to 0.125 on bar 4
+// so it keeps its original handle but no longer fits the 0.1 grid.
 Script dust_book_script() {
     Script s;
     s[0] = [](ScriptHost& h) { h.put("open-0.5", script_request(no::Transact{0.5})); };
@@ -1043,6 +1050,8 @@ const Terminal& terminal_of(const ScriptOutcome& o, const char* label) {
 }
 
 void scripted_grid_cases() {
+    // The second lot holds the 0.125 set on bar 4, so both that lot
+    // and the full 0.625 book fall between grid steps.
     const double a = 0.125;
     const double u = 0.5 + a;           // U, the book's own total
     const double two = 0.5 - 0.3;       // what a close of 0.3 leaves of the 0.5 lot

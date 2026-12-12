@@ -941,7 +941,8 @@ void shape_own_quantity_oca_cancel_order_reports_its_close() {
     check_reported_transaction(host.probe, host.fill);
 }
 
-// The buy spends one of its two units closing the short; one opens long.
+// Derived, not measured: the two-unit buy closes the one-unit short
+// and opens the remaining unit long.
 void shape_own_quantity_oca_cancel_order_crosses_the_short() {
     OwnQuantityOrder host(2.0, true);
     run_own_quantity_order(host, "larger own-quantity OCA cancel order");
@@ -1268,18 +1269,23 @@ void pending_reports_match_later_applied_events() {
     using N = NamedClose;
     const ReportCase rows[] = {
         // name, command, Named, Other, close, operand, own, default, booked close/open
+        // Derived, not measured: the first close leaves three of four units,
+        // so the four-unit order closes three and opens one.
         {"oca-partial", C::CancelGroup, 4, 0, N::Units, 1, 4, 1, 3, 1},
         {"oca-full", C::CancelGroup, 4, 0, N::Full, kNaN, 4, 1, 0, 4},
         {"oca-full-smaller", C::CancelGroup, 4, 0, N::Full, kNaN, 2, 1, 0, 2},
         {"plain-partial", C::Order, 4, 0, N::Units, 1, 3, 1, 3, 0},
         {"plain-excess", C::Order, 4, 0, N::Units, 1, 5, 1, 3, 2},
         {"plain-grid", C::Order, 4, 0, N::Units, 1, 3.75, 1, 3, 0, 1},
-        // The five-unit order closes the remaining balance and opens the difference.
+        // Derived, not measured: the order keeps all five units, closes
+        // whatever the named closes leave and opens the difference.
         {"named-half", C::CancelGroup, 2, 3, N::Percent, 50, 5, 1, 4, 1},
         {"named-half-varied", C::CancelGroup, 4, 1, N::Percent, 50, 5, 1, 3, 2},
         {"named-units", C::CancelGroup, 2, 3, N::Units, 0.5, 5, 1, 4.5, 0.5},
         {"named-all", C::CancelGroup, 2, 3, N::Full, kNaN, 5, 1, 3, 2},
         {"named-half-rest", C::CancelGroup, 2, 3, N::HalfThenRest, kNaN, 5, 1, 3, 2},
+        // Derived, not measured: the default size is five, so closing
+        // the two held units leaves three to open.
         {"default-capped", C::Order, 2, 0, N::None, kNaN, kNaN, 5, 2, 3},
         {"default-small", C::Order, 2, 0, N::None, kNaN, kNaN, 1, 1, 0},
         {"default-full", C::Order, 2, 0, N::Full, kNaN, kNaN, 5, 0, 5},
@@ -1481,6 +1487,8 @@ void pending_reports_at_the_close_boundary() {
         return ReportCase{name, Command::CancelGroup, 1, 0, NamedClose::Units, close, own, 1, closed, opened};
     };
     const CloseSchedule rows[] = {
+        // Derived, not measured: the queued close leaves 0.5 short,
+        // so the 0.75 buy closes 0.5 and opens 0.25 on either input.
         {order("fill-queued-close", 0.5, 0.75, 0.5, 0.25), T::Fill},
         {order("fill-queued-close-finer-input", 0.5, 0.75, 0.5, 0.25), T::FillOnFinerInput, 102},
         // Recorded on TradingView 2026-12-12 without recalculation on fills: market before limit.

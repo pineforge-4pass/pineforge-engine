@@ -458,11 +458,9 @@ void test_placement_to_fill_config_changes() {
     // (9523.8 <= 10000). Bar 1 opens 104 and touches 105: the placement lot
     // fills at the level (95.238 x 105 = 9999.99 <= 10000) whatever moved
     // in the commission / margin settings since the call — the order's
-    // quantity is the order's. #345 2026-10-05: a slipped price over the
-    // per-unit budget opens nothing. One tick of slippage books 105.01, and
-    // 95.238 x 105.01 = 10000.94 > 10000, so no trade opens. A declaration
-    // change to FIXED sizing leaves the default-percent partition, so the
-    // snapshot is not consumed and the fill-time FIXED quantity (7) opens.
+    // quantity is the order's. A declaration change to FIXED sizing leaves
+    // the default-percent partition, so the snapshot is not consumed and
+    // the fill-time FIXED quantity (7) opens.
     struct Expected {
         PostPlacementMutation mutation;
         PositionSide side;
@@ -472,6 +470,8 @@ void test_placement_to_fill_config_changes() {
     const Expected expected[] = {
         {PostPlacementMutation::COMMISSION,
          PositionSide::LONG, 95.238, 105.0},
+        // Derived, not measured: one tick of slippage raises the cost
+        // to 95.238 x 105.01, above the 10000 budget, so no trade opens.
         {PostPlacementMutation::SLIPPAGE,
          PositionSide::FLAT, 0.0, 0.0},
         {PostPlacementMutation::MARGIN,

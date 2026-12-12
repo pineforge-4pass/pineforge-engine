@@ -409,6 +409,8 @@ void default_budgets_open_their_call_time_units() {
     cash.script = "L.C.";
     cash.run(bars.data(), static_cast<int>(bars.size()));
     REQUIRE(cash.trade_count() == 1);
+    // Derived, not measured: at 125, the cash budget of 5000 buys 40 units
+    // and 25% of 100000 buys 200.
     CHECK(bits(cash.rows()[0].qty) == bits(5000.0 / 125.0));
 
     // A percentage default quantity: lowered.
@@ -1105,9 +1107,7 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
         CHECK(bits(floor_quantity_grid(quotient, account.qty_step)) == bits(booked));
         std::printf("  [typed percent flat ] booked=%.17g kernel=%.17g\n", booked, quotient);
     }
-    // (c) A typed CASH reversal: 10 long at 100 reversed by a 500-cash short
-    //     at 104. The closing row keeps the long's 10; the short opens
-    //     floor(500 / 104) = 4 on the one-unit grid.
+    // (c) A typed CASH reversal closes the ten long units at 104.
     {
         Account account;
         account.capital = 10000.0;
@@ -1125,7 +1125,8 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
         REQUIRE(pine.trade_count() == 2);
         CHECK(bits(pine.rows()[0].qty) == bits(10.0));
         const double booked = pine.rows()[1].qty;
-        // #139 fixes the budget at the sending close: 500 / 100 buys five.
+        // Derived, not measured: the short gets 500 / 100 = 5 units
+        // because the budget converts at the close when the order is sent.
         CHECK(bits(booked) == bits(5.0));
         CHECK(bits(pine.rows()[1].entry_price) == bits(104.0));
         const double quotient = kernel_quotient(account, 500.0, 100.0, false);
@@ -1152,7 +1153,8 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
         REQUIRE(pine.trade_count() == 2);
         CHECK(bits(pine.rows()[0].qty) == bits(10.0));
         const double booked = pine.rows()[1].qty;
-        // #139: floor(9998 * 50% / 1.001 / 100) = 49.
+        // Derived, not measured: after fees, half of 9998 buys
+        // floor(4999 / 1.001 / 100) = 49 whole units.
         CHECK(bits(booked) == bits(49.0));
         CHECK(bits(pine.rows()[1].entry_price) == bits(110.0));
         const double balance = 10000.0 - 1.0 - 1.0;

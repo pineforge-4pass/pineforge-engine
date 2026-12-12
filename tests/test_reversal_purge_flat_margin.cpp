@@ -79,12 +79,11 @@ public:
         need(last_error().empty() && last_run_status() == 0 && callbacks == bars_count,
              "run did not finish all six bars");
         need(reversals == 1, "expected one fill of the stop accepted flat");
-        // Derived, not measured: by the order model the margin call settles at the print with the lots left
-        // there. No TradingView recording of this case exists; its probe row reads the trade list after it.
+        // Derived, not measured: the buy fills one tick above the 104 open,
+        // closing 80 shorts and leaving two longs that need no margin cut.
         if (closed_trade_count() != 2)
             throw std::runtime_error("expected 2 closed trades, got " + std::to_string(closed_trade_count()));
         const auto trade = closed_trade(1);
-        // Derived, not measured (see above): the call leaves 2 held and closes 80 at the print.
         const bool ok = live_position_size() == 2 && trade.exit_price == 104.25 && trade.qty == 80;
         (ok ? std::cout : std::cerr) << (ok ? "PASS" : "FAIL")
             << " after reversal: final position " << live_position_size() << ", closed " << trade.qty
