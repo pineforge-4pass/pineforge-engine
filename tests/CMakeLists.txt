@@ -9339,6 +9339,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane explicit-quantity-floor end ---
 
+# --- lane open-buy-before-sell begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_open_buy_before_sell test_open_buy_before_sell.cpp)
     target_link_libraries(test_open_buy_before_sell PRIVATE pineforge)
@@ -9352,6 +9353,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME open_buy_before_sell_held_short_p1 COMMAND test_open_buy_before_sell held_short_p1)
     add_test(NAME open_buy_before_sell_held_short_p2 COMMAND test_open_buy_before_sell held_short_p2)
 endif()
+# --- lane open-buy-before-sell end ---
 
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
