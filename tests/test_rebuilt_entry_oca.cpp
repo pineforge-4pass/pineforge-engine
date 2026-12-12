@@ -93,12 +93,15 @@ bool check(Route r, const char* label) {
             && cancel->cause->ordinal == turn->ordinal && cancel->ordinal > turn->ordinal)
             ++sibling_cancels;
     }
-    // The market turn takes the held unit. A stop waits for the full close,
-    // then its replacement opens the whole transaction fixed at placement.
+    // The market turn takes the held unit. A reached stop trades at the same
+    // closing print as the full close, behind it, and opens the whole
+    // transaction fixed at placement. It's the order of the call; the engine
+    // no longer replaces it (derived, not measured: trades don't show it).
     const bool route_ok = priced
         ? close && seed->ordinal < close->ordinal && close->ordinal < turn->ordinal
             && close->bar == 1 && close->closed == 1 && close->opened == 0
-            && rebuilt && p.stop_group.cohort != p.sibling_group.cohort
+            && !rebuilt && turn->incarnation == p.original.incarnation
+            && p.stop_group.cohort != p.sibling_group.cohort
         : !close && p.plain_market && turn->incarnation == p.original.incarnation;
     // expectation corrected: one cancellation -> none for a market call,
     // because only the priced call joins the group.
@@ -108,8 +111,8 @@ bool check(Route r, const char* label) {
         && turn->opened == (priced ? -6 : -5) && turn->closed == (priced ? 0 : 1)
         && p.live_position_size() == turn->opened;
     if (!ok)
-        std::cerr << label << ": rebuilt " << rebuilt << '/' << priced
-                  << ", group cancellations " << sibling_cancels << '/' << priced
+        std::cerr << label << ": rebuilt " << rebuilt << "/0, order of the call "
+                  << (turn->incarnation == p.original.incarnation) << "/1, group cancellations " << sibling_cancels << '/' << priced
                   << ", sibling working " << p.sibling_working << '/' << !priced
                   << ", turn " << turn->closed << ',' << turn->opened << '/'
                   << (priced ? "0,-6" : "1,-5") << '\n';
@@ -121,6 +124,6 @@ int main() {
     bool ok = check(Route::EmptyClose, "market turn leaves the limit beside an empty close");
     ok &= check(Route::CloseAll, "market turn leaves the limit beside close_all");
     ok &= check(Route::CountedClose, "market turn leaves the limit beside a counted close");
-    ok &= check(Route::ReachedStop, "rebuilt stop cancels the limit after close_all");
+    ok &= check(Route::ReachedStop, "reached stop cancels the limit after close_all");
     return ok ? 0 : 1;
 }

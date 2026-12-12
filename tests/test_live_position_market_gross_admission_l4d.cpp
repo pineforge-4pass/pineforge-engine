@@ -224,9 +224,10 @@ static void test_live_short_declines_the_later_call() {
     // on its side. The new Short and the 10 shorts still held would cost
     // 20 x 100 against 1000. Book expectation corrected: 2 -> 1.
     CHECK(probe.book_after_signal == 1);
-    // Long entry + Short entry; the close of the short, called after the Long, places nothing.
-    // Re-pinned 12-12: derived from the rule; the old value had no TradingView reading.
-    CHECK(probe.candidates_after_signal == 2);
+    // Derived from the funds rule at the call, not measured: the Short is
+    // refused at its call, so only the Long waits. The close of the short,
+    // called after the Long, places nothing.
+    CHECK(probe.candidates_after_signal == 1);
     // The earlier "Long" opposes the live short, so it moves the broker and
     // must be charged against the later "Short".
     CHECK(probe.earlier_over_cap == false);
@@ -244,7 +245,7 @@ static void test_live_short_bare_pair_declines() {
     // Book expectation corrected: 2 -> 1, because Short costs (10 + 10) x 100
     // against 1000 even without the separate closes.
     CHECK(probe.book_after_signal == 1);
-    CHECK(probe.candidates_after_signal == 2);
+    CHECK(probe.candidates_after_signal == 1);
     CHECK(probe.earlier_over_cap == false);
     CHECK(near(probe.signed_position_after_fill, 10.0));
     CHECK(probe.trades_after_fill == 1);
@@ -260,10 +261,11 @@ static void test_live_long_admits_the_later_call() {
     // reversing "Short" and places nothing (derived from those rules; the old
     // value had no TradingView reading).
     CHECK(probe.fillable_after_signal == 1);
-    CHECK(probe.candidates_after_signal == 2);
-    // The earlier "Long" duplicates the live long at pyramiding=0: it moves
-    // nothing, so it contributes zero and the later "Short" fits on its own.
-    CHECK(probe.earlier_over_cap == true);
+    // Derived from the cap rule, not measured: the "Long" has no room beside
+    // the live long and is never placed, so only the "Short" waits and no
+    // waiting order is marked as over the cap.
+    CHECK(probe.candidates_after_signal == 1);
+    CHECK(probe.earlier_over_cap == false);
     CHECK(near(probe.signed_position_after_fill, -10.0));
     CHECK(probe.trades_after_fill == 1);
     CHECK(probe.entry_ids_after_fill == "[L:Long]");
@@ -273,7 +275,8 @@ static void test_live_long_bare_pair_admits() {
     std::printf("-- live LONG + bare entry pair: later ADMITTED --\n");
     Probe probe(Seed::LiveLong, Shape::BareEntryPair);
     run_probe(probe);
-    CHECK(probe.earlier_over_cap == true);
+    // Derived from the cap rule, not measured: the "Long" is never placed.
+    CHECK(probe.earlier_over_cap == false);
     CHECK(near(probe.signed_position_after_fill, -10.0));
     CHECK(probe.trades_after_fill == 1);
     CHECK(probe.entry_ids_after_fill == "[L:Long]");
