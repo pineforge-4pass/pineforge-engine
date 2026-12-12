@@ -174,8 +174,9 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     if (counted) measured &= seed && seed->charged_slots == 1;
     if (replace) measured &= p.prior.count == 1 && p.prior.limit == 96 && p.prior.incarnation != 0;
 
-    // Derived, not measured: a call first ends the resting order under its
-    // id. A zero amount then places nothing, so no order is left to fill.
+    // Recorded on TradingView 2026-12-13: a repeat call whose size comes out
+    // as zero ends the resting order under its id and places nothing. No
+    // trade follows, for cash and for percent of equity.
     const bool ends_prior = replace && !funded;
     const int expected_handles = funded ? s.funded_handles : int(ends_prior || turn_closes);
     const double position = funded ? (a == Amount::Cash ? s.cash_position : s.equity_position)
@@ -223,6 +224,8 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
 int main() {
     // 800 cash = 4% of 20,000. One contract costs twice the price; floor to quarters.
     // Measured on TradingView (2026-12-10 and 2026-12-12): a gap through a resting buy stop leaves its size fixed at the stop level.
+    // Recorded for cash limits too (2026-12-12): a resting limit is sized at its own level, and a gap doesn't resize it.
+    // Derived, not measured: the cash sizes of the three resting rows, which apply these two readings in steps of a quarter.
     // Both limit budgets use 90, even when the fill gaps to 80.
     // A percent limit is sized at placement on its limit,
     // 800 / (90 * 2) = 4.444 floored to 4.25:
