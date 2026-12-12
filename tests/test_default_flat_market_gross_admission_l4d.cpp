@@ -270,8 +270,12 @@ static void test_default_exact_pair_admission() {
 
     Probe probe;
     const Snapshot result = run_probe(probe);
-    CHECK(probe.queued_after_signal == 2);
-    CHECK(probe.candidates_after_signal == 2);
+    // Pending view, derived from the price check at the call: the opposite
+    // entry also closes the waiting Long, so its whole quantity is judged
+    // against the flat book, does not fit, and never waits. The old counts
+    // had no TradingView reading.
+    CHECK(probe.queued_after_signal == 1);
+    CHECK(probe.candidates_after_signal == 1);
     check_snapshot(
         probe.after_signal, 0.0, 0,
         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
@@ -340,20 +344,24 @@ static void test_exact_book_controls_remain_ordinary() {
                        value.fill_book, value.trade_book);
     }
 
+    // Pending view, derived from the price check at the call: each opposite
+    // entry is judged with the waiting Long it would close against the flat
+    // book, does not fit, and never waits; a refused order also withdraws
+    // the working order of its id. The old counts had no TradingView reading.
     Probe same_id(Shape::SAME_ID);
     run_probe(same_id);
-    CHECK(same_id.queued_after_signal == 1);
-    CHECK(same_id.replacements_after_signal == 1);
+    CHECK(same_id.queued_after_signal == 0);
+    CHECK(same_id.replacements_after_signal == 0);
 
     Probe three(Shape::THREE_CALLS);
     run_probe(three);
-    CHECK(three.queued_after_signal == 3);
-    CHECK(three.candidates_after_signal == 3);
+    CHECK(three.queued_after_signal == 2);
+    CHECK(three.candidates_after_signal == 2);
 
     Probe replacement(Shape::REPLACEMENT);
     run_probe(replacement);
-    CHECK(replacement.queued_after_signal == 2);
-    CHECK(replacement.replacements_after_signal == 1);
+    CHECK(replacement.queued_after_signal == 1);
+    CHECK(replacement.replacements_after_signal == 0);
 
     Probe oca(Shape::OCA);
     run_probe(oca);
@@ -361,7 +369,7 @@ static void test_exact_book_controls_remain_ordinary() {
 
     Probe canceled(Shape::CANCELED_THIRD);
     run_probe(canceled);
-    CHECK(canceled.queued_after_signal == 2);
+    CHECK(canceled.queued_after_signal == 1);
 }
 
 enum class ConfigControl {
