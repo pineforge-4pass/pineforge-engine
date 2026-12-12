@@ -3135,9 +3135,6 @@ void warn_penetration_not_applied_on_path(int n_ticks, PenetrationIgnoredPath pa
 PineExecutionAdapter::refresh_configuration_scopes(const PineStrategyConfig& config) noexcept {
     const bool commission_free = config.commission_value == 0.0;
     const bool one_lot_cap = config.pyramiding >= 0 && config.pyramiding <= 1;
-    slipped_long_configured_ = config.margin_long == 100.0 && commission_free
-        && config.slippage > 0 && staged_scopes_.unit_grid && one_lot_cap
-        && staged_scopes_.unit_money;
     unified_configured_ = lot_grid_pinned_ && !config.calc_on_order_fills && commission_free
         && one_lot_cap && staged_scopes_.unit_money && staged_scopes_.mintick;
     // Records count opening fills; their units have already been sized.
@@ -3177,7 +3174,6 @@ void PineExecutionAdapter::set_staged_configuration(const StagedConfiguration& s
     const auto& grid = staged_.quantity_grid;
     lot_grid_pinned_ = grid && *grid > 0.0 && decimal_grid_exponent(*grid).has_value();
     staged_scopes_.positive_grid = grid && *grid > 0.0;
-    staged_scopes_.unit_grid = grid && *grid > 0.0 && *grid <= 1.0;
     staged_scopes_.unit_point_money = staged_.syminfo.pointvalue == 1.0
         && staged_.account_fx_effective_from_ms.empty();
     staged_scopes_.unit_money = staged_scopes_.unit_point_money && staged_.account_fx == 1.0;
@@ -18828,103 +18824,6 @@ bool PineExecutionAdapter::unified_fill_admits(const PlacementSnapshot& source,
     return source.price_fits(quote, staged_.quantity_grid);
 }
 
-// Margin rule 3's scope, as pinned: one commission-free long lot that a
-// strategy.entry opened, at full margin with slippage, point value 1 and no
-// FX series, on a lot grid of at most one, pyramiding at most one, no risk
-// rule, and no order of the script resting beside it but the close_all of
-// the bar. Without slippage the residual checkpoint
-// (submit_tv_money_long_margin_call) owns the long.
-// The configuration before the book: plain reads, so their order only decides
-// how soon an out-of-scope run answers (every bar open asks). Full margin, no
-// commission, slippage, a lot step of at most one, pyramiding at most one,
-// point value 1 and no FX series are slipped_long_configured_, formed once
-// per configuration.
-[[gnu::always_inline]] inline bool PineExecutionAdapter::slipped_long_margin_scope() const {
-    return slipped_long_configured_ && source_margin_call_enabled_ && slipped_long_book_scope();
-}
-
-// The book's part of the scope.
-[[gnu::noinline]]
-bool PineExecutionAdapter::slipped_long_book_scope() const {
-    const auto position = detail::run_position(require_host());
-    if (!(position.signed_units > 0.0) || position.lot_count != 1 || cap.active()
-        || risk_.max_intraday_loss > 0.0 || risk_.max_drawdown > 0.0
-        || risk_.max_cons_loss_days > 0 || pine_view_of(&require_host()) == nullptr
-        || !pending_bracket_legs_.empty() || !pending_entries_.empty()
-        || !pending_same_bar_commands_.empty() || !pending_relative_exits_.empty()
-        || !source_shadow_pending_.empty()) {
-        return false;
-    }
-    for (const auto& handle : live_handles_) {
-        const auto found = placement_.find(handle.incarnation);
-        if (found != placement_.end() && found->second.family != PineOrderFamily::Margin
-            && found->second.family != PineOrderFamily::CloseAll) {
-            return false;
-        }
-    }
-    const CohortFacts* sole_cohort = nullptr;
-    for (const auto& row : cohorts_by_id_.held_rows()) {
-        if (row.second.opened.empty()) continue;
-        if (sole_cohort != nullptr) return false;
-        sole_cohort = &row.second;
-    }
-    if (sole_cohort == nullptr || sole_cohort->opened.size() != 1) return false;
-    const auto placement = placement_.find(sole_cohort->opened.front().incarnation);
-    return placement != placement_.end()
-        && placement->second.family == PineOrderFamily::Entry
-        && placement->second.opening && placement->second.is_long
-        && !finite_positive(placement->second.exit_levels.limit)
-        && !finite_positive(placement->second.exit_levels.stop)
-        && !finite_positive(placement->second.exit_levels.trail_offset);
-}
-
-// The units TradingView calls off such a long marked at `quote`, as it calls a
-// short: the requirement is the position's value at the mark on the
-// ten-significant-digit money ladder, the shortfall is that against the cash
-// plus the open profit, four times its lot-floored quotient is called, and a
-// shortfall under one unit's worth calls one unit (tests/fixtures/
-// margin_call_rules: a synthetic F long of 2 at 25.00 with 49.999999999 cash
-// is 1e-9 short at a 24.98 open and sells 1 at 24.96).
-// Out of line and cold: a narrow scope's body, kept off the per-bar
-// path, which is front-end bound (CMakeLists.txt, -falign-functions).
-[[gnu::noinline, gnu::cold]]
-double PineExecutionAdapter::slipped_long_margin_units(double quote) const {
-    const auto* pine = pine_view_of(&require_host());
-    const auto position = detail::run_position(require_host());
-    const double held = position.signed_units;
-    const double step = *staged_.quantity_grid;
-    if (!pine || !finite_positive(quote) || !(held > 0.0)) return 0.0;
-    const double required = source_money_round_unit_capped(held * quote);
-    const double marked = pine->native_marked_equity(quote);
-    const double deficit = required - marked;
-    if (!(deficit > 0.0) || !std::isfinite(deficit)) return 0.0;
-    // Only the one-unit call is pinned for a long: a shortfall whose
-    // lot-floored quotient is a lot or more (four times it called) stays
-    // with the engine's existing checkpoints.
-    const double restore = source_money_round_unit_capped(deficit) / quote;
-    if (std::floor(restore / step) > 0.0 || !(restore < 1.0))
-        return 0.0;
-    return std::min(1.0, held);
-}
-
-// Whether such a long marked at `quote` is short by less than one lot's
-// worth of its ten-digit money -- the one-unit call's shortfall, which
-// TradingView takes at the next open rather than at the fill that opened it
-// (tests/fixtures/margin_call_rules long-admit-m10n: 1e-8 short at the
-// 20:30 close fill, called at the 20:45 open).
-// Out of line and cold: a narrow scope's body, kept off the per-bar
-// path, which is front-end bound (CMakeLists.txt, -falign-functions).
-[[gnu::noinline, gnu::cold]]
-bool PineExecutionAdapter::slipped_long_unit_shortfall(double quote) const {
-    const auto* pine = pine_view_of(&require_host());
-    const double held = detail::run_position(require_host()).signed_units;
-    if (!pine || !finite_positive(quote) || !(held > 0.0)) return false;
-    const double deficit = source_money_round_unit_capped(held * quote)
-        - pine->native_marked_equity(quote);
-    const double restore = source_money_round_unit_capped(deficit) / quote;
-    return deficit > 0.0 && restore < 1.0 && std::floor(restore / *staged_.quantity_grid) == 0.0;
-}
-
 // The ordinary, unleveraged chart walk measured for a single long lot:
 // percentage commission or none, no slippage, FX, magnifier or fill recalc.
 // Priced orders and multi-lot books retain their separately measured rules.
@@ -21703,14 +21602,6 @@ void PineExecutionAdapter::apply_open_margin_schedule(const Bar& bar, const Bar&
             if (at_close) (void)submit_margin_call_units(opening_mark, context, at_close_units);
             else (void)submit_margin_call_slice(opening_mark, context);
         }
-    }
-    // Margin rule 3: a commission-free full-margin long with slippage is
-    // checked at every bar's opening mark, as a short is
-    // (slipped_long_margin_units).
-    if (PF_RARE(long_full_margin && slipped_long_margin_scope())) {
-        const double opening_mark = nearest_tick(bar.open, staged_.syminfo.mintick);
-        const double called = slipped_long_margin_units(opening_mark);
-        if (called > 0.0) (void)submit_margin_call_units(opening_mark, context, called);
     }
     bool marketable_limit_at_open = false;
     if (long_full_margin) {
@@ -25237,14 +25128,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 && !sibling_book && !placed_add
                 && !config_.process_orders_on_close && !config_.calc_on_order_fills
                 && modeled_input() && !bar_magnifier_;
-            // A commission-free slipped full-margin long filled at its bar's
-            // close is checked at the next open (slipped_long_margin_units).
-            const bool slipped_long_called_at_next_open = config_.process_orders_on_close
-                && long_full_margin && slipped_long_margin_scope()
-                && context.coordinate.path_phase == NativePathPhase::Close
-                && position_open_script_bar_ == context.script_bar_open_ms
-                && slipped_long_unit_shortfall(nearest_tick(policy_script_bar_.close,
-                                                       staged_.syminfo.mintick));
             const bool nonunit = std::abs(staged_.syminfo.pointvalue - 1.0) > 1e-12;
             const bool non_unit_long = long_full_margin && !sibling_book && nonunit;
             // The legacy stop and opening-order checks also use this marked deficit.
@@ -25319,7 +25202,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             // contract check belongs to the entry behind a separate close; such a long opened from
             // flat is also checked when orders follow it. Other entries are unchanged.
             const bool opening_check_due = !zero_fee_true_flat_default && !called_at_next_open
-                && !priced_opening_waypoint && !slipped_long_called_at_next_open
+                && !priced_opening_waypoint
                 && !sibling_fill_follows && !add_fill_follows && !pooc_add_book
                 && !flat_dual_stop_member && !prearmed_entry_bar_margin
                 && ((market_after_close && !contract_entry && contract_deficit) || !non_unit_long

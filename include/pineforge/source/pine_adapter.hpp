@@ -2433,10 +2433,6 @@ private:
     std::uint64_t entry_incarnation_of(const SourceId& from_entry) const;
     bool exit_tombstoned(const SourceId& exit_id, const SourceId& from_entry) const;
     bool pinned_lot_grid() const;
-    bool slipped_long_margin_scope() const;
-    bool slipped_long_book_scope() const;
-    double slipped_long_margin_units(double quote) const;
-    bool slipped_long_unit_shortfall(double quote) const;
     bool slipped_pooc_opening_money_scope(
         const Bar&, const NativeDecisionContext&) const;
     bool submit_slipped_pooc_opening_money_call(
@@ -3450,14 +3446,14 @@ private:
     // run as before.
     struct StagedScopeFacts {
         bool positive_grid = false;     // a lot step above 0
-        bool unit_grid = false;         // a lot step in (0, 1]
+        bool unit_grid = false;         // reserved for layout compatibility
         bool unit_point_money = false;  // point value 1, no FX series
         bool unit_money = false;        // and an account FX rate of 1
         bool mintick = false;           // a finite positive mintick
     };
     StagedScopeFacts staged_scopes_{};
     bool lot_grid_pinned_ = false;          // pinned_lot_grid()
-    bool slipped_long_configured_ = false;  // slipped_long_margin_scope()'s
+    [[maybe_unused]] bool slipped_long_configured_ = false;  // retained layout slot
     bool unified_configured_ = false;       // unified_admission_scope()'s
     bool ledger_records_configured_ = false;  // the pyramiding records'
     bool pooc_fee_configured_ = false;      // pooc_fee_units()'s
