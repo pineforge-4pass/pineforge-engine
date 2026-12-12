@@ -825,15 +825,14 @@ static void check_explicit_attachment_boundary() {
         CHECK(probe.pending_book_size_on_reissue ==
               (variant == BookVariant::InterleavedFourth ? 4u : 2u));
         CHECK(probe.parent_then_child_incarnations == (variant != BookVariant::IncarnationGap));
-        if (variant == BookVariant::SharedOca) {
-            CHECK(probe.trade_count() == 0 && probe.fills() == 1);
-            CHECK(near(probe.position(), 1));
-        } else {
-            CHECK(probe.trade_count() == 1 && probe.fills() == 2);
-            if (probe.trade_count() == 1) {
-                CHECK(near(probe.get_trade(0).entry_price, 110));
-                CHECK(near(probe.get_trade(0).exit_price, 90));
-            }
+        // SharedOca is derived, not measured. Recorded on TradingView 2026-12-13: an exit that
+        // waits for its entry still trades after that entry, a cancel member of the same name,
+        // fills. There every order was sent once, orders filled at the next open and the exit
+        // had one level. Here the entry is cancelled and sent again, and the exit has two levels.
+        CHECK(probe.trade_count() == 1 && probe.fills() == 2);
+        if (probe.trade_count() == 1) {
+            CHECK(near(probe.get_trade(0).entry_price, 110));
+            CHECK(near(probe.get_trade(0).exit_price, 90));
         }
     }
 

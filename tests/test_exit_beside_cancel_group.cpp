@@ -1,4 +1,4 @@
-// An exit that names a group is no member of the cancel group of that name.
+// An exit that names a group keeps working when another order of that name fills.
 #include "entry_amount_fixture.hpp"
 
 #include <iostream>
@@ -7,7 +7,7 @@
 namespace {
 using namespace entry_amount;
 constexpr double price = 48;
-constexpr int cancel_group = 1;
+constexpr int cancel_group = 1, reduce_group = 2;
 
 struct Leg {
     const char* id;
@@ -18,17 +18,25 @@ struct Leg {
 struct Row {
     const char* name;
     const char* sends;
+    int group;       // the kind of O's group
+    bool stop;       // X has a stop on the losing side, not a limit
     std::vector<Leg> fills;
     int position;
 };
 
+const std::vector<Leg> own{{"O", 0, 4, 2}, {"X", 4, 0, 4}};
+const std::vector<Leg> other{{"O", 0, 4, 2}, {"E", 0, 7, 3}, {"X", 7, 0, 4}};
 const Row rows[] = {
-    // Measured on TradingView (2026-12-12): the cancel member fills first, the working exit fills later in full.
-    {"working exit", "held", {{"H", 0, 7, 1}, {"O", 0, 4, 2}, {"X", 7, 0, 4}}, 4},
-    // Derived, not measured for an exit that still waits for its entry.
-    {"exit of the member", "own", {{"O", 0, 4, 2}, {"X", 4, 0, 4}}, 0},
-    // Derived, not measured for an exit that still waits for its entry.
-    {"exit of another entry", "other", {{"O", 0, 4, 2}, {"E", 0, 7, 3}, {"X", 7, 0, 4}}, 4},
+    // Recorded on TradingView 2026-12-12: the cancel member fills first, the working exit fills later in full.
+    {"working exit", "held", cancel_group, false, {{"H", 0, 7, 1}, {"O", 0, 4, 2}, {"X", 7, 0, 4}}, 4},
+    // Recorded on TradingView 2026-12-13: an exit that still waits for its entry loses nothing when a
+    // member of its name fills, whatever the kind of the group. It joins the group at its entry's fill.
+    {"exit of the member", "own", cancel_group, false, own, 0},
+    {"exit of the member, stop", "own", cancel_group, true, own, 0},
+    {"exit of the member, reduce", "own", reduce_group, false, own, 0},
+    {"exit of another entry", "other", cancel_group, false, other, 4},
+    {"exit of another entry, stop", "other", cancel_group, true, other, 4},
+    {"exit of another entry, reduce", "other", reduce_group, false, other, 4},
 };
 
 class Book final : public Host {
@@ -41,11 +49,12 @@ public:
         const std::string sends = row_.sends;
         if (last_bar == 0 && sends == "held") strategy_entry("H", buy, missing, missing, 7);
         if (last_bar != 1) return;
-        strategy_entry("O", buy, missing, price + 2 * side_, 4, "", "g", cancel_group);
+        strategy_entry("O", buy, missing, price + 2 * side_, 4, "", "g", row_.group);
         if (sends == "other") strategy_entry("E", buy, missing, price + 4 * side_, 7);
         const char* from = sends == "held" ? "H" : sends == "own" ? "O" : "E";
-        strategy_exit("X", from, price + 8 * side_, missing, missing, missing, missing, 100, "",
-                      missing, "g");
+        const double limit = row_.stop ? missing : price + 8 * side_;
+        const double stop = row_.stop ? price - 8 * side_ : missing;
+        strategy_exit("X", from, limit, stop, missing, missing, missing, 100, "", missing, "g");
     }
 
     bool check() {
@@ -53,8 +62,8 @@ public:
             const double end = price + side_ * distance;
             return bar(index, price, end > price ? end : price, end < price ? end : price, price);
         };
-        const bool done = completed({flat(0, price), flat(1, price), reach(2, 3), reach(3, 5), reach(4, 9),
-                                     flat(5, price)});
+        const bool done = completed({flat(0, price), flat(1, price), reach(2, 3), reach(3, 5),
+                                     reach(4, row_.stop ? -9 : 9), flat(5, price)});
         const bool ready = done && last_run_status() == 0;
         const bool aligned = fills.size() == row_.fills.size();
         bool ok = ready && aligned && live_position_size() == side_ * row_.position;
