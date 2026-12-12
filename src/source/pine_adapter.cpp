@@ -5439,22 +5439,15 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
     request.fill_priority = native_order::fill_point_priority(request.trigger, buys);
     if (risk_.max_position_size > 0.0 && snapshot.family == PineOrderFamily::Entry
         && (source_stop_entry(snapshot) || finite_positive(snapshot.requested_qty))) {
-        const double held_signed = physical.signed_units;
         bool needs_live_cap = false;
         if (const auto* transact = std::get_if<native_order::Transact>(&request.intent)) {
-            const double delta = transact->signed_units;
+            // Any other transaction was cut to its room at the call, against
+            // the projected book. The lots held now are not that book.
             if (source_stop_entry(snapshot)) {
                 // The cap can trim this order at the fill. Give it units,
                 // not the money operand or a target for the new position.
-                snapshot.projection_remaining_qty = std::abs(delta);
+                snapshot.projection_remaining_qty = std::abs(transact->signed_units);
                 needs_live_cap = true;
-            } else if (delta != 0.0) {
-                const bool opposite = held_signed != 0.0
-                    && ((held_signed > 0.0) != (delta > 0.0));
-                const double opening_after = opposite
-                    ? std::abs(delta) - std::abs(held_signed)
-                    : std::abs(held_signed) + std::abs(delta);
-                needs_live_cap = opening_after > risk_.max_position_size;
             }
         } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&request.intent)) {
             needs_live_cap = std::abs(reverse->signed_units) > risk_.max_position_size;
@@ -9834,7 +9827,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         || default_magnified_stop
         || ((!pure_stop_entry || default_stop_freeze) && (full_close_cancel
         || sampled_recalculation()
-        || (risk_.max_position_size > 0.0 && finite_positive(normalized_qty))));
+        || (priced && risk_.max_position_size > 0.0 && finite_positive(normalized_qty))));
     // Admission has already fixed the signed close against the book at
     // the call. A later fill changes its split, never its quantity.
     if (snapshot.affordability_close_only || (own_at_call == 0.0 && opposite_at_call > 0.0
