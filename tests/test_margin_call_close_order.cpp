@@ -275,16 +275,17 @@ bool cancel_at_close(const char* name) {
     // Derived from the rule; the shape of a recorded case: cancellation puts the call last.
     // At 94, e = 1005 - 120 = 885. Both looks find 940 - 885 = 55:
     // 4 * floor(55 / 47) = 4. At 101, 1005 + 20 > 1010 would call
-    // none. Sell two first, then four: 14 * 101 / 2 = 707 < 885 and
-    // 1770 / 14 > 101. Recomputing after the first sale also gives none.
+    // none. Sell three first: the 17 left fit the open, 17 * 101 / 2 =
+    // 858.5 < 885. Then four: 1770 / 13 > 101. Recomputing after the
+    // first sale also gives none.
     return check(name, {1005}, [](Book& s, int i) {
         enter(s, i);
         if (i == 1) {
             s.strategy_cancel_all();
-            s.strategy_order("trim", false, 2);
+            s.strategy_order("trim", false, 3);
         }
-    }, stop_bars, before_sale, {stop, read_close, {Order, 2, Phase::Open, 101, 2},
-                               {Call, 2, Phase::Open, 101, 4}}, 14);
+    }, stop_bars, before_sale, {stop, read_close, {Order, 2, Phase::Open, 101, 3},
+                               {Call, 2, Phase::Open, 101, 4}}, 13);
 }
 
 bool close_at_open(const char* name) {
