@@ -11469,7 +11469,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     require_cohort_ticket();
     const bool default_fifo_close = !config_.close_entries_rule_any
         && std::isnan(qty) && std::isnan(qty_percent);
-    std::optional<bool> reopened_long;
     // On the lower-timeframe path these orders are already working or waiting
     // for a close's fill. A spent close must not become a new reversal parent
     // or record a close-first fact for an entry the script calls later.
@@ -11486,12 +11485,12 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                     && row.placement_cycle() == require_host().position_cycle_seq()
                     && !row.signal_price_refused && !row.affordability_close_only;
             };
-            bool reversed = false;
+            bool reopened = false, reversed = false;
             for (const auto& entry : pending_entries_) {
                 const auto& row = entry.snapshot;
                 if (!market_entry(row) || !std::holds_alternative<native_order::Market>(entry.request.trigger))
                     continue;
-                if (row.source_id == id) reopened_long = row.is_long;
+                if (row.source_id == id) reopened = true;
                 else if (row.is_long != (held > 0.0) && row.paired_reversal_parent.incarnation != 0)
                     reversed = true;
             }
@@ -11510,7 +11509,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 const auto& row = found->second;
                 if (!std::holds_alternative<native_order::Market>(live.request().trigger)) continue;
                 if (market_entry(row) && row.source_id == id && !row.projection_over_pyramiding)
-                    reopened_long = row.is_long;
+                    reopened = true;
                 // A call resizing its own working order replaces that claim.
                 if (row.family == PineOrderFamily::Close && !row.immediately && live.handle() != replacement
                     && (config_.calc_on_every_history_tick || row.placement_script_open_ms == bar)
@@ -11520,7 +11519,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                     && finite_positive(row.projection_remaining_qty))
                     claimed += row.projection_remaining_qty;
             }
-            if (!reopened_long.has_value() && (reversed || claimed > 0.0)) {
+            if (!reopened && (reversed || claimed > 0.0)) {
                 const double target = std::min(fixture_close_logical_units(id), std::abs(held));
                 if (target > 0.0 && (reversed || claimed + internal::kQtyEpsilon >= target)) {
                     record_dropped_close(id, comment, qty, qty_percent, immediately, callsite_token);
@@ -11833,10 +11832,10 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         return prior && same_bar_close(*prior) && prior->source_id == id
             && (prior->close_first_id.empty() || prior->close_first_id == id);
     }();
-    // A replacement retains its own reservation. An id opened again
-    // names the new side; the original lot still supplies the claim.
+    // A replacement retains its own reservation. Any other claim is for
+    // the side held now, also when a pending entry uses the id again.
     const double projected_limit = std::isfinite(held_for_projection) && !reissue
-        ? projected_close_units(std::abs(current), reopened_long.value_or(current > 0.0),
+        ? projected_close_units(std::abs(current), current > 0.0,
                                 position_at_call(held_for_projection))
         : std::numeric_limits<double>::infinity();
     if (projected_limit == 0.0) return;
