@@ -118,9 +118,11 @@ inline TickQuote nearest_tick(double value, double tick, double signed_slippage)
 }
 
 // The rate includes contract value, currency conversion and margin.
-// Round the available money in price units before dividing by quantity.
-inline double price_budget(double equity, double units, double rate = 1.0) noexcept {
-    return money_round(money_round(equity / rate) / units);
+// With a declared quantity step, round the available money in price units
+// before dividing by quantity. Compare the result through money_short.
+inline double price_budget(double equity, double units, double rate,
+                           std::optional<double> step) noexcept {
+    return step ? money_round(money_round(equity / rate) / units) : equity / rate / units;
 }
 
 // How far a need exceeds what is available, for every money test. With a
@@ -135,8 +137,7 @@ inline bool price_fits(double equity, double units, double rate, double price,
                        std::optional<double> step) noexcept {
     if (!(rate > 0.0) || !finite(units) || !(units > 0.0)
         || !finite(price) || !(price > 0.0)) return true;
-    const double budget = step ? price_budget(equity, units, rate) : equity / rate / units;
-    return !(money_short(budget, price, step) > 0.0);
+    return !(money_short(price_budget(equity, units, rate, step), price, step) > 0.0);
 }
 
 template<class Money>

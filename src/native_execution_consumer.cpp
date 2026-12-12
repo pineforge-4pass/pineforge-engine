@@ -1334,8 +1334,8 @@ public:
         if (waiting.units == 0.0) return;
         const double left = std::abs(held) - std::abs(waiting.units);
         waiting.price_limit = left > 0.0
-            ? order_action::price_budget(terms.comparable_equity(funds, spec.quantity_grid),
-                                         left, spec.point_value * fx * terms.rate)
+            ? order_action::price_budget(funds, left, spec.point_value * fx * terms.rate,
+                                         spec.quantity_grid)
             : std::numeric_limits<double>::infinity();
     }
 
@@ -7176,7 +7176,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         if (has_position_margin() && margin_liquidation_ && margin_liquidation_->handle == handle) {
             const double limit = margin_liquidation_->level;
             margin_liquidation_.reset();
-            if (limit < resolved_price)
+            if (order_action::money_short(limit, resolved_price, spec_ptr()->quantity_grid) > 0.0)
                 return terminal(native_order::MatchRejectReason::InitialMargin, nonidentity_attempt);
         }
 
