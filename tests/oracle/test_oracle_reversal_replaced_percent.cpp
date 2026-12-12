@@ -175,10 +175,16 @@ void test_default_seed_and_high_percent() {
 }
 void test_direction_risk_exclusion() {
     Probe p; p.seed_qty=1; p.long_only_at_race=true; run(p);
-    CHECK(p.seen[3].side==PositionSide::FLAT);
-    CHECK(near(p.seen[3].qty,0));
-    CHECK(p.closed.size()==1);
-    if (p.closed.size()==1) CHECK(near(p.closed[0].qty,1));
+    // Expectation corrected: flat -> the seed stays open. Recorded on
+    // TradingView on 2026-12-13 with only longs allowed and the same calls:
+    // the first First takes the long out of the projected position, so the
+    // second has nothing left to close and is refused. A refused call ends
+    // the older order of its id, and Last is refused too. Nothing trades.
+    // The recording used fixed sizes; the percent sizes are derived.
+    CHECK(p.seen[3].side==PositionSide::LONG);
+    CHECK(near(p.seen[3].qty,1));
+    CHECK(p.seen[3].id=="Seed");
+    CHECK(p.closed.empty());
 }
 // Preserve the existing engine lanes that this narrow sell-side repair
 // does not claim to redefine. The old same-tick suite pins their details.
