@@ -8982,8 +8982,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && close_first_side_ == (current > 0.0 ? 1 : -1);
     native_order::RequestHandle preceding_close_request{};
     double preceding_live_close_qty = 0.0;
-    native_order::RequestHandle preceding_id_close{};
-    double preceding_id_close_qty = 0.0;
     if (source_point) {
         const auto script_bar = source_point->decision.script_bar_open_ms;
         std::uint64_t last_opposite_market_ordinal = 0;
@@ -9044,13 +9042,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                     preceding_live_close_qty += row.projection_remaining_qty;
                     if (!claim_active(row)) continue;
                     projected_close_qty += row.projection_remaining_qty;
-                    if (row.source_id == id
-                        && (row.close_first_id.empty() || row.close_first_id == id)
-                        && row.placement_cycle() == require_host().position_cycle_seq()
-                        && row.projection_remaining_qty > preceding_id_close_qty) {
-                        preceding_id_close_qty = row.projection_remaining_qty;
-                        preceding_id_close = handle;
-                    }
                 }
             }
         }
@@ -9090,12 +9081,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && (close_all_pending_now
             || (finite_positive(preceding_close_qty) && closes_whole(preceding_close_qty, current))
             || (finite_positive(preceding_live_close_qty) && closes_whole(preceding_live_close_qty, current)));
-    const bool named_close_flattens_same_side = !priced && close_precedes_entry
-        && !close_all_pending_now
-        && config_.pyramiding > 0
-        && !config_.process_orders_on_close && !config_.calc_on_order_fills
-        && current != 0.0 && ((current > 0.0) == is_long)
-        && closes_whole(preceding_close_qty + preceding_live_close_qty, current);
     limit_price = source_level_on_price_grid(
         limit_price, staged_.syminfo.mintick, value_field::entry_limit_price);
     stop_price = source_level_on_price_grid(
@@ -9106,15 +9091,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         || (source_point && cap_placement_denied(source_point->decision))) {
         return withdraw_unfunded_replacement(id);
     }
-    const bool flush_close_only_batch = named_close_flattens_same_side
-        && preceding_close_qty > 0.0 && !pending_same_bar_commands_.empty()
-        && std::all_of(pending_same_bar_commands_.begin(), pending_same_bar_commands_.end(),
-            [](const PendingSameBarCommand& command) {
-                return command.snapshot.frozen_market_targeted_close;
-            });
-    if ((pure_stop_entry || flush_close_only_batch) && preceding_close_qty > 0.0
-        && !pending_same_bar_commands_.empty()) {
-        // Publish the retained close first so the entry can wait for its fill.
+    if (pure_stop_entry && preceding_close_qty > 0.0 && !pending_same_bar_commands_.empty()) {
+        // Publish the retained close first so the stop can wait for its fill.
         flush_pending_same_bar_commands();
         if (source_point) {
             for (auto it = live_handles_.rbegin(); it != live_handles_.rend(); ++it) {
@@ -9382,22 +9360,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         check_slippage_fill_price(coof_market_fill, std::isfinite(next_extreme));
     }
     request.group = group_for(oca_name, oca_type);
-    if (close_all_precedes && !priced && current_point
-        && !config_.process_orders_on_close) {
-        for (auto it = live_handles_.rbegin(); it != live_handles_.rend(); ++it) {
-            const auto close = placement_.find(it->incarnation);
-            if (close == placement_.end()
-                || close->second.family != PineOrderFamily::CloseAll
-                || !current_evaluation(close->second)
-                || close->second.placement_script_open_ms
-                    != current_point->decision.script_bar_open_ms) {
-                continue;
-            }
-            preceding_close_all = *it;
-            break;
-        }
-    }
-    const bool opens_after_flatten = preceding_close_all.incarnation != 0;
     const bool sequenced_close_entry = market_after_close || pure_stop_entry;
     // A POOC close batch flushed ahead of a same-bar opposite market
     // strategy.order (#1131) must not pull this later entry ahead of that
@@ -9438,15 +9400,10 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     // sized. Both must be working before the matcher starts the point.
     const bool at_closing_print = config_.process_orders_on_close && !coof_recalc_active_
         && modeled_input();
-    if (!at_closing_print && !full_close_cancel && !preceding_close_all.incarnation
-        && preceding_close_request.incarnation
-        && ((sequenced_close_entry && !pooc_flushed_close_before_order && current != 0.0
-             && ((current > 0.0) != is_long))
-            || named_close_flattens_same_side))
+    if (!at_closing_print && !full_close_cancel && preceding_close_request.incarnation
+        && sequenced_close_entry && !pooc_flushed_close_before_order && current != 0.0
+        && ((current > 0.0) != is_long))
         preceding_close_all = preceding_close_request;
-    else if (projected_on_side && preceding_id_close.incarnation && !close_all_pending_now
-             && preceding_id_close_qty >= cohort_exposure_for(id))
-        preceding_close_all = preceding_id_close;
     PlacementSnapshot snapshot;
     snapshot.family = PineOrderFamily::Entry;
     snapshot.source_id = id;
@@ -10013,11 +9970,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         }
         return;
     }
-    // The full close owns the held units. Release this market entry from
-    // flat behind that close, with its own size, even if later commands
-    // join the batch. A partial close still leaves a reversal to size.
-    if (same_bar_market_candidate && !opens_after_flatten
-        && !(named_close_flattens_same_side && preceding_close_all.incarnation != 0)) {
+    if (same_bar_market_candidate) {
         // Default percent/cash commands are already frozen at their source
         // call boundary.  The batch's topology must use that physical own
         // size, never the public percentage/cash scalar, just as the fixed
