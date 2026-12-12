@@ -54,9 +54,10 @@ public:
                 pf_pending_order_v1_t row{};
                 need(view.copy_v1(i, &row) == 0, "could not copy the pending stop");
                 if (std::string(row.id) != "Flip") continue;
-                need(row.created_position_side == static_cast<int>(PositionSide::FLAT)
+                // The close changes the projection at once, but the book stays short until it fills.
+                need(row.created_position_side == static_cast<int>(PositionSide::SHORT)
                      && row.is_long && row.stop_price == 103 && row.incarnation != 0,
-                     "expected the accepted buy stop at 103, placed flat");
+                     "expected the accepted buy stop at 103, placed while short");
                 for (const auto& w : native_working_requests())
                     if (w.definition->handle.incarnation == row.incarnation
                         && w.definition->request.label == "Flip"
