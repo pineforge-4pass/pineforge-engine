@@ -26,6 +26,7 @@ bool source::PineStrategyHost::set_aux_security_feed(const Bar* bars, int n,
     if (n == 0) {
         aux_security_bars_.clear();
         aux_security_input_tf_.clear();
+        aux_security_finer_feeds_.reset();
         release_aux_security_chart_ranges();
         return true;
     }

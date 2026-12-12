@@ -48,6 +48,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_account_currency_fx_series",
     "strategy_set_aux_security_feed",
     "strategy_set_aux_security_finer_feed",
+    "strategy_set_aux_security_feed_at",
     "strategy_set_native_security_feed",
     "strategy_get_last_error",
     "strategy_stream_begin",
@@ -176,9 +177,11 @@ RUNTIME_HEADERS = (
 # declares and c_abi.cpp implements strategy_closed_trade_entry_comment (#1207).
 # expectation corrected: 131 -> 132 and 111 -> 112, because pineforge.h
 # declares and c_abi.cpp implements strategy_set_aux_security_finer_feed (#1339).
-EXPECTED_PUBLIC_DECLARATIONS = 132
-# c_abi.cpp implements 112 of those declarations; twenty remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 112
+# expectation corrected: 132 -> 133 and 112 -> 113, because pineforge.h
+# declares and c_abi.cpp implements strategy_set_aux_security_feed_at.
+EXPECTED_PUBLIC_DECLARATIONS = 133
+# c_abi.cpp implements 113 of those declarations; twenty remain generated.
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 113
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

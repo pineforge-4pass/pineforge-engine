@@ -2728,8 +2728,8 @@ private:
                                             allow_live_);
             if (!allow_live_ || !c_.running()) {
                 engine_.runtime_contexts().end_run();
-                if (c_.batch_input_release_)
-                    c_.batch_input_release_(c_.host_cleanup_owner_);
+                if (c_.host_input_)
+                    c_.host_input_->release(c_.host_cleanup_owner_);
                 c_.detach_bar_views();
             }
             if (!c_.running()) c_.release_run_command_scratch();
@@ -2839,12 +2839,17 @@ private:
     std::optional<CalcGroup> calc_group_;
     bool calc_slot_at(std::int64_t at_ms, native_calc::Slot& slot) const;
 
-    // Transport lifetime only, not broker state: the attached host releases
-    // its borrowed begin array at the outer public exit. Neither address nor
-    // callback identity affects matching or the consumed-prefix hash. They
-    // remain installed for the host lifetime; nested entries never call them.
+public:
+    // The host owns its auxiliary inputs and releases the borrowed begin
+    // array at the outer public exit. Only the host hashes the inputs;
+    // callback and owner addresses never enter the fold.
+    struct HostInput {
+        void (*release)(void*) noexcept;
+        bool (*set_aux_feed)(void*, int, const Bar*, int, const std::string&);
+    };
+private:
     void* host_cleanup_owner_ = nullptr;
-    void (*batch_input_release_)(void*) noexcept = nullptr;
+    const HostInput* host_input_ = nullptr;
 
     // Selected E records have already been emitted at capture.
     // Output bookkeeping, like presentation_ready_: not hashed and never read
@@ -2864,11 +2869,19 @@ private:
     // The busy refusal belongs to the C call, not to the active run.
     mutable bool cabi_run_results_release_refused_ = false;
 public:
-    void set_host_cleanup(void* owner, void (*release_input)(void*) noexcept,
+    // The input operations have static lifetime. Sharing their table keeps
+    // the same single pointer in the live reader's layout.
+    void set_host_cleanup(void* owner, const HostInput& input,
                           void (*release_results)(void*) noexcept) noexcept {
         host_cleanup_owner_ = owner;
-        batch_input_release_ = release_input;
+        host_input_ = &input;
         host_results_release_ = release_results;
+    }
+
+    bool set_aux_feed_at(int slot, const Bar* bars, int count,
+                         const std::string& timeframe) const {
+        return host_input_ && host_input_->set_aux_feed(
+            host_cleanup_owner_, slot, bars, count, timeframe);
     }
 
     // Projection judges the host's pending context without publishing it via

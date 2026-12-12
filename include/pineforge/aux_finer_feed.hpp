@@ -1,10 +1,9 @@
 #pragma once
 /*
- * aux_finer_feed.hpp -- a second, finer auxiliary bar feed for one run.
+ * aux_finer_feed.hpp -- auxiliary bar feeds ordered by decreasing period.
  *
- * A host that already carries one auxiliary feed (bars finer than the chart)
- * may carry a second one that is finer still. This class is that second feed:
- * it keeps the bars, checks them, cuts them into one slice per chart bar and
+ * The host owns the first feed. For each finer feed, AuxFinerFeed
+ * keeps the bars, checks them, cuts them into one slice per chart bar and
  * digests what it holds. It decides nothing about who reads a slice: the host
  * that owns the instance does.
  *
@@ -87,6 +86,33 @@ private:
     std::vector<std::size_t> chart_begin_;
     std::vector<std::size_t> chart_end_;
     std::uint64_t digest_ = 1469598103934665603ULL;
+};
+
+// Slot zero has its own chart mapping in the host. The remaining slots
+// are contiguous and numbered from one, including in the public setter.
+class AuxFinerFeeds {
+public:
+    using Refusal = AuxFinerFeed::Refusal;
+    struct Failure {
+        std::size_t slot;
+        Refusal refusal;
+        std::string text() const;
+    };
+
+    Failure install(std::size_t slot, const Bar* bars, int n, const std::string& timeframe);
+    void clear_from(std::size_t slot);
+    std::size_t size() const noexcept { return feeds_.size(); }
+    const AuxFinerFeed& at(std::size_t slot) const { return feeds_.at(slot - 1); }
+
+    // Zero keeps the original input. A two-feed run has always used that
+    // input for requests at least as long as it, even off its grid.
+    std::size_t route(int requested_seconds, int first_seconds) const noexcept;
+    Failure prepare_ranges(const Bar* chart, int count, const std::string& chart_tf,
+                           const std::string& first_tf);
+    void clear_ranges() noexcept;
+
+private:
+    std::vector<AuxFinerFeed> feeds_;
 };
 
 }  // namespace pineforge

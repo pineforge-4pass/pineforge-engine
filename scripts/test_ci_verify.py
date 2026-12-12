@@ -3407,8 +3407,10 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # also exports strategy_closed_trade_entry_comment (#1207).
         # expectation corrected: 131 -> 132 and 111 -> 112, because the runtime
         # also exports strategy_set_aux_security_finer_feed (#1339).
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 132)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 112)
+        # expectation corrected: 132 -> 133 and 112 -> 113, because the
+        # runtime also exports strategy_set_aux_security_feed_at.
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 133)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 113)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))

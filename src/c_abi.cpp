@@ -11,8 +11,9 @@
  *     incarnation accessor, setters, strategy_get_last_error,
  *     strategy_get_last_error_code, strategy_get_last_error_args,
  *     strategy_get_run_warnings, the
- *     security-feed and symbol-data setters (including the borrowed feed
- *     export), the strategy_stream_*
+ *     security-feed and symbol-data setters (including
+ *     strategy_set_aux_security_feed_at and the borrowed feed export),
+ *     the strategy_stream_*
  *     lifecycle, the strategy_outputs_* readers, native stream bar
  *     input/action polling/fingerprint/API-version exports, strategy_stream_engine_layout_version, the live-runtime
  *     surface (strategy_request_abort, strategy_last_run_status,
@@ -1169,6 +1170,20 @@ PF_API int strategy_set_aux_security_finer_feed(pf_strategy_t s,
                            native, n,
                            input_tf ? std::string(input_tf) : std::string())
             ? 0 : -1;
+    });
+}
+#endif
+
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_AT_V1
+PF_API int strategy_set_aux_security_feed_at(pf_strategy_t s, int slot,
+                                             const pf_bar_t* bars, int n,
+                                             const char* input_tf) {
+    return pf_cabi_int(s, [&] {
+        if (!s) return -1;
+        auto& host = *static_cast<pineforge::BacktestEngine*>(s);
+        return pineforge::NativeExecutionConsumer::bound(host).set_aux_feed_at(
+            slot, reinterpret_cast<const pineforge::Bar*>(bars), n,
+            input_tf ? input_tf : "") ? 0 : -1;
     });
 }
 #endif
