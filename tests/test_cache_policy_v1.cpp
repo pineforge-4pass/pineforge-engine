@@ -26,6 +26,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <unistd.h>
@@ -717,19 +718,27 @@ void module_constructors() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    if (argc > 2 || (argc == 2 && group != "policy" && group != "setup" && group != "output"))
+        return 2;
     try {
         const auto bars = feed();
-        descriptor_validation();
-        ledger_byte_validation();
-        retired_kind_validation();
-        copied_ledger_policy();
-        typed_ledger_policy_presence();
-        copy_and_next_run(bars);
-        run_freeze(bars);
-        descriptor_default_and_explicit_run_setup();
-        byte_identity(bars);
-        module_constructors();
+        if (argc == 1 || group == "policy") {
+            descriptor_validation();
+            ledger_byte_validation();
+            retired_kind_validation();
+            copied_ledger_policy();
+            typed_ledger_policy_presence();
+            copy_and_next_run(bars);
+            run_freeze(bars);
+        }
+        if (argc == 1 || group == "setup")
+            descriptor_default_and_explicit_run_setup();
+        if (argc == 1 || group == "output") {
+            byte_identity(bars);
+            module_constructors();
+        }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL cache policy exception: %s\n", error.what());
         ++failures;

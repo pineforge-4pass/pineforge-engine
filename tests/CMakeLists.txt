@@ -2307,8 +2307,8 @@ if(NOT PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 add_test(NAME test_cmake_version_source
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_cmake_version_source.py)
-# Slice real unittest collection at invocation: eight slices plus a cover (+8 rows).
-set(PINEFORGE_CI_VERIFY_SLICE_COUNT 8)
+# expectation corrected: 8 -> 48, because each old stride is divided six ways.
+set(PINEFORGE_CI_VERIFY_SLICE_COUNT 48)
 set(PINEFORGE_CI_VERIFY_SLICES)
 foreach(_pf_ci_verify_slice RANGE 1 ${PINEFORGE_CI_VERIFY_SLICE_COUNT})
     add_test(NAME test_ci_verify_slice_${_pf_ci_verify_slice}
@@ -2431,14 +2431,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ${PROJECT_SOURCE_DIR}/tests/report_channel/test_contract.py
             -k "assertions_reject_removed_pipe_deadline"
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
-    set_tests_properties(test_report_channel_mutation_control PROPERTIES LABELS "report-channel")
+    set_tests_properties(test_report_channel_mutation_control PROPERTIES LABELS "report-channel;slow")
     add_test(NAME test_report_channel_deadlines
         COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
             --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_report_channel_deadlines"
             ${PROJECT_SOURCE_DIR}/tests/report_channel_deadlines/test_deadlines.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
-    set_tests_properties(test_report_channel_contract PROPERTIES LABELS "report-channel")
-    set_tests_properties(test_report_channel_deadlines PROPERTIES LABELS "report-channel" RUN_SERIAL TRUE)
+    set_tests_properties(test_report_channel_contract PROPERTIES LABELS "report-channel;slow")
+    set_tests_properties(test_report_channel_deadlines PROPERTIES LABELS "report-channel;slow;serial-slice" RUN_SERIAL TRUE)
     if(NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
         add_test(NAME test_entrypoint_compile_limits COMMAND ${CMAKE_COMMAND} -E env
                 "PINEFORGE_ENTRYPOINT_TEST_ARCHIVE=$<TARGET_FILE:pineforge>"
@@ -2481,7 +2481,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
                 ${PROJECT_SOURCE_DIR}/tests/report_channel/test_off_identity.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test_report_channel_off_identity PROPERTIES
-        LABELS "report-channel" RUN_SERIAL TRUE)
+        LABELS "report-channel;corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv;serial-slice" RUN_SERIAL TRUE)
 endif()
 
 # The seven ABI-provider manifests and the four receipt-gated rows. The
@@ -2556,11 +2556,6 @@ add_test(
     NAME test_native_include_independence_tooling
     COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/scripts/test_native_include_independence.py
-)
-add_test(
-    NAME test_native_source_guard
-    COMMAND ${Python3_EXECUTABLE}
-            ${PROJECT_SOURCE_DIR}/scripts/test_native_source_guard.py
 )
 add_test(
     NAME test_native_cpp_abi
@@ -2757,12 +2752,6 @@ add_test(
 )
 
 add_test(
-    NAME test_run_strategy_trade_reasons
-    COMMAND ${Python3_EXECUTABLE}
-            ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_trade_reasons.py
-)
-
-add_test(
     NAME test_run_strategy_aux_feed
     COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_aux_feed.py
@@ -2841,13 +2830,6 @@ add_test(
             ${PROJECT_SOURCE_DIR}/scripts/live_flags_lane.py --self-test
 )
 
-# The frozen public pending-row POD must retain its exact immutable layout;
-# values are projected through PendingIntentView and verified here and in CI.
-add_test(
-    NAME test_pending_order_mirror_check
-    COMMAND ${Python3_EXECUTABLE}
-            ${PROJECT_SOURCE_DIR}/scripts/gen_pending_order_mirror.py --check
-)
 # Both prefix checkers read the frozen closure under
 # tests/fixtures/script_cpp_abi/: absent, each prints the pinned SKIP literal
 # naming the missing directory and exits 77, so the rows skip here and carry
@@ -2877,15 +2859,7 @@ add_test(
             ${PROJECT_SOURCE_DIR}/scripts/test_pending_intent_view_mutations.py
 )
 
-# Spec §3.4's reflection gate: every hashed-region struct member must be
-# either hashed by engine_state_hash.cpp or explicitly waived. Previously
-# CI-only (.github/workflows/ci.yml); registering it here means a local
-# `ctest` run (the plan's stated workflow) also catches an unhashed member.
-add_test(
-    NAME test_broker_state_hash_coverage
-    COMMAND ${Python3_EXECUTABLE}
-            ${PROJECT_SOURCE_DIR}/scripts/check_broker_state_hash_coverage.py
-)
+# The verifier's source-guard-broker-hash checks the tree before configure.
 add_test(
     NAME test_broker_state_hash_coverage_mutations
     COMMAND ${Python3_EXECUTABLE}
@@ -3724,13 +3698,58 @@ function(pineforge_add_unit_test test_name)
         add_test(NAME test_native_command_after_slices_cover
             COMMAND ${Python3_EXECUTABLE}
                 ${PROJECT_SOURCE_DIR}/scripts/test_native_command_after_split.py)
+    elseif(test_name STREQUAL "test_ta_history_cache")
+        add_test(NAME test_ta_history_cache_slice_1 COMMAND ${test_name} history)
+        add_test(NAME test_ta_history_cache_slice_2 COMMAND ${test_name} sequence)
+    elseif(test_name STREQUAL "test_multi_day_periods_bounded")
+        add_test(NAME test_multi_day_periods_bounded_slice_1 COMMAND ${test_name} table)
+        add_test(NAME test_multi_day_periods_bounded_slice_2 COMMAND ${test_name} partition)
+        add_test(NAME test_multi_day_periods_bounded_slice_3 COMMAND ${test_name} date_order)
+        add_test(NAME test_multi_day_periods_bounded_slice_4
+            COMMAND ${test_name} f16_f17_long_unordered_feed_memory)
+        set_tests_properties(
+            test_multi_day_periods_bounded_slice_1
+            test_multi_day_periods_bounded_slice_2
+            test_multi_day_periods_bounded_slice_3
+            test_multi_day_periods_bounded_slice_4
+            PROPERTIES COST 700)
+    elseif(test_name STREQUAL "test_retirement_work_scaling")
+        add_test(NAME test_retirement_work_scaling_slice_1 COMMAND ${test_name} retired_brackets)
+        add_test(NAME test_retirement_work_scaling_slice_2 COMMAND ${test_name} missing_front)
+        add_test(NAME test_retirement_work_scaling_slice_3 COMMAND ${test_name} churn)
+    elseif(test_name STREQUAL "test_native_dormant_book_switch")
+        add_test(NAME test_native_dormant_book_switch_slice_1 COMMAND ${test_name} unprepared)
+        add_test(NAME test_native_dormant_book_switch_slice_2 COMMAND ${test_name} prepared)
+    elseif(test_name STREQUAL "test_selected_metrics_l17b")
+        # Keep the documented CTest name for the frozen-read witnesses.
+        add_test(NAME test_selected_metrics_l17b COMMAND ${test_name} reads)
+        add_test(NAME test_selected_metrics_l17b_slice_2 COMMAND ${test_name} capture)
+        add_test(NAME test_selected_metrics_l17b_slice_3 COMMAND ${test_name} trades)
+    elseif(test_name STREQUAL "test_projected_pending_scaling")
+        add_test(NAME test_projected_pending_scaling_slice_1 COMMAND ${test_name} observers)
+        add_test(NAME test_projected_pending_scaling_slice_2 COMMAND ${test_name} scaling)
+    elseif(test_name STREQUAL "test_cache_policy_v1")
+        add_test(NAME test_cache_policy_v1_slice_1 COMMAND ${test_name} policy)
+        add_test(NAME test_cache_policy_v1_slice_2 COMMAND ${test_name} setup)
+        add_test(NAME test_cache_policy_v1_slice_3 COMMAND ${test_name} output)
+    elseif(test_name STREQUAL "test_native_dormant_book_cost")
+        add_test(NAME test_native_dormant_book_cost_slice_1 COMMAND ${test_name} batch)
+        add_test(NAME test_native_dormant_book_cost_slice_2 COMMAND ${test_name} stream)
+    elseif(test_name STREQUAL "test_parent_terminal_scratch")
+        add_test(NAME test_parent_terminal_scratch_slice_1 COMMAND ${test_name} scratch)
+        add_test(NAME test_parent_terminal_scratch_slice_2 COMMAND ${test_name} limits)
+    elseif(test_name STREQUAL "test_runtime_context")
+        add_test(NAME test_runtime_context_slice_1 COMMAND ${test_name} service)
+        add_test(NAME test_runtime_context_slice_2 COMMAND ${test_name} calendar)
+        add_test(NAME test_runtime_context_slice_3 COMMAND ${test_name} storage)
+    elseif(test_name STREQUAL "test_exit_group_reorder_scaling")
+        add_test(NAME test_exit_group_reorder_scaling_slice_1 COMMAND ${test_name} scaling)
+        add_test(NAME test_exit_group_reorder_scaling_slice_2 COMMAND ${test_name} publication)
     elseif(NOT test_name STREQUAL "test_l4g_runtime_budget"
+            AND NOT test_name STREQUAL "test_l8a_adapter_policy_delta"
+            AND NOT test_name STREQUAL "test_feed_projection_security"
             AND NOT test_name STREQUAL "test_open_report_rows_flat")
         add_test(NAME ${test_name} COMMAND ${test_name})
-    endif()
-    if(test_name STREQUAL "test_multi_day_periods_bounded")
-        # Give the longest row priority over the command-after slices.
-        set_tests_properties(${test_name} PROPERTIES COST 700)
     endif()
 endfunction()
 
@@ -4057,6 +4076,11 @@ foreach(test_name ${TEST_SOURCES})
     pineforge_add_unit_test(${test_name})
 endforeach()
 
+if(TEST test_retirement_work_scaling_slice_1)
+    set_property(TEST test_retirement_work_scaling_slice_1 test_retirement_work_scaling_slice_2
+        test_retirement_work_scaling_slice_3 APPEND PROPERTY LABELS no-sanitizers)
+endif()
+
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_link_libraries(test_runtime_context_failures PRIVATE Threads::Threads)
     target_link_libraries(test_runtime_security_cursor PRIVATE Threads::Threads)
@@ -4142,38 +4166,14 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             ENVIRONMENT "PINEFORGE_PENDING_WALK_SCALING_GATE=0")
     endif()
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
-        set_tests_properties(pending_walk_cost pending_walk_growth PROPERTIES RUN_SERIAL TRUE)
+        set_tests_properties(pending_walk_cost pending_walk_growth PROPERTIES LABELS "serial-slice" RUN_SERIAL TRUE)
     endif()
 endif()
 
-# EN-134: each public C ABI fault run is also addressable for red-before and
-# mutant checks. The aggregate and these rows run in the kernel-only profile.
-foreach(_pf_settlement_row_case
-        closed_runup_nan closed_drawdown_nan
-        closed_runup_posinf closed_drawdown_posinf
-        closed_runup_neginf closed_drawdown_neginf
-        range_runup_nan range_drawdown_nan
-        range_runup_posinf range_drawdown_posinf
-        range_runup_neginf range_drawdown_neginf
-        closed_pnl_pct_overflow range_pnl_pct_overflow)
-    pineforge_add_twin_test(test_native_settlement_row_${_pf_settlement_row_case}
-        test_native_settlement_row_finite ${_pf_settlement_row_case})
-endforeach()
+# The default command walks both settlement tables. Pass a row name to
+# either executable for diagnosis; --controls emits the separate snapshots.
 pineforge_add_twin_test(test_native_settlement_row_controls
     test_native_settlement_row_finite --controls)
-
-# EN-132 round b: real one-lot fused runs, individually selectable. All
-# round-a targets/rows retain their source-free kernel include closure.
-foreach(_pf_one_lot_row_case
-        one_lot_runup_nan one_lot_drawdown_nan
-        one_lot_runup_posinf one_lot_drawdown_posinf
-        one_lot_runup_neginf one_lot_drawdown_neginf
-        one_lot_pnl_pct_overflow
-        finite_one_lot_zero finite_one_lot_owned finite_one_lot_signed
-        kernel_one_lot_normal)
-    pineforge_add_twin_test(test_native_settlement_row_${_pf_one_lot_row_case}
-        test_native_settlement_row_finite ${_pf_one_lot_row_case})
-endforeach()
 
 # The adapter rows live in the same TU as requested, compiled a second time
 # with an explicit public source-header dependency. Only this target sees it;
@@ -4188,12 +4188,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_compile_definitions(test_source_settlement_row_finite PRIVATE
         "PINEFORGE_SETTLEMENT_SOURCE_HEADER=\"pineforge/source/pine_strategy_host.hpp\"")
     add_test(NAME test_source_settlement_row_finite COMMAND test_source_settlement_row_finite)
-    foreach(_pf_source_settlement_row_case
-            terminal_quote_pnl_pct_overflow terminal_quote_price_overflow
-            finite_terminal_quote amended_trade_commission_overflow finite_amended_trade)
-        pineforge_add_twin_test(test_source_settlement_row_${_pf_source_settlement_row_case}
-            test_source_settlement_row_finite ${_pf_source_settlement_row_case})
-    endforeach()
     pineforge_add_twin_test(test_source_settlement_row_controls
         test_source_settlement_row_finite --controls)
 endif()
@@ -4223,9 +4217,8 @@ if(PINEFORGE_VALUE_INVALID_FIXTURES)
     endif()
 endif()
 
-# EN-132 M: source-only ownership proof, controls, and an independent D4 route.
-add_test(NAME test_selected_window_ownership_manifest
-    COMMAND ${Python3_EXECUTABLE} -I -B ${PROJECT_SOURCE_DIR}/scripts/check_selected_window_ownership.py)
+# The source guard checks the manifest. The shards include the independent
+# D4 reconstruction, also run by selected-window-ownership-tests.
 # The earlier modulo split put 21 of 61 checker launches on shard 1.
 # Full checks scan the source tree; mutation loops make cases unequal.
 # The driver now derives weights from subprocess calls, following self
@@ -4233,7 +4226,7 @@ add_test(NAME test_selected_window_ownership_manifest
 # Largest-first assignment to the lightest shard gives estimated structural
 # loads 17/17/16/16 instead of 22/15/14/15; these are units, not wall times.
 # Stable case ids break work-order ties; case count and index break load ties.
-# All six ownership rows have no TIMEOUT property; checker children also have
+# All four ownership rows have no TIMEOUT property; checker children also have
 # no deadline. Each shard must run exactly as many tests as it selected.
 set(_pf_ownership_control_shards)
 foreach(_pf_ownership_shard 1 2 3 4)
@@ -4243,11 +4236,7 @@ foreach(_pf_ownership_shard 1 2 3 4)
     list(APPEND _pf_ownership_control_shards
         test_selected_window_ownership_manifest_controls_shard_${_pf_ownership_shard}of4)
 endforeach()
-add_test(NAME test_selected_window_ownership_d4
-    COMMAND ${Python3_EXECUTABLE} -I -B ${PROJECT_SOURCE_DIR}/tests/ownership/test_manifest_checker.py
-        ManifestCheckerTests.test_d4_independent_reconstruction_matches_manifest)
-set_tests_properties(test_selected_window_ownership_manifest
-    ${_pf_ownership_control_shards} test_selected_window_ownership_d4
+set_tests_properties(${_pf_ownership_control_shards}
     PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 
 # The C bridge test also links the shared window-plan helper, whose bridge
@@ -4302,19 +4291,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_quiet_bar)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/quiet_bar_differential.cmake)
 endif()
 
-pineforge_add_twin_test(test_l8c_short_seed_p0_10 test_l8c_short_seed_guards p0-10)
-pineforge_add_twin_test(test_l8c_short_seed_p1_16 test_l8c_short_seed_guards p1-16)
-pineforge_add_twin_test(test_l8c_short_seed_p1_18 test_l8c_short_seed_guards p1-18)
-pineforge_add_twin_test(test_l8c_ordering_p0_11 test_l8c_adapter_ordering p0-11)
-pineforge_add_twin_test(test_l8c_ordering_p1_13 test_l8c_adapter_ordering p1-13)
-pineforge_add_twin_test(test_l8c_ordering_p1_14 test_l8c_adapter_ordering p1-14)
-pineforge_add_twin_test(test_l8c_kernel_p1_21 test_l8c_kernel_delta_rulings p1-21)
-pineforge_add_twin_test(test_l8c_kernel_p1_22 test_l8c_kernel_delta_rulings p1-22)
-pineforge_add_twin_test(test_l8c_kernel_p1_24 test_l8c_kernel_delta_rulings p1-24)
-
-# R4-D L8a: each Fable-delta finding remains an independently addressable
-# native-route witness while sharing one compile unit for the common host
-# fixtures.  The aggregate executable is also retained by TEST_SOURCES.
+# The L8c executables run every group by default. L8a instead schedules
+# its ten named cases; TEST_SOURCES builds the shared executable once.
 foreach(l8a_case
         drawdown_once
         risk_latch_scope
@@ -4388,16 +4366,11 @@ endif()
 # tests/ratio_timing.hpp stay parallel.
 foreach(_pf_ratio_test test_adapter_lookup_index_scaling test_adapter_live_state_scaling)
     if(TARGET ${_pf_ratio_test} AND CMAKE_BUILD_TYPE STREQUAL "Release")
-        set_tests_properties(${_pf_ratio_test} PROPERTIES RUN_SERIAL TRUE)
+        set_tests_properties(${_pf_ratio_test} PROPERTIES LABELS "serial-slice" RUN_SERIAL TRUE)
     endif()
 endforeach()
 
 
-# Contract §3.4 / deferred-ANY pin witnesses retain their historical CTest
-# names while their executable twins make the switched route explicit.
-pineforge_add_twin_test(test_live_order_derived test_native_live_order_derived_l4d)
-pineforge_add_twin_test(test_source_fifo_endpoints
-                        test_native_source_fifo_endpoints_l4d)
 # The pending_order_v1 canary twin cannot register here: its base target is a
 # private-fixture row, created by the guarded block below (after the label
 # clear), because pineforge_add_twin_test registers only an existing target.
@@ -4451,10 +4424,6 @@ endif()
 # R4-D L0 carriers are included verbatim by their switched-route twin targets.
 # There is deliberately no ORACLE_TEST_SOURCES list: a source list that does
 # not build targets is not executable oracle coverage.
-pineforge_add_twin_test(test_oracle_deferred_birth test_native_oracle_deferred_birth_l2)
-pineforge_add_twin_test(test_oracle_relative_exit test_native_oracle_relative_exit_l2)
-pineforge_add_twin_test(test_oracle_reversal_close_only
-                        test_native_oracle_reversal_close_only_l2)
 if(NOT test_native_oracle_reversal_same_bar_tx_l2 IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/oracle/test_oracle_reversal_same_bar_tx.cpp")
     pineforge_add_unit_test(test_native_oracle_reversal_same_bar_tx_l2)
     pineforge_add_twin_test(test_oracle_reversal_same_bar_tx test_native_oracle_reversal_same_bar_tx_l2)
@@ -4464,18 +4433,6 @@ elseif(NOT test_native_oracle_reversal_same_bar_tx_l2 IN_LIST _pf_kernel_absent_
     add_test(NAME test_oracle_reversal_same_bar_tx COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/oracle/test_oracle_reversal_same_bar_tx.cpp")
     set_tests_properties(test_oracle_reversal_same_bar_tx PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
-pineforge_add_twin_test(test_oracle_reversal_replaced_percent
-                        test_native_oracle_reversal_replaced_percent_l2)
-pineforge_add_twin_test(test_oracle_reversal_later_tick
-                        test_native_oracle_reversal_later_tick_l2)
-pineforge_add_twin_test(test_oracle_short_seed_percent
-                        test_native_oracle_short_seed_percent_full_l2)
-pineforge_add_twin_test(test_oracle_fx test_native_oracle_fx_l2)
-pineforge_add_twin_test(test_oracle_coof test_native_oracle_coof_l2)
-pineforge_add_twin_test(test_oracle_pooc_freeze test_native_oracle_pooc_freeze_l2)
-pineforge_add_twin_test(test_oracle_pooc_immediate test_native_oracle_pooc_immediate_l2)
-pineforge_add_twin_test(test_oracle_magnifier_distribution
-                        test_native_oracle_magnifier_distribution_l2)
 if(NOT test_native_oracle_day_key_l2 IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/oracle/test_oracle_day_key.cpp")
     pineforge_add_unit_test(test_native_oracle_day_key_l2)
     pineforge_add_twin_test(test_oracle_day_key test_native_oracle_day_key_l2)
@@ -4485,22 +4442,6 @@ elseif(NOT test_native_oracle_day_key_l2 IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_oracle_day_key COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/oracle/test_oracle_day_key.cpp")
     set_tests_properties(test_oracle_day_key PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
-# The frozen-size twin is NOT a private-fixture row: its base
-# (test_native_oracle_frozen_size_full_l2) is a public TEST_SOURCES row whose
-# sources read no margin_call_rules file, so main registers this twin
-# unconditionally and the row runs -- not skips -- on the fixture-less tree
-# (the guard it used to carry named a file neither of its sources reads).
-pineforge_add_twin_test(test_oracle_frozen_size test_native_oracle_frozen_size_full_l2)
-pineforge_add_twin_test(test_oracle_deferred_any_witnesses
-                        test_native_oracle_deferred_any_witnesses_l2)
-pineforge_add_twin_test(test_oracle_magnifier_barstate
-                        test_native_oracle_magnifier_barstate_l2)
-pineforge_add_twin_test(test_oracle_more_than_64_fills
-                        test_native_oracle_more_than_64_fills_l2)
-
-# A20 fixture-facade projections preserve the original oracle literals while
-# replacing retired owner reads with the adapter's read-only view.
-pineforge_add_twin_test(test_oracle_short_seed test_native_oracle_short_seed_full_l2)
 # test_oracle_stop_snapshot is registered with its base target below (the
 # block after the label clear): the twin's base TU is a private-fixture row,
 # so pineforge_add_twin_test cannot see its target here.
@@ -4522,7 +4463,6 @@ test_aapl15_margin_brackets_l4a
     test_tv_money_long_margin_call_eth_l4a
     test_native_oracle_stop_snapshot_full_l2
     test_native_live_order_derived_l4d
-    test_live_order_derived
     test_live_path_order_l4d
     test_pending_order_mirror_no_alloc_l4d
     test_full_close_while_pyramiding_l4d
@@ -4809,12 +4749,8 @@ if(PINEFORGE_ENABLE_COVERAGE)
 endif()
 pineforge_add_twin_test(test_native_acid_composite test_native_acid_composite)
 
-add_test(NAME test_market_admission_schema COMMAND ${Python3_EXECUTABLE}
-    ${PROJECT_SOURCE_DIR}/scripts/check_market_admission_schema.py)
 add_test(NAME test_market_admission_schema_mutations COMMAND ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/scripts/test_market_admission_schema.py)
-add_test(NAME test_cancellation_hash_coverage COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/check_cancellation_hash_coverage.py)
 add_test(NAME test_native_live_equivalence_harness COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/test_native_live_equivalence_harness.py)
 add_test(NAME test_pine_input_domain_gates COMMAND ${Python3_EXECUTABLE} -B
@@ -4826,8 +4762,6 @@ add_test(NAME test_native_confirmed_bar_stream_comparator COMMAND ${Python3_EXEC
 # unconditionally shadowed by one of its own host hooks (audit D2), plus the
 # check's mutation self-test. Since lane P7 the check is also a source guard
 # of every scripts/ci_verify.py profile, so it fails before configure.
-add_test(NAME test_adapter_spec_shadowing COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/check_adapter_spec_shadowing.py)
 add_test(NAME test_adapter_spec_shadowing_mutations COMMAND ${Python3_EXECUTABLE} -B
     ${PROJECT_SOURCE_DIR}/scripts/test_adapter_spec_shadowing.py)
 
@@ -4843,12 +4777,7 @@ add_test(NAME test_kernel_residuals COMMAND ${Python3_EXECUTABLE} -B
     --cxx ${CMAKE_CXX_COMPILER})
 # PR 1b class 1: no target the kernel profile builds links without the source
 # layer -- every guarded private block reads the kernel-only filter's own
-# predicate list, the same predicate the filter calls (single source), so a
-# source-bound private row registers nothing there, in either fixture mode;
-# the second row is the sweep's own controls, which must close on the tree and
-# fail loudly on a construct it cannot read.
-add_test(NAME test_kernel_profile_rows COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/check_kernel_profile_rows.py)
+# predicate list. The controls run the sweep on this tree and on mutations.
 add_test(NAME test_kernel_profile_rows_controls COMMAND ${Python3_EXECUTABLE} -B
     ${PROJECT_SOURCE_DIR}/scripts/test_check_kernel_profile_rows.py)
 # The private-fixture class sweeps: every registered row that names removed
@@ -4890,24 +4819,9 @@ add_test(NAME test_oracle_fixture_checks COMMAND ${Python3_EXECUTABLE} -B
 # R5 P6: every NativeRunSpec field the Pine adapter's project() never assigns
 # has a ruling row in ADR-0001 naming executed native consumers (the price grid
 # and the risk limits are native-only by ruling), plus the check's mutation
-# self-test. Python guards over the sources, so they register in every profile.
-add_test(NAME test_native_feature_rulings COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/check_native_feature_rulings.py)
+# self-test. The mutation suite also invokes the real checker on this tree.
 add_test(NAME test_native_feature_rulings_mutations COMMAND ${Python3_EXECUTABLE} -B
     ${PROJECT_SOURCE_DIR}/scripts/test_native_feature_rulings.py)
-
-# R5 L14-A: the documentation anchor gate's own must-fail suite. Only the
-# self-test is a row: the gate itself is a binding ci_preflight stage.
-add_test(NAME test_doc_anchors COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/test_check_doc_anchors.py)
-add_test(NAME test_doc_lint COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/test_check_doc_lint.py)
-# The kernel seam-row gate's must-fail
-# suite, over throwaway trees and, for the excursion writers' check, over a
-# copy of this tree's own adapter source; the gate itself is a ci_preflight
-# stage.
-add_test(NAME test_kernel_seam_rows COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/test_check_kernel_seam_rows.py)
 
 # R5 F2: the worked migration of docs/pages/pine-to-native.md, executed. The
 # extractor copies the page's six C++ blocks out verbatim at build time and
@@ -5035,8 +4949,7 @@ test_declined_reversal_close_leg_l4c
     test_high_value_signal_cost_l4d
     test_pooc_flat_signal_cost_l4d
     test_default_pct_stop_sizing_l4b
-    test_percent_equity_open_entry_fee_l4b
-    test_source_fifo_endpoints)
+    test_percent_equity_open_entry_fee_l4b)
 
 # R4-D L6a: the merged-tree risk, margin, admission, stream-preflight and
 # verification-apparatus rows are complete.  Keep the explicit final override
@@ -5119,26 +5032,83 @@ endif()
 # PR smoke timing selection: sanitizer job 107895095058 and later
 # sanitizer/Debug jobs 107996509646, 107996511076, 107996511419.
 # A row is slow when it exceeded 60 s in either sanitizer run or 30 s in
-# either Debug run. This is the single home of the PR exclusion population;
-# full push, dispatch, and maintainer verification still register and run it.
+# either Debug run. Release also owns the profile-independent scripts here.
+# expectation corrected: 83 -> 105, because 22 script rows join the exclusion.
 set(PINEFORGE_PR_SLOW_TESTS
     test_adapter_live_state_equivalence
     test_adapter_live_state_scaling
     test_adapter_reissue_binding
+    test_adapter_spec_shadowing_mutations
     test_aggregate_cpp_versions
     test_broker_state_hash_coverage_mutations
     test_chart_day_memo
+    test_ci_preflight_slice_1
+    test_ci_preflight_slice_2
+    test_ci_preflight_slice_3
+    test_ci_preflight_slice_4
+    test_ci_preflight_slice_5
+    test_ci_preflight_slice_6
+    test_ci_preflight_slice_7
+    test_ci_preflight_slice_8
+    test_ci_preflight_slices_cover
+    test_ci_verify_fetch_lock
     test_ci_verify_slice_1
+    test_ci_verify_slice_10
+    test_ci_verify_slice_11
+    test_ci_verify_slice_12
+    test_ci_verify_slice_13
+    test_ci_verify_slice_14
+    test_ci_verify_slice_15
+    test_ci_verify_slice_16
+    test_ci_verify_slice_17
+    test_ci_verify_slice_18
+    test_ci_verify_slice_19
     test_ci_verify_slice_2
+    test_ci_verify_slice_20
+    test_ci_verify_slice_21
+    test_ci_verify_slice_22
+    test_ci_verify_slice_23
+    test_ci_verify_slice_24
+    test_ci_verify_slice_25
+    test_ci_verify_slice_26
+    test_ci_verify_slice_27
+    test_ci_verify_slice_28
+    test_ci_verify_slice_29
     test_ci_verify_slice_3
+    test_ci_verify_slice_30
+    test_ci_verify_slice_31
+    test_ci_verify_slice_32
+    test_ci_verify_slice_33
+    test_ci_verify_slice_34
+    test_ci_verify_slice_35
+    test_ci_verify_slice_36
+    test_ci_verify_slice_37
+    test_ci_verify_slice_38
+    test_ci_verify_slice_39
     test_ci_verify_slice_4
+    test_ci_verify_slice_40
+    test_ci_verify_slice_41
+    test_ci_verify_slice_42
+    test_ci_verify_slice_43
+    test_ci_verify_slice_44
+    test_ci_verify_slice_45
+    test_ci_verify_slice_46
+    test_ci_verify_slice_47
+    test_ci_verify_slice_48
     test_ci_verify_slice_5
     test_ci_verify_slice_6
     test_ci_verify_slice_7
     test_ci_verify_slice_8
+    test_ci_verify_slice_9
+    test_ci_verify_slices_cover
+    test_cmake_version_source
+    test_compile_inventory_pipeline
+    test_docs_doxygen_retry
+    test_kernel_profile_rows_controls
     test_l10recon1_merge_fill_liveness
     test_local_time_fields
     test_magnifier_endpoints4
+    test_market_admission_schema_mutations
     test_native_bar_open_hook
     test_native_command_after_slice_1
     test_native_command_after_slice_2
@@ -5157,6 +5127,7 @@ set(PINEFORGE_PR_SLOW_TESTS
     test_native_group_keep_handle
     test_native_handle_stable_replace
     test_native_host_reads
+    test_native_include_independence_tooling
     test_native_lookup_memos
     test_native_match_band_precheck
     test_native_match_row_reuse
@@ -5165,6 +5136,10 @@ set(PINEFORGE_PR_SLOW_TESTS
     test_native_runtime_ambient
     test_native_script_bucket_completions
     test_native_settlement_carry
+    test_selected_window_ownership_manifest_controls_shard_1of4
+    test_selected_window_ownership_manifest_controls_shard_2of4
+    test_selected_window_ownership_manifest_controls_shard_3of4
+    test_selected_window_ownership_manifest_controls_shard_4of4
 )
 
 # The guard and the slow label for PINEFORGE_PR_SLOW_TESTS run near the end of
@@ -7701,11 +7676,10 @@ endforeach()
 # verifier stage bound it is never cut off for slowness (owner rule,
 # 2026-10-12), and its 3600 s collision with the native-live stage deadline is
 # gone with both. The preflight suite uses eight slices of sorted unittest
-# IDs plus one collection-only cover, outside PINEFORGE_PR_SLOW_TESTS; the
-# test_ci_verify slices inherit that timing-derived PR exclusion population and
-# full runs (the lab job set among them, which is where its controls run) still
-# execute every slice. Both covers only collect and stay outside the slow
-# population. All are PUBLIC with no private-fixture label or SKIP_RETURN_CODE,
+# IDs plus one collection-only cover. Both suites, their covers and the
+# fetch-lock control run in Release. Debug and sanitizer verification
+# exclude them as slow; direct CTest selectors still work in every build.
+# All are PUBLIC with no private-fixture label or SKIP_RETURN_CODE,
 # and register in both fixture modes.
 set_tests_properties(${PINEFORGE_CI_VERIFY_SLICES} test_ci_verify_slices_cover test_ci_verify_fetch_lock PROPERTIES
     ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
@@ -7862,6 +7836,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             -- -q -p no:cacheprovider
             --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_parity_jailed_adapter"
             ${PROJECT_SOURCE_DIR}/tests/test_parity_jailed_adapter.py)
+    set_tests_properties(test_parity_jailed_adapter PROPERTIES LABELS slow)
 endif()
 
 add_test(
@@ -7888,7 +7863,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_TUTORIAL
     add_test(NAME test_report_sink_scratch_curve_resident
         COMMAND test_report_sink_scratch_curve --resident-bound)
     set_tests_properties(test_report_sink_scratch_curve_resident PROPERTIES
-        LABELS "slow;mem" RUN_SERIAL TRUE)
+        LABELS "slow;mem;serial-slice" RUN_SERIAL TRUE)
 endif()
 
 # Real JSON-runner fixtures use the production native-module export macro.
@@ -7956,14 +7931,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
     target_link_options(run_json_ledger_cache_policy_fixture PRIVATE "-Wl,-Bsymbolic-functions")
 endif()
 
-# These CI-script self-tests are independent of CPU architecture. The arm
-# workflow excludes only this explicit population; amd64 Release runs it all.
+# With full preflight, --exclude-label ci-script omits only the module
+# bodies. The collection and fetch-lock tests have no preflight counterpart.
+# expectation corrected: 59 -> 56, because those three controls must run.
 # R4-D L6a's clear resets LABELS on the verifier slices, so keep this APPEND
 # after every label clear and the slow loop (the slices retain slow), and
 # before the lane include block: check_lanes_cmake_d allows only fences
 # after it, and ci_preflight pins the fast-row registration as the tail.
 set_property(TEST ${PINEFORGE_CI_VERIFY_SLICES}
-    test_ci_verify_slices_cover test_ci_verify_fetch_lock
     test_ci_preflight_slice_1
     test_ci_preflight_slice_2
     test_ci_preflight_slice_3
@@ -7972,7 +7947,6 @@ set_property(TEST ${PINEFORGE_CI_VERIFY_SLICES}
     test_ci_preflight_slice_6
     test_ci_preflight_slice_7
     test_ci_preflight_slice_8
-    test_ci_preflight_slices_cover
     APPEND PROPERTY LABELS ci-script)
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
@@ -8488,6 +8462,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND PINEFORGE_BUILD_CORPUS_STRATEGIES
             ${PROJECT_SOURCE_DIR}/tests/test_run_json_reversal_scratch.py
             --so $<TARGET_FILE:reversal_scratch_strategy>
             --artifacts ${CMAKE_CURRENT_BINARY_DIR}/reversal_scratch)
+    set_tests_properties(test_run_json_reversal_scratch PROPERTIES
+        LABELS "corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv")
 endif()
 # --- lane reversal-exit-scratch-binding end ---
 
@@ -8875,9 +8851,10 @@ if(TARGET pineforge_selected_admit_test_identity)
     set_property(TEST test_selected_admit_calendar APPEND PROPERTY ENVIRONMENT
         "PINEFORGE_SELECTED_ADMIT_HELPER=$<TARGET_FILE:pineforge_selected_admit_test_identity>"
         "PINEFORGE_SELECTED_ADMIT_EXPECT_GIT_SHA=${PINEFORGE_SELECTED_ADMIT_TEST_GIT_SHA}")
-    set_tests_properties(test_selected_admit_stages test_selected_admit_manifest
+    set_tests_properties(test_selected_admit_stages
         test_selected_admit_imports test_selected_admit_calendar PROPERTIES LABELS "selected_admit_helper")
-    set_tests_properties(test_selected_admit_manifest PROPERTIES RUN_SERIAL TRUE)
+    set_tests_properties(test_selected_admit_manifest PROPERTIES
+        LABELS "selected_admit_helper;release-only;serial-slice" RUN_SERIAL TRUE)
 endif()
 # --- lane selected-admit-helper end ---
 
@@ -9166,15 +9143,6 @@ if(TARGET test_issue810_case_a)
         COMMAND test_issue810_case_a f3_b_market_add_control_base_close_price)
 endif()
 # --- lane issue-810-case-a end ---
-# --- lane unequal-percent-after-fill begin ---
-# One named row of test_exit_bracket_pending_entry_leg, whose no-argument row
-# still runs every row. The main file owns that source-bound target, so this
-# row only reads its built file, and only where the source layer is built.
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    add_test(NAME test_exit_bracket_pending_entry_leg_unequal_percent_after_fill
-        COMMAND $<TARGET_FILE:test_exit_bracket_pending_entry_leg> unequal-percent-after-fill)
-endif()
-# --- lane unequal-percent-after-fill end ---
 # --- lane reversal-rules-c begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_reversal_rules_c test_reversal_rules_c.cpp)

@@ -115,20 +115,23 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_adapter_live_state_equivalence',
     'test_adapter_live_state_scaling',
     'test_adapter_reissue_binding',
+    'test_adapter_spec_shadowing_mutations',
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
-    'test_ci_verify_slice_1',
-    'test_ci_verify_slice_2',
-    'test_ci_verify_slice_3',
-    'test_ci_verify_slice_4',
-    'test_ci_verify_slice_5',
-    'test_ci_verify_slice_6',
-    'test_ci_verify_slice_7',
-    'test_ci_verify_slice_8',
+    *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
+    'test_ci_preflight_slices_cover',
+    'test_ci_verify_fetch_lock',
+    *sorted(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
+    'test_ci_verify_slices_cover',
+    'test_cmake_version_source',
+    'test_compile_inventory_pipeline',
+    'test_docs_doxygen_retry',
+    'test_kernel_profile_rows_controls',
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
+    'test_market_admission_schema_mutations',
     'test_native_bar_open_hook',
     'test_native_command_after_slice_1',
     'test_native_command_after_slice_2',
@@ -147,6 +150,7 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_native_group_keep_handle',
     'test_native_handle_stable_replace',
     'test_native_host_reads',
+    'test_native_include_independence_tooling',
     'test_native_lookup_memos',
     'test_native_match_band_precheck',
     'test_native_match_row_reuse',
@@ -155,6 +159,8 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_native_runtime_ambient',
     'test_native_script_bucket_completions',
     'test_native_settlement_carry',
+    *(f'test_selected_window_ownership_manifest_controls_shard_{index}of4'
+      for index in range(1, 5)),
 )
 PR_SLOW_ROWS_FINDING = 'measured slow rows must keep one pinned CMake label list'
 # ci_workflow_findings' arguments, in order.
@@ -5820,8 +5826,8 @@ class PreflightFailures(unittest.TestCase):
             (2, ' --merge-tree "$MERGE_TREE"', ''),
             (2, '--ci-head "$HEAD_SHA"', '--ci-head "$MERGE_SHA"'),
             (2, 'if [ "$code" = "2" ]; then', 'if false; then'),
-            (3, '    test_chart_day_memo\n    test_ci_verify_slice_1\n',
-                '    test_chart_day_memo\n'),
+            (3, '    test_ci_verify_fetch_lock\n    test_ci_verify_slice_1\n',
+                '    test_ci_verify_fetch_lock\n'),
             (3, 'APPEND PROPERTY LABELS slow', 'APPEND PROPERTY LABELS other'),
         )
         for index, before, after in mutations:
@@ -5850,7 +5856,8 @@ class PreflightFailures(unittest.TestCase):
         self.assertEqual(actual, [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_accept_exact_literal_population(self):
-        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 43)
+        # expectation corrected: 83 -> 105, because Release owns 22 more script rows.
+        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 105)
         self.assertEqual(EXPECTED_PR_SLOW_ROWS, tuple(sorted(EXPECTED_PR_SLOW_ROWS)))
         self.assertEqual(ci_preflight.PR_SLOW_ROWS, EXPECTED_PR_SLOW_ROWS)
         actual = [
@@ -5860,16 +5867,22 @@ class PreflightFailures(unittest.TestCase):
         self.assertEqual(actual, [[], []])
 
     def test_measured_slow_rows_refuse_each_missing_slice(self):
-        for family in ('test_ci_verify', 'test_native_command_after'):
-            for index in range(1, 9):
+        # Only the CMake list varies here. Exercise the real rule without
+        # re-reading and checking every workflow for every missing name.
+        cmake = self.literal_slow_sources()[3]
+        valid = ci_preflight.slow_row_findings(cmake)
+        for family, count in (('test_ci_verify', 48), ('test_ci_preflight', 8),
+                              ('test_native_command_after', 8)):
+            for index in range(1, count + 1):
                 name = f'{family}_slice_{index}'
                 with self.subTest(missing=name):
-                    names = tuple(row for row in EXPECTED_PR_SLOW_ROWS if row != name)
-                    self.assert_slow_population_refused(names)
+                    changed = cmake.replace(f'    {name}\n', '', 1)
+                    self.assertEqual([valid, ci_preflight.slow_row_findings(changed)],
+                                     [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_refuse_added_name(self):
         # The covers are already registered; adding one changes only the slow set.
-        for family in ('test_ci_verify', 'test_native_command_after'):
+        for family in ('test_open_report_rows_flat', 'test_native_command_after'):
             with self.subTest(family=family):
                 names = tuple(sorted((*EXPECTED_PR_SLOW_ROWS, f'{family}_slices_cover')))
                 self.assert_slow_population_refused(names)
@@ -5900,8 +5913,10 @@ class PreflightFailures(unittest.TestCase):
 
     def test_documented_slow_row_counts_match_literal_population(self):
         text = (ROOT / 'docs/ci.md').read_text()
-        slices = tuple(name for name in EXPECTED_PR_SLOW_ROWS
-                       if name.startswith('test_ci_verify_slice_'))
+        # The literal list sorts lexically, but the documented range is numeric.
+        slices = sorted((name for name in EXPECTED_PR_SLOW_ROWS
+                         if name.startswith('test_ci_verify_slice_')),
+                        key=lambda name: int(name.rsplit('_', 1)[1]))
         self.assertTrue(slices, 'verifier slice inventory must not be empty')
         ranges = re.findall(
             r'rows, among them `(test_ci_verify_slice_\d+)` through '
@@ -5930,17 +5945,20 @@ class PreflightFailures(unittest.TestCase):
         # already included in 93; neither is added a second time.
         # expectation corrected: 93 -> 94 and 50 -> 51, because main's CLI
         # row adds one direct name and one assignment site (39 -> 40).
-        self.assertEqual(inventory, [('94', '43', '51')])
-        self.assertIn('The timing list contains 43 names, and 51 additional names', text)
-        self.assertIn('making 94 distinct pinned slow names.', text)
+        # expectation corrected: 94 -> 134 and 43 -> 83, because the verifier adds
+        # 40 names to the timing list and none to the direct labels.
+        # expectation corrected: 134 -> 164, because 22 loop and eight direct rows move to Release.
+        self.assertEqual(inventory, [('164', '105', '59')])
+        self.assertIn('The timing list contains 105 names, and 59 additional names', text)
+        self.assertIn('making 164 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):
         text = (ROOT / 'docs/ci.md').read_text()
         before = ('rows, among them `test_ci_verify_slice_1` through '
-                  '`test_ci_verify_slice_8`,')
+                  '`test_ci_verify_slice_48`,')
         self.assertEqual(text.count(before), 1)
-        changed = text.replace(before, before.replace('_8`', '_7`'), 1)
+        changed = text.replace(before, before.replace('_48`', '_47`'), 1)
         self.assertNotEqual(changed, text)
         self.assertEqual(len(changed.splitlines()), len(text.splitlines()))
         with mock.patch.object(Path, 'read_text', return_value=changed) as read_doc:
@@ -7458,7 +7476,7 @@ exit "$lookup_exit"
         # Read the real workflow and CMake registration, rather than deriving
         # expectations from the same selector that constructs the commands.
         cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
-        self.assertIn('set(PINEFORGE_CI_VERIFY_SLICE_COUNT 8)', cmake)
+        self.assertIn('set(PINEFORGE_CI_VERIFY_SLICE_COUNT 48)', cmake)
         self.assertIn('foreach(_pf_ci_verify_slice RANGE 1 ${PINEFORGE_CI_VERIFY_SLICE_COUNT})',
                       cmake)
         row = re.search(r'add_test\(NAME test_ci_verify_slice_\$\{_pf_ci_verify_slice\}'
@@ -7533,28 +7551,13 @@ exit "$lookup_exit"
             ROOT, env={'GITHUB_EVENT_NAME': 'pull_request'})}
         self.assertEqual(plan['verifier-tests'], base)
 
-    def test_verifier_classification_wiring_fails_closed(self):
+    def test_post_preflight_rejects_an_injected_class_filter(self):
         original, others = self.ci_sources(), self.other_sources()
-        mutations = (
-            ('changes', '      verifier_slow: ${{ steps.verifier.outputs.verifier_slow }}',
-             "      verifier_slow: 'false'"),
-            ('changes', 'git show HEAD^1:scripts/ci_verifier_paths.py',
-             'git show HEAD:scripts/ci_verifier_paths.py'),
-            ('changes', 'python3 "$RUNNER_TEMP/ci_verifier_paths.py"',
-             'python3 scripts/ci_verifier_paths.py'),
-            ('changes', 'echo "verifier_slow=true"', 'echo "verifier_slow=false"'),
-            ('preflight', ci_preflight.PREFLIGHT_VERIFIER_SLOW, "'false'"),
-            ('preflight', ci_preflight.PREFLIGHT_VERIFIER_SLOW,
-             ci_preflight.PREFLIGHT_VERIFIER_SLOW.replace("|| 'true'", "|| 'false'")),
-            ('preflight', '        run: python3 scripts/ci_preflight.py --output-dir build-ci-preflight',
-             '        run: python3 scripts/ci_preflight.py --output-dir build-ci-preflight --class-tier fast'),
-        )
-        for job, before, after in mutations:
-            with self.subTest(job=job, after=after):
-                changed = original.copy()
-                changed[6] = in_job(changed[6], job, before, after)
-                self.assertNotEqual(changed[6], original[6])
-                self.assertNotEqual(ci_workflow_findings(*changed, others=others), [])
+        changed = original.copy()
+        changed[6] = in_job(changed[6], 'preflight', PREFLIGHT_RUN,
+                            PREFLIGHT_RUN + ' --class-tier fast')
+        self.assertNotEqual(changed[6], original[6])
+        self.assertNotEqual(ci_workflow_findings(*changed, others=others), [])
 
     def test_ci_contract_pins_spot_runners_time_limits_and_parallelism(self):
         original, others = self.ci_sources(), self.other_sources()

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -392,30 +393,38 @@ void allocation_failure_fallback() {
 }
 } // namespace
 
-int main() {
-    allocation_failure_fallback();
-    if (failures) return 1;
-    const Bar bars[] = {{100, 100, 100, 100, 1, 60'000},
-                        {100, 100, 100, 100, 1, 120'000}};
-    std::uint64_t previous = 0;
-    for (const int count : std::array<int, 4>{{500, 1000, 2000, 4000}}) {
-        ScalingHost host(count);
-        host.run(bars, 2, "1", "1");
-        CHECK(host.last_error().empty());
-        if (failures != 0) return 1; // a failed bound stops larger workloads
-        CHECK(host.observed);
-        if (previous != 0) CHECK(host.calls * 10 <= previous * 22);
-        previous = host.calls;
-        if (failures != 0) return 1;
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    if (argc > 2 || (argc == 2 && group != "observers" && group != "scaling")) return 2;
+    if (argc == 1 || group == "observers") {
+        allocation_failure_fallback();
+        if (failures) return 1;
     }
-    MutationHost mutation;
-    const Bar fills[] = {{100, 100, 100, 100, 1, 60'000},
-                         {50, 50, 50, 50, 1, 120'000}};
-    for (int run = 0; run < 2; ++run) {
-        const int before = mutation.observations;
-        mutation.run(fills, 2, "1", "1");
-        CHECK(mutation.last_error().empty());
-        CHECK(mutation.observations == before + 8);
+    if (argc == 1 || group == "scaling") {
+        const Bar bars[] = {{100, 100, 100, 100, 1, 60'000},
+                            {100, 100, 100, 100, 1, 120'000}};
+        std::uint64_t previous = 0;
+        for (const int count : std::array<int, 4>{{500, 1000, 2000, 4000}}) {
+            ScalingHost host(count);
+            host.run(bars, 2, "1", "1");
+            CHECK(host.last_error().empty());
+            if (failures != 0) return 1; // a failed bound stops larger workloads
+            CHECK(host.observed);
+            if (previous != 0) CHECK(host.calls * 10 <= previous * 22);
+            previous = host.calls;
+            if (failures != 0) return 1;
+        }
+    }
+    if (argc == 1 || group == "observers") {
+        MutationHost mutation;
+        const Bar fills[] = {{100, 100, 100, 100, 1, 60'000},
+                             {50, 50, 50, 50, 1, 120'000}};
+        for (int run = 0; run < 2; ++run) {
+            const int before = mutation.observations;
+            mutation.run(fills, 2, "1", "1");
+            CHECK(mutation.last_error().empty());
+            CHECK(mutation.observations == before + 8);
+        }
     }
     std::printf("projected pending scaling: %d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;

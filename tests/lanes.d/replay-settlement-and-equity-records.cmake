@@ -34,7 +34,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND
     # replay-baseline step described in docs/replay-ci-README.md.
     if(PINEFORGE_REPLAY_BASELINE_BUILD)
         add_test(NAME test_replay_off_identity COMMAND ${CMAKE_COMMAND} -E env "PINEFORGE_REPLAY_BASELINE_BUILD=${PINEFORGE_REPLAY_BASELINE_BUILD}" "PINEFORGE_REPLAY_CANDIDATE_LIBRARY=$<TARGET_FILE:replay_rq_strategy>" ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/check_replay_off_identity.py)
-        set_tests_properties(test_replay_off_identity PROPERTIES LABELS "replay;c4" DEPENDS test_replay_rq_fixture RUN_SERIAL TRUE)
+        set_tests_properties(test_replay_off_identity PROPERTIES LABELS "replay;c4;serial-slice" DEPENDS test_replay_rq_fixture RUN_SERIAL TRUE)
         set_tests_properties(test_replay_rq_vectors test_replay_rq_companion PROPERTIES DEPENDS "test_replay_rq_fixture;test_replay_off_identity")
     endif()
 endif()

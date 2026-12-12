@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -493,26 +494,38 @@ void run_retention_binding() {
 #undef RETIREMENT_COUNTS
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    const bool retired = argc == 1 || group == name(Shape::RetiredBrackets);
+    const bool missing_front = argc == 1 || group == name(Shape::MissingFront);
+    const bool churn = argc == 1 || group == name(Shape::Churn);
+    if (argc > 2 || !(retired || missing_front || churn)) return 2;
     try {
+        // All retired bracket sizes and recording modes share this reference.
         QuietRate reference{};
         for (const int n : {2000, 4000, 8000}) {
             // History and quiet length also vary independently: each size
             // runs both the same history and one proportional to its bars.
             for (const int history : {64, n / 16}) {
                 for (const bool recording : {false, true}) {
-                    const auto quiet = run_shape(Shape::RetiredBrackets, n, history, recording);
-                    if (!reference.bars) reference = quiet;
-                    require(quiet.rows * reference.bars == reference.rows * quiet.bars,
-                            "quiet retirement row visits per bar changed with history or run length");
-                    run_shape(Shape::MissingFront, n, history, recording);
+                    if (retired) {
+                        const auto quiet = run_shape(Shape::RetiredBrackets, n, history, recording);
+                        if (!reference.bars) reference = quiet;
+                        require(quiet.rows * reference.bars == reference.rows * quiet.bars,
+                                "quiet retirement row visits per bar changed with history or run length");
+                    }
+                    if (missing_front) run_shape(Shape::MissingFront, n, history, recording);
                 }
             }
-            for (const bool recording : {false, true})
-                run_shape(Shape::Churn, n, 0, recording);
+            if (churn) {
+                for (const bool recording : {false, true})
+                    run_shape(Shape::Churn, n, 0, recording);
+            }
         }
-        run_retention_changes();
-        run_retention_binding();
+        if (churn) {
+            run_retention_changes();
+            run_retention_binding();
+        }
         std::puts("retirement work probe: OK");
         return 0;
     } catch (const std::exception& error) {

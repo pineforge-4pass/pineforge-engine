@@ -286,13 +286,14 @@ The declared exclusion and summary accounting apply equally to `debug` and
 full registry minus those names, and only selection is partitioned.
 The registry hash still covers every registered name. Both profiles retain
 null default execution floors. Their default runs now enter strict exclusion
-accounting: at least 906 registered rows for `debug`, 897 for `sanitizers`,
+accounting: at least 823 registered rows for `debug`, 814 for `sanitizers`,
 a nonempty exclusion that leaves selected rows, and exact accounting of that
-selection. Verifier 8 + preflight 8 + command-after 8 + report 4 + scratch attribution 3 add 31 public rows;
-plain Debug-type runs enforce the increased registration floors. An explicit
+selection. The floors include the original 28 split rows and three scratch
+attribution rows. The verifier now uses 48 slices, adding 40 more registrations
+without changing the number of unittest cases. An explicit
 valid `--exclude-label X` still wins on unsharded and 1/1 paths. For `N > 1`,
-only the profile's declared Debug-build-type `slow` exclusion is accepted;
-Release, kernel and native multi-shard exclusions remain refused.
+the permitted exclusions are the Debug-build-type `slow` selection and
+the explicit Release `ci-script` selection described below.
 
 **Skip accounting, corrected 2026-10-24:** default and explicit exclusions
 use the same rule on plain, 1/1 and multi-shard runs. Without the overlay,
@@ -319,8 +320,8 @@ registry-name or exclusion-name fields; the default exclusion still adds
 selected discovery and strict `ctest-exclusion` checks.
 
 **Slow-label bound, 2026-11-08:** `PINNED_SLOW_TEST_ROWS` in
-`scripts/ci_verify.py` pins all 94 source-labelled names: 43 from the
-`PINEFORGE_PR_SLOW_TESTS` loop and 51 direct CMake `LABELS` names across 40 assignment sites; the historical 18-name inventory gap and four new population names are already included, as are the four report slices replacing one direct name (+3 historically) and `test_cr559_map_capacity_cli`; the report and command-after covers remain outside the slow set.
+`scripts/ci_verify.py` pins all 164 source-labelled names: 105 from the
+`PINEFORGE_PR_SLOW_TESTS` loop and 59 direct CMake `LABELS` names across 48 assignment sites. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report and command-after covers remain outside the slow set.
 Every name listed by `ctest -N -L slow` must belong to that set; conditional
 registration may omit names. An unpinned name fails `ctest-exclusion` on
 plain and 1/1 runs, or `ctest-shard-discovery` for multiple shards, with the
@@ -345,15 +346,36 @@ identifies the lab's union receipt; the engine summary retains `pineforge-ci-ver
 
 With `N > 1`, the unsharded selection is the complete `ctest -N` registry
 minus `ctestExcludedNames`. `--exclude-label slow` is accepted for `debug`
-and `sanitizers`, matching their default; other explicit multi-shard label
-exclusions and profiles outside the seven listed above are refused.
-The verifier sorts the selected unique names and assigns each name to zero-based
+and `sanitizers`, matching their default. A public Release run paired with
+successful full preflight on the same tree can use `--exclude-label ci-script`.
+Keep the default selection for standalone runs, fast preflight, deferred
+classes or missing results. The caller must establish the pairing.
+By default the verifier sorts the selected unique names and assigns each name to zero-based
 shard `int.from_bytes(sha256(name.encode('utf-8')).digest(), 'big') % N`.
 The emitted shard index is one-based. The partition needs no duration file
 and uses no host timings, Python hash seed or discovery order. Adding a test
 at fixed N preserves every existing name's owner. Hash assignment does not
 guarantee equal work or nonempty slices; an empty slice fails and requires
 fewer shards. No wall-time or balance improvement is established here.
+
+For a duration-based split, give every shard the same profile table, for
+example `--ctest-shard 1/4 --shard-durations scripts/ctest-durations/debug.tsv`.
+The verifier packs the selected names longest first, using the file's median
+for missing names. Equal durations sort by test name. A `serial-slice` test
+gets a separate shard when there is room for each one and the remaining
+tests. Otherwise the verifier spreads serial tests across all shards first;
+CTest still enforces `RUN_SERIAL` within each shard. Each placement picks
+the lightest eligible shard, then the fewest tests, then the lowest index.
+The printed test counts, summed seconds and max/min ratio describe the plan;
+the ratio is informational and does not measure parallel wall time.
+
+Refresh `scripts/ctest-durations/{release,debug,sanitizers,kernel}.tsv`
+only from a completed **main** run, never on a pull request or as a gate.
+For each profile, use its own `ci-logs/ctest.log` (all shards of that run
+if split). Take the test name and elapsed seconds from each CTest completion
+line, including zero times. Write `test<TAB>seconds` as the header, then
+one tab-separated row per name in name order, and commit the refreshed
+table for later runs. No refresh is needed to run verification.
 
 An anchored, escaped CTest `-R` expression selects each slice. Before
 execution, `ctest -N -R` must reproduce the exact selected names. Actual
@@ -363,9 +385,9 @@ fail the multi-shard accounting. Excluded runs use the strict skip policy
 above, including when `minTests` is null. The unsupported-WebSocket allowance
 remains confined to full runs without the overlay.
 
-Every shard reports the same **undivided** `minTests`: Release 955 with the
-overlay or 646 without it (309 pinned placeholders), kernel 366 with the
-overlay or 335 without it (31 pinned placeholders). Debug, sanitizers and native
+Every shard reports the same **undivided** `minTests`: Release 872 with the
+overlay or 563 without it (309 pinned placeholders), kernel 314 with the
+overlay or 283 without it (31 pinned placeholders). Debug, sanitizers and native
 default to JSON null; live-only floors stay 21 (20 without transport.cpp). An explicit
 floor can raise minimums; a multi-shard run refuses a lower profile floor.
 Registry capacity is checked locally against that global floor, subtracting
@@ -502,7 +524,7 @@ For `N > 1`, global floors and local accounting are separate obligations:
   registry's runnable capacity. Without the overlay, capacity is the full
   registered count minus the registered pinned private-fixture names;
   with the overlay it is the full registered count. The
-  floor itself remains fixed at 646/335 absent or 955/366 present for
+  floor itself remains fixed at 563/283 absent or 872/314 present for
   Release/kernel, or the explicit `--min-tests` value. It is never divided by
   the shard count or lowered by an observed skip.
 * Each shard requires `ran + permitted skips = its own selected count`, with
@@ -719,7 +741,7 @@ profiles reject a skip for every required probe, even a pinned row and without
 `PINEFORGE_PRIVATE_FIXTURES`; other pinned-placeholder skips keep their policy.
 Replacing one row with eight probes plus the cover adds eight rows: the live
 run floor grows from 13 to 21, or 12 to 20 without transport, in both fixture
-worlds. The native PR registration floor is 1002: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows - 3 rows of a removed check.
+worlds. The native PR registration floor is 919: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows - 3 rows of a removed check - 83 repeated registrations.
 Release, debug and sanitizers build no runner; kernel omits this source-layer registration.
 
 `runner_e2e_test_names()` expands the equivalence driver into all eight rows.
@@ -727,11 +749,18 @@ Both live sanitizer profiles require those rows and the cover in their inventory
 inventory membership alone is not execution proof. Although the
 `native-live.yml` checkout step does not initialize submodules, its verifier
 already calls `ensure_corpus_submodule()` before source guards and configure.
-That method initializes and checks the recorded corpus gitlink. Source-layer
-live profiles now explicitly pull the LFS 1m feed, and `native-live.yml`
-installs `git-lfs`, as the corpus-parity workflow already does. A failed fetch
-stops verification before configure. With the build, corpus/feed and tracked
-receipt helper present, the probe rows run without a private-fixtures overlay.
+That method initializes and checks the recorded corpus gitlink. The registered
+runner wrappers declare their corpus inputs in `missing_prerequisites`, so
+the verifier can pull the 1m feed before source guards. `native-live.yml`
+installs `git-lfs`, as the corpus-parity workflow already does.
+
+For other rows, declare each LFS input with a CTest label
+`corpus-lfs:<path relative to corpus>`. After configure and before the
+build, the verifier reads these labels from the registered rows and pulls
+only the paths it has not already fetched. This includes the 1m feed for
+Release and Debug when Linux registers `test_run_json_jailed_nofile_e2e`.
+A row shared by multiple profiles needs only its registration to declare
+the input. No declaration means no pull. A failed pull stops verification.
 
 The kernel profile also gates the CTest row count: `tests/CMakeLists.txt`
 drops every test TU whose include closure reaches `pineforge/source/` or
@@ -787,8 +816,8 @@ observed skips:
 
 | profile | floor, overlay present | floor, overlay absent | registered floor basis (present / absent) |
 |---|---|---|---|
-| `release` | 955 | 646 | 955 / 955 |
-| `kernel` | 366 | 335 | 366 / 366 |
+| `release` | 872 | 563 | 872 / 872 |
+| `kernel` | 314 | 283 | 314 / 314 |
 
 With the variable set and non-empty (the private-fixture overlay is present in
 the tree) the floor is the full population and EVERY row of it must run: a row
@@ -827,8 +856,8 @@ The PR registration floors are the keys of `EXCLUDED_REGISTERED_MIN` in
 `scripts/ci_verify.py`, one for each profile whose pull-request leg excludes
 the label; their values are in
 [PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where).
-The full-run release and kernel floors are the table's own numbers above (646
-and 335 rows absent, 955 and 366 with the overlay present). A pull request's
+The full-run release and kernel floors are the table's own numbers above (563
+and 283 rows absent, 872 and 314 with the overlay present). A pull request's
 release and kernel legs exclude the label and are held to the registration
 floor instead; the full runs on push and dispatch exclude no label and are
 held to these run floors.
@@ -838,8 +867,8 @@ Four ownership manifest control shards are registered; their cases are balanced 
 `test_selected_window_ownership_manifest_controls_shard_4of4` using checker
 launch counts derived from helpers and literal loop lengths. Largest-first
 placement uses stable ids and lightest-shard tie breaks, without test deadlines.
-The four rows still add three public registered/run rows above pinned floors in
-every profile and fixture world; private-fixture and receipt counts stay the same.
+The four rows include the independent schema reconstruction. Release runs
+all four; Debug and sanitizers exclude them with the other slow rows.
 Preflight runs all cases; see [the controls commands](../tests/ownership/README.md#manifest-checker-controls)
 for parallel CTest and individual shard invocations.
 
@@ -1239,8 +1268,8 @@ anchor or stale sentence fails preflight. There is no advisory mode and no
 python3 scripts/ci_preflight.py        # doc-anchors and doc-lint among its stages
 ```
 
-Their own self-tests are binding as well and register as CTest rows
-(`test_doc_anchors`, `test_doc_lint`).
+Their self-tests run in the binding preflight stages `doc-anchors-tests`
+and `doc-lint-tests`.
 
 The kernel-residual gate's ruled counts have floors beside the CTest floors
 (`ADR_RULED_IDENTIFIERS_MIN`, `ADR_RULED_TEXTS_MIN` in `scripts/ci_verify.py`), so
@@ -1328,7 +1357,7 @@ use distinct concurrency groups and remain uncanceled. A PR that changes more
 than documentation runs preflight and the parity subset with its full set;
 both Release jobs, Ubuntu Debug, kernel-only, sanitizers and the native cell
 of native-live run the registered set excluding
-the 43 CTest rows labelled `slow` in `tests/CMakeLists.txt`
+the 105 CTest rows labelled `slow` in `tests/CMakeLists.txt`
 ([PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where)). The first 27 were
 chosen from the two recorded CI runs: over 60 seconds in either sanitizer run or
 over 30 seconds in either Debug run. Preflight and the proof jobs start as soon
@@ -1455,19 +1484,20 @@ both Debug legs and `sanitizers` exclude `slow`; native runs every row.
 **2026-10-24 supersedes the other non-PR row's Debug/sanitizer cell:**
 both Debug legs and `sanitizers` exclude `slow`; native runs every row.
 
-The label `slow` includes `PINEFORGE_PR_SLOW_TESTS` in `tests/CMakeLists.txt`: 43
-rows, among them `test_ci_verify_slice_1` through `test_ci_verify_slice_8`,
-and the eight command-after slices; neither collection-only cover is slow.
+The label `slow` includes `PINEFORGE_PR_SLOW_TESTS` in `tests/CMakeLists.txt`: 105
+rows, among them `test_ci_verify_slice_1` through `test_ci_verify_slice_48`,
+the eight preflight slices, both CI covers, the fetch-lock test and the
+eight command-after slices. The command-after cover runs in every build.
 Debug, `sanitizers` and the native cell of `native-live` exclude them on
 a pull request; both Release jobs and `kernel-only` also exclude them. A row
 a profile does not register carries no label there; the kernel profile registers
-fewer of the 43 than Release does. `live-sanitizers`, `live-tsan` and the
+fewer of the 105 than Release does. `live-sanitizers`, `live-tsan` and the
 parity subset keep their existing selections.
 
 **The slow-label inventory also includes rows with direct labels:**
-The timing list contains 43 names, and 51 additional names are pinned for
-direct `LABELS` names across 40 assignment sites in `tests/CMakeLists.txt` and
-`tests/lanes.d/*.cmake`, making 94 distinct pinned slow names.
+The timing list contains 105 names, and 59 additional names are pinned for
+direct `LABELS` names across 48 assignment sites in `tests/CMakeLists.txt` and
+`tests/lanes.d/*.cmake`, making 164 distinct pinned slow names.
 `PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli` and bounds the discovered exclusion by those names,
 independent of the registered count; each profile may register a subset.
 
@@ -1484,8 +1514,11 @@ workflows and the CI scripts among them); an unknown or unreadable diff
 runs the SLOW classes. Push to `main` and `workflow_dispatch` run every class.
 `NativeLiveEquivalenceCTest` is SLOW until its passing runtime is measured;
 it checks the row wiring, prerequisite skips, driver failures and run-directory isolation.
-The eight `test_ci_verify_slice_*` CTest rows stay in the `slow` population:
-pull-request legs exclude them by label and full Release runs execute them.
+The 48 `test_ci_verify_slice_*` CTest rows deal sorted test IDs round-robin.
+`test_ci_verify_slices_cover` checks the collected IDs and their multiplicities.
+The `ci-script` label covers only these 48 rows and the eight preflight
+slices (56 rows). Both collection covers and the fetch-lock test still
+run when Release omits the two module bodies after full preflight.
 
 **2026-10-24 supersedes the Debug/sanitizer implication above:**
 the verifier slices stay excluded from their push and dispatch CTest runs too.
@@ -1498,18 +1531,19 @@ that profile's `EXCLUDED_REGISTERED_MIN` key and its overlay-aware run floor,
 the selection must remove some rows and leave some, and, with the overlay
 absent, the rows that ran plus the pinned skips must equal the selection with
 no other skip (the `--exclude-label` branch of `enforce_test_floor` in
-`scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 906 for `debug`, 897
-for `sanitizers` and 1002 for `native`, and 925 for `release` and 365
-for `kernel`: +31 public rows in each (28 split rows + 3 scratch cases), plus 8 equivalence
-rows in `native` and 2 exit rows outside `kernel`, less 3 rows of a removed check in each. The original `release` key was the registered
+`scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 823 for `debug`, 814
+for `sanitizers` and 919 for `native`, and 842 for `release` and 313
+for `kernel`. Removing 24 repeated scripts and 59 redundant dispatches
+lowers each source build by 83 registrations. Only 28 of those dispatches
+were in kernel, so its reduction is 52. The original `release` key was the registered
 count in the sampled public pull-request runs (957) less the 62 rows by which the Debug key
 sits below the Debug registry in the same runs (938 less 876); that also equals its own
 registry at the vintage of the other keys. The same offset would give 309 for `kernel`,
 17 rows below the kernel registry at that vintage (326), so the original `kernel` key took
 337: 34 below the 371 registered in every sampled pull-request and push run. The lab job's
 `ctest -N` confirms both or moves them. The
-run floors in the table above (955 and 366 with the overlay present, 646 and
-335 absent) are not read on an excluded run; push, dispatch and every other
+run floors in the table above (872 and 314 with the overlay present, 563 and
+283 absent) are not read on an excluded run; push, dispatch and every other
 full run still enforce them.
 
 **2026-10-24 supersedes the exclusion skip wording above:** the sole named
@@ -1825,8 +1859,8 @@ jobs; reusable call edges cannot admit PR events to them.
 Retired `pf-ci-release` labels remain refused, and an unpinned `flat-peak.yml`
 receives no release-pool exception.
 
-More cores do not shorten every job. The `test_ci_verify` CTest row
-(`scripts/test_ci_verify.py`) is one Python process, and in the main run at
+More cores do not shorten every job. The original `test_ci_verify` CTest row
+(`scripts/test_ci_verify.py`) ran in one Python process, and in the main run at
 0d76a099 it was the whole CTest wall time of every full-set leg but
 sanitizers: 976-1288 s on the standard runners, against 341-621 s at 8cf3be58
 the day before. Preflight's `verifier-tests` stage runs the same suite on its

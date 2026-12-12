@@ -44,6 +44,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <unistd.h>
 
@@ -2162,74 +2163,85 @@ void random_captures_match_frozen_array(Directory& directory) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    const bool reads = argc == 1 || group == "reads";
+    const bool capture = argc == 1 || group == "capture";
+    const bool trades = argc == 1 || group == "trades";
+    if (argc > 2 || !(reads || capture || trades)) return 2;
     try {
-        reference_annualization_follows_report_schema();
-        selected_array_fixtures();
-        fresh_reads_use_final_scratch_values();
-        invalid_selected_counts_refuse();
+        if (reads) {
+            reference_annualization_follows_report_schema();
+            selected_array_fixtures();
+            fresh_reads_use_final_scratch_values();
+            invalid_selected_counts_refuse();
+        }
         Directory directory;
-        compare_selected_run(directory, "flat.ndjson", 2, false);
-        compare_selected_run(directory, "open.ndjson", 2, true); // F13: M=3, open at E
-        compare_selected_run(directory, "empty.ndjson", 5, false); // F13: M=0
-        compare_selected_run(directory, "presented.ndjson", 2, true, true);
-        compare_selected_run(directory, "shrunk.ndjson", 2, true, false, true);
-        compare_selected_run(directory, "hidden.ndjson", 2, true, true, false, false, true);
-        compare_selected_run(directory, "gap.ndjson", 2, false, false, false, true);
-        compare_selected_run(directory, "one-observation.ndjson", 4, false);
-        // M = 1: the window is both points, so the penultimate edit hits the anchor.
-        compare_selected_run(directory, "one-observation-anchor.ndjson", 4, false, false,
-                             false, false, false, 0, true);
-        compare_selected_run(directory, "one-observation-cut.ndjson", 4, false,
-                             true, false, false, false, 0, false, 1);
-        compare_selected_run(directory, "empty-hidden.ndjson", 5, false,
-                             false, false, false, true);
-        const auto refills = static_cast<int>(3 * report_sink::kScratchWindowPoints);
-        compare_selected_run(directory, "refills.ndjson", 2, true, true,
-                             false, false, false, refills);
-        compare_selected_run(directory, "refills-shrunk.ndjson", 2, true, true,
-                             true, false, false, refills);
-        compare_selected_run(directory, "refills-hidden.ndjson", 2, true, true,
-                             false, false, true, refills);
-        compare_selected_run(directory, "refills-custom.ndjson", 2, true, true,
-                             false, false, false, refills, true, 1);
-        compare_selected_run(directory, "refills-cut-window.ndjson", 2, true, true,
-                             false, false, false, refills, true,
-                             kSelectedPresentationWindowPoints);
-        legacy_sink_off_hooks_stay_full();
-        captured_metrics_are_frozen(directory);
-        frozen_sink_reads_need_no_metric_storage(directory);
-        random_captures_match_frozen_array(directory);
-        live_selected_reads_preserve_capture(directory);
-        selected_recorder_refusals_stay_at_capture(directory);
-        selected_recorder_drops_reused_array_capacity(directory);
-        empty_selected_windows_follow_array_path(directory);
-        final_preroll_value_is_judged_at_capture(directory);
-        scratch_tail_replacement_preserves_recorded_prefix(directory);
+        if (reads) {
+            compare_selected_run(directory, "flat.ndjson", 2, false);
+            compare_selected_run(directory, "open.ndjson", 2, true); // F13: M=3, open at E
+            compare_selected_run(directory, "empty.ndjson", 5, false); // F13: M=0
+            compare_selected_run(directory, "presented.ndjson", 2, true, true);
+            compare_selected_run(directory, "shrunk.ndjson", 2, true, false, true);
+            compare_selected_run(directory, "hidden.ndjson", 2, true, true, false, false, true);
+            compare_selected_run(directory, "gap.ndjson", 2, false, false, false, true);
+            compare_selected_run(directory, "one-observation.ndjson", 4, false);
+            // M = 1: the window is both points, so the penultimate edit hits the anchor.
+            compare_selected_run(directory, "one-observation-anchor.ndjson", 4, false, false,
+                                 false, false, false, 0, true);
+            compare_selected_run(directory, "one-observation-cut.ndjson", 4, false,
+                                 true, false, false, false, 0, false, 1);
+            compare_selected_run(directory, "empty-hidden.ndjson", 5, false,
+                                 false, false, false, true);
+            const auto refills = static_cast<int>(3 * report_sink::kScratchWindowPoints);
+            compare_selected_run(directory, "refills.ndjson", 2, true, true,
+                                 false, false, false, refills);
+            compare_selected_run(directory, "refills-shrunk.ndjson", 2, true, true,
+                                 true, false, false, refills);
+            compare_selected_run(directory, "refills-hidden.ndjson", 2, true, true,
+                                 false, false, true, refills);
+            compare_selected_run(directory, "refills-custom.ndjson", 2, true, true,
+                                 false, false, false, refills, true, 1);
+            compare_selected_run(directory, "refills-cut-window.ndjson", 2, true, true,
+                                 false, false, false, refills, true,
+                                 kSelectedPresentationWindowPoints);
+            legacy_sink_off_hooks_stay_full();
+            captured_metrics_are_frozen(directory);
+            frozen_sink_reads_need_no_metric_storage(directory);
+            random_captures_match_frozen_array(directory);
+            live_selected_reads_preserve_capture(directory);
+            selected_recorder_refusals_stay_at_capture(directory);
+            selected_recorder_drops_reused_array_capacity(directory);
+            empty_selected_windows_follow_array_path(directory);
+            final_preroll_value_is_judged_at_capture(directory);
+            scratch_tail_replacement_preserves_recorded_prefix(directory);
 #ifdef PINEFORGE_L17B_SOURCE
-        compare_pine_selected(directory, "pine-open.ndjson", true, true, false);
-        compare_pine_selected(directory, "pine-quote-long.ndjson", true, true, true);
-        compare_pine_selected(directory, "pine-quote-short.ndjson", true, false, true);
-        compare_pine_selected(directory, "pine-quote-closed-long.ndjson",
-                              true, true, true, 0, true);
-        compare_pine_selected(directory, "pine-quote-closed-short.ndjson",
-                              true, false, true, 0, true);
-        compare_pine_selected(directory, "pine-empty.ndjson", false, true, false);
-        compare_pine_selected(directory, "pine-refills.ndjson", true, true, false, refills);
+            compare_pine_selected(directory, "pine-open.ndjson", true, true, false);
+            compare_pine_selected(directory, "pine-quote-long.ndjson", true, true, true);
+            compare_pine_selected(directory, "pine-quote-short.ndjson", true, false, true);
+            compare_pine_selected(directory, "pine-quote-closed-long.ndjson",
+                                  true, true, true, 0, true);
+            compare_pine_selected(directory, "pine-quote-closed-short.ndjson",
+                                  true, false, true, 0, true);
+            compare_pine_selected(directory, "pine-empty.ndjson", false, true, false);
+            compare_pine_selected(directory, "pine-refills.ndjson", true, true, false, refills);
 #endif
 #if PINEFORGE_LIBRARY_DEBUG_CHECKS
-        invalid_window_hooks_refuse(directory);
+            invalid_window_hooks_refuse(directory);
 #endif
-        selected_capture_storage_is_bounded(directory);
-        trade_capture_and_read_storage(directory, "trades-open-selected.ndjson",
-                                       23, true, true, true);
-        trade_capture_and_read_storage(directory, "trades-open-ordinary.ndjson",
-                                       23, false, true, true);
-        trade_capture_and_read_storage(directory, "trades-open-observed.ndjson",
-                                       23, false, true, true, true);
-        trade_capture_and_read_storage(directory, "trades-host-recorded.ndjson",
-                                       23, true, false, false, false, true);
-        sink_trade_capture_and_reads_are_bounded(directory);
+        }
+        if (capture) selected_capture_storage_is_bounded(directory);
+        if (trades) {
+            trade_capture_and_read_storage(directory, "trades-open-selected.ndjson",
+                                           23, true, true, true);
+            trade_capture_and_read_storage(directory, "trades-open-ordinary.ndjson",
+                                           23, false, true, true);
+            trade_capture_and_read_storage(directory, "trades-open-observed.ndjson",
+                                           23, false, true, true, true);
+            trade_capture_and_read_storage(directory, "trades-host-recorded.ndjson",
+                                           23, true, false, false, false, true);
+            sink_trade_capture_and_reads_are_bounded(directory);
+        }
     } catch (const std::exception& error) {
         ++failures;
         std::fprintf(stderr, "L17B exception: %s\n", error.what());
